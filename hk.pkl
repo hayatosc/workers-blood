@@ -1,0 +1,21 @@
+amends "hk:/Config.pkl"
+import "hk:/Builtins.pkl"
+
+steps {
+  ["trailing-whitespace"] = Builtins.trailing_whitespace
+  ["newlines"] = Builtins.newlines
+  ["arbitre"] = Builtins.arbitre
+  ["blood-check"] {
+    glob = List("**/*.blood")
+    check = "blood check"
+    batch = true
+    workspace_indicator = "workspace.blood"
+  }
+  ["blood-test"] {
+    glob = List("**/*.blood")
+    check = "blood test"
+    batch = true
+    workspace_indicator = "workspace.blood"
+    depends = List("blood-check")
+  }
+}

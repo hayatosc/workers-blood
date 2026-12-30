@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install lld (wasm-ld)
+        run: sudo apt-get update && sudo apt-get install -y lld
+
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
+
+      - name: Check GitHub Actions workflows
+        run: arbitre
+
+      - name: Run hk checks (whitespace, arbitre, blood check & test)
+        run: hk check --all
+
+      - name: Install JS dependencies and build Wasm examples
+        run: bun install --frozen-lockfile && bun run build:examples
+
+      - name: Run Vitest (JS unit + Cloudflare workerd)
+        run: bun run test

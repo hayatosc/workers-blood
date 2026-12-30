@@ -84,7 +84,7 @@ mise install
 
 For `wasm32-unknown-unknown` builds, you also need Clang 16+ and `wasm-ld` (from LLVM/`lld`).
 
-## Test Pyramid
+## Test Pyramid & CI
 
 ```sh
 # L0: Pure Blood unit tests, PBT (`verify.property`), differential tests (`verify.compare`),
@@ -97,6 +97,10 @@ blood test
 bun install
 bun run build:examples
 bun run test          # or `bun run test:watch`
+
+# Lint & hooks (hk + arbitre)
+hk check --all
+arbitre
 ```
 
 ## Run Examples Locally with Cloudflare CLI (`cf`)
