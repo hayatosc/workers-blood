@@ -1,0 +1,214 @@
+/// Cloudflare Workers KV service with refinement-typed TTL, validated keys,
+/// 25 MiB value limit, `ensures` contracts, and a pure `MemKvStore` state machine
+/// used by `Kv.Memory` and verified directly via `pkg/verify`.
+namespace workers
+
+/// Minimum TTL enforced by Cloudflare Workers KV is 60 seconds.
+pub type KvTtl = u64 where self >= 60u64
+
+pub const KV_KEY_MAX_BYTES: u64 = 512u64
+pub const KV_VALUE_MAX_BYTES: u64 = 25u64 * 1024u64 * 1024u64
+
+@derive(Eq, Show)
+pub enum KvError {
+    InvalidKey { reason: str }
+    InvalidTtl { ttl: u64 }
+    ValueTooLarge { size: u64 }
+    BindingNotFound { binding: str }
+    HostFailure { code: i32 }
+    MalformedUtf8
+}
+
+/// Validates Cloudflare KV's 25 MiB maximum value size.
+pub fn validate_kv_value_len(size: u64) fails { KvError } ensures { _ => size <= KV_VALUE_MAX_BYTES } {
+    if size > KV_VALUE_MAX_BYTES {
+        fail .ValueTooLarge { size }
+    }
+}
+
+/// Validated KV key (`1..=512` UTF-8 bytes, neither `"."` nor `".."`).
+@derive(Eq, Show)
+pub struct KvKey {
+    priv raw: str
+}
+
+pub fn KvKey.parse(s: str) -> KvKey fails { KvError } ensures { k => k.raw.len() >= 1 && k.raw.len() <= KV_KEY_MAX_BYTES } {
+    if s.is_empty() {
+        fail .InvalidKey { reason: "key must not be empty" }
+    }
+    if s.len() > KV_KEY_MAX_BYTES {
+        fail .InvalidKey { reason: "key exceeds 512 bytes" }
+    }
+    if s == "." || s == ".." {
+        fail .InvalidKey { reason: "key must not be '.' or '..'" }
+    }
+    KvKey { raw: s.clone() }
+}
+
+pub fn KvKey.as_str(k: KvKey) -> str {
+    k.raw.clone()
+}
+
+pub service Kv {
+    fn get(binding: str, key: KvKey) -> Option<Vec<u8>> fails { KvError }
+    fn put(binding: str, key: KvKey, value: Vec<u8>, ttl: Option<KvTtl>) fails { KvError }
+    fn delete(binding: str, key: KvKey) fails { KvError }
+    fn list_prefix(binding: str, prefix: str) -> Vec<str> fails { KvError }
+}
+
+pub fn kv_get_text(binding: str, key: KvKey) -> Option<str> needs { Kv } fails { KvError } {
+    match Kv.get(binding, key)? {
+        .Some(bytes) => {
+            try {
+                .Some(std.text.from_utf8(bytes)?)
+            } catch {
+                Malformed { .. } => fail .MalformedUtf8
+            }
+        }
+        .None => .None,
+    }
+}
+
+pub fn kv_put_text(binding: str, key: KvKey, value: str, ttl: Option<KvTtl>) needs { Kv } fails { KvError } {
+    Kv.put(binding, key, std.bytes.of_str(value), ttl)?
+}
+
+pub fn kv_get_json<T: std.Json>(binding: str, key: KvKey) -> Option<T> needs { Kv } fails { KvError, std.json.Bad } {
+    match kv_get_text(binding, key)? {
+        .Some(s) => .Some(std.json.decode<T>(s)?),
+        .None => .None,
+    }
+}
+
+pub fn kv_put_json<T: std.Json>(binding: str, key: KvKey, value: T, ttl: Option<KvTtl>) needs { Kv } fails { KvError } {
+    kv_put_text(binding, key, std.json.encode<T>(value), ttl)?
+}
+
+struct MemKvEntry {
+    value: Vec<u8>
+    expires_at_ns: Option<u64>
+}
+
+fn is_expired(entry: MemKvEntry, now_ns: u64) -> bool {
+    match entry.expires_at_ns {
+        .Some(exp) => now_ns >= exp,
+        .None => false,
+    }
+}
+
+/// Pure, clock-injected in-memory KV store shared by `Kv.Memory` and formal conformance tests.
+pub struct MemKvStore {
+    priv namespaces: Map<str, Map<str, MemKvEntry>>
+}
+
+pub fn MemKvStore.new() -> MemKvStore {
+    MemKvStore { namespaces: Map.new<str, Map<str, MemKvEntry>>() }
+}
+
+pub fn MemKvStore.get(mut st: MemKvStore, binding: str, key: KvKey, now_ns: u64) -> Option<Vec<u8>> {
+    let k = key.as_str()
+    match st.namespaces.lookup(binding) {
+        .Some(ns) => {
+            match ns.lookup(k) {
+                .Some(entry) => {
+                    if is_expired(entry, now_ns) {
+                        let _ = ns.remove(k)
+                        st.namespaces.insert(binding.clone(), ns)
+                        .None
+                    } else {
+                        .Some(entry.value.clone())
+                    }
+                }
+                .None => .None,
+            }
+        }
+        .None => .None,
+    }
+}
+
+pub fn MemKvStore.put(mut st: MemKvStore, binding: str, key: KvKey, value: Vec<u8>, ttl: Option<KvTtl>, now_ns: u64) fails { KvError } {
+    validate_kv_value_len(value.len())?
+    let expires_at_ns: Option<u64> = match ttl {
+        .Some(secs) => .Some(now_ns + secs * 1_000_000_000u64),
+        .None => .None,
+    }
+    let k = key.as_str()
+    let ns = match st.namespaces.lookup(binding) {
+        .Some(existing) => existing,
+        .None => Map.new<str, MemKvEntry>(),
+    }
+    ns.insert(k, MemKvEntry { value: value.clone(), expires_at_ns })
+    st.namespaces.insert(binding.clone(), ns)
+}
+
+pub fn MemKvStore.delete(mut st: MemKvStore, binding: str, key: KvKey) {
+    let k = key.as_str()
+    match st.namespaces.lookup(binding) {
+        .Some(ns) => {
+            let _ = ns.remove(k)
+            st.namespaces.insert(binding.clone(), ns)
+        }
+        .None => (),
+    }
+}
+
+pub fn MemKvStore.list_prefix(mut st: MemKvStore, binding: str, prefix: str, now_ns: u64) -> Vec<str> {
+    let found: Vec<str> = []
+    match st.namespaces.lookup(binding) {
+        .Some(ns) => {
+            let stale: Vec<str> = []
+            ns.for_each { k, entry =>
+                if is_expired(entry, now_ns) {
+                    stale.push(k.clone())
+                } else if k.starts_with(prefix) {
+                    found.push(k.clone())
+                }
+            }
+            for s in stale {
+                let _ = ns.remove(s)
+            }
+            if !stale.is_empty() {
+                st.namespaces.insert(binding.clone(), ns)
+            }
+        }
+        .None => (),
+    }
+    found.sort()
+    found
+}
+
+fn mem_kv_now_ns() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now()
+}
+
+/// Pure-Blood in-memory KV layer delegating to `MemKvStore` with `std.sys.Clock` timestamps.
+pub layer Kv.Memory: Kv needs { std.sys.Clock } {
+    let state: std.sync.Shared<std.sync.Mutex<MemKvStore>> = std.sync.Shared.new_mutex<MemKvStore>(MemKvStore.new())
+
+    fn get(binding: str, key: KvKey) -> Option<Vec<u8>> fails { KvError } {
+        let now = mem_kv_now_ns()
+        std.sync.Shared.with_mutex(state) { mut st =>
+            st.get(binding, key, now)
+        }
+    }
+
+    fn put(binding: str, key: KvKey, value: Vec<u8>, ttl: Option<KvTtl>) fails { KvError } {
+        let now = mem_kv_now_ns()
+        std.sync.Shared.with_mutex(state) { mut st =>
+            st.put(binding, key, value, ttl, now)?
+        }
+    }
+
+    fn delete(binding: str, key: KvKey) fails { KvError } {
+        std.sync.Shared.with_mutex(state) { mut st =>
+            st.delete(binding, key)
+        }
+    }
+
+    fn list_prefix(binding: str, prefix: str) -> Vec<str> fails { KvError } {
+        let now = mem_kv_now_ns()
+        std.sync.Shared.with_mutex(state) { mut st =>
+            st.list_prefix(binding, prefix, now)
+        }
+    }
+}

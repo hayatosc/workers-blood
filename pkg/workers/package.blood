@@ -1,0 +1,12 @@
+/// Pure-Blood Cloudflare Workers interfaces, HTTP/ABI primitives, refinement types,
+/// linear queue messages, and in-memory test layers (`namespace workers`).
+Package {
+    name: "workers"
+    version: "0.1.0"
+    src: "src"
+    caps: []
+    test_caps: [.Clock, .Env, .Stdio]
+    test_deps: [
+        Dep { name: "verify", source: .Blood, caps: [] }
+    ]
+}

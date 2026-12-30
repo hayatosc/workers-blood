@@ -1,0 +1,43 @@
+namespace http_api
+
+@derive(std.Json, Eq, Show)
+pub struct Greeting {
+    pub message: str
+    pub name: str
+}
+
+@derive(http.Api)
+pub service GreeterApi {
+    @http.get(path: "/hello/{name}")
+    fn greet(name: str) -> Greeting
+
+    @http.get(path: "/health")
+    fn health() -> str
+
+    @http.get(path: "/kv/{key}")
+    fn get_kv(key: str) -> str fails { std.NotFound, std.Malformed }
+}
+
+pub layer GreeterApi.Live: GreeterApi needs { workers.Env, workers.Kv } {
+    fn greet(name: str) -> Greeting {
+        let prefix = workers.Env.get("GREETING") ?? "Hello"
+        Greeting { message: "$prefix, $name!", name: name.clone() }
+    }
+
+    fn health() -> str {
+        "ok"
+    }
+
+    fn get_kv(key: str) -> str fails { std.NotFound, std.Malformed } {
+        let parsed = try { workers.KvKey.parse(key)? } catch { _ => fail std.Malformed { at: 0u64 } }
+        let val = try { workers.kv_get_text("KV", parsed)? } catch { _ => fail std.NotFound {} }
+        val ?? fail std.NotFound {}
+    }
+}
+
+/// Entry handler bridging `workers.Request` -> `@derive(http.Api)` -> `workers.Response`.
+pub fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers.Kv } {
+    provide { GreeterApi.Live, GreeterApi.Http.App } {
+        workers.http.handle_app(req)
+    }
+}

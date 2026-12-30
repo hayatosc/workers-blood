@@ -1,0 +1,39 @@
+import { cloudflareTest } from '@cloudflare/vitest-plugin'
+import { defineConfig } from 'vitest/config'
+
+export default defineConfig({
+  test: {
+    projects: [
+      {
+        test: {
+          name: 'js',
+          include: ['js/**/*.test.mjs'],
+        },
+      },
+      {
+        plugins: [
+          cloudflareTest({
+            remoteBindings: false,
+            config: './examples/hello-kv/cloudflare.config.ts',
+          }),
+        ],
+        test: {
+          name: 'hello-kv',
+          include: ['examples/hello-kv/**/*.test.mjs'],
+        },
+      },
+      {
+        plugins: [
+          cloudflareTest({
+            remoteBindings: false,
+            config: './examples/http-api/cloudflare.config.ts',
+          }),
+        ],
+        test: {
+          name: 'http-api',
+          include: ['examples/http-api/**/*.test.mjs'],
+        },
+      },
+    ],
+  },
+})

@@ -1,0 +1,16 @@
+/// Freestanding wasm32-unknown-unknown cdylib entry for `hello_kv`.
+Package {
+    name: "hello_kv.wasm"
+    src: "src"
+    entry: "hello_kv.wasm.wb_handle_fetch"
+    caps: []
+    deps: [
+        Dep { name: "hello_kv", caps: [] }
+        Dep { name: "workers", caps: [] }
+        Dep { name: "workers.host", allow_ffi: true, caps: [] }
+    ]
+    ffi: Ffi {
+        symbols: ["wb_*"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}

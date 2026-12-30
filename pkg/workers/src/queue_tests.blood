@@ -1,0 +1,141 @@
+namespace workers
+
+test "linear QueueMessage enforces explicit ack or retry" {
+    let m1 = QueueMessage.new<str>("msg-1", "payload-a")
+    assert m1.id == "msg-1"
+    assert m1.body == "payload-a"
+    assert QueueMessage.ack(move m1) == .Acked
+
+    let m2 = QueueMessage.new<str>("msg-2", "payload-b")
+    assert QueueMessage.retry(move m2, 30u64) == .Retried { delay_sec: 30u64 }
+}
+
+// ── Formal model checking & temporal liveness for Queue delivery lifecycle ───────────────────
+
+@derive(Copy, Eq, Hash, Show)
+enum QueueState {
+    Pending { attempts: u8 }
+    RetryWait { attempts: u8 }
+    Acked
+    DeadLettered
+}
+
+@derive(Copy, Eq, Hash, Show)
+enum QueueAction {
+    Ack
+    FailRetry
+    Redeliver
+    Idle
+}
+
+@derive(Copy, Eq, Show)
+enum QueuePred {
+    InFlight
+    Terminal
+}
+
+@derive(Copy, Eq, Show)
+enum QueueLaw {
+    DeliverProgress
+}
+
+struct QueueModel {
+    max_retries: u8 = 2u8
+    // Planted bug: allows unbounded retries instead of routing to DeadLettered.
+    bug_infinite_retry: bool = false
+}
+
+impl verify.Model<QueueState, QueueAction> for QueueModel {
+    fn init(_m: QueueModel, mut out: Vec<QueueState>) {
+        out.push(.Pending { attempts: 0u8 })
+    }
+
+    fn actions(_m: QueueModel, s: QueueState, mut out: Vec<QueueAction>) {
+        match s {
+            .Pending { .. } => {
+                out.push(.Ack)
+                out.push(.FailRetry)
+            }
+            .RetryWait { .. } => {
+                out.push(.Redeliver)
+            }
+            .Acked | .DeadLettered => {
+                out.push(.Idle)
+            }
+        }
+    }
+
+    fn step(m: QueueModel, s: QueueState, a: QueueAction) -> Option<QueueState> {
+        match (s, a) {
+            (.Pending { .. }, .Ack) => .Some(.Acked),
+            (.Pending { attempts }, .FailRetry) => {
+                if !m.bug_infinite_retry && attempts >= m.max_retries {
+                    .Some(.DeadLettered)
+                } else {
+                    let next = if attempts < m.max_retries { attempts + 1u8 } else { attempts }
+                    .Some(.RetryWait { attempts: next })
+                }
+            }
+            (.RetryWait { attempts }, .Redeliver) => .Some(.Pending { attempts }),
+            (.Acked, .Idle) => .Some(.Acked),
+            (.DeadLettered, .Idle) => .Some(.DeadLettered),
+            _ => .None,
+        }
+    }
+
+    fn check(m: QueueModel, s: QueueState, mut broken: Vec<verify.FailureId>) {
+        match s {
+            .Pending { attempts } | .RetryWait { attempts } => {
+                if attempts > m.max_retries {
+                    broken.push(verify.FailureId.invariant("attempts_within_limit", .Custom("attempts_within_limit")))
+                }
+            }
+            _ => (),
+        }
+    }
+}
+
+impl verify.Named<QueueAction> for QueueModel {
+    fn action_name(_m: QueueModel, a: QueueAction) -> str {
+        match a {
+            .Ack => "ack",
+            .FailRetry => "fail_retry",
+            .Redeliver => "redeliver",
+            .Idle => "idle",
+        }
+    }
+}
+
+impl verify.Temporal<QueueState, QueueAction, QueuePred, QueueLaw> for QueueModel {
+    fn holds(_m: QueueModel, p: QueuePred, s: QueueState) -> bool {
+        match p {
+            .InFlight => s is .Pending { .. } | .RetryWait { .. },
+            .Terminal => s is .Acked | .DeadLettered,
+        }
+    }
+
+    fn law(_m: QueueModel, a: QueueAction) -> Option<QueueLaw> {
+        match a {
+            .Ack | .FailRetry | .Redeliver => .Some(.DeliverProgress),
+            .Idle => .None,
+        }
+    }
+
+    fn properties(_m: QueueModel, mut props: Vec<verify.Property<QueuePred>>, mut fair: Vec<verify.Fairness<QueueLaw>>) {
+        // Every in-flight message either completes (Acked) or moves to DeadLettered under fairness.
+        props.push(.LeadsTo { trigger: .InFlight, response: .Terminal })
+        fair.push(.Weak { law: .DeliverProgress })
+    }
+}
+
+test "Queue lifecycle model satisfies LeadsTo(InFlight, Terminal) and catches infinite retry mutant" {
+    let sp = verify.spec<QueueModel, QueueState, QueueAction>(QueueModel {})
+    let space = sp.explore(.{ name: "queue_lifecycle", deadlock: true })
+    sp.liveness(space, .{ name: "queue_liveness" })
+
+    let bad_sp = verify.spec<QueueModel, QueueState, QueueAction>(QueueModel { bug_infinite_retry: true })
+    let bad_space = bad_sp.explore(.{ name: "queue_infinite_retry", deadlock: true })
+    let bad_live = bad_sp.try_liveness(bad_space, .{ name: "queue_mutant_liveness" })
+
+    verify.breaks("unbounded_retry_mutant", bad_live, kind: .Some(.Liveness)).assert_caught()
+}

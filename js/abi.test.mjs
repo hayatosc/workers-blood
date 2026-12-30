@@ -1,0 +1,130 @@
+import { readFile } from 'node:fs/promises'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { describe, expect, it } from 'vitest'
+import {
+  ABI_KIND_REQUEST,
+  ABI_KIND_RESPONSE,
+  ABI_MAGIC,
+  decodeResponse,
+  encodeRequest,
+} from './abi.mjs'
+
+const here = dirname(fileURLToPath(import.meta.url))
+
+function parseBloodConst(src, name) {
+  const re = new RegExp(`pub const ${name}:\\s*u\\d+\\s*=\\s*(0x[0-9a-fA-F_]+|\\d+)`)
+  const m = src.match(re)
+  if (!m) throw new Error(`Missing constant ${name} in abi.blood`)
+  return Number(m[1].replaceAll('_', ''))
+}
+
+function buildResponseBytes(status, headers = [], body = new Uint8Array(0), magic = ABI_MAGIC, kind = ABI_KIND_RESPONSE) {
+  const enc = new TextEncoder()
+  const parts = []
+  const header = new Uint8Array(11)
+  const hv = new DataView(header.buffer)
+  hv.setUint32(0, magic, true)
+  hv.setUint8(4, kind)
+  hv.setUint16(5, status, true)
+  hv.setUint32(7, headers.length, true)
+  parts.push(header)
+
+  for (const [k, v] of headers) {
+    const kb = enc.encode(k)
+    const vb = enc.encode(v)
+    const kl = new Uint8Array(4)
+    new DataView(kl.buffer).setUint32(0, kb.byteLength, true)
+    const vl = new Uint8Array(4)
+    new DataView(vl.buffer).setUint32(0, vb.byteLength, true)
+    parts.push(kl, kb, vl, vb)
+  }
+
+  const bl = new Uint8Array(4)
+  new DataView(bl.buffer).setUint32(0, body.byteLength, true)
+  parts.push(bl, body)
+
+  const total = parts.reduce((n, p) => n + p.byteLength, 0)
+  const out = new Uint8Array(total)
+  let off = 0
+  for (const p of parts) {
+    out.set(p, off)
+    off += p.byteLength
+  }
+  return out
+}
+
+describe('WKB1 ABI contract', () => {
+  it('stays in sync with pkg/workers/src/abi.blood constants', async () => {
+    const src = await readFile(resolve(here, '../pkg/workers/src/abi.blood'), 'utf8')
+    expect(ABI_MAGIC).toBe(parseBloodConst(src, 'ABI_MAGIC'))
+    expect(ABI_KIND_REQUEST).toBe(parseBloodConst(src, 'ABI_KIND_REQUEST'))
+    expect(ABI_KIND_RESPONSE).toBe(parseBloodConst(src, 'ABI_KIND_RESPONSE'))
+  })
+
+  it('encodes Request fields in little-endian WKB1 layout', async () => {
+    const req = new Request('https://example.com/kv/foo?ttl=60', {
+      method: 'PUT',
+      headers: { 'x-custom': 'val' },
+      body: 'hello',
+    })
+    const bytes = await encodeRequest(req)
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    const dec = new TextDecoder()
+
+    let pos = 0
+    expect(view.getUint32(pos, true)).toBe(ABI_MAGIC)
+    pos += 4
+    expect(view.getUint8(pos)).toBe(ABI_KIND_REQUEST)
+    pos += 1
+
+    const readStr = () => {
+      const len = view.getUint32(pos, true)
+      pos += 4
+      const s = dec.decode(bytes.subarray(pos, pos + len))
+      pos += len
+      return s
+    }
+
+    expect(readStr()).toBe('PUT')
+    expect(readStr()).toBe('https://example.com/kv/foo?ttl=60')
+    expect(readStr()).toBe('/kv/foo')
+    expect(readStr()).toBe('?ttl=60')
+
+    const headerCount = view.getUint32(pos, true)
+    pos += 4
+    const headers = {}
+    for (let i = 0; i < headerCount; i++) {
+      headers[readStr()] = readStr()
+    }
+    expect(headers['x-custom']).toBe('val')
+    expect(readStr()).toBe('hello')
+    expect(pos).toBe(bytes.byteLength)
+  })
+
+  it('decodes Response including binary bodies and null-body statuses (204, 304)', async () => {
+    const rawBody = new Uint8Array([0, 1, 2, 255])
+    const res = decodeResponse(buildResponseBytes(201, [['x-one', 'a'], ['x-one', 'b']], rawBody))
+    expect(res.status).toBe(201)
+    expect(res.headers.get('x-one')).toBe('a, b')
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(rawBody)
+
+    expect(decodeResponse(buildResponseBytes(204, [], new Uint8Array([1, 2]))).body).toBeNull()
+    expect(decodeResponse(buildResponseBytes(304, [], new Uint8Array([1]))).body).toBeNull()
+  })
+
+  it('rejects bad magic, bad kind, invalid status, truncated frames, and trailing bytes', () => {
+    expect(() => decodeResponse(buildResponseBytes(200, [], new Uint8Array(0), 0x12345678))).toThrow(/bad magic/)
+    expect(() => decodeResponse(buildResponseBytes(200, [], new Uint8Array(0), ABI_MAGIC, 9))).toThrow(/bad kind/)
+    expect(() => decodeResponse(buildResponseBytes(99))).toThrow(/invalid HTTP status/)
+    expect(() => decodeResponse(buildResponseBytes(600))).toThrow(/invalid HTTP status/)
+
+    const valid = buildResponseBytes(200, [], new TextEncoder().encode('ok'))
+    expect(() => decodeResponse(valid.subarray(0, valid.byteLength - 1))).toThrow(/truncated/)
+
+    const withTrailing = new Uint8Array(valid.byteLength + 1)
+    withTrailing.set(valid)
+    withTrailing[valid.byteLength] = 0x42
+    expect(() => decodeResponse(withTrailing)).toThrow(/trailing bytes/)
+  })
+})

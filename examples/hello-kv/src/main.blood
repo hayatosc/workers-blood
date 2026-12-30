@@ -1,0 +1,102 @@
+namespace hello_kv
+
+@derive(std.Json, Eq, Show)
+pub struct WelcomeResponse {
+    pub message: str
+    pub runtime: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct KeyListResponse {
+    pub keys: Vec<str>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct StoredResponse {
+    pub key: str
+    pub status: str
+}
+
+fn parse_ttl_param(req: workers.Request) -> Option<workers.KvTtl> fails { workers.KvError } {
+    match req.query_param("ttl") {
+        .Some(raw) => {
+            let n = try {
+                std.num.parse_u64(raw)?
+            } catch {
+                _ => fail workers.KvError.InvalidTtl { ttl: 0u64 }
+            }
+            match workers.KvTtl.check(n) {
+                .Some(ttl) => .Some(ttl),
+                .None => fail workers.KvError.InvalidTtl { ttl: n },
+            }
+        }
+        .None => .None,
+    }
+}
+
+fn handle_kv_item(req: workers.Request, raw_key: str) -> workers.Response needs { workers.Kv } {
+    let key = try {
+        workers.KvKey.parse(raw_key)?
+    } catch {
+        e => return workers.Response.bad_request("$e")
+    }
+    match req.method {
+        .Get => {
+            try {
+                match workers.Kv.get("KV", key)? {
+                    .Some(bytes) => workers.Response.bytes(workers.status_ok(), "application/octet-stream", bytes),
+                    .None => workers.Response.not_found("key not found"),
+                }
+            } catch {
+                e => workers.Response.internal_error("kv get failed: $e")
+            }
+        }
+        .Put => {
+            try {
+                let ttl = parse_ttl_param(req)?
+                workers.Kv.put("KV", key, req.body.clone(), ttl)?
+                workers.Response.json(workers.status_created(), StoredResponse { key: key.as_str(), status: "stored" })
+            } catch {
+                workers.KvError.InvalidTtl { ttl } => workers.Response.bad_request("invalid ttl: $ttl (minimum 60s)"),
+                e => workers.Response.internal_error("kv put failed: $e"),
+            }
+        }
+        .Delete => {
+            try {
+                workers.Kv.delete("KV", key)?
+                workers.Response.no_content()
+            } catch {
+                e => workers.Response.internal_error("kv delete failed: $e")
+            }
+        }
+        _ => workers.Response.method_not_allowed(),
+    }
+}
+
+/// Pure Blood HTTP handler — declares only the capabilities it uses (`Env`, `Kv`).
+pub fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers.Kv } {
+    if req.path == "/" {
+        if !(req.method is .Get) { return workers.Response.method_not_allowed() }
+        let msg = workers.Env.get("GREETING") ?? "Hello from workers-blood!"
+        return workers.Response.json(workers.status_ok(), WelcomeResponse { message: msg, runtime: "blood-wasm32" })
+    }
+    if req.path == "/health" {
+        if !(req.method is .Get) { return workers.Response.method_not_allowed() }
+        return workers.Response.ok_text("ok")
+    }
+    if req.path == "/kv" {
+        if !(req.method is .Get) { return workers.Response.method_not_allowed() }
+        let prefix = req.query_param("prefix") ?? ""
+        return try {
+            let keys = workers.Kv.list_prefix("KV", prefix)?
+            workers.Response.json(workers.status_ok(), KeyListResponse { keys })
+        } catch {
+            e => workers.Response.internal_error("kv list failed: $e")
+        }
+    }
+    if req.path.starts_with("/kv/") {
+        let raw_key = req.path[4..req.path.len()].clone()
+        return handle_kv_item(req, raw_key)
+    }
+    workers.Response.not_found("route not found")
+}

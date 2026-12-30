@@ -1,0 +1,31 @@
+/// Linear Queue message type enforcing explicit ack/retry disposition at compile time.
+///
+/// Because `QueueMessage<T>` is `linear`, any handler that forgets to call `ack` or `retry`
+/// (or drops the message on an error path) is rejected with `linear_not_consumed`.
+namespace workers
+
+@derive(Copy, Eq, Show)
+pub enum QueueDisposition {
+    Acked
+    Retried { delay_sec: u64 }
+}
+
+pub linear struct QueueMessage<T> {
+    pub id: str
+    pub body: T
+    priv _sealed: u8
+}
+
+pub fn QueueMessage.new<T>(id: str, move body: T) -> QueueMessage<T> {
+    QueueMessage { id: id.clone(), body, _sealed: 0u8 }
+}
+
+pub fn QueueMessage.ack<T>(move msg: QueueMessage<T>) -> QueueDisposition {
+    let QueueMessage { id: _, body: _, _sealed: _ } = msg
+    .Acked
+}
+
+pub fn QueueMessage.retry<T>(move msg: QueueMessage<T>, delay_sec: u64) -> QueueDisposition {
+    let QueueMessage { id: _, body: _, _sealed: _ } = msg
+    .Retried { delay_sec }
+}

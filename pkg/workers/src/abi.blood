@@ -1,0 +1,182 @@
+/// Deterministic little-endian binary wire protocol shared with `js/abi.mjs`.
+///
+/// Layout:
+///   Request:
+///     magic:   u32 LE (`0x31424B57` = "WKB1")
+///     kind:    u8     (1 = Request)
+///     method:  len_str (u32 LE len + UTF-8 bytes)
+///     url:     len_str
+///     path:    len_str
+///     query:   len_str
+///     headers: u32 LE count + count * (len_str name, len_str value)
+///     body:    u32 LE len + raw bytes
+///
+///   Response:
+///     magic:   u32 LE (`0x31424B57` = "WKB1")
+///     kind:    u8     (2 = Response)
+///     status:  u16 LE (100..=599)
+///     headers: u32 LE count + count * (len_str name, len_str value)
+///     body:    u32 LE len + raw bytes
+namespace workers
+
+pub const ABI_MAGIC: u32 = 0x3142_4B57u32
+pub const ABI_KIND_REQUEST: u8 = 1u8
+pub const ABI_KIND_RESPONSE: u8 = 2u8
+
+@derive(Eq, Show)
+pub enum AbiError {
+    BadMagic { got: u32 }
+    BadKind { got: u8 }
+    BadStatus { status: u16 }
+    Truncated { offset: u64, needed: u64 }
+    TrailingBytes { remaining: u64 }
+    InvalidUtf8 { offset: u64 }
+    LengthOverflow
+}
+
+struct WireReader {
+    pos: u64
+}
+
+fn read_u8(data: [u8], mut r: WireReader) -> u8 fails { AbiError } requires r.pos <= data.len() ensures { _ => r.pos <= data.len() } {
+    if r.pos + 1 > data.len() {
+        fail .Truncated { offset: r.pos, needed: 1 }
+    }
+    let b = data[r.pos]
+    r.pos += 1
+    b
+}
+
+fn read_u16_le(data: [u8], mut r: WireReader) -> u16 fails { AbiError } requires r.pos <= data.len() ensures { _ => r.pos <= data.len() } {
+    if r.pos + 2 > data.len() {
+        fail .Truncated { offset: r.pos, needed: 2 }
+    }
+    let b0 = data[r.pos].to_u16()
+    let b1 = data[r.pos + 1].to_u16()
+    r.pos += 2
+    b0 | (b1 << 8u16)
+}
+
+fn read_u32_le(data: [u8], mut r: WireReader) -> u32 fails { AbiError } requires r.pos <= data.len() ensures { _ => r.pos <= data.len() } {
+    if r.pos + 4 > data.len() {
+        fail .Truncated { offset: r.pos, needed: 4 }
+    }
+    let b0 = data[r.pos].to_u32()
+    let b1 = data[r.pos + 1].to_u32()
+    let b2 = data[r.pos + 2].to_u32()
+    let b3 = data[r.pos + 3].to_u32()
+    r.pos += 4
+    b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32)
+}
+
+fn read_bytes(data: [u8], mut r: WireReader) -> Vec<u8> fails { AbiError } requires r.pos <= data.len() ensures { _ => r.pos <= data.len() } {
+    let n = read_u32_le(data, mut r)?.to_u64()
+    if n > data.len() - r.pos {
+        fail .Truncated { offset: r.pos, needed: n }
+    }
+    let out = data[r.pos..(r.pos + n)].to_vec()
+    r.pos += n
+    out
+}
+
+fn read_str(data: [u8], mut r: WireReader) -> str fails { AbiError } {
+    let start = r.pos
+    let bytes = read_bytes(data, mut r)?
+    try {
+        std.text.from_utf8(bytes)?
+    } catch {
+        Malformed { at } => fail .InvalidUtf8 { offset: start + 4 + at }
+    }
+}
+
+fn write_bytes(mut buf: std.bytes.Bytes, bytes: [u8]) {
+    let n = bytes.len().to_u32()
+    buf.push_u32_le(n)
+    buf.push_bytes(bytes)
+}
+
+fn write_str(mut buf: std.bytes.Bytes, s: str) {
+    let b = std.bytes.of_str(s)
+    write_bytes(mut buf, b.view_of())
+}
+
+fn write_headers(mut buf: std.bytes.Bytes, headers: Headers) {
+    let list = headers.entries()
+    buf.push_u32_le(list.len().to_u32())
+    for pair in list {
+        write_str(mut buf, pair.0)
+        write_str(mut buf, pair.1)
+    }
+}
+
+fn read_headers(data: [u8], mut r: WireReader) -> Headers fails { AbiError } {
+    let count = read_u32_le(data, mut r)?.to_u64()
+    let headers = Headers.new()
+    for _i in 0..count {
+        let name = read_str(data, mut r)?
+        let value = read_str(data, mut r)?
+        headers.append(name, value)
+    }
+    headers
+}
+
+pub fn encode_request(req: Request) -> Vec<u8> {
+    let buf = std.bytes.Bytes.new()
+    buf.push_u32_le(ABI_MAGIC)
+    buf.push_byte(ABI_KIND_REQUEST)
+    write_str(mut buf, Method.as_str(req.method))
+    write_str(mut buf, req.url)
+    write_str(mut buf, req.path)
+    write_str(mut buf, req.query)
+    write_headers(mut buf, req.headers)
+    write_bytes(mut buf, req.body.view_of())
+    std.bytes.Bytes.into_vec(move buf)
+}
+
+pub fn decode_request(data: [u8]) -> Request fails { AbiError } {
+    let r = WireReader { pos: 0 }
+    let magic = read_u32_le(data, mut r)?
+    if magic != ABI_MAGIC { fail .BadMagic { got: magic } }
+    let kind = read_u8(data, mut r)?
+    if kind != ABI_KIND_REQUEST { fail .BadKind { got: kind } }
+    let method = Method.parse(read_str(data, mut r)?)
+    let url = read_str(data, mut r)?
+    let path = read_str(data, mut r)?
+    let query = read_str(data, mut r)?
+    let headers = read_headers(data, mut r)?
+    let body = read_bytes(data, mut r)?
+    if r.pos != data.len() {
+        fail .TrailingBytes { remaining: data.len() - r.pos }
+    }
+    Request { method, url, path, query, headers, body }
+}
+
+pub fn encode_response(resp: Response) -> Vec<u8> {
+    let buf = std.bytes.Bytes.new()
+    buf.push_u32_le(ABI_MAGIC)
+    buf.push_byte(ABI_KIND_RESPONSE)
+    let st: u16 = resp.status
+    buf.push_u16_le(st)
+    write_headers(mut buf, resp.headers)
+    write_bytes(mut buf, resp.body.view_of())
+    std.bytes.Bytes.into_vec(move buf)
+}
+
+pub fn decode_response(data: [u8]) -> Response fails { AbiError } {
+    let r = WireReader { pos: 0 }
+    let magic = read_u32_le(data, mut r)?
+    if magic != ABI_MAGIC { fail .BadMagic { got: magic } }
+    let kind = read_u8(data, mut r)?
+    if kind != ABI_KIND_RESPONSE { fail .BadKind { got: kind } }
+    let raw_status = read_u16_le(data, mut r)?
+    let status = match StatusCode.check(raw_status) {
+        .Some(s) => s,
+        .None => fail .BadStatus { status: raw_status },
+    }
+    let headers = read_headers(data, mut r)?
+    let body = read_bytes(data, mut r)?
+    if r.pos != data.len() {
+        fail .TrailingBytes { remaining: data.len() - r.pos }
+    }
+    Response { status, headers, body }
+}

@@ -1,0 +1,87 @@
+/// JSPI host layer implementing `workers.Kv`.
+namespace workers.host
+
+fn decode_host_buffer(rc: i32, binding: str) -> Vec<u8> fails { workers.KvError } {
+    if rc == -2 { fail .BindingNotFound { binding: binding.clone() } }
+    fail .HostFailure { code: rc }
+}
+
+fn decode_key_list(data: [u8]) -> Vec<str> fails { workers.KvError } {
+    let out: Vec<str> = []
+    if data.len() == 0 { return out }
+    let s = try { std.text.from_utf8_slice(data)? } catch { Malformed { .. } => fail .MalformedUtf8 }
+    for line in s.lines() {
+        if !line.is_empty() {
+            out.push(line.clone())
+        }
+    }
+    out
+}
+
+pub layer KvHost: workers.Kv needs { Host } {
+    fn get(binding: str, key: workers.KvKey) -> Option<Vec<u8>> fails { workers.KvError } {
+        let ns = std.bytes.of_str(binding)
+        let k = std.bytes.of_str(key.as_str())
+        let buf: Vec<u8> = Vec.filled<u8>(1024, 0u8)
+        let rc = Host.kv_get(ns.view_of(), k.view_of(), mut buf.items.slice_mut(0, buf.len()))
+        if rc == -1 { return .None }
+        if rc >= 0 {
+            return .Some(buf.view_of()[0..rc.to_u64()].to_vec())
+        }
+        if rc < -2 {
+            let needed = (0 - (rc + 3)).to_u64()
+            let big: Vec<u8> = Vec.filled<u8>(needed, 0u8)
+            let rc2 = Host.kv_get(ns.view_of(), k.view_of(), mut big.items.slice_mut(0, big.len()))
+            if rc2 == -1 { return .None }
+            if rc2 >= 0 {
+                return .Some(big.view_of()[0..rc2.to_u64()].to_vec())
+            }
+            let _ = decode_host_buffer(rc2, binding)?
+        }
+        let _ = decode_host_buffer(rc, binding)?
+        .None
+    }
+
+    fn put(binding: str, key: workers.KvKey, value: Vec<u8>, ttl: Option<workers.KvTtl>) fails { workers.KvError } {
+        let ns = std.bytes.of_str(binding)
+        let k = std.bytes.of_str(key.as_str())
+        let ttl_sec: u64 = match ttl {
+            .Some(t) => t,
+            .None => 0u64,
+        }
+        let rc = Host.kv_put(ns.view_of(), k.view_of(), value.view_of(), ttl_sec)
+        if rc < 0 {
+            let _ = decode_host_buffer(rc, binding)?
+        }
+    }
+
+    fn delete(binding: str, key: workers.KvKey) fails { workers.KvError } {
+        let ns = std.bytes.of_str(binding)
+        let k = std.bytes.of_str(key.as_str())
+        let rc = Host.kv_delete(ns.view_of(), k.view_of())
+        if rc < 0 {
+            let _ = decode_host_buffer(rc, binding)?
+        }
+    }
+
+    fn list_prefix(binding: str, prefix: str) -> Vec<str> fails { workers.KvError } {
+        let ns = std.bytes.of_str(binding)
+        let p = std.bytes.of_str(prefix)
+        let buf: Vec<u8> = Vec.filled<u8>(1024, 0u8)
+        let rc = Host.kv_list(ns.view_of(), p.view_of(), mut buf.items.slice_mut(0, buf.len()))
+        if rc >= 0 {
+            return decode_key_list(buf.view_of()[0..rc.to_u64()])?
+        }
+        if rc < -2 {
+            let needed = (0 - (rc + 3)).to_u64()
+            let big: Vec<u8> = Vec.filled<u8>(needed, 0u8)
+            let rc2 = Host.kv_list(ns.view_of(), p.view_of(), mut big.items.slice_mut(0, big.len()))
+            if rc2 >= 0 {
+                return decode_key_list(big.view_of()[0..rc2.to_u64()])?
+            }
+            let _ = decode_host_buffer(rc2, binding)?
+        }
+        let _ = decode_host_buffer(rc, binding)?
+        []
+    }
+}

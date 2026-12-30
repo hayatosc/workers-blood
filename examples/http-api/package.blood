@@ -1,0 +1,12 @@
+/// Example Cloudflare Worker written with Blood's official `@derive(http.Api)` via `workers.http`.
+Package {
+    name: "http_api"
+    src: "src"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    test_caps: [.Clock, .Env, .Stdio]
+    deps: [
+        Dep { name: "workers", caps: [] }
+        Dep { name: "workers.http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

@@ -1,0 +1,10 @@
+{
+  "name": "workers-blood-hello-kv",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "mkdir -p dist && blood build hello_kv.wasm.wb_handle_fetch --target wasm32-unknown-unknown --emit cdylib -o dist/app.wasm",
+    "dev": "bun run build && bunx cf dev",
+    "deploy": "bun run build && bunx cf deploy"
+  }
+}

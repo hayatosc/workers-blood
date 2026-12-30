@@ -1,0 +1,330 @@
+/// Pure-Blood HTTP primitives (`Method`, `StatusCode`, `Headers`, `Request`, `Response`).
+///
+/// Headers are stored in `std.SecureMap` (SipHash-1-3) so untrusted client header names
+/// cannot trigger HashDoS degradation.
+namespace workers
+
+@derive(Eq, Show)
+pub enum Method {
+    Get
+    Post
+    Put
+    Patch
+    Delete
+    Head
+    Options
+    Custom { name: str }
+}
+
+pub fn Method.parse(raw: str) -> Method {
+    match raw {
+        "GET" => .Get,
+        "POST" => .Post,
+        "PUT" => .Put,
+        "PATCH" => .Patch,
+        "DELETE" => .Delete,
+        "HEAD" => .Head,
+        "OPTIONS" => .Options,
+        other => .Custom { name: other.clone() },
+    }
+}
+
+pub fn Method.as_str(m: Method) -> str {
+    match m {
+        .Get => "GET",
+        .Post => "POST",
+        .Put => "PUT",
+        .Patch => "PATCH",
+        .Delete => "DELETE",
+        .Head => "HEAD",
+        .Options => "OPTIONS",
+        .Custom { name } => name.clone(),
+    }
+}
+
+/// Valid HTTP status code constrained by refinement type (`100..=599`).
+pub type StatusCode = u16 where self >= 100u16 && self <= 599u16
+
+pub fn status_ok() -> StatusCode { 200u16 }
+pub fn status_created() -> StatusCode { 201u16 }
+pub fn status_no_content() -> StatusCode { 204u16 }
+pub fn status_bad_request() -> StatusCode { 400u16 }
+pub fn status_not_found() -> StatusCode { 404u16 }
+pub fn status_method_not_allowed() -> StatusCode { 405u16 }
+pub fn status_internal_error() -> StatusCode { 500u16 }
+
+pub const HEADER_NAME_MAX_BYTES: u64 = 256u64
+
+@derive(Copy, Eq, Show)
+pub enum HeaderError {
+    EmptyName
+    NameTooLong { len: u64 }
+    InvalidNameByte { byte: u8 }
+    InvalidValueByte { byte: u8 }
+}
+
+/// RFC 9110 §5.6.2 `tchar` check for HTTP header field names.
+pub fn is_header_tchar(b: u8) -> bool {
+    if b >= 'a' && b <= 'z' { return true }
+    if b >= 'A' && b <= 'Z' { return true }
+    if b >= '0' && b <= '9' { return true }
+    match b {
+        '!' | '#' | '$' | '%' | '&' | '\'' | '*' | '+' | '-' | '.' | '^' | '_' | '`' | '|' | '~' => true,
+        _ => false,
+    }
+}
+
+/// Rejects NUL and CR/LF bytes that could cause header injection or C-string truncation.
+pub fn is_valid_header_value_byte(b: u8) -> bool {
+    b != 0u8 && b != '\r' && b != '\n'
+}
+
+/// Validated, ASCII-lowercased RFC 9110 HTTP header name (`1..=256` `tchar` bytes).
+@derive(Eq, Show)
+pub struct HeaderName {
+    priv raw: str
+}
+
+pub fn HeaderName.parse(s: str) -> HeaderName fails { HeaderError } ensures { h => h.raw.len() >= 1 && h.raw.len() <= HEADER_NAME_MAX_BYTES } {
+    let n = s.len()
+    if n == 0u64 {
+        fail .EmptyName
+    }
+    if n > HEADER_NAME_MAX_BYTES {
+        fail .NameTooLong { len: n }
+    }
+    for i in 0..n {
+        let b = s.byte(i)
+        if !is_header_tchar(b) {
+            fail .InvalidNameByte { byte: b }
+        }
+    }
+    HeaderName { raw: std.text.ascii_lower_str(s) }
+}
+
+pub fn HeaderName.as_str(h: HeaderName) -> str {
+    h.raw.clone()
+}
+
+/// Validated HTTP header value containing no NUL, CR, or LF bytes.
+@derive(Eq, Show)
+pub struct HeaderValue {
+    priv raw: str
+}
+
+pub fn HeaderValue.parse(s: str) -> HeaderValue fails { HeaderError } {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !is_valid_header_value_byte(b) {
+            fail .InvalidValueByte { byte: b }
+        }
+    }
+    HeaderValue { raw: s.clone() }
+}
+
+pub fn HeaderValue.as_str(v: HeaderValue) -> str {
+    v.raw.clone()
+}
+
+/// HashDoS-safe HTTP header multimap with ASCII-lowercased keys.
+pub struct Headers {
+    priv items: std.SecureMap<str, Vec<str>>
+}
+
+const DEFAULT_HEADER_SIP_KEY: [u8; 16] = [
+    0x57u8, 0x4bu8, 0x42u8, 0x31u8, 0x9eu8, 0x37u8, 0x79u8, 0xb9u8,
+    0x7fu8, 0x4au8, 0x7cu8, 0x15u8, 0x24u8, 0x3fu8, 0x6au8, 0x88u8,
+]
+
+pub fn Headers.new() -> Headers {
+    Headers.new_with_key(std.crypto.SipKey.from_bytes(DEFAULT_HEADER_SIP_KEY))
+}
+
+/// Builds a `Headers` map keyed with a caller-supplied 128-bit SipHash key (e.g. from CSPRNG).
+pub fn Headers.new_with_key(key: std.crypto.SipKey) -> Headers {
+    Headers { items: std.SecureMap.with_key<str, Vec<str>>(key) }
+}
+
+pub fn Headers.set_validated(mut h: Headers, name: HeaderName, value: HeaderValue) {
+    h.items.insert(name.as_str(), [value.as_str()])
+}
+
+pub fn Headers.append_validated(mut h: Headers, name: HeaderName, value: HeaderValue) {
+    let key = name.as_str()
+    let vals = match h.items.get_cloned(key) {
+        .Some(existing) => existing,
+        .None => [],
+    }
+    vals.push(value.as_str())
+    h.items.insert(key, vals)
+}
+
+pub fn Headers.try_set(mut h: Headers, name: str, value: str) fails { HeaderError } {
+    let n = HeaderName.parse(name)?
+    let v = HeaderValue.parse(value)?
+    h.set_validated(n, v)
+}
+
+pub fn Headers.try_append(mut h: Headers, name: str, value: str) fails { HeaderError } {
+    let n = HeaderName.parse(name)?
+    let v = HeaderValue.parse(value)?
+    h.append_validated(n, v)
+}
+
+pub fn Headers.set(mut h: Headers, name: str, value: str) {
+    let key = std.text.ascii_lower_str(name)
+    h.items.insert(key, [value.clone()])
+}
+
+pub fn Headers.append(mut h: Headers, name: str, value: str) {
+    let key = std.text.ascii_lower_str(name)
+    let vals = match h.items.get_cloned(key) {
+        .Some(existing) => existing,
+        .None => [],
+    }
+    vals.push(value.clone())
+    h.items.insert(key, vals)
+}
+
+pub fn Headers.get(h: Headers, name: str) -> Option<str> {
+    let key = std.text.ascii_lower_str(name)
+    match h.items.get_cloned(key) {
+        .Some(vals) => {
+            if vals.len() > 0 { .Some(vals[0].clone()) } else { .None }
+        }
+        .None => .None,
+    }
+}
+
+pub fn Headers.get_all(h: Headers, name: str) -> Vec<str> {
+    let key = std.text.ascii_lower_str(name)
+    match h.items.get_cloned(key) {
+        .Some(vals) => vals,
+        .None => [],
+    }
+}
+
+pub fn Headers.entries(h: Headers) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    h.items.for_each { k, vals =>
+        for v in vals {
+            out.push((k.clone(), v.clone()))
+        }
+    }
+    out
+}
+
+pub fn Headers.len(h: Headers) -> u64 {
+    let count: u64 = 0
+    h.items.for_each { _k, vals =>
+        count += vals.len()
+    }
+    count
+}
+
+pub struct Request {
+    pub method: Method
+    pub url: str
+    pub path: str
+    pub query: str
+    pub headers: Headers
+    pub body: Vec<u8>
+}
+
+pub fn Request.text(req: Request) -> str fails { std.Malformed } {
+    std.text.from_utf8_slice(req.body.view_of())?
+}
+
+pub fn Request.json<T: std.Json>(req: Request) -> T fails { std.Malformed, std.json.Bad } {
+    let s = req.text()?
+    std.json.decode<T>(s)?
+}
+
+pub fn Request.header(req: Request, name: str) -> Option<str> {
+    req.headers.get(name)
+}
+
+/// Returns the first matching query parameter value without percent-decoding.
+/// Handles both `"k=v&..."` and `"?k=v&..."` query strings.
+pub fn Request.query_param(req: Request, key: str) -> Option<str> {
+    let q = if req.query.starts_with("?") {
+        req.query[1..req.query.len()].clone()
+    } else {
+        req.query.clone()
+    }
+    if q.is_empty() { return .None }
+    for pair in q.split("&") {
+        if pair.is_empty() { continue }
+        try {
+            let eq = pair.find("=")?
+            let k = pair[0..eq].clone()
+            if k == key {
+                return .Some(pair[(eq + 1)..pair.len()].clone())
+            }
+        } catch {
+            NotFound => {
+                if pair == key { return .Some("") }
+            }
+        }
+    }
+    .None
+}
+
+pub struct Response {
+    pub status: StatusCode
+    pub headers: Headers
+    pub body: Vec<u8>
+}
+
+pub fn Response.new(status: StatusCode, headers: Headers, move body: Vec<u8>) -> Response {
+    Response { status, headers: headers.clone(), body }
+}
+
+pub fn Response.bytes(status: StatusCode, content_type: str, move body: Vec<u8>) -> Response {
+    let h = Headers.new()
+    h.set("content-type", content_type)
+    Response { status, headers: h, body }
+}
+
+pub fn Response.text(status: StatusCode, body: str) -> Response {
+    let h = Headers.new()
+    h.set("content-type", "text/plain; charset=utf-8")
+    Response { status, headers: h, body: std.bytes.of_str(body) }
+}
+
+pub fn Response.ok_text(body: str) -> Response {
+    Response.text(status_ok(), body)
+}
+
+pub fn Response.no_content() -> Response {
+    Response { status: status_no_content(), headers: Headers.new(), body: [] }
+}
+
+pub fn Response.json<T: std.Json>(status: StatusCode, value: T) -> Response {
+    let encoded = std.json.encode<T>(value)
+    let h = Headers.new()
+    h.set("content-type", "application/json; charset=utf-8")
+    Response { status, headers: h, body: std.bytes.of_str(encoded) }
+}
+
+pub fn Response.bad_request(msg: str) -> Response {
+    Response.text(status_bad_request(), msg)
+}
+
+pub fn Response.not_found(msg: str) -> Response {
+    Response.text(status_not_found(), msg)
+}
+
+pub fn Response.method_not_allowed() -> Response {
+    Response.text(status_method_not_allowed(), "method not allowed")
+}
+
+pub fn Response.internal_error(msg: str) -> Response {
+    Response.text(status_internal_error(), msg)
+}
+
+pub fn Response.with_header(move resp: Response, name: str, value: str) -> Response {
+    let h = resp.headers.clone()
+    h.set(name, value)
+    Response { status: resp.status, headers: h, body: resp.body }
+}

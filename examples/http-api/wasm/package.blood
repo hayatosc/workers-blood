@@ -1,0 +1,16 @@
+/// Freestanding wasm32-unknown-unknown cdylib entry for `http_api`.
+Package {
+    name: "http_api.wasm"
+    src: "src"
+    entry: "http_api.wasm.wb_handle_fetch"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    deps: [
+        Dep { name: "http_api", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "workers", caps: [] }
+        Dep { name: "workers.host", allow_ffi: true, caps: [] }
+    ]
+    ffi: Ffi {
+        symbols: ["wb_*"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}

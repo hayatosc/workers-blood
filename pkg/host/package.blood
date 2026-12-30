@@ -1,0 +1,13 @@
+/// JSPI WebAssembly host bindings for `workers` (`namespace workers.host`).
+Package {
+    name: "workers.host"
+    version: "0.1.0"
+    src: "src"
+    caps: []
+    deps: [
+        Dep { name: "workers", caps: [] }
+    ]
+    ffi: Ffi {
+        symbols: ["wb_*"]
+    }
+}

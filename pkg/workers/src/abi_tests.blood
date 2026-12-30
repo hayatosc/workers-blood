@@ -1,0 +1,161 @@
+namespace workers
+
+fn draw_method(mut t: std.Tape) -> Method {
+    match t.pick(8) {
+        0 => .Get,
+        1 => .Post,
+        2 => .Put,
+        3 => .Patch,
+        4 => .Delete,
+        5 => .Head,
+        6 => .Options,
+        _ => .Custom { name: "PURGE" },
+    }
+}
+
+test "abi request round-trips under property testing" {
+    verify.property(seed: 101, trials: 120) { mut t =>
+        let method = draw_method(mut t)
+        let path_suffix = t.ascii(24)
+        let path = "/$path_suffix"
+        let qk = t.ascii(8)
+        let qv = t.ascii(8)
+        let query = if qk.is_empty() { "" } else { "?$qk=$qv" }
+        let url = "https://example.com$path$query"
+        let headers = Headers.new()
+        let hcount = t.pick(4)
+        for i in 0..hcount {
+            let v = t.ascii(16)
+            headers.append("X-Test-$i", v)
+        }
+        let body = t.bytes(64)
+        let req = Request { method, url: url.clone(), path: path.clone(), query: query.clone(), headers, body: body.clone() }
+        let encoded = encode_request(req)
+        let decoded = try { decode_request(encoded.view_of())? } catch { _ => return false }
+        let ok_method = Method.as_str(decoded.method) == Method.as_str(req.method)
+        let ok_fields = decoded.url == url && decoded.path == path && decoded.query == query
+        let ok_body = decoded.body == body
+        let ok_hcount = decoded.headers.len() == hcount
+        ok_method && ok_fields && ok_body && ok_hcount
+    }
+}
+
+test "abi response round-trips under property testing" {
+    verify.property(seed: 202, trials: 120) { mut t =>
+        let raw_status = t.uint_span(100, 599).to_u16()
+        let status = match StatusCode.check(raw_status) {
+            .Some(s) => s,
+            .None => return false,
+        }
+        let headers = Headers.new()
+        let hcount = t.pick(4)
+        for i in 0..hcount {
+            let v = t.ascii(16)
+            headers.append("X-Resp-$i", v)
+        }
+        let body = t.bytes(64)
+        let resp = Response.new(status, headers, body.clone())
+        let encoded = encode_response(resp)
+        let decoded = try { decode_response(encoded.view_of())? } catch { _ => return false }
+        decoded.status == status && decoded.body == body && decoded.headers.len() == hcount
+    }
+}
+
+test "abi rejects bad magic, bad status, and truncated frames" {
+    let bad_magic: Vec<u8> = [0x00u8, 0x00u8, 0x00u8, 0x00u8, 1u8]
+    let r1 = try decode_request(bad_magic.view_of())
+    assert r1.is_err()
+
+    let resp = Response.ok_text("hello")
+    let enc = encode_response(resp)
+    let trunc = enc.view_of()[0..(enc.len() - 1)].to_vec()
+    let r2 = try decode_response(trunc.view_of())
+    assert r2.is_err()
+
+    // Patch status bytes (offset 5..7) to 99 (outside 100..=599).
+    let bad_status = enc.clone()
+    bad_status[5] = 99u8
+    bad_status[6] = 0u8
+    let r3 = try decode_response(bad_status.view_of())
+    assert r3.is_err()
+
+    // Trailing garbage byte must be rejected.
+    let trailing = enc.clone()
+    trailing.push(0x42u8)
+    let r4 = try decode_response(trailing.view_of())
+    assert r4.is_err()
+}
+
+test "query_param parses leading question mark and bare flags" {
+    let req = Request {
+        method: .Get,
+        url: "https://example.com/kv?prefix=user:&flag&ttl=120",
+        path: "/kv",
+        query: "?prefix=user:&flag&ttl=120",
+        headers: Headers.new(),
+        body: [],
+    }
+    assert req.query_param("prefix") == .Some("user:")
+    assert req.query_param("flag") == .Some("")
+    assert req.query_param("ttl") == .Some("120")
+    assert req.query_param("missing") == .None
+}
+
+test "abi property test achieves non-vacuous ReachTracker coverage" {
+    let rt = verify.ReachTracker.new()
+    rt.expect(.Always, "request_round_trip")
+    rt.expect(.Sometimes, "empty_body")
+    rt.expect(.Sometimes, "non_empty_body")
+    rt.expect(.Sometimes, "with_query")
+    rt.expect(.Sometimes, "multi_headers")
+    rt.expect(.Sometimes, "binary_non_utf8_body")
+
+    for trial in 0u64..200u64 {
+        let t = std.tape.fresh_biased(404u64 + trial)
+        let method = draw_method(mut t)
+        let path_suffix = t.ascii(16)
+        let path = "/$path_suffix"
+        let has_query = t.bool()
+        let query = if has_query { "?k=${t.ascii(6)}" } else { "" }
+        let url = "https://example.com$path$query"
+        let headers = Headers.new()
+        let hcount = t.pick(4)
+        for i in 0..hcount {
+            headers.append("X-Cov-$i", t.ascii(12))
+        }
+        let body: Vec<u8> = if t.bool() {
+            []
+        } else {
+            t.bytes(32)
+        }
+        let has_non_utf8 = (try std.text.from_utf8_slice(body.view_of())).is_err()
+
+        let req = Request {
+            method,
+            url: url.clone(),
+            path: path.clone(),
+            query: query.clone(),
+            headers,
+            body: body.clone(),
+        }
+        let encoded = encode_request(req)
+        let ok = try {
+            let decoded = decode_request(encoded.view_of())?
+            Method.as_str(decoded.method) == Method.as_str(req.method)
+                && decoded.url == url
+                && decoded.path == path
+                && decoded.query == query
+                && decoded.body == body
+                && decoded.headers.len() == hcount
+        } catch {
+            _ => false
+        }
+        let _ = rt.always("request_round_trip", ok)
+        let _ = rt.sometimes("empty_body", body.is_empty())
+        let _ = rt.sometimes("non_empty_body", !body.is_empty())
+        let _ = rt.sometimes("with_query", has_query)
+        let _ = rt.sometimes("multi_headers", hcount >= 2)
+        let _ = rt.sometimes("binary_non_utf8_body", has_non_utf8)
+    }
+    rt.assert_all()
+}

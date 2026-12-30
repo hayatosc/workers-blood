@@ -1,0 +1,11 @@
+/// Pure-Blood Cloudflare Worker example (`hello_kv`).
+/// Runs all tests natively with zero FFI or linker flags.
+Package {
+    name: "hello_kv"
+    src: "src"
+    caps: []
+    test_caps: [.Clock, .Env, .Stdio]
+    deps: [
+        Dep { name: "workers", caps: [] }
+    ]
+}

@@ -1,0 +1,134 @@
+/// Opt-in adapter bridging Blood's official `http` package (`http.App`, `@derive(http.Api)`)
+/// onto `workers.Request` / `workers.Response`.
+namespace workers.http
+
+fn has_crlf_or_nul(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 0u8 || b == '\r' || b == '\n' {
+            return true
+        }
+    }
+    false
+}
+
+/// Converts a `workers.Request` into an owned HTTP/1.1 `http.Request` parsed by Blood's
+/// official `http.next_request`. Rejects CR/LF/NUL injection in method, target, or headers.
+pub fn to_http_request(req: workers.Request) -> http.Request fails { workers.AbiError } {
+    let method = workers.Method.as_str(req.method)
+    if method.is_empty() || has_crlf_or_nul(method) {
+        fail .BadMagic { got: 0u32 }
+    }
+    let target = req.path.clone()
+    if !req.query.is_empty() {
+        if !req.query.starts_with("?") {
+            target.push("?")
+        }
+        target.push(req.query)
+    }
+    if target.is_empty() || has_crlf_or_nul(target) || target.contains(" ") {
+        fail .BadMagic { got: 1u32 }
+    }
+
+    let entries = req.headers.entries()
+    let has_host = false
+    let has_cl = false
+    let has_te = false
+    for pair in entries {
+        if has_crlf_or_nul(pair.0) || has_crlf_or_nul(pair.1) {
+            fail .BadMagic { got: 2u32 }
+        }
+        if pair.0 == "host" { has_host = true }
+        if pair.0 == "content-length" { has_cl = true }
+        if pair.0 == "transfer-encoding" { has_te = true }
+    }
+
+    let rx = std.bytes.Bytes.with_capacity(req.body.len() + target.len() + 128u64)
+    rx.push_str(method)
+    rx.push_byte(' ')
+    rx.push_str(target)
+    rx.push_str(" HTTP/1.1\r\n")
+    if !has_host {
+        rx.push_str("Host: localhost\r\n")
+    }
+    for pair in entries {
+        rx.push_str(pair.0)
+        rx.push_str(": ")
+        rx.push_str(pair.1)
+        rx.push_str("\r\n")
+    }
+    if !req.body.is_empty() && !has_cl && !has_te {
+        rx.push_str("Content-Length: ")
+        rx.push_u64(req.body.len())
+        rx.push_str("\r\n")
+    }
+    rx.push_str("\r\n")
+    if !req.body.is_empty() {
+        rx.push_bytes(req.body.view_of())
+    }
+
+    let scan: u64 = 0u64
+    let parsed = http.next_request(rx.view_of(), mut scan, rx.len())
+    match parsed {
+        .Whole { req: wire } => http.Request.from_wire(wire, move rx),
+        .Refused { .. } => fail .BadMagic { got: 3u32 },
+        .More => fail .Truncated { offset: scan, needed: 1u64 },
+    }
+}
+
+/// Converts Blood's `http.Response` into `workers.Response` for the `WKB1` wire bridge.
+pub fn from_http_response(move resp: http.Response) -> workers.Response {
+    let status = match workers.StatusCode.check(resp.status) {
+        .Some(s) => s,
+        .None => workers.status_internal_error(),
+    }
+    let headers = workers.Headers.new()
+    if !resp.content_type.is_empty() {
+        headers.set("content-type", resp.content_type)
+    }
+    if !resp.headers.is_empty() {
+        for raw_line in resp.headers.lines() {
+            let line = raw_line.trim()
+            if line.is_empty() { continue }
+            try {
+                let colon = line.find(":")?
+                let name = line[0..colon].trim().clone()
+                let value = line[(colon + 1)..line.len()].trim().clone()
+                if !name.is_empty() {
+                    headers.append(name, value)
+                }
+            } catch {
+                NotFound => (),
+            }
+        }
+    }
+    let body: Vec<u8> = match resp.body {
+        .Empty => [],
+        .SizedEmpty(_) => [],
+        .Text(s) => {
+            if resp.content_type.is_empty() {
+                headers.set("content-type", "text/plain; charset=utf-8")
+            }
+            std.bytes.of_str(s)
+        }
+        .Bytes(b) => b.clone(),
+    }
+    workers.Response.new(status, headers, body)
+}
+
+/// Dispatches a `workers.Request` through Blood's official `http.App` service
+/// (including `@derive(http.Api)` generated apps) and returns a `workers.Response`.
+pub fn handle_app(req: workers.Request) -> workers.Response needs { http.App } {
+    let router = try {
+        http.compile_app()?
+    } catch {
+        err => return workers.Response.internal_error("route conflict: $err")
+    }
+    let hreq = try {
+        to_http_request(req)?
+    } catch {
+        err => return workers.Response.bad_request("invalid http request: $err")
+    }
+    let hresp = http.dispatch(router, mut hreq)
+    from_http_response(move hresp)
+}
