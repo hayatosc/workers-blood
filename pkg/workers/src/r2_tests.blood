@@ -166,222 +166,225 @@ test "WKR1 response decoder handles head, errors, and rejects corruption" {
     assert (try decode_r2_response([0u8, 1u8, 2u8])).is_err()
 }
 
-// ── Formal model checking, conformance proof & mutation gate for R2 ETag conditional semantics ──
+@derive(Copy, Eq, Hash, Show)
+enum R2Guard {
+    Always
+    MatchCurrent
+    MatchStale
+    DifferentCurrent
+    DifferentStale
+}
+
+@derive(Copy, Eq, Hash, Show)
+enum R2Outcome {
+    Written
+    Missing
+    Read { value: u8 }
+    Rejected
+    Deleted
+    InconsistentObject
+}
 
 @derive(Copy, Eq, Hash, Show)
 struct R2ModelState {
-    present: bool
-    val: u8
-    // Monotonic version representing the object's ETag (0 when absent).
-    version: u8
-    last_known_version: u8
-    last_op_ok: bool
+    value: Option<u8> = .None
+    version: u8 = 0u8
+    outcome: R2Outcome = .Deleted
 }
 
 @derive(Copy, Eq, Hash, Show)
 enum R2Action {
-    PutUncondV1
-    PutUncondV2
-    PutIfMatchKnown
-    PutIfMatchStale
+    Put { guard: R2Guard, value: u8 }
+    Get { guard: R2Guard }
     Delete
 }
 
 @derive(Copy)
 struct R2Model {}
 
+fn allows_r2_operation(guard: R2Guard, present: bool) -> bool {
+    match guard {
+        .Always | .DifferentStale => true,
+        .MatchStale => false,
+        .MatchCurrent => present,
+        .DifferentCurrent => !present,
+    }
+}
+
 impl verify.Model<R2ModelState, R2Action> for R2Model {
     fn init(_m: R2Model, mut out: Vec<R2ModelState>) {
-        out.push(R2ModelState {
-            present: false,
-            val: 0u8,
-            version: 0u8,
-            last_known_version: 0u8,
-            last_op_ok: true,
-        })
+        out.push(R2ModelState {})
     }
 
     fn actions(_m: R2Model, s: R2ModelState, mut out: Vec<R2Action>) {
-        if s.version < 3u8 {
-            out.push(.PutUncondV1)
-            out.push(.PutUncondV2)
-            out.push(.PutIfMatchKnown)
-            out.push(.PutIfMatchStale)
+        let guards: Vec<R2Guard> = [.Always, .MatchCurrent, .MatchStale, .DifferentCurrent, .DifferentStale]
+        for guard in guards {
+            out.push(.Get { guard })
+            if s.version < 3u8 {
+                out.push(.Put { guard, value: 1u8 })
+                out.push(.Put { guard, value: 2u8 })
+            }
         }
         out.push(.Delete)
     }
 
     fn step(_m: R2Model, s: R2ModelState, a: R2Action) -> Option<R2ModelState> {
+        let next = s
         match a {
-            .PutUncondV1 => {
-                if s.version >= 3u8 { return .None }
-                let nv = s.version + 1u8
-                .Some(R2ModelState { present: true, val: 1u8, version: nv, last_known_version: nv, last_op_ok: true })
-            }
-            .PutUncondV2 => {
-                if s.version >= 3u8 { return .None }
-                let nv = s.version + 1u8
-                .Some(R2ModelState { present: true, val: 2u8, version: nv, last_known_version: nv, last_op_ok: true })
-            }
-            .PutIfMatchKnown => {
-                if s.present && s.version == s.last_known_version && s.version < 3u8 {
-                    let nv = s.version + 1u8
-                    .Some(R2ModelState { present: true, val: 2u8, version: nv, last_known_version: nv, last_op_ok: true })
+            .Put { guard, value } => {
+                if allows_r2_operation(guard, s.value.is_some()) {
+                    next.value = .Some(value)
+                    next.version += 1u8
+                    next.outcome = .Written
                 } else {
-                    .Some(R2ModelState { present: s.present, val: s.val, version: s.version, last_known_version: s.last_known_version, last_op_ok: false })
+                    next.outcome = .Rejected
                 }
             }
-            .PutIfMatchStale => {
-                // Stale ETag ("etag-stale") must never overwrite an object.
-                .Some(R2ModelState { present: s.present, val: s.val, version: s.version, last_known_version: s.last_known_version, last_op_ok: false })
+            .Get { guard } => {
+                next.outcome = match s.value {
+                    .None => .Missing,
+                    .Some(value) if allows_r2_operation(guard, true) => .Read { value },
+                    .Some(_) => .Rejected,
+                }
             }
             .Delete => {
-                .Some(R2ModelState { present: false, val: 0u8, version: s.version, last_known_version: s.last_known_version, last_op_ok: true })
+                next.value = .None
+                next.outcome = .Deleted
             }
         }
+        .Some(next)
     }
 
     fn check(_m: R2Model, s: R2ModelState, mut broken: Vec<verify.FailureId>) {
-        if !s.present && s.val != 0u8 {
-            broken.push(verify.FailureId.invariant("absent_r2_has_zero_val", .Custom("absent_r2_has_zero_val")))
+        if s.value.is_some() && s.version == 0u8 {
+            broken.push(verify.FailureId.invariant("object_has_version", .Custom("object_has_version")))
+        }
+        if s.outcome is .Read { value } {
+            if s.value != .Some(value) {
+                broken.push(verify.FailureId.invariant("read_current_value", .Custom("read_current_value")))
+            }
         }
     }
 }
 
 impl verify.Named<R2Action> for R2Model {
     fn action_name(_m: R2Model, a: R2Action) -> str {
-        match a {
-            .PutUncondV1 => "put(1)",
-            .PutUncondV2 => "put(2)",
-            .PutIfMatchKnown => "put_if_match(known_etag)",
-            .PutIfMatchStale => "put_if_match(stale_etag)",
-            .Delete => "delete",
-        }
+        std.text.show(a)
     }
+}
+
+@derive(Copy, Eq)
+enum R2Mutation {
+    None
+    IgnoreMatch
+    IgnoreDifference
+    IgnoreGetGuard
+    OverwriteRejected
 }
 
 struct RealR2Sut {
     store: MemR2Store
-    version_map: Map<str, u8>
-    last_etag: str
-    last_known_version: u8
-    last_op_ok: bool
-    bug_ignore_etag_matches: bool
+    key: R2Key
+    etags: Vec<str> = []
+    outcome: R2Outcome = .Deleted
+    mutation: R2Mutation
 }
 
-fn real_r2_sut(bug_ignore_etag_matches: bool) -> RealR2Sut {
-    let st = MemR2Store.new()
-    st.bug_ignore_etag_matches = bug_ignore_etag_matches
-    RealR2Sut {
-        store: st,
-        version_map: Map.new<str, u8>(),
-        last_etag: "",
-        last_known_version: 0u8,
-        last_op_ok: true,
-        bug_ignore_etag_matches,
+fn real_r2_sut(mutation: R2Mutation) -> RealR2Sut fails { R2Error } {
+    RealR2Sut { store: MemR2Store.new(), key: R2Key.parse("k")?, mutation }
+}
+
+fn r2_condition(sut: RealR2Sut, guard: R2Guard) -> R2Condition {
+    let count = sut.etags.len()
+    let current = if count > 0 { sut.etags[count - 1].clone() } else { "missing" }
+    let stale = if count > 1 { sut.etags[count - 2].clone() } else { "stale" }
+    match guard {
+        .Always => .None,
+        .MatchCurrent => .EtagMatches { etag: current },
+        .MatchStale => .EtagMatches { etag: stale },
+        .DifferentCurrent => .EtagDoesNotMatch { etag: current },
+        .DifferentStale => .EtagDoesNotMatch { etag: stale },
     }
 }
 
 impl verify.Sut<R2ModelState, R2Action> for RealR2Sut {
     fn reset(mut sut: RealR2Sut) {
-        let st = MemR2Store.new()
-        st.bug_ignore_etag_matches = sut.bug_ignore_etag_matches
-        sut.store = st
-        sut.version_map = Map.new<str, u8>()
-        sut.last_etag = ""
-        sut.last_known_version = 0u8
-        sut.last_op_ok = true
+        sut.store = MemR2Store.new()
+        sut.etags.clear()
+        sut.outcome = .Deleted
     }
 
     fn apply(mut sut: RealR2Sut, a: R2Action) fails { verify.Refused } {
-        let key = try { R2Key.parse("k")? } catch { _ => fail verify.Refused {} }
         match a {
-            .PutUncondV1 => {
-                let h = try { sut.store.put("B", key, [1u8], R2PutOptions.default())? } catch { _ => fail verify.Refused {} }
-                let nv = sut.version_map.len().to_u8() + 1u8
-                sut.version_map.insert(h.etag.clone(), nv)
-                sut.last_etag = h.etag
-                sut.last_known_version = nv
-                sut.last_op_ok = true
-            }
-            .PutUncondV2 => {
-                let h = try { sut.store.put("B", key, [2u8], R2PutOptions.default())? } catch { _ => fail verify.Refused {} }
-                let nv = sut.version_map.len().to_u8() + 1u8
-                sut.version_map.insert(h.etag.clone(), nv)
-                sut.last_etag = h.etag
-                sut.last_known_version = nv
-                sut.last_op_ok = true
-            }
-            .PutIfMatchKnown => {
-                let cond = if sut.last_etag.is_empty() {
-                    R2Condition.EtagMatches { etag: "missing" }
-                } else {
-                    R2Condition.EtagMatches { etag: sut.last_etag.clone() }
-                }
-                match (try sut.store.put("B", key, [2u8], R2PutOptions { content_type: .None, only_if: cond })) {
-                    .Ok(h) => {
-                        let nv = sut.version_map.len().to_u8() + 1u8
-                        sut.version_map.insert(h.etag.clone(), nv)
-                        sut.last_etag = h.etag
-                        sut.last_known_version = nv
-                        sut.last_op_ok = true
+            .Put { guard, value } => {
+                let only_if = r2_condition(sut, guard)
+                if sut.mutation == .IgnoreMatch && only_if is .EtagMatches { .. } { only_if = .None }
+                if sut.mutation == .IgnoreDifference && only_if is .EtagDoesNotMatch { .. } { only_if = .None }
+                let opts = R2PutOptions { content_type: .None, only_if }
+                match (try sut.store.put("B", sut.key, [value], opts)) {
+                    .Ok(head) => {
+                        assert !head.etag.is_empty() && !sut.etags.contains(head.etag)
+                        sut.etags.push(head.etag.clone())
+                        sut.outcome = .Written
                     }
-                    .Err(_) => sut.last_op_ok = false,
+                    .Err(.PreconditionFailed { .. }) => {
+                        if sut.mutation == .OverwriteRejected {
+                            let _ = sut.store.put("B", sut.key, [value], R2PutOptions.default()) catch { _ => fail verify.Refused {} }
+                        }
+                        sut.outcome = .Rejected
+                    }
+                    .Err(_) => fail verify.Refused {},
                 }
             }
-            .PutIfMatchStale => {
-                let opts = R2PutOptions { content_type: .None, only_if: .EtagMatches { etag: "etag-stale" } }
-                match (try sut.store.put("B", key, [9u8], opts)) {
-                    .Ok(_) => sut.last_op_ok = true,
-                    .Err(_) => sut.last_op_ok = false,
+            .Get { guard } => {
+                let cond = if sut.mutation == .IgnoreGetGuard { R2Condition.None } else { r2_condition(sut, guard) }
+                sut.outcome = match (try sut.store.get("B", sut.key, cond)) {
+                    .Ok(.Some(obj)) if obj.body.len() == 1 => .Read { value: obj.body[0] },
+                    .Ok(.None) => .Missing,
+                    .Err(.PreconditionFailed { .. }) => .Rejected,
+                    _ => fail verify.Refused {},
                 }
             }
             .Delete => {
-                sut.store.delete("B", key)
-                sut.last_op_ok = true
+                sut.store.delete("B", sut.key)
+                sut.outcome = .Deleted
             }
         }
     }
 
     fn observe(sut: RealR2Sut) -> R2ModelState {
-        let .Ok(key) = (try R2Key.parse("k")) else {
-            assert false
-            return R2ModelState { present: false, val: 0u8, version: 0u8, last_known_version: 0u8, last_op_ok: false }
-        }
-        match (try sut.store.get("B", key, .None)) {
+        let version = sut.etags.len().to_u8()
+        let value: Option<u8> = match (try sut.store.get("B", sut.key, .None)) {
             .Ok(.Some(obj)) => {
-                let v = if obj.body.len() > 0 { obj.body[0] } else { 0u8 }
-                let ver = match sut.version_map.lookup(obj.head.etag) {
-                    .Some(n) => n,
-                    .None => 255u8,
+                if version == 0 || obj.head.etag != sut.etags[sut.etags.len() - 1] || obj.body.len() != 1 {
+                    return R2ModelState { version, outcome: .InconsistentObject }
                 }
-                R2ModelState {
-                    present: true,
-                    val: v,
-                    version: ver,
-                    last_known_version: sut.last_known_version,
-                    last_op_ok: sut.last_op_ok,
-                }
+                .Some(obj.body[0])
             }
-            _ => R2ModelState {
-                present: false,
-                val: 0u8,
-                version: sut.last_known_version,
-                last_known_version: sut.last_known_version,
-                last_op_ok: sut.last_op_ok,
-            },
+            .Ok(.None) => .None,
+            .Err(_) => { assert false; return R2ModelState {} },
         }
+        R2ModelState { value, version, outcome: sut.outcome }
     }
 }
 
-test "R2 conditional ETag model conforms to MemR2Store and catches ignored EtagMatches mutant" {
+test "R2 conditional reads and writes conform across replacements and deletes" {
     let sp = verify.spec<R2Model, R2ModelState, R2Action>(R2Model {})
-    let space = sp.explore(.{ name: "r2_etag_model", deadlock: false })
+    let space = sp.explore(.{ name: "r2_etag_model", max_states: .Some(30u64), deadlock: true })
+    assert space.states_len() == 29u64
+    assert space.generated_edges() == 21u64 * 16u64 + 8u64 * 6u64
+    let sut = real_r2_sut(.None)?
+    sp.conform(space, mut sut, .{ name: "r2_mem_conform" })
 
-    let good_sut = real_r2_sut(false)
-    sp.conform(space, mut good_sut, .{ name: "r2_mem_conform" })
-
-    let bad_sut = real_r2_sut(true)
-    let bad_conform = sp.try_conform(space, mut bad_sut, .{ name: "r2_mutant_conform" })
-    verify.breaks("ignore_etag_matches_sut", bad_conform, kind: .Some(.ConformDrift)).assert_caught()
+    let mutants: Vec<(str, R2Mutation)> = [
+        ("ignore_etag_matches_sut", .IgnoreMatch),
+        ("ignore_etag_difference", .IgnoreDifference),
+        ("ignore_get_condition", .IgnoreGetGuard),
+        ("overwrite_rejected_put", .OverwriteRejected),
+    ]
+    for (name, mutation) in mutants {
+        let bad = real_r2_sut(mutation)?
+        let proof = sp.try_conform(space, mut bad, .{ name: name.clone() })
+        verify.breaks(name, proof, kind: .Some(.ConformDrift)).assert_caught()
+    }
 }

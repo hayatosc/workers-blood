@@ -16,13 +16,10 @@ fn format_etag(version: u64, size: u64) -> str {
     "etag-v$version-$size"
 }
 
-fn check_condition(cond: R2Condition, existing_etag: Option<str>, bug_ignore_etag_matches: bool) -> bool {
+fn check_condition(cond: R2Condition, existing_etag: Option<str>) -> bool {
     match cond {
         .None => true,
         .EtagMatches { etag } => {
-            if bug_ignore_etag_matches {
-                return true
-            }
             match existing_etag {
                 .Some(cur) => cur == etag,
                 .None => false,
@@ -43,7 +40,6 @@ pub struct MemR2Store {
     priv uploads: Map<str, MemR2Upload>
     priv next_version: u64
     priv next_upload_id: u64
-    pub bug_ignore_etag_matches: bool = false
 }
 
 pub fn MemR2Store.new() -> MemR2Store {
@@ -52,7 +48,6 @@ pub fn MemR2Store.new() -> MemR2Store {
         uploads: Map.new<str, MemR2Upload>(),
         next_version: 1u64,
         next_upload_id: 1u64,
-        bug_ignore_etag_matches: false,
     }
 }
 
@@ -82,7 +77,7 @@ pub fn MemR2Store.get(st: MemR2Store, binding: str, key: R2Key, only_if: R2Condi
     match st.buckets.lookup(binding) {
         .Some(b) => match b.lookup(k) {
             .Some(entry) => {
-                if !check_condition(only_if, .Some(entry.head.etag.clone()), st.bug_ignore_etag_matches) {
+                if !check_condition(only_if, .Some(entry.head.etag.clone())) {
                     fail .PreconditionFailed { reason: "etag condition not satisfied" }
                 }
                 .Some(R2Object { head: entry.head.clone(), body: entry.body.clone() })
@@ -96,7 +91,7 @@ pub fn MemR2Store.get(st: MemR2Store, binding: str, key: R2Key, only_if: R2Condi
 pub fn MemR2Store.put(mut st: MemR2Store, binding: str, key: R2Key, body: Vec<u8>, opts: R2PutOptions) -> R2Head fails { R2Error } {
     let k = key.as_str()
     let cur_etag = existing_etag(st, binding, k)
-    if !check_condition(opts.only_if, cur_etag, st.bug_ignore_etag_matches) {
+    if !check_condition(opts.only_if, cur_etag) {
         fail .PreconditionFailed { reason: "etag condition not satisfied" }
     }
     let ver = st.next_version
