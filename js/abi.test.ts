@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   ABI_KIND_REQUEST,
   ABI_KIND_RESPONSE,
@@ -74,6 +74,24 @@ describe('shared binary fields', () => {
   const unsigned = [0x7f, 0x34, 0x12, 4, 3, 2, 1, 8, 7, 6, 5, 4, 3, 2, 0xf1]
   const snow = Uint8Array.of(3, 0, 0, 0, 0xe9, 0x9b, 0xaa)
   const fields = Uint8Array.of(...unsigned, ...snow, 2, 0, 0, 0, 0, 255)
+
+  it('owns decoded binary data even when a Node Buffer shares its slice', () => {
+    const source = Buffer.from([0xaa, 2, 0, 0, 0, 9, 8, 0xbb])
+    const bytes = new WireReader(source.subarray(1, -1)).readBytes()
+    source.fill(0)
+    expect(bytes).toEqual(Uint8Array.of(9, 8))
+    expect(bytes.buffer.byteLength).toBe(2)
+  })
+
+  it('decodes a text field directly from its bounded input view', () => {
+    const value = '\uFEFF雪'.repeat(1024)
+    const w = new WireWriter()
+    w.writeStr(value)
+    const bytes = w.finish()
+    const copy = vi.spyOn(bytes, 'slice')
+    expect(new WireReader(bytes).readStr()).toBe(value)
+    expect(copy).not.toHaveBeenCalled()
+  })
 
   it('writes exact little-endian values through growth and reads a nonzero byte offset', () => {
     const w = new WireWriter(0)

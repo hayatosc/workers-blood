@@ -111,17 +111,20 @@ class WireReader {
     this.pos += 8;
     return v;
   }
-  readBytes(limit) {
+  readView(limit) {
     const n = this.readU32();
     if (limit !== undefined && n > limit)
       throw new Error(`${this.protocol} field too large`);
     this.ensure(n);
-    const out = this.bytes.slice(this.pos, this.pos + n);
+    const out = this.bytes.subarray(this.pos, this.pos + n);
     this.pos += n;
     return out;
   }
+  readBytes() {
+    return new Uint8Array(this.readView());
+  }
   readStr(limit) {
-    return decodeWireText(this.readBytes(limit));
+    return decodeWireText(this.readView(limit));
   }
 }
 async function encodeRequest(request, headersOnly = false) {

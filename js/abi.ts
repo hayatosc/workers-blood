@@ -125,17 +125,21 @@ export class WireReader {
     return v
   }
 
-  readBytes(limit?: number): Uint8Array<ArrayBuffer> {
+  private readView(limit?: number): Uint8Array {
     const n = this.readU32()
     if (limit !== undefined && n > limit) throw new Error(`${this.protocol} field too large`)
     this.ensure(n)
-    const out = this.bytes.slice(this.pos, this.pos + n)
+    const out = this.bytes.subarray(this.pos, this.pos + n)
     this.pos += n
     return out
   }
 
+  readBytes(): Uint8Array<ArrayBuffer> {
+    return new Uint8Array(this.readView())
+  }
+
   readStr(limit?: number): string {
-    return decodeWireText(this.readBytes(limit))
+    return decodeWireText(this.readView(limit))
   }
 }
 
