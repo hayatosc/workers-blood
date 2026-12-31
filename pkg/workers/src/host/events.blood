@@ -15,7 +15,7 @@ pub fn ScheduledEvent.no_retry(_event: ScheduledEvent) needs { Host } fails { Ca
 }
 
 pub fn fail_event(reason: str) needs { Host } {
-    Host.fail_event(std.bytes.of_str(reason))
+    Host.fail_event(reason)
 }
 
 pub fn dispatch_scheduled(bytes: [u8], handler: ScheduledEvent -> () from { handler }) needs { Host } {

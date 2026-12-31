@@ -10,18 +10,14 @@ pub layer ExecutionContextHost: workers.ExecutionContext needs { Host } {
                 Host.ctx_wait_until_fetch(encoded.view_of())
             }
             .KvPut { binding, key, value, ttl } => {
-                let ns = std.bytes.of_str(binding)
-                let k = std.bytes.of_str(key.as_str())
                 let ttl_sec: u64 = match ttl {
                     .Some(t) => t,
                     .None => 0u64,
                 }
-                Host.ctx_wait_until_kv_put(ns.view_of(), k.view_of(), value.view_of(), ttl_sec)
+                Host.ctx_wait_until_kv_put(binding, key.as_str(), value.view_of(), ttl_sec)
             }
             .KvDelete { binding, key } => {
-                let ns = std.bytes.of_str(binding)
-                let k = std.bytes.of_str(key.as_str())
-                Host.ctx_wait_until_kv_delete(ns.view_of(), k.view_of())
+                Host.ctx_wait_until_kv_delete(binding, key.as_str())
             }
         }
     }

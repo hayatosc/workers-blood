@@ -2,9 +2,8 @@
 namespace workers.d1
 
 fn call_d1_host(binding: str, req: [u8]) -> Vec<u8> needs { workers.host.Host } fails { sql.Error } {
-    let ns = std.bytes.of_str(binding)
     let buf: Vec<u8> = Vec.filled<u8>(4096, 0u8)
-    let rc = workers.host.Host.d1_run(ns.view_of(), req, mut buf.items.slice_mut(0, buf.len()))
+    let rc = workers.host.Host.d1_run(binding, req, mut buf.items.slice_mut(0, buf.len()))
     workers.host.receive_result(rc, move buf) catch {
         workers.host.CallError.MissingBinding => fail .Connection,
         _ => fail .Internal,
@@ -51,9 +50,7 @@ pub layer Live(binding: str): sql.Db needs { workers.host.Host } {
     }
 
     fn exec_script(s: str) fails { sql.Error } {
-        let ns = std.bytes.of_str(binding)
-        let script = std.bytes.of_str(s)
-        let rc = workers.host.Host.d1_exec_script(ns.view_of(), script.view_of())
+        let rc = workers.host.Host.d1_exec_script(binding, s)
         if rc == 0 { return () }
         if rc == -2 { fail .Connection }
         if rc <= -10 {

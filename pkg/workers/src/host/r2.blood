@@ -2,9 +2,8 @@
 namespace workers.host
 
 fn r2_rpc(binding: str, req: Vec<u8>) -> workers.R2WireResponse needs { Host } fails { workers.R2Error } {
-    let ns = std.bytes.of_str(binding)
     let buf: Vec<u8> = Vec.filled<u8>(4096, 0u8)
-    let rc = Host.r2_call(ns.view_of(), req.view_of(), mut buf.items.slice_mut(0, buf.len()))
+    let rc = Host.r2_call(binding, req.view_of(), mut buf.items.slice_mut(0, buf.len()))
     let bytes = receive_result(rc, move buf) catch {
         CallError.MissingBinding => fail .BindingNotFound { binding: binding.clone() },
         CallError.BadWire => fail .BadWire { reason: "invalid R2 response length" },
