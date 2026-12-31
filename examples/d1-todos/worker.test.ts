@@ -72,4 +72,50 @@ describe('d1-todos Worker on real Cloudflare D1 (Vitest workerd)', () => {
     const after = parseTodoList(await (await call('/todos')).json())
     expect(after.todos).toEqual([])
   })
+
+  it('preserves a leading U+FEFF through Blood bind, D1 storage and query decoding', async () => {
+    expect((await call('/init', { method: 'POST' })).status).toBe(200)
+    const title = '\uFEFFA'
+    const created = await call('/todos', { method: 'POST', body: JSON.stringify({ title }) })
+    expect(created.status).toBe(201)
+    const todo = parseTodo(await created.json())
+    const row = await env.DB.prepare('SELECT title, hex(title) AS bytes FROM todos WHERE id = ?')
+      .bind(todo.id)
+      .first()
+    expect(row).toEqual({ title, bytes: 'EFBBBF41' })
+    expect(todo.title).toBe(title)
+    expect(parseTodoList(await (await call('/todos')).json()).todos).toContainEqual(todo)
+  })
+
+  it('returns affected rows and the last insert id from the same D1 run', async () => {
+    expect((await call('/init', { method: 'POST' })).status).toBe(200)
+    const insert = async (title: string): Promise<unknown> => {
+      const response = await call('/todos/exec', {
+        method: 'POST',
+        body: JSON.stringify({ title }),
+      })
+      expect(response.status).toBe(201)
+      return response.json()
+    }
+    await insert('first')
+    const result = await insert("second's title")
+    const row = await env.DB.prepare('SELECT id, COUNT(*) AS n FROM todos WHERE title = ?')
+      .bind("second's title")
+      .first()
+    expect(row?.n).toBe(1)
+    expect(row?.id).toBeGreaterThan(1)
+    expect(result).toEqual({ changes: 1, last_insert_id: row?.id })
+  })
+
+  it('does not re-execute INSERT RETURNING when the WKD1 result exceeds 4096 bytes', async () => {
+    expect((await call('/init', { method: 'POST' })).status).toBe(200)
+    const title = 'large'.repeat(1024)
+    const created = await call('/todos', { method: 'POST', body: JSON.stringify({ title }) })
+    expect(created.status).toBe(201)
+    expect(parseTodo(await created.json()).title).toBe(title)
+    const count = await env.DB.prepare('SELECT COUNT(*) AS n FROM todos WHERE title = ?')
+      .bind(title)
+      .first()
+    expect(count).toEqual({ n: 1 })
+  })
 })

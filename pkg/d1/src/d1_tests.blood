@@ -55,6 +55,57 @@ test "WKD1 exec response and error codes decode accurately" {
     assert res.is_err()
 }
 
+fn draw_exec_field(mut t: std.Tape, mut frame: std.bytes.Bytes) -> Option<i64> {
+    if t.bool() {
+        frame.push_byte(0u8)
+        return .None
+    }
+    let value = match t.pick(7) {
+        0 => 0i64,
+        1 => std.i64.MIN,
+        2 => std.i64.MAX,
+        3 => -9_007_199_254_740_991i64,
+        4 => 9_007_199_254_740_991i64,
+        _ => t.int_span(-9_007_199_254_740_991i64, 9_007_199_254_740_991i64),
+    }
+    frame.push_byte(1u8)
+    frame.push_u64_le(value.to_u64())
+    .Some(value)
+}
+
+test "WKD1 ExecResult preserves optional signed metadata and rejects every truncated prefix" {
+    verify.property(seed: 506, trials: 200) { mut t =>
+        let frame = std.bytes.Bytes.new()
+        frame.push_byte(D1_ERR_OK)
+        let changes = draw_exec_field(mut t, mut frame)
+        let last_insert_id = draw_exec_field(mut t, mut frame)
+        let data = std.bytes.Bytes.into_vec(move frame)
+        let decoded = decode_d1_exec_result(data.view_of()) catch { _ => return false }
+        if decoded != (ExecResult { changes, last_insert_id }) { return false }
+        for n in 0u64..data.len() {
+            if !(try decode_d1_exec_result(data.view_of()[0..n])).is_err() { return false }
+        }
+        data.push(0u8)
+        (try decode_d1_exec_result(data.view_of())).is_err()
+    }
+}
+
+test "WKD1 ExecResult rejects invalid metadata and propagates D1 errors" {
+    assert (try decode_d1_exec_result([D1_ERR_OK, 0u8, 1u8])).is_err()
+    assert (try decode_d1_exec_result([D1_ERR_OK, 2u8, 0u8])).is_err()
+    assert (try decode_d1_exec_result([D1_ERR_OK, 0u8, 0u8, 0u8])).is_err()
+    assert (try decode_d1_exec_result([D1_ERR_UNIQUE])).err() == .Some(sql.Error.UniqueViolation)
+}
+
+test "WKD1 empty rows preserve all supplied column names" {
+    let rows = sql.Rows { columns: ["z", "a", "a"], items: [] }
+    let encoded = encode_d1_rows_response(rows)?
+    assert decode_d1_response(.Query, encoded.view_of())? == .Rows { rows }
+    let empty = sql.Rows { columns: [], items: [] }
+    let raw = encode_d1_rows_response(empty)?
+    assert decode_d1_response(.Returning, raw.view_of())? == .Rows { rows: empty }
+}
+
 test "WKD1 rejects malformed frames" {
     let empty: [u8; 0] = []
     assert (try decode_d1_response(.Exec, empty)).is_err()

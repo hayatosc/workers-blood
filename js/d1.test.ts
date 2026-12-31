@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   D1_ERR_BUSY,
   D1_ERR_CONSTRAINT,
@@ -10,12 +10,18 @@ import {
   D1_ERR_OK,
   D1_ERR_SYNTAX,
   D1_ERR_UNIQUE,
+  D1_ERR_USAGE,
+  D1_KIND_EXEC,
+  D1_KIND_EXEC_RESULT,
   D1_KIND_QUERY,
+  D1_KIND_RETURNING,
+  type D1StatementLike,
   WKD1_MAGIC,
   classifyD1Error,
   decodeD1Request,
   encodeD1ExecOk,
   encodeD1RowsOk,
+  runD1,
 } from './d1.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -51,16 +57,31 @@ function buildD1Request(kind: number, sql: string, params: Uint8Array[] = []): U
   return out
 }
 
+function mockD1(result: Awaited<ReturnType<D1StatementLike['run']>> = {}, rows: unknown[][] = []) {
+  const stmt = {
+    bind: vi.fn<D1StatementLike['bind']>().mockReturnThis(),
+    run: vi.fn<D1StatementLike['run']>().mockResolvedValue(result),
+    raw: vi.fn<D1StatementLike['raw']>().mockResolvedValue(rows),
+  }
+  return { prepare: vi.fn<(sql: string) => D1StatementLike>(() => stmt), stmt }
+}
+
 describe('WKD1 D1 wire contract', () => {
   it('stays in sync with pkg/d1/src/wire.blood constants', async () => {
     const src = await readFile(resolve(here, '../pkg/d1/src/wire.blood'), 'utf8')
     expect(WKD1_MAGIC).toBe(parseBloodConst(src, 'WKD1_MAGIC'))
+    expect(D1_KIND_EXEC).toBe(parseBloodConst(src, 'D1_KIND_EXEC'))
+    expect(D1_KIND_EXEC_RESULT).toBe(parseBloodConst(src, 'D1_KIND_EXEC_RESULT'))
+    expect(D1_KIND_QUERY).toBe(parseBloodConst(src, 'D1_KIND_QUERY'))
+    expect(D1_KIND_RETURNING).toBe(parseBloodConst(src, 'D1_KIND_RETURNING'))
     expect(D1_ERR_OK).toBe(parseBloodConst(src, 'D1_ERR_OK'))
     expect(D1_ERR_UNIQUE).toBe(parseBloodConst(src, 'D1_ERR_UNIQUE'))
     expect(D1_ERR_FOREIGN_KEY).toBe(parseBloodConst(src, 'D1_ERR_FOREIGN_KEY'))
     expect(D1_ERR_CONSTRAINT).toBe(parseBloodConst(src, 'D1_ERR_CONSTRAINT'))
     expect(D1_ERR_SYNTAX).toBe(parseBloodConst(src, 'D1_ERR_SYNTAX'))
     expect(D1_ERR_BUSY).toBe(parseBloodConst(src, 'D1_ERR_BUSY'))
+    expect(D1_ERR_USAGE).toBe(parseBloodConst(src, 'D1_ERR_USAGE'))
+    expect(D1_ERR_INTERNAL).toBe(parseBloodConst(src, 'D1_ERR_INTERNAL'))
   })
 
   it('decodes null, bool, int, real, text, and bytes params', () => {
@@ -74,15 +95,31 @@ describe('WKD1 D1 wire contract', () => {
     new DataView(txtP.buffer).setUint32(1, txt.byteLength, true)
     txtP.set(txt, 5)
 
-    const req = buildD1Request(D1_KIND_QUERY, 'SELECT ?1, ?2, ?3', [
+    const realP = new Uint8Array(9)
+    realP[0] = 3
+    new DataView(realP.buffer).setFloat64(1, -1.5, true)
+    const sql = 'SELECT ?1, ?2, ?3, ?4, ?5, ?6'
+    const req = buildD1Request(D1_KIND_QUERY, sql, [
       new Uint8Array([0]),
+      new Uint8Array([1, 1]),
       intP,
+      realP,
       txtP,
+      new Uint8Array([5, 2, 0, 0, 0, 0, 255]),
     ])
     const decoded = decodeD1Request(req)
     expect(decoded.kind).toBe(D1_KIND_QUERY)
-    expect(decoded.sql).toBe('SELECT ?1, ?2, ?3')
-    expect(decoded.params).toEqual([null, 42, 'hi'])
+    expect(decoded.sql).toBe(sql)
+    expect(decoded.params).toEqual([null, 1, 42, -1.5, 'hi', new Uint8Array([0, 255])])
+  })
+
+  it('preserves leading U+FEFF in length-prefixed SQL and text without accepting malformed UTF-8', () => {
+    const sql = '\uFEFFSELECT ?'
+    const text = new Uint8Array([4, 4, 0, 0, 0, 0xef, 0xbb, 0xbf, 65])
+    const request = buildD1Request(D1_KIND_QUERY, sql, [text])
+    expect(decodeD1Request(request)).toEqual({ kind: D1_KIND_QUERY, sql, params: ['\uFEFFA'] })
+    request[request.length - 1] = 0xff
+    expect(() => decodeD1Request(request)).toThrow(/utf-?8/iu)
   })
 
   it('encodes exec and rows responses', () => {
@@ -95,6 +132,71 @@ describe('WKD1 D1 wire contract', () => {
     const rows = encodeD1RowsOk(['id', 'name'], [[1, 'alice']])
     expect(rows[0]).toBe(D1_ERR_OK)
     expect(new DataView(rows.buffer, rows.byteOffset, rows.byteLength).getUint32(1, true)).toBe(2)
+  })
+
+  it('reads changes and last_row_id from a single prepared, bound execution', async () => {
+    const db = mockD1({ meta: { changes: 2, last_row_id: 2 ** 40 } })
+    const sql = 'INSERT INTO t VALUES (?)'
+    const blob = new Uint8Array([5, 2, 0, 0, 0, 0, 255])
+    const out = await runD1(db, buildD1Request(D1_KIND_EXEC_RESULT, sql, [blob]))
+    expect(db.prepare).toHaveBeenCalledExactlyOnceWith(sql)
+    expect(db.stmt.bind).toHaveBeenCalledExactlyOnceWith(new Uint8Array([0, 255]))
+    expect(db.stmt.run).toHaveBeenCalledTimes(1)
+    expect(db.stmt.raw).not.toHaveBeenCalled()
+    expect(out.byteLength).toBe(19)
+    const view = new DataView(out.buffer, out.byteOffset, out.byteLength)
+    expect([out[0], out[1], out[10]]).toEqual([D1_ERR_OK, 1, 1])
+    expect(view.getBigInt64(2, true)).toBe(2n)
+    expect(view.getBigInt64(11, true)).toBe(2n ** 40n)
+  })
+
+  it('distinguishes unavailable metadata from zero and keeps the old Exec layout', async () => {
+    const req = buildD1Request(D1_KIND_EXEC_RESULT, 'UPDATE t SET x=1')
+    expect(await runD1(mockD1(), req)).toEqual(new Uint8Array([0, 0, 0]))
+    const noId = mockD1({ meta: { changes: 0, last_row_id: Number.MAX_SAFE_INTEGER + 1 } })
+    expect(await runD1(noId, req)).toEqual(new Uint8Array([0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]))
+    const noCount = mockD1({ meta: { last_row_id: 0 } })
+    expect(await runD1(noCount, req)).toEqual(new Uint8Array([0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]))
+    const db = mockD1({ meta: { changes: 3, last_row_id: 4 } })
+    expect(await runD1(db, buildD1Request(D1_KIND_EXEC, 'DELETE FROM t'))).toEqual(
+      encodeD1ExecOk(3),
+    )
+  })
+
+  it('reports a failed metadata execution without retrying', async () => {
+    const db = mockD1()
+    db.stmt.run.mockRejectedValue(new Error('UNIQUE constraint failed: t.id'))
+    const out = await runD1(db, buildD1Request(D1_KIND_EXEC_RESULT, 'INSERT INTO t VALUES (1)'))
+    expect(out).toEqual(new Uint8Array([D1_ERR_UNIQUE]))
+    expect(db.stmt.run).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves column order, duplicate names and positional BLOB values', async () => {
+    const columns = ['z', 'a', 'a', 'b']
+    const bytes = new Uint8Array([0, 128, 255])
+    const db = mockD1({}, [columns, [-2, 1.5, null, bytes.buffer], [0, 'x', null, [...bytes]]])
+    const out = await runD1(db, buildD1Request(D1_KIND_QUERY, 'SELECT * FROM t'))
+    expect(db.stmt.raw).toHaveBeenCalledExactlyOnceWith({ columnNames: true })
+    expect(db.stmt.run).not.toHaveBeenCalled()
+    expect(out).toEqual(
+      encodeD1RowsOk(columns, [
+        [-2, 1.5, null, bytes],
+        [0, 'x', null, bytes],
+      ]),
+    )
+  })
+
+  it('distinguishes empty raw output from column names with no rows', async () => {
+    const req = buildD1Request(D1_KIND_RETURNING, 'DELETE FROM t WHERE 0 RETURNING id')
+    expect(await runD1(mockD1(), req)).toEqual(encodeD1RowsOk([], []))
+    expect(await runD1(mockD1({}, [['id']]), req)).toEqual(encodeD1RowsOk(['id'], []))
+  })
+
+  it('rejects unsupported request kinds before preparing any SQL', async () => {
+    const db = mockD1()
+    const out = await runD1(db, buildD1Request(255, 'DELETE FROM t'))
+    expect(out).toEqual(new Uint8Array([D1_ERR_USAGE]))
+    expect(db.prepare).not.toHaveBeenCalled()
   })
 
   it('classifies SQLite/D1 errors consistently', () => {

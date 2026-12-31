@@ -6,6 +6,7 @@ fn call_d1_host(binding: str, req: [u8]) -> Vec<u8> needs { workers.host.Host } 
     let buf: Vec<u8> = Vec.filled<u8>(4096, 0u8)
     let rc = workers.host.Host.d1_run(ns.view_of(), req, mut buf.items.slice_mut(0, buf.len()))
     if rc >= 0 {
+        if rc.to_u64() > buf.len() { fail .Internal }
         return buf.view_of()[0..rc.to_u64()].to_vec()
     }
     if rc == -2 {
@@ -14,14 +15,26 @@ fn call_d1_host(binding: str, req: [u8]) -> Vec<u8> needs { workers.host.Host } 
     if rc < -2 {
         let needed = (0 - (rc + 3)).to_u64()
         let big: Vec<u8> = Vec.filled<u8>(needed, 0u8)
-        let rc2 = workers.host.Host.d1_run(ns.view_of(), req, mut big.items.slice_mut(0, big.len()))
-        if rc2 >= 0 {
-            return big.view_of()[0..rc2.to_u64()].to_vec()
-        }
-        if rc2 == -2 { fail .Connection }
-        fail .Internal
+        // The statement has already run, including any INSERT/UPDATE ... RETURNING.
+        let written = workers.host.Host.take_result(mut big.items.slice_mut(0, needed))
+        if written != needed.to_i32() { fail .Internal }
+        return big
     }
     fail .Internal
+}
+
+/// Metadata from one D1 statement. Missing or imprecise values are None, not zero.
+@derive(std.Json, Eq, Show)
+pub struct ExecResult {
+    pub changes: Option<i64>
+    pub last_insert_id: Option<i64>
+}
+
+pub fn exec(binding: str, query: sql.Query) -> ExecResult needs { workers.host.Host } fails { sql.Error } {
+    let (s, params) = query.build(.Sqlite)?
+    let req = encode_d1_kind(D1_KIND_EXEC_RESULT, s, params.view_of())?
+    let resp = call_d1_host(binding, req.view_of())?
+    decode_d1_exec_result(resp.view_of())?
 }
 
 /// Cloudflare D1 layer implementing Blood's standard `sql.Db` service.

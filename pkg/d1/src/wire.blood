@@ -6,6 +6,7 @@ pub const WKD1_MAGIC: u32 = 0x3144_4B57u32
 pub const D1_KIND_EXEC: u8 = 0u8
 pub const D1_KIND_QUERY: u8 = 1u8
 pub const D1_KIND_RETURNING: u8 = 2u8
+pub const D1_KIND_EXEC_RESULT: u8 = 3u8
 
 pub const D1_ERR_OK: u8 = 0u8
 pub const D1_ERR_UNIQUE: u8 = 1u8
@@ -66,14 +67,18 @@ fn push_val(mut buf: std.bytes.Bytes, v: sql.Val) fails { sql.Error } {
 }
 
 pub fn encode_d1_request(kind: sql.BatchKind, query_sql: str, params: [sql.Val]) -> Vec<u8> fails { sql.Error } {
-    let buf = std.bytes.Bytes.new()
-    buf.push_u32_le(WKD1_MAGIC)
     let kbyte: u8 = match kind {
         .Exec => D1_KIND_EXEC,
         .Query => D1_KIND_QUERY,
         .Returning => D1_KIND_RETURNING,
     }
-    buf.push_byte(kbyte)
+    encode_d1_kind(kbyte, query_sql, params)?
+}
+
+fn encode_d1_kind(kind: u8, query_sql: str, params: [sql.Val]) -> Vec<u8> fails { sql.Error } {
+    let buf = std.bytes.Bytes.new()
+    buf.push_u32_le(WKD1_MAGIC)
+    buf.push_byte(kind)
     push_str(mut buf, query_sql)
     buf.push_u32_le(params.len().to_u32())
     for i in 0u64..params.len() {
@@ -160,6 +165,24 @@ fn read_val(data: [u8], mut r: D1Reader) -> sql.Val fails { sql.Error } requires
         5u8 => .Bytes(read_bytes(data, mut r)?),
         _ => fail .Decode,
     }
+}
+
+fn read_optional_i64(data: [u8], mut r: D1Reader) -> Option<i64> fails { sql.Error } requires r.pos <= data.len() ensures { _ => r.pos <= data.len() } {
+    match read_u8(data, mut r)? {
+        0u8 => .None,
+        1u8 => .Some(read_u64_le(data, mut r)?.to_i64()),
+        _ => fail .Decode,
+    }
+}
+
+fn decode_d1_exec_result(data: [u8]) -> ExecResult fails { sql.Error } {
+    let r = D1Reader { pos: 0u64 }
+    let status = read_u8(data, mut r)?
+    if status != D1_ERR_OK { fail map_d1_error(status) }
+    let changes = read_optional_i64(data, mut r)?
+    let last_insert_id = read_optional_i64(data, mut r)?
+    if r.pos != data.len() { fail .Internal }
+    ExecResult { changes, last_insert_id }
 }
 
 pub fn decode_d1_response(kind: sql.BatchKind, data: [u8]) -> sql.BatchOut fails { sql.Error } {

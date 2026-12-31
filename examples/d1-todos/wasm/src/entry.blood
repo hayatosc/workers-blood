@@ -1,8 +1,20 @@
 namespace d1_todos.wasm
 
+fn handle(req: workers.Request) -> workers.Response needs { workers.host.Host, sql.Db } {
+    if req.path != "/todos/exec" { return d1_todos.handle(req) }
+    if !(req.method is .Post) { return workers.Response.method_not_allowed() }
+    let title = d1_todos.parse_title(req) catch { resp => return resp }
+    return try {
+        let result = workers.d1.exec("DB", sql"INSERT INTO todos(title) VALUES($title)")?
+        workers.Response.json(workers.status_created(), result)
+    } catch {
+        e => workers.Response.internal_error("insert failed: $e")
+    }
+}
+
 @export("wb_handle_fetch")
 pub fn wb_handle_fetch(req_bytes: [u8]) {
     provide { workers.host.Host, workers.d1.Live("DB") } {
-        workers.host.dispatch_fetch(req_bytes, d1_todos.handle)
+        workers.host.dispatch_fetch(req_bytes, handle)
     }
 }
