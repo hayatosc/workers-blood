@@ -39,6 +39,7 @@ declare module 'cloudflare:workers' {
   }
   export interface DurableObjectState {
     acceptWebSocket(socket: WebSocket, tags?: string[]): void
+    getWebSockets(tag?: string): WebSocket[]
     getTags(socket: WebSocket): string[]
     readonly storage: {
       readonly sql: {

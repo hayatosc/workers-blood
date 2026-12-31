@@ -4,11 +4,13 @@ import {
   getQueueResult,
   evictDurableObject,
   runDurableObjectAlarm,
+  runInDurableObject,
   waitOnExecutionContext,
 } from 'cloudflare:test'
 import { env, exports } from 'cloudflare:workers'
 import { describe, expect, it, vi } from 'vitest'
 import * as queueWire from '../../js/queue.ts'
+import { WebSocketConnection } from '../../js/websocket.ts'
 import { createWorker } from '../../js/worker.ts'
 import mod from './dist/app.wasm'
 import worker from './worker.ts'
@@ -859,6 +861,28 @@ async function exchange(
 }
 
 describe('hibernating JobObject WebSockets', () => {
+  it('keeps the last valid attachment if an oversized replacement fails', async () => {
+    const name = 'attachment'
+    const { socket } = await openJobSocket(name, '')
+    const stub = exports.JobObject.getByName(name)
+    try {
+      await runInDurableObject(stub, (_instance, state) => {
+        const current = new WebSocketConnection(state.getWebSockets()[0], state)
+        const encoder = new TextEncoder()
+        const maxJsonBytes = 16_384 - 11
+        const valid = encoder.encode(' '.repeat(maxJsonBytes - 1) + '8')
+        const oversized = encoder.encode(' '.repeat(maxJsonBytes) + '9')
+        current.run('websocket.setState', {}, valid)
+        expect(() => current.run('websocket.setState', {}, oversized)).toThrow(/16384/)
+        expect(current.run('websocket.state', {}, new Uint8Array())).toEqual(valid)
+      })
+      await evictDurableObject(stub)
+      expect(await exchange(socket, 'after')).toMatchObject({ sequence: 9, text: 'after' })
+    } finally {
+      socket.close()
+    }
+  })
+
   it('requires exactly one job name and a WebSocket upgrade on the public route', async () => {
     const url = 'https://app/job/ws?'
     const headers = { upgrade: 'websocket' }
