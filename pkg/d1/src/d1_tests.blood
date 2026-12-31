@@ -471,7 +471,7 @@ fn draw_d1_ops(mut t: std.Tape) -> D1OpsCase {
         }
         let value = draw_sql_val(mut t)
         ops.push(sql.BatchOp { kind, sql: s, params: [value.clone()], stmt_id: i })
-        changes.push(t.int_span(0, 100))
+        changes.push(if t.bool() { 0i64 } else { t.int_span(1, 100) })
         let items: Vec<sql.Record> = if t.bool() { [] } else { [sql.Record { vals: [value] }] }
         rows.push(sql.Rows { columns: ["a"], items })
     }
@@ -479,14 +479,19 @@ fn draw_d1_ops(mut t: std.Tape) -> D1OpsCase {
     frame.push_byte(D1_ERR_OK)
     frame.push_u32_le(n.to_u32())
     for i in 0u64..n {
-        frame.push_byte(1u8)
-        frame.push_u64_le(changes[i].to_u64())
-        frame.push_byte(0u8)
+        if ops[i].kind == .Exec || t.bool() {
+            frame.push_byte(1u8)
+            frame.push_u64_le(changes[i].to_u64())
+        } else {
+            frame.push_byte(0u8)
+        }
+        let _ = draw_exec_field(mut t, mut frame)
         if !include_rows { continue }
-        if ops[i].kind == .Exec {
+        if ops[i].kind == .Exec && t.bool() {
             frame.push_byte(0u8)
         } else {
-            let .Ok(bytes) = (try encode_d1_rows_response(rows[i])) else { assert false; continue }
+            let data = if ops[i].kind == .Exec { sql.Rows { columns: [], items: [] } } else { rows[i].clone() }
+            let .Ok(bytes) = (try encode_d1_rows_response(data)) else { assert false; continue }
             frame.push_byte(1u8)
             frame.push_bytes(bytes.view_of()[1..bytes.len()])
         }
@@ -510,11 +515,52 @@ fn d1_sql_outputs(input: D1OpsCase) -> Result<Vec<sql.BatchOut>, sql.Error> {
     try decode_d1_ops(input.frame.view_of(), input.ops.view_of())
 }
 
-test "D1 typed batch results agree with sql.Db for mixed operations" (seed: u64) {
+test "WKD1 typed batch results agree with sql.Db for mixed D1 and Durable Object operations" (seed: u64) {
     verify.compare<D1OpsCase, Result<Vec<sql.BatchOut>, sql.Error>>(
         .{ name: "d1_sql_batch", seed: seed ^ 511u64, trials: 100 },
         draw_d1_ops, d1_sql_outputs, recorded_sql_outputs,
     )
+}
+
+@derive(Copy)
+enum SlotFault {
+    ExecAsQuery
+    ReturningAsExec
+    RejectZero
+}
+
+fn misread_sql_slots(input: D1OpsCase, fault: SlotFault) -> Result<Vec<sql.BatchOut>, sql.Error> {
+    let ops = input.ops.clone()
+    for i in 0u64..ops.len() {
+        match (fault, ops[i].kind) {
+            (.ExecAsQuery, .Exec) => ops[i].kind = .Query,
+            (.ReturningAsExec, .Returning) => ops[i].kind = .Exec,
+            _ => (),
+        }
+    }
+    let result = try decode_d1_ops(input.frame.view_of(), ops.view_of())
+    if fault is .RejectZero && result is .Ok(outputs) {
+        for output in outputs {
+            if output is .Exec { changes } && changes == 0i64 { return .Err(.Internal) }
+        }
+    }
+    result
+}
+
+test "WKD1 typed batches detect slot misclassification and lost zero change counts" {
+    for (fault, name) in [
+        (SlotFault.ExecAsQuery, "decode_exec_as_query"),
+        (.ReturningAsExec, "decode_returning_as_exec"),
+        (.RejectZero, "reject_zero_changes"),
+    ] {
+        let proof = verify.check_compare<D1OpsCase, Result<Vec<sql.BatchOut>, sql.Error>>(
+            .{ name: name.clone(), seed: 511, trials: 100 },
+            draw_d1_ops,
+            { input => misread_sql_slots(input, fault) },
+            recorded_sql_outputs,
+        )
+        verify.breaks(name, proof, kind: .Some(.DiffDiverge)).assert_caught()
+    }
 }
 
 test "D1 typed batches validate every operation and reject interactive transactions" {
