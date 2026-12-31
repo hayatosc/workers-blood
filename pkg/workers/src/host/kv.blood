@@ -66,21 +66,31 @@ fn kv_get_bytes(binding: str, key: workers.KvKey, opts: workers.KvGetOptions) ->
     }
 }
 
-fn kv_put_bytes(binding: str, key: workers.KvKey, value: Vec<u8>, opts: workers.KvPutOptions, metadata_json: Option<str> = .None) needs { Host } fails { workers.KvError } {
-    workers.validate_kv_value_len(value.len())?
+fn kv_put_args(binding: str, key: workers.KvKey, opts: workers.KvPutOptions, metadata_json: Option<str>) -> KvKeyArgs fails { workers.KvError } {
     let expiration = opts.checked_expiration()?
     let ttl: u64 = match opts.expiration_ttl {
         .Some(t) => t,
         .None => 0u64,
     }
-    let args = KvKeyArgs { binding: binding.clone(), key: key.as_str(), expiration, expiration_ttl: ttl, metadata_json: metadata_json.clone() }
+    KvKeyArgs { binding: binding.clone(), key: key.as_str(), expiration, expiration_ttl: ttl, metadata_json: metadata_json.clone() }
+}
+
+fn kv_put_bytes(binding: str, key: workers.KvKey, value: Vec<u8>, opts: workers.KvPutOptions, metadata_json: Option<str> = .None) needs { Host } fails { workers.KvError } {
+    workers.validate_kv_value_len(value.len())?
+    let args = kv_put_args(binding, key, opts, metadata_json)?
     kv_ack("kv.put", args, value)?
 }
 
-/// KV requires a known content length. Buffer the reader up to the KV size limit.
+fn kv_write_reader(binding: str, key: workers.KvKey, stream: BodyStream, opts: workers.KvPutOptions, metadata_json: Option<str>) needs { Host } fails { workers.KvError } {
+    let args = kv_put_args(binding, key, opts, metadata_json) catch { err => {
+        stream.cancel() catch { _ => fail err }
+        fail err
+    } }
+    kv_ack("kv.put", args, kv_read_all(stream)?)?
+}
+
 pub fn kv_put_reader(binding: str, key: workers.KvKey, stream: BodyStream, opts: workers.KvPutOptions) needs { Host } fails { workers.KvError } {
-    let _ = opts.checked_expiration()?
-    kv_put_bytes(binding, key, kv_read_all(stream)?, opts)?
+    kv_write_reader(binding, key, stream, opts, .None)?
 }
 
 fn kv_list_args(binding: str, opts: workers.KvListOptions) -> KvListArgs {

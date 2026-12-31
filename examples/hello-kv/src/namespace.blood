@@ -101,11 +101,16 @@ fn namespace_request(req: workers.Request) -> workers.Response needs { workers.K
     let expiration_ttl = parse_ttl_param(req) catch { e => return kv_error_response(e) }
     let put = workers.KvPutOptions { expiration, expiration_ttl }
     let _ = put.checked_expiration()?
+    let metadata = req.query_param_decoded("label")?
     if req.query_param_decoded("from")? is .Some(source) {
         let reader = workers.host.kv_get_reader("KV", workers.KvKey.parse(source)?, get)?
         let .Some(stream) = reader else { return workers.Response.not_found("source not found") }
-        workers.host.kv_put_reader("KV", key, stream, put)?
-    } else if req.query_param_decoded("label")? is .Some(label) {
+        if metadata is .Some(label) {
+            workers.host.kv_put_reader_with_metadata("KV", key, stream, LabelMetadata { label }, put)?
+        } else {
+            workers.host.kv_put_reader("KV", key, stream, put)?
+        }
+    } else if metadata is .Some(label) {
         workers.host.kv_put_with_metadata("KV", key, req.body, LabelMetadata { label }, put)?
     } else {
         workers.KvNamespace.put_with_options("KV", key, req.body, put)?

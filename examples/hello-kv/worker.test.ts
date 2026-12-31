@@ -353,6 +353,39 @@ describe('hello-kv Worker on workerd (Vitest)', () => {
     expect((await call('/namespace/copy?from=missing', { method: 'PUT' })).status).toBe(404)
   })
 
+  it('writes a new label and TTL with a binary reader without changing the source', async () => {
+    const bytes = Uint8Array.of(0, 255, 192, 128)
+    const label = 'a "b" & c'
+    await env.KV.put('original', bytes, { metadata: { label: 'original' } })
+    const path = `/namespace/labeled?from=original&label=${encodeURIComponent(label)}&ttl=120`
+    expect((await call(path, { method: 'PUT' })).status).toBe(204)
+    const stored = await call('/download/labeled')
+    expect(stored.headers.get('x-label')).toBe(encodeURIComponent(label))
+    expect(new Uint8Array(await stored.arrayBuffer())).toEqual(bytes)
+    const source = await call('/download/original')
+    expect(source.headers.get('x-label')).toBe('original')
+    expect(new Uint8Array(await source.arrayBuffer())).toEqual(bytes)
+    const list = await call('/namespace?prefix=labeled')
+    expect(await list.text()).toMatch(/"expiration":[1-9]\d+/)
+  })
+
+  it('cancels the unread source and keeps the metadata error even if cleanup fails', async () => {
+    const cancel = vi.fn<() => void>(unavailable)
+    const pull = vi.fn<() => void>(unavailable)
+    const stream = new ReadableStream<Uint8Array>({ cancel, pull }, { highWaterMark: 0 })
+    const get = vi.fn<() => Promise<ReadableStream<Uint8Array>>>().mockResolvedValue(stream)
+    const put = vi.fn<() => void>(unavailable)
+    const KV = { get, put, delete: unavailable, list: unavailable }
+    const path = `https://app/namespace/copy?from=source&label=${'a'.repeat(1024)}`
+    const response = await worker.fetch(new Request(path, { method: 'PUT' }), { KV })
+    expect(response.status).toBe(400)
+    expect(await response.text()).toContain('metadata exceeds 1024 bytes')
+    expect(get).toHaveBeenCalledExactlyOnceWith('source', { type: 'stream' })
+    expect(pull).not.toHaveBeenCalled()
+    expect(put).not.toHaveBeenCalled()
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
   it('maps missing bindings and host failures to errors rather than KV misses', async () => {
     const request = new Request('https://example.com/namespace/key')
     const missing = await worker.fetch(request.clone(), {})

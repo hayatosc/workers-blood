@@ -16,6 +16,29 @@ test "kv_encode_metadata measures serialized JSON bytes including quotes, escape
     assert err.size == 1025u64
 }
 
+test "KV writes preserve metadata and send exactly the effective expiration option" (seed: u64) {
+    let key = workers.KvKey.parse("file")?
+    verify.property(seed: seed ^ 845u64, trials: 160) { mut t =>
+        let expiration = match t.pick(5) {
+            0 => 0u64,
+            1 => t.uint_span(1, 59),
+            2 => 9_007_199_254_740_992u64,
+            3 => std.u64.MAX,
+            _ => t.uint_span(60, 9_007_199_254_740_991u64),
+        }
+        let ttl = if t.bool() { t.uint_span(60, 9_007_199_254_740_991u64) } else { 0u64 }
+        let opts = workers.KvPutOptions { expiration, expiration_ttl: workers.KvTtl.check(ttl) }
+        let encoded = std.json.encode(t.utf8(128))
+        let invalid = ttl == 0u64 && expiration != 0u64 && (expiration < 60u64 || expiration > 9_007_199_254_740_991u64)
+        match try kv_put_args("KV", key, opts, .Some(encoded.clone())) {
+            .Err(err) => invalid && err == .InvalidTtl { ttl: expiration },
+            .Ok(args) => !invalid && args.binding == "KV" && args.key == "file"
+                && args.metadata_json == .Some(encoded) && args.expiration_ttl == ttl
+                && args.expiration == (if ttl == 0u64 { expiration } else { 0u64 }),
+        }
+    }
+}
+
 test "KvStringWithMetadata decodes typed metadata and rejects mismatched schemas" (seed: u64) {
     verify.property(seed: seed ^ 842u64, trials: 160) { mut t =>
         let metadata = KvTestMetadata { label: t.utf8(120), enabled: t.pick(2) == 1 }
