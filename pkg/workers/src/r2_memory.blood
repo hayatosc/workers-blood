@@ -21,13 +21,13 @@ fn check_condition(cond: R2Condition, existing_etag: Option<str>) -> bool {
         .None => true,
         .EtagMatches { etag } => {
             match existing_etag {
-                .Some(cur) => cur == etag,
+                .Some(cur) => etag == "*" || cur == etag,
                 .None => false,
             }
         }
         .EtagDoesNotMatch { etag } => {
             match existing_etag {
-                .Some(cur) => cur != etag,
+                .Some(cur) => etag != "*" && cur != etag,
                 .None => true,
             }
         }

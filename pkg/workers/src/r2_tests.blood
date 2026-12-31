@@ -169,6 +169,8 @@ test "WKR1 response decoder handles head, errors, and rejects corruption" {
 @derive(Copy, Eq, Hash, Show)
 enum R2Guard {
     Always
+    Exists
+    Absent
     MatchCurrent
     MatchStale
     DifferentCurrent
@@ -206,8 +208,8 @@ fn allows_r2_operation(guard: R2Guard, present: bool) -> bool {
     match guard {
         .Always | .DifferentStale => true,
         .MatchStale => false,
-        .MatchCurrent => present,
-        .DifferentCurrent => !present,
+        .MatchCurrent | .Exists => present,
+        .DifferentCurrent | .Absent => !present,
     }
 }
 
@@ -217,7 +219,7 @@ impl verify.Model<R2ModelState, R2Action> for R2Model {
     }
 
     fn actions(_m: R2Model, s: R2ModelState, mut out: Vec<R2Action>) {
-        let guards: Vec<R2Guard> = [.Always, .MatchCurrent, .MatchStale, .DifferentCurrent, .DifferentStale]
+        let guards: Vec<R2Guard> = [.Always, .Exists, .Absent, .MatchCurrent, .MatchStale, .DifferentCurrent, .DifferentStale]
         for guard in guards {
             out.push(.Get { guard })
             if s.version < 3u8 {
@@ -280,6 +282,7 @@ enum R2Mutation {
     IgnoreDifference
     IgnoreGetGuard
     OverwriteRejected
+    LiteralWildcard
 }
 
 struct RealR2Sut {
@@ -298,8 +301,11 @@ fn r2_condition(sut: RealR2Sut, guard: R2Guard) -> R2Condition {
     let count = sut.etags.len()
     let current = if count > 0 { sut.etags[count - 1].clone() } else { "missing" }
     let stale = if count > 1 { sut.etags[count - 2].clone() } else { "stale" }
+    let wildcard = if sut.mutation == .LiteralWildcard { "literal-star" } else { "*" }
     match guard {
         .Always => .None,
+        .Exists => .EtagMatches { etag: wildcard },
+        .Absent => .EtagDoesNotMatch { etag: wildcard },
         .MatchCurrent => .EtagMatches { etag: current },
         .MatchStale => .EtagMatches { etag: stale },
         .DifferentCurrent => .EtagDoesNotMatch { etag: current },
@@ -372,7 +378,7 @@ test "R2 conditional reads and writes conform across replacements and deletes" {
     let sp = verify.spec<R2Model, R2ModelState, R2Action>(R2Model {})
     let space = sp.explore(.{ name: "r2_etag_model", max_states: .Some(30u64), deadlock: true })
     assert space.states_len() == 29u64
-    assert space.generated_edges() == 21u64 * 16u64 + 8u64 * 6u64
+    assert space.generated_edges() == 21u64 * 22u64 + 8u64 * 8u64
     let sut = real_r2_sut(.None)?
     sp.conform(space, mut sut, .{ name: "r2_mem_conform" })
 
@@ -381,6 +387,7 @@ test "R2 conditional reads and writes conform across replacements and deletes" {
         ("ignore_etag_difference", .IgnoreDifference),
         ("ignore_get_condition", .IgnoreGetGuard),
         ("overwrite_rejected_put", .OverwriteRejected),
+        ("literal_wildcard", .LiteralWildcard),
     ]
     for (name, mutation) in mutants {
         let bad = real_r2_sut(mutation)?

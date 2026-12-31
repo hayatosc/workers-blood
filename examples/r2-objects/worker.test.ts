@@ -98,6 +98,22 @@ describe('r2-objects Worker on real Cloudflare R2 (Vitest workerd)', () => {
     expect(await (await env.BUCKET.get('empty'))?.text()).toBe('')
   })
 
+  it('uses wildcard ETags as existence conditions through WKR1', async () => {
+    const path = '/objects/existence'
+    const create = () =>
+      call(path, { method: 'PUT', headers: { 'if-none-match': '*' }, body: 'created' })
+    const replace = () =>
+      call(path, { method: 'PUT', headers: { 'if-match': '*' }, body: 'replaced' })
+    expect((await replace()).status).toBe(412)
+    expect((await create()).status).toBe(200)
+    expect((await create()).status).toBe(412)
+    expect((await replace()).status).toBe(200)
+    expect(await (await call(path, { headers: { 'if-match': '*' } })).text()).toBe('replaced')
+    expect((await call(path, { method: 'DELETE' })).status).toBe(204)
+    expect((await replace()).status).toBe(412)
+    expect((await create()).status).toBe(200)
+  })
+
   it('commits conditional bucket writes atomically with their metadata', async () => {
     const path = '/bucket/conditional'
     const put = (body: string, headers: Record<string, string>) =>
