@@ -5,7 +5,7 @@
 `workers-blood` is a Cloudflare Workers SDK and standardized JSPI WebAssembly bridge for the Blood programming language (`wasm32-unknown-unknown`).
 
 - `pkg/workers` (`workers`): Core HTTP and binding services, including `KvNamespace`, `Cache`, `R2`, `DurableStorage`, `DurableAlarm`, `Fetcher`, `ExecutionContext`, `Queue` and their native test layers. `pkg/workers/src/host` (`workers.host`) contains JSPI layers, streaming and event dispatch, Pages Functions, Email Workers, sockets, WebSockets, Durable Objects, service RPC, Workflows, Images, Workers AI, Vectorize and Analytics.
-- `pkg/d1` (`workers.d1`): Opt-in Cloudflare D1 adapter implementing `sql.Db` (`WKD1`) via `Live` or `SessionLive`, plus atomic prepared batches and session bookmarks.
+- `pkg/d1` (`workers.d1`): Opt-in `sql.Db` adapters sharing `WKD1`. D1 uses `Live` or `SessionLive` with atomic prepared batches and session bookmarks. SQLite-backed Durable Objects use `DurableLive` with synchronous transactions.
 - `pkg/http` (`workers.http`): Opt-in adapter for Blood's official `pkg/http` (`http.App`, `@derive(http.Api)`).
 - `js/`: Zero-dependency ESM JSPI bridge. `worker.ts` dispatches Wasm exports and host operations, `invocation.ts` owns per-invocation handles, and binding-specific modules implement the calls. Tests live next to the modules.
 - `examples/`: Five examples (`hello-kv`, `http-api`, `d1-todos`, `queue-fetch`, `r2-objects`), each split into a testable Blood package and a thin `wasm/` cdylib entry with real `workerd` Vitest tests.

@@ -82,7 +82,20 @@ function idText(id: unknown): string {
   return text
 }
 
+export interface DurableSqlLike {
+  exec(
+    query: string,
+    ...bindings: unknown[]
+  ): {
+    readonly columnNames: string[]
+    readonly rowsWritten: number
+    raw(): Iterable<unknown[]>
+    close(): void
+  }
+}
+
 export interface DurableStorageLike {
+  readonly sql?: DurableSqlLike
   getAlarm?(): Promise<number | null>
   setAlarm?(time: number): Promise<void>
   deleteAlarm?(): Promise<void>

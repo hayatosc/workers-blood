@@ -168,6 +168,146 @@ describe('D1 sessions', () => {
   })
 })
 
+function cursor(columns: string[] = [], rows: unknown[][] = [], rowsWritten = 0) {
+  return { columnNames: columns, raw: () => rows.values(), rowsWritten, close: vi.fn<() => void>() }
+}
+
+function durableFixture() {
+  const ctx = new Invocation({ DB: mockD1() })
+  const exec = vi.fn<(sql: string, ...args: unknown[]) => ReturnType<typeof cursor>>()
+  const events: string[] = []
+  ctx.durable = {
+    id: { toString: () => 'f'.repeat(64) },
+    storage: {
+      sql: { exec },
+      transactionSync<T>(callback: () => T): T {
+        events.push('begin')
+        try {
+          const value = callback()
+          if (value instanceof Promise) throw new Error('async transaction')
+          events.push('commit')
+          return value
+        } catch (error) {
+          events.push('rollback')
+          throw error
+        }
+      },
+    },
+  }
+  const run = (body: Uint8Array) => runD1Call('d1.durable', { binding: 'DB' }, body, ctx)
+  return { ctx, events, exec, run }
+}
+
+describe('SQLite-backed Durable Objects', () => {
+  it('requires the active object and transaction support before executing SQL', async () => {
+    const { ctx, exec, run } = durableFixture()
+    const request = buildD1Request(D1_KIND_EXEC, 'DELETE FROM t')
+    ctx.durable = { id: {}, storage: { sql: { exec } } }
+    await expect(run(request)).rejects.toThrow(MissingBinding)
+    ctx.durable = { id: {} }
+    await expect(run(request)).rejects.toThrow(MissingBinding)
+    ctx.durable = undefined
+    await expect(run(request)).rejects.toThrow(MissingBinding)
+    expect(exec).not.toHaveBeenCalled()
+  })
+
+  it('checks the complete frame before starting a transaction', async () => {
+    const { events, exec, run } = durableFixture()
+    const write = buildD1Request(D1_KIND_EXEC, 'DELETE FROM t')
+    const batch = buildBatch(write, write)
+    const frames = [
+      batch.subarray(0, -1),
+      Uint8Array.of(...batch, 0),
+      buildBatch(write, buildD1Request(D1_KIND_QUERY, 'SELECT ?', [Uint8Array.of(6)])),
+      buildD1Request(D1_KIND_EXEC_RESULT, 'DELETE FROM t'),
+    ]
+    const results = await Promise.all(frames.map(run))
+    for (const result of results) expect(result).toEqual(Uint8Array.of(D1_ERR_USAGE))
+    expect(exec).not.toHaveBeenCalled()
+    expect(events).toEqual([])
+  })
+
+  it('preserves raw column order, empty results and binary bindings', async () => {
+    const { events, exec, run } = durableFixture()
+    const columns = ['x', 'x', '2', '1']
+    const bytes = Uint8Array.of(0, 255)
+    const rows = [[bytes.buffer, null, 1.25, '東京']]
+    const returning = cursor(columns, rows, 1)
+    const empty = cursor(columns)
+    exec.mockReturnValueOnce(returning).mockReturnValueOnce(empty)
+    const query = 'INSERT INTO t VALUES (?) RETURNING *'
+    const request = buildD1Request(D1_KIND_RETURNING, query, [
+      Uint8Array.of(5, 2, 0, 0, 0, ...bytes),
+    ])
+    expect(await run(request)).toEqual(encodeD1RowsOk(columns, rows))
+    expect(exec).toHaveBeenCalledWith(query, bytes.buffer)
+    expect(await run(buildD1Request(D1_KIND_QUERY, 'SELECT * FROM t WHERE 0'))).toEqual(
+      encodeD1RowsOk(columns, []),
+    )
+    expect(returning.close).toHaveBeenCalledOnce()
+    expect(empty.close).toHaveBeenCalledOnce()
+    expect(events).toEqual(['begin', 'commit', 'begin', 'commit'])
+  })
+
+  it('counts direct changes independently of index writes and preserves zero', async () => {
+    const { exec, run } = durableFixture()
+    const count = cursor(['changes()'], [[1]])
+    exec
+      .mockReturnValueOnce(cursor([], [], 4))
+      .mockReturnValueOnce(count)
+      .mockReturnValueOnce(cursor())
+    const write = buildD1Request(D1_KIND_EXEC, 'DELETE FROM t WHERE id=4')
+    expect(await run(write)).toEqual(encodeD1ExecOk(1))
+    expect(exec).toHaveBeenNthCalledWith(2, 'SELECT changes()')
+    expect(count.close).toHaveBeenCalledOnce()
+    expect(await run(write)).toEqual(encodeD1ExecOk(0))
+    expect(exec).toHaveBeenCalledTimes(3)
+  })
+
+  it('writes all batch slots in order inside one synchronous transaction', async () => {
+    const { events, exec, run } = durableFixture()
+    const write = buildD1Request(D1_KIND_EXEC, 'INSERT INTO t VALUES (7)')
+    const read = buildD1Request(D1_KIND_QUERY, 'SELECT id FROM t')
+    exec
+      .mockReturnValueOnce(cursor([], [], 1))
+      .mockReturnValueOnce(cursor(['changes()'], [[1]]))
+      .mockReturnValueOnce(cursor(['id'], [[7]]))
+    const changedOne = [1, ...encodeD1ExecOk(1).subarray(1), 0]
+    const changedNone = [1, ...encodeD1ExecOk(0).subarray(1), 0]
+    const slots = [
+      ...changedOne,
+      1,
+      ...encodeD1RowsOk([], []).subarray(1),
+      ...changedNone,
+      1,
+      ...encodeD1RowsOk(['id'], [[7]]).subarray(1),
+    ]
+    expect(await run(buildBatchResults(write, read))).toEqual(
+      Uint8Array.of(0, 2, 0, 0, 0, ...slots),
+    )
+    expect(events).toEqual(['begin', 'commit'])
+    exec.mockReturnValueOnce(cursor())
+    expect(await run(buildBatch(write))).toEqual(Uint8Array.of(0, 1, 0, 0, 0, ...changedNone))
+    expect(events).toEqual(['begin', 'commit', 'begin', 'commit'])
+  })
+
+  it('rolls back on a later SQL error or an unencodable result and closes both cursors', async () => {
+    const { events, exec, run } = durableFixture()
+    const write = buildD1Request(D1_KIND_EXEC, 'INSERT INTO t VALUES (1)')
+    const first = cursor()
+    const invalid = cursor(['id'], [[1, 2]])
+    exec.mockReturnValueOnce(first).mockImplementationOnce(() => {
+      throw new Error('UNIQUE constraint failed: t.id')
+    })
+    expect(await run(buildBatch(write, write))).toEqual(Uint8Array.of(D1_ERR_UNIQUE))
+    expect(first.close).toHaveBeenCalledOnce()
+    exec.mockReturnValueOnce(cursor()).mockReturnValueOnce(invalid)
+    expect(await run(buildBatchResults(write, write))).toEqual(Uint8Array.of(D1_ERR_INTERNAL))
+    expect(invalid.close).toHaveBeenCalledOnce()
+    expect(events).toEqual(['begin', 'rollback', 'begin', 'rollback'])
+  })
+})
+
 describe('WKD1 D1 wire contract', () => {
   it('stays in sync with pkg/d1/src/wire.blood constants', async () => {
     const src = await readFile(resolve(here, '../pkg/d1/src/wire.blood'), 'utf8')

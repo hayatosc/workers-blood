@@ -86,7 +86,7 @@ For native KV tests, use `provide { std.sys.Clock.Test, workers.Kv.Memory }`. Ad
 Install only the adapters you need. A package's own capability ceiling must cover the requested capabilities. Before adding an adapter, preview the command with `--dry-run` and review the transitive `Grant` entries Blood reports. Add the grants for **your dependency graph** to the consuming manifest or workspace before running the command without `--dry-run`.
 
 ```sh
-# D1: Blood's sql.Db, prepared writes, batches and sessions
+# Blood's sql.Db for D1 and SQLite-backed Durable Objects
 blood pkg add github:hayatosc/workers-blood --branch main --path pkg/d1 --name workers.d1 --caps Clock --allow-ffi
 
 # HTTP: Blood's http.App and @derive(http.Api)
@@ -113,7 +113,7 @@ The [http-api tests](examples/http-api/worker.test.ts) supply a simulated Pages 
 
 ## Programming model
 
-- **Portable handlers** declare effects such as `needs { workers.Kv, workers.Cache }`. Provide `workers.host.KvHost` and `workers.host.CacheHost` with `workers.host.Host` on Workers. Use the corresponding `Memory` layers in native tests. For `sql.Db`, use `workers.d1.Live` on Workers and `sql.sqlite.Memory` in native tests.
+- **Portable handlers** declare effects such as `needs { workers.Kv, workers.Cache }`. Provide `workers.host.KvHost` and `workers.host.CacheHost` with `workers.host.Host` on Workers. Use the corresponding `Memory` layers in native tests. For `sql.Db`, use `workers.d1.Live("DB")` with D1, `workers.d1.DurableLive` inside a SQLite-backed Durable Object and `sql.sqlite.Memory` in native tests.
 - **Host-specific APIs** such as `R2Bucket`, `Workflow`, `Ai` and `RpcService` need `workers.host.Host`. A stream, socket, stub or session handle belongs to its invocation. Persist a bookmark or object ID, not the handle.
 - **Ownership and validation**: `ResponseToken`, `QueueMessage<T>`, `R2Multipart` and `IncomingEmail` are linear. Every path must consume them. Validate external values with `KvKey.parse`, `R2Key.parse` and refinement types such as `StatusCode` (100–599), `KvTtl` and `QueueDelay`. `Headers` uses `std.SecureMap`; use `Headers.new_with_key` to supply a CSPRNG-generated key.
 

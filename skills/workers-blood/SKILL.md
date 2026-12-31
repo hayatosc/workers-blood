@@ -106,7 +106,9 @@ let (mp, p2) = workers.R2Multipart.upload_part(move mp, 2u16, part2)?
 let head = workers.R2Multipart.complete(move mp, [p1, p2])?
 ```
 
-### D1
+### D1 and Durable Object SQL
+
+- Inside an active SQLite-backed Durable Object, provide `workers.host.Host` and `workers.d1.DurableLive` for `sql.Db`. This layer uses the object's `storage.sql` directly without a D1 binding. It shares the SQL and parameter limits below. A statement, `exec_script` or nonempty `sql.Batch` runs within one `transactionSync`. Execution and JS encoding errors roll back the transaction. Blood decodes typed rows after the transaction returns. Use `sql.Batch` for atomic operations across statements. Interactive transactions fail with `sql.Error.Usage`.
 
 - D1 accepts integer parameters from −9,007,199,254,740,991 to 9,007,199,254,740,991 and finite real parameters. Store larger identifiers as text. Each prepared statement accepts up to 100,000 UTF-8 bytes of SQL and 100 bound parameters. Blood rejects invalid numbers or oversized statements with `sql.Error.Usage` before submitting the batch.
 - Provide `workers.d1.Live("DB")` for standard `sql.Db` queries. `Live` and `SessionLive` submit each nonempty `sql.Batch` in one atomic D1 call. Use typed `query_*` and `returning_*` slots with `@derive(sql.Row)`. Interactive transactions return `sql.Error.Usage`. Use `workers.d1.batch` for atomic prepared writes with per-statement metadata. `exec` and `batch` expose optional `changes` and `last_insert_id` without replaying writes.

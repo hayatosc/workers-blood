@@ -17,11 +17,11 @@ test "D1 sessions preserve explicit constraints and opaque bookmarks" (seed: u64
     }
 }
 
-test "D1 session host failures retain their SQL error category" {
-    assert session_error(.MissingBinding) == .Connection
-    assert session_error(.Timeout) == .Timeout
-    assert session_error(.BadWire) == .Decode
-    assert session_error(.Failed) == .Internal
+test "D1 session and Durable Object host failures retain their SQL error category" {
+    assert sql_call_error(.MissingBinding) == .Connection
+    assert sql_call_error(.Timeout) == .Timeout
+    assert sql_call_error(.BadWire) == .Decode
+    assert sql_call_error(.Failed) == .Internal
 }
 
 fn draw_sql_val(mut t: std.Tape) -> sql.Val {

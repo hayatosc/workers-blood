@@ -32,6 +32,7 @@
 //     rows:      row_count * col_count * (tag: u8, payload)
 
 import { WireReader, WireWriter } from './abi.ts'
+import type { DurableSqlLike, DurableStorageLike } from './durable.ts'
 import { binding, isRecord, json, MissingBinding, type Invocation } from './invocation.ts'
 
 export const WKD1_MAGIC = 0x31444b57
@@ -111,6 +112,7 @@ export async function runD1Call(
   body: Uint8Array,
   invocation: Invocation,
 ): Promise<Uint8Array> {
+  if (op === 'd1.durable') return runDurableSql(invocation.durable?.storage, body)
   if (op === 'd1.withSession') {
     const db = binding(invocation.env, args.binding)
     if (!supportsSessions(db)) throw new MissingBinding('Missing D1 session binding')
@@ -338,12 +340,16 @@ function writeColumns(w: D1Writer, columns: unknown[], rowCount: number): void {
 export function encodeD1RowsOk(columns: unknown[], rows: unknown[][]): Uint8Array {
   const w = new D1Writer(256)
   w.writeU8(D1_ERR_OK)
+  writeRawRows(w, columns, rows)
+  return w.finish()
+}
+
+function writeRawRows(w: D1Writer, columns: unknown[], rows: unknown[][]): void {
   writeColumns(w, columns, rows.length)
   for (const row of rows) {
     if (!Array.isArray(row) || row.length !== columns.length) throw new TypeError('Invalid D1 row')
     for (const val of row) writeD1Value(w, val)
   }
-  return w.finish()
 }
 
 function writeBatchRows(w: D1Writer, results: unknown[] | null | undefined): void {
@@ -377,6 +383,66 @@ function writeFailure(result: unknown, requireSuccess: boolean): number | undefi
 function prepare(db: D1DatabaseLike, { sql, params }: D1Statement): D1StatementLike {
   const stmt = db.prepare(sql)
   return params.length > 0 ? stmt.bind(...params) : stmt
+}
+
+function readCursor(db: DurableSqlLike, query: string, params: D1Param[] = []) {
+  const cursor = db.exec(
+    query,
+    ...params.map((value) => (value instanceof Uint8Array ? value.buffer : value)),
+  )
+  try {
+    const columns = cursor.columnNames
+    const rows = Array.from(cursor.raw())
+    return { columns, rows, written: cursor.rowsWritten }
+  } finally {
+    cursor.close()
+  }
+}
+
+function directChanges(db: DurableSqlLike, written: number): number {
+  if (written === 0) return 0
+  const { rows } = readCursor(db, 'SELECT changes()')
+  const count = rows[0]?.[0]
+  if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0)
+    throw new TypeError('Invalid SQLite change count')
+  return count
+}
+
+function runDurableSql(storage: DurableStorageLike | undefined, body: Uint8Array): Uint8Array {
+  if (!storage?.sql || !storage.transactionSync)
+    throw new MissingBinding('No active SQLite-backed Durable Object')
+  const { sql } = storage
+  let request: DecodedD1Request | D1BatchRequest
+  try {
+    request = decodeD1Frame(body)
+  } catch {
+    return encodeD1Error(D1_ERR_USAGE)
+  }
+  if (request.kind === D1_KIND_EXEC_RESULT) return encodeD1Error(D1_ERR_USAGE)
+  try {
+    return storage.transactionSync(() => {
+      if (!('statements' in request)) {
+        const { columns, rows, written } = readCursor(sql, request.sql, request.params)
+        return request.kind === D1_KIND_EXEC
+          ? encodeD1ExecOk(directChanges(sql, written))
+          : encodeD1RowsOk(columns, rows)
+      }
+      const w = new D1Writer()
+      w.writeU8(D1_ERR_OK)
+      w.writeU32(request.statements.length)
+      for (const stmt of request.statements) {
+        const { columns, rows, written } = readCursor(sql, stmt.sql, stmt.params)
+        writeExecResult(w, { changes: directChanges(sql, written) })
+        if (request.kind === D1_KIND_BATCH_RESULTS) {
+          w.writeU8(1)
+          writeRawRows(w, columns, rows)
+        }
+      }
+      return w.finish()
+    })
+  } catch (error) {
+    return encodeD1Error(classifyD1Error(error))
+  }
 }
 
 export async function runD1(db: D1DatabaseLike, reqBytes: Uint8Array): Promise<Uint8Array> {
