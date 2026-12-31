@@ -247,6 +247,27 @@ fn validate_broadcast_tag(tag: Option<str>) fails { CallError } {
     }
 }
 
+@derive(std.Json)
+struct BroadcastOptions {
+    @std.Json(omit_empty)
+    tag: Option<str>
+}
+
+fn broadcast_args(tag: Option<str>) -> str fails { CallError } {
+    validate_broadcast_tag(tag)?
+    std.json.encode(BroadcastOptions { tag: tag.clone() })
+}
+
+pub layer WebSocketGroup.Live: WebSocketGroup needs { Host } {
+    fn broadcast_text(text: str, tag: Option<str>) -> WebSocketBroadcast fails { CallError } {
+        call_json<WebSocketBroadcast>("websocket.broadcastText", broadcast_args(tag)?, std.bytes.of_str(text))?
+    }
+
+    fn broadcast_bytes(data: Vec<u8>, tag: Option<str>) -> WebSocketBroadcast fails { CallError } {
+        call_json<WebSocketBroadcast>("websocket.broadcastBinary", broadcast_args(tag)?, data)?
+    }
+}
+
 fn broadcast_frames(mut sockets: Vec<MemWebSocket>, tag: Option<str>, build: () -> WebSocketOutput) -> WebSocketBroadcast
     ensures { out => out.skipped <= sockets.len() && out.sent <= sockets.len() - out.skipped && out.failed == 0u64 } {
     let sent = 0u64

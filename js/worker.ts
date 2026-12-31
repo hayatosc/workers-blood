@@ -46,6 +46,7 @@ import {
   upgradeWebSocket,
   websocketHeaders,
   hibernatingWebSocket,
+  broadcastWebSockets,
   forwardWebSocket,
   WebSocketConnection,
   webSocketMessageFrame,
@@ -324,6 +325,12 @@ function createImports(
       case 'hyperdrive':
         return (invocation.sockets ??= new Sockets()).hyperdrive(op, args, env)
       case 'websocket':
+        if (op === 'websocket.broadcastText' || op === 'websocket.broadcastBinary')
+          return broadcastWebSockets(
+            invocation.durable,
+            args.tag,
+            op === 'websocket.broadcastText' ? decodeWireText(body) : body,
+          )
         if (
           op === 'websocket.upgrade' ||
           op === 'websocket.hibernate' ||
@@ -874,6 +881,7 @@ async function dispatchFetch(
 export interface DurableObjectStateLike extends ExecutionContextLike {
   readonly storage?: DurableStorageLike
   acceptWebSocket?(socket: WebSocket, tags?: string[]): void
+  getWebSockets?(tag?: string): Pick<WebSocket, 'readyState' | 'send'>[]
   getTags?(socket: WebSocket): string[]
   setWebSocketAutoResponse?(pair?: WebSocketRequestResponsePair): void
   getWebSocketAutoResponse?(): WebSocketRequestResponsePair | null

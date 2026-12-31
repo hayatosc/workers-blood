@@ -3298,6 +3298,11 @@ function formatTrap(exports, err) {
 var encoder9 = new TextEncoder;
 var maxPendingBytes = 32 * 1024 * 1024;
 var maxPendingMessages = 128;
+var WEBSOCKET_MAX_TAGS = 10;
+var WEBSOCKET_MAX_TAG_BYTES = 256;
+function validTag(tag) {
+  return typeof tag === "string" && encoder9.encode(tag).length <= WEBSOCKET_MAX_TAG_BYTES;
+}
 function frame(tag, body) {
   const bytes = new Uint8Array(1 + body.length);
   bytes[0] = tag;
@@ -3323,14 +3328,38 @@ function webSocketCloseFrame(socket, code, reason, wasClean) {
   }
   return frame(2, json({ code, reason, was_clean: wasClean }));
 }
+function broadcastWebSockets(state, tag, data) {
+  if (!state?.getWebSockets)
+    throw new MissingBinding("No active Durable Object");
+  if (tag !== undefined && !validTag(tag))
+    throw new TypeError("Invalid WebSocket tag");
+  const peers = tag === undefined ? state.getWebSockets() : state.getWebSockets(tag);
+  const result = { sent: 0, skipped: 0, failed: 0 };
+  for (const peer of peers) {
+    if (peer.readyState !== WebSocket.OPEN) {
+      result.skipped++;
+      continue;
+    }
+    try {
+      peer.send(data);
+      result.sent++;
+    } catch {
+      result.failed++;
+    }
+  }
+  return json(result);
+}
 function hibernatingWebSocket(state, headers, initial, tags) {
   if (!state?.acceptWebSocket)
     throw new MissingBinding("No active Durable Object");
-  if (!Array.isArray(tags) || !tags.every((tag) => typeof tag === "string"))
+  if (!Array.isArray(tags) || !tags.every(validTag))
     throw new TypeError("Invalid WebSocket tags");
+  const distinct = new Set(tags);
+  if (distinct.size > WEBSOCKET_MAX_TAGS)
+    throw new TypeError("Too many WebSocket tags");
   const { 0: client, 1: server } = new WebSocketPair;
   server.serializeAttachment(initial);
-  state.acceptWebSocket(server, tags);
+  state.acceptWebSocket(server, [...distinct]);
   return upgradeResponse(client, headers);
 }
 function upgradeResponse(client, headers) {
@@ -3622,6 +3651,8 @@ function createImports(wasmModule, invocation, ctx, background, producer, getExp
       case "hyperdrive":
         return (invocation.sockets ??= new Sockets).hyperdrive(op, args, env);
       case "websocket":
+        if (op === "websocket.broadcastText" || op === "websocket.broadcastBinary")
+          return broadcastWebSockets(invocation.durable, args.tag, op === "websocket.broadcastText" ? decodeWireText(body) : body);
         if (op === "websocket.upgrade" || op === "websocket.hibernate" || op === "websocket.forward") {
           if (background || !invocation.request || invocation.writer || invocation.responseBody || invocation.upgrade)
             throw new Error("Invalid WebSocket upgrade");

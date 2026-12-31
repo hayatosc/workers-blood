@@ -246,6 +246,10 @@ fn send_to_inactive_group(data: Vec<u8>, tag: Option<str>) -> WebSocketBroadcast
 
 test "WebSocket broadcast filters before copying and rejects oversized tags before sending" {
     let name = std.text.repeat("é", 128u64)
+    assert broadcast_args(.None)? == "{}"
+    assert broadcast_args(.Some(""))? == r#"{"tag":""}"#
+    assert broadcast_args(.Some(name.clone()))? == "{\"tag\":\"${name}\"}"
+    assert (try broadcast_args(.Some("${name}a"))) == .Err(.Failed)
     let closed = MemWebSocket.new(false, .Some([name.clone()]))?
     closed.disconnect()
     let open = MemWebSocket.new(false, .Some(["news"]))?

@@ -1,10 +1,17 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import { decodeResponse, encodeRequest } from './abi.ts'
 import { encodeDurableAlarm, runDurableCall } from './durable.ts'
 import { runFetchCall } from './fetch.ts'
 import { Invocation, json, MissingBinding } from './invocation.ts'
 import { RpcStub } from './rpc.ts'
-import { forwardWebSocket, hibernatingWebSocket } from './websocket.ts'
+import {
+  broadcastWebSockets,
+  forwardWebSocket,
+  hibernatingWebSocket,
+  WEBSOCKET_MAX_TAG_BYTES,
+  WEBSOCKET_MAX_TAGS,
+} from './websocket.ts'
 
 const empty = new Uint8Array()
 const text = 'abcdef01'.repeat(8)
@@ -42,6 +49,57 @@ function fixture() {
 }
 
 describe('Durable Object handles', () => {
+  it('keeps tag limits in sync with the native Blood layer', () => {
+    const lines = readFileSync(
+      new URL('../pkg/workers/src/host/websocket.blood', import.meta.url),
+      'utf8',
+    ).split('\n')
+    expect(lines).toContain(`pub const WEBSOCKET_MAX_TAGS: u64 = ${WEBSOCKET_MAX_TAGS}`)
+    expect(lines).toContain(`pub const WEBSOCKET_MAX_TAG_BYTES: u64 = ${WEBSOCKET_MAX_TAG_BYTES}`)
+  })
+
+  it('counts closed and failed sends separately without interrupting a tagged broadcast', () => {
+    const { id } = fixture()
+    const send = vi.fn<WebSocket['send']>().mockImplementationOnce(() => {
+      throw new Error('socket closed while sending')
+    })
+    const skipped = vi.fn<WebSocket['send']>()
+    const getWebSockets = vi
+      .fn<(tag?: string) => Pick<WebSocket, 'readyState' | 'send'>[]>()
+      .mockReturnValue([
+        { readyState: WebSocket.OPEN, send },
+        { readyState: WebSocket.CLOSING, send: skipped },
+        { readyState: WebSocket.CLOSED, send: skipped },
+        { readyState: WebSocket.OPEN, send },
+      ])
+    const group = { id, getWebSockets }
+    expect(broadcastWebSockets(group, '', '茶')).toEqual(json({ sent: 1, skipped: 2, failed: 1 }))
+    expect(getWebSockets).toHaveBeenCalledExactlyOnceWith('')
+    expect(skipped).not.toHaveBeenCalled()
+    expect(send.mock.calls).toEqual([['茶'], ['茶']])
+    const data = Uint8Array.of(0, 255)
+    expect(broadcastWebSockets(group, undefined, data)).toEqual(
+      json({ sent: 2, skipped: 2, failed: 0 }),
+    )
+    expect(getWebSockets).toHaveBeenLastCalledWith()
+    expect(send).toHaveBeenLastCalledWith(data)
+  })
+
+  it('validates the broadcast tag before looking up sockets', () => {
+    const { id } = fixture()
+    const getWebSockets = vi.fn<(tag?: string) => WebSocket[]>().mockReturnValue([])
+    const group = { id, getWebSockets }
+    expect(() => broadcastWebSockets(undefined, undefined, 'data')).toThrow(MissingBinding)
+    const longest = 'é'.repeat(128)
+    for (const tag of [null, false, 0, ['tea'], `${longest}a`])
+      expect(() => broadcastWebSockets(group, tag, '')).toThrow(TypeError)
+    expect(getWebSockets).not.toHaveBeenCalled()
+    expect(broadcastWebSockets(group, longest, '')).toEqual(
+      json({ sent: 0, skipped: 0, failed: 0 }),
+    )
+    expect(getWebSockets).toHaveBeenCalledExactlyOnceWith(longest)
+  })
+
   it('leaves the configured auto-response intact on malformed requests', async () => {
     const { call, ctx, id } = fixture()
     await expect(call('autoResponse.get', {})).rejects.toThrow(MissingBinding)
@@ -87,7 +145,14 @@ describe('Durable Object handles', () => {
     const headers = new Headers()
     expect(() => hibernatingWebSocket(undefined, headers, empty, [])).toThrow(MissingBinding)
     expect(() => hibernatingWebSocket({ id: {} }, headers, empty, [])).toThrow(MissingBinding)
-    for (const tags of ['room', null, [null], ['room', 5]]) {
+    for (const tags of [
+      'room',
+      null,
+      [null],
+      ['room', 5],
+      ['é'.repeat(129)],
+      Array.from({ length: 11 }, (_, i) => String(i)),
+    ]) {
       expect(() => hibernatingWebSocket(state, headers, empty, tags)).toThrow(TypeError)
     }
     expect(acceptWebSocket).not.toHaveBeenCalled()

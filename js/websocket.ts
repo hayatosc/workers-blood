@@ -8,6 +8,12 @@ declare const WebSocketPair: new () => { 0: WebSocket; 1: WebSocket }
 const encoder = new TextEncoder()
 const maxPendingBytes = 32 * 1024 * 1024
 const maxPendingMessages = 128
+export const WEBSOCKET_MAX_TAGS = 10
+export const WEBSOCKET_MAX_TAG_BYTES = 256
+
+function validTag(tag: unknown): tag is string {
+  return typeof tag === 'string' && encoder.encode(tag).length <= WEBSOCKET_MAX_TAG_BYTES
+}
 
 type Dispatch = (connection: WebSocketConnection, event: Uint8Array) => Promise<void>
 
@@ -47,6 +53,30 @@ export function webSocketCloseFrame(
   return frame(2, json({ code, reason, was_clean: wasClean }))
 }
 
+export function broadcastWebSockets(
+  state: DurableObjectStateLike | undefined,
+  tag: unknown,
+  data: string | Uint8Array<ArrayBuffer>,
+): Uint8Array {
+  if (!state?.getWebSockets) throw new MissingBinding('No active Durable Object')
+  if (tag !== undefined && !validTag(tag)) throw new TypeError('Invalid WebSocket tag')
+  const peers = tag === undefined ? state.getWebSockets() : state.getWebSockets(tag)
+  const result = { sent: 0, skipped: 0, failed: 0 }
+  for (const peer of peers) {
+    if (peer.readyState !== WebSocket.OPEN) {
+      result.skipped++
+      continue
+    }
+    try {
+      peer.send(data)
+      result.sent++
+    } catch {
+      result.failed++
+    }
+  }
+  return json(result)
+}
+
 export function hibernatingWebSocket(
   state: DurableObjectStateLike | undefined,
   headers: Headers,
@@ -54,11 +84,12 @@ export function hibernatingWebSocket(
   tags: unknown,
 ): Response {
   if (!state?.acceptWebSocket) throw new MissingBinding('No active Durable Object')
-  if (!Array.isArray(tags) || !tags.every((tag): tag is string => typeof tag === 'string'))
-    throw new TypeError('Invalid WebSocket tags')
+  if (!Array.isArray(tags) || !tags.every(validTag)) throw new TypeError('Invalid WebSocket tags')
+  const distinct = new Set(tags)
+  if (distinct.size > WEBSOCKET_MAX_TAGS) throw new TypeError('Too many WebSocket tags')
   const { 0: client, 1: server } = new WebSocketPair()
   server.serializeAttachment(initial)
-  state.acceptWebSocket(server, tags)
+  state.acceptWebSocket(server, [...distinct])
   return upgradeResponse(client, headers)
 }
 
