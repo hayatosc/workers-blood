@@ -32,4 +32,61 @@ describe('service bindings', () => {
     expect(openService(ctx, 'Store', local)).toEqual(json({ id: 1 }))
     expect(factory).toHaveBeenCalledExactlyOnceWith({ props: { tenant: 'a' } })
   })
+
+  it('rejects integer precision loss before calling a service or a loopback factory', async () => {
+    const save = vi.fn<() => void>()
+    const stub = new RpcStub({ fetch: globalThis.fetch, save }, 'Service')
+    const wire = new TextEncoder().encode('[{"id":9007199254740993}]')
+    await expect(stub.rpc('save', wire)).rejects.toThrow('Invalid RPC number')
+    expect(save).not.toHaveBeenCalled()
+    const Store = vi.fn<() => void>()
+    expect(() =>
+      openService(new Invocation({}), 'Store', {
+        exports: { Store },
+        props: new TextEncoder().encode('{"id":-9007199254740993}'),
+      }),
+    ).toThrow('Invalid RPC number')
+    expect(Store).not.toHaveBeenCalled()
+  })
+
+  it('keeps safe integers, fractions and nested JSON values intact', async () => {
+    const values = [Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER, -0.25, false, null, '雪']
+    const stub = new RpcStub(
+      { fetch: globalThis.fetch, list: (items: unknown) => ({ items }) },
+      'Service',
+    )
+    expect(await stub.rpc('list', json([values]))).toEqual(json({ items: values }))
+  })
+
+  it('rejects values which would silently change in a JSON result', async () => {
+    const circular: unknown[] = []
+    circular.push(circular)
+    const sparse = Object.assign([1, 2], { extra: 3 })
+    Reflect.deleteProperty(sparse, '0')
+    const values = [
+      NaN,
+      Infinity,
+      Number.MAX_SAFE_INTEGER + 1,
+      1n,
+      undefined,
+      new Date(0),
+      new Uint8Array([1]),
+      new Map(),
+      () => false,
+      circular,
+      sparse,
+      { [Symbol('hidden')]: 1 },
+      Object.defineProperty({}, 'read', { get: () => 2, enumerable: true }),
+      { toJSON: () => null },
+    ]
+    await Promise.all(
+      values.map(async (value) => {
+        const stub = new RpcStub(
+          { fetch: globalThis.fetch, read: () => ({ value }) },
+          'Durable Object',
+        )
+        await expect(stub.rpc('read', json([]))).rejects.toThrow(TypeError)
+      }),
+    )
+  })
 })

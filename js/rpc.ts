@@ -1,6 +1,48 @@
 import { decodeWireText } from './abi.ts'
 import { binding, isRecord, json, type Invocation } from './invocation.ts'
 
+function checkNumber(value: number) {
+  if (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value)))
+    throw new TypeError('Invalid RPC number')
+}
+
+export function decodeRpcJson(bytes: Uint8Array): unknown {
+  return JSON.parse(decodeWireText(bytes), (_, value: unknown) => {
+    if (typeof value === 'number') checkNumber(value)
+    return value
+  })
+}
+
+function checkJson(value: unknown, parents: Set<object>): void {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return
+  if (typeof value === 'number') {
+    checkNumber(value)
+    return
+  }
+  if (!isRecord(value) || parents.has(value)) throw new TypeError('Invalid RPC value')
+  const proto: unknown = Object.getPrototypeOf(value)
+  const array = Array.isArray(value)
+  if (array ? proto !== Array.prototype : proto !== Object.prototype && proto !== null)
+    throw new TypeError('Invalid RPC object')
+  parents.add(value)
+  const keys = Reflect.ownKeys(value)
+  if (array && keys.length !== value.length + 1) throw new TypeError('Invalid RPC array')
+  for (const [index, key] of keys.entries()) {
+    if (array && key === 'length') continue
+    if (array && key !== String(index)) throw new TypeError('Invalid RPC index')
+    const property = Object.getOwnPropertyDescriptor(value, key)
+    if (typeof key !== 'string' || !property?.enumerable || !('value' in property))
+      throw new TypeError('Invalid RPC property')
+    checkJson(property.value, parents)
+  }
+  parents.delete(value)
+}
+
+export function encodeRpcJson(value: unknown): Uint8Array {
+  checkJson(value, new Set())
+  return json(value)
+}
+
 const reserved = new Set([
   'prototype',
   'then',
@@ -49,12 +91,12 @@ export class RpcStub {
       (isRecord(proto) && method in proto)
     )
       throw new TypeError(`Invalid ${this.kind} method`)
-    const args: unknown = JSON.parse(decodeWireText(body))
+    const args = decodeRpcJson(body)
     if (!Array.isArray(args)) throw new TypeError('Invalid RPC arguments')
     const fn = this.#stub[method]
     if (typeof fn !== 'function') throw new TypeError(`Missing ${this.kind} method`)
     const result: unknown = await Reflect.apply(fn, this.#stub, args)
-    return json(result ?? null)
+    return encodeRpcJson(result ?? null)
   }
 }
 
@@ -68,7 +110,7 @@ export function openService(
   let service = binding(source, name)
   if (loopback && loopback.props.length) {
     if (typeof service !== 'function') throw new TypeError('Invalid service factory')
-    const props: unknown = JSON.parse(decodeWireText(loopback.props))
+    const props = decodeRpcJson(loopback.props)
     service = Reflect.apply(service, source, [{ props }])
   }
   return json(invocation.save(new RpcStub(service, 'Service')))
