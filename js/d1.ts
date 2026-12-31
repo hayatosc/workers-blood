@@ -33,6 +33,8 @@ import { decodeWireText } from './abi.ts'
 import { binding, isRecord, json, MissingBinding, type Invocation } from './invocation.ts'
 
 export const WKD1_MAGIC = 0x31444b57
+export const D1_MAX_SQL_BYTES = 100_000
+export const D1_MAX_PARAMS = 100
 export const D1_KIND_EXEC = 0
 export const D1_KIND_QUERY = 1
 export const D1_KIND_RETURNING = 2
@@ -239,16 +241,17 @@ class WireReader {
     return v
   }
 
-  readBytes(): Uint8Array {
+  readBytes(limit?: number): Uint8Array {
     const n = this.readU32()
+    if (limit !== undefined && n > limit) throw new Error('WKD1 field too large')
     this.ensure(n)
     const out = this.bytes.slice(this.pos, this.pos + n)
     this.pos += n
     return out
   }
 
-  readStr(): string {
-    return decodeWireText(this.readBytes())
+  readStr(limit?: number): string {
+    return decodeWireText(this.readBytes(limit))
   }
 }
 
@@ -281,8 +284,9 @@ export function classifyD1Error(err: unknown): number {
 }
 
 function readStatement(r: WireReader): D1Statement {
-  const sql = r.readStr()
+  const sql = r.readStr(D1_MAX_SQL_BYTES)
   const paramCount = r.readU32()
+  if (paramCount > D1_MAX_PARAMS) throw new Error('WKD1 too many parameters')
   const params: D1Param[] = []
   for (let i = 0; i < paramCount; i++) {
     const tag = r.readU8()

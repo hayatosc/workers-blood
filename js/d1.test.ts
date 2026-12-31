@@ -16,6 +16,8 @@ import {
   D1_KIND_EXEC_RESULT,
   D1_KIND_QUERY,
   D1_KIND_RETURNING,
+  D1_MAX_PARAMS,
+  D1_MAX_SQL_BYTES,
   type D1DatabaseLike,
   type D1StatementLike,
   WKD1_MAGIC,
@@ -163,6 +165,8 @@ describe('WKD1 D1 wire contract', () => {
   it('stays in sync with pkg/d1/src/wire.blood constants', async () => {
     const src = await readFile(resolve(here, '../pkg/d1/src/wire.blood'), 'utf8')
     expect(WKD1_MAGIC).toBe(parseBloodConst(src, 'WKD1_MAGIC'))
+    expect(D1_MAX_PARAMS).toBe(parseBloodConst(src, 'D1_MAX_PARAMS'))
+    expect(D1_MAX_SQL_BYTES).toBe(parseBloodConst(src, 'D1_MAX_SQL_BYTES'))
     expect(D1_KIND_BATCH).toBe(parseBloodConst(src, 'D1_KIND_BATCH'))
     expect(D1_KIND_EXEC).toBe(parseBloodConst(src, 'D1_KIND_EXEC'))
     expect(D1_KIND_EXEC_RESULT).toBe(parseBloodConst(src, 'D1_KIND_EXEC_RESULT'))
@@ -176,6 +180,27 @@ describe('WKD1 D1 wire contract', () => {
     expect(D1_ERR_BUSY).toBe(parseBloodConst(src, 'D1_ERR_BUSY'))
     expect(D1_ERR_USAGE).toBe(parseBloodConst(src, 'D1_ERR_USAGE'))
     expect(D1_ERR_INTERNAL).toBe(parseBloodConst(src, 'D1_ERR_INTERNAL'))
+  })
+
+  it('checks UTF-8 statement length and bind count per statement before preparing a batch', async () => {
+    const full = `SELECT '${'é'.repeat(49_995)}x'`
+    const params = Array.from({ length: 100 }, () => Uint8Array.of(0))
+    const valid = buildD1Request(D1_KIND_EXEC, full)
+    const bound = buildD1Request(D1_KIND_EXEC, `SELECT ${Array(100).fill('?').join(',')}`, params)
+    const batch = vi
+      .fn<NonNullable<D1DatabaseLike['batch']>>()
+      .mockResolvedValue([{ success: true }, { success: true }])
+    const db = { ...mockD1(), batch }
+    const tooLong = buildD1Request(D1_KIND_EXEC, full + ' ')
+    const tooMany = buildD1Request(D1_KIND_EXEC, 'SELECT ?', [...params, Uint8Array.of(0)])
+    expect(await runD1(db, tooLong)).toEqual(Uint8Array.of(D1_ERR_USAGE))
+    expect(await runD1(db, buildBatch(bound, tooMany))).toEqual(Uint8Array.of(D1_ERR_USAGE))
+    expect(db.prepare).not.toHaveBeenCalled()
+    expect(batch).not.toHaveBeenCalled()
+    expect((await runD1(db, buildBatch(valid, valid)))[0]).toBe(D1_ERR_OK)
+    expect((await runD1(db, buildBatch(bound, bound)))[0]).toBe(D1_ERR_OK)
+    expect(db.prepare).toHaveBeenCalledTimes(4)
+    expect(batch).toHaveBeenCalledTimes(2)
   })
 
   it('decodes null, bool, int, real, text, and bytes params', () => {

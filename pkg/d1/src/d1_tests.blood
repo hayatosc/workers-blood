@@ -152,6 +152,24 @@ test "WKD1 rejects impossible row dimensions before allocating records" {
     assert (try decode_d1_response(.Query, short_rows)).err() == .Some(sql.Error.Decode)
 }
 
+test "WKD1 enforces D1 statement limits in UTF-8 bytes and per-query bind counts" {
+    let padding = std.text.repeat("é", 49_995u64)
+    let full = "SELECT '${padding}x'"
+    assert full.len() == 100_000u64
+    assert (try encode_d1_request(.Query, full, [])).is_ok()
+    assert (try encode_d1_request(.Query, "$full ", [])).err() == .Some(sql.Error.Usage)
+
+    let value = 1i64
+    let parts = Vec.filled<sql.Query>(100u64, sql"$value")
+    let valid = sql.join_queries([sql"SELECT", sql.join_queries(parts.view_of(), ",")], " ")
+    assert valid.param_count() == 100u64
+    assert (try encode_d1_batch([valid.clone(), valid.clone()])).is_ok()
+    parts.push(sql"$value")
+    let extra = sql.join_queries([sql"SELECT", sql.join_queries(parts.view_of(), ",")], " ")
+    assert extra.param_count() == 101u64
+    assert (try encode_d1_batch([valid, extra])).err() == .Some(sql.Error.Usage)
+}
+
 test "WKD1 bind values stay inside D1 number precision" {
     for n in [-9_007_199_254_740_991i64, 9_007_199_254_740_991i64] {
         assert (try encode_d1_request(.Query, "SELECT ?", [.Int(n)])).is_ok()

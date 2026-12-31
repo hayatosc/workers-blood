@@ -2,6 +2,8 @@
 namespace workers.d1
 
 pub const WKD1_MAGIC: u32 = 0x3144_4B57u32
+pub const D1_MAX_SQL_BYTES: u64 = 100000u64
+pub const D1_MAX_PARAMS: u64 = 100u64
 
 pub const D1_KIND_EXEC: u8 = 0u8
 pub const D1_KIND_QUERY: u8 = 1u8
@@ -77,7 +79,13 @@ pub fn encode_d1_request(kind: sql.BatchKind, query_sql: str, params: [sql.Val])
     encode_d1_kind(kbyte, query_sql, params)?
 }
 
+fn validate_d1_statement(sql_bytes: u64, param_count: u64) fails { sql.Error }
+    ensures { _ => sql_bytes <= D1_MAX_SQL_BYTES && param_count <= D1_MAX_PARAMS } {
+    if sql_bytes > D1_MAX_SQL_BYTES || param_count > D1_MAX_PARAMS { fail .Usage }
+}
+
 fn push_statement(mut buf: std.bytes.Bytes, query_sql: str, params: [sql.Val]) fails { sql.Error } {
+    validate_d1_statement(query_sql.len(), params.len())?
     push_str(mut buf, query_sql)
     buf.push_u32_le(params.len().to_u32())
     for i in 0u64..params.len() {

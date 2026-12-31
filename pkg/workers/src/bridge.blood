@@ -1392,6 +1392,8 @@ class Sockets {
 
 // js/d1.ts
 var WKD1_MAGIC = 826559319;
+var D1_MAX_SQL_BYTES = 1e5;
+var D1_MAX_PARAMS = 100;
 var D1_KIND_EXEC = 0;
 var D1_KIND_EXEC_RESULT = 3;
 var D1_KIND_BATCH = 4;
@@ -1533,15 +1535,17 @@ class WireReader2 {
     this.pos += 8;
     return v;
   }
-  readBytes() {
+  readBytes(limit) {
     const n = this.readU32();
+    if (limit !== undefined && n > limit)
+      throw new Error("WKD1 field too large");
     this.ensure(n);
     const out = this.bytes.slice(this.pos, this.pos + n);
     this.pos += n;
     return out;
   }
-  readStr() {
-    return decodeWireText(this.readBytes());
+  readStr(limit) {
+    return decodeWireText(this.readBytes(limit));
   }
 }
 function extractErrorMessage(err) {
@@ -1570,8 +1574,10 @@ function classifyD1Error(err) {
   return D1_ERR_INTERNAL;
 }
 function readStatement(r) {
-  const sql = r.readStr();
+  const sql = r.readStr(D1_MAX_SQL_BYTES);
   const paramCount = r.readU32();
+  if (paramCount > D1_MAX_PARAMS)
+    throw new Error("WKD1 too many parameters");
   const params = [];
   for (let i = 0;i < paramCount; i++) {
     const tag = r.readU8();
