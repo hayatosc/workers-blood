@@ -238,3 +238,26 @@ pub layer DurableStorageHost: workers.DurableStorage needs { Host } {
         call_json<bool>("durable.storage.exchange", std.json.encode(args), body) catch { e => fail durable_storage_error(e) }
     }
 }
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct DurableAlarmInfo {
+    pub retry_count: u32
+    pub is_retry: bool
+    pub scheduled_time_ms: Option<u64>
+}
+
+fn decode_alarm(bytes: [u8]) -> Option<DurableAlarmInfo> fails { CallError } {
+    let info = decode_host_json<Option<DurableAlarmInfo>>(bytes)?
+    if info is .Some(event) && event.scheduled_time_ms is .Some(ms) && workers.DurableAlarmTime.check(ms).is_none() {
+        fail .BadWire
+    }
+    info
+}
+
+pub fn dispatch_alarm(bytes: [u8], handler: Option<DurableAlarmInfo> -> () from { handler }) needs { Host } {
+    let info = decode_alarm(bytes) catch { e => {
+        fail_event("invalid alarm event: $e")
+        return
+    } }
+    handler(info)
+}

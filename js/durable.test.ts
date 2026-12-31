@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { decodeResponse, encodeRequest } from './abi.ts'
-import { runDurableCall } from './durable.ts'
+import { encodeDurableAlarm, runDurableCall } from './durable.ts'
 import { runFetchCall } from './fetch.ts'
 import { Invocation, json, MissingBinding } from './invocation.ts'
 
@@ -281,6 +281,29 @@ describe('SQLite-backed Durable Object storage', () => {
 })
 
 describe('Durable Object alarm storage', () => {
+  it('distinguishes missing metadata, an initial delivery and a retry', () => {
+    expect(encodeDurableAlarm(undefined)).toEqual(json(null))
+    expect(encodeDurableAlarm({ isRetry: false, retryCount: 0 })).toEqual(
+      json({ retry_count: 0, is_retry: false, scheduled_time_ms: null }),
+    )
+    expect(
+      encodeDurableAlarm({ isRetry: true, retryCount: 3, scheduledTime: 4_102_444_800_123 }),
+    ).toEqual(json({ retry_count: 3, is_retry: true, scheduled_time_ms: 4_102_444_800_123 }))
+  })
+
+  it.each([-1, 1.5, Number.NaN, 0x100000000])(
+    'rejects invalid alarm retry count %s',
+    (retryCount) => {
+      expect(() => encodeDurableAlarm({ isRetry: true, retryCount })).toThrow(TypeError)
+    },
+  )
+
+  it('rejects an imprecise alarm delivery time', () => {
+    expect(() =>
+      encodeDurableAlarm({ isRetry: false, retryCount: 0, scheduledTime: 2 ** 53 }),
+    ).toThrow(TypeError)
+  })
+
   it('preserves milliseconds and replaces or deletes a single pending alarm', async () => {
     const ctx = new Invocation({})
     let time: number | null = null

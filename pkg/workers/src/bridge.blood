@@ -549,6 +549,17 @@ function idText(id) {
     throw new TypeError("Invalid Durable Object ID");
   return text;
 }
+function encodeDurableAlarm(info) {
+  if (info === undefined)
+    return json(null);
+  if (typeof info.isRetry !== "boolean" || !Number.isInteger(info.retryCount) || info.retryCount < 0 || info.retryCount > 4294967295)
+    throw new TypeError("Invalid Durable Object alarm metadata");
+  return json({
+    retry_count: info.retryCount,
+    is_retry: info.isRetry,
+    scheduled_time_ms: info.scheduledTime === undefined ? null : alarmTime(info.scheduledTime)
+  });
+}
 function alarmTime(value) {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0)
     throw new TypeError("Invalid Durable Object alarm time");
@@ -3802,6 +3813,16 @@ async function dispatchFetch(wasmModule, request, invocation, ctx, entry) {
   finish();
   return result.promise;
 }
+function createDurableObjectAlarm(wasmModule) {
+  if (!workerExports(wasmModule).has("wb_handle_alarm"))
+    throw new Error("Missing wb_handle_alarm export");
+  return async (info, env, state) => {
+    const bytes = encodeDurableAlarm(info);
+    const invocation = new Invocation(env);
+    invocation.durable = state;
+    await runWithBytes(wasmModule, invocation, state, "wb_handle_alarm", bytes);
+  };
+}
 function createDurableObjectFetch(wasmModule) {
   if (!workerExports(wasmModule).has("wb_handle_durable"))
     throw new Error("Missing wb_handle_durable export");
@@ -3869,6 +3890,7 @@ function createWorker(wasmModule) {
   };
 }
 export {
+  createDurableObjectAlarm,
   createDurableObjectFetch,
   createPagesFunction,
   createWorker

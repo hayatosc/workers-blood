@@ -8,11 +8,17 @@ import {
   renderBridgeBlood,
   repoRoot,
 } from '../scripts/gen-bridge.ts'
-import type { createDurableObjectFetch, createPagesFunction, createWorker } from './worker.ts'
+import type {
+  createDurableObjectAlarm,
+  createDurableObjectFetch,
+  createPagesFunction,
+  createWorker,
+} from './worker.ts'
 
 interface BridgeModule {
   createWorker: typeof createWorker
   createDurableObjectFetch: typeof createDurableObjectFetch
+  createDurableObjectAlarm: typeof createDurableObjectAlarm
   createPagesFunction: typeof createPagesFunction
 }
 
@@ -22,6 +28,8 @@ function isBridgeModule(value: unknown): value is BridgeModule {
     value !== null &&
     'createWorker' in value &&
     typeof value.createWorker === 'function' &&
+    'createDurableObjectAlarm' in value &&
+    typeof value.createDurableObjectAlarm === 'function' &&
     'createDurableObjectFetch' in value &&
     typeof value.createDurableObjectFetch === 'function' &&
     'createPagesFunction' in value &&
@@ -62,6 +70,7 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
   it('requires a dedicated Durable Object entry instead of dispatching the public Worker', async () => {
     const { loaded, wasmMod } = await loadBridge()
     expect(() => loaded.createDurableObjectFetch(wasmMod)).toThrow('Missing wb_handle_durable')
+    expect(() => loaded.createDurableObjectAlarm(wasmMod)).toThrow('Missing wb_handle_alarm')
   })
 
   it('dispatches concurrent requests to the object export with distinct state', async () => {

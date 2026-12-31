@@ -14,7 +14,12 @@ import {
 } from './abi.ts'
 import { Invocation, isRecord, json, MissingBinding } from './invocation.ts'
 import { RpcStub, openService } from './rpc.ts'
-import { runDurableCall, type DurableStorageLike } from './durable.ts'
+import {
+  encodeDurableAlarm,
+  runDurableCall,
+  type DurableAlarmInfoLike,
+  type DurableStorageLike,
+} from './durable.ts'
 import { EmailDelivery, type EmailMessageLike } from './email.ts'
 import { runAiCall } from './ai.ts'
 import { runImagesCall } from './images.ts'
@@ -847,6 +852,23 @@ async function dispatchFetch(
 export interface DurableObjectStateLike extends ExecutionContextLike {
   readonly storage?: DurableStorageLike
   readonly id: { toString(): string }
+}
+
+export type { DurableAlarmInfoLike } from './durable.ts'
+
+export function createDurableObjectAlarm(wasmModule: WebAssembly.Module) {
+  if (!workerExports(wasmModule).has('wb_handle_alarm'))
+    throw new Error('Missing wb_handle_alarm export')
+  return async (
+    info: DurableAlarmInfoLike | undefined,
+    env: WorkerEnv,
+    state: DurableObjectStateLike,
+  ): Promise<void> => {
+    const bytes = encodeDurableAlarm(info)
+    const invocation = new Invocation(env)
+    invocation.durable = state
+    await runWithBytes(wasmModule, invocation, state, 'wb_handle_alarm', bytes)
+  }
 }
 
 export function createDurableObjectFetch(wasmModule: WebAssembly.Module) {

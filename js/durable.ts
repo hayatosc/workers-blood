@@ -94,7 +94,29 @@ export interface DurableStorageLike {
   transactionSync?<T>(callback: () => T): T
 }
 
-export function alarmTime(value: unknown): number {
+export interface DurableAlarmInfoLike {
+  readonly isRetry: boolean
+  readonly retryCount: number
+  readonly scheduledTime?: number
+}
+
+export function encodeDurableAlarm(info: DurableAlarmInfoLike | undefined): Uint8Array {
+  if (info === undefined) return json(null)
+  if (
+    typeof info.isRetry !== 'boolean' ||
+    !Number.isInteger(info.retryCount) ||
+    info.retryCount < 0 ||
+    info.retryCount > 0xffffffff
+  )
+    throw new TypeError('Invalid Durable Object alarm metadata')
+  return json({
+    retry_count: info.retryCount,
+    is_retry: info.isRetry,
+    scheduled_time_ms: info.scheduledTime === undefined ? null : alarmTime(info.scheduledTime),
+  })
+}
+
+function alarmTime(value: unknown): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0)
     throw new TypeError('Invalid Durable Object alarm time')
   return value
