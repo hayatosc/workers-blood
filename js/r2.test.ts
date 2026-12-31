@@ -7,6 +7,8 @@ import {
   R2_COND_ETAG_DOES_NOT_MATCH,
   R2_COND_ETAG_MATCHES,
   R2_COND_NONE,
+  R2_KEY_MAX_BYTES,
+  R2_MAX_PART_NUMBER,
   R2_OP_ABORT_MULTIPART,
   R2_OP_COMPLETE_MULTIPART,
   R2_OP_CREATE_MULTIPART,
@@ -26,13 +28,32 @@ import {
   R2_RES_OK_OBJECT,
   R2_RES_OK_PART,
   R2_RES_OK_UPLOAD_ID,
+  decodeR2Request,
   runR2,
   runR2Call,
 } from './r2.ts'
 
+function completionFrame(parts: number[], etag = 'tag'): Uint8Array {
+  const w = new WireWriter()
+  w.writeU32(R2_ABI_MAGIC)
+  w.writeU8(R2_OP_COMPLETE_MULTIPART)
+  w.writeStr('é'.repeat(512))
+  w.writeStr('upload')
+  w.writeU32(parts.length)
+  for (const number of parts) {
+    w.writeU16(number)
+    w.writeStr(etag)
+  }
+  return w.finish()
+}
+
 describe('WKR1 R2 wire protocol', () => {
-  it('stays in sync with constants in pkg/workers/src/r2_wire.blood', () => {
-    const src = readFileSync(new URL('../pkg/workers/src/r2_wire.blood', import.meta.url), 'utf8')
+  it('stays in sync with Blood R2 limits and WKR1 constants', () => {
+    const src = ['r2', 'r2_wire']
+      .map((name) =>
+        readFileSync(new URL(`../pkg/workers/src/${name}.blood`, import.meta.url), 'utf8'),
+      )
+      .join('\n')
     const parseHex = (name: string): number => {
       const m = src.match(new RegExp(`pub const ${name}:\\s*u\\d+\\s*=\\s*0x([0-9A-Fa-f_]+)u\\d+`))
       if (!m) throw new Error(`missing ${name}`)
@@ -44,6 +65,8 @@ describe('WKR1 R2 wire protocol', () => {
       return Number.parseInt(m[1], 10)
     }
     expect(R2_ABI_MAGIC).toBe(parseHex('R2_ABI_MAGIC'))
+    expect(R2_KEY_MAX_BYTES).toBe(parseDec('R2_KEY_MAX_BYTES'))
+    expect(R2_MAX_PART_NUMBER).toBe(parseDec('R2_MAX_PART_NUMBER'))
     expect(R2_OP_GET).toBe(parseDec('R2_OP_GET'))
     expect(R2_OP_HEAD).toBe(parseDec('R2_OP_HEAD'))
     expect(R2_OP_PUT).toBe(parseDec('R2_OP_PUT'))
@@ -66,6 +89,76 @@ describe('WKR1 R2 wire protocol', () => {
     expect(R2_RES_ERR_PRECONDITION_FAILED).toBe(parseDec('R2_RES_ERR_PRECONDITION_FAILED'))
     expect(R2_RES_ERR_UPLOAD_NOT_FOUND).toBe(parseDec('R2_RES_ERR_UPLOAD_NOT_FOUND'))
     expect(R2_RES_ERR_HOST).toBe(parseDec('R2_RES_ERR_HOST'))
+  })
+
+  it.each(['', 'é'.repeat(513)])('rejects invalid keys before deleting an object', async (key) => {
+    const w = new WireWriter()
+    w.writeU32(R2_ABI_MAGIC)
+    w.writeU8(R2_OP_DELETE)
+    w.writeStr(key)
+    const remove = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+    const result = await runR2({ delete: remove }, w.finish())
+    expect(remove).not.toHaveBeenCalled()
+    expect(result[4]).toBe(R2_RES_ERR_HOST)
+  })
+
+  it.each([
+    { uploadId: '', partNumber: 1 },
+    { uploadId: 'upload', partNumber: 0 },
+    { uploadId: 'upload', partNumber: 10001 },
+  ])(
+    'rejects invalid part uploads before resuming $uploadId for part $partNumber',
+    async ({ uploadId, partNumber }) => {
+      const w = new WireWriter()
+      w.writeU32(R2_ABI_MAGIC)
+      w.writeU8(R2_OP_UPLOAD_PART)
+      w.writeStr('item')
+      w.writeStr(uploadId)
+      w.writeU16(partNumber)
+      w.writeBytes(Uint8Array.of(1))
+      const resumeMultipartUpload = vi.fn<() => never>()
+      const result = await runR2({ resumeMultipartUpload }, w.finish())
+      expect(resumeMultipartUpload).not.toHaveBeenCalled()
+      expect(result[4]).toBe(R2_RES_ERR_HOST)
+    },
+  )
+
+  it.each([
+    { parts: [] },
+    { parts: [0] },
+    { parts: [10001] },
+    { parts: [1, 1] },
+    { parts: [2, 1] },
+    { parts: [1], etag: '' },
+  ])('rejects malformed completion lists before resuming an upload %j', async ({ parts, etag }) => {
+    const resumeMultipartUpload = vi.fn<() => never>()
+    const result = await runR2({ resumeMultipartUpload }, completionFrame(parts, etag))
+    expect(resumeMultipartUpload).not.toHaveBeenCalled()
+    expect(result[4]).toBe(R2_RES_ERR_HOST)
+  })
+
+  it('requires an upload ID before aborting', async () => {
+    const w = new WireWriter()
+    w.writeU32(R2_ABI_MAGIC)
+    w.writeU8(R2_OP_ABORT_MULTIPART)
+    w.writeStr('item')
+    w.writeStr('')
+    const resumeMultipartUpload = vi.fn<() => never>()
+    const result = await runR2({ resumeMultipartUpload }, w.finish())
+    expect(resumeMultipartUpload).not.toHaveBeenCalled()
+    expect(result[4]).toBe(R2_RES_ERR_HOST)
+  })
+
+  it('accepts a 1024-byte key and nonconsecutive part numbers at both limits', () => {
+    expect(decodeR2Request(completionFrame([1, 10000]))).toEqual({
+      op: R2_OP_COMPLETE_MULTIPART,
+      key: 'é'.repeat(512),
+      uploadId: 'upload',
+      parts: [
+        { partNumber: 1, etag: 'tag' },
+        { partNumber: 10000, etag: 'tag' },
+      ],
+    })
   })
 
   it.each([-1, 2 ** 53, 1.5])('never wraps or rounds a bucket size of %s', async (size) => {

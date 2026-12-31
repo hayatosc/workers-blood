@@ -6,6 +6,8 @@ import { binding, cancelUnused, isRecord, json, type Invocation } from './invoca
 // Magic: 0x31524B57 ("WKR1") little-endian u32.
 
 export const R2_ABI_MAGIC = 0x31524b57
+export const R2_KEY_MAX_BYTES = 1024
+export const R2_MAX_PART_NUMBER = 10000
 
 export const R2_OP_GET = 1
 export const R2_OP_HEAD = 2
@@ -132,6 +134,18 @@ class R2Writer extends WireWriter {
 }
 
 class R2Reader extends WireReader {
+  readUploadId(): string {
+    const id = this.readStr()
+    if (!id) throw new Error('Missing WKR1 upload ID')
+    return id
+  }
+
+  readPartNumber(previous = 0): number {
+    const part = this.readU16()
+    if (part <= previous || part > R2_MAX_PART_NUMBER) throw new Error('Invalid WKR1 part number')
+    return part
+  }
+
   readOptStr(): string | null {
     const tag = this.readU8()
     if (tag === 0) return null
@@ -198,43 +212,49 @@ function readR2Request(r: R2Reader): R2Request {
   const op = r.readU8()
   switch (op) {
     case R2_OP_GET:
-      return { op, key: r.readStr(), onlyIf: r.readCondition() }
+      return { op, key: objectKey(r.readStr()), onlyIf: r.readCondition() }
     case R2_OP_HEAD:
-      return { op, key: r.readStr() }
+      return { op, key: objectKey(r.readStr()) }
     case R2_OP_PUT:
       return {
         op,
-        key: r.readStr(),
+        key: objectKey(r.readStr()),
         contentType: r.readOptStr(),
         onlyIf: r.readCondition(),
         body: r.readBytes(),
       }
     case R2_OP_DELETE:
-      return { op, key: r.readStr() }
+      return { op, key: objectKey(r.readStr()) }
     case R2_OP_LIST:
       return { op, prefix: r.readStr() }
     case R2_OP_CREATE_MULTIPART:
-      return { op, key: r.readStr(), contentType: r.readOptStr() }
+      return { op, key: objectKey(r.readStr()), contentType: r.readOptStr() }
     case R2_OP_UPLOAD_PART:
       return {
         op,
-        key: r.readStr(),
-        uploadId: r.readStr(),
-        partNumber: r.readU16(),
+        key: objectKey(r.readStr()),
+        uploadId: r.readUploadId(),
+        partNumber: r.readPartNumber(),
         body: r.readBytes(),
       }
     case R2_OP_COMPLETE_MULTIPART: {
-      const key = r.readStr()
-      const uploadId = r.readStr()
+      const key = objectKey(r.readStr())
+      const uploadId = r.readUploadId()
       const count = r.readU32()
+      if (count < 1 || count > R2_MAX_PART_NUMBER) throw new Error('Invalid WKR1 part count')
       const parts: Array<{ partNumber: number; etag: string }> = []
+      let previous = 0
       for (let i = 0; i < count; i++) {
-        parts.push({ partNumber: r.readU16(), etag: r.readStr() })
+        const partNumber = r.readPartNumber(previous)
+        const etag = r.readStr()
+        if (!etag) throw new Error('Missing WKR1 part ETag')
+        parts.push({ partNumber, etag })
+        previous = partNumber
       }
       return { op, key, uploadId, parts }
     }
     case R2_OP_ABORT_MULTIPART:
-      return { op, key: r.readStr(), uploadId: r.readStr() }
+      return { op, key: objectKey(r.readStr()), uploadId: r.readUploadId() }
     default:
       throw new Error(`WKR1 unknown op: ${op}`)
   }
@@ -569,7 +589,7 @@ function listOptions(options: unknown) {
 }
 
 function objectKey(key: unknown): string {
-  if (typeof key !== 'string' || !key || encoder.encode(key).length > 1024)
+  if (typeof key !== 'string' || !key || encoder.encode(key).length > R2_KEY_MAX_BYTES)
     throw new TypeError('Invalid R2 key')
   return key
 }
