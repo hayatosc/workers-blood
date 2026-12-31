@@ -97,8 +97,8 @@ pub fn from_http_response(move resp: http.Response) -> workers.Response {
         headers.set("content-type", resp.content_type)
     }
     if !resp.headers.is_empty() {
-        for raw_line in resp.headers.lines() {
-            let line = raw_line.trim()
+        for raw_line in resp.headers.lines_views() {
+            let line = raw_line.trim_view()
             if line.is_empty() { continue }
             let .Ok(colon) = (try line.find(":")) else { continue }
             let name = line[0..colon].trim()
@@ -108,18 +108,18 @@ pub fn from_http_response(move resp: http.Response) -> workers.Response {
             }
         }
     }
-    let body: Vec<u8> = match resp.body {
+    let body: Vec<u8> = match move resp.body {
         .Empty => [],
         .SizedEmpty(_) => [],
         .Text(s) => {
             if resp.content_type.is_empty() {
                 headers.set("content-type", "text/plain; charset=utf-8")
             }
-            std.bytes.of_str(s)
+            std.bytes.Bytes.into_vec(std.text.into_bytes(move s))
         }
-        .Bytes(b) => b.clone(),
+        .Bytes(b) => b,
     }
-    workers.Response.new(status, headers, body)
+    workers.Response { status, headers, body }
 }
 
 /// Dispatches a `workers.Request` through Blood's official `http.App` service

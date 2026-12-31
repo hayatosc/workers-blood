@@ -115,3 +115,34 @@ test "to_http_request rejects CRLF injection in headers" {
     }
     assert (try to_http_request(req)).is_err()
 }
+
+@budget(max_heap_allocs: 0)
+fn adapt_bytes(move resp: http.Response) -> workers.Response {
+    from_http_response(move resp)
+}
+
+test "from_http_response transfers an owned binary body without cloning it" {
+    let resp = http.Response {
+        status: 200u16,
+        content_type: "",
+        headers: "",
+        body: .Bytes(Vec.filled(65_536u64, 0x81u8)),
+    }
+    let result = adapt_bytes(move resp)
+    assert result.status == 200u16
+    assert result.body == Vec.filled(65_536u64, 0x81u8)
+}
+
+test "from_http_response preserves repeated fields and text content type" {
+    let resp = http.Response {
+        status: 201u16,
+        content_type: "text/csv",
+        headers: "Set-Cookie: first=1\r\nSet-Cookie: second=2\r\n",
+        body: .Text("雪,42"),
+    }
+    let result = from_http_response(move resp)
+    assert result.status == 201u16
+    assert result.headers.get_all("set-cookie") == ["first=1", "second=2"]
+    assert result.headers.get("content-type") == .Some("text/csv")
+    assert std.text.from_utf8(result.body)? == "雪,42"
+}
