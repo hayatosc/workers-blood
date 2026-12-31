@@ -381,12 +381,12 @@ fn record(key: str, value: Vec<u8>) needs { workers.host.Host, workers.Kv } {
     } catch { e => workers.host.fail_event("record failed: $e") }
 }
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 struct TraceResponse {
     status: u16
 }
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 struct TraceEvent {
     response: Option<TraceResponse>
 }

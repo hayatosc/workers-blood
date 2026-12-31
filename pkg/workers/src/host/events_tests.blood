@@ -167,12 +167,12 @@ test "typed request construction uses canonical URL parts and validated headers"
     }
 }
 
-@derive(std.Json, Eq)
+@derive(std.Json, Copy, Eq)
 struct TailReply {
     status: u16
 }
 
-@derive(std.Json, Eq)
+@derive(std.Json, Copy, Eq)
 struct TailTrigger {
     response: Option<TailReply>
 }
