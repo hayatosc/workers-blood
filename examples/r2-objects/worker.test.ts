@@ -1,5 +1,6 @@
 import { env, exports } from 'cloudflare:workers'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import worker from './worker.ts'
 
 const call = (path: string, init?: RequestInit) =>
   exports.default.fetch(`http://example.com${path}`, init)
@@ -215,4 +216,65 @@ describe('r2-objects Worker on real Cloudflare R2 (Vitest workerd)', () => {
     expect(await aborted.text()).toBe('aborted')
     expect(await env.BUCKET.head('cancelled.txt')).toBeNull()
   })
+})
+
+it('round-trips Vectorize V2 through Wasm with an invocation-local binding', async () => {
+  const vector = {
+    id: 'a',
+    namespace: 'books',
+    values: [0.125, -1.25],
+    metadata: { label: 'science' },
+  }
+  const match = { ...vector, score: 0.875 }
+  const result = { count: 1, matches: [match] }
+  const index = {
+    insert: vi
+      .fn<(...args: unknown[]) => Promise<unknown>>()
+      .mockResolvedValue({ mutationId: 'insert' }),
+    upsert: vi
+      .fn<(...args: unknown[]) => Promise<unknown>>()
+      .mockResolvedValue({ mutationId: 'upsert' }),
+    getByIds: vi
+      .fn<(...args: unknown[]) => Promise<unknown>>()
+      .mockResolvedValue([{ ...vector, values: new Float32Array(vector.values) }]),
+    deleteByIds: vi
+      .fn<(...args: unknown[]) => Promise<unknown>>()
+      .mockResolvedValue({ mutationId: 'delete' }),
+    query: vi.fn<(...args: unknown[]) => Promise<unknown>>().mockResolvedValue(result),
+    queryById: vi.fn<(...args: unknown[]) => Promise<unknown>>().mockResolvedValue(result),
+  }
+  const post = (
+    path: string,
+    body: unknown,
+    bindings: Record<string, unknown> = { INDEX: index },
+  ) =>
+    worker.fetch(
+      new Request(`https://app/vectors/${path}`, { method: 'POST', body: JSON.stringify(body) }),
+      bindings,
+    )
+  expect(await (await post('get', ['a'], {})).text()).toBe('missing INDEX binding')
+  expect((await post('insert', [vector, { ...vector, id: '' }])).status).toBe(400)
+  expect(index.insert).not.toHaveBeenCalled()
+  await Promise.all(
+    (['insert', 'upsert'] as const).map(async (op) => {
+      expect(await (await post(op, [vector])).json()).toEqual({ mutation_id: op })
+      expect(index[op]).toHaveBeenCalledWith([vector])
+    }),
+  )
+  expect(await (await post('get', ['a'])).json()).toEqual([vector])
+  expect(index.getByIds).toHaveBeenCalledWith(['a'])
+  const options = {
+    namespace: 'books',
+    filter: vector.metadata,
+    topK: 5,
+    returnMetadata: 'all',
+    returnValues: true,
+  }
+  const params = '?namespace=books&label=science'
+  expect(await (await post(`query${params}`, vector.values)).json()).toEqual(result)
+  expect(index.query).toHaveBeenCalledWith(vector.values, options)
+  expect(await (await post(`query-by-id${params}`, 'a')).json()).toEqual(result)
+  expect(index.queryById).toHaveBeenCalledWith('a', options)
+  expect(await (await post('delete', ['a'])).json()).toEqual({ mutation_id: 'delete' })
+  expect(index.deleteByIds).toHaveBeenCalledWith(['a'])
 })

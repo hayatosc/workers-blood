@@ -921,6 +921,165 @@ async function runWorkflowCall(op, args, body, ctx) {
   return new Uint8Array;
 }
 
+// js/vectorize.ts
+function isVectorize(value) {
+  return isRecord(value) && ["insert", "upsert", "getByIds", "deleteByIds", "query", "queryById"].every((method) => typeof value[method] === "function");
+}
+function object(value) {
+  return isRecord(value) && !Array.isArray(value);
+}
+function invalid(field) {
+  throw new TypeError(`Invalid Vectorize ${field}`);
+}
+var encoder4 = new TextEncoder;
+function name(value, field) {
+  if (typeof value !== "string" || field === "id" && !value || encoder4.encode(value).length > 64)
+    invalid(field);
+  return value;
+}
+function values(value) {
+  const array = value instanceof Float32Array || value instanceof Float64Array ? Array.from(value) : value;
+  if (!Array.isArray(array) || !array.length || array.length > 1536)
+    invalid("dimensions");
+  return Array.from(array, (n) => {
+    if (typeof n !== "number" || !Number.isFinite(Math.fround(n)))
+      invalid("value");
+    return n;
+  });
+}
+function scalar(value) {
+  return typeof value === "string" || Number.isFinite(value) || typeof value === "boolean" || value === null;
+}
+function condition(value) {
+  if (scalar(value))
+    return true;
+  if (!object(value))
+    return false;
+  const ops = Object.entries(value);
+  if (ops.length === 1) {
+    const [[op, operand]] = ops;
+    if (op === "$eq" || op === "$ne")
+      return scalar(operand);
+    if (op === "$in" || op === "$nin")
+      return Array.isArray(operand) && operand.every(scalar);
+  }
+  if (!ops.length || ops.length > 2)
+    return false;
+  const bounds = new Set;
+  for (const [op, operand] of ops) {
+    if (!["$lt", "$lte", "$gt", "$gte"].includes(op) || !(typeof operand === "string" || Number.isFinite(operand)))
+      return false;
+    bounds.add(op.slice(0, 3));
+  }
+  return bounds.size === ops.length;
+}
+function validKey(key) {
+  return key.length > 0 && !key.startsWith("$") && !key.includes('"') && !key.includes(".");
+}
+function metadataValue(value) {
+  return value !== null && scalar(value) || Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+function vectorFields(value) {
+  const fields = { id: name(value.id, "id") };
+  if (value.namespace !== null && value.namespace !== undefined)
+    fields.namespace = name(value.namespace, "namespace");
+  const data = value.metadata;
+  if (data !== null && data !== undefined) {
+    if (!object(data) || json(data).length > 10240)
+      invalid("metadata");
+    for (const [key, item] of Object.entries(data)) {
+      if (!validKey(key) || !(metadataValue(item) || object(item) && Object.entries(item).every(([k, v]) => validKey(k) && metadataValue(v))))
+        invalid("metadata");
+    }
+    fields.metadata = data;
+  }
+  return fields;
+}
+function vector(value) {
+  if (!object(value))
+    invalid("vector");
+  return { ...vectorFields(value), values: values(value.values) };
+}
+function queryOptions(args) {
+  const { top_k: topK, return_values: returnValues, return_metadata: returnMetadata, filter } = args;
+  if (typeof returnValues !== "boolean" || returnMetadata !== "none" && returnMetadata !== "indexed" && returnMetadata !== "all")
+    invalid("query options");
+  const limit = returnValues || returnMetadata === "all" ? 50 : 100;
+  if (typeof topK !== "number" || !Number.isInteger(topK) || topK < 1 || topK > limit)
+    invalid("topK");
+  const options = { topK, returnValues, returnMetadata };
+  if (args.namespace !== null && args.namespace !== undefined)
+    options.namespace = name(args.namespace, "namespace");
+  if (filter !== null && filter !== undefined) {
+    if (!object(filter) || !Object.keys(filter).length || json(filter).length >= 2048)
+      invalid("filter");
+    for (const [key, value] of Object.entries(filter)) {
+      if (Array.from(key).length > 512 || key.includes("|") || !key.split(".").every(validKey) || !condition(value))
+        invalid("filter");
+    }
+    options.filter = filter;
+  }
+  return options;
+}
+function mutation(value) {
+  if (!object(value) || typeof value.mutationId !== "string" || !value.mutationId)
+    invalid("mutation");
+  return json({ mutation_id: value.mutationId });
+}
+function matches(value, limit) {
+  if (!object(value) || !Array.isArray(value.matches) || value.count !== value.matches.length || value.matches.length > limit)
+    invalid("matches");
+  return json({
+    count: value.count,
+    matches: value.matches.map((item) => {
+      if (!object(item) || !Number.isFinite(item.score))
+        invalid("match");
+      return {
+        ...vectorFields(item),
+        score: item.score,
+        values: item.values === null || item.values === undefined ? null : values(item.values)
+      };
+    })
+  });
+}
+async function runVectorizeCall(op, args, body, ctx) {
+  const index = binding(ctx.env, args.binding);
+  if (!isVectorize(index))
+    invalid("binding");
+  const payload = JSON.parse(decodeWireText(body));
+  switch (op) {
+    case "vectorize.insert":
+    case "vectorize.upsert": {
+      if (!Array.isArray(payload) || !payload.length || payload.length > 1000)
+        invalid("batch");
+      const vectors = payload.map(vector);
+      if (vectors.some((v) => v.values.length !== vectors[0].values.length))
+        invalid("dimensions");
+      return mutation(op === "vectorize.insert" ? await index.insert(vectors) : await index.upsert(vectors));
+    }
+    case "vectorize.get_by_ids":
+    case "vectorize.delete_by_ids": {
+      if (!Array.isArray(payload) || !payload.length)
+        invalid("ids");
+      const ids = payload.map((id) => name(id, "id"));
+      if (op === "vectorize.delete_by_ids")
+        return mutation(await index.deleteByIds(ids));
+      const result = await index.getByIds(ids);
+      if (!Array.isArray(result))
+        invalid("vectors");
+      return json(result.map(vector));
+    }
+    case "vectorize.query":
+    case "vectorize.query_by_id": {
+      const options = queryOptions(args);
+      const result = op === "vectorize.query" ? await index.query(values(payload), options) : await index.queryById(name(payload, "id"), options);
+      return matches(result, options.topK);
+    }
+    default:
+      throw new Error("Unknown Vectorize operation");
+  }
+}
+
 // js/sockets.ts
 function timeout() {
   return new DOMException("Socket deadline exceeded", "TimeoutError");
@@ -1192,7 +1351,7 @@ async function runD1Call(op, args, body, invocation) {
       throw new Error("Unknown D1 operation");
   }
 }
-var encoder4 = new TextEncoder;
+var encoder5 = new TextEncoder;
 
 class WireWriter2 {
   buf;
@@ -1242,7 +1401,7 @@ class WireWriter2 {
     this.pos += bytes.byteLength;
   }
   writeStr(s) {
-    this.writeBytes(encoder4.encode(s));
+    this.writeBytes(encoder5.encode(s));
   }
   finish() {
     return this.buf.subarray(0, this.pos);
@@ -1505,7 +1664,7 @@ var QUEUE_ABI_KIND_BATCH = 1;
 var QUEUE_ABI_KIND_RESULTS = 2;
 var QUEUE_DISP_ACK = 0;
 var QUEUE_DISP_RETRY = 1;
-var encoder5 = new TextEncoder;
+var encoder6 = new TextEncoder;
 
 class WireWriter3 {
   buf;
@@ -1551,7 +1710,7 @@ class WireWriter3 {
     this.pos += bytes.byteLength;
   }
   writeStr(s) {
-    this.writeBytes(encoder5.encode(s));
+    this.writeBytes(encoder6.encode(s));
   }
   finish() {
     return this.buf.subarray(0, this.pos);
@@ -1606,8 +1765,8 @@ function encodeMessageBody(body) {
   if (bytes)
     return bytes;
   if (typeof body === "string")
-    return encoder5.encode(body);
-  return encoder5.encode(JSON.stringify(body ?? null));
+    return encoder6.encode(body);
+  return encoder6.encode(JSON.stringify(body ?? null));
 }
 function encodeQueueBatch(batch, referencesOnly = false) {
   const w = new WireWriter3;
@@ -1854,7 +2013,7 @@ var R2_RES_OK_PART = 6;
 var R2_RES_ERR_PRECONDITION_FAILED = 10;
 var R2_RES_ERR_UPLOAD_NOT_FOUND = 11;
 var R2_RES_ERR_HOST = 12;
-var encoder6 = new TextEncoder;
+var encoder7 = new TextEncoder;
 
 class WireWriter4 {
   buf;
@@ -1904,7 +2063,7 @@ class WireWriter4 {
     this.pos += bytes.byteLength;
   }
   writeStr(s) {
-    this.writeBytes(encoder6.encode(s));
+    this.writeBytes(encoder7.encode(s));
   }
   writeOptStr(s) {
     if (s === null || s === undefined) {
@@ -2337,7 +2496,7 @@ function listOptions(options) {
   };
 }
 function objectKey(key) {
-  if (typeof key !== "string" || !key || encoder6.encode(key).length > 1024)
+  if (typeof key !== "string" || !key || encoder7.encode(key).length > 1024)
     throw new TypeError("Invalid R2 key");
   return key;
 }
@@ -2434,7 +2593,7 @@ async function runR2Call(op, args, body, ctx) {
 }
 
 // js/analytics.ts
-var encoder7 = new TextEncoder;
+var encoder8 = new TextEncoder;
 function isDataset(value) {
   return isRecord(value) && typeof value.writeDataPoint === "function";
 }
@@ -2454,7 +2613,7 @@ async function runAnalyticsCall(op, args, ctx) {
     if (!isDataset(target) || !isRecord(point))
       throw new TypeError("Invalid Analytics Engine dataset or point");
     const { index, blobs, doubles } = point;
-    if (index !== null && (typeof index !== "string" || encoder7.encode(index).length > 96))
+    if (index !== null && (typeof index !== "string" || encoder8.encode(index).length > 96))
       throw new TypeError("Invalid Analytics Engine index");
     if (!Array.isArray(blobs) || blobs.length > 20 || !Array.isArray(doubles) || doubles.length > 20)
       throw new TypeError("Invalid Analytics Engine columns");
@@ -2464,7 +2623,7 @@ async function runAnalyticsCall(op, args, ctx) {
         return null;
       if (typeof blob !== "string")
         throw new TypeError("Invalid Analytics Engine blob");
-      total += encoder7.encode(blob).length;
+      total += encoder8.encode(blob).length;
       return blob;
     });
     if (total > 16384)
@@ -2532,7 +2691,7 @@ function formatTrap(exports, err) {
 }
 
 // js/websocket.ts
-var encoder8 = new TextEncoder;
+var encoder9 = new TextEncoder;
 var maxPendingBytes = 32 * 1024 * 1024;
 var maxPendingMessages = 128;
 function frame(tag, body) {
@@ -2564,7 +2723,7 @@ class WebSocketConnection {
         this.stop(1003, "Unsupported message");
         return;
       }
-      const bytes = typeof data === "string" ? encoder8.encode(data) : new Uint8Array(data);
+      const bytes = typeof data === "string" ? encoder9.encode(data) : new Uint8Array(data);
       if (this.pendingCount >= maxPendingMessages || this.pendingBytes + bytes.length > maxPendingBytes) {
         this.stop(1013, "Message backlog exceeded");
         return;
@@ -2720,7 +2879,7 @@ function getR2Bucket(env, name) {
 function suspending(fn) {
   return new WebAssembly.Suspending(fn);
 }
-var encoder9 = new TextEncoder;
+var encoder10 = new TextEncoder;
 function readBytes(exports, ptr, len) {
   const p = ptr >>> 0;
   const n = len >>> 0;
@@ -2775,6 +2934,8 @@ function createImports(wasmModule, invocation, ctx, background, producer, getExp
         return runCacheCall(op, args, body, invocation);
       case "workflow":
         return runWorkflowCall(op, args, body, invocation);
+      case "vectorize":
+        return runVectorizeCall(op, args, body, invocation);
       case "socket":
         return (invocation.sockets ??= new Sockets).run(op, args, body);
       case "websocket":
@@ -2916,7 +3077,7 @@ function createImports(wasmModule, invocation, ctx, background, producer, getExp
         const val = env ? env[key] : undefined;
         if (typeof val !== "string")
           return -1;
-        return writeOut(exports, outPtr, outLen, encoder9.encode(val));
+        return writeOut(exports, outPtr, outLen, encoder10.encode(val));
       },
       wb_kv_get: suspending(async (nsPtr, nsLen, keyPtr, keyLen, outPtr, outLen) => {
         const exports = requireExports(getExports);
@@ -2964,7 +3125,7 @@ function createImports(wasmModule, invocation, ctx, background, producer, getExp
         const res = await ns.list(prefix ? { prefix } : undefined);
         const names = (res?.keys ?? []).map((k) => k.name).join(`
 `);
-        return writeOut(requireExports(getExports), outPtr, outLen, encoder9.encode(names));
+        return writeOut(requireExports(getExports), outPtr, outLen, encoder10.encode(names));
       }),
       wb_d1_run: suspending(async (nsPtr, nsLen, reqPtr, reqLen, outPtr, outLen) => {
         const exports = requireExports(getExports);

@@ -1,0 +1,138 @@
+namespace workers.host
+
+@derive(std.Json)
+pub struct VectorizeVector<T> {
+    pub id: str
+    pub values: Vec<f64>
+    pub r#namespace: Option<str> = .None
+    pub metadata: Option<T> = .None
+}
+
+@derive(std.Json)
+pub struct VectorizeMatch<T> {
+    pub id: str
+    pub score: f64
+    pub values: Option<Vec<f64>>
+    pub r#namespace: Option<str>
+    pub metadata: Option<T>
+}
+
+@derive(std.Json)
+pub struct VectorizeMatches<T> {
+    pub count: u64
+    pub matches: Vec<VectorizeMatch<T>>
+}
+
+@derive(std.Json)
+pub struct VectorizeMutation {
+    pub mutation_id: str
+}
+
+@derive(Copy, Eq)
+pub enum VectorizeMetadata { None, Indexed, All }
+
+pub struct VectorizeQuery<F> {
+    pub top_k: u32 = 5u32
+    pub return_values: bool = false
+    pub return_metadata: VectorizeMetadata = .None
+    pub r#namespace: Option<str> = .None
+    pub filter: Option<F> = .None
+}
+
+@derive(std.Json)
+struct VectorizeQueryArgs<F> {
+    binding: str
+    top_k: u32
+    return_values: bool
+    return_metadata: str
+    r#namespace: Option<str>
+    filter: Option<F>
+}
+
+@derive(std.Json)
+struct VectorizeBinding {
+    binding: str
+}
+
+@derive(Copy, Eq, Show)
+pub enum VectorizeInvalid { Id, Namespace, Values, Batch, Metadata, TopK, Filter }
+
+fn vectorize_id(id: str) fails { VectorizeInvalid } {
+    if id.is_empty() || id.len() > 64 { fail .Id }
+}
+
+fn vectorize_namespace(name: Option<str>) fails { VectorizeInvalid } {
+    if name is .Some(s) {
+        if s.len() > 64 { fail .Namespace }
+    }
+}
+
+fn vectorize_values(values: Vec<f64>) fails { VectorizeInvalid } {
+    if values.is_empty() || values.len() > 1536 { fail .Values }
+    for value in values {
+        if !std.f64.is_finite(value) || !std.f32.is_finite(value.to_f32()) { fail .Values }
+    }
+}
+
+fn vectorize_vectors<T: std.Json>(vectors: Vec<VectorizeVector<T>>) fails { VectorizeInvalid } {
+    if vectors.is_empty() || vectors.len() > 1000 { fail .Batch }
+    for vector in vectors {
+        vectorize_id(vector.id)?
+        vectorize_namespace(vector.r#namespace)?
+        vectorize_values(vector.values)?
+        if vector.values.len() != vectors[0].values.len() { fail .Values }
+        if vector.metadata is .Some(data) {
+            if std.json.encode(data).len() > 10240 { fail .Metadata }
+        }
+    }
+}
+
+fn vectorize_ids(ids: Vec<str>) fails { VectorizeInvalid } {
+    if ids.is_empty() { fail .Batch }
+    for id in ids { vectorize_id(id)? }
+}
+
+fn vectorize_query_args<F: std.Json + std.Clone>(binding: str, query: VectorizeQuery<F>) -> str fails { VectorizeInvalid } {
+    let limit: u32 = if query.return_values || query.return_metadata == .All { 50 } else { 100 }
+    if query.top_k == 0 || query.top_k > limit { fail .TopK }
+    vectorize_namespace(query.r#namespace)?
+    if query.filter is .Some(filter) {
+        let encoded = std.json.encode(filter)
+        if encoded.len() >= 2048 || encoded == "{}" || !encoded.starts_with("{") { fail .Filter }
+    }
+    let level = match query.return_metadata { .None => "none", .Indexed => "indexed", .All => "all" }
+    std.json.encode(VectorizeQueryArgs<F> {
+        binding: binding.clone(), top_k: query.top_k, return_values: query.return_values,
+        return_metadata: level, r#namespace: query.r#namespace.clone(), filter: query.filter.clone(),
+    })
+}
+
+pub fn vectorize_insert<T: std.Json>(binding: str, vectors: Vec<VectorizeVector<T>>) -> VectorizeMutation needs { Host } fails { CallError, VectorizeInvalid } {
+    vectorize_vectors(vectors)?
+    call_json<VectorizeMutation>("vectorize.insert", std.json.encode(VectorizeBinding { binding: binding.clone() }), std.bytes.of_str(std.json.encode(vectors)))?
+}
+
+pub fn vectorize_upsert<T: std.Json>(binding: str, vectors: Vec<VectorizeVector<T>>) -> VectorizeMutation needs { Host } fails { CallError, VectorizeInvalid } {
+    vectorize_vectors(vectors)?
+    call_json<VectorizeMutation>("vectorize.upsert", std.json.encode(VectorizeBinding { binding: binding.clone() }), std.bytes.of_str(std.json.encode(vectors)))?
+}
+
+pub fn vectorize_get_by_ids<T: std.Json>(binding: str, ids: Vec<str>) -> Vec<VectorizeVector<T>> needs { Host } fails { CallError, VectorizeInvalid } {
+    vectorize_ids(ids)?
+    call_json<Vec<VectorizeVector<T>>>("vectorize.get_by_ids", std.json.encode(VectorizeBinding { binding: binding.clone() }), std.bytes.of_str(std.json.encode(ids)))?
+}
+
+pub fn vectorize_delete_by_ids(binding: str, ids: Vec<str>) -> VectorizeMutation needs { Host } fails { CallError, VectorizeInvalid } {
+    vectorize_ids(ids)?
+    call_json<VectorizeMutation>("vectorize.delete_by_ids", std.json.encode(VectorizeBinding { binding: binding.clone() }), std.bytes.of_str(std.json.encode(ids)))?
+}
+
+pub fn vectorize_query<T: std.Json, F: std.Json + std.Clone>(binding: str, values: Vec<f64>, query: VectorizeQuery<F>) -> VectorizeMatches<T> needs { Host } fails { CallError, VectorizeInvalid } {
+    vectorize_values(values)?
+    call_json<VectorizeMatches<T>>("vectorize.query", vectorize_query_args(binding, query)?, std.bytes.of_str(std.json.encode(values)))?
+}
+
+pub fn vectorize_query_by_id<T: std.Json, F: std.Json + std.Clone>(binding: str, id: str, query: VectorizeQuery<F>) -> VectorizeMatches<T> needs { Host } fails { CallError, VectorizeInvalid } {
+    vectorize_id(id)?
+    call_json<VectorizeMatches<T>>("vectorize.query_by_id", vectorize_query_args(binding, query)?, std.bytes.of_str(std.json.encode(id)))?
+}

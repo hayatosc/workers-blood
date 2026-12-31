@@ -1,0 +1,34 @@
+namespace r2_objects
+
+@derive(std.Json)
+struct VectorLabel {
+    label: str
+}
+
+fn vector_request(req: workers.Request) -> workers.Response needs { workers.host.Host } {
+    if req.method != .Post { return workers.Response.method_not_allowed() }
+    vector_operation(req) catch {
+        workers.host.CallError.MissingBinding => workers.Response.internal_error("missing INDEX binding"),
+        workers.host.CallError.Failed | workers.host.CallError.BadWire | workers.host.CallError.Timeout => workers.Response.internal_error("Vectorize operation failed"),
+        std.json.Bad { .. } | std.Malformed { .. } => workers.Response.bad_request("invalid JSON"),
+        workers.host.VectorizeInvalid.Id | workers.host.VectorizeInvalid.Namespace | workers.host.VectorizeInvalid.Values | workers.host.VectorizeInvalid.Batch | workers.host.VectorizeInvalid.Metadata | workers.host.VectorizeInvalid.TopK | workers.host.VectorizeInvalid.Filter => workers.Response.bad_request("invalid Vectorize request"),
+    }
+}
+
+fn vector_operation(req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError, workers.host.VectorizeInvalid, std.json.Bad, std.Malformed } {
+    let ok = workers.status_ok()
+    let query = workers.host.VectorizeQuery<VectorLabel> {
+        top_k: 5, return_values: true, return_metadata: .All,
+        r#namespace: req.query_param("namespace"),
+        filter: req.query_param("label").map { move label => VectorLabel { label } },
+    }
+    match req.path {
+        "/vectors/insert" => workers.Response.json(ok, workers.host.vectorize_insert<VectorLabel>("INDEX", req.json<Vec<workers.host.VectorizeVector<VectorLabel>>>()?)?),
+        "/vectors/upsert" => workers.Response.json(ok, workers.host.vectorize_upsert<VectorLabel>("INDEX", req.json<Vec<workers.host.VectorizeVector<VectorLabel>>>()?)?),
+        "/vectors/get" => workers.Response.json(ok, workers.host.vectorize_get_by_ids<VectorLabel>("INDEX", req.json<Vec<str>>()?)?),
+        "/vectors/delete" => workers.Response.json(ok, workers.host.vectorize_delete_by_ids("INDEX", req.json<Vec<str>>()?)?),
+        "/vectors/query" => workers.Response.json(ok, workers.host.vectorize_query<VectorLabel, VectorLabel>("INDEX", req.json<Vec<f64>>()?, query)?),
+        "/vectors/query-by-id" => workers.Response.json(ok, workers.host.vectorize_query_by_id<VectorLabel, VectorLabel>("INDEX", req.json<str>()?, query)?),
+        _ => workers.Response.not_found("not found"),
+    }
+}

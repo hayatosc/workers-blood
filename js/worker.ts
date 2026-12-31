@@ -19,6 +19,7 @@ import { runFetchCall } from './fetch.ts'
 import { runKvCall } from './kv.ts'
 import { runCacheCall } from './cache.ts'
 import { runWorkflowCall } from './workflow.ts'
+import { runVectorizeCall } from './vectorize.ts'
 import { Sockets } from './sockets.ts'
 import { classifyD1Error, runD1, runD1Call, type D1DatabaseLike } from './d1.ts'
 import {
@@ -247,6 +248,8 @@ function createImports(
         return runCacheCall(op, args, body, invocation)
       case 'workflow':
         return runWorkflowCall(op, args, body, invocation)
+      case 'vectorize':
+        return runVectorizeCall(op, args, body, invocation)
       case 'socket':
         return (invocation.sockets ??= new Sockets()).run(op, args, body)
       case 'websocket':

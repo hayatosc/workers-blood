@@ -1,0 +1,56 @@
+namespace workers.host
+
+@derive(std.Json, Eq)
+struct VectorizeTestMetadata {
+    label: str
+}
+
+test "vectorize_vectors checks IDs, dimensions and batch limits" {
+    let v = VectorizeVector<VectorizeTestMetadata> { id: "a", values: [1.25, -2.5] }
+    vectorize_vectors([v.clone()])?
+    assert (try vectorize_vectors(Vec.filled(1001, v))).is_err()
+    assert (try vectorize_values(Vec.filled<f64>(1537, 1.0))).is_err()
+    assert (try vectorize_ids(["a", ""])).is_err()
+}
+
+test "vectorize_query_args encodes V2 options" {
+    let query = VectorizeQuery<VectorizeTestMetadata> { return_metadata: .Indexed, top_k: 100, r#namespace: .Some("books") }
+    let encoded = vectorize_query_args("INDEX", query)?
+    assert encoded.contains(r#""namespace":"books""#)
+    assert encoded.contains("indexed")
+    query.return_values = true
+    assert (try vectorize_query_args("INDEX", query)).is_err()
+}
+
+test "vectorize_id and vectorize_namespace enforce UTF-8 byte limits" {
+    verify.property(seed: 1043, trials: 160) { mut t =>
+        let name = t.utf8(90)
+        let id = (try vectorize_id(name)).is_ok()
+        let ns = (try vectorize_namespace(.Some(name.clone()))).is_ok()
+        id == (!name.is_empty() && name.len() <= 64) && ns == (name.len() <= 64)
+    }
+}
+
+test "vectorize_vectors and vectorize_query_args measure compact JSON bytes" {
+    let label = ""
+    for _i in 0..1017 { label.push("é") }
+    let query = VectorizeQuery<VectorizeTestMetadata> { filter: .Some(VectorizeTestMetadata { label: label.clone() }) }
+    let _ = vectorize_query_args("INDEX", query)?
+    label.push("é")
+    query.filter = .Some(VectorizeTestMetadata { label: label.clone() })
+    assert (try vectorize_query_args("INDEX", query)).is_err()
+    for _i in 0..4096 { label.push("é") }
+    let v = VectorizeVector<VectorizeTestMetadata> { id: "a", values: [1.0], metadata: .Some(VectorizeTestMetadata { label: label.clone() }) }
+    vectorize_vectors([v.clone()])?
+    label.push("x")
+    v.metadata = .Some(VectorizeTestMetadata { label })
+    assert (try vectorize_vectors([v])).is_err()
+}
+
+test "VectorizeMatches decodes omitted values and rejects mismatched metadata" {
+    let text = r#"{"count":1,"matches":[{"id":"a","score":0.25}]}"#
+    let result = std.json.decode<VectorizeMatches<VectorizeTestMetadata>>(text)?
+    assert result.matches[0].values.is_none() && result.matches[0].metadata.is_none()
+    let bad = r#"{"id":"a","values":[0.1],"metadata":{"label":false}}"#
+    assert (try std.json.decode<VectorizeVector<VectorizeTestMetadata>>(bad)).is_err()
+}
