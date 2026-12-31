@@ -328,6 +328,8 @@ class Invocation {
   values = new Map;
   noRetry;
   sockets;
+  websocket;
+  upgrade;
   batch;
   queueHandled = false;
   disposed = new Set;
@@ -2141,6 +2143,128 @@ function formatTrap(exports, err) {
   return new Error(`Blood Wasm trap kind=${trap.kind} expr=${trap.exprId}${where}`);
 }
 
+// js/websocket.ts
+var encoder7 = new TextEncoder;
+var maxPendingBytes = 32 * 1024 * 1024;
+var maxPendingMessages = 128;
+function frame(tag, body) {
+  const bytes = new Uint8Array(1 + body.length);
+  bytes[0] = tag;
+  bytes.set(body, 1);
+  return bytes;
+}
+
+class WebSocketConnection {
+  socket;
+  state;
+  tail = Promise.resolve();
+  pendingBytes = 0;
+  pendingCount = 0;
+  stopped = false;
+  constructor(socket, initial) {
+    this.socket = socket;
+    this.state = initial;
+  }
+  accept(dispatch) {
+    const socket = this.socket;
+    socket.binaryType = "arraybuffer";
+    socket.addEventListener("message", (event) => {
+      if (this.stopped || socket.readyState !== WebSocket.OPEN)
+        return;
+      const data = event.data;
+      if (typeof data !== "string" && !(data instanceof ArrayBuffer)) {
+        this.stop(1003, "Unsupported message");
+        return;
+      }
+      const bytes = typeof data === "string" ? encoder7.encode(data) : new Uint8Array(data);
+      if (this.pendingCount >= maxPendingMessages || this.pendingBytes + bytes.length > maxPendingBytes) {
+        this.stop(1013, "Message backlog exceeded");
+        return;
+      }
+      this.pendingCount++;
+      this.pendingBytes += bytes.length;
+      this.enqueue(dispatch, frame(typeof data === "string" ? 0 : 1, bytes));
+    });
+    socket.addEventListener("close", ({ code, reason, wasClean }) => {
+      if (socket.readyState === WebSocket.CLOSING)
+        socket.close();
+      this.enqueue(dispatch, frame(2, json({ code, reason, was_clean: wasClean })));
+    });
+    socket.addEventListener("error", () => this.enqueue(dispatch, Uint8Array.of(3)));
+    socket.accept();
+  }
+  stop(code, reason) {
+    this.stopped = true;
+    if (this.socket.readyState === WebSocket.OPEN)
+      this.socket.close(code, reason);
+  }
+  enqueue(dispatch, bytes) {
+    this.tail = this.tail.then(() => this.deliver(dispatch, bytes));
+  }
+  async deliver(dispatch, bytes) {
+    const message = bytes[0] < 2;
+    try {
+      if (!message || !this.stopped)
+        await dispatch(this, bytes);
+    } catch (error) {
+      console.error(error);
+      this.stop(1011, "WebSocket handler failed");
+    } finally {
+      if (message) {
+        this.pendingCount--;
+        this.pendingBytes -= bytes.length - 1;
+      }
+    }
+  }
+  run(op, args, body) {
+    if (op === "websocket.state")
+      return this.state;
+    if (op === "websocket.setState") {
+      this.state = body;
+      return new Uint8Array;
+    }
+    if (this.stopped || this.socket.readyState !== WebSocket.OPEN)
+      throw new Error("WebSocket closed");
+    switch (op) {
+      case "websocket.text":
+        this.socket.send(decodeWireText(body));
+        break;
+      case "websocket.binary":
+        this.socket.send(body);
+        break;
+      case "websocket.close": {
+        const { code } = args;
+        if (typeof code !== "number" || !Number.isInteger(code) || code < 1000 || code > 4999 || [1004, 1005, 1006, 1015].includes(code) || body.length > 123)
+          throw new TypeError("Invalid WebSocket close");
+        this.socket.close(code, decodeWireText(body));
+        this.stopped = true;
+        break;
+      }
+      default:
+        throw new Error("Unknown WebSocket operation");
+    }
+    return new Uint8Array;
+  }
+}
+function websocketHeaders(request, protocol) {
+  if (request.method !== "GET" || request.headers.get("upgrade")?.toLowerCase() !== "websocket")
+    throw new TypeError("Expected WebSocket upgrade");
+  const headers = new Headers;
+  if (protocol !== null && protocol !== undefined) {
+    if (typeof protocol !== "string" || !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(protocol) || !request.headers.get("sec-websocket-protocol")?.split(",").some((name) => name.trim() === protocol))
+      throw new TypeError("Unrequested WebSocket protocol");
+    headers.set("sec-websocket-protocol", protocol);
+  }
+  return headers;
+}
+function upgradeWebSocket(headers, initial, dispatch) {
+  const { 0: client, 1: server } = new WebSocketPair;
+  const init = { status: 101, headers, webSocket: client };
+  const response = new Response(null, init);
+  new WebSocketConnection(server, initial).accept(dispatch);
+  return response;
+}
+
 // js/worker.ts
 function isAllocFn(value) {
   return typeof value === "function";
@@ -2208,7 +2332,7 @@ function getR2Bucket(env, name) {
 function suspending(fn) {
   return new WebAssembly.Suspending(fn);
 }
-var encoder7 = new TextEncoder;
+var encoder8 = new TextEncoder;
 function readBytes(exports, ptr, len) {
   const p = ptr >>> 0;
   const n = len >>> 0;
@@ -2240,6 +2364,8 @@ function createImports(wasmModule, invocation, ctx, background, producer, getExp
     return rc;
   };
   const call = async (op, args, body) => {
+    if (invocation.upgrade && op.startsWith("response."))
+      throw new Error("Already upgraded");
     if (background && (op.startsWith("response.") || op === "context.pass"))
       throw new Error("Not a foreground fetch");
     switch (op.split(".")[0]) {
@@ -2253,6 +2379,19 @@ function createImports(wasmModule, invocation, ctx, background, producer, getExp
         return runCacheCall(op, args, body, invocation);
       case "socket":
         return (invocation.sockets ??= new Sockets).run(op, args, body);
+      case "websocket":
+        if (op === "websocket.upgrade") {
+          if (background || !invocation.request || invocation.writer || invocation.responseBody || invocation.upgrade || !isEntryFn(requireExports(getExports).rawExports.wb_handle_websocket))
+            throw new Error("Invalid upgrade or missing WebSocket handler");
+          invocation.upgrade = {
+            headers: websocketHeaders(invocation.request, args.protocol),
+            initial: body
+          };
+          return new Uint8Array;
+        }
+        if (!invocation.websocket || background)
+          throw new Error("Missing WebSocket connection");
+        return invocation.websocket.run(op, args, body);
       case "stream":
         return invocation.streams.run(op, args.id);
     }
@@ -2379,7 +2518,7 @@ function createImports(wasmModule, invocation, ctx, background, producer, getExp
         const val = env ? env[key] : undefined;
         if (typeof val !== "string")
           return -1;
-        return writeOut(exports, outPtr, outLen, encoder7.encode(val));
+        return writeOut(exports, outPtr, outLen, encoder8.encode(val));
       },
       wb_kv_get: suspending(async (nsPtr, nsLen, keyPtr, keyLen, outPtr, outLen) => {
         const exports = requireExports(getExports);
@@ -2427,7 +2566,7 @@ function createImports(wasmModule, invocation, ctx, background, producer, getExp
         const res = await ns.list(prefix ? { prefix } : undefined);
         const names = (res?.keys ?? []).map((k) => k.name).join(`
 `);
-        return writeOut(requireExports(getExports), outPtr, outLen, encoder7.encode(names));
+        return writeOut(requireExports(getExports), outPtr, outLen, encoder8.encode(names));
       }),
       wb_d1_run: suspending(async (nsPtr, nsLen, reqPtr, reqLen, outPtr, outLen) => {
         const exports = requireExports(getExports);
@@ -2548,6 +2687,13 @@ async function runWithBytes(wasmModule, invocation, ctx, exportName, inputBytes,
   }
   return { capturedResponse, capturedQueueResult };
 }
+function websocketResponse(wasmModule, env, upgrade) {
+  return upgradeWebSocket(upgrade.headers, upgrade.initial, async (socket, bytes) => {
+    const event = new Invocation(env);
+    event.websocket = socket;
+    await runWithBytes(wasmModule, event, undefined, "wb_handle_websocket", bytes);
+  });
+}
 function createWorker(wasmModule) {
   if (typeof WebAssembly.Suspending !== "function" || typeof WebAssembly.promising !== "function") {
     throw new Error("JSPI (WebAssembly.Suspending / WebAssembly.promising) is required. Use Cloudflare Workers (workerd) or Node.js 24+.");
@@ -2579,7 +2725,11 @@ function createWorker(wasmModule) {
       async function finish() {
         try {
           const { capturedResponse } = await run;
-          if (invocation.writer)
+          if (invocation.upgrade) {
+            if (capturedResponse)
+              throw new Error("Conflicting upgrade response");
+            result.resolve(websocketResponse(wasmModule, env, invocation.upgrade));
+          } else if (invocation.writer)
             await invocation.writer.close();
           else if (capturedResponse)
             result.resolve(decodeResponse(capturedResponse, invocation.responseBody));

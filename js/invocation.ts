@@ -1,3 +1,4 @@
+import type { WebSocketConnection } from './websocket.ts'
 import type { Sockets } from './sockets.ts'
 import type { QueueBatchLike } from './queue.ts'
 
@@ -110,6 +111,8 @@ export class Invocation {
   readonly values = new Map<number, unknown>()
   noRetry?: () => void
   sockets?: Sockets
+  websocket?: WebSocketConnection
+  upgrade?: { headers: Headers; initial: Uint8Array }
   batch?: QueueBatchLike
   queueHandled = false
   readonly disposed = new Set<string>()

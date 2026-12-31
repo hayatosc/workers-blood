@@ -27,6 +27,7 @@ import {
 } from './queue.ts'
 import { runR2Call, runR2, type R2BucketLike } from './r2.ts'
 import { formatTrap, type BloodTrapExports } from './trap.ts'
+import { upgradeWebSocket, websocketHeaders } from './websocket.ts'
 
 export type WorkerEnv = Record<string, unknown>
 
@@ -218,8 +219,9 @@ function createImports(
   const call = async (
     op: string,
     args: Record<string, unknown>,
-    body: Uint8Array,
+    body: Uint8Array<ArrayBuffer>,
   ): Promise<Uint8Array> => {
+    if (invocation.upgrade && op.startsWith('response.')) throw new Error('Already upgraded')
     if (background && (op.startsWith('response.') || op === 'context.pass'))
       throw new Error('Not a foreground fetch')
     switch (op.split('.')[0]) {
@@ -233,6 +235,25 @@ function createImports(
         return runCacheCall(op, args, body, invocation)
       case 'socket':
         return (invocation.sockets ??= new Sockets()).run(op, args, body)
+      case 'websocket':
+        if (op === 'websocket.upgrade') {
+          if (
+            background ||
+            !invocation.request ||
+            invocation.writer ||
+            invocation.responseBody ||
+            invocation.upgrade ||
+            !isEntryFn(requireExports(getExports).rawExports.wb_handle_websocket)
+          )
+            throw new Error('Invalid upgrade or missing WebSocket handler')
+          invocation.upgrade = {
+            headers: websocketHeaders(invocation.request, args.protocol),
+            initial: body,
+          }
+          return new Uint8Array()
+        }
+        if (!invocation.websocket || background) throw new Error('Missing WebSocket connection')
+        return invocation.websocket.run(op, args, body)
       case 'stream':
         return invocation.streams.run(op, args.id)
     }
@@ -627,6 +648,18 @@ async function runWithBytes(
   return { capturedResponse, capturedQueueResult }
 }
 
+function websocketResponse(
+  wasmModule: WebAssembly.Module,
+  env: WorkerEnv,
+  upgrade: NonNullable<Invocation['upgrade']>,
+): Response {
+  return upgradeWebSocket(upgrade.headers, upgrade.initial, async (socket, bytes) => {
+    const event = new Invocation(env)
+    event.websocket = socket
+    await runWithBytes(wasmModule, event, undefined, 'wb_handle_websocket', bytes)
+  })
+}
+
 export function createWorker(wasmModule: WebAssembly.Module): ScheduledWorkerHandler {
   if (typeof WebAssembly.Suspending !== 'function' || typeof WebAssembly.promising !== 'function') {
     throw new Error(
@@ -677,7 +710,10 @@ export function createWorker(wasmModule: WebAssembly.Module): ScheduledWorkerHan
       async function finish(): Promise<void> {
         try {
           const { capturedResponse } = await run
-          if (invocation.writer) await invocation.writer.close()
+          if (invocation.upgrade) {
+            if (capturedResponse) throw new Error('Conflicting upgrade response')
+            result.resolve(websocketResponse(wasmModule, env, invocation.upgrade))
+          } else if (invocation.writer) await invocation.writer.close()
           else if (capturedResponse)
             result.resolve(decodeResponse(capturedResponse, invocation.responseBody))
           else throw new Error('worker returned no response')

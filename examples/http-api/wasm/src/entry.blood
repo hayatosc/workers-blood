@@ -171,6 +171,10 @@ fn stream(req: workers.Request) -> workers.host.StreamingResponse needs { worker
 }
 
 fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs { workers.Env, workers.Kv, workers.Cache, workers.host.Host } {
+    if req.path == "/ws" {
+        workers.host.upgrade_websocket<u64>(move token, 0u64, req.query_param("protocol"))
+        return
+    }
     if req.path == "/stream" || req.path == "/upload" {
         let response = stream(req) catch { e => {
             workers.host.finish_fetch(move token, workers.Response.internal_error("upstream error: $e"))
@@ -193,6 +197,31 @@ fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs {
     }
     let resp = handle(req) catch { e => workers.Response.internal_error("host failure: $e") }
     workers.host.finish_fetch(move token, resp)
+}
+
+fn on_websocket(event: workers.host.WebSocketEvent) needs { workers.host.Host } fails { workers.host.CallError } {
+    match event {
+        .Text { text } if text == "bye" => {
+            let .Some(code) = workers.host.WebSocketCloseCode.check(4000u16) else { fail .Failed }
+            workers.host.websocket_close(code, "done")?
+        },
+        .Text { text } => {
+            let n = workers.host.websocket_state<u64>()? + 1u64
+            workers.host.set_websocket_state(n)?
+            workers.host.websocket_send_text("$n:$text")?
+        },
+        .Binary { data } => workers.host.websocket_send_bytes(data)?,
+        .Close { .. } | .Error => (),
+    }
+}
+
+@export("wb_handle_websocket")
+pub fn wb_handle_websocket(bytes: [u8]) {
+    provide { workers.host.Host } {
+        workers.host.dispatch_websocket(bytes) { event =>
+            on_websocket(event) catch { e => workers.host.fail_event("WebSocket failed: $e") }
+        }
+    }
 }
 
 @export("wb_handle_stream")

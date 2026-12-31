@@ -1,0 +1,78 @@
+namespace workers.host
+
+pub type WebSocketCloseCode = u16 where self >= 1000u16 && self <= 4999u16 && self != 1004u16 && self != 1005u16 && self != 1006u16 && self != 1015u16
+
+@derive(std.Json, Eq)
+pub struct WebSocketClose {
+    pub code: u16
+    pub reason: str
+    pub was_clean: bool
+}
+
+@derive(Eq)
+pub enum WebSocketEvent {
+    Text { text: str }
+    Binary { data: Vec<u8> }
+    Close { info: WebSocketClose }
+    Error
+}
+
+pub fn WebSocketEvent.decode(bytes: [u8]) -> WebSocketEvent fails { CallError } {
+    if bytes.len() == 0 { fail .BadWire }
+    let payload = bytes[1..bytes.len()]
+    match bytes[0] {
+        0u8 => .Text { text: std.text.from_utf8_slice(payload) catch { _ => fail .BadWire } },
+        1u8 => .Binary { data: payload.to_vec() },
+        2u8 => .Close { info: decode_task<WebSocketClose>(payload)? },
+        3u8 if payload.len() == 0 => .Error,
+        _ => fail .BadWire,
+    }
+}
+
+@derive(std.Json)
+struct WebSocketOptions {
+    protocol: Option<str>
+}
+
+pub fn upgrade_websocket<T: std.Json>(move token: ResponseToken, initial: T, protocol: Option<str> = .None) needs { Host } {
+    let args = WebSocketOptions { protocol: protocol.clone() }
+    let _ = call("websocket.upgrade", std.json.encode(args), std.bytes.of_str(std.json.encode(initial))) catch { _ => {
+        finish_fetch(move token, workers.Response.bad_request("invalid WebSocket upgrade"))
+        return
+    } }
+    let ResponseToken { _sealed: _ } = token
+}
+
+pub fn dispatch_websocket(bytes: [u8], handler: WebSocketEvent -> () from { handler }) needs { Host } {
+    let event = WebSocketEvent.decode(bytes) catch { _ => {
+        fail_event("invalid WebSocket event")
+        return
+    } }
+    handler(event)
+}
+
+pub fn websocket_state<T: std.Json>() -> T needs { Host } fails { CallError } {
+    call_json<T>("websocket.state", "{}", [])?
+}
+
+pub fn set_websocket_state<T: std.Json>(value: T) needs { Host } fails { CallError } {
+    let _ = call("websocket.setState", "{}", std.bytes.of_str(std.json.encode(value)))?
+}
+
+pub fn websocket_send_text(text: str) needs { Host } fails { CallError } {
+    let _ = call("websocket.text", "{}", std.bytes.of_str(text))?
+}
+
+pub fn websocket_send_bytes(data: Vec<u8>) needs { Host } fails { CallError } {
+    let _ = call("websocket.binary", "{}", data)?
+}
+
+@derive(std.Json)
+struct WebSocketCloseArgs {
+    code: u16
+}
+
+pub fn websocket_close(code: WebSocketCloseCode, reason: str = "") needs { Host } fails { CallError } {
+    if reason.len() > 123u64 { fail .Failed }
+    let _ = call("websocket.close", std.json.encode(WebSocketCloseArgs { code }), std.bytes.of_str(reason))?
+}

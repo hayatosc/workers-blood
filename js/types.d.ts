@@ -3,6 +3,14 @@ declare module '*.wasm' {
   export default mod
 }
 
+interface WebSocket {
+  accept(): void
+}
+
+interface Response {
+  readonly webSocket?: WebSocket | null
+}
+
 declare namespace WebAssembly {
   // Standardized JSPI APIs supported in Cloudflare workerd and Node 24+.
   interface Suspending {

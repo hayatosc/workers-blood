@@ -5,6 +5,7 @@ import {
 } from 'cloudflare:test'
 import { env, exports } from 'cloudflare:workers'
 import worker from './worker.ts'
+import { upgradeWebSocket } from '../../js/websocket.ts'
 import { describe, expect, it, vi } from 'vitest'
 
 const taskRequest = (body: string) => new Request('https://app/task', { method: 'POST', body })
@@ -12,7 +13,79 @@ const taskRequest = (body: string) => new Request('https://app/task', { method: 
 const call = (path: string, init?: RequestInit) =>
   exports.default.fetch(`http://example.com${path}`, init)
 
+async function openWebSocket() {
+  const response = await call('/ws', { headers: { upgrade: 'websocket' } })
+  const socket = response.webSocket
+  if (!socket) throw new Error(`Missing client: ${response.status}`)
+  socket.binaryType = 'arraybuffer'
+  const received: unknown[] = []
+  const closed = Promise.withResolvers<CloseEvent>()
+  socket.addEventListener('message', (event: MessageEvent<unknown>) => {
+    received.push(event.data instanceof ArrayBuffer ? new Uint8Array(event.data) : event.data)
+  })
+  socket.addEventListener('close', (event) => closed.resolve(event))
+  socket.addEventListener('error', (event) => closed.reject(event))
+  socket.accept()
+  return { socket, received, closed: closed.promise }
+}
+
 describe('http-api (@derive(http.Api)) Worker on workerd (Vitest)', () => {
+  it('only accepts WebSocket upgrades and offered subprotocols', async () => {
+    expect((await call('/ws')).status).toBe(400)
+    const headers = { upgrade: 'websocket', 'sec-websocket-protocol': 'other, blood.v1' }
+    expect((await call('/ws?protocol=blood.v2', { headers })).status).toBe(400)
+    const response = await call('/ws?protocol=blood.v1', { headers })
+    expect(response.status).toBe(101)
+    expect(response.headers.get('sec-websocket-protocol')).toBe('blood.v1')
+    const socket = response.webSocket
+    if (!socket) throw new Error('Missing client')
+    socket.accept()
+    socket.close(1000, 'done')
+  })
+
+  it('serializes WebSocket frames, retains only connection state and propagates close reasons', async () => {
+    const [a, b] = await Promise.all([openWebSocket(), openWebSocket()])
+    const data = new Uint8Array(8192).fill(255)
+    a.socket.send('一')
+    b.socket.send('two')
+    a.socket.send(data)
+    a.socket.send('')
+    a.socket.send('bye')
+    b.socket.send('bye')
+    const closes = await Promise.all([a.closed, b.closed])
+    expect(closes.map(({ code, reason }) => [code, reason])).toEqual([
+      [4000, 'done'],
+      [4000, 'done'],
+    ])
+    expect(a.received).toEqual(['1:一', data, '2:'])
+    expect(b.received).toEqual(['1:two'])
+  })
+
+  it('closes an overloaded WebSocket without processing queued messages concurrently', async () => {
+    const gate = Promise.withResolvers<void>()
+    const closed = Promise.withResolvers<CloseEvent>()
+    const delivered = Promise.withResolvers<void>()
+    const events: number[] = []
+    const response = upgradeWebSocket(new Headers(), new Uint8Array(), async (_, bytes) => {
+      events.push(bytes[0])
+      if (bytes[0] === 2) delivered.resolve()
+      else await gate.promise
+    })
+    const socket = response.webSocket
+    if (!socket) throw new Error('Missing client')
+    socket.addEventListener('close', (event) => closed.resolve(event))
+    socket.accept()
+    try {
+      for (let i = 0; i < 129; i++) socket.send('')
+      expect((await closed.promise).code).toBe(1013)
+      expect(events).toEqual([0])
+    } finally {
+      gate.resolve()
+    }
+    await delivered.promise
+    expect(events).toEqual([0, 2])
+  })
+
   it('checks weighted native rate limits by key and distinguishes denial from binding errors', async () => {
     expect((await call('/limited?key=account-a', { method: 'POST' })).status).toBe(200)
     expect((await call('/limited?key=account-a')).status).toBe(429)

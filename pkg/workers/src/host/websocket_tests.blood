@@ -1,0 +1,36 @@
+namespace workers.host
+
+test "WebSocket close codes exclude reserved wire values" {
+    for i in 0..65536 {
+        let allowed = match i {
+            1004 | 1005 | 1006 | 1015 => false,
+            _ => i >= 1000 && i < 5000,
+        }
+        assert WebSocketCloseCode.check(i.to_u16()).is_some() == allowed
+    }
+}
+
+test "WebSocket events preserve binary bytes, text including NUL and peer close metadata" {
+    verify.property(seed: 811, trials: 150) { mut t =>
+        let text = t.utf8(256)
+        let raw = std.bytes.Bytes.new()
+        raw.push_byte(0u8)
+        raw.push_str(text)
+        let parsed = WebSocketEvent.decode(raw.view_of()) catch { _ => return false }
+        let binary = std.bytes.Bytes.new()
+        binary.push_byte(1u8)
+        binary.push_bytes(raw.view_of())
+        let data = WebSocketEvent.decode(binary.view_of()) catch { _ => return false }
+        parsed == .Text { text } && data == .Binary { data: raw.view_of().to_vec() }
+    }
+    let close = std.bytes.Bytes.new()
+    close.push_byte(2u8)
+    close.push_str(r#"{"code":1006,"reason":"","was_clean":false}"#)
+    assert WebSocketEvent.decode(close.view_of())? == .Close { info: WebSocketClose { code: 1006u16, reason: "", was_clean: false } }
+    assert WebSocketEvent.decode([3u8])? == .Error
+    assert (try WebSocketEvent.decode([])).is_err()
+    assert (try WebSocketEvent.decode([0u8, 255u8])).is_err()
+    assert (try WebSocketEvent.decode([2u8])).is_err()
+    assert (try WebSocketEvent.decode([3u8, 0u8])).is_err()
+    assert (try WebSocketEvent.decode([4u8])).is_err()
+}
