@@ -113,7 +113,7 @@ describe('d1-todos Worker on real Cloudflare D1 (Vitest workerd)', () => {
     const initial = await call('/todos/session')
     expect(initial.status).toBe(200)
     expect(initial.headers.get('x-d1-bookmark')).toBeTruthy()
-    const title = "session's ♥".repeat(512)
+    const title = '\uFEFF' + "session's 予定 ♥".repeat(512)
     const created = await call('/todos/session', {
       method: 'POST',
       body: JSON.stringify({ title }),
@@ -121,6 +121,9 @@ describe('d1-todos Worker on real Cloudflare D1 (Vitest workerd)', () => {
     expect(created.status).toBe(201)
     const todo = parseTodo(await created.json())
     expect(todo.title).toBe(title)
+    expect(
+      await env.DB.prepare('SELECT title FROM todos WHERE id = ?').bind(todo.id).first(),
+    ).toEqual({ title })
     const bookmark = created.headers.get('x-d1-bookmark')
     if (!bookmark) throw new Error('Missing D1 bookmark')
     const resumed = await call('/todos/session', { headers: { 'x-d1-bookmark': bookmark } })
@@ -128,6 +131,69 @@ describe('d1-todos Worker on real Cloudflare D1 (Vitest workerd)', () => {
     expect(resumed.headers.get('x-d1-bookmark')).toBeTruthy()
     const todos = parseTodoList(await resumed.json()).todos.map(parseTodo)
     expect(todos.filter((row) => row.title === title)).toEqual([todo])
+  })
+
+  it('keeps each concurrent session read paired with its own insert', async () => {
+    expect((await call('/init', { method: 'POST' })).status).toBe(200)
+    const titles = Array.from({ length: 8 }, (_, i) => `予定 ${i}`)
+    const todos = await Promise.all(
+      titles.map(async (title) => {
+        const response = await call('/todos/session', {
+          method: 'POST',
+          body: JSON.stringify({ title }),
+        })
+        expect(response.status).toBe(201)
+        expect(response.headers.get('x-d1-bookmark')).toBeTruthy()
+        return parseTodo(await response.json())
+      }),
+    )
+    expect(todos.map((todo) => todo.title)).toEqual(titles)
+    expect(new Set(todos.map((todo) => todo.id)).size).toBe(titles.length)
+  })
+
+  it('submits a typed write and read together through the session', async () => {
+    const title = "don't split"
+    const run = vi.fn<() => never>()
+    const raw = vi.fn<() => never>()
+    const write = { run }
+    const read = { raw }
+    const bind = vi.fn<(title: string) => typeof write>(() => write)
+    const prepare = (sql: string) => (sql.startsWith('INSERT') ? { bind } : read)
+    const batch = vi.fn<() => Promise<unknown>>().mockResolvedValue([
+      { success: true, meta: { changes: 1 }, results: null },
+      { success: true, results: [{ done: 0, title, id: 92 }] },
+    ])
+    const session = { prepare, batch, getBookmark: () => 'after-insert' }
+    const req = new Request('https://app/todos/session', {
+      method: 'POST',
+      body: JSON.stringify({ title }),
+    })
+    const response = await worker.fetch(req, { DB: { withSession: () => session } })
+    expect(batch).toHaveBeenCalledExactlyOnceWith([write, read])
+    expect(bind).toHaveBeenCalledExactlyOnceWith(title)
+    expect(run).not.toHaveBeenCalled()
+    expect(raw).not.toHaveBeenCalled()
+    expect(response.status).toBe(201)
+    expect(response.headers.get('x-d1-bookmark')).toBe('after-insert')
+    expect(await response.json()).toEqual({ id: 92, title, done: 0 })
+  })
+
+  it('never retries a typed write or issues a bookmark for a malformed read result', async () => {
+    const batch = vi.fn<() => Promise<unknown>>().mockResolvedValue([
+      { success: true, meta: { changes: 1 }, results: [] },
+      { success: true, results: [{ title: 'missing id and done' }] },
+    ])
+    const getBookmark = vi.fn<() => string>(() => 'incomplete')
+    const session = { prepare: () => ({ bind: () => ({}) }), batch, getBookmark }
+    const req = new Request('https://app/todos/session', {
+      method: 'POST',
+      body: JSON.stringify({ title: 'one attempt' }),
+    })
+    const response = await worker.fetch(req, { DB: { withSession: () => session } })
+    expect(response.status).toBe(500)
+    expect(batch).toHaveBeenCalledOnce()
+    expect(getBookmark).not.toHaveBeenCalled()
+    expect(response.headers.has('x-d1-bookmark')).toBe(false)
   })
 
   it('does not report a failed write as created or replay it through Wasm', async () => {
