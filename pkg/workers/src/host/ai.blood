@@ -1,0 +1,53 @@
+namespace workers.host
+
+pub struct Ai {
+    pub binding: str
+}
+
+@derive(std.Json, Eq)
+pub struct AiGatewayOptions {
+    pub id: str
+    @std.Json(omit_empty)
+    pub skip_cache: Option<bool> = .None
+    @std.Json(omit_empty)
+    pub cache_ttl: Option<u32> = .None
+    @std.Json(omit_empty)
+    pub cache_key: Option<str> = .None
+    @std.Json(omit_empty)
+    pub collect_log: Option<bool> = .None
+    @std.Json(omit_empty)
+    pub metadata: Option<Map<str, str>> = .None
+}
+
+@derive(std.Json, Eq)
+pub struct AiRunOptions {
+    @std.Json(omit_empty)
+    pub gateway: Option<AiGatewayOptions> = .None
+}
+
+@derive(std.Json)
+struct AiArgs {
+    binding: str
+    model: str
+    options: AiRunOptions
+}
+
+fn ai_args(ai: Ai, model: str, options: AiRunOptions) -> str {
+    std.json.encode(AiArgs { binding: ai.binding.clone(), model: model.clone(), options: options.clone() })
+}
+
+fn ai_call<I: std.Json, O: std.Json>(op: str, ai: Ai, model: str, input: I, options: AiRunOptions) -> O needs { Host } fails { CallError } {
+    call_json<O>(op, ai_args(ai, model, options), std.bytes.of_str(std.json.encode(input)))?
+}
+
+pub fn Ai.run<I: std.Json, O: std.Json>(ai: Ai, model: str, input: I, options: AiRunOptions = AiRunOptions {}) -> O needs { Host } fails { CallError } {
+    ai_call<I, O>("ai.run", ai, model, input, options)?
+}
+
+pub fn Ai.run_stream<I: std.Json>(ai: Ai, model: str, input: I, options: AiRunOptions = AiRunOptions {}) -> BodyStream needs { Host } fails { CallError } {
+    ai_call<I, BodyStream>("ai.stream", ai, model, input, options)?
+}
+
+pub fn Ai.run_binary<I: std.Json>(ai: Ai, model: str, input: I, options: AiRunOptions = AiRunOptions {}) -> BodyStream needs { Host } fails { CallError } {
+    ai_call<I, BodyStream>("ai.binary", ai, model, input, options)?
+}

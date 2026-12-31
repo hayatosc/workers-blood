@@ -1,5 +1,5 @@
 import { env, exports } from 'cloudflare:workers'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import worker from './worker.ts'
 
 const call = (path: string, init?: RequestInit) =>
@@ -8,6 +8,59 @@ const call = (path: string, init?: RequestInit) =>
 function unavailable() {
   throw new Error('network failure')
 }
+
+describe('Workers AI with a local binding on workerd', () => {
+  const prompt = 'こんにちは "Blood"'
+  const request = (path = '/ai') =>
+    new Request(`https://example.com${path}`, {
+      method: 'POST',
+      body: JSON.stringify({ prompt }),
+    })
+
+  it('round-trips a typed result larger than the host buffer without repeating inference', async () => {
+    const response = '答え'.repeat(1500)
+    const run = vi.fn<() => Promise<unknown>>().mockResolvedValue({ response })
+    const result = await worker.fetch(request(), { TEST_AI: { run } })
+    expect(result.status).toBe(200)
+    expect(await result.text()).toBe(response)
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(run).toHaveBeenCalledWith(
+      'test/text',
+      { prompt },
+      { gateway: { id: 'test', skipCache: false, cacheTtl: 60 } },
+    )
+  })
+
+  it('forwards SSE and binary responses via invocation streams', async () => {
+    const sse = 'data: one\n\ndata: [DONE]\n\n'
+    const bytes = Uint8Array.of(255, 0, 128)
+    const run = vi
+      .fn<() => Promise<unknown>>()
+      .mockResolvedValueOnce(new Response(sse).body)
+      .mockResolvedValueOnce(bytes)
+    const bindings = { TEST_AI: { run } }
+    const text = await worker.fetch(request('/ai/stream'), bindings)
+    expect(text.headers.get('content-type')).toBe('text/event-stream')
+    expect(await text.text()).toBe(sse)
+    expect(run).toHaveBeenCalledWith('test/text', { prompt, stream: true })
+    const binary = await worker.fetch(request('/ai/binary'), bindings)
+    expect(binary.headers.get('content-type')).toBe('application/octet-stream')
+    expect(new Uint8Array(await binary.arrayBuffer())).toEqual(bytes)
+    expect(run).toHaveBeenCalledWith('test/image', { prompt })
+  })
+
+  it('distinguishes missing bindings, failed inference, and malformed typed output', async () => {
+    const missing = await worker.fetch(request(), {})
+    expect(missing.status).toBe(500)
+    expect(await missing.text()).toContain('MissingBinding')
+    const failed = await worker.fetch(request(), { TEST_AI: { run: unavailable } })
+    expect(failed.status).toBe(500)
+    expect(await failed.text()).toContain('Failed')
+    const invalid = await worker.fetch(request(), { TEST_AI: { run: () => ({ response: 42 }) } })
+    expect(invalid.status).toBe(500)
+    expect(await invalid.text()).toContain('BadWire')
+  })
+})
 
 describe('hello-kv Worker on workerd (Vitest)', () => {
   it('serves greeting from env vars and health check', async () => {

@@ -491,6 +491,81 @@ async function runDurableCall(op, args, body, ctx) {
   return json({ ...ctx.save(new DurableId(ns, id)), text });
 }
 
+// js/ai.ts
+function isAi(value) {
+  return isRecord(value) && typeof value.run === "function";
+}
+function isAiStream(value) {
+  return value instanceof ReadableStream;
+}
+function aiOptions(options) {
+  if (options === undefined)
+    return;
+  if (!isRecord(options) || Array.isArray(options))
+    throw new TypeError("Invalid AI options");
+  const { gateway } = options;
+  if (gateway === undefined)
+    return;
+  if (!isRecord(gateway))
+    throw new TypeError("Invalid AI gateway");
+  const { id, skip_cache, cache_ttl, cache_key, collect_log, metadata } = gateway;
+  if (typeof id !== "string" || !id.trim() || skip_cache !== undefined && typeof skip_cache !== "boolean" || cache_ttl !== undefined && (typeof cache_ttl !== "number" || !Number.isSafeInteger(cache_ttl) || cache_ttl < 0) || cache_key !== undefined && typeof cache_key !== "string" || collect_log !== undefined && typeof collect_log !== "boolean" || metadata !== undefined && (!isRecord(metadata) || Array.isArray(metadata) || Object.values(metadata).some((v) => typeof v !== "string")))
+    throw new TypeError("Invalid AI gateway options");
+  return {
+    gateway: {
+      id,
+      ...skip_cache !== undefined && { skipCache: skip_cache },
+      ...cache_ttl !== undefined && { cacheTtl: cache_ttl },
+      ...cache_key !== undefined && { cacheKey: cache_key },
+      ...collect_log !== undefined && { collectLog: collect_log },
+      ...metadata !== undefined && { metadata }
+    }
+  };
+}
+async function runAiCall(op, args, body, ctx) {
+  if (op !== "ai.run" && op !== "ai.stream" && op !== "ai.binary") {
+    throw new TypeError(`Unknown AI operation: ${op}`);
+  }
+  const ai = binding(ctx.env, args.binding);
+  if (!isAi(ai))
+    throw new TypeError("Invalid AI binding");
+  const { model } = args;
+  if (typeof model !== "string" || !model.trim())
+    throw new TypeError("Invalid AI model");
+  const input = JSON.parse(decodeWireText(body));
+  if (!isRecord(input) || Array.isArray(input))
+    throw new TypeError("Invalid AI input");
+  if (input.stream !== undefined && input.stream !== (op === "ai.stream")) {
+    throw new TypeError("Invalid AI stream flag");
+  }
+  if (op === "ai.stream")
+    input.stream = true;
+  const options = aiOptions(args.options);
+  const result = options ? await ai.run(model, input, options) : await ai.run(model, input);
+  if (isAiStream(result)) {
+    if (op !== "ai.run" && !result.locked)
+      return json(ctx.streams.add(result));
+    if (!result.locked)
+      await result.cancel();
+    throw new TypeError("Unexpected AI stream");
+  }
+  if (result instanceof ArrayBuffer || ArrayBuffer.isView(result)) {
+    if (op !== "ai.binary")
+      throw new TypeError("Unexpected AI bytes");
+    const bytes = result instanceof ArrayBuffer ? new Uint8Array(result) : new Uint8Array(result.buffer, result.byteOffset, result.byteLength);
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(bytes);
+        controller.close();
+      }
+    });
+    return json(ctx.streams.add(stream));
+  }
+  if (op !== "ai.run" || result instanceof Response)
+    throw new TypeError("Invalid AI result");
+  return json(result);
+}
+
 // js/fetch.ts
 function isRateLimiter(value) {
   return isRecord(value) && typeof value.limit === "function";
@@ -2524,6 +2599,8 @@ function createImports(wasmModule, invocation, ctx, background, producer, getExp
     switch (op.split(".")[0]) {
       case "d1":
         return runD1Call(op, args, body, invocation);
+      case "ai":
+        return runAiCall(op, args, body, invocation);
       case "kv":
         return runKvCall(op, args, body, invocation);
       case "r2":

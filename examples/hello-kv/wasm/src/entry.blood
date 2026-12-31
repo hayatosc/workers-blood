@@ -1,9 +1,52 @@
 namespace hello_kv.wasm
 
+@derive(std.Json)
+struct Prompt {
+    prompt: str
+}
+
+@derive(std.Json)
+struct Answer {
+    response: str
+}
+
+fn inference(path: str, input: Prompt) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError } {
+    let ai = workers.host.Ai { binding: "TEST_AI" }
+    if path == "/ai" {
+        let gateway = workers.host.AiGatewayOptions { id: "test", skip_cache: .Some(false), cache_ttl: .Some(60u32) }
+        let options = workers.host.AiRunOptions { gateway: .Some(gateway) }
+        let answer = ai.run<Prompt, Answer>("test/text", input, options)?
+        return workers.host.StreamingResponse { head: workers.Response.ok_text(answer.response), body: .None }
+    }
+    let (content_type, stream) = if path == "/ai/stream" {
+        ("text/event-stream", ai.run_stream<Prompt>("test/text", input)?)
+    } else {
+        ("application/octet-stream", ai.run_binary<Prompt>("test/image", input)?)
+    }
+    let head = workers.Response.bytes(workers.status_ok(), content_type, [])
+    workers.host.StreamingResponse { head, body: .Some(stream) }
+}
+
+fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs { workers.Env, workers.Kv, workers.KvNamespace, workers.host.Host } {
+    if req.method == .Post && (req.path == "/ai" || req.path == "/ai/stream" || req.path == "/ai/binary") {
+        let input = req.json<Prompt>() catch { std.Malformed { .. } | std.json.Bad { .. } => {
+            workers.host.finish_fetch(move token, workers.Response.bad_request("invalid prompt"))
+            return
+        } }
+        let result = inference(req.path, input) catch { e => {
+            workers.host.finish_fetch(move token, workers.Response.internal_error("AI error: $e"))
+            return
+        } }
+        result.finish(move token)
+        return
+    }
+    workers.host.finish_fetch(move token, hello_kv.handle_with_namespace(req))
+}
+
 /// Freestanding Wasm export entry invoked by `js/worker.ts` under JSPI.
 @export("wb_handle_fetch")
 pub fn wb_handle_fetch(req_bytes: [u8]) {
     provide { workers.host.Host, workers.host.EnvHost, workers.host.KvHost } {
-        workers.host.dispatch_fetch(req_bytes, hello_kv.handle_with_namespace)
+        workers.host.dispatch_stream(req_bytes, respond)
     }
 }

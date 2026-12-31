@@ -14,6 +14,7 @@ import {
 } from './abi.ts'
 import { Invocation, isRecord, json, MissingBinding } from './invocation.ts'
 import { runDurableCall } from './durable.ts'
+import { runAiCall } from './ai.ts'
 import { runFetchCall } from './fetch.ts'
 import { runKvCall } from './kv.ts'
 import { runCacheCall } from './cache.ts'
@@ -228,6 +229,8 @@ function createImports(
     switch (op.split('.')[0]) {
       case 'd1':
         return runD1Call(op, args, body, invocation)
+      case 'ai':
+        return runAiCall(op, args, body, invocation)
       case 'kv':
         return runKvCall(op, args, body, invocation)
       case 'r2':
