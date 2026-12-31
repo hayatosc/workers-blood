@@ -46,6 +46,7 @@ import {
   upgradeWebSocket,
   websocketHeaders,
   hibernatingWebSocket,
+  forwardWebSocket,
   WebSocketConnection,
   webSocketMessageFrame,
   webSocketCloseFrame,
@@ -323,16 +324,27 @@ function createImports(
       case 'hyperdrive':
         return (invocation.sockets ??= new Sockets()).hyperdrive(op, args, env)
       case 'websocket':
-        if (op === 'websocket.upgrade' || op === 'websocket.hibernate') {
+        if (
+          op === 'websocket.upgrade' ||
+          op === 'websocket.hibernate' ||
+          op === 'websocket.forward'
+        ) {
           if (
             background ||
             !invocation.request ||
             invocation.writer ||
             invocation.responseBody ||
-            invocation.upgrade ||
-            !isEntryFn(requireExports(getExports).rawExports.wb_handle_websocket)
+            invocation.upgrade
           )
-            throw new Error('Invalid upgrade or missing WebSocket handler')
+            throw new Error('Invalid WebSocket upgrade')
+          if (op === 'websocket.forward') {
+            invocation.upgrade = {
+              response: await forwardWebSocket(invocation.value(args.id), invocation.request),
+            }
+            return new Uint8Array()
+          }
+          if (!isEntryFn(requireExports(getExports).rawExports.wb_handle_websocket))
+            throw new Error('Missing WebSocket handler')
           const headers = websocketHeaders(invocation.request, args.protocol)
           invocation.upgrade =
             op === 'websocket.hibernate'

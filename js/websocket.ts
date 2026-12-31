@@ -1,5 +1,6 @@
 import { decodeWireText } from './abi.ts'
 import { json, MissingBinding } from './invocation.ts'
+import { RpcStub } from './rpc.ts'
 import type { DurableObjectStateLike } from './worker.ts'
 
 declare const WebSocketPair: new () => { 0: WebSocket; 1: WebSocket }
@@ -173,9 +174,20 @@ export class WebSocketConnection {
   }
 }
 
+function isUpgrade(request: Request): boolean {
+  return request.method === 'GET' && request.headers.get('upgrade')?.toLowerCase() === 'websocket'
+}
+
+export async function forwardWebSocket(target: unknown, request: Request): Promise<Response> {
+  if (!(target instanceof RpcStub)) throw new TypeError('Invalid WebSocket target')
+  if (!isUpgrade(request)) return new Response('Expected WebSocket upgrade', { status: 400 })
+  const response = await target.fetch(request)
+  if (!(response instanceof Response)) throw new TypeError('Invalid WebSocket response')
+  return response
+}
+
 export function websocketHeaders(request: Request, protocol: unknown): Headers {
-  if (request.method !== 'GET' || request.headers.get('upgrade')?.toLowerCase() !== 'websocket')
-    throw new TypeError('Expected WebSocket upgrade')
+  if (!isUpgrade(request)) throw new TypeError('Expected WebSocket upgrade')
   const headers = new Headers()
   if (protocol !== null && protocol !== undefined) {
     if (

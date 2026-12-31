@@ -3,7 +3,8 @@ import { decodeResponse, encodeRequest } from './abi.ts'
 import { encodeDurableAlarm, runDurableCall } from './durable.ts'
 import { runFetchCall } from './fetch.ts'
 import { Invocation, json, MissingBinding } from './invocation.ts'
-import { hibernatingWebSocket } from './websocket.ts'
+import { RpcStub } from './rpc.ts'
+import { forwardWebSocket, hibernatingWebSocket } from './websocket.ts'
 
 const empty = new Uint8Array()
 const text = 'abcdef01'.repeat(8)
@@ -41,6 +42,28 @@ function fixture() {
 }
 
 describe('Durable Object handles', () => {
+  it.each(['Service', 'Durable Object'] as const)(
+    'passes a %s upgrade and rejection through unchanged',
+    async (kind) => {
+      const url = 'https://app/socket?room=a'
+      const headers = { upgrade: 'WebSocket', 'sec-websocket-protocol': 'room.v1' }
+      const request = new Request(url, { headers })
+      const denied = new Response('denied', { status: 403, headers: { 'x-room': 'a' } })
+      const fetch = vi.fn<(req: Request) => Promise<Response>>().mockResolvedValue(denied)
+      const target = new RpcStub({ fetch }, kind)
+      expect((await forwardWebSocket(target, new Request(url))).status).toBe(400)
+      expect(
+        (await forwardWebSocket(target, new Request(url, { method: 'POST', headers }))).status,
+      ).toBe(400)
+      await expect(forwardWebSocket({ fetch }, request)).rejects.toThrow(TypeError)
+      expect(fetch).not.toHaveBeenCalled()
+      expect(await forwardWebSocket(target, request)).toBe(denied)
+      expect(fetch).toHaveBeenCalledOnce()
+      expect(fetch.mock.calls[0][0]).toBe(request)
+      expect(denied.bodyUsed).toBe(false)
+    },
+  )
+
   it('rejects a missing hibernation API and malformed tags before opening a socket pair', () => {
     const acceptWebSocket = vi.fn<(socket: WebSocket, tags?: string[]) => void>()
     const state = { id: {}, acceptWebSocket }

@@ -3370,8 +3370,21 @@ class WebSocketConnection {
     return new Uint8Array;
   }
 }
+function isUpgrade(request) {
+  return request.method === "GET" && request.headers.get("upgrade")?.toLowerCase() === "websocket";
+}
+async function forwardWebSocket(target, request) {
+  if (!(target instanceof RpcStub))
+    throw new TypeError("Invalid WebSocket target");
+  if (!isUpgrade(request))
+    return new Response("Expected WebSocket upgrade", { status: 400 });
+  const response = await target.fetch(request);
+  if (!(response instanceof Response))
+    throw new TypeError("Invalid WebSocket response");
+  return response;
+}
 function websocketHeaders(request, protocol) {
-  if (request.method !== "GET" || request.headers.get("upgrade")?.toLowerCase() !== "websocket")
+  if (!isUpgrade(request))
     throw new TypeError("Expected WebSocket upgrade");
   const headers = new Headers;
   if (protocol !== null && protocol !== undefined) {
@@ -3526,9 +3539,17 @@ function createImports(wasmModule, invocation, ctx, background, producer, getExp
       case "hyperdrive":
         return (invocation.sockets ??= new Sockets).hyperdrive(op, args, env);
       case "websocket":
-        if (op === "websocket.upgrade" || op === "websocket.hibernate") {
-          if (background || !invocation.request || invocation.writer || invocation.responseBody || invocation.upgrade || !isEntryFn(requireExports(getExports).rawExports.wb_handle_websocket))
-            throw new Error("Invalid upgrade or missing WebSocket handler");
+        if (op === "websocket.upgrade" || op === "websocket.hibernate" || op === "websocket.forward") {
+          if (background || !invocation.request || invocation.writer || invocation.responseBody || invocation.upgrade)
+            throw new Error("Invalid WebSocket upgrade");
+          if (op === "websocket.forward") {
+            invocation.upgrade = {
+              response: await forwardWebSocket(invocation.value(args.id), invocation.request)
+            };
+            return new Uint8Array;
+          }
+          if (!isEntryFn(requireExports(getExports).rawExports.wb_handle_websocket))
+            throw new Error("Missing WebSocket handler");
           const headers = websocketHeaders(invocation.request, args.protocol);
           invocation.upgrade = op === "websocket.hibernate" ? { response: hibernatingWebSocket(invocation.durable, headers, body, args.tags) } : { headers, initial: body };
           return new Uint8Array;

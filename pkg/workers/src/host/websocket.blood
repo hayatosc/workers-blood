@@ -74,6 +74,23 @@ fn accept_websocket<T: std.Json>(move token: ResponseToken, op: str, args: WebSo
     let ResponseToken { _sealed: _ } = token
 }
 
+fn forward_upgrade(move token: ResponseToken, target: JsValue) needs { Host } {
+    let result = try call("websocket.forward", std.json.encode(target), [])
+    if result is .Err(e) {
+        finish_fetch(move token, workers.Response.text(502u16, "WebSocket forwarding failed: $e"))
+        return
+    }
+    let ResponseToken { _sealed: _ } = token
+}
+
+pub fn DurableObjectStub.forward_websocket(stub: DurableObjectStub, move token: ResponseToken) needs { Host } {
+    forward_upgrade(move token, JsValue { id: stub.id })
+}
+
+pub fn RpcService.forward_websocket(service: RpcService, move token: ResponseToken) needs { Host } {
+    forward_upgrade(move token, service.handle)
+}
+
 pub fn dispatch_websocket(bytes: [u8], handler: WebSocketEvent -> () from { handler }) needs { Host } {
     let event = WebSocketEvent.decode(bytes) catch { e => {
         fail_event("invalid WebSocket event: $e")
