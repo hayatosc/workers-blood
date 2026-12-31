@@ -190,6 +190,19 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
             workers.Response.internal_error("unexpected return")
         },
         "/socket" => socket_echo(req)?,
+        "/hyperdrive" => {
+            if req.method != .Get && req.method != .Head { return workers.Response.method_not_allowed() }
+            let drive = workers.host.Hyperdrive { binding: "HYPERDRIVE" }
+            let response = try {
+                let socket = drive.connect()?
+                socket.close()?
+                workers.Response.no_content()
+            } catch {
+                workers.host.CallError.MissingBinding => workers.Response.not_found("no database"),
+                workers.host.CallError.Failed | workers.host.CallError.Timeout | workers.host.CallError.BadWire => workers.Response.text(503u16, "database unavailable"),
+            }
+            response.with_header("Cache-Control", "no-store")
+        },
         "/redirect" => redirect(req)?,
         "/service" => {
             let client = workers.host.FetchClient.service("SERVICE")?

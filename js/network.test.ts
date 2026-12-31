@@ -11,6 +11,8 @@ import { bridgeBloodPath, extractEmbeddedJs, repoRoot } from '../scripts/gen-bri
 
 const servers: Server[] = []
 const received: string[] = []
+let databaseConnections = 0
+let databaseClosed = 0
 let base: string
 let stop: (() => Promise<void>) | undefined
 
@@ -66,6 +68,15 @@ beforeAll(async () => {
   }
   const secureContext = createSecureContext(credentials)
   const plain = await listen(createServer({ allowHalfOpen: true }, echo))
+  const database = await listen(
+    createServer((socket) => {
+      databaseConnections++
+      socket.on('close', () => {
+        databaseClosed++
+      })
+      socket.resume()
+    }),
+  )
   const tls = await listen(tlsServer(credentials, echo))
   const upgrade = await listen(
     createServer((socket) => {
@@ -104,8 +115,11 @@ const config :Workerd.Config = (
       modules = [(name = "entry.mjs", esModule = embed "entry.mjs"), (name = "app.wasm", wasm = embed "app.wasm")],
       bindings = [(name = "ECHO_ADDRESS", text = "${plain}"), (name = "TLS_ADDRESS", text = "${tls}"),
         (name = "STARTTLS_ADDRESS", text = "${upgrade}"), (name = "REDIRECT_URL", text = "http://${redirect}/start"),
-        (name = "UPLOAD_URL", text = "http://${redirect}/upload")]
+        (name = "UPLOAD_URL", text = "http://${redirect}/upload"),
+        (name = "HYPERDRIVE", hyperdrive = (designator = "database", database = "tasks",
+          user = "demo", password = "test-value", scheme = "postgres"))]
     )),
+    (name = "database", external = (address = "${database}", tcp = ())),
     (name = "internet", network = (allow = ["local"], tlsOptions = (trustedCertificates = [embed "cert.pem"])))
   ],
   sockets = [(name = "http", address = "127.0.0.1:0", http = (), service = "app")]);`,
@@ -134,6 +148,18 @@ afterAll(async () => {
 })
 
 describe('generated bridge on local workerd', () => {
+  it('opens and closes one local Hyperdrive socket per readiness check', async () => {
+    const url = `${base}/hyperdrive`
+    expect((await fetch(url, { method: 'POST' })).status).toBe(405)
+    expect(databaseConnections).toBe(0)
+    const response = await fetch(url)
+    expect(response.status).toBe(204)
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(response.body).toBeNull()
+    await expect.poll(() => databaseClosed).toBe(1)
+    expect(databaseConnections).toBe(1)
+  })
+
   it.each(['plain', 'tls', 'starttls', 'close-write'])('exchanges data over %s', async (mode) => {
     const response = await fetch(`${base}/socket?mode=${mode}`)
     expect(await response.text()).toBe('ping')

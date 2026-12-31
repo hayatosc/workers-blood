@@ -344,6 +344,20 @@ describe('http-api (@derive(http.Api)) Worker on workerd (Vitest)', () => {
     for (const res of responses) expect(res.headers.get('cache-control')).toBe('no-store')
   })
 
+  it('distinguishes a missing Hyperdrive binding from an unavailable database', async () => {
+    const request = new Request('https://app/hyperdrive')
+    const missing = await worker.fetch(request.clone(), {})
+    expect(missing.status).toBe(404)
+    const connect = vi.fn<() => never>(() => {
+      throw new Error('private connection details')
+    })
+    const failed = await worker.fetch(request, { HYPERDRIVE: { connect } })
+    expect(failed.status).toBe(503)
+    expect(failed.headers.get('cache-control')).toBe('no-store')
+    expect(await failed.text()).toBe('database unavailable')
+    expect(connect).toHaveBeenCalledOnce()
+  })
+
   it('returns the bound Worker version and rejects malformed metadata', async () => {
     const response = await call('/version')
     expect(response.status).toBe(200)

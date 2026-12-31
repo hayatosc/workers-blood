@@ -45,6 +45,8 @@ Each example has a Blood package, a thin `wasm/` entry, `cloudflare.config.ts` f
 
 The [hello-kv email handler](examples/hello-kv/src/namespace.blood) accepts mail for `MAIL_RECIPIENT` and stores the most recent raw message as `latest.eml` for one hour in a separate `INBOX` KV namespace. Each save replaces that key. The HTTP routes use only `KV`. Set `MAIL_FORWARD_TO` to a verified destination to forward matching mail instead. Tests simulate deliveries and forwarding on `workerd` with local storage. For live mail, replace the example address and [configure inbound email routing](https://developers.cloudflare.com/email-service/api/route-emails/email-handler/).
 
+With a [Hyperdrive binding](https://developers.cloudflare.com/hyperdrive/configuration/local-development/) named `HYPERDRIVE`, `GET /hyperdrive` in `http-api` opens and closes a TCP socket. A `204` confirms the transport is available. The local test uses a loopback listener and does not log in or run SQL.
+
 For `GET /private` in `http-api`, configure `ACCESS_TOKEN` as a [Secrets Store binding](https://developers.cloudflare.com/secrets-store/integrations/workers/) and send a matching Bearer token over HTTPS. The example returns `401` for a missing or invalid token and `503` if the binding lookup fails.
 
 Send raw image bytes to either Images route in `http-api`. The resize example accepts a single width from 1 to 1,024 pixels and streams a still WebP. Tests use the [offline Images binding](https://developers.cloudflare.com/images/optimization/binding/#interact-with-your-images-binding-locally).
