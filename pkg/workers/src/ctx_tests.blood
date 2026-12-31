@@ -60,3 +60,70 @@ test "ExecutionContext.Memory validates, queues, and runs background tasks" {
     }
     std.sync.Shared.release_mutex(move log)
 }
+
+layer Fetcher.Failing: Fetcher {
+    fn fetch(req: Request) -> Response fails { FetchError } {
+        fail .NetworkError { message: req.path.clone() }
+    }
+}
+
+test "a failed waitUntil fetch does not cancel independent KV work or replace the first error" {
+    let key = KvKey.parse("done")?
+    let previous = KvKey.parse("previous")?
+    let tasks: Vec<BackgroundTask> = [
+        .Fetch { request: Request.new(.Get, "https://example.org/first")? },
+        .KvPut { binding: "KV", key: key.clone(), value: [42u8], ttl: .None },
+        .Fetch { request: Request.new(.Get, "https://example.org/last")? },
+        .KvDelete { binding: "KV", key: previous.clone() },
+    ]
+    provide { std.sys.Clock.Test, Kv.Memory, Fetcher.Failing } {
+        Kv.put("KV", previous, [1u8], .None)?
+        let failed = false
+        run_background_tasks(tasks) catch {
+            FetchError.NetworkError { message } => {
+                assert message == "/first"
+                failed = true
+            }
+            e => fail e,
+        }
+        assert failed
+        assert Kv.get("KV", key)? == .Some([42u8])
+        assert Kv.get("KV", previous)?.is_none()
+    }
+}
+
+layer Kv.Unbound: Kv {
+    fn get(binding: str, _key: KvKey) -> Option<Vec<u8>> fails { KvError } {
+        fail .BindingNotFound { binding: binding.clone() }
+    }
+    fn put(binding: str, _key: KvKey, _value: Vec<u8>, _ttl: Option<KvTtl>) fails { KvError } {
+        fail .BindingNotFound { binding: binding.clone() }
+    }
+    fn delete(binding: str, _key: KvKey) fails { KvError } {
+        fail .BindingNotFound { binding: binding.clone() }
+    }
+    fn list_prefix(binding: str, _prefix: str) -> Vec<str> fails { KvError } {
+        fail .BindingNotFound { binding: binding.clone() }
+    }
+}
+
+test "waitUntil reports the first failure across different services" {
+    let key = KvKey.parse("missing")?
+    let fetch = BackgroundTask.Fetch { request: Request.new(.Get, "https://example.org/failed")? }
+    let put = BackgroundTask.KvPut { binding: "FIRST", key: key.clone(), value: [42u8], ttl: .None }
+    let delete = BackgroundTask.KvDelete { binding: "SECOND", key }
+    provide { Kv.Unbound, Fetcher.Failing } {
+        run_background_tasks([])?
+        for first in [put, delete] {
+            let observed = false
+            run_background_tasks([first.clone(), fetch.clone()]) catch {
+                KvError.BindingNotFound { binding } => {
+                    assert binding == (if first is .KvPut { .. } { "FIRST" } else { "SECOND" })
+                    observed = true
+                },
+                e => fail e,
+            }
+            assert observed
+        }
+    }
+}

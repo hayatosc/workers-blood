@@ -68,19 +68,31 @@ pub layer ExecutionContext.Memory(state: std.sync.Shared<std.sync.Mutex<MemCtxLo
     }
 }
 
-/// Executes drained background tasks against active `Kv` and `Fetcher` layers in tests.
-pub fn run_background_tasks(tasks: Vec<BackgroundTask>) needs { Kv, Fetcher } fails { KvError, FetchError } {
-    for task in tasks {
-        match task {
-            .Fetch { request } => {
-                let _ = Fetcher.fetch(request)?
-            }
-            .KvPut { binding, key, value, ttl } => {
-                Kv.put(binding, key, value, ttl)?
-            }
-            .KvDelete { binding, key } => {
-                Kv.delete(binding, key)?
-            }
+enum BackgroundFailure {
+    Fetch(FetchError)
+    Kv(KvError)
+}
+
+fn run_background_task(task: BackgroundTask) -> Option<BackgroundFailure> needs { Kv, Fetcher } {
+    match task {
+        .Fetch { request } => {
+            let _ = Fetcher.fetch(request) catch { e => return .Some(.Fetch(e)) }
         }
+        .KvPut { binding, key, value, ttl } => Kv.put(binding, key, value, ttl) catch { e => return .Some(.Kv(e)) },
+        .KvDelete { binding, key } => Kv.delete(binding, key) catch { e => return .Some(.Kv(e)) },
+    }
+    .None
+}
+
+pub fn run_background_tasks(tasks: Vec<BackgroundTask>) needs { Kv, Fetcher } fails { KvError, FetchError } {
+    let first: Option<BackgroundFailure> = .None
+    for task in tasks {
+        let failure = run_background_task(task)
+        if first.is_none() { first = failure }
+    }
+    match move first {
+        .Some(.Fetch(e)) => fail e,
+        .Some(.Kv(e)) => fail e,
+        .None => (),
     }
 }
