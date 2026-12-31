@@ -12,6 +12,7 @@ import {
   D1_ERR_UNIQUE,
   D1_ERR_USAGE,
   D1_KIND_BATCH,
+  D1_KIND_BATCH_RESULTS,
   D1_KIND_EXEC,
   D1_KIND_EXEC_RESULT,
   D1_KIND_QUERY,
@@ -70,6 +71,12 @@ function buildBatch(...statements: Uint8Array[]): Uint8Array {
   view.setUint8(4, D1_KIND_BATCH)
   view.setUint32(5, statements.length, true)
   return new Uint8Array([...header, ...statements.flatMap((stmt) => Array.from(stmt.subarray(5)))])
+}
+
+function buildBatchResults(...statements: Uint8Array[]): Uint8Array {
+  const frame = buildBatch(...statements)
+  frame[4] = D1_KIND_BATCH_RESULTS
+  return frame
 }
 
 function mockD1(result: Awaited<ReturnType<D1StatementLike['run']>> = {}, rows: unknown[][] = []) {
@@ -168,6 +175,7 @@ describe('WKD1 D1 wire contract', () => {
     expect(D1_MAX_PARAMS).toBe(parseBloodConst(src, 'D1_MAX_PARAMS'))
     expect(D1_MAX_SQL_BYTES).toBe(parseBloodConst(src, 'D1_MAX_SQL_BYTES'))
     expect(D1_KIND_BATCH).toBe(parseBloodConst(src, 'D1_KIND_BATCH'))
+    expect(D1_KIND_BATCH_RESULTS).toBe(parseBloodConst(src, 'D1_KIND_BATCH_RESULTS'))
     expect(D1_KIND_EXEC).toBe(parseBloodConst(src, 'D1_KIND_EXEC'))
     expect(D1_KIND_EXEC_RESULT).toBe(parseBloodConst(src, 'D1_KIND_EXEC_RESULT'))
     expect(D1_KIND_QUERY).toBe(parseBloodConst(src, 'D1_KIND_QUERY'))
@@ -344,6 +352,119 @@ describe('WKD1 D1 wire contract', () => {
     expect(view.getBigInt64(6, true)).toBe(1n)
     expect(view.getBigInt64(15, true)).toBe(2n ** 40n)
     expect(view.getBigInt64(24, true)).toBe(0n)
+  })
+
+  it('preserves null, empty and populated row sets in one ordered session batch', async () => {
+    const batch = vi.fn<NonNullable<D1DatabaseLike['batch']>>().mockResolvedValue([
+      { success: true, meta: { changes: 1 }, results: null },
+      { success: true, results: [] },
+      {
+        success: true,
+        results: [
+          { id: 1, body: [0, 255], title: '雪' },
+          { title: null, body: [], id: 2 },
+        ],
+      },
+    ])
+    const session = { ...mockD1(), batch, getBookmark: () => null }
+    const db = { ...mockD1(), withSession: () => session }
+    const invocation = new Invocation({ DB: db })
+    await runD1Call(
+      'd1.withSession',
+      { binding: 'DB', constraint: 'first-primary' },
+      new Uint8Array(),
+      invocation,
+    )
+    const frame = buildBatchResults(
+      buildD1Request(D1_KIND_EXEC, 'INSERT INTO t(id) VALUES(2)'),
+      buildD1Request(D1_KIND_QUERY, 'SELECT id FROM t WHERE 0'),
+      buildD1Request(D1_KIND_QUERY, 'SELECT id, body, title FROM t ORDER BY id'),
+    )
+    const result = await runD1Call('d1.run', { id: 1 }, frame, invocation)
+    const rows = encodeD1RowsOk(
+      ['id', 'body', 'title'],
+      [
+        [1, Uint8Array.of(0, 255), '雪'],
+        [2, new Uint8Array(), null],
+      ],
+    )
+    expect(result).toEqual(
+      Uint8Array.of(
+        D1_ERR_OK,
+        3,
+        0,
+        0,
+        0,
+        1,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        ...encodeD1RowsOk([], []).subarray(1),
+        0,
+        0,
+        1,
+        ...rows.subarray(1),
+      ),
+    )
+    expect(batch).toHaveBeenCalledExactlyOnceWith([session.stmt, session.stmt, session.stmt])
+    expect(session.stmt.run).not.toHaveBeenCalled()
+    expect(session.stmt.raw).not.toHaveBeenCalled()
+    expect(db.prepare).not.toHaveBeenCalled()
+  })
+
+  it('never exposes partial rows or replays a write on invalid batch results', async () => {
+    const first = buildD1Request(D1_KIND_EXEC, 'INSERT INTO t VALUES (1)')
+    const second = buildD1Request(D1_KIND_QUERY, 'SELECT id FROM t')
+    const req = buildBatchResults(first, second)
+    const malformed = [
+      undefined,
+      [null],
+      [[]],
+      [{}],
+      [{ id: 1 }, { other: 2 }],
+      [{ id: 1 }, { id: 2, other: 3 }],
+      [{ id: NaN }],
+      [{ id: [256] }],
+      [{ constructor: 1 }, { id: 2 }],
+    ]
+    await Promise.all(
+      malformed.map(async (results) => {
+        const batch = vi.fn<NonNullable<D1DatabaseLike['batch']>>().mockResolvedValue([
+          { success: true, results: [{ id: 1 }] },
+          { success: true, results },
+        ])
+        const db = { ...mockD1(), batch }
+        expect(await runD1(db, req)).toEqual(Uint8Array.of(D1_ERR_INTERNAL))
+        expect(batch).toHaveBeenCalledOnce()
+        expect(db.stmt.run).not.toHaveBeenCalled()
+        expect(db.stmt.raw).not.toHaveBeenCalled()
+      }),
+    )
+  })
+
+  it('keeps row payloads out of metadata-only batch responses', async () => {
+    const batch = vi.fn<NonNullable<D1DatabaseLike['batch']>>().mockResolvedValue([
+      {
+        success: true,
+        get results(): never {
+          throw new Error('unexpected row access')
+        },
+      },
+    ])
+    const req = buildBatch(buildD1Request(D1_KIND_EXEC, 'DELETE FROM t'))
+    expect(await runD1({ ...mockD1(), batch }, req)).toEqual(
+      Uint8Array.of(D1_ERR_OK, 1, 0, 0, 0, 0, 0),
+    )
   })
 
   it('rejects invalid batches before preparing even the first statement', async () => {

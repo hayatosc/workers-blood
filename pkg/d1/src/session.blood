@@ -65,6 +65,12 @@ pub fn Session.batch(session: Session, queries: [sql.Query]) -> Vec<ExecResult> 
     decode_d1_batch(resp.view_of(), queries.len())?
 }
 
+pub fn Session.batch_results(session: Session, queries: [sql.Query]) -> Vec<BatchResult> needs { workers.host.Host } fails { sql.Error } {
+    if queries.len() == 0u64 { return [] }
+    let resp = run_session(session, encode_d1_batch(queries, .Rows)?)?
+    decode_d1_batch_results(resp.view_of(), queries.len())?
+}
+
 pub layer SessionLive(session: Session): sql.Db needs { workers.host.Host } {
     fn dialect() -> sql.Dialect {
         .Sqlite

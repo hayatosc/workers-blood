@@ -291,7 +291,11 @@ test "WKD1 rejects malformed frames" {
 test "WKD1 batch builds separate SQLite statements and rejects invalid arguments" {
     let title = "don't inline"
     let id = 42i64
-    let frame = encode_d1_batch([sql"INSERT INTO t VALUES($title)", sql"DELETE FROM t WHERE id = $id"])?
+    let statements: Vec<sql.Query> = [sql"INSERT INTO t VALUES($title)", sql"DELETE FROM t WHERE id = $id"]
+    let frame = encode_d1_batch(statements.view_of())?
+    let rich = encode_d1_batch(statements.view_of(), .Rows)?
+    assert rich[4] == D1_KIND_BATCH_RESULTS
+    assert std.bytes.eq(frame.view_of()[5..frame.len()], rich.view_of()[5..rich.len()])
     let data = frame.view_of()
     let r = std.bytes.Reader.new(data)
     assert read_u32_le(mut r)? == WKD1_MAGIC
@@ -336,4 +340,105 @@ test "WKD1 batch decodes ordered metadata and rejects malformed results" (seed: 
     }
     assert (try decode_d1_batch([0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 2u8], 1u64)).err() == .Some(sql.Error.Decode)
     assert (try decode_d1_batch([D1_ERR_UNIQUE], 2u64)).err() == .Some(sql.Error.UniqueViolation)
+}
+
+@derive(Eq, Show)
+struct D1BatchCase {
+    data: Vec<u8>
+    expected: Vec<BatchResult>
+}
+
+fn draw_d1_batch(mut t: std.Tape) -> D1BatchCase {
+    let count = t.pick(6) + 1u64
+    let frame = std.bytes.Bytes.new()
+    frame.push_byte(D1_ERR_OK)
+    frame.push_u32_le(count.to_u32())
+    let expected: Vec<BatchResult> = []
+    for i in 0u64..count {
+        let changes = draw_exec_field(mut t, mut frame)
+        let last_insert_id = draw_exec_field(mut t, mut frame)
+        let meta = ExecResult { changes, last_insert_id }
+        if t.pick(3) == 0u64 {
+            frame.push_byte(0u8)
+            expected.push(BatchResult { meta, rows: .None })
+            continue
+        }
+        let n = t.pick(4)
+        let items: Vec<sql.Record> = []
+        for _r in 0u64..n {
+            items.push(sql.Record { vals: [draw_sql_val(mut t), draw_sql_val(mut t)] })
+        }
+        let columns: Vec<str> = if n == 0u64 { [] } else { ["id", "値$i"] }
+        let rows = sql.Rows { columns, items }
+        let .Ok(encoded) = (try encode_d1_rows_response(rows)) else { assert false; continue }
+        frame.push_byte(1u8)
+        frame.push_bytes(encoded.view_of()[1..encoded.len()])
+        expected.push(BatchResult { meta, rows: .Some(rows) })
+    }
+    D1BatchCase { data: std.bytes.Bytes.into_vec(move frame), expected }
+}
+
+fn decode_batch_case(input: D1BatchCase) -> Result<Vec<BatchResult>, sql.Error> {
+    try decode_d1_batch_results(input.data.view_of(), input.expected.len())
+}
+
+fn expected_batch_case(input: D1BatchCase) -> Result<Vec<BatchResult>, sql.Error> {
+    .Ok(input.expected.clone())
+}
+
+test "WKD1 batch rows keep their statement order and metadata" (seed: u64) {
+    verify.compare<D1BatchCase, Result<Vec<BatchResult>, sql.Error>>(
+        .{ name: "d1_batch_rows", seed: seed ^ 510u64, trials: 100 },
+        draw_d1_batch, decode_batch_case, expected_batch_case,
+    )
+}
+
+test "WKD1 detects reordered statements and lost empty result sets" {
+    let reversed = verify.check_compare<D1BatchCase, Result<Vec<BatchResult>, sql.Error>>(
+        .{ name: "d1_batch_reverse", seed: 510, trials: 100 },
+        draw_d1_batch,
+        { input => decode_batch_case(input).map { move results =>
+            results.reverse()
+            results
+        } },
+        expected_batch_case,
+    )
+    let missing = verify.check_compare<D1BatchCase, Result<Vec<BatchResult>, sql.Error>>(
+        .{ name: "d1_batch_empty", seed: 510, trials: 100 },
+        draw_d1_batch,
+        { input => decode_batch_case(input).map { move results =>
+            for i in 0u64..results.len() {
+                if results[i].rows is .Some(rows) {
+                    if rows.is_empty() { results[i].rows = .None }
+                }
+            }
+            results
+        } },
+        expected_batch_case,
+    )
+    verify.assert_all_break([
+        verify.breaks("reverse_statement_order", reversed, kind: .Some(.DiffDiverge)),
+        verify.breaks("drop_empty_rows", missing, kind: .Some(.DiffDiverge)),
+    ])
+}
+
+test "WKD1 batch results reject truncation, trailing data and impossible row shapes" {
+    let frame: Vec<u8> = [0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 1, 0, 0, 0, 97, 1, 0, 0, 0, 0]
+    let results = decode_d1_batch_results(frame.view_of(), 2u64)?
+    assert results[0].rows.is_none()
+    let .Some(rows) = results[1].rows else { assert false; return }
+    assert rows.columns[0] == "a"
+    assert rows.items[0].vals[0] == sql.Val.Null
+    for n in 0u64..frame.len() {
+        assert (try decode_d1_batch_results(frame.view_of()[0..n], 2u64)).is_err()
+    }
+    assert (try decode_d1_batch_results(frame.view_of(), 1u64)).is_err()
+    for pos in [7u64, 10u64, 14u64, 23u64, 24u64] {
+        let bad = frame.clone()
+        bad[pos] = 255u8
+        assert (try decode_d1_batch_results(bad.view_of(), 2u64)).err() == .Some(sql.Error.Decode)
+    }
+    frame.push(0u8)
+    assert (try decode_d1_batch_results(frame.view_of(), 2u64)).is_err()
+    assert (try decode_d1_batch_results([D1_ERR_UNIQUE], 2u64)).err() == .Some(sql.Error.UniqueViolation)
 }

@@ -2,8 +2,8 @@
 //
 // Request:
 //   magic:       u32 LE (`0x31444B57` = "WKD1")
-//   kind:        u8     (0 = Exec, 1 = Query, 2 = Returning, 3 = ExecResult, 4 = Batch)
-//   Batch: u32 LE statement count followed by that many statement bodies. Otherwise one body:
+//   kind:        u8     (0 = Exec, 1 = Query, 2 = Returning, 3 = ExecResult, 4 = Batch, 5 = BatchResults)
+//   Batch | BatchResults: u32 LE statement count followed by that many statement bodies. Otherwise one body:
 //   sql:         len_str (u32 LE len + UTF-8 bytes)
 //   param_count: u32 LE
 //   params:      param_count * (tag: u8, payload)
@@ -23,6 +23,8 @@
 //     changes, last_row_id: each u8 (0 = absent, 1 = followed by i64 LE)
 //   When status == 0 and kind == Batch:
 //     count: u32 LE, followed by count ExecResult bodies in request order
+//   When status == 0 and kind == BatchResults:
+//     count: u32 LE, then each ExecResult followed by u8 (0 = absent, 1 = Query body follows)
 //   When status == 0 and kind == Query | Returning:
 //     col_count: u32 LE
 //     columns:   col_count * len_str
@@ -40,6 +42,7 @@ export const D1_KIND_QUERY = 1
 export const D1_KIND_RETURNING = 2
 export const D1_KIND_EXEC_RESULT = 3
 export const D1_KIND_BATCH = 4
+export const D1_KIND_BATCH_RESULTS = 5
 
 export const D1_ERR_OK = 0
 export const D1_ERR_UNIQUE = 1
@@ -62,7 +65,7 @@ export interface DecodedD1Request extends D1Statement {
 }
 
 interface D1BatchRequest {
-  kind: typeof D1_KIND_BATCH
+  kind: typeof D1_KIND_BATCH | typeof D1_KIND_BATCH_RESULTS
   statements: D1Statement[]
 }
 
@@ -81,7 +84,7 @@ export interface D1DatabaseLike {
   prepare(sql: string): D1StatementLike
   batch?(
     statements: D1StatementLike[],
-  ): Promise<{ success: boolean; meta?: D1Meta; error?: string }[]>
+  ): Promise<{ success: boolean; meta?: D1Meta; error?: string; results?: unknown[] | null }[]>
   exec?(script: string): Promise<unknown>
   withSession?(constraint: string): D1SessionLike
 }
@@ -325,7 +328,7 @@ function decodeD1Frame(bytes: Uint8Array): DecodedD1Request | D1BatchRequest {
   }
   const kind = r.readU8()
   let request: DecodedD1Request | D1BatchRequest
-  if (kind === D1_KIND_BATCH) {
+  if (kind === D1_KIND_BATCH || kind === D1_KIND_BATCH_RESULTS) {
     const count = r.readU32()
     if (count === 0) throw new Error('WKD1 empty batch')
     const statements: D1Statement[] = []
@@ -376,60 +379,84 @@ function encodeD1ExecResult(meta?: D1Meta): Uint8Array {
   return w.finish()
 }
 
-export function encodeD1RowsOk(columns: unknown[], rows: unknown[][]): Uint8Array {
-  if (!Array.isArray(columns) || (!columns.length && rows.length)) {
-    throw new TypeError('Invalid D1 columns')
+function writeD1Value(w: WireWriter, val: unknown): void {
+  if (val === null) {
+    w.writeU8(0)
+  } else if (typeof val === 'boolean') {
+    w.writeU8(1)
+    w.writeU8(val ? 1 : 0)
+  } else if (typeof val === 'bigint') {
+    w.writeU8(2)
+    w.writeI64(val)
+  } else if (typeof val === 'number') {
+    if (!Number.isFinite(val)) throw new TypeError('Non-finite D1 column')
+    if (Number.isSafeInteger(val)) {
+      w.writeU8(2)
+      w.writeI64(val)
+    } else {
+      w.writeU8(3)
+      w.writeF64(val)
+    }
+  } else if (typeof val === 'string') {
+    w.writeU8(4)
+    w.writeStr(val)
+  } else if (val instanceof Uint8Array) {
+    w.writeU8(5)
+    w.writeBytes(val)
+  } else if (val instanceof ArrayBuffer) {
+    w.writeU8(5)
+    w.writeBytes(new Uint8Array(val))
+  } else if (Array.isArray(val)) {
+    for (const byte of val) {
+      if (!Number.isInteger(byte) || byte < 0 || byte > 255) throw new TypeError('Invalid D1 BLOB')
+    }
+    w.writeU8(5)
+    w.writeBytes(new Uint8Array(val))
+  } else {
+    throw new TypeError('Unsupported D1 column type')
   }
-  const w = new WireWriter(256)
-  w.writeU8(D1_ERR_OK)
+}
+
+function writeColumns(w: WireWriter, columns: unknown[], rowCount: number): void {
+  if (!Array.isArray(columns) || (!columns.length && rowCount))
+    throw new TypeError('Invalid D1 columns')
   w.writeU32(columns.length)
   for (const col of columns) {
     if (typeof col !== 'string') throw new TypeError('Invalid D1 column name')
     w.writeStr(col)
   }
-  w.writeU32(rows.length)
+  w.writeU32(rowCount)
+}
+
+export function encodeD1RowsOk(columns: unknown[], rows: unknown[][]): Uint8Array {
+  const w = new WireWriter(256)
+  w.writeU8(D1_ERR_OK)
+  writeColumns(w, columns, rows.length)
   for (const row of rows) {
     if (!Array.isArray(row) || row.length !== columns.length) throw new TypeError('Invalid D1 row')
-    for (const val of row) {
-      if (val === null) {
-        w.writeU8(0)
-      } else if (typeof val === 'boolean') {
-        w.writeU8(1)
-        w.writeU8(val ? 1 : 0)
-      } else if (typeof val === 'bigint') {
-        w.writeU8(2)
-        w.writeI64(val)
-      } else if (typeof val === 'number') {
-        if (!Number.isFinite(val)) throw new TypeError('Non-finite D1 column')
-        if (Number.isSafeInteger(val)) {
-          w.writeU8(2)
-          w.writeI64(val)
-        } else {
-          w.writeU8(3)
-          w.writeF64(val)
-        }
-      } else if (typeof val === 'string') {
-        w.writeU8(4)
-        w.writeStr(val)
-      } else if (val instanceof Uint8Array) {
-        w.writeU8(5)
-        w.writeBytes(val)
-      } else if (val instanceof ArrayBuffer) {
-        w.writeU8(5)
-        w.writeBytes(new Uint8Array(val))
-      } else if (Array.isArray(val)) {
-        for (const byte of val) {
-          if (!Number.isInteger(byte) || byte < 0 || byte > 255)
-            throw new TypeError('Invalid D1 BLOB')
-        }
-        w.writeU8(5)
-        w.writeBytes(new Uint8Array(val))
-      } else {
-        throw new TypeError('Unsupported D1 column type')
-      }
-    }
+    for (const val of row) writeD1Value(w, val)
   }
   return w.finish()
+}
+
+function writeBatchRows(w: WireWriter, results: unknown[] | null | undefined): void {
+  if (results === null) {
+    w.writeU8(0)
+    return
+  }
+  if (!Array.isArray(results)) throw new TypeError('Invalid D1 results')
+  w.writeU8(1)
+  const first = results[0]
+  const columns = isRecord(first) ? Object.keys(first) : []
+  writeColumns(w, columns, results.length)
+  for (const row of results) {
+    if (!isRecord(row) || Array.isArray(row) || Object.keys(row).length !== columns.length)
+      throw new TypeError('Invalid D1 batch row')
+    for (const column of columns) {
+      if (!Object.hasOwn(row, column)) throw new TypeError('Missing D1 batch column')
+      writeD1Value(w, row[column])
+    }
+  }
 }
 
 function writeFailure(result: unknown, requireSuccess: boolean): number | undefined {
@@ -468,6 +495,7 @@ export async function runD1(db: D1DatabaseLike, reqBytes: Uint8Array): Promise<U
         const failure = writeFailure(result, true)
         if (failure !== undefined) return encodeD1Error(failure)
         writeExecResult(w, result.meta)
+        if (decoded.kind === D1_KIND_BATCH_RESULTS) writeBatchRows(w, result.results)
       }
       return w.finish()
     }

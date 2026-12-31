@@ -107,6 +107,7 @@ let head = workers.R2Multipart.complete(move mp, [p1, p2])?
 
 - D1 accepts integer parameters from −9,007,199,254,740,991 to 9,007,199,254,740,991 and finite real parameters. Store larger identifiers as text. Each prepared statement accepts up to 100,000 UTF-8 bytes of SQL and 100 bound parameters. Blood rejects invalid numbers or oversized statements with `sql.Error.Usage` before submitting the batch.
 - Provide `workers.d1.Live("DB")` for standard `sql.Db` queries. Interactive transactions return `sql.Error.Usage`. Use `workers.d1.batch` for atomic prepared writes, not a sequence of independent calls. `exec` and `batch` expose optional `changes` and `last_insert_id` without replaying writes.
+- Use `workers.d1.batch_results` or `session.batch_results` for an atomic mix of writes and reads. Each `BatchResult` pairs `meta` with optional `sql.Rows` in statement order. D1 returns object rows, so give columns distinct aliases. A null result maps to `None` and an empty array has no column names. A response decoding failure can follow a committed write. Avoid replaying the batch automatically.
 - For sequential consistency, call `workers.d1.with_session("DB", start)` with `.FirstPrimary`, `.FirstUnconstrained` or `.Bookmark(value)`. Provide `workers.d1.SessionLive(session)` for reads, and use `session.exec` or `session.batch` for writes. Pass the optional string from `session.get_bookmark()` to the next request, not the session handle. See [D1 handlers](../../examples/d1-todos/wasm/src/entry.blood).
 
 ## Queues

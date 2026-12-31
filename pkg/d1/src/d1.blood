@@ -17,6 +17,12 @@ pub struct ExecResult {
     pub last_insert_id: Option<i64>
 }
 
+@derive(Eq, Show)
+pub struct BatchResult {
+    pub meta: ExecResult
+    pub rows: Option<sql.Rows>
+}
+
 pub fn exec(binding: str, query: sql.Query) -> ExecResult needs { workers.host.Host } fails { sql.Error } {
     let (s, params) = query.build(.Sqlite)?
     let req = encode_d1_kind(D1_KIND_EXEC_RESULT, s, params.view_of())?
@@ -29,6 +35,13 @@ pub fn batch(binding: str, queries: [sql.Query]) -> Vec<ExecResult> needs { work
     let req = encode_d1_batch(queries)?
     let resp = call_d1_host(binding, req.view_of())?
     decode_d1_batch(resp.view_of(), queries.len())?
+}
+
+pub fn batch_results(binding: str, queries: [sql.Query]) -> Vec<BatchResult> needs { workers.host.Host } fails { sql.Error } {
+    if queries.len() == 0u64 { return [] }
+    let req = encode_d1_batch(queries, .Rows)?
+    let resp = call_d1_host(binding, req.view_of())?
+    decode_d1_batch_results(resp.view_of(), queries.len())?
 }
 
 /// Cloudflare D1 layer implementing Blood's standard `sql.Db` service.

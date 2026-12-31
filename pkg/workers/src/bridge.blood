@@ -1636,6 +1636,7 @@ var D1_MAX_PARAMS = 100;
 var D1_KIND_EXEC = 0;
 var D1_KIND_EXEC_RESULT = 3;
 var D1_KIND_BATCH = 4;
+var D1_KIND_BATCH_RESULTS = 5;
 var D1_ERR_OK = 0;
 var D1_ERR_UNIQUE = 1;
 var D1_ERR_FOREIGN_KEY = 2;
@@ -1856,7 +1857,7 @@ function decodeD1Frame(bytes) {
   }
   const kind = r.readU8();
   let request;
-  if (kind === D1_KIND_BATCH) {
+  if (kind === D1_KIND_BATCH || kind === D1_KIND_BATCH_RESULTS) {
     const count = r.readU32();
     if (count === 0)
       throw new Error("WKD1 empty batch");
@@ -1899,63 +1900,88 @@ function encodeD1ExecResult(meta) {
   writeExecResult(w, meta);
   return w.finish();
 }
-function encodeD1RowsOk(columns, rows) {
-  if (!Array.isArray(columns) || !columns.length && rows.length) {
-    throw new TypeError("Invalid D1 columns");
+function writeD1Value(w, val) {
+  if (val === null) {
+    w.writeU8(0);
+  } else if (typeof val === "boolean") {
+    w.writeU8(1);
+    w.writeU8(val ? 1 : 0);
+  } else if (typeof val === "bigint") {
+    w.writeU8(2);
+    w.writeI64(val);
+  } else if (typeof val === "number") {
+    if (!Number.isFinite(val))
+      throw new TypeError("Non-finite D1 column");
+    if (Number.isSafeInteger(val)) {
+      w.writeU8(2);
+      w.writeI64(val);
+    } else {
+      w.writeU8(3);
+      w.writeF64(val);
+    }
+  } else if (typeof val === "string") {
+    w.writeU8(4);
+    w.writeStr(val);
+  } else if (val instanceof Uint8Array) {
+    w.writeU8(5);
+    w.writeBytes(val);
+  } else if (val instanceof ArrayBuffer) {
+    w.writeU8(5);
+    w.writeBytes(new Uint8Array(val));
+  } else if (Array.isArray(val)) {
+    for (const byte of val) {
+      if (!Number.isInteger(byte) || byte < 0 || byte > 255)
+        throw new TypeError("Invalid D1 BLOB");
+    }
+    w.writeU8(5);
+    w.writeBytes(new Uint8Array(val));
+  } else {
+    throw new TypeError("Unsupported D1 column type");
   }
-  const w = new WireWriter2(256);
-  w.writeU8(D1_ERR_OK);
+}
+function writeColumns(w, columns, rowCount) {
+  if (!Array.isArray(columns) || !columns.length && rowCount)
+    throw new TypeError("Invalid D1 columns");
   w.writeU32(columns.length);
   for (const col of columns) {
     if (typeof col !== "string")
       throw new TypeError("Invalid D1 column name");
     w.writeStr(col);
   }
-  w.writeU32(rows.length);
+  w.writeU32(rowCount);
+}
+function encodeD1RowsOk(columns, rows) {
+  const w = new WireWriter2(256);
+  w.writeU8(D1_ERR_OK);
+  writeColumns(w, columns, rows.length);
   for (const row of rows) {
     if (!Array.isArray(row) || row.length !== columns.length)
       throw new TypeError("Invalid D1 row");
-    for (const val of row) {
-      if (val === null) {
-        w.writeU8(0);
-      } else if (typeof val === "boolean") {
-        w.writeU8(1);
-        w.writeU8(val ? 1 : 0);
-      } else if (typeof val === "bigint") {
-        w.writeU8(2);
-        w.writeI64(val);
-      } else if (typeof val === "number") {
-        if (!Number.isFinite(val))
-          throw new TypeError("Non-finite D1 column");
-        if (Number.isSafeInteger(val)) {
-          w.writeU8(2);
-          w.writeI64(val);
-        } else {
-          w.writeU8(3);
-          w.writeF64(val);
-        }
-      } else if (typeof val === "string") {
-        w.writeU8(4);
-        w.writeStr(val);
-      } else if (val instanceof Uint8Array) {
-        w.writeU8(5);
-        w.writeBytes(val);
-      } else if (val instanceof ArrayBuffer) {
-        w.writeU8(5);
-        w.writeBytes(new Uint8Array(val));
-      } else if (Array.isArray(val)) {
-        for (const byte of val) {
-          if (!Number.isInteger(byte) || byte < 0 || byte > 255)
-            throw new TypeError("Invalid D1 BLOB");
-        }
-        w.writeU8(5);
-        w.writeBytes(new Uint8Array(val));
-      } else {
-        throw new TypeError("Unsupported D1 column type");
-      }
-    }
+    for (const val of row)
+      writeD1Value(w, val);
   }
   return w.finish();
+}
+function writeBatchRows(w, results) {
+  if (results === null) {
+    w.writeU8(0);
+    return;
+  }
+  if (!Array.isArray(results))
+    throw new TypeError("Invalid D1 results");
+  w.writeU8(1);
+  const first = results[0];
+  const columns = isRecord(first) ? Object.keys(first) : [];
+  writeColumns(w, columns, results.length);
+  for (const row of results) {
+    if (!isRecord(row) || Array.isArray(row) || Object.keys(row).length !== columns.length)
+      throw new TypeError("Invalid D1 batch row");
+    for (const column of columns) {
+      if (!Object.hasOwn(row, column))
+        throw new TypeError("Missing D1 batch column");
+      writeD1Value(w, row[column]);
+    }
+  }
 }
 function writeFailure(result, requireSuccess) {
   if (!isRecord(result))
@@ -1993,6 +2019,8 @@ async function runD1(db, reqBytes) {
         if (failure !== undefined)
           return encodeD1Error(failure);
         writeExecResult(w, result.meta);
+        if (decoded.kind === D1_KIND_BATCH_RESULTS)
+          writeBatchRows(w, result.results);
       }
       return w.finish();
     }
