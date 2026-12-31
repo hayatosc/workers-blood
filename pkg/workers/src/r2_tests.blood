@@ -470,3 +470,208 @@ test "R2 conditional reads and writes conform across replacements and deletes" {
         verify.breaks(name, proof, kind: .Some(.ConformDrift)).assert_caught()
     }
 }
+
+@derive(Copy, Eq, Hash, Show)
+enum UploadOutcome {
+    Open
+    Stored
+    Completed
+    Aborted
+    Rejected
+    Gone
+}
+
+@derive(Copy, Eq, Hash, Show)
+struct UploadState {
+    active: u64 = 1u64
+    writes: u8 = 0u8
+    published: Option<u8> = .Some(0u8)
+    outcome: UploadOutcome = .Open
+}
+
+@derive(Copy, Eq, Hash, Show)
+enum UploadAction {
+    Write
+    Complete
+    CompleteStale
+    CompleteMissing
+    Abort
+}
+
+@derive(Copy)
+struct UploadModel {}
+
+impl verify.Model<UploadState, UploadAction> for UploadModel {
+    fn init(_m: UploadModel, mut out: Vec<UploadState>) {
+        out.push(UploadState {})
+    }
+
+    fn actions(_m: UploadModel, s: UploadState, mut out: Vec<UploadAction>) {
+        if s.writes < 2u8 || s.active == 0 { out.push(.Write) }
+        out.push(.Complete)
+        if s.writes == 2u8 { out.push(.CompleteStale) }
+        out.push(.CompleteMissing)
+        out.push(.Abort)
+    }
+
+    fn step(_m: UploadModel, s: UploadState, a: UploadAction) -> Option<UploadState> {
+        let next = s
+        if s.active == 0 {
+            next.outcome = .Gone
+        } else {
+            match a {
+                .Write => {
+                    next.writes += 1u8
+                    next.outcome = .Stored
+                }
+                .Complete if s.writes > 0 => {
+                    next.published = .Some(s.writes)
+                    next.active = 0
+                    next.outcome = .Completed
+                }
+                .Abort => {
+                    next.active = 0
+                    next.outcome = .Aborted
+                }
+                _ => { next.outcome = .Rejected }
+            }
+        }
+        .Some(next)
+    }
+
+    fn check(_m: UploadModel, s: UploadState, mut broken: Vec<verify.FailureId>) {
+        if s.published != .Some(0u8) && (s.active != 0 || s.published != .Some(s.writes)) {
+            broken.push(verify.FailureId.invariant("publish_latest_on_close", .Custom("publish_latest_on_close")))
+        }
+        if s.outcome is .Completed | .Aborted | .Gone {
+            if s.active != 0 {
+                broken.push(verify.FailureId.invariant("closed_upload", .Custom("closed_upload")))
+            }
+        }
+    }
+}
+
+impl verify.Named<UploadAction> for UploadModel {
+    fn action_name(_m: UploadModel, a: UploadAction) -> str { std.text.show(a) }
+}
+
+@derive(Copy, Eq)
+enum UploadMutation {
+    None
+    PublishEarly
+    AcceptStale
+    CancelOnRejection
+    SkipAbort
+}
+
+struct UploadSut {
+    store: MemR2Store
+    key: R2Key
+    id: str = ""
+    parts: Vec<R2UploadedPart> = []
+    expected_head: Option<R2Head> = .None
+    outcome: UploadOutcome = .Open
+    mutation: UploadMutation
+}
+
+impl verify.Sut<UploadState, UploadAction> for UploadSut {
+    fn reset(mut sut: UploadSut) {
+        sut.store = MemR2Store.new()
+        sut.parts.clear()
+        sut.outcome = .Open
+        let .Ok(head) = (try sut.store.put("B", sut.key, [0u8], R2PutOptions.default())) else { assert false; return }
+        sut.expected_head = .Some(head)
+        sut.id = sut.store.create_multipart("B", sut.key, .Some("text/plain"))
+    }
+
+    fn apply(mut sut: UploadSut, a: UploadAction) fails { verify.Refused } {
+        match a {
+            .Write => {
+                let value = sut.parts.len().to_u8() + 1u8
+                match (try sut.store.upload_part("B", sut.key, sut.id, 1u16, [value])) {
+                    .Ok(part) => {
+                        if sut.mutation == .PublishEarly {
+                            let _ = sut.store.put("B", sut.key, [value], R2PutOptions.default()) catch { _ => fail verify.Refused {} }
+                        }
+                        sut.parts.push(part.clone())
+                        sut.outcome = .Stored
+                    }
+                    .Err(.UploadNotFound { .. }) => { sut.outcome = .Gone }
+                    _ => fail verify.Refused {},
+                }
+            }
+            .Abort => {
+                sut.outcome = if sut.mutation == .SkipAbort {
+                    .Aborted
+                } else {
+                    match (try sut.store.abort_multipart("B", sut.key, sut.id)) {
+                        .Ok(_) => .Aborted,
+                        .Err(.UploadNotFound { .. }) => .Gone,
+                        _ => fail verify.Refused {},
+                    }
+                }
+            }
+            .Complete | .CompleteStale | .CompleteMissing => {
+                let submitted: Vec<R2UploadedPart> = if a == .CompleteMissing {
+                    [R2UploadedPart { part_number: 2u16, etag: "unknown" }]
+                } else if sut.parts.is_empty() {
+                    []
+                } else if a == .CompleteStale && sut.mutation != .AcceptStale {
+                    [sut.parts[0].clone()]
+                } else {
+                    [sut.parts[sut.parts.len() - 1].clone()]
+                }
+                match (try sut.store.complete_multipart("B", sut.key, sut.id, submitted)) {
+                    .Ok(head) => {
+                        sut.expected_head = .Some(head.clone())
+                        sut.outcome = .Completed
+                    }
+                    .Err(.PreconditionFailed { .. }) => {
+                        if sut.mutation == .CancelOnRejection {
+                            sut.store.abort_multipart("B", sut.key, sut.id) catch { _ => fail verify.Refused {} }
+                        }
+                        sut.outcome = .Rejected
+                    }
+                    .Err(.UploadNotFound { .. }) => { sut.outcome = .Gone }
+                    _ => fail verify.Refused {},
+                }
+            }
+        }
+    }
+
+    fn observe(sut: UploadSut) -> UploadState {
+        let published: Option<u8> = .None
+        if (try sut.store.get("B", sut.key, .None)) is .Ok(.Some(obj)) {
+            if obj.body.len() == 1 && sut.expected_head == .Some(obj.head.clone()) {
+                let expected_type: Option<str> = if obj.body[0] == 0 { .None } else { .Some("text/plain") }
+                if obj.head.content_type == expected_type { published = .Some(obj.body[0]) }
+            }
+        }
+        UploadState {
+            active: sut.store.active_uploads(), writes: sut.parts.len().to_u8(),
+            published, outcome: sut.outcome,
+        }
+    }
+}
+
+test "raw multipart uploads conform across replacement, completion, failure and abort" {
+    let spec = verify.spec<UploadModel, UploadState, UploadAction>(UploadModel {})
+    let graph = spec.explore(.{ name: "multipart", max_states: .Some(17u64), deadlock: true })
+    assert graph.states_len() == 16
+    assert graph.generated_edges() == 68
+    let key = R2Key.parse("multipart")?
+    let sut = UploadSut { store: MemR2Store.new(), key: key.clone(), mutation: .None }
+    spec.conform(graph, mut sut, .{ name: "multipart_store" })
+
+    let mutants: Vec<(str, UploadMutation)> = [
+        ("publish_before_completion", .PublishEarly),
+        ("accept_replaced_part", .AcceptStale),
+        ("discard_retryable_upload", .CancelOnRejection),
+        ("retain_aborted_upload", .SkipAbort),
+    ]
+    for (name, mutation) in mutants {
+        let bad = UploadSut { store: MemR2Store.new(), key: key.clone(), mutation }
+        let proof = spec.try_conform(graph, mut bad, .{ name: name.clone() })
+        verify.breaks(name, proof, kind: .Some(.ConformDrift)).assert_caught()
+    }
+}
