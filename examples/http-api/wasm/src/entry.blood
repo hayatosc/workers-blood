@@ -121,6 +121,18 @@ struct GreeterProps {
     prefix: str
 }
 
+fn greet(input: Greeting) -> Result<str, str> needs { workers.host.Host } {
+    let .Ok(.Some(props)) = (try workers.host.context_props<GreeterProps>()) else { return .Err("Missing prefix") }
+    .Ok("${props.prefix}, ${input.name}!")
+}
+
+@export("wb_handle_rpc")
+pub fn wb_handle_rpc(bytes: [u8]) {
+    provide { workers.host.Host } {
+        workers.host.dispatch_rpc<Greeting, str>(bytes, greet)
+    }
+}
+
 @derive(std.Json, Copy)
 struct MetricCount {
     requests: u64

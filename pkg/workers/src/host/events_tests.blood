@@ -1,5 +1,47 @@
 namespace workers.host
 
+@derive(std.Json)
+struct RpcInput {
+    prefix: str
+    names: Vec<str>
+}
+
+fn rpc_greet(input: RpcInput) -> Result<Vec<str>, str> {
+    if input.names.is_empty() { return .Err("missing names") }
+    let out: Vec<str> = []
+    for name in input.names { out.push("${input.prefix}, $name!") }
+    .Ok(out)
+}
+
+test "RPC dispatch preserves typed output order and keeps handler errors out of JSON" (seed: u64) {
+    verify.property(seed: seed ^ 711u64, trials: 160) { mut t =>
+        let prefix = t.utf8(48)
+        let names: Vec<str> = []
+        let expected: Vec<str> = []
+        for _i in 0..t.pick(7) {
+            let name = t.utf8(80)
+            expected.push("$prefix, $name!")
+            names.push(name)
+        }
+        let wire = std.json.encode(RpcInput { prefix, names })
+        let result = rpc_result<RpcInput, Vec<str>>(wire, rpc_greet)
+        if expected.is_empty() { return result == .Err("missing names") }
+        let .Ok(json) = result else { return false }
+        (try std.json.decode<Vec<str>>(json)) == .Ok(expected)
+    }
+    for invalid in [
+        "",
+        "null",
+        r#"{"names":["x"]}"#,
+        r#"{"prefix":"ok","names":["x",4]}"#,
+        r#"{"prefix":"ok","names":[]}true"#,
+    ] {
+        assert rpc_result<RpcInput, Vec<str>>(invalid, rpc_greet) == .Err("invalid RPC input")
+    }
+    let invalid_utf8: Vec<u8> = [0xff]
+    assert rpc_result<RpcInput, Vec<str>>(invalid_utf8.view_of(), rpc_greet) == .Err("invalid RPC input")
+}
+
 @budget(max_heap_allocs: 0)
 fn receive_secret(move bytes: Vec<u8>) -> std.Redacted<str> fails { CallError } {
     decode_secret(move bytes)?

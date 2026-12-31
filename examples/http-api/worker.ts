@@ -1,5 +1,10 @@
 import { DurableObject, WorkerEntrypoint, WorkflowEntrypoint, exports } from 'cloudflare:workers'
-import { createWorker, type ExecutionContextLike, type WorkerEnv } from '../../js/worker.ts'
+import {
+  createRpcHandler,
+  createWorker,
+  type ExecutionContextLike,
+  type WorkerEnv,
+} from '../../js/worker.ts'
 import mod from './dist/app.wasm'
 
 export class Echo extends DurableObject {
@@ -10,17 +15,13 @@ export class Echo extends DurableObject {
   }
 }
 
-export class Greeter extends WorkerEntrypoint {
-  greet(name: string) {
-    const { props } = this.ctx
-    if (
-      !props ||
-      typeof props !== 'object' ||
-      !('prefix' in props) ||
-      typeof props.prefix !== 'string'
-    )
-      throw new Error('Missing prefix')
-    return `${props.prefix}, ${name}!`
+const rpc = createRpcHandler(mod)
+
+export class Greeter extends WorkerEntrypoint<WorkerEnv> {
+  async greet(name: string): Promise<string> {
+    const message = await rpc({ name }, this.env, this.ctx)
+    if (typeof message !== 'string') throw new TypeError('Expected a greeting')
+    return message
   }
 }
 

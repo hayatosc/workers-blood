@@ -34,8 +34,10 @@ declare namespace WebAssembly {
 }
 
 declare module 'cloudflare:workers' {
-  export abstract class WorkerEntrypoint {
+  export abstract class WorkerEntrypoint<Env = TestEnv> {
+    constructor(ctx: { readonly props: unknown }, env: Env)
     protected ctx: { readonly props: unknown }
+    protected env: Env
   }
   export abstract class WorkflowEntrypoint {
     abstract run(event: { payload: unknown }): Promise<unknown>
@@ -121,6 +123,7 @@ declare module 'cloudflare:workers' {
   }
   export const env: TestEnv
   export const exports: {
+    Greeter(options: { props: { prefix?: string } }): { greet(name: string): Promise<string> }
     GreetingWorkflow: unknown
     TodoObject: { getByName(name: string): DurableObjectStub }
     JobObject: {

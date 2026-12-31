@@ -13,7 +13,7 @@ import {
   startResponse,
 } from './abi.ts'
 import { Invocation, isRecord, json, MissingBinding } from './invocation.ts'
-import { RpcStub, openService } from './rpc.ts'
+import { RpcStub, decodeRpcJson, encodeRpcJson, openService } from './rpc.ts'
 import {
   encodeDurableAlarm,
   runDurableCall,
@@ -378,7 +378,7 @@ function createImports(
         invocation.noRetry()
         break
       case 'context.props':
-        return json(ctx?.props ?? null)
+        return encodeRpcJson(ctx?.props ?? null)
       case 'service.open':
         return openService(invocation, args.name)
       case 'service.loopback':
@@ -751,10 +751,11 @@ async function runWithBytes(
     wasmModule,
     invocation,
     ctx,
-    exportName === 'wb_handle_task' || producer !== undefined,
+    exportName === 'wb_handle_task' || exportName === 'wb_handle_rpc' || producer !== undefined,
     producer,
     () => instanceExports,
     (bytes) => {
+      if (capturedResponse !== null) throw new Error('Multiple responses')
       capturedResponse = bytes
     },
     (bytes) => {
@@ -881,6 +882,28 @@ export interface DurableObjectStateLike extends ExecutionContextLike {
 }
 
 export type { DurableAlarmInfoLike } from './durable.ts'
+
+export function createRpcHandler(wasmModule: WebAssembly.Module) {
+  if (!workerExports(wasmModule).has('wb_handle_rpc'))
+    throw new Error('Missing wb_handle_rpc export')
+  return async (
+    input: unknown,
+    env: WorkerEnv,
+    ctx: ExecutionContextLike | DurableObjectStateLike,
+  ): Promise<unknown> => {
+    const invocation = new Invocation(env)
+    if ('storage' in ctx && 'id' in ctx) invocation.durable = ctx
+    const { capturedResponse } = await runWithBytes(
+      wasmModule,
+      invocation,
+      ctx,
+      'wb_handle_rpc',
+      encodeRpcJson(input),
+    )
+    if (!capturedResponse) throw new Error('Missing RPC result')
+    return decodeRpcJson(capturedResponse)
+  }
+}
 
 export function createDurableObjectWebSocket(wasmModule: WebAssembly.Module) {
   if (!workerExports(wasmModule).has('wb_handle_websocket'))

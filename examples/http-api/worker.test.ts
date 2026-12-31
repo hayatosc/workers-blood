@@ -458,6 +458,27 @@ describe('http-api (@derive(http.Api)) Worker on workerd (Vitest)', () => {
     expect(fetch).toHaveBeenCalledOnce()
   })
 
+  it('propagates Blood handler failures over RPC without affecting the next invocation', async () => {
+    const error: unknown = await exports
+      .Greeter({ props: {} })
+      .greet('Blood')
+      .catch((e: unknown) => e)
+    expect(error).toMatchObject({ message: 'Missing prefix', remote: true })
+    const configured = exports.Greeter({ props: { prefix: 'Hello' } })
+    expect(await configured.greet('Blood')).toBe('Hello, Blood!')
+  })
+
+  it('keeps parallel RPC calls and props isolated across fresh Wasm instances', async () => {
+    const greetings = Array.from({ length: 12 }, (_, i) => ({
+      prefix: `ようこそ ${i}`,
+      name: i === 0 ? '雪'.repeat(4096) : `Blood ${i}`,
+    }))
+    const result = await Promise.all(
+      greetings.map(({ prefix, name }) => exports.Greeter({ props: { prefix } }).greet(name)),
+    )
+    expect(result).toEqual(greetings.map(({ prefix, name }) => `${prefix}, ${name}!`))
+  })
+
   it('uses the native loopback service with isolated props for each invocation', async () => {
     const hello = await call('/loopback')
     expect(await hello.text()).toBe('Hello, Blood!')

@@ -45,3 +45,18 @@ pub fn RpcService.rpc<A: std.Json, R: std.Json>(service: RpcService, method: str
 pub fn context_props<T: std.Json>() -> Option<T> needs { Host } fails { CallError } {
     call_json<Option<T>>("context.props", "{}", [])?
 }
+
+fn rpc_result<A: std.Json, R: std.Json>(bytes: [u8], handler: A -> Result<R, str> from { handler }) -> Result<str, str> {
+    let .Ok(input) = (try decode_host_json<A>(bytes)) else { return .Err("invalid RPC input") }
+    match move handler(input) {
+        .Ok(value) => .Ok(std.json.encode(value)),
+        .Err(message) => .Err(message),
+    }
+}
+
+pub fn dispatch_rpc<A: std.Json, R: std.Json>(bytes: [u8], handler: A -> Result<R, str> from { handler }) needs { Host } {
+    match rpc_result<A, R>(bytes, handler) {
+        .Ok(output) => Host.write_response(output),
+        .Err(message) => fail_event(message),
+    }
+}

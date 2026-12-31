@@ -12,6 +12,7 @@ import type {
   createDurableObjectAlarm,
   createDurableObjectFetch,
   createPagesFunction,
+  createRpcHandler,
   createWorker,
 } from './worker.ts'
 
@@ -20,6 +21,7 @@ interface BridgeModule {
   createDurableObjectFetch: typeof createDurableObjectFetch
   createDurableObjectAlarm: typeof createDurableObjectAlarm
   createPagesFunction: typeof createPagesFunction
+  createRpcHandler: typeof createRpcHandler
 }
 
 function isBridgeModule(value: unknown): value is BridgeModule {
@@ -33,7 +35,9 @@ function isBridgeModule(value: unknown): value is BridgeModule {
     'createDurableObjectFetch' in value &&
     typeof value.createDurableObjectFetch === 'function' &&
     'createPagesFunction' in value &&
-    typeof value.createPagesFunction === 'function'
+    typeof value.createPagesFunction === 'function' &&
+    'createRpcHandler' in value &&
+    typeof value.createRpcHandler === 'function'
   )
 }
 
@@ -56,6 +60,21 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
     const actual = readFileSync(bridgeBloodPath, 'utf8')
     const expected = renderBridgeBlood(bundleBridgeJs())
     expect(actual).toBe(expected)
+  })
+
+  it('requires an explicit RPC export before accepting calls', async () => {
+    const { loaded, wasmMod } = await loadBridge()
+    expect(() => loaded.createRpcHandler(wasmMod)).toThrow('Missing wb_handle_rpc export')
+  })
+
+  it('separates malformed RPC calls from handler rejection and recovers per invocation', async () => {
+    const { loaded, wasmMod } = await loadBridge('http-api')
+    const greet = loaded.createRpcHandler(wasmMod)
+    const ctx = { props: { prefix: 'Hello' } }
+    await expect(greet({ name: 42 }, {}, {})).rejects.toThrow('invalid RPC input')
+    await expect(greet({ name: 'A' }, {}, {})).rejects.toThrow('Missing prefix')
+    await expect(greet({ name: null }, {}, ctx)).rejects.toThrow('invalid RPC input')
+    await expect(greet({ name: 'B' }, {}, ctx)).resolves.toBe('Hello, B!')
   })
 
   it('executes real hello-kv Wasm directly from the embedded ESM source', async () => {

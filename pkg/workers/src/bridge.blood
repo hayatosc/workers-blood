@@ -3666,7 +3666,7 @@ function createImports(wasmModule, invocation, ctx, background, producer, getExp
         invocation.noRetry();
         break;
       case "context.props":
-        return json(ctx?.props ?? null);
+        return encodeRpcJson(ctx?.props ?? null);
       case "service.open":
         return openService(invocation, args.name);
       case "service.loopback":
@@ -3947,7 +3947,9 @@ async function runWithBytes(wasmModule, invocation, ctx, exportName, inputBytes,
   let instanceExports = null;
   let capturedResponse = null;
   let capturedQueueResult = null;
-  const imports = createImports(wasmModule, invocation, ctx, exportName === "wb_handle_task" || producer !== undefined, producer, () => instanceExports, (bytes) => {
+  const imports = createImports(wasmModule, invocation, ctx, exportName === "wb_handle_task" || exportName === "wb_handle_rpc" || producer !== undefined, producer, () => instanceExports, (bytes) => {
+    if (capturedResponse !== null)
+      throw new Error("Multiple responses");
     capturedResponse = bytes;
   }, (bytes) => {
     capturedQueueResult = bytes;
@@ -4043,6 +4045,19 @@ async function dispatchFetch(wasmModule, request, invocation, ctx, entry) {
   }
   finish();
   return result.promise;
+}
+function createRpcHandler(wasmModule) {
+  if (!workerExports(wasmModule).has("wb_handle_rpc"))
+    throw new Error("Missing wb_handle_rpc export");
+  return async (input, env, ctx) => {
+    const invocation = new Invocation(env);
+    if ("storage" in ctx && "id" in ctx)
+      invocation.durable = ctx;
+    const { capturedResponse } = await runWithBytes(wasmModule, invocation, ctx, "wb_handle_rpc", encodeRpcJson(input));
+    if (!capturedResponse)
+      throw new Error("Missing RPC result");
+    return decodeRpcJson(capturedResponse);
+  };
 }
 function createDurableObjectWebSocket(wasmModule) {
   if (!workerExports(wasmModule).has("wb_handle_websocket"))
@@ -4146,6 +4161,7 @@ export {
   createDurableObjectFetch,
   createDurableObjectWebSocket,
   createPagesFunction,
+  createRpcHandler,
   createWorker
 };
 "#
