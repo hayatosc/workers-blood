@@ -91,6 +91,8 @@ enum CacheOutcome {
     Miss
     Hit { value: u8 }
     InvalidMethod
+    PartialContent
+    VaryStar
 }
 
 @derive(Copy, Eq, Hash, Show)
@@ -102,6 +104,8 @@ struct CacheState {
 @derive(Copy, Show)
 enum CacheOp {
     Put { value: u8 }
+    PutPartial
+    PutVaryStar
     Match
     Delete
 }
@@ -127,6 +131,8 @@ impl verify.Model<CacheState, CacheAction> for CacheModel {
             out.push(CacheAction { slot, op: .Put { value: 1u8 } })
             out.push(CacheAction { slot, op: .Put { value: 2u8 } })
             out.push(CacheAction { slot, op: .Put { value: 1u8 }, post: true })
+            out.push(CacheAction { slot, op: .PutPartial })
+            out.push(CacheAction { slot, op: .PutVaryStar })
             for op in [CacheOp.Match, CacheOp.Delete] {
                 for post in [false, true] {
                     out.push(CacheAction { slot, op, post })
@@ -141,6 +147,8 @@ impl verify.Model<CacheState, CacheAction> for CacheModel {
         let old = s.slots[a.slot]
         next.result = match a.op {
             .Put { .. } if a.post => .InvalidMethod,
+            .PutPartial => .PartialContent,
+            .PutVaryStar => .VaryStar,
             .Put { value } => {
                 next.slots[a.slot] = value
                 .Ok
@@ -167,6 +175,8 @@ fn run_cache_action(a: CacheAction) -> CacheOutcome needs { Cache } fails { veri
     try {
         match a.op {
             .Put { value } => Cache.put(name, req, Response.bytes(200u16, "application/octet-stream", [value]))?,
+            .PutPartial => Cache.put(name, req, Response.bytes(206u16, "text/plain", [3u8]))?,
+            .PutVaryStar => Cache.put(name, req, Response.bytes(200u16, "text/plain", [3u8]).with_header("Vary", "*"))?,
             .Match => {
                 let hit = Cache.match_request(name, req, opts)?
                 if hit.body.len() != 1 { fail verify.Refused {} }
@@ -178,17 +188,25 @@ fn run_cache_action(a: CacheAction) -> CacheOutcome needs { Cache } fails { veri
     } catch {
         CacheError.NotFound => .Miss,
         CacheError.InvalidMethod => .InvalidMethod,
+        CacheError.PartialContent => .PartialContent,
+        CacheError.VaryStar => .VaryStar,
         _ => fail verify.Refused {},
     }
 }
 
-// A layer lives only inside `provide`. Replay the prefix in a fresh layer, then
-// probe all three namespaces through Cache itself, never through the model.
+@derive(Copy)
+enum CacheMutation {
+    None
+    DropIgnoreMethod
+    AliasNamedCaches
+    StorePartial
+    OverwriteDespiteVaryError
+}
+
 struct CacheSut {
     trace: Vec<CacheAction> = []
     observed: CacheState = CacheState {}
-    drop_ignore_method: bool = false
-    alias_named_caches: bool = false
+    mutation: CacheMutation = .None
 }
 
 impl verify.Sut<CacheState, CacheAction> for CacheSut {
@@ -199,11 +217,20 @@ impl verify.Sut<CacheState, CacheAction> for CacheSut {
 
     fn apply(mut sut: CacheSut, a: CacheAction) fails { verify.Refused } {
         let action = a
-        if sut.drop_ignore_method { action.ignore_method = false }
-        if sut.alias_named_caches && action.slot == 2 { action.slot = 1 }
+        match sut.mutation {
+            .DropIgnoreMethod => { action.ignore_method = false }
+            .AliasNamedCaches if action.slot == 2 => { action.slot = 1 }
+            .StorePartial if action.op is .PutPartial => { action.op = .Put { value: 1u8 } }
+            _ => (),
+        }
         sut.trace.push(action)
         provide { Cache.Memory } {
-            for step in sut.trace { sut.observed.result = run_cache_action(step)? }
+            for step in sut.trace {
+                sut.observed.result = run_cache_action(step)?
+                if sut.mutation is .OverwriteDespiteVaryError && step.op is .PutVaryStar {
+                    let _ = run_cache_action(CacheAction { slot: step.slot, op: .Put { value: 2u8 } })?
+                }
+            }
             for slot in 0..3 {
                 sut.observed.slots[slot] = match run_cache_action(CacheAction { slot, op: .Match })? {
                     .Hit { value } => value,
@@ -217,18 +244,22 @@ impl verify.Sut<CacheState, CacheAction> for CacheSut {
     fn observe(sut: CacheSut) -> CacheState { sut.observed }
 }
 
-test "Cache.Memory conforms across namespaces and method options and rejects both mutants" {
+test "Cache.Memory conforms across namespaces, method options and rejected writes" {
     let spec = verify.spec<CacheModel, CacheState, CacheAction>(CacheModel {})
-    // 3^3 slot configurations × 5 outcomes. A hit requires its value in at least one slot.
-    let space = spec.explore(.{ name: "cache_model", max_states: .Some(135u64), deadlock: true })
-    assert space.states_len() == 119u64
-    assert space.generated_edges() == 119u64 * 3u64 * 11u64
+    let space = spec.explore(.{ name: "cache_model", max_states: .Some(189u64), deadlock: true })
+    assert space.states_len() == 173u64
+    assert space.generated_edges() == 173u64 * 3u64 * 13u64
     let real = CacheSut {}
     spec.conform(space, mut real, .{ name: "cache_memory" })
-    let strict = CacheSut { drop_ignore_method: true }
-    let aliased = CacheSut { alias_named_caches: true }
-    verify.assert_all_break([
-        verify.breaks("drop_ignore_method", spec.try_conform(space, mut strict, .{}), kind: .Some(.ConformDrift)),
-        verify.breaks("alias_named_caches", spec.try_conform(space, mut aliased, .{}), kind: .Some(.ConformDrift)),
-    ])
+    let mutants: Vec<(str, CacheMutation)> = [
+        ("drop_ignore_method", .DropIgnoreMethod),
+        ("alias_named_caches", .AliasNamedCaches),
+        ("store_partial_content", .StorePartial),
+        ("overwrite_despite_vary_error", .OverwriteDespiteVaryError),
+    ]
+    for (name, mutation) in mutants {
+        let sut = CacheSut { mutation }
+        let proof = spec.try_conform(space, mut sut, .{ name: name.clone() })
+        verify.breaks(name, proof, kind: .Some(.ConformDrift)).assert_caught()
+    }
 }
