@@ -179,6 +179,14 @@ pub fn Headers.append(mut h: Headers, name: str, value: str) {
     h.append_lowercase(std.text.ascii_lower_str(name), value)
 }
 
+pub fn Headers.has(h: Headers, name: str) -> bool {
+    h.items.contains_str(std.text.ascii_lower_str(name))
+}
+
+pub fn Headers.delete(mut h: Headers, name: str) -> bool {
+    h.items.remove(std.text.ascii_lower_str(name)).is_some()
+}
+
 pub fn Headers.get(h: Headers, name: str) -> Option<str> {
     let key = std.text.ascii_lower_str(name)
     match h.items.get_view(key) {

@@ -52,14 +52,42 @@ test "HeaderName and HeaderValue enforce RFC 9110 constraints" {
     assert (try h.try_set("X-Ok", "a\r\nb")).is_err()
 }
 
-// ── Differential testing (`verify.compare`): Headers vs simple Vec oracle ────────────────────
+test "deleting a header removes all of its values exactly once" {
+    let h = Headers.new()
+    h.try_append("Set-Cookie", "a=1; Expires=Wed, 21 Oct 2037 07:28:00 GMT")?
+    h.try_append("set-cookie", "b=2")?
+    h.try_set("X-Empty", "")?
+    assert h.has("X-EMPTY")
+    assert h.delete("SET-cookie")
+    assert !h.delete("set-cookie")
+    assert !h.has("Set-Cookie")
+    assert h.get_all("set-cookie").is_empty()
+    assert h.entries() == [("x-empty", "")]
+}
 
 @derive(Copy, Eq, Show)
 enum HeaderOp {
-    Set { name_idx: u64, val: u64 }
-    Append { name_idx: u64, val: u64 }
-    GetFirst { name_idx: u64 }
-    GetAll { name_idx: u64 }
+    Set
+    Append
+    Delete
+    Read
+}
+
+@derive(Copy, Eq, Show)
+struct HeaderStep {
+    op: HeaderOp
+    key: u64
+    upper: bool
+    value: u64
+}
+
+@derive(Eq, Show)
+struct HeaderObservation {
+    removed: bool
+    present: bool
+    first: Option<str>
+    all: Vec<str>
+    count: u64
 }
 
 fn pick_header_name(idx: u64, upper: bool) -> str {
@@ -75,92 +103,91 @@ fn pick_header_name(idx: u64, upper: bool) -> str {
     }
 }
 
-fn draw_header_ops(mut t: std.Tape) -> Vec<HeaderOp> {
-    t.vec<HeaderOp>(20) { mut t =>
-        let name_idx = t.pick(4)
-        let val = t.pick(8)
-        match t.pick(4) {
-            0 => HeaderOp.Set { name_idx, val },
-            1 => HeaderOp.Append { name_idx, val },
-            2 => HeaderOp.GetFirst { name_idx },
-            _ => HeaderOp.GetAll { name_idx },
+fn draw_header_ops(mut t: std.Tape) -> Vec<HeaderStep> {
+    t.vec<HeaderStep>(32) { mut t =>
+        let op: HeaderOp = match t.pick(4) {
+            0 => .Set,
+            1 => .Append,
+            2 => .Delete,
+            _ => .Read,
         }
+        HeaderStep { op, key: t.pick(4), upper: t.bool(), value: t.pick(8) }
     }
 }
 
-fn run_headers_fast(ops: Vec<HeaderOp>) -> Vec<str> {
+@derive(Copy, Eq)
+enum HeaderBehavior {
+    Actual
+    OverwriteAppend
+    CaseSensitiveDelete
+}
+
+fn run_headers(steps: Vec<HeaderStep>, behavior: HeaderBehavior) -> Vec<HeaderObservation> {
     let h = Headers.new()
-    let out: Vec<str> = []
-    for i in 0..ops.len() {
-        let upper = (i % 2) == 0
-        match ops[i] {
-            .Set { name_idx, val } => h.set(pick_header_name(name_idx, upper), "v$val"),
-            .Append { name_idx, val } => h.append(pick_header_name(name_idx, upper), "v$val"),
-            .GetFirst { name_idx } => {
-                let got = h.get(pick_header_name(name_idx, !upper)) ?? "<none>"
-                out.push(got)
-            }
-            .GetAll { name_idx } => {
-                let vals = h.get_all(pick_header_name(name_idx, !upper))
-                out.push(std.text.join(vals, ","))
-            }
+    let out: Vec<HeaderObservation> = []
+    for step in steps {
+        let name = pick_header_name(step.key, step.upper)
+        let value = "v${step.value}"
+        let removed = false
+        match step.op {
+            .Set => h.set(name, value),
+            .Append if behavior == .OverwriteAppend => h.set(name, value),
+            .Append => h.append(name, value),
+            .Delete if behavior == .CaseSensitiveDelete && step.upper => (),
+            .Delete => { removed = h.delete(name) }
+            .Read => (),
         }
+        let key = pick_header_name(step.key, !step.upper)
+        out.push(HeaderObservation {
+            removed, present: h.has(key), first: h.get(key), all: h.get_all(key), count: h.len(),
+        })
     }
     out
 }
 
-fn oracle_get_all(items: Vec<(str, str)>, key: str) -> Vec<str> {
-    let out: Vec<str> = []
-    for pair in items {
-        if pair.0 == key {
-            out.push(pair.1.clone())
-        }
-    }
-    out
-}
-
-fn run_headers_oracle(ops: Vec<HeaderOp>) -> Vec<str> {
+fn run_headers_oracle(steps: Vec<HeaderStep>) -> Vec<HeaderObservation> {
     let items: Vec<(str, str)> = []
-    let out: Vec<str> = []
-    for i in 0..ops.len() {
-        let upper = (i % 2) == 0
-        match ops[i] {
-            .Set { name_idx, val } => {
-                let key = std.text.ascii_lower_str(pick_header_name(name_idx, upper))
-                let kept: Vec<(str, str)> = []
-                for pair in items {
-                    if pair.0 != key {
-                        kept.push(pair.clone())
-                    }
-                }
-                kept.push((key, "v$val"))
-                items = kept
-            }
-            .Append { name_idx, val } => {
-                let key = std.text.ascii_lower_str(pick_header_name(name_idx, upper))
-                items.push((key, "v$val"))
-            }
-            .GetFirst { name_idx } => {
-                let key = std.text.ascii_lower_str(pick_header_name(name_idx, !upper))
-                let vals = oracle_get_all(items, key)
-                let got = if vals.len() > 0 { vals[0].clone() } else { "<none>" }
-                out.push(got)
-            }
-            .GetAll { name_idx } => {
-                let key = std.text.ascii_lower_str(pick_header_name(name_idx, !upper))
-                let vals = oracle_get_all(items, key)
-                out.push(std.text.join(vals, ","))
-            }
+    let out: Vec<HeaderObservation> = []
+    for step in steps {
+        let key = pick_header_name(step.key, false)
+        let before = items.len()
+        if step.op is .Set | .Delete {
+            items.retain { pair => pair.0 != key }
         }
+        let removed = step.op == .Delete && items.len() < before
+        if step.op is .Set | .Append {
+            items.push((key.clone(), "v${step.value}"))
+        }
+        let all: Vec<str> = []
+        for pair in items {
+            if pair.0 == key { all.push(pair.1.clone()) }
+        }
+        let first: Option<str> = if all.is_empty() { .None } else { .Some(all[0].clone()) }
+        out.push(HeaderObservation {
+            removed, present: !all.is_empty(), first, all, count: items.len(),
+        })
     }
     out
 }
 
-test "Headers matches reference Vec oracle under differential testing" {
-    verify.compare<Vec<HeaderOp>, Vec<str>>(
-        .{ name: "headers_diff", seed: 303, trials: 120, shrink_replays: 512 },
+test "Headers matches reference Vec oracle after each operation" (seed: u64) {
+    verify.compare<Vec<HeaderStep>, Vec<HeaderObservation>>(
+        .{ name: "headers_diff", seed: seed ^ 303u64, trials: 120, shrink_replays: 512 },
         draw_header_ops,
-        run_headers_fast,
+        { steps => run_headers(steps, .Actual) },
         run_headers_oracle,
     )
+}
+
+test "header oracle detects overwriting appends and case-sensitive deletion" {
+    for mutant in [HeaderBehavior.OverwriteAppend, HeaderBehavior.CaseSensitiveDelete] {
+        let result = verify.check_compare<Vec<HeaderStep>, Vec<HeaderObservation>>(
+            .{ name: "header_mutant", seed: 303, trials: 120 },
+            draw_header_ops,
+            { steps => run_headers(steps, mutant) },
+            run_headers_oracle,
+        )
+        let name = if mutant == .OverwriteAppend { "overwrite_append" } else { "case_sensitive_delete" }
+        verify.breaks(name, result, kind: .Some(.DiffDiverge)).assert_caught()
+    }
 }
