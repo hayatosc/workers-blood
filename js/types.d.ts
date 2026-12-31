@@ -5,6 +5,8 @@ declare module '*.wasm' {
 
 interface WebSocket {
   accept(): void
+  serializeAttachment(value: unknown): void
+  deserializeAttachment(): unknown
 }
 
 interface Response {
@@ -36,6 +38,8 @@ declare module 'cloudflare:workers' {
     fetch(input: Request | string, init?: RequestInit): Promise<Response>
   }
   export interface DurableObjectState {
+    acceptWebSocket(socket: WebSocket, tags?: string[]): void
+    getTags(socket: WebSocket): string[]
     readonly storage: {
       readonly sql: {
         exec(
@@ -126,6 +130,7 @@ declare module 'cloudflare:test' {
     stub: DurableObjectStub,
     callback: (instance: unknown, state: DurableObjectState) => T,
   ): Promise<Awaited<T>>
+  export function evictDurableObject(stub: DurableObjectStub): Promise<void>
   export function runDurableObjectAlarm(stub: DurableObjectStub): Promise<boolean>
   export interface TestExecutionContext {
     waitUntil(promise: Promise<unknown>): void

@@ -3232,6 +3232,39 @@ function frame(tag, body) {
   bytes.set(body, 1);
   return bytes;
 }
+function validCloseCode(code) {
+  return typeof code === "number" && Number.isInteger(code) && code >= 1000 && code < 5000 && ![1004, 1005, 1006, 1015].includes(code);
+}
+function webSocketMessageFrame(data) {
+  if (typeof data === "string")
+    return frame(0, encoder9.encode(data));
+  if (data instanceof ArrayBuffer)
+    return frame(1, new Uint8Array(data));
+  throw new TypeError("Invalid WebSocket message");
+}
+function webSocketCloseFrame(socket, code, reason, wasClean) {
+  if (socket.readyState === WebSocket.CLOSING && code !== 1006) {
+    if (validCloseCode(code))
+      socket.close(code, reason);
+    else
+      socket.close();
+  }
+  return frame(2, json({ code, reason, was_clean: wasClean }));
+}
+function hibernatingWebSocket(state, headers, initial, tags) {
+  if (!state?.acceptWebSocket)
+    throw new MissingBinding("No active Durable Object");
+  if (!Array.isArray(tags) || !tags.every((tag) => typeof tag === "string"))
+    throw new TypeError("Invalid WebSocket tags");
+  const { 0: client, 1: server } = new WebSocketPair;
+  server.serializeAttachment(initial);
+  state.acceptWebSocket(server, tags);
+  return upgradeResponse(client, headers);
+}
+function upgradeResponse(client, headers) {
+  const init = { status: 101, headers, webSocket: client };
+  return new Response(null, init);
+}
 
 class WebSocketConnection {
   socket;
@@ -3265,9 +3298,7 @@ class WebSocketConnection {
       this.enqueue(dispatch, frame(typeof data === "string" ? 0 : 1, bytes));
     });
     socket.addEventListener("close", ({ code, reason, wasClean }) => {
-      if (socket.readyState === WebSocket.CLOSING)
-        socket.close();
-      this.enqueue(dispatch, frame(2, json({ code, reason, was_clean: wasClean })));
+      this.enqueue(dispatch, webSocketCloseFrame(socket, code, reason, wasClean));
     });
     socket.addEventListener("error", () => this.enqueue(dispatch, Uint8Array.of(3)));
     socket.accept();
@@ -3296,10 +3327,24 @@ class WebSocketConnection {
     }
   }
   run(op, args, body) {
-    if (op === "websocket.state")
-      return this.state;
+    if (op === "websocket.state") {
+      if (this.state instanceof Uint8Array)
+        return this.state;
+      const data = this.socket.deserializeAttachment();
+      if (!(data instanceof Uint8Array))
+        throw new TypeError("Invalid WebSocket attachment");
+      return data;
+    }
+    if (op === "websocket.tags") {
+      if (this.state instanceof Uint8Array || !this.state.getTags)
+        throw new MissingBinding("No hibernating WebSocket");
+      return json(this.state.getTags(this.socket));
+    }
     if (op === "websocket.setState") {
-      this.state = body;
+      if (this.state instanceof Uint8Array)
+        this.state = body;
+      else
+        this.socket.serializeAttachment(body);
       return new Uint8Array;
     }
     if (this.stopped || this.socket.readyState !== WebSocket.OPEN)
@@ -3313,7 +3358,7 @@ class WebSocketConnection {
         break;
       case "websocket.close": {
         const { code } = args;
-        if (typeof code !== "number" || !Number.isInteger(code) || code < 1000 || code > 4999 || [1004, 1005, 1006, 1015].includes(code) || body.length > 123)
+        if (!validCloseCode(code) || body.length > 123)
           throw new TypeError("Invalid WebSocket close");
         this.socket.close(code, decodeWireText(body));
         this.stopped = true;
@@ -3338,8 +3383,7 @@ function websocketHeaders(request, protocol) {
 }
 function upgradeWebSocket(headers, initial, dispatch) {
   const { 0: client, 1: server } = new WebSocketPair;
-  const init = { status: 101, headers, webSocket: client };
-  const response = new Response(null, init);
+  const response = upgradeResponse(client, headers);
   new WebSocketConnection(server, initial).accept(dispatch);
   return response;
 }
@@ -3482,13 +3526,11 @@ function createImports(wasmModule, invocation, ctx, background, producer, getExp
       case "hyperdrive":
         return (invocation.sockets ??= new Sockets).hyperdrive(op, args, env);
       case "websocket":
-        if (op === "websocket.upgrade") {
+        if (op === "websocket.upgrade" || op === "websocket.hibernate") {
           if (background || !invocation.request || invocation.writer || invocation.responseBody || invocation.upgrade || !isEntryFn(requireExports(getExports).rawExports.wb_handle_websocket))
             throw new Error("Invalid upgrade or missing WebSocket handler");
-          invocation.upgrade = {
-            headers: websocketHeaders(invocation.request, args.protocol),
-            initial: body
-          };
+          const headers = websocketHeaders(invocation.request, args.protocol);
+          invocation.upgrade = op === "websocket.hibernate" ? { response: hibernatingWebSocket(invocation.durable, headers, body, args.tags) } : { headers, initial: body };
           return new Uint8Array;
         }
         if (!invocation.websocket || background)
@@ -3834,6 +3876,8 @@ async function runWithBytes(wasmModule, invocation, ctx, exportName, inputBytes,
   return { capturedResponse, capturedQueueResult };
 }
 function websocketResponse(wasmModule, env, upgrade) {
+  if ("response" in upgrade)
+    return upgrade.response;
   return upgradeWebSocket(upgrade.headers, upgrade.initial, async (socket, bytes) => {
     const event = new Invocation(env);
     event.websocket = socket;
@@ -3895,6 +3939,27 @@ async function dispatchFetch(wasmModule, request, invocation, ctx, entry) {
   }
   finish();
   return result.promise;
+}
+function createDurableObjectWebSocket(wasmModule) {
+  if (!workerExports(wasmModule).has("wb_handle_websocket"))
+    throw new Error("Missing wb_handle_websocket export");
+  const dispatch = async (socket, bytes, env, state) => {
+    const invocation = new Invocation(env);
+    invocation.durable = state;
+    invocation.websocket = new WebSocketConnection(socket, state);
+    await runWithBytes(wasmModule, invocation, state, "wb_handle_websocket", bytes);
+  };
+  return {
+    message(socket, data, env, state) {
+      return dispatch(socket, webSocketMessageFrame(data), env, state);
+    },
+    close(socket, code, reason, wasClean, env, state) {
+      return dispatch(socket, webSocketCloseFrame(socket, code, reason, wasClean), env, state);
+    },
+    error(socket, env, state) {
+      return dispatch(socket, Uint8Array.of(3), env, state);
+    }
+  };
 }
 function createDurableObjectAlarm(wasmModule) {
   if (!workerExports(wasmModule).has("wb_handle_alarm"))
@@ -3975,6 +4040,7 @@ function createWorker(wasmModule) {
 export {
   createDurableObjectAlarm,
   createDurableObjectFetch,
+  createDurableObjectWebSocket,
   createPagesFunction,
   createWorker
 };

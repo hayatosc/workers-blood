@@ -3,6 +3,7 @@ import { decodeResponse, encodeRequest } from './abi.ts'
 import { encodeDurableAlarm, runDurableCall } from './durable.ts'
 import { runFetchCall } from './fetch.ts'
 import { Invocation, json, MissingBinding } from './invocation.ts'
+import { hibernatingWebSocket } from './websocket.ts'
 
 const empty = new Uint8Array()
 const text = 'abcdef01'.repeat(8)
@@ -40,6 +41,18 @@ function fixture() {
 }
 
 describe('Durable Object handles', () => {
+  it('rejects a missing hibernation API and malformed tags before opening a socket pair', () => {
+    const acceptWebSocket = vi.fn<(socket: WebSocket, tags?: string[]) => void>()
+    const state = { id: {}, acceptWebSocket }
+    const headers = new Headers()
+    expect(() => hibernatingWebSocket(undefined, headers, empty, [])).toThrow(MissingBinding)
+    expect(() => hibernatingWebSocket({ id: {} }, headers, empty, [])).toThrow(MissingBinding)
+    for (const tags of ['room', null, [null], ['room', 5]]) {
+      expect(() => hibernatingWebSocket(state, headers, empty, tags)).toThrow(TypeError)
+    }
+    expect(acceptWebSocket).not.toHaveBeenCalled()
+  })
+
   it('reads the current ID only from an active object and ignores caller-supplied identifiers', async () => {
     const { ctx, call, id } = fixture()
     const other = '4'.repeat(64)

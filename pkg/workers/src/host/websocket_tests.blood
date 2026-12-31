@@ -34,3 +34,87 @@ test "WebSocket events preserve binary bytes, text including NUL and peer close 
     assert (try WebSocketEvent.decode([3u8, 0u8])).is_err()
     assert (try WebSocketEvent.decode([4u8])).is_err()
 }
+
+@derive(Eq, Show)
+struct TagInput {
+    letters: u64
+    suffix: bool
+    keys: Vec<u64>
+}
+
+fn draw_tags(mut t: std.Tape) -> TagInput {
+    let count = if t.bool() { 8u64 + t.pick(5) } else { t.pick(13) }
+    let keys: Vec<u64> = []
+    for i in 0u64..count {
+        keys.push(i)
+        if t.bool() { keys.push(t.pick(i + 1u64)) }
+    }
+    let letters = match t.pick(4) {
+        0 => 128u64,
+        1 => 129u64,
+        _ => t.pick(128),
+    }
+    TagInput { letters, suffix: t.bool(), keys }
+}
+
+fn tag_list(input: TagInput) -> Vec<str> {
+    let first = std.text.repeat("é", input.letters)
+    if input.suffix { first.push("a") }
+    let tags: Vec<str> = [first]
+    for key in input.keys { tags.push("key-$key") }
+    tags
+}
+
+fn actual_tags(input: TagInput) -> Option<Vec<str>> {
+    let tags = tag_list(input)
+    let .Ok(out) = (try hibernation_tags(tags.view_of())) else { return .None }
+    .Some(out)
+}
+
+fn expected_tags(input: TagInput) -> Option<Vec<str>> {
+    let bytes = 2u64 * input.letters + if input.suffix { 1u64 } else { 0u64 }
+    if bytes > 256u64 { return .None }
+    let tags = tag_list(input)
+    let out: Vec<str> = [tags[0].clone()]
+    for i in 0u64..input.keys.len() {
+        let duplicate = false
+        for j in 0u64..i {
+            if input.keys[j] == input.keys[i] { duplicate = true }
+        }
+        if !duplicate { out.push(tags[i + 1u64].clone()) }
+    }
+    if out.len() > 10u64 { .None } else { .Some(out) }
+}
+
+test "hibernating WebSocket tags preserve distinct names with a UTF-8 byte limit" (seed: u64) {
+    verify.compare<TagInput, Option<Vec<str>>>(
+        .{ name: "websocket_tags", seed: seed ^ 812u64, trials: 120 },
+        draw_tags, actual_tags, expected_tags,
+    )
+    assert hibernation_tags([])?.is_empty()
+    assert hibernation_tags(["abc", "ABC", "", "abc", "a\0b", ""])? == ["abc", "ABC", "", "a\0b"]
+}
+
+test "hibernating WebSocket tags detect character counting and raw count limits" {
+    let chars = verify.check_compare<TagInput, Option<Vec<str>>>(
+        .{ name: "websocket_tag_chars", seed: 812, trials: 120 },
+        draw_tags,
+        { input =>
+            let tags = tag_list(input)
+            let unicode = tags[0].clone()
+            tags[0] = std.text.repeat("x", input.letters + if input.suffix { 1u64 } else { 0u64 })
+            let .Ok(out) = (try hibernation_tags(tags.view_of())) else { return .None }
+            out[0] = unicode
+            .Some(out)
+        },
+        expected_tags,
+    )
+    let duplicates = verify.check_compare<TagInput, Option<Vec<str>>>(
+        .{ name: "websocket_tag_count", seed: 812, trials: 120 },
+        draw_tags, { input => if input.keys.len() >= 10u64 { .None } else { actual_tags(input) } }, expected_tags,
+    )
+    verify.assert_all_break([
+        verify.breaks("count_tag_characters", chars, kind: .Some(.DiffDiverge)),
+        verify.breaks("count_duplicate_tags", duplicates, kind: .Some(.DiffDiverge)),
+    ])
+}

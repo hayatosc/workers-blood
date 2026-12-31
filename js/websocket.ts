@@ -1,5 +1,6 @@
 import { decodeWireText } from './abi.ts'
-import { json } from './invocation.ts'
+import { json, MissingBinding } from './invocation.ts'
+import type { DurableObjectStateLike } from './worker.ts'
 
 declare const WebSocketPair: new () => { 0: WebSocket; 1: WebSocket }
 
@@ -16,15 +17,64 @@ function frame(tag: number, body: Uint8Array): Uint8Array {
   return bytes
 }
 
+function validCloseCode(code: unknown): code is number {
+  return (
+    typeof code === 'number' &&
+    Number.isInteger(code) &&
+    code >= 1000 &&
+    code < 5000 &&
+    ![1004, 1005, 1006, 1015].includes(code)
+  )
+}
+
+export function webSocketMessageFrame(data: string | ArrayBuffer): Uint8Array {
+  if (typeof data === 'string') return frame(0, encoder.encode(data))
+  if (data instanceof ArrayBuffer) return frame(1, new Uint8Array(data))
+  throw new TypeError('Invalid WebSocket message')
+}
+
+export function webSocketCloseFrame(
+  socket: WebSocket,
+  code: number,
+  reason: string,
+  wasClean: boolean,
+): Uint8Array {
+  if (socket.readyState === WebSocket.CLOSING && code !== 1006) {
+    if (validCloseCode(code)) socket.close(code, reason)
+    else socket.close()
+  }
+  return frame(2, json({ code, reason, was_clean: wasClean }))
+}
+
+export function hibernatingWebSocket(
+  state: DurableObjectStateLike | undefined,
+  headers: Headers,
+  initial: Uint8Array,
+  tags: unknown,
+): Response {
+  if (!state?.acceptWebSocket) throw new MissingBinding('No active Durable Object')
+  if (!Array.isArray(tags) || !tags.every((tag): tag is string => typeof tag === 'string'))
+    throw new TypeError('Invalid WebSocket tags')
+  const { 0: client, 1: server } = new WebSocketPair()
+  server.serializeAttachment(initial)
+  state.acceptWebSocket(server, tags)
+  return upgradeResponse(client, headers)
+}
+
+function upgradeResponse(client: WebSocket, headers: Headers): Response {
+  const init: ResponseInit & { webSocket: WebSocket } = { status: 101, headers, webSocket: client }
+  return new Response(null, init)
+}
+
 export class WebSocketConnection {
   private readonly socket: WebSocket
-  private state: Uint8Array
+  private state: Uint8Array | DurableObjectStateLike
   private tail = Promise.resolve()
   private pendingBytes = 0
   private pendingCount = 0
   private stopped = false
 
-  constructor(socket: WebSocket, initial: Uint8Array) {
+  constructor(socket: WebSocket, initial: Uint8Array | DurableObjectStateLike) {
     this.socket = socket
     this.state = initial
   }
@@ -52,8 +102,7 @@ export class WebSocketConnection {
       this.enqueue(dispatch, frame(typeof data === 'string' ? 0 : 1, bytes))
     })
     socket.addEventListener('close', ({ code, reason, wasClean }) => {
-      if (socket.readyState === WebSocket.CLOSING) socket.close()
-      this.enqueue(dispatch, frame(2, json({ code, reason, was_clean: wasClean })))
+      this.enqueue(dispatch, webSocketCloseFrame(socket, code, reason, wasClean))
     })
     socket.addEventListener('error', () => this.enqueue(dispatch, Uint8Array.of(3)))
     socket.accept()
@@ -84,9 +133,20 @@ export class WebSocketConnection {
   }
 
   run(op: string, args: Record<string, unknown>, body: Uint8Array<ArrayBuffer>): Uint8Array {
-    if (op === 'websocket.state') return this.state
+    if (op === 'websocket.state') {
+      if (this.state instanceof Uint8Array) return this.state
+      const data: unknown = this.socket.deserializeAttachment()
+      if (!(data instanceof Uint8Array)) throw new TypeError('Invalid WebSocket attachment')
+      return data
+    }
+    if (op === 'websocket.tags') {
+      if (this.state instanceof Uint8Array || !this.state.getTags)
+        throw new MissingBinding('No hibernating WebSocket')
+      return json(this.state.getTags(this.socket))
+    }
     if (op === 'websocket.setState') {
-      this.state = body
+      if (this.state instanceof Uint8Array) this.state = body
+      else this.socket.serializeAttachment(body)
       return new Uint8Array()
     }
     if (this.stopped || this.socket.readyState !== WebSocket.OPEN)
@@ -100,14 +160,7 @@ export class WebSocketConnection {
         break
       case 'websocket.close': {
         const { code } = args
-        if (
-          typeof code !== 'number' ||
-          !Number.isInteger(code) ||
-          code < 1000 ||
-          code > 4999 ||
-          [1004, 1005, 1006, 1015].includes(code) ||
-          body.length > 123
-        )
+        if (!validCloseCode(code) || body.length > 123)
           throw new TypeError('Invalid WebSocket close')
         this.socket.close(code, decodeWireText(body))
         this.stopped = true
@@ -145,8 +198,7 @@ export function upgradeWebSocket(
   dispatch: Dispatch,
 ): Response {
   const { 0: client, 1: server } = new WebSocketPair()
-  const init: ResponseInit & { webSocket: WebSocket } = { status: 101, headers, webSocket: client }
-  const response = new Response(null, init)
+  const response = upgradeResponse(client, headers)
   new WebSocketConnection(server, initial).accept(dispatch)
   return response
 }

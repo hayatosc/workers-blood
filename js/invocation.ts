@@ -130,7 +130,7 @@ export class Invocation {
   noRetry?: () => void
   sockets?: Sockets
   websocket?: WebSocketConnection
-  upgrade?: { headers: Headers; initial: Uint8Array }
+  upgrade?: { headers: Headers; initial: Uint8Array } | { response: Response }
   batch?: QueueBatchLike
   email?: EmailDelivery
   durable?: DurableObjectStateLike

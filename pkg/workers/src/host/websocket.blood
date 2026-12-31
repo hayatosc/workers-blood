@@ -32,11 +32,41 @@ pub fn WebSocketEvent.decode(bytes: [u8]) -> WebSocketEvent fails { CallError } 
 @derive(std.Json)
 struct WebSocketOptions {
     protocol: Option<str>
+    @std.Json(omit_empty)
+    tags: Option<Vec<str>> = .None
+}
+
+pub const WEBSOCKET_MAX_TAGS: u64 = 10
+pub const WEBSOCKET_MAX_TAG_BYTES: u64 = 256
+
+fn hibernation_tags(tags: [str]) -> Vec<str> fails { CallError }
+    ensures { out => out.len() <= WEBSOCKET_MAX_TAGS && out.len() <= tags.len() } {
+    let out: Vec<str> = []
+    for tag in tags {
+        if tag.len() > WEBSOCKET_MAX_TAG_BYTES { fail .Failed }
+        if out.contains(tag) { continue }
+        if out.len() == WEBSOCKET_MAX_TAGS { fail .Failed }
+        out.push(tag.clone())
+    }
+    out
 }
 
 pub fn upgrade_websocket<T: std.Json>(move token: ResponseToken, initial: T, protocol: Option<str> = .None) needs { Host } {
     let args = WebSocketOptions { protocol: protocol.clone() }
-    let result = try call("websocket.upgrade", std.json.encode(args), encode_host_json(initial))
+    accept_websocket(move token, "websocket.upgrade", args, initial)
+}
+
+pub fn upgrade_hibernating_websocket<T: std.Json>(move token: ResponseToken, initial: T, tags: Vec<str> = [], protocol: Option<str> = .None) needs { Host } {
+    let .Ok(distinct) = (try hibernation_tags(tags.view_of())) else {
+        finish_fetch(move token, workers.Response.bad_request("invalid WebSocket tags"))
+        return
+    }
+    let args = WebSocketOptions { protocol: protocol.clone(), tags: .Some(distinct) }
+    accept_websocket(move token, "websocket.hibernate", args, initial)
+}
+
+fn accept_websocket<T: std.Json>(move token: ResponseToken, op: str, args: WebSocketOptions, initial: T) needs { Host } {
+    let result = try call(op, std.json.encode(args), encode_host_json(initial))
     if result.is_err() {
         finish_fetch(move token, workers.Response.bad_request("invalid WebSocket upgrade"))
         return
@@ -54,6 +84,10 @@ pub fn dispatch_websocket(bytes: [u8], handler: WebSocketEvent -> () from { hand
 
 pub fn websocket_state<T: std.Json>() -> T needs { Host } fails { CallError } {
     call_json<T>("websocket.state", "{}", [])?
+}
+
+pub fn websocket_tags() -> Vec<str> needs { Host } fails { CallError } {
+    call_json<Vec<str>>("websocket.tags", "{}", [])?
 }
 
 pub fn set_websocket_state<T: std.Json>(value: T) needs { Host } fails { CallError } {

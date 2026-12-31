@@ -42,7 +42,14 @@ import {
 import { runR2Call, runR2, type R2BucketLike } from './r2.ts'
 import { runAnalyticsCall } from './analytics.ts'
 import { formatTrap, type BloodTrapExports } from './trap.ts'
-import { upgradeWebSocket, websocketHeaders } from './websocket.ts'
+import {
+  upgradeWebSocket,
+  websocketHeaders,
+  hibernatingWebSocket,
+  WebSocketConnection,
+  webSocketMessageFrame,
+  webSocketCloseFrame,
+} from './websocket.ts'
 
 export type WorkerEnv = Record<string, unknown>
 
@@ -316,7 +323,7 @@ function createImports(
       case 'hyperdrive':
         return (invocation.sockets ??= new Sockets()).hyperdrive(op, args, env)
       case 'websocket':
-        if (op === 'websocket.upgrade') {
+        if (op === 'websocket.upgrade' || op === 'websocket.hibernate') {
           if (
             background ||
             !invocation.request ||
@@ -326,10 +333,11 @@ function createImports(
             !isEntryFn(requireExports(getExports).rawExports.wb_handle_websocket)
           )
             throw new Error('Invalid upgrade or missing WebSocket handler')
-          invocation.upgrade = {
-            headers: websocketHeaders(invocation.request, args.protocol),
-            initial: body,
-          }
+          const headers = websocketHeaders(invocation.request, args.protocol)
+          invocation.upgrade =
+            op === 'websocket.hibernate'
+              ? { response: hibernatingWebSocket(invocation.durable, headers, body, args.tags) }
+              : { headers, initial: body }
           return new Uint8Array()
         }
         if (!invocation.websocket || background) throw new Error('Missing WebSocket connection')
@@ -782,6 +790,7 @@ function websocketResponse(
   env: WorkerEnv,
   upgrade: NonNullable<Invocation['upgrade']>,
 ): Response {
+  if ('response' in upgrade) return upgrade.response
   return upgradeWebSocket(upgrade.headers, upgrade.initial, async (socket, bytes) => {
     const event = new Invocation(env)
     event.websocket = socket
@@ -851,10 +860,51 @@ async function dispatchFetch(
 
 export interface DurableObjectStateLike extends ExecutionContextLike {
   readonly storage?: DurableStorageLike
+  acceptWebSocket?(socket: WebSocket, tags?: string[]): void
+  getTags?(socket: WebSocket): string[]
   readonly id: { toString(): string }
 }
 
 export type { DurableAlarmInfoLike } from './durable.ts'
+
+export function createDurableObjectWebSocket(wasmModule: WebAssembly.Module) {
+  if (!workerExports(wasmModule).has('wb_handle_websocket'))
+    throw new Error('Missing wb_handle_websocket export')
+  const dispatch = async (
+    socket: WebSocket,
+    bytes: Uint8Array,
+    env: WorkerEnv,
+    state: DurableObjectStateLike,
+  ) => {
+    const invocation = new Invocation(env)
+    invocation.durable = state
+    invocation.websocket = new WebSocketConnection(socket, state)
+    await runWithBytes(wasmModule, invocation, state, 'wb_handle_websocket', bytes)
+  }
+  return {
+    message(
+      socket: WebSocket,
+      data: string | ArrayBuffer,
+      env: WorkerEnv,
+      state: DurableObjectStateLike,
+    ) {
+      return dispatch(socket, webSocketMessageFrame(data), env, state)
+    },
+    close(
+      socket: WebSocket,
+      code: number,
+      reason: string,
+      wasClean: boolean,
+      env: WorkerEnv,
+      state: DurableObjectStateLike,
+    ) {
+      return dispatch(socket, webSocketCloseFrame(socket, code, reason, wasClean), env, state)
+    },
+    error(socket: WebSocket, env: WorkerEnv, state: DurableObjectStateLike) {
+      return dispatch(socket, Uint8Array.of(3), env, state)
+    },
+  }
+}
 
 export function createDurableObjectAlarm(wasmModule: WebAssembly.Module) {
   if (!workerExports(wasmModule).has('wb_handle_alarm'))
