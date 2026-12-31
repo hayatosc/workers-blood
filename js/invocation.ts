@@ -114,6 +114,7 @@ export class Invocation {
   websocket?: WebSocketConnection
   upgrade?: { headers: Headers; initial: Uint8Array }
   batch?: QueueBatchLike
+  analyticsWrites = 0
   queueHandled = false
   readonly disposed = new Set<string>()
   request?: Request

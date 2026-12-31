@@ -116,6 +116,11 @@ fn workflow(req: workers.Request) -> workers.Response needs { workers.host.Host 
     workers.Response.json(workers.status_ok(), status)
 }
 
+@derive(std.Json)
+struct MetricCount {
+    requests: u64
+}
+
 fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers.Kv, workers.Cache, workers.host.Host } fails { workers.host.CallError } {
     match req.path {
         "/workflow" => workflow(req)?,
@@ -124,6 +129,23 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
             e => workers.Response.internal_error("cache failure: $e"),
         },
         "/country" => workers.Response.ok_text(workers.host.incoming_properties<Incoming>()?.country),
+        "/metrics" if req.method == .Post => {
+            workers.host.write_data_point("METRICS", workers.host.AnalyticsPoint {
+                index: .Some("api"),
+                blobs: [.Some(req.path.clone()), .None],
+                doubles: [1.5],
+            })?
+            workers.Response.no_content()
+        },
+        "/metrics" => {
+            let params: Vec<str> = ["api"]
+            let result = workers.host.analytics_query<MetricCount, Vec<str>>("ANALYTICS_SQL", r#"SELECT COUNT(*) AS requests FROM events.analyticsEngine."workers_blood_metrics" WHERE index1 = $1"#, params) catch {
+                workers.host.AnalyticsQueryError { retryable: true } => return workers.Response.text(503u16, "temporarily unavailable"),
+                workers.host.AnalyticsQueryError { .. } => return workers.Response.text(502u16, "query failed"),
+                e => fail e,
+            }
+            workers.Response.json(workers.status_ok(), result)
+        },
         "/version" => workers.Response.json(workers.status_ok(), workers.host.version_metadata("VERSION")?),
         "/limited" => {
             let key = req.query_param("key") ?? "guest"

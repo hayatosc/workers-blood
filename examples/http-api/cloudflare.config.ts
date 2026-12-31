@@ -14,6 +14,7 @@ export default defineConfig({
       KV: bindings.kv(),
       LIMIT: bindings.rateLimit({ namespace: '1001', simple: { limit: 3, period: 60 } }),
       VERSION: bindings.versionMetadata(),
+      METRICS: bindings.analyticsEngineDataset({ name: 'workers_blood_metrics' }),
     },
   },
 })

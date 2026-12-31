@@ -331,6 +331,7 @@ class Invocation {
   websocket;
   upgrade;
   batch;
+  analyticsWrites = 0;
   queueHandled = false;
   disposed = new Set;
   request;
@@ -2432,6 +2433,74 @@ async function runR2Call(op, args, body, ctx) {
   }
 }
 
+// js/analytics.ts
+var encoder7 = new TextEncoder;
+function isDataset(value) {
+  return isRecord(value) && typeof value.writeDataPoint === "function";
+}
+function isAnalyticsSql(value) {
+  return isRecord(value) && typeof value.query === "function";
+}
+function validParam(value) {
+  return value === null || typeof value === "string" || typeof value === "boolean" || typeof value === "number" && Number.isFinite(value) && (!Number.isInteger(value) || Number.isSafeInteger(value));
+}
+function count(value) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+async function runAnalyticsCall(op, args, ctx) {
+  const target = binding(ctx.env, args.binding);
+  if (op === "analytics.write") {
+    const point = args.point;
+    if (!isDataset(target) || !isRecord(point))
+      throw new TypeError("Invalid Analytics Engine dataset or point");
+    const { index, blobs, doubles } = point;
+    if (index !== null && (typeof index !== "string" || encoder7.encode(index).length > 96))
+      throw new TypeError("Invalid Analytics Engine index");
+    if (!Array.isArray(blobs) || blobs.length > 20 || !Array.isArray(doubles) || doubles.length > 20)
+      throw new TypeError("Invalid Analytics Engine columns");
+    let total = 0;
+    const strings = blobs.map((blob) => {
+      if (blob === null)
+        return null;
+      if (typeof blob !== "string")
+        throw new TypeError("Invalid Analytics Engine blob");
+      total += encoder7.encode(blob).length;
+      return blob;
+    });
+    if (total > 16384)
+      throw new TypeError("Analytics Engine payload too large");
+    const numbers = doubles.map((value) => {
+      if (typeof value !== "number" || !Number.isFinite(value))
+        throw new TypeError("Invalid Analytics Engine double");
+      return value;
+    });
+    if (ctx.analyticsWrites >= 250)
+      throw new Error("Analytics Engine write limit exceeded");
+    ctx.analyticsWrites++;
+    target.writeDataPoint({
+      blobs: strings,
+      indexes: index === null ? [] : [index],
+      doubles: numbers
+    });
+    return new Uint8Array;
+  }
+  const { query, params } = args;
+  if (op !== "analytics.query" || !isAnalyticsSql(target) || typeof query !== "string" || !query.trim() || !isRecord(params) || !Object.values(params).every(validParam))
+    throw new TypeError("Invalid Analytics SQL request");
+  let result;
+  try {
+    result = await target.query({ query, params });
+  } catch (error) {
+    return json({ result: null, retryable: isRecord(error) && error.retryable === true });
+  }
+  if (!isRecord(result) || !Array.isArray(result.data) || !result.data.every(isRecord) || result.rows !== result.data.length || !isRecord(result.statistics))
+    throw new TypeError("Invalid Analytics SQL response");
+  const { elapsed_ms, rows_read, bytes_read } = result.statistics;
+  if (typeof elapsed_ms !== "number" || !Number.isFinite(elapsed_ms) || elapsed_ms < 0 || !count(rows_read) || !count(bytes_read))
+    throw new TypeError("Invalid Analytics SQL statistics");
+  return json({ result, retryable: false });
+}
+
 // js/trap.ts
 var decoder2 = new TextDecoder;
 function decodeTrap(exports) {
@@ -2463,7 +2532,7 @@ function formatTrap(exports, err) {
 }
 
 // js/websocket.ts
-var encoder7 = new TextEncoder;
+var encoder8 = new TextEncoder;
 var maxPendingBytes = 32 * 1024 * 1024;
 var maxPendingMessages = 128;
 function frame(tag, body) {
@@ -2495,7 +2564,7 @@ class WebSocketConnection {
         this.stop(1003, "Unsupported message");
         return;
       }
-      const bytes = typeof data === "string" ? encoder7.encode(data) : new Uint8Array(data);
+      const bytes = typeof data === "string" ? encoder8.encode(data) : new Uint8Array(data);
       if (this.pendingCount >= maxPendingMessages || this.pendingBytes + bytes.length > maxPendingBytes) {
         this.stop(1013, "Message backlog exceeded");
         return;
@@ -2651,7 +2720,7 @@ function getR2Bucket(env, name) {
 function suspending(fn) {
   return new WebAssembly.Suspending(fn);
 }
-var encoder8 = new TextEncoder;
+var encoder9 = new TextEncoder;
 function readBytes(exports, ptr, len) {
   const p = ptr >>> 0;
   const n = len >>> 0;
@@ -2700,6 +2769,8 @@ function createImports(wasmModule, invocation, ctx, background, producer, getExp
         return runQueueCall(op, args, body, invocation);
       case "durable":
         return runDurableCall(op, args, body, invocation);
+      case "analytics":
+        return runAnalyticsCall(op, args, invocation);
       case "cache":
         return runCacheCall(op, args, body, invocation);
       case "workflow":
@@ -2845,7 +2916,7 @@ function createImports(wasmModule, invocation, ctx, background, producer, getExp
         const val = env ? env[key] : undefined;
         if (typeof val !== "string")
           return -1;
-        return writeOut(exports, outPtr, outLen, encoder8.encode(val));
+        return writeOut(exports, outPtr, outLen, encoder9.encode(val));
       },
       wb_kv_get: suspending(async (nsPtr, nsLen, keyPtr, keyLen, outPtr, outLen) => {
         const exports = requireExports(getExports);
@@ -2893,7 +2964,7 @@ function createImports(wasmModule, invocation, ctx, background, producer, getExp
         const res = await ns.list(prefix ? { prefix } : undefined);
         const names = (res?.keys ?? []).map((k) => k.name).join(`
 `);
-        return writeOut(requireExports(getExports), outPtr, outLen, encoder8.encode(names));
+        return writeOut(requireExports(getExports), outPtr, outLen, encoder9.encode(names));
       }),
       wb_d1_run: suspending(async (nsPtr, nsLen, reqPtr, reqLen, outPtr, outLen) => {
         const exports = requireExports(getExports);

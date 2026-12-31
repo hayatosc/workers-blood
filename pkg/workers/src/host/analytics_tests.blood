@@ -1,0 +1,23 @@
+namespace workers.host
+
+test "AnalyticsPoint checks total encoded bytes and preserves null column positions" {
+    let blob = ""
+    for _i in 0..4096 { blob.push("é") }
+    let key = ""
+    for _i in 0..48 { key.push("é") }
+    let point = AnalyticsPoint { index: .Some(key.clone()), blobs: [.Some(blob.clone()), .None, .Some(blob.clone())] }
+    assert point.valid()
+    point.blobs.push(.Some("a"))
+    assert !point.valid()
+    key.push("a")
+    assert !AnalyticsPoint { index: .Some(key) }.valid()
+}
+
+test "AnalyticsPoint accepts at most twenty columns of each kind independently" {
+    verify.property(seed: 670, trials: 180) { mut t =>
+        let columns = t.pick(25)
+        let numbers = t.pick(25)
+        let point = AnalyticsPoint { blobs: Vec.filled<Option<str>>(columns, .None), doubles: Vec.filled<f64>(numbers, 1.0) }
+        point.valid() == (columns <= 20 && numbers <= 20)
+    }
+}

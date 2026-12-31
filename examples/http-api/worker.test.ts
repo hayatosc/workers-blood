@@ -176,6 +176,41 @@ describe('http-api (@derive(http.Api)) Worker on workerd (Vitest)', () => {
     expect(invalid.status).toBe(500)
   })
 
+  it('writes Analytics Engine points and reads typed Analytics SQL results without replay', async () => {
+    expect((await call('/metrics', { method: 'POST' })).status).toBe(204)
+    const writeDataPoint = vi.fn<() => void>()
+    const recorded = await worker.fetch(new Request('https://app/metrics', { method: 'POST' }), {
+      METRICS: { writeDataPoint },
+    })
+    expect(recorded.status).toBe(204)
+    expect(writeDataPoint).toHaveBeenCalledExactlyOnceWith({
+      indexes: ['api'],
+      blobs: ['/metrics', null],
+      doubles: [1.5],
+    })
+    const result = {
+      data: [{ requests: 21 }],
+      rows: 1,
+      statistics: { elapsed_ms: 3.5, rows_read: 21, bytes_read: 1900 },
+    }
+    const query = vi
+      .fn<() => Promise<unknown>>()
+      .mockResolvedValueOnce(result)
+      .mockRejectedValueOnce({ retryable: true })
+      .mockRejectedValueOnce({ retryable: false })
+    const read = () =>
+      worker.fetch(new Request('https://app/metrics'), { ANALYTICS_SQL: { query } })
+    expect(await (await read()).json()).toEqual(result)
+    expect(query).toHaveBeenCalledExactlyOnceWith({
+      query:
+        'SELECT COUNT(*) AS requests FROM events.analyticsEngine."workers_blood_metrics" WHERE index1 = $1',
+      params: ['api'],
+    })
+    expect((await read()).status).toBe(503)
+    expect((await read()).status).toBe(502)
+    expect(query).toHaveBeenCalledTimes(3)
+  })
+
   it('reports invalid TCP addresses as host failures', async () => {
     const req = new Request('https://app/socket')
     expect((await worker.fetch(req, { ECHO_ADDRESS: 'invalid' })).status).toBe(500)

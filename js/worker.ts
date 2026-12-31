@@ -29,6 +29,7 @@ import {
   type QueueBatchLike,
 } from './queue.ts'
 import { runR2Call, runR2, type R2BucketLike } from './r2.ts'
+import { runAnalyticsCall } from './analytics.ts'
 import { formatTrap, type BloodTrapExports } from './trap.ts'
 import { upgradeWebSocket, websocketHeaders } from './websocket.ts'
 
@@ -240,6 +241,8 @@ function createImports(
         return runQueueCall(op, args, body, invocation)
       case 'durable':
         return runDurableCall(op, args, body, invocation)
+      case 'analytics':
+        return runAnalyticsCall(op, args, invocation)
       case 'cache':
         return runCacheCall(op, args, body, invocation)
       case 'workflow':

@@ -1,0 +1,74 @@
+namespace workers.host
+
+@derive(std.Json)
+pub struct AnalyticsPoint {
+    pub index: Option<str> = .None
+    pub blobs: Vec<Option<str>> = []
+    pub doubles: Vec<f64> = []
+}
+
+@derive(std.Json)
+struct AnalyticsWrite {
+    binding: str
+    point: AnalyticsPoint
+}
+
+pub fn AnalyticsPoint.valid(point: AnalyticsPoint) -> bool {
+    if point.blobs.len() > 20 || point.doubles.len() > 20 { return false }
+    if point.index is .Some(key) {
+        if key.len() > 96 { return false }
+    }
+    let total = 0u64
+    for blob in point.blobs {
+        if blob is .Some(text) {
+            total += text.len()
+            if total > 16384 { return false }
+        }
+    }
+    true
+}
+
+pub fn write_data_point(binding: str, point: AnalyticsPoint) needs { Host } fails { CallError } {
+    if !point.valid() { fail .Failed }
+    let args = AnalyticsWrite { binding: binding.clone(), point: point.clone() }
+    let _ = call("analytics.write", std.json.encode(args), [])?
+}
+
+@derive(std.Json)
+pub struct AnalyticsStatistics {
+    pub elapsed_ms: f64
+    pub rows_read: u64
+    pub bytes_read: u64
+}
+
+@derive(std.Json)
+pub struct AnalyticsResult<Row> {
+    pub data: Vec<Row>
+    pub rows: u64
+    pub statistics: AnalyticsStatistics
+}
+
+@derive(std.Json)
+struct AnalyticsQuery<P> {
+    binding: str
+    query: str
+    params: P
+}
+
+@derive(std.Json)
+struct AnalyticsReply<Row> {
+    result: Option<AnalyticsResult<Row>>
+    retryable: bool
+}
+
+pub struct AnalyticsQueryError {
+    pub retryable: bool
+}
+
+pub fn analytics_query<Row: std.Json, P: std.Json>(binding: str, query: str, move params: P) -> AnalyticsResult<Row> needs { Host } fails { CallError, AnalyticsQueryError } {
+    let args = AnalyticsQuery<P> { binding: binding.clone(), query: query.clone(), params }
+    let reply = call_json<AnalyticsReply<Row>>("analytics.query", std.json.encode(args), [])?
+    let .Some(result) = reply.result else { fail AnalyticsQueryError { retryable: reply.retryable } }
+    if result.rows != result.data.len() { fail .BadWire }
+    result
+}
