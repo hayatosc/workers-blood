@@ -569,7 +569,10 @@ function createImports(
         const reqBytes = readBytes(exports, reqPtr, reqLen).slice()
         try {
           const req = decodeRequest(reqBytes)
-          return defer(() => globalThis.fetch(req))
+          return defer(async () => {
+            const response = await globalThis.fetch(req)
+            await response.body?.cancel()
+          })
         } catch {
           return -1
         }

@@ -107,6 +107,27 @@ describe('queue-fetch Worker on real workerd (Vitest)', () => {
     }
   })
 
+  it('cancels the unused fetch body inside the waitUntil task', async () => {
+    const cancel = vi.fn<() => void>()
+    const pull = vi.fn<() => void>()
+    const body = new ReadableStream<Uint8Array>({ cancel, pull }, { highWaterMark: 0 })
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(body))
+    try {
+      const ctx = createExecutionContext()
+      const request = new Request(
+        'https://app/proxy?url=https://upstream.example.test/report&background=1',
+      )
+      const result = await worker.fetch(request, env, ctx)
+      expect(result.status).toBe(202)
+      await waitOnExecutionContext(ctx)
+      expect(fetch).toHaveBeenCalledOnce()
+      expect(pull).not.toHaveBeenCalled()
+      expect(cancel).toHaveBeenCalledOnce()
+    } finally {
+      fetch.mockRestore()
+    }
+  })
+
   it('keeps an asynchronous binding failure on the registered task', async () => {
     const put = vi.fn<() => Promise<void>>().mockRejectedValue(new Error('quota exceeded'))
     const KV = auditBinding(put)
