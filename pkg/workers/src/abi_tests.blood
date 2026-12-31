@@ -108,13 +108,50 @@ test "decoded query parameters preserve raw access and distinguish empty, absent
         req.query = "${start}name=a+b%2Bc%2520&name=second&%66lag&empty="
         assert req.query_param("name") == .Some("a+b%2Bc%2520")
         assert req.query_param_decoded("name")? == .Some("a b+c%20")
+        assert req.query_params_decoded("name")? == ["a b+c%20", "second"]
         assert req.query_param_decoded("flag")? == .Some("")
         assert req.query_param_decoded("empty")? == .Some("")
         assert req.query_param_decoded("none")?.is_none()
+        assert req.query_params_decoded("none")?.is_empty()
+        req.query = "${start}&&%6Eame&name=&name=x&other=y&name=x&name=a%26b%3Dc&"
+        assert req.query_params_decoded("name")? == ["", "", "x", "x", "a&b=c"]
     }
     for input in ["?name=%", "?name=%XY", "?name=%ff", "?%ff=a&name=b"] {
         req.query = input.clone()
         assert (try req.query_param_decoded("name")).is_err()
+        assert (try req.query_params_decoded("name")).is_err()
+    }
+    req.query = "?name=first&other=%ff"
+    assert req.query_param_decoded("name")? == .Some("first")
+    assert (try req.query_params_decoded("name")).is_err()
+}
+
+test "decoded query fields round-trip ordered form values and repeated keys" (seed: u64) {
+    verify.property(seed: seed ^ 203u64, trials: 120) { mut t =>
+        let key = match t.pick(4) {
+            0 => "",
+            1 => "x+y & z",
+            2 => "雪",
+            _ => t.utf8(20),
+        }
+        let expected: Vec<str> = []
+        let query = ""
+        for _i in 0..t.pick(14) {
+            if !query.is_empty() { query.push("&") }
+            let value = if t.bool() { t.utf8(40) } else { "x+=&?" }
+            if t.bool() {
+                std.url.push_query(mut query, key, value)
+                expected.push(value)
+            } else {
+                std.url.push_query(mut query, "${key}_", value)
+            }
+        }
+        let .Ok(req) = (try Request.new(.Get, "https://example.com/")) else { return false }
+        req.query = if t.bool() { "?$query" } else { query }
+        let .Ok(values) = (try req.query_params_decoded(key)) else { return false }
+        let .Ok(first) = (try req.query_param_decoded(key)) else { return false }
+        let head: Option<str> = if expected.is_empty() { .None } else { .Some(expected[0].clone()) }
+        values == expected && first == head
     }
 }
 

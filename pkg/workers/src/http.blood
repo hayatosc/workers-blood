@@ -270,21 +270,21 @@ pub fn Request.header(req: Request, name: str) -> Option<str> {
     req.headers.get(name)
 }
 
+fn Request.query_fields(req: Request) -> view str from { req } {
+    let start = if req.query.starts_with("?") { 1u64 } else { 0u64 }
+    req.query[start..]
+}
+
 /// Returns the first matching query parameter value without percent-decoding.
 /// Handles both `"k=v&..."` and `"?k=v&..."` query strings.
 pub fn Request.query_param(req: Request, key: str) -> Option<str> {
-    let q = if req.query.starts_with("?") {
-        req.query[1..req.query.len()].clone()
-    } else {
-        req.query.clone()
-    }
+    let q = req.query_fields().to_owned()
     if q.is_empty() { return .None }
-    for pair in q.split("&") {
+    for pair in q.split_views("&") {
         if pair.is_empty() { continue }
         try {
             let eq = pair.find("=")?
-            let k = pair[0..eq].clone()
-            if k == key {
+            if pair[0..eq] == key {
                 return .Some(pair[(eq + 1)..pair.len()].clone())
             }
         } catch {
@@ -297,12 +297,24 @@ pub fn Request.query_param(req: Request, key: str) -> Option<str> {
 }
 
 pub fn Request.query_param_decoded(req: Request, key: str) -> Option<str> fails { std.Malformed } {
-    let query = if req.query.starts_with("?") { req.query[1..req.query.len()].clone() } else { req.query.clone() }
     try {
-        .Some(std.url.query_param(query, key)?)
+        .Some(std.url.query_param(req.query_fields(), key)?)
     } catch {
         NotFound => .None,
         std.Malformed { at } => fail std.Malformed { at },
+    }
+}
+
+pub fn Request.query_params_decoded(req: Request, key: str) -> Vec<str> fails { std.Malformed } {
+    let query = req.query_fields()
+    let values: Vec<str> = []
+    let at = 0u64
+    loop {
+        let field = std.url.next_param(query, mut at) catch {
+            NotFound => return values,
+            std.Malformed { at } => fail std.Malformed { at },
+        }
+        if field.key == key { values.push(field.value) }
     }
 }
 
