@@ -152,6 +152,53 @@ describe('r2-objects Worker on real Cloudflare R2 (Vitest workerd)', () => {
     expect((await create()).status).toBe(200)
   })
 
+  it('streams copies above the preview limit with metadata and destination conditions', async () => {
+    const source = encodeURIComponent('original/雪 + notes')
+    const payload = 'a'.repeat(1024 * 1024) + '雪'
+    const upload = (body: string) =>
+      call(`/bucket/${source}`, {
+        method: 'PUT',
+        body,
+        headers: { 'content-type': 'text/custom', 'x-author': 'Ada' },
+      })
+    const copy = (headers?: Record<string, string>) =>
+      call(`/bucket/copy?from=${source}`, { method: 'PUT', headers })
+    expect((await copy()).status).toBe(404)
+    expect((await upload(payload)).status).toBe(200)
+    const saved = await copy()
+    expect(saved.status).toBe(200)
+    const etag = saved.headers.get('etag')
+    if (!etag) throw new Error('missing copy ETag')
+    expect(await saved.json()).toMatchObject({
+      key: 'copy',
+      size: 1024 * 1024 + 3,
+      custom_metadata: { author: 'Ada' },
+      http_metadata: { content_type: 'text/custom' },
+    })
+    expect((await upload('replacement')).status).toBe(200)
+    expect((await copy({ 'x-md5': '5d41402abc4b2a76b9719d911017c592' })).status).toBe(500)
+    expect((await copy({ 'if-none-match': '*' })).status).toBe(412)
+    expect(await (await env.BUCKET.get('copy'))?.text()).toBe(payload)
+    expect((await copy({ 'if-match': etag })).status).toBe(200)
+    expect(await (await env.BUCKET.get('copy'))?.text()).toBe('replacement')
+    expect(
+      (await call(`/bucket/copy?from=${source}`, { method: 'PUT', body: 'conflict' })).status,
+    ).toBe(400)
+    expect((await call('/bucket/copy?from=%ff', { method: 'PUT' })).status).toBe(400)
+    expect((await call(`/bucket/copy?from=${source}&%66rom=two`, { method: 'PUT' })).status).toBe(
+      400,
+    )
+    expect(await (await env.BUCKET.get('copy'))?.text()).toBe('replacement')
+  })
+
+  it('copies an empty object as a successful zero-byte write', async () => {
+    expect((await call('/bucket/empty-source', { method: 'PUT' })).status).toBe(200)
+    const response = await call('/bucket/empty-copy?from=empty-source', { method: 'PUT' })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ key: 'empty-copy', size: 0 })
+    expect(await (await env.BUCKET.get('empty-copy'))?.text()).toBe('')
+  })
+
   it('commits conditional bucket writes atomically with their metadata', async () => {
     const path = '/bucket/conditional'
     const put = (body: string, headers: Record<string, string>) =>

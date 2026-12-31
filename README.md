@@ -49,7 +49,7 @@ The D1 example accepts nonblank titles and integer IDs from 1 to 9,007,199,254,7
 
 The R2 upload example uses a single PUT for bodies up to 5 MiB, including empty files. Larger bodies use two parts. Use `R2Key.from_path` for URL-encoded names and `R2Key.parse` for keys already decoded from JSON. Both `/objects/` and `/bucket/` address the same keys. `GET /objects?prefix=notes%2F` collects every matching key. `GET /bucket?prefix=notes%2F&limit=100` returns one page with metadata. The limit is 1–1,000. When `truncated` is true, pass the URL-encoded `cursor` to the next request even if the page is short.
 
-Send `If-None-Match: *` to `PUT /bucket/:key` to create an object only if it is absent. For updates, send the returned `ETag` in `If-Match`. A stale tag returns `412` and preserves the existing content and metadata.
+Send `If-None-Match: *` to `PUT /bucket/:key` to create an object only if it is absent. For updates, send the returned `ETag` in `If-Match`. A stale tag returns `412` and preserves the existing content and metadata. To copy an object and its HTTP and custom metadata, send `PUT /bucket/copy?from=notes%2Fa.txt` without a body. The Worker streams the source into R2 and applies any write conditions to the destination.
 
 The queue producer checks payload sizes (128,000 bytes per message and 256,000 bytes per batch) and batch count (1–100). Cloudflare also counts internal metadata toward the [message size limit](https://developers.cloudflare.com/queues/platform/limits/). For delivery and retries, validate delays from 0 to 86,400 seconds with `workers.QueueDelay.check(seconds)`. In `queue-fetch`, `POST /enqueue` inherits the queue delay. Use `POST /enqueue?delay=0` to override it for immediate delivery.
 
