@@ -9,6 +9,23 @@ struct Job {
 struct JobDescription {
     id: str
     task: str
+    @std.Json(omit_empty)
+    scheduled_time_ms: Option<u64> = .None
+}
+
+fn pending_alarm_ms() -> Option<u64> needs { workers.DurableAlarm } fails { workers.DurableStorageError } {
+    match workers.DurableAlarm.get()? {
+        .Some(time) => .Some(time),
+        .None => .None,
+    }
+}
+
+pub fn dispatch_job_rpc(bytes: [u8]) needs { workers.host.Host, workers.DurableAlarm } {
+    workers.host.dispatch_rpc<Job, JobDescription>(bytes) { job =>
+        let .Ok(id) = (try workers.host.durable_object_id()) else { return .Err("missing job ID") }
+        let .Ok(scheduled_time_ms) = (try pending_alarm_ms()) else { return .Err("job alarm unavailable") }
+        .Ok(JobDescription { id, task: job.task.clone(), scheduled_time_ms })
+    }
 }
 
 fn job_result(req: workers.Request) -> workers.Response needs { workers.DurableStorage } fails { workers.DurableStorageError } {
@@ -58,10 +75,7 @@ pub fn record_job_alarm(info: Option<workers.host.DurableAlarmInfo>) needs { wor
 fn job_alarm(req: workers.Request) -> workers.Response needs { workers.DurableAlarm, workers.DurableStorage } fails { workers.DurableStorageError, std.Malformed, std.json.Bad } {
     match req.method {
         .Get => {
-            let scheduled_time_ms: Option<u64> = match workers.DurableAlarm.get()? {
-                .Some(time) => .Some(time),
-                .None => .None,
-            }
+            let scheduled_time_ms = pending_alarm_ms()?
             let last = workers.durable_get_json<JobAlarmReceipt>("last_alarm")?
             workers.Response.json(workers.status_ok(), JobAlarmStatus { scheduled_time_ms, last })
                 .with_header("cache-control", "no-store")
@@ -117,7 +131,7 @@ fn describe_job(req: workers.Request) -> workers.Response needs { workers.host.H
     let task = req.query_param("task") ?? "inspect"
     let result = workers.host.DurableObjectStub.rpc<Job, JobDescription>(stub, "describe", [Job { task }])?
     if result.id != id.as_str() { fail .BadWire }
-    workers.Response.json(workers.status_ok(), result)
+    workers.Response.json(workers.status_ok(), result).with_header("cache-control", "no-store")
 }
 
 pub fn handle_with_batch(req: workers.Request) -> workers.Response needs { workers.host.Host, workers.Fetcher, workers.ExecutionContext, workers.Queue } {

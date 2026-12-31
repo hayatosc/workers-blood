@@ -92,6 +92,28 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
     expect(() => loaded.createDurableObjectAlarm(wasmMod)).toThrow('Missing wb_handle_alarm')
   })
 
+  it('uses the active Durable Object identity and propagates failed RPC storage reads', async () => {
+    const { loaded, wasmMod } = await loadBridge('queue-fetch')
+    const describeJob = loaded.createRpcHandler(wasmMod)
+    const text = 'b'.repeat(64)
+    const getAlarm = vi
+      .fn<() => Promise<number | null>>()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(123456)
+    const state = { id: { toString: () => text }, storage: { getAlarm } }
+    const input = { task: 'inspect', id: 'a'.repeat(64), scheduled_time_ms: 999 }
+    await expect(describeJob(input, {}, {})).rejects.toThrow('missing job ID')
+    await expect(describeJob({ task: 123 }, {}, state)).rejects.toThrow('invalid RPC input')
+    expect(getAlarm).not.toHaveBeenCalled()
+    await expect(describeJob(input, {}, state)).rejects.toThrow('job alarm unavailable')
+    await expect(describeJob(input, {}, state)).resolves.toEqual({
+      id: text,
+      task: 'inspect',
+      scheduled_time_ms: 123456,
+    })
+    expect(getAlarm).toHaveBeenCalledTimes(2)
+  })
+
   it('dispatches concurrent requests to the object export with distinct state', async () => {
     const { loaded, wasmMod } = await loadBridge('queue-fetch')
     const fetchObject = loaded.createDurableObjectFetch(wasmMod)

@@ -27,12 +27,21 @@ const auditBinding = (put: () => Promise<void>) => ({
   list: vi.fn<() => Promise<unknown>>(),
 })
 
+async function describeJob(query: string): Promise<unknown> {
+  const response = await exports.default.fetch(`https://app/job?${query}`)
+  expect(response.status).toBe(200)
+  return response.json()
+}
+
 describe('queue-fetch Worker on real workerd (Vitest)', () => {
   it('routes typed RPC and fetch to named, restored and unique Durable Objects', async () => {
     const url = 'https://app/job?'
     const call = (query: string) => exports.default.fetch(url + query)
     const named = exports.JobObject.idFromName('abc').toString()
-    expect(await (await call('name=abc&task=publish')).json()).toEqual({
+    const description = await call('name=abc&task=publish')
+    expect(description.status).toBe(200)
+    expect(description.headers.get('cache-control')).toBe('no-store')
+    expect(await description.json()).toEqual({
       id: named,
       task: 'publish',
     })
@@ -43,6 +52,22 @@ describe('queue-fetch Worker on real workerd (Vitest)', () => {
     expect(await (await call(`id=${unique}`)).json()).toEqual({ id: unique, task: 'inspect' })
     expect((await call('id=invalid')).status).toBe(500)
     expect((await call(`id=${'0'.repeat(64)}`)).status).toBe(500)
+  })
+
+  it('reads the active object alarm over Blood RPC after eviction', async () => {
+    const name = 'rpc-alarm'
+    const id = exports.JobObject.idFromName(name).toString()
+    const at = Date.now() + 3_600_000
+    const url = `https://app/job/alarm?name=${name}`
+    expect((await exports.default.fetch(url, { method: 'PUT', body: String(at) })).status).toBe(204)
+    await evictDurableObject(exports.JobObject.getByName(name))
+    expect(await describeJob(`id=${id}`)).toEqual({ id, task: 'inspect', scheduled_time_ms: at })
+    expect(await describeJob('name=rpc-other')).toEqual({
+      id: exports.JobObject.idFromName('rpc-other').toString(),
+      task: 'inspect',
+    })
+    expect((await exports.default.fetch(url, { method: 'DELETE' })).status).toBe(204)
+    expect(await describeJob(`name=${name}`)).toEqual({ id, task: 'inspect' })
   })
 
   it('dispatches object HTTP requests to Blood with isolated identities', async () => {

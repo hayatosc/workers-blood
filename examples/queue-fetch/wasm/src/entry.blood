@@ -100,6 +100,13 @@ pub fn wb_handle_websocket(bytes: [u8]) {
     }
 }
 
+@export("wb_handle_rpc")
+pub fn wb_handle_rpc(bytes: [u8]) {
+    provide { workers.host.Host, workers.host.DurableAlarmHost } {
+        queue_fetch.dispatch_job_rpc(bytes)
+    }
+}
+
 @export("wb_handle_durable")
 pub fn wb_handle_durable(req_bytes: [u8]) {
     provide { workers.host.Host, workers.host.DurableStorageHost, workers.host.DurableAlarmHost } {

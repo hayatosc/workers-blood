@@ -3,6 +3,7 @@ import {
   createDurableObjectAlarm,
   createDurableObjectFetch,
   createDurableObjectWebSocket,
+  createRpcHandler,
   type DurableAlarmInfoLike,
   createWorker,
   type ExecutionContextLike,
@@ -13,10 +14,11 @@ import mod from './dist/app.wasm'
 const fetchJob = createDurableObjectFetch(mod)
 const jobSockets = createDurableObjectWebSocket(mod)
 const alarmJob = createDurableObjectAlarm(mod)
+const describeJob = createRpcHandler(mod)
 
 export class JobObject extends DurableObject<WorkerEnv> {
   describe(job: { task: string }) {
-    return { id: this.ctx.id.toString(), task: job.task }
+    return describeJob(job, this.env, this.ctx)
   }
 
   webSocketMessage(socket: WebSocket, message: string | ArrayBuffer): Promise<void> {
