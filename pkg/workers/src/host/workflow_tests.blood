@@ -48,9 +48,62 @@ test "Workflow step names use UTF-16 code units and exclude C0 controls" (seed: 
     }
 }
 
+test "Workflow event waits replay typed payloads and preserve timeout failures" (seed: u64) {
+    verify.property(seed: seed ^ 968u64, trials: 120) { mut t =>
+        let ms = t.uint_span(1_000u64, WORKFLOW_MAX_WAIT_MS)
+        let .Some(duration) = WorkflowEventTimeout.check(ms) else { return false }
+        let timeout: Option<WorkflowEventTimeout> = if t.bool() { .Some(duration) } else { .None }
+        let signal = WorkflowSignal {
+            event_type: "order_1-ready",
+            timestamp_ms: t.uint_span(0u64, 8_640_000_000_000_000u64),
+            payload: WorkflowTestPayload { label: t.utf8(100) },
+        }
+        let replay = WorkflowReplay.new([
+            WorkflowReplayStep.signal("next", signal, timeout),
+            WorkflowReplayStep.wait_failure("next", signal.event_type, .Timeout),
+        ])
+        let history = std.sync.Shared.new_mutex<WorkflowReplay>(move replay)
+        defer std.sync.Shared.release_mutex(move history)
+        provide { WorkflowSteps.Replay(history) } {
+            let first = try WorkflowSteps.wait_for_event<WorkflowTestPayload>("next", signal.event_type, timeout)
+            let second = try WorkflowSteps.wait_for_event<WorkflowTestPayload>("next", signal.event_type)
+            if first != .Ok(signal) || second != .Err(.Timeout) { return false }
+        }
+        std.sync.Shared.with_mutex(history) { state => state.is_complete() }
+    }
+}
+
+test "Workflow waits reject invalid types, ambiguous history and timeouts outside platform limits" {
+    for invalid in ["", "-name", "foo.bar", "😀", std.text.repeat("x", 101u64)] {
+        assert (try validate_event_type(invalid)) == .Err(.Failed)
+    }
+    validate_event_type(std.text.repeat("_", 100u64))?
+    assert WorkflowEventTimeout.check(999u64).is_none()
+    assert WorkflowEventTimeout.check(1_000u64).is_some()
+    assert WorkflowEventTimeout.check(157_788_000_000u64).is_some()
+    assert WorkflowEventTimeout.check(157_788_000_001u64).is_none()
+    let timeout = WorkflowEventTimeout.check(1_000u64)
+    let input = workflow_wait("signal", .None)
+    assert std.json.encode(input) == r#"{"event_type":"signal"}"#
+    let signal = WorkflowSignal { event_type: "signal", timestamp_ms: 1u64, payload: true }
+    for step in [
+        WorkflowReplayStep.success("wait", input, signal),
+        WorkflowReplayStep.signal("wait", signal, timeout),
+        WorkflowReplayStep.wait_failure("wait", "other", .Timeout),
+    ] {
+        let replay = WorkflowReplay.new([step.clone()])
+        let history = std.sync.Shared.new_mutex<WorkflowReplay>(move replay)
+        defer std.sync.Shared.release_mutex(move history)
+        provide { WorkflowSteps.Replay(history) } {
+            assert (try WorkflowSteps.wait_for_event<bool>("wait", "signal")) == .Err(.BadWire)
+        }
+        assert std.sync.Shared.with_mutex(history) { state => state.remaining() == 1u64 && !state.is_complete() }
+    }
+}
+
 @budget(max_heap_allocs: 0)
 fn replay_output(mut history: WorkflowReplay, input: Vec<u8>) -> Result<Vec<u8>, CallError> {
-    replay_step(mut history, "large", input)
+    replay_step(mut history, .Run, "large", input)
 }
 
 test "Workflow replay moves recorded bytes without copying the output" {

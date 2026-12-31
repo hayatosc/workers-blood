@@ -34,8 +34,34 @@ pub fn dispatch_workflow<I: std.Json, O: std.Json>(bytes: [u8], handler: Workflo
     finish_workflow<O>(handler(event))
 }
 
+pub const WORKFLOW_MAX_WAIT_MS: u64 = 157_788_000_000
+pub type WorkflowEventTimeout = u64 where self >= 1_000u64 && self <= WORKFLOW_MAX_WAIT_MS
+
+@derive(std.Json, Eq, Show)
+pub struct WorkflowSignal<T> {
+    pub event_type: str
+    pub timestamp_ms: u64
+    pub payload: T
+}
+
+@derive(std.Json)
+struct WorkflowWait {
+    event_type: str
+    @std.Json(omit_empty)
+    timeout_ms: Option<u64>
+}
+
+fn workflow_wait(event_type: str, timeout_ms: Option<WorkflowEventTimeout>) -> WorkflowWait {
+    let timeout: Option<u64> = match timeout_ms {
+        .Some(ms) => .Some(ms),
+        .None => .None,
+    }
+    WorkflowWait { event_type: event_type.clone(), timeout_ms: timeout }
+}
+
 pub service WorkflowSteps {
     fn execute(name: str, input: Vec<u8>) -> Vec<u8> fails { CallError }
+    fn wait(name: str, event_type: str, timeout_ms: Option<WorkflowEventTimeout>) -> Vec<u8> fails { CallError }
 }
 
 fn validate_step_name(name: str) fails { CallError } {
@@ -51,14 +77,42 @@ pub fn WorkflowSteps.run<I: std.Json, O: std.Json>(name: str, input: I) -> O nee
     decode_host_json<O>(result.view_of())?
 }
 
+fn validate_event_type(event_type: str) fails { CallError } {
+    if event_type.is_empty() || event_type.len() > 100u64 { fail .Failed }
+    for i in 0..event_type.len() {
+        let ch = event_type.byte(i)
+        if !std.text.is_ascii_alnum(ch) && ch != '_' && (ch != '-' || i == 0u64) { fail .Failed }
+    }
+}
+
+pub fn WorkflowSteps.wait_for_event<T: std.Json>(name: str, event_type: str, timeout_ms: Option<WorkflowEventTimeout> = .None) -> WorkflowSignal<T> needs { WorkflowSteps } fails { CallError } {
+    validate_step_name(name)?
+    validate_event_type(event_type)?
+    let bytes = WorkflowSteps.wait(name, event_type, timeout_ms)?
+    let event = decode_host_json<WorkflowSignal<T>>(bytes.view_of())?
+    if event.event_type != event_type || event.timestamp_ms > 8_640_000_000_000_000u64 { fail .BadWire }
+    event
+}
+
 pub layer WorkflowSteps.Live: WorkflowSteps needs { Host } {
     fn execute(name: str, input: Vec<u8>) -> Vec<u8> fails { CallError } {
         call("workflow.step", std.json.encode(BindingName { name: name.clone() }), input)?
     }
+
+    fn wait(name: str, event_type: str, timeout_ms: Option<WorkflowEventTimeout>) -> Vec<u8> fails { CallError } {
+        call("workflow.waitForEvent", std.json.encode(BindingName { name: name.clone() }), encode_host_json(workflow_wait(event_type, timeout_ms)))?
+    }
+}
+
+@derive(Copy, Eq)
+enum WorkflowStepKind {
+    Run
+    Wait
 }
 
 @derive(Eq)
 pub struct WorkflowReplayStep {
+    priv kind: WorkflowStepKind = .Run
     priv name: str
     priv input: Vec<u8>
     priv outcome: Result<Vec<u8>, CallError>
@@ -70,6 +124,16 @@ pub fn WorkflowReplayStep.success<I: std.Json, O: std.Json>(name: str, input: I,
 
 pub fn WorkflowReplayStep.failure<I: std.Json>(name: str, input: I, error: CallError) -> WorkflowReplayStep {
     WorkflowReplayStep { name: name.clone(), input: encode_host_json(input), outcome: .Err(error) }
+}
+
+pub fn WorkflowReplayStep.signal<T: std.Json>(name: str, event: WorkflowSignal<T>, timeout_ms: Option<WorkflowEventTimeout> = .None) -> WorkflowReplayStep {
+    let input = encode_host_json(workflow_wait(event.event_type, timeout_ms))
+    WorkflowReplayStep { kind: .Wait, name: name.clone(), input, outcome: .Ok(encode_host_json(event)) }
+}
+
+pub fn WorkflowReplayStep.wait_failure(name: str, event_type: str, error: CallError, timeout_ms: Option<WorkflowEventTimeout> = .None) -> WorkflowReplayStep {
+    let input = encode_host_json(workflow_wait(event_type, timeout_ms))
+    WorkflowReplayStep { kind: .Wait, name: name.clone(), input, outcome: .Err(error) }
 }
 
 @derive(Eq)
@@ -91,10 +155,10 @@ pub fn WorkflowReplay.is_complete(replay: WorkflowReplay) -> bool {
     !replay.mismatched && replay.pending.is_empty()
 }
 
-fn replay_step(mut replay: WorkflowReplay, name: str, input: Vec<u8>) -> Result<Vec<u8>, CallError> {
+fn replay_step(mut replay: WorkflowReplay, kind: WorkflowStepKind, name: str, input: Vec<u8>) -> Result<Vec<u8>, CallError> {
     if !replay.mismatched && !replay.pending.is_empty() {
         let i = replay.pending.len() - 1u64
-        if replay.pending[i].name == name && replay.pending[i].input == input {
+        if replay.pending[i].kind == kind && replay.pending[i].name == name && replay.pending[i].input == input {
             if (try replay.pending.pop()) is .Ok(step) { return step.outcome }
         }
     }
@@ -102,13 +166,21 @@ fn replay_step(mut replay: WorkflowReplay, name: str, input: Vec<u8>) -> Result<
     .Err(.BadWire)
 }
 
+fn replay_result(history: std.sync.Shared<std.sync.Mutex<WorkflowReplay>>, kind: WorkflowStepKind, name: str, input: Vec<u8>) -> Vec<u8> fails { CallError } {
+    let outcome = std.sync.Shared.with_mutex(history) { mut replay => replay_step(mut replay, kind, name, input) }
+    match move outcome {
+        .Ok(bytes) => bytes,
+        .Err(error) => fail error,
+    }
+}
+
 pub layer WorkflowSteps.Replay(history: std.sync.Shared<std.sync.Mutex<WorkflowReplay>>): WorkflowSteps {
     fn execute(name: str, input: Vec<u8>) -> Vec<u8> fails { CallError } {
-        let outcome = std.sync.Shared.with_mutex(history) { mut replay => replay_step(mut replay, name, input) }
-        match move outcome {
-            .Ok(bytes) => bytes,
-            .Err(error) => fail error,
-        }
+        replay_result(history, .Run, name, input)?
+    }
+
+    fn wait(name: str, event_type: str, timeout_ms: Option<WorkflowEventTimeout>) -> Vec<u8> fails { CallError } {
+        replay_result(history, .Wait, name, encode_host_json(workflow_wait(event_type, timeout_ms)))?
     }
 }
 
@@ -245,6 +317,7 @@ struct WorkflowEventArgs {
 }
 
 pub fn WorkflowInstance.send_event<T: std.Json>(instance: WorkflowInstance, event_type: str, payload: T) needs { Host } fails { CallError } {
+    validate_event_type(event_type)?
     let args = WorkflowEventArgs { handle: instance.handle, event_type: event_type.clone() }
     let _ = call("workflow.sendEvent", std.json.encode(args), encode_host_json(payload))?
 }

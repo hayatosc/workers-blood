@@ -2,6 +2,8 @@ import { decodeWireText } from './abi.ts'
 import { binding, isRecord, json, MissingBinding, type Invocation } from './invocation.ts'
 import { decodeRpcJson, encodeRpcJson, type JsonValue } from './rpc.ts'
 
+export const WORKFLOW_MAX_WAIT_MS = 157_788_000_000
+
 export interface WorkflowEventLike {
   readonly instanceId: string
   readonly workflowName: string
@@ -20,6 +22,7 @@ export interface WorkflowStepLike {
     name: string,
     callback: (context: WorkflowStepContextLike) => Promise<JsonValue>,
   ): Promise<unknown>
+  waitForEvent?(name: string, options: { type: string; timeout?: number }): Promise<unknown>
 }
 
 export interface WorkflowRun {
@@ -94,13 +97,48 @@ function batchError(error: unknown, count: number) {
   }
 }
 
+async function waitForEvent(
+  step: WorkflowStepLike,
+  name: string,
+  request: unknown,
+): Promise<Uint8Array> {
+  if (!step.waitForEvent) throw new MissingBinding('No Workflow event API')
+  if (!isRecord(request)) throw new TypeError('Invalid event wait')
+  const type = workflowName(request.event_type)
+  const timeout = request.timeout_ms
+  if (
+    timeout !== undefined &&
+    (typeof timeout !== 'number' ||
+      !Number.isInteger(timeout) ||
+      timeout < 1000 ||
+      timeout > WORKFLOW_MAX_WAIT_MS)
+  )
+    throw new TypeError('Invalid event timeout')
+  const event = await step
+    .waitForEvent(name, { type, ...(timeout !== undefined && { timeout }) })
+    .catch((error: unknown) => {
+      if (error instanceof Error && error.name === 'WorkflowTimeoutError')
+        throw new DOMException('Workflow event timed out', 'TimeoutError')
+      throw error
+    })
+  if (!isRecord(event) || event.type !== type || !(event.timestamp instanceof Date))
+    throw new TypeError('Invalid Workflow event')
+  const time = event.timestamp.getTime()
+  if (!Number.isSafeInteger(time) || time < 0) throw new TypeError('Invalid Workflow event')
+  return encodeRpcJson({
+    event_type: type,
+    timestamp_ms: time,
+    payload: event.payload,
+  })
+}
+
 export async function runWorkflowCall(
   op: string,
   args: Record<string, unknown>,
   body: Uint8Array,
   ctx: Invocation,
 ): Promise<Uint8Array> {
-  if (op === 'workflow.step') {
+  if (op === 'workflow.step' || op === 'workflow.waitForEvent') {
     const { workflow } = ctx
     if (!workflow) throw new MissingBinding('No active Workflow run')
     const { name } = args
@@ -109,6 +147,7 @@ export async function runWorkflowCall(
     for (const char of name)
       if (char.charCodeAt(0) < 32) throw new TypeError('Invalid Workflow step name')
     const input = decodeRpcJson(body)
+    if (op === 'workflow.waitForEvent') return waitForEvent(workflow.step, name, input)
     const result = await workflow.step.do(name, (context) => workflow.execute(input, context))
     return encodeRpcJson(result)
   }

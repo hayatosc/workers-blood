@@ -1,7 +1,9 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import { Invocation, json, MissingBinding } from './invocation.ts'
 import {
   runWorkflowCall,
+  WORKFLOW_MAX_WAIT_MS,
   workflowEvent,
   type WorkflowRun,
   type WorkflowStepLike,
@@ -33,6 +35,55 @@ function setup() {
 }
 
 describe('runWorkflowCall', () => {
+  it('keeps the five-year maximum wait in sync with Blood', () => {
+    const source = readFileSync(
+      new URL('../pkg/workers/src/host/workflow.blood', import.meta.url),
+      'utf8',
+    )
+    const limit = /pub const WORKFLOW_MAX_WAIT_MS: u64 = ([\d_]+)/u.exec(source)
+    expect(Number(limit?.[1].replaceAll('_', ''))).toBe(WORKFLOW_MAX_WAIT_MS)
+  })
+
+  it('waits for matching typed events with default or explicit timeouts', async () => {
+    const ctx = new Invocation({})
+    const signal = { type: 'approval', timestamp: new Date(123), payload: { accepted: true } }
+    const waitForEvent = vi
+      .fn<NonNullable<WorkflowStepLike['waitForEvent']>>()
+      .mockResolvedValue(signal)
+    const execute = vi.fn<WorkflowRun['execute']>()
+    const wait = (timeout_ms?: number) =>
+      runWorkflowCall(
+        'workflow.waitForEvent',
+        { name: 'wait' },
+        json({ event_type: signal.type, timeout_ms }),
+        ctx,
+      )
+    await expect(wait()).rejects.toThrow(MissingBinding)
+    ctx.workflow = { step: { do: vi.fn<WorkflowStepLike['do']>(), waitForEvent }, execute }
+    await Promise.all(
+      [0, 999, 1000.1, WORKFLOW_MAX_WAIT_MS + 1].map(async (ms) =>
+        expect(wait(ms)).rejects.toThrow('Invalid event timeout'),
+      ),
+    )
+    expect(waitForEvent).not.toHaveBeenCalled()
+    const expected = json({ event_type: 'approval', timestamp_ms: 123, payload: signal.payload })
+    expect(await wait()).toEqual(expected)
+    expect(waitForEvent).toHaveBeenCalledExactlyOnceWith('wait', { type: 'approval' })
+    expect(await wait(1000)).toEqual(expected)
+    expect(waitForEvent).toHaveBeenLastCalledWith('wait', { type: 'approval', timeout: 1000 })
+    expect(await wait(WORKFLOW_MAX_WAIT_MS)).toEqual(expected)
+    expect(execute).not.toHaveBeenCalled()
+    waitForEvent
+      .mockResolvedValueOnce({ ...signal, type: 'other' })
+      .mockResolvedValueOnce({ ...signal, timestamp: new Date(NaN) })
+      .mockRejectedValueOnce(Object.assign(new Error('expired'), { name: 'WorkflowTimeoutError' }))
+      .mockRejectedValueOnce(new Error('stopped'))
+    await expect(wait()).rejects.toThrow('Invalid Workflow event')
+    await expect(wait()).rejects.toThrow('Invalid Workflow event')
+    await expect(wait()).rejects.toMatchObject({ name: 'TimeoutError' })
+    await expect(wait()).rejects.toThrow('stopped')
+  })
+
   it('preserves event identity, creation time, optional schedule and JSON payload', () => {
     const event = {
       instanceId: 'daily-1',
