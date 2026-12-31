@@ -40,8 +40,33 @@ fn parse_todo_id(raw: str) -> i64 fails { std.Malformed } {
     n
 }
 
-/// Pure handler declaring only `sql.Db` — runs identically on `sql.sqlite.Memory` and Cloudflare D1!
+fn delete_batch(req: workers.Request) -> workers.Response needs { sql.Db } {
+    let raw = req.query_params_decoded("id") catch { std.Malformed { .. } => return workers.Response.bad_request("invalid query") }
+    if raw.is_empty() { return workers.Response.bad_request("missing id") }
+    let ids = Vec.with_capacity<i64>(raw.len())
+    for value in raw {
+        let id = parse_todo_id(value) catch { std.Malformed { .. } => return workers.Response.bad_request("invalid id") }
+        ids.push(id)
+    }
+    let batch = sql.Batch.with_capacity(ids.len())
+    let slots = Vec.with_capacity<sql.OptSlot<Todo>>(ids.len())
+    for id in ids {
+        slots.push(batch.returning_opt<Todo>(sql"DELETE FROM todos WHERE id = $id RETURNING id, title, done"))
+    }
+    try {
+        let results = batch.run()?
+        let deleted = Vec.with_capacity<Option<Todo>>(slots.len())
+        for slot in slots {
+            deleted.push(results.opt(slot)?)
+        }
+        workers.Response.json(workers.status_ok(), deleted)
+    } catch {
+        e => workers.Response.internal_error("batch delete failed: $e")
+    }
+}
+
 pub fn handle(req: workers.Request) -> workers.Response needs { sql.Db } {
+    if req.path == "/todos/batch" && req.method is .Delete { return delete_batch(req) }
     if req.path == "/health" {
         if !(req.method is .Get) { return workers.Response.method_not_allowed() }
         return workers.Response.ok_text("ok")

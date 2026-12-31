@@ -50,6 +50,8 @@ declare module 'cloudflare:workers' {
   export interface D1StatementTest {
     bind(...values: unknown[]): D1StatementTest
     first<T = Record<string, unknown>>(): Promise<T | null>
+    run(): Promise<unknown>
+    all(): Promise<{ results: Record<string, unknown>[] }>
   }
   export interface D1Test {
     prepare(query: string): D1StatementTest

@@ -59,7 +59,7 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.host.Host, s
             e => workers.Response.internal_error("session failed: $e"),
         }
     }
-    if req.path == "/todos/batch" { return import_todos(req) }
+    if req.path == "/todos/batch" && !(req.method is .Delete) { return import_todos(req) }
     if req.path != "/todos/exec" { return d1_todos.handle(req) }
     if !(req.method is .Post) { return workers.Response.method_not_allowed() }
     let title = d1_todos.parse_title(req) catch { resp => return resp }

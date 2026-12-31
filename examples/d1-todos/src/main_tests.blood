@@ -46,3 +46,24 @@ test "d1-todos runs identically against pure sql.sqlite.Memory in blood test" {
         assert after.todos.len() == 0u64
     }
 }
+
+test "batch delete validates all IDs first and preserves positions for absent rows" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        init_schema()?
+        let _ = sql"INSERT INTO todos(id, title) VALUES(12, 'first'), (13, 'second')".exec()?
+        for query in ["", "id=12&id=0", "id=12&id=%ZZ", "id=12&id=9007199254740992"] {
+            let req = workers.Request.new(.Delete, "https://example.com/todos/batch?$query")?
+            assert handle(req).status == 400u16
+        }
+        let req = workers.Request.new(.Delete, "https://example.com/todos/batch?id=13&id=14&id=%31%32&id=13")?
+        let response = handle(req)
+        assert response.status == 200u16
+        let rows = std.json.decode_bytes<Vec<Option<Todo>>>(response.body.view_of())?
+        assert rows.len() == 4u64
+        assert rows[0] == .Some(Todo { id: 13, title: "second", done: 0 })
+        assert rows[1].is_none()
+        assert rows[2] == .Some(Todo { id: 12, title: "first", done: 0 })
+        assert rows[3].is_none()
+        assert sql"SELECT id, title, done FROM todos".query_as<Todo>()?.is_empty()
+    }
+}

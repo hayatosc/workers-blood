@@ -265,6 +265,40 @@ describe('d1-todos Worker on real Cloudflare D1 (Vitest workerd)', () => {
     expect(await env.DB.prepare('SELECT id FROM todos WHERE id = 7001').first()).toBeNull()
   })
 
+  it('returns each deleted row in request order and leaves a null for misses', async () => {
+    expect((await call('/init', { method: 'POST' })).status).toBe(200)
+    const first = { id: 81, title: '予定'.repeat(1024) }
+    const second = { id: 82, title: 'second' }
+    const imported = await call('/todos/batch', {
+      method: 'POST',
+      body: JSON.stringify([first, second]),
+    })
+    expect(imported.status).toBe(201)
+    const invalid = await call('/todos/batch?id=81&id=0', { method: 'DELETE' })
+    expect(invalid.status).toBe(400)
+    const response = await call('/todos/batch?id=82&id=83&id=%38%31&id=82', { method: 'DELETE' })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual([
+      { ...second, done: 0 },
+      null,
+      { ...first, done: 0 },
+      null,
+    ])
+    expect(await env.DB.prepare('SELECT id FROM todos WHERE id IN (81,82)').first()).toBeNull()
+  })
+
+  it('rolls back earlier DELETE RETURNING statements when a later delete fails', async () => {
+    expect((await call('/init', { method: 'POST' })).status).toBe(200)
+    await env.DB.prepare("INSERT INTO todos(id,title) VALUES(91,'a'),(92,'b')").run()
+    await env.DB.prepare(
+      "CREATE TRIGGER keep_todo BEFORE DELETE ON todos WHEN old.id = 92 BEGIN SELECT RAISE(ABORT, 'keep todo'); END",
+    ).run()
+    const response = await call('/todos/batch?id=91&id=92', { method: 'DELETE' })
+    expect(response.status).toBe(500)
+    const rows = await env.DB.prepare('SELECT id FROM todos WHERE id IN (91,92) ORDER BY id').all()
+    expect(rows.results).toEqual([{ id: 91 }, { id: 92 }])
+  })
+
   it('does not re-execute INSERT RETURNING when the WKD1 result exceeds 4096 bytes', async () => {
     expect((await call('/init', { method: 'POST' })).status).toBe(200)
     const title = 'large'.repeat(1024)
