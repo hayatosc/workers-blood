@@ -1,0 +1,47 @@
+/// JSPI host layer for Cloudflare Queues producer and linear consumer batch dispatch.
+namespace workers.host
+
+pub layer QueueHost: workers.Queue needs { Host } {
+    fn send(binding: str, body: Vec<u8>, delay: Option<workers.QueueDelay>) fails { workers.QueueError } {
+        workers.validate_queue_message_len(body.len())?
+        let ns = std.bytes.of_str(binding)
+        let delay_sec: u64 = match delay {
+            .Some(d) => d,
+            .None => 0u64,
+        }
+        let rc = Host.queue_send(ns.view_of(), body.view_of(), delay_sec)
+        if rc == -2 {
+            fail .BindingNotFound { binding: binding.clone() }
+        }
+        if rc < 0 {
+            fail .HostFailure { code: rc }
+        }
+    }
+}
+
+/// Decodes a `WKQ1` queue batch, hands each message as a linear `QueueMessage<Vec<u8>>`
+/// to `handler` (so the compiler enforces explicit `ack` or `retry`), and writes all
+/// dispositions back to the JSPI host in message order.
+pub fn dispatch_queue(
+    batch_bytes: [u8],
+    handler: (str, move workers.QueueMessage<Vec<u8>>) -> workers.QueueDisposition from { handler }
+) needs { Host } {
+    let batch = try {
+        workers.decode_queue_batch(batch_bytes)?
+    } catch {
+        _ => {
+            let empty: Vec<workers.QueueDisposition> = []
+            let out = workers.encode_queue_results(empty.view_of())
+            Host.write_queue_result(out.view_of())
+            return
+        }
+    }
+    let results: Vec<workers.QueueDisposition> = []
+    for raw in batch.messages {
+        let msg = workers.QueueMessage.with_meta<Vec<u8>>(raw.id, raw.timestamp_ms, raw.attempts, raw.body.clone())
+        let disp = handler(batch.queue, move msg)
+        results.push(disp)
+    }
+    let out = workers.encode_queue_results(results.view_of())
+    Host.write_queue_result(out.view_of())
+}

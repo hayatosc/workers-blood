@@ -1,0 +1,16 @@
+/// Freestanding wasm32-unknown-unknown cdylib entry for `queue_fetch`.
+Package {
+    name: "queue_fetch.wasm"
+    src: "src"
+    entry: "queue_fetch.wasm.wb_handle_fetch"
+    caps: []
+    deps: [
+        Dep { name: "queue_fetch", caps: [] }
+        Dep { name: "workers", caps: [] }
+        Dep { name: "workers.host", allow_ffi: true, caps: [] }
+    ]
+    ffi: Ffi {
+        symbols: ["wb_*"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}

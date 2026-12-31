@@ -158,3 +158,55 @@ export function decodeResponse(bytes) {
   const nullBody = status === 204 || status === 205 || status === 304
   return new Response(nullBody ? null : body, { status, headers })
 }
+
+export function decodeRequest(bytes) {
+  const r = new WireReader(bytes)
+  const magic = r.readU32()
+  if (magic !== ABI_MAGIC) {
+    throw new Error(`ABI bad magic: 0x${magic.toString(16)}`)
+  }
+  const kind = r.readU8()
+  if (kind !== ABI_KIND_REQUEST) {
+    throw new Error(`ABI bad kind: ${kind}`)
+  }
+  const method = r.readStr()
+  const url = r.readStr()
+  r.readStr() // path (derived from url)
+  r.readStr() // query (derived from url)
+  const headerCount = r.readU32()
+  const headers = new Headers()
+  for (let i = 0; i < headerCount; i++) {
+    const name = r.readStr()
+    const value = r.readStr()
+    headers.append(name, value)
+  }
+  const body = r.readBytes()
+  if (r.pos !== bytes.byteLength) {
+    throw new Error(`ABI trailing bytes: ${bytes.byteLength - r.pos}`)
+  }
+  const hasBody = method !== 'GET' && method !== 'HEAD' && body.byteLength > 0
+  return new Request(url, { method, headers, body: hasBody ? body : undefined })
+}
+
+export async function encodeResponse(response) {
+  const w = new WireWriter()
+  w.writeU32(ABI_MAGIC)
+  w.writeU8(ABI_KIND_RESPONSE)
+  w.ensure(2)
+  w.view.setUint16(w.pos, response.status & 0xffff, true)
+  w.pos += 2
+
+  const headerPairs = []
+  response.headers.forEach((value, name) => {
+    headerPairs.push([name, value])
+  })
+  w.writeU32(headerPairs.length)
+  for (const [name, value] of headerPairs) {
+    w.writeStr(name)
+    w.writeStr(value)
+  }
+
+  const bodyBuf = response.body ? new Uint8Array(await response.arrayBuffer()) : new Uint8Array(0)
+  w.writeBytes(bodyBuf)
+  return w.finish()
+}

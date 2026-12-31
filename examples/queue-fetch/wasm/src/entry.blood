@@ -1,0 +1,24 @@
+namespace queue_fetch.wasm
+
+@export("wb_handle_fetch")
+pub fn wb_handle_fetch(req_bytes: [u8]) {
+    provide {
+        workers.host.Host,
+        workers.host.KvHost,
+        workers.host.FetcherHost,
+        workers.host.ExecutionContextHost,
+        workers.host.QueueHost,
+    } {
+        workers.host.dispatch_fetch(req_bytes, queue_fetch.handle_fetch)
+    }
+}
+
+@export("wb_handle_queue")
+pub fn wb_handle_queue(batch_bytes: [u8]) {
+    provide {
+        workers.host.Host,
+        workers.host.KvHost,
+    } {
+        workers.host.dispatch_queue(batch_bytes, queue_fetch.handle_queue)
+    }
+}

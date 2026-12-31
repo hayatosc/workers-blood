@@ -1,8 +1,31 @@
-/// Linear Queue message type enforcing explicit ack/retry disposition at compile time.
+/// Linear Queue message type enforcing explicit ack/retry disposition at compile time,
+/// plus a `Queue` producer service and `Queue.Memory` test layer.
 ///
 /// Because `QueueMessage<T>` is `linear`, any handler that forgets to call `ack` or `retry`
 /// (or drops the message on an error path) is rejected with `linear_not_consumed`.
 namespace workers
+
+/// Maximum message delay enforced by Cloudflare Queues (12 hours).
+pub const QUEUE_MAX_DELAY_SEC: u64 = 43200u64
+
+/// Maximum single message payload size enforced by Cloudflare Queues (128 KiB).
+pub const QUEUE_MESSAGE_MAX_BYTES: u64 = 128u64 * 1024u64
+
+pub type QueueDelay = u64 where self <= 43200u64
+
+@derive(Eq, Show)
+pub enum QueueError {
+    MessageTooLarge { size: u64 }
+    InvalidDelay { delay_sec: u64 }
+    BindingNotFound { binding: str }
+    HostFailure { code: i32 }
+}
+
+pub fn validate_queue_message_len(size: u64) fails { QueueError } ensures { _ => size <= QUEUE_MESSAGE_MAX_BYTES } {
+    if size > QUEUE_MESSAGE_MAX_BYTES {
+        fail .MessageTooLarge { size }
+    }
+}
 
 @derive(Copy, Eq, Show)
 pub enum QueueDisposition {
@@ -12,20 +35,62 @@ pub enum QueueDisposition {
 
 pub linear struct QueueMessage<T> {
     pub id: str
+    pub timestamp_ms: u64
+    pub attempts: u32
     pub body: T
     priv _sealed: u8
 }
 
 pub fn QueueMessage.new<T>(id: str, move body: T) -> QueueMessage<T> {
-    QueueMessage { id: id.clone(), body, _sealed: 0u8 }
+    QueueMessage { id: id.clone(), timestamp_ms: 0u64, attempts: 1u32, body, _sealed: 0u8 }
+}
+
+pub fn QueueMessage.with_meta<T>(id: str, timestamp_ms: u64, attempts: u32, move body: T) -> QueueMessage<T> {
+    QueueMessage { id: id.clone(), timestamp_ms, attempts, body, _sealed: 0u8 }
 }
 
 pub fn QueueMessage.ack<T>(move msg: QueueMessage<T>) -> QueueDisposition {
-    let QueueMessage { id: _, body: _, _sealed: _ } = msg
+    let QueueMessage { id: _, timestamp_ms: _, attempts: _, body: _, _sealed: _ } = msg
     .Acked
 }
 
 pub fn QueueMessage.retry<T>(move msg: QueueMessage<T>, delay_sec: u64) -> QueueDisposition {
-    let QueueMessage { id: _, body: _, _sealed: _ } = msg
+    let QueueMessage { id: _, timestamp_ms: _, attempts: _, body: _, _sealed: _ } = msg
     .Retried { delay_sec }
+}
+
+pub service Queue {
+    fn send(binding: str, body: Vec<u8>, delay: Option<QueueDelay>) fails { QueueError }
+}
+
+@derive(Eq, Show)
+pub struct SentQueueMessage {
+    pub binding: str
+    pub body: Vec<u8>
+    pub delay_sec: u64
+}
+
+pub struct MemQueueLog {
+    priv sent: Vec<SentQueueMessage>
+}
+
+pub fn MemQueueLog.new() -> MemQueueLog {
+    MemQueueLog { sent: [] }
+}
+
+pub fn MemQueueLog.messages(log: MemQueueLog) -> Vec<SentQueueMessage> {
+    log.sent.clone()
+}
+
+pub layer Queue.Memory(state: std.sync.Shared<std.sync.Mutex<MemQueueLog>>): Queue {
+    fn send(binding: str, body: Vec<u8>, delay: Option<QueueDelay>) fails { QueueError } {
+        validate_queue_message_len(body.len())?
+        let delay_sec: u64 = match delay {
+            .Some(d) => d,
+            .None => 0u64,
+        }
+        std.sync.Shared.with_mutex(state) { mut log =>
+            log.sent.push(SentQueueMessage { binding: binding.clone(), body: body.clone(), delay_sec })
+        }
+    }
 }

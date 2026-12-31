@@ -1,0 +1,28 @@
+/// JSPI host layer implementing `workers.ExecutionContext` by delegating to native `ctx.waitUntil`.
+namespace workers.host
+
+pub layer ExecutionContextHost: workers.ExecutionContext needs { Host } {
+    fn wait_until(task: workers.BackgroundTask) fails { workers.CtxError } {
+        workers.validate_background_task(task)?
+        match task {
+            .Fetch { request } => {
+                let encoded = workers.encode_request(request)
+                Host.ctx_wait_until_fetch(encoded.view_of())
+            }
+            .KvPut { binding, key, value, ttl } => {
+                let ns = std.bytes.of_str(binding)
+                let k = std.bytes.of_str(key.as_str())
+                let ttl_sec: u64 = match ttl {
+                    .Some(t) => t,
+                    .None => 0u64,
+                }
+                Host.ctx_wait_until_kv_put(ns.view_of(), k.view_of(), value.view_of(), ttl_sec)
+            }
+            .KvDelete { binding, key } => {
+                let ns = std.bytes.of_str(binding)
+                let k = std.bytes.of_str(key.as_str())
+                Host.ctx_wait_until_kv_delete(ns.view_of(), k.view_of())
+            }
+        }
+    }
+}

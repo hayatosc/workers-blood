@@ -1,0 +1,11 @@
+/// Pure Blood example combining outbound `Fetcher`, `ExecutionContext.wait_until`,
+/// `Queue` producer, and linear `QueueMessage` consumer.
+Package {
+    name: "queue_fetch"
+    src: "src"
+    caps: []
+    test_caps: [.Clock, .Stdio]
+    deps: [
+        Dep { name: "workers", caps: [] }
+    ]
+}

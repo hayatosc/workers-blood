@@ -7,6 +7,8 @@ Workspace {
         "examples/http-api/wasm"
         "examples/d1-todos"
         "examples/d1-todos/wasm"
+        "examples/queue-fetch"
+        "examples/queue-fetch/wasm"
     ]
     toolchain: "0.0.28"
     grants: [

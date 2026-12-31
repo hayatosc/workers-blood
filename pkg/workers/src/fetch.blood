@@ -1,0 +1,68 @@
+/// Outbound HTTP fetch service with URL validation and a pure in-memory test layer.
+namespace workers
+
+@derive(Eq, Show)
+pub enum FetchError {
+    InvalidUrl { url: str }
+    NetworkError { message: str }
+    BadWire { reason: str }
+    HostFailure { code: i32 }
+}
+
+pub fn validate_fetch_url(url: str) fails { FetchError } {
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        fail .InvalidUrl { url: url.clone() }
+    }
+    if url.len() <= 8 {
+        fail .InvalidUrl { url: url.clone() }
+    }
+}
+
+pub service Fetcher {
+    fn fetch(req: Request) -> Response fails { FetchError }
+}
+
+pub fn fetch_get(url: str) -> Response needs { Fetcher } fails { FetchError } {
+    validate_fetch_url(url)?
+    let req = Request {
+        method: .Get,
+        url: url.clone(),
+        path: "/",
+        query: "",
+        headers: Headers.new(),
+        body: [],
+    }
+    Fetcher.fetch(req)?
+}
+
+pub fn fetch_post(url: str, body: Vec<u8>, content_type: str) -> Response needs { Fetcher } fails { FetchError } {
+    validate_fetch_url(url)?
+    let headers = Headers.new()
+    headers.set("content-type", content_type)
+    let req = Request {
+        method: .Post,
+        url: url.clone(),
+        path: "/",
+        query: "",
+        headers,
+        body: body.clone(),
+    }
+    Fetcher.fetch(req)?
+}
+
+/// Pure in-memory `Fetcher` keyed by `"<METHOD> <URL>"` with fallback to `"<URL>"`.
+pub layer Fetcher.Memory(routes: Map<str, Response>): Fetcher {
+    fn fetch(req: Request) -> Response fails { FetchError } {
+        validate_fetch_url(req.url)?
+        let keyed = Method.as_str(req.method)
+        keyed.push(" ")
+        keyed.push(req.url)
+        match routes.lookup(keyed) {
+            .Some(resp) => resp,
+            .None => match routes.lookup(req.url) {
+                .Some(resp) => resp,
+                .None => Response.not_found("stub fetch route not found: $keyed"),
+            },
+        }
+    }
+}

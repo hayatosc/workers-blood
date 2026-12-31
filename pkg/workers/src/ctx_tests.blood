@@ -1,0 +1,59 @@
+namespace workers
+
+test "ExecutionContext.Memory validates, queues, and runs background tasks" {
+    let log = std.sync.Shared.new_mutex<MemCtxLog>(MemCtxLog.new())
+    let routes = Map.new<str, Response>()
+    routes.insert("GET https://audit.example.com/ping", Response.ok_text("pong"))
+
+    provide { std.sys.Clock.Test, Kv.Memory, Fetcher.Memory(routes), ExecutionContext.Memory(log) } {
+        let k = match (try KvKey.parse("audit:1")) {
+            .Ok(v) => v,
+            .Err(_) => {
+                std.sync.Shared.release_mutex(move log)
+                assert false
+                return
+            }
+        }
+        assert (try ExecutionContext.wait_until(.KvPut {
+            binding: "KV",
+            key: k.clone(),
+            value: std.bytes.of_str("logged"),
+            ttl: .None,
+        })).is_ok()
+        assert (try ExecutionContext.wait_until(.Fetch {
+            request: Request {
+                method: .Get,
+                url: "https://audit.example.com/ping",
+                path: "/ping",
+                query: "",
+                headers: Headers.new(),
+                body: [],
+            },
+        })).is_ok()
+
+        // Invalid fetch URL is rejected before enqueuing.
+        let bad_res = try ExecutionContext.wait_until(.Fetch {
+            request: Request {
+                method: .Get,
+                url: "ftp://invalid.example.com",
+                path: "/",
+                query: "",
+                headers: Headers.new(),
+                body: [],
+            },
+        })
+        assert bad_res.is_err()
+
+        let pending = std.sync.Shared.with_mutex(log) { mut l =>
+            assert l.pending_count() == 2
+            l.drain()
+        }
+        assert pending.len() == 2
+        assert (try kv_get_text("KV", k)) == .Ok(.None)
+
+        let ran: Option<()> = try run_background_tasks(pending)
+        assert ran.is_some()
+        assert (try kv_get_text("KV", k)) == .Ok(.Some("logged"))
+    }
+    std.sync.Shared.release_mutex(move log)
+}

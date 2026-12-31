@@ -1,0 +1,83 @@
+namespace queue_fetch
+
+fn make_req(method: workers.Method, path: str, query: str, body: str) -> workers.Request {
+    let url = "https://worker.example.com"
+    url.push(path)
+    if !query.is_empty() {
+        url.push("?")
+        url.push(query)
+    }
+    workers.Request {
+        method: method.clone(),
+        url,
+        path: path.clone(),
+        query: query.clone(),
+        headers: workers.Headers.new(),
+        body: std.bytes.of_str(body),
+    }
+}
+
+test "handle_fetch proxies upstream, schedules waitUntil, and enqueues jobs" {
+    let routes = Map.new<str, workers.Response>()
+    routes.insert("GET https://upstream.example.com/hello", workers.Response.ok_text("from-upstream"))
+    let ctx_log = std.sync.Shared.new_mutex<workers.MemCtxLog>(workers.MemCtxLog.new())
+    let queue_log = std.sync.Shared.new_mutex<workers.MemQueueLog>(workers.MemQueueLog.new())
+
+    provide {
+        std.sys.Clock.Test,
+        workers.Kv.Memory,
+        workers.Fetcher.Memory(routes),
+        workers.ExecutionContext.Memory(ctx_log),
+        workers.Queue.Memory(queue_log),
+    } {
+        let health = handle_fetch(make_req(.Get, "/health", "", ""))
+        assert health.status == 200u16
+
+        let proxied = handle_fetch(make_req(.Get, "/proxy", "url=https://upstream.example.com/hello", ""))
+        assert proxied.status == 200u16
+        assert (try std.text.from_utf8(proxied.body)) == .Ok("from-upstream")
+
+        let audit = handle_fetch(make_req(.Post, "/audit/evt1", "", "payload-1"))
+        assert audit.status == 202u16
+
+        let enq = handle_fetch(make_req(.Post, "/enqueue", "", "job-payload"))
+        assert enq.status == 202u16
+
+        let pending = std.sync.Shared.with_mutex(ctx_log) { mut l => l.drain() }
+        assert pending.len() == 1
+        let ran: Option<()> = try workers.run_background_tasks(pending)
+        assert ran.is_some()
+
+        let k = match (try workers.KvKey.parse("evt1")) {
+            .Ok(v) => v,
+            .Err(_) => {
+                assert false
+                return
+            }
+        }
+        assert (try workers.kv_get_text("KV", k)) == .Ok(.Some("payload-1"))
+    }
+
+    let sent = std.sync.Shared.with_mutex(queue_log) { l => l.messages() }
+    std.sync.Shared.release_mutex(move ctx_log)
+    std.sync.Shared.release_mutex(move queue_log)
+    assert sent.len() == 1
+    assert sent[0].binding == "JOBS"
+    assert (try std.text.from_utf8(sent[0].body)) == .Ok("job-payload")
+}
+
+test "handle_queue acks normal messages into KV and retries retry: messages" {
+    provide { std.sys.Clock.Test, workers.Kv.Memory } {
+        let m1 = workers.QueueMessage.new<Vec<u8>>("id-ok", std.bytes.of_str("process-me"))
+        assert handle_queue("jobs", move m1) == .Acked
+
+        let m2 = workers.QueueMessage.new<Vec<u8>>("id-retry", std.bytes.of_str("retry:transient"))
+        assert handle_queue("jobs", move m2) == .Retried { delay_sec: 10u64 }
+
+        let k = workers.KvKey.parse("q:id-ok")?
+        assert workers.kv_get_text("KV", k)? == .Some("process-me")
+
+        let k2 = workers.KvKey.parse("q:id-retry")?
+        assert workers.kv_get_text("KV", k2)? == .None
+    }
+}

@@ -1,0 +1,88 @@
+/// Cloudflare Workers `ExecutionContext.waitUntil` service using declarative background tasks.
+///
+/// Modeling background work as `BackgroundTask` keeps `pkg/workers` pure (`caps: []`) and lets
+/// the JSPI host pass native promises directly to `ctx.waitUntil(...)` without pinning the Wasm
+/// instance after `fetch()` returns its response.
+namespace workers
+
+@derive(Eq, Show)
+pub enum CtxError {
+    InvalidTask { reason: str }
+}
+
+pub enum BackgroundTask {
+    Fetch { request: Request }
+    KvPut { binding: str, key: KvKey, value: Vec<u8>, ttl: Option<KvTtl> }
+    KvDelete { binding: str, key: KvKey }
+}
+
+pub fn validate_background_task(task: BackgroundTask) fails { CtxError } {
+    match task {
+        .Fetch { request } => {
+            try {
+                validate_fetch_url(request.url)?
+            } catch {
+                FetchError.InvalidUrl { url } => fail .InvalidTask { reason: "invalid fetch url: $url" },
+                FetchError.NetworkError { .. } | FetchError.BadWire { .. } | FetchError.HostFailure { .. } => fail .InvalidTask { reason: "invalid fetch task" },
+            }
+        }
+        .KvPut { value, .. } => {
+            try {
+                validate_kv_value_len(value.len())?
+            } catch {
+                KvError.ValueTooLarge { size } => fail .InvalidTask { reason: "kv value exceeds limit: $size" },
+                KvError.InvalidKey { .. } | KvError.InvalidTtl { .. } | KvError.BindingNotFound { .. } | KvError.HostFailure { .. } | KvError.MalformedUtf8 => fail .InvalidTask { reason: "invalid kv put task" },
+            }
+        }
+        .KvDelete { .. } => (),
+    }
+}
+
+pub service ExecutionContext {
+    fn wait_until(task: BackgroundTask) fails { CtxError }
+}
+
+pub struct MemCtxLog {
+    priv tasks: Vec<BackgroundTask>
+}
+
+pub fn MemCtxLog.new() -> MemCtxLog {
+    MemCtxLog { tasks: [] }
+}
+
+pub fn MemCtxLog.pending_count(log: MemCtxLog) -> u64 {
+    log.tasks.len()
+}
+
+pub fn MemCtxLog.drain(mut log: MemCtxLog) -> Vec<BackgroundTask> {
+    let out: Vec<BackgroundTask> = log.tasks.clone()
+    log.tasks = []
+    out
+}
+
+/// Pure in-memory `ExecutionContext` layer that validates and records tasks for test assertions.
+pub layer ExecutionContext.Memory(state: std.sync.Shared<std.sync.Mutex<MemCtxLog>>): ExecutionContext {
+    fn wait_until(task: BackgroundTask) fails { CtxError } {
+        validate_background_task(task)?
+        std.sync.Shared.with_mutex(state) { mut log =>
+            log.tasks.push(task.clone())
+        }
+    }
+}
+
+/// Executes drained background tasks against active `Kv` and `Fetcher` layers in tests.
+pub fn run_background_tasks(tasks: Vec<BackgroundTask>) needs { Kv, Fetcher } fails { KvError, FetchError } {
+    for task in tasks {
+        match task {
+            .Fetch { request } => {
+                let _ = Fetcher.fetch(request)?
+            }
+            .KvPut { binding, key, value, ttl } => {
+                Kv.put(binding, key, value, ttl)?
+            }
+            .KvDelete { binding, key } => {
+                Kv.delete(binding, key)?
+            }
+        }
+    }
+}

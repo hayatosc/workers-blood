@@ -69,6 +69,12 @@ fn read_u32_le(data: [u8], mut r: WireReader) -> u32 fails { AbiError } requires
     b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32)
 }
 
+fn read_u64_le(data: [u8], mut r: WireReader) -> u64 fails { AbiError } requires r.pos <= data.len() ensures { _ => r.pos <= data.len() } {
+    let lo = read_u32_le(data, mut r)?.to_u64()
+    let hi = read_u32_le(data, mut r)?.to_u64()
+    lo | (hi << 32u64)
+}
+
 fn read_bytes(data: [u8], mut r: WireReader) -> Vec<u8> fails { AbiError } requires r.pos <= data.len() ensures { _ => r.pos <= data.len() } {
     let n = read_u32_le(data, mut r)?.to_u64()
     if n > data.len() - r.pos {
@@ -87,6 +93,11 @@ fn read_str(data: [u8], mut r: WireReader) -> str fails { AbiError } {
     } catch {
         Malformed { at } => fail .InvalidUtf8 { offset: start + 4 + at }
     }
+}
+
+fn write_u64_le(mut buf: std.bytes.Bytes, v: u64) {
+    buf.push_u32_le((v & 0xFFFF_FFFFu64).to_u32())
+    buf.push_u32_le(((v >> 32u64) & 0xFFFF_FFFFu64).to_u32())
 }
 
 fn write_bytes(mut buf: std.bytes.Bytes, bytes: [u8]) {

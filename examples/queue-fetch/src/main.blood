@@ -1,0 +1,91 @@
+namespace queue_fetch
+
+fn status_accepted() -> workers.StatusCode {
+    match workers.StatusCode.check(202u16) {
+        .Some(s) => s,
+        .None => workers.status_ok(),
+    }
+}
+
+fn status_bad_gateway() -> workers.StatusCode {
+    match workers.StatusCode.check(502u16) {
+        .Some(s) => s,
+        .None => workers.status_internal_error(),
+    }
+}
+
+pub fn handle_fetch(req: workers.Request) -> workers.Response needs { workers.Kv, workers.Fetcher, workers.ExecutionContext, workers.Queue } {
+    if req.path == "/health" {
+        return workers.Response.ok_text("ok")
+    }
+
+    if req.method == .Get && req.path == "/proxy" {
+        let url = match req.query_param("url") {
+            .Some(u) => u,
+            .None => return workers.Response.bad_request("missing url query param"),
+        }
+        return try {
+            workers.fetch_get(url)?
+        } catch {
+            workers.FetchError.InvalidUrl { url: bad } => workers.Response.bad_request("invalid url: $bad"),
+            workers.FetchError.NetworkError { message } => workers.Response.text(status_bad_gateway(), "upstream error: $message"),
+            workers.FetchError.BadWire { reason } => workers.Response.text(status_bad_gateway(), "bad upstream wire: $reason"),
+            workers.FetchError.HostFailure { code } => workers.Response.text(status_bad_gateway(), "host failure: $code"),
+        }
+    }
+
+    if req.method == .Post && req.path.starts_with("/audit/") {
+        let key_str = req.path[7..req.path.len()].clone()
+        let key = try {
+            workers.KvKey.parse(key_str)?
+        } catch {
+            workers.KvError.InvalidKey { reason } => return workers.Response.bad_request(reason),
+            workers.KvError.InvalidTtl { .. } | workers.KvError.ValueTooLarge { .. } | workers.KvError.BindingNotFound { .. } | workers.KvError.HostFailure { .. } | workers.KvError.MalformedUtf8 => return workers.Response.bad_request("invalid key"),
+        }
+        return try {
+            workers.ExecutionContext.wait_until(.KvPut {
+                binding: "KV",
+                key,
+                value: req.body.clone(),
+                ttl: .None,
+            })?
+            workers.Response.text(status_accepted(), "queued")
+        } catch {
+            workers.CtxError.InvalidTask { reason } => workers.Response.bad_request(reason),
+        }
+    }
+
+    if req.method == .Post && req.path == "/enqueue" {
+        return try {
+            workers.Queue.send("JOBS", req.body.clone(), .None)?
+            workers.Response.text(status_accepted(), "enqueued")
+        } catch {
+            workers.QueueError.MessageTooLarge { size } => workers.Response.bad_request("message too large: $size"),
+            workers.QueueError.InvalidDelay { delay_sec } => workers.Response.bad_request("invalid delay: $delay_sec"),
+            workers.QueueError.BindingNotFound { binding } => workers.Response.internal_error("missing binding: $binding"),
+            workers.QueueError.HostFailure { code } => workers.Response.internal_error("queue error: $code"),
+        }
+    }
+
+    workers.Response.not_found("not found")
+}
+
+/// Linear queue consumer: every `QueueMessage<Vec<u8>>` must be explicitly acked or retried.
+pub fn handle_queue(_queue: str, move msg: workers.QueueMessage<Vec<u8>>) -> workers.QueueDisposition needs { workers.Kv } {
+    let text = match (try std.text.from_utf8_slice(msg.body.view_of())) {
+        .Ok(s) => s,
+        .Err(_) => return workers.QueueMessage.ack(move msg),
+    }
+    if text.starts_with("retry:") {
+        return workers.QueueMessage.retry(move msg, 10u64)
+    }
+    let key_str = "q:"
+    key_str.push(msg.id)
+    match (try workers.KvKey.parse(key_str)) {
+        .Ok(k) => {
+            let _ = try workers.Kv.put("KV", k, msg.body.clone(), .None)
+        }
+        .Err(_) => (),
+    }
+    workers.QueueMessage.ack(move msg)
+}
