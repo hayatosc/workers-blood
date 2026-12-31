@@ -88,6 +88,40 @@ test "WKD1 rows response round-trips under property testing" (seed: u64) {
     }
 }
 
+test "WKD1 field boundaries distinguish truncated values, malformed text and raw blobs" (seed: u64, mut t: std.Tape) {
+    let payload = if t.bool() { std.bytes.of_str(t.utf8(96)) } else { t.bytes(96) }
+    let n = match t.pick(4) {
+        0 => payload.len(),
+        1 => payload.len() + 1u64,
+        2 => std.u32.MAX.to_u64(),
+        _ => t.pick(payload.len() + 1u64),
+    }
+    let frame = std.bytes.Bytes.new()
+    frame.push_byte(0u8)
+    frame.push_u32_le(1u32)
+    frame.push_u32_le(1u32)
+    frame.push_str("v")
+    frame.push_u32_le(1u32)
+    let blob = t.bool()
+    frame.push_byte(if blob { 5u8 } else { 4u8 })
+    frame.push_u32_le(n.to_u32())
+    frame.push_bytes(payload.view_of())
+    let kind: sql.BatchKind = if seed % 2u64 == 0u64 { .Query } else { .Returning }
+    let result = try decode_d1_response(kind, frame.view_of())
+    if n > payload.len() {
+        assert result.err() == .Some(.Internal)
+    } else if !blob && !std.bytes.is_valid_utf8(payload.view_of()[0..n]) {
+        assert result.err() == .Some(.Decode)
+    } else if n < payload.len() {
+        assert result.err() == .Some(.Internal)
+    } else {
+        let .Ok(.Rows { rows }) = result else { assert false; return }
+        let expected: sql.Val = if blob { .Bytes(payload) } else { .Text(std.text.from_utf8(payload)?) }
+        assert rows.columns == ["v"]
+        assert rows.items == [sql.Record { vals: [expected] }]
+    }
+}
+
 test "WKD1 exec response and error codes decode accurately" {
     let ok = encode_d1_exec_response(7i64)
     let got = decode_d1_response(.Exec, ok.view_of())?

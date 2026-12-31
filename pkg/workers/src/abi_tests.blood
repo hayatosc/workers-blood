@@ -140,6 +140,50 @@ test "WKB1 rejects trailing data before copying a large body" {
     assert rejects_trailing_http_body(response.view_of(), false)
 }
 
+test "WKB1 body boundaries report exact length, payload and trailing offsets" (seed: u64, mut t: std.Tape) {
+    let headers = draw_abi_headers(mut t)
+    let body = t.bytes(320)
+    let request = seed % 2u64 == 0u64
+    let frame = if request {
+        encode_request(Request { method: .Post, url: "https://app/x", path: "/x", query: "", headers, body: body.clone() })
+    } else {
+        let response = Response.new(status_ok(), headers, body.clone())
+        response.status_text = t.utf8(32)
+        encode_response(response)
+    }
+    let start = frame.len() - body.len()
+    let declared = match t.pick(5) {
+        0 => body.len(),
+        1 => 0u64,
+        2 => std.u32.MAX.to_u64(),
+        3 => body.len() + 1u64,
+        _ => t.pick(321),
+    }
+    for i in 0u64..4u64 {
+        frame[start - 4u64 + i] = ((declared >> (8u64 * i)) & 255u64).to_u8()
+    }
+    let end = match t.pick(3) {
+        0 => frame.len(),
+        1 => start - 4u64 + t.pick(4),
+        _ => start + t.pick(body.len() + 1u64),
+    }
+    let data = frame.view_of()[0..end]
+    let result = if request {
+        (try decode_request(data)).map { move req => req.body }
+    } else {
+        (try decode_response(data)).map { move response => response.body }
+    }
+    if end < start {
+        assert result.err() == .Some(.Truncated { offset: start - 4u64, needed: 4u64 })
+    } else if declared > end - start {
+        assert result.err() == .Some(.Truncated { offset: start, needed: declared })
+    } else if declared < end - start {
+        assert result.err() == .Some(.TrailingBytes { remaining: end - start - declared })
+    } else {
+        assert result.ok() == .Some(body.view_of()[0..declared].to_vec())
+    }
+}
+
 test "abi rejects bad magic, bad status, and truncated frames" {
     let bad_magic: Vec<u8> = [0x00u8, 0x00u8, 0x00u8, 0x00u8, 1u8]
     let r1 = try decode_request(bad_magic.view_of())
@@ -151,14 +195,12 @@ test "abi rejects bad magic, bad status, and truncated frames" {
     let r2 = try decode_response(trunc.view_of())
     assert r2.is_err()
 
-    // Patch status bytes (offset 5..7) to 99 (outside 100..=599).
     let bad_status = enc.clone()
     bad_status[5] = 99u8
     bad_status[6] = 0u8
     let r3 = try decode_response(bad_status.view_of())
     assert r3.is_err()
 
-    // Trailing garbage byte must be rejected.
     let trailing = enc.clone()
     trailing.push(0x42u8)
     let r4 = try decode_response(trailing.view_of())

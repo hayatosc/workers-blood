@@ -385,6 +385,47 @@ test "WKQ1 retry checks detect the old limit and a narrowed counter" {
     ])
 }
 
+test "WKQ1 result boundaries preserve the first incomplete or invalid disposition" (seed: u64, mut t: std.Tape) {
+    let index = t.pick(8)
+    let tag = if t.bool() { (seed % 2u64).to_u8() } else { t.pick(4).to_u8() }
+    let seconds = match t.pick(6) {
+        0 => 0u64,
+        1 => 86_400u64,
+        2 => 86_401u64,
+        3 => 4_294_967_296u64 + t.pick(86_401),
+        4 => std.u64.MAX,
+        _ => t.pick(86_401),
+    }
+    let frame = std.bytes.Bytes.new()
+    frame.push_str("WKQ1")
+    frame.push_byte(2u8)
+    frame.push_u32_le((index + 1u64).to_u32())
+    for _i in 0u64..index {
+        frame.push_byte(0u8)
+        frame.push_u64_le(0u64)
+    }
+    let offset = frame.len()
+    frame.push_byte(tag)
+    frame.push_u64_le(seconds)
+    let n = if t.bool() { 9u64 } else { t.pick(10) }
+    let data = frame.view_of()[0..(offset + n)]
+    let result = try decode_queue_results(data)
+    if n == 0u64 {
+        assert result.err() == .Some(.Truncated { offset, needed: 1 })
+    } else if n < 9u64 {
+        let word = if n < 5u64 { offset + 1u64 } else { offset + 5u64 }
+        assert result.err() == .Some(.Truncated { offset: word, needed: 4 })
+    } else if tag > 1u8 {
+        assert result.err() == .Some(.BadKind { got: tag })
+    } else if seconds > 86_400u64 || (tag == 0u8 && seconds > 0u64) {
+        assert result.err() == .Some(.BadQueueDelay { delay_sec: seconds })
+    } else {
+        let .Ok(actions) = result else { assert false; return }
+        assert actions.len() == index + 1u64
+        assert std.bytes.eq(encode_queue_results(actions.view_of()).view_of(), data)
+    }
+}
+
 test "WKQ1 rejects retries over 24 hours and nonzero acknowledgement delays" {
     let wire = encode_queue_results([.Retried { delay_sec: 86400u64 }])
     assert (try decode_queue_results(wire.view_of())).is_ok()
