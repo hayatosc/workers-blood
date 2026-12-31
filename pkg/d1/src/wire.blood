@@ -38,8 +38,8 @@ fn push_bytes(mut buf: std.bytes.Bytes, bytes: [u8]) {
 }
 
 fn push_str(mut buf: std.bytes.Bytes, s: str) {
-    let b = std.bytes.of_str(s)
-    push_bytes(mut buf, b.view_of())
+    buf.push_u32_le(s.len().to_u32())
+    buf.push_str(s)
 }
 
 fn push_val(mut buf: std.bytes.Bytes, v: sql.Val) fails { sql.Error } {
@@ -141,91 +141,74 @@ pub fn encode_d1_exec_response(changes: i64) -> Vec<u8> {
     std.bytes.Bytes.into_vec(move buf)
 }
 
-@derive(Copy)
-struct D1Reader {
-    pos: u64
+fn read_u8(mut r: std.bytes.Reader) -> u8 fails { sql.Error } {
+    let .Some(n) = r.u8() else { fail .Internal }
+    n
 }
 
-fn read_u8(data: [u8], mut r: D1Reader) -> u8 fails { sql.Error } requires r.pos <= data.len() ensures { _ => r.pos <= data.len() } {
-    if r.pos + 1 > data.len() { fail .Internal }
-    let b = data[r.pos]
-    r.pos += 1
-    b
+fn read_u32_le(mut r: std.bytes.Reader) -> u32 fails { sql.Error } {
+    let .Some(n) = r.u32_le() else { fail .Internal }
+    n
 }
 
-fn read_u32_le(data: [u8], mut r: D1Reader) -> u32 fails { sql.Error } requires r.pos <= data.len() ensures { _ => r.pos <= data.len() } {
-    if r.pos + 4 > data.len() { fail .Internal }
-    let b0 = data[r.pos].to_u32()
-    let b1 = data[r.pos + 1].to_u32()
-    let b2 = data[r.pos + 2].to_u32()
-    let b3 = data[r.pos + 3].to_u32()
-    r.pos += 4
-    b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32)
+fn read_u64_le(mut r: std.bytes.Reader) -> u64 fails { sql.Error } {
+    let .Some(n) = r.u64_le() else { fail .Internal }
+    n
 }
 
-fn read_u64_le(data: [u8], mut r: D1Reader) -> u64 fails { sql.Error } requires r.pos <= data.len() ensures { _ => r.pos <= data.len() } {
-    let lo = read_u32_le(data, mut r)?.to_u64()
-    let hi = read_u32_le(data, mut r)?.to_u64()
-    lo | (hi << 32u64)
+fn read_bytes(mut r: std.bytes.Reader) -> [u8] fails { sql.Error } {
+    let n = read_u32_le(mut r)?.to_u64()
+    let .Some(bytes) = r.take(n) else { fail .Internal }
+    bytes
 }
 
-fn read_bytes(data: [u8], mut r: D1Reader) -> Vec<u8> fails { sql.Error } requires r.pos <= data.len() ensures { _ => r.pos <= data.len() } {
-    let n = read_u32_le(data, mut r)?.to_u64()
-    if n > data.len() - r.pos { fail .Internal }
-    let out = data[r.pos..(r.pos + n)].to_vec()
-    r.pos += n
-    out
-}
-
-fn read_str(data: [u8], mut r: D1Reader) -> str fails { sql.Error } requires r.pos <= data.len() ensures { _ => r.pos <= data.len() } {
-    let bytes = read_bytes(data, mut r)?
-    try {
-        std.text.from_utf8(bytes)?
-    } catch {
+fn read_str(mut r: std.bytes.Reader) -> str fails { sql.Error } {
+    let bytes = read_bytes(mut r)?
+    std.text.from_utf8_slice(bytes) catch {
         Malformed { .. } => fail .Decode
     }
 }
 
-fn read_val(data: [u8], mut r: D1Reader) -> sql.Val fails { sql.Error } requires r.pos <= data.len() ensures { _ => r.pos <= data.len() } {
-    let tag = read_u8(data, mut r)?
+fn read_val(mut r: std.bytes.Reader) -> sql.Val fails { sql.Error } {
+    let tag = read_u8(mut r)?
     match tag {
         0u8 => .Null,
-        1u8 => match read_u8(data, mut r)? {
+        1u8 => match read_u8(mut r)? {
             0u8 => .Bool(false),
             1u8 => .Bool(true),
             _ => fail .Decode,
         },
-        2u8 => .Int(read_u64_le(data, mut r)?.to_i64()),
+        2u8 => .Int(read_u64_le(mut r)?.to_i64()),
         3u8 => {
-            let value = std.f64.from_bits(read_u64_le(data, mut r)?)
+            let value = std.f64.from_bits(read_u64_le(mut r)?)
             if !std.f64.is_finite(value) { fail .Decode }
             .Real(value)
         }
-        4u8 => .Text(read_str(data, mut r)?),
-        5u8 => .Bytes(read_bytes(data, mut r)?),
+        4u8 => .Text(read_str(mut r)?),
+        5u8 => .Bytes(read_bytes(mut r)?.to_vec()),
         _ => fail .Decode,
     }
 }
 
-fn read_optional_i64(data: [u8], mut r: D1Reader) -> Option<i64> fails { sql.Error } requires r.pos <= data.len() ensures { _ => r.pos <= data.len() } {
-    match read_u8(data, mut r)? {
+fn read_optional_i64(mut r: std.bytes.Reader) -> Option<i64> fails { sql.Error } {
+    match read_u8(mut r)? {
         0u8 => .None,
-        1u8 => .Some(read_u64_le(data, mut r)?.to_i64()),
+        1u8 => .Some(read_u64_le(mut r)?.to_i64()),
         _ => fail .Decode,
     }
 }
 
-fn read_exec_result(data: [u8], mut r: D1Reader) -> ExecResult fails { sql.Error } requires r.pos <= data.len() ensures { _ => r.pos <= data.len() } {
-    let changes = read_optional_i64(data, mut r)?
-    let last_insert_id = read_optional_i64(data, mut r)?
+fn read_exec_result(mut r: std.bytes.Reader) -> ExecResult fails { sql.Error } {
+    let changes = read_optional_i64(mut r)?
+    let last_insert_id = read_optional_i64(mut r)?
     ExecResult { changes, last_insert_id }
 }
 
-fn response_reader(data: [u8]) -> D1Reader fails { sql.Error } ensures { r => r.pos <= data.len() } {
-    let r = D1Reader { pos: 0u64 }
-    let status = read_u8(data, mut r)?
+fn response_reader(data: [u8]) -> std.bytes.Reader fails { sql.Error } {
+    let r = std.bytes.Reader.new(data)
+    let status = read_u8(mut r)?
     if status != D1_ERR_OK {
-        if r.pos != data.len() { fail .Decode }
+        if !r.is_empty() { fail .Decode }
         fail map_d1_error(status)
     }
     r
@@ -233,20 +216,20 @@ fn response_reader(data: [u8]) -> D1Reader fails { sql.Error } ensures { r => r.
 
 fn decode_d1_exec_result(data: [u8]) -> ExecResult fails { sql.Error } {
     let r = response_reader(data)?
-    let result = read_exec_result(data, mut r)?
-    if r.pos != data.len() { fail .Internal }
+    let result = read_exec_result(mut r)?
+    if !r.is_empty() { fail .Internal }
     result
 }
 
 fn decode_d1_batch(data: [u8], expected: u64) -> Vec<ExecResult> fails { sql.Error } {
     let r = response_reader(data)?
-    let count = read_u32_le(data, mut r)?.to_u64()
-    if count != expected || count > (data.len() - r.pos) / 2u64 { fail .Internal }
+    let count = read_u32_le(mut r)?.to_u64()
+    if count != expected || count > r.remaining() / 2u64 { fail .Internal }
     let results = Vec.with_capacity<ExecResult>(count)
     for _i in 0u64..count {
-        results.push(read_exec_result(data, mut r)?)
+        results.push(read_exec_result(mut r)?)
     }
-    if r.pos != data.len() { fail .Internal }
+    if !r.is_empty() { fail .Internal }
     results
 }
 
@@ -254,28 +237,28 @@ pub fn decode_d1_response(kind: sql.BatchKind, data: [u8]) -> sql.BatchOut fails
     let r = response_reader(data)?
     match kind {
         .Exec => {
-            let changes = read_u64_le(data, mut r)?.to_i64()
-            if r.pos != data.len() { fail .Internal }
+            let changes = read_u64_le(mut r)?.to_i64()
+            if !r.is_empty() { fail .Internal }
             .Exec { changes }
         }
         .Query | .Returning => {
-            let col_count = read_u32_le(data, mut r)?.to_u64()
-            if col_count + 1u64 > (data.len() - r.pos) / 4u64 { fail .Decode }
+            let col_count = read_u32_le(mut r)?.to_u64()
+            if col_count + 1u64 > r.remaining() / 4u64 { fail .Decode }
             let columns: Vec<str> = Vec.with_capacity<str>(col_count)
             for _c in 0u64..col_count {
-                columns.push(read_str(data, mut r)?)
+                columns.push(read_str(mut r)?)
             }
-            let row_count = read_u32_le(data, mut r)?.to_u64()
-            if row_count > 0u64 && (col_count == 0u64 || row_count > (data.len() - r.pos) / col_count) { fail .Decode }
+            let row_count = read_u32_le(mut r)?.to_u64()
+            if row_count > 0u64 && (col_count == 0u64 || row_count > r.remaining() / col_count) { fail .Decode }
             let items: Vec<sql.Record> = Vec.with_capacity<sql.Record>(row_count)
             for _row in 0u64..row_count {
                 let vals: Vec<sql.Val> = Vec.with_capacity<sql.Val>(col_count)
                 for _c in 0u64..col_count {
-                    vals.push(read_val(data, mut r)?)
+                    vals.push(read_val(mut r)?)
                 }
                 items.push(sql.Record { vals })
             }
-            if r.pos != data.len() { fail .Internal }
+            if !r.is_empty() { fail .Internal }
             .Rows { rows: sql.Rows { columns, items } }
         }
     }

@@ -30,9 +30,34 @@ fn draw_sql_val(mut t: std.Tape) -> sql.Val {
         1 => .Bool(t.bool()),
         2 => .Int(t.int_span(-1_000_000, 1_000_000)),
         3 => .Real(1.5),
-        4 => .Text(t.ascii(24)),
+        4 => .Text("雪${t.ascii(24)}"),
         _ => .Bytes(t.bytes(24)),
     }
+}
+
+@budget(max_heap_allocs: 0)
+fn write_d1_text(mut buf: std.bytes.Bytes, value: str) {
+    push_str(mut buf, value)
+}
+
+@budget(max_heap_allocs: 1)
+fn read_d1_text(data: [u8]) -> str fails { sql.Error } {
+    let r = std.bytes.Reader.new(data)
+    read_str(mut r)?
+}
+
+test "WKD1 writes text into reserved space and allocates only the decoded string" {
+    let value = std.text.repeat("雪", 1024u64)
+    let buf = std.bytes.Bytes.with_capacity(value.len() + 4u64)
+    write_d1_text(mut buf, value)
+    assert read_d1_text(buf.view_of())? == value
+}
+
+test "WKD1 distinguishes malformed text from an incomplete field" {
+    let malformed: [u8; 6] = [2u8, 0, 0, 0, 0xe9, 0x9b]
+    let truncated: [u8; 6] = [3u8, 0, 0, 0, 0xe9, 0x9b]
+    assert (try read_d1_text(malformed)).err() == .Some(sql.Error.Decode)
+    assert (try read_d1_text(truncated)).err() == .Some(sql.Error.Internal)
 }
 
 test "WKD1 rows response round-trips under property testing" (seed: u64) {
@@ -53,6 +78,8 @@ test "WKD1 rows response round-trips under property testing" (seed: u64) {
         }
         let rows = sql.Rows { columns: cols.clone(), items: items.clone() }
         let .Ok(encoded) = (try encode_d1_rows_response(rows)) else { return false }
+        let end = t.pick(encoded.len())
+        if (try decode_d1_response(.Returning, encoded.view_of()[0..end])).is_ok() { return false }
         let .Ok(decoded) = (try decode_d1_response(.Query, encoded.view_of())) else { return false }
         match decoded {
             .Rows { rows: got } => got == rows,
@@ -266,17 +293,17 @@ test "WKD1 batch builds separate SQLite statements and rejects invalid arguments
     let id = 42i64
     let frame = encode_d1_batch([sql"INSERT INTO t VALUES($title)", sql"DELETE FROM t WHERE id = $id"])?
     let data = frame.view_of()
-    let r = D1Reader { pos: 0u64 }
-    assert read_u32_le(data, mut r)? == WKD1_MAGIC
-    assert read_u8(data, mut r)? == D1_KIND_BATCH
-    assert read_u32_le(data, mut r)? == 2u32
-    assert read_str(data, mut r)? == "INSERT INTO t VALUES(?)"
-    assert read_u32_le(data, mut r)? == 1u32
-    assert read_val(data, mut r)? == sql.text(title)
-    assert read_str(data, mut r)? == "DELETE FROM t WHERE id = ?"
-    assert read_u32_le(data, mut r)? == 1u32
-    assert read_val(data, mut r)? == sql.int(id)
-    assert r.pos == data.len()
+    let r = std.bytes.Reader.new(data)
+    assert read_u32_le(mut r)? == WKD1_MAGIC
+    assert read_u8(mut r)? == D1_KIND_BATCH
+    assert read_u32_le(mut r)? == 2u32
+    assert read_str(mut r)? == "INSERT INTO t VALUES(?)"
+    assert read_u32_le(mut r)? == 1u32
+    assert read_val(mut r)? == sql.text(title)
+    assert read_str(mut r)? == "DELETE FROM t WHERE id = ?"
+    assert read_u32_le(mut r)? == 1u32
+    assert read_val(mut r)? == sql.int(id)
+    assert r.is_empty()
 
     let ext = sql.ext(.Postgres, 1u32, false, [])
     assert (try encode_d1_batch([sql"DELETE FROM t", sql"INSERT INTO t VALUES($ext)"])).err() == .Some(sql.Error.Usage)
