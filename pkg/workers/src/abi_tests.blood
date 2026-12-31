@@ -101,6 +101,23 @@ test "abi response round-trips under property testing" (seed: u64) {
     }
 }
 
+@budget(max_heap_allocs: 0)
+fn rejects_trailing_http_body(frame: [u8], request: bool) -> bool {
+    let err = if request { (try decode_request(frame)).err() } else { (try decode_response(frame)).err() }
+    err == .Some(.TrailingBytes { remaining: 1 })
+}
+
+test "WKB1 rejects trailing data before copying a large body" {
+    let body = Vec.filled<u8>(65_536u64, 0xffu8)
+    let req = Request.new(.Post, "https://a.test/")?.with_body(body.clone())
+    let request = encode_request(req)
+    let response = encode_response(Response.new(status_ok(), Headers.new(), move body))
+    request.push(1u8)
+    response.push(1u8)
+    assert rejects_trailing_http_body(request.view_of(), true)
+    assert rejects_trailing_http_body(response.view_of(), false)
+}
+
 test "abi rejects bad magic, bad status, and truncated frames" {
     let bad_magic: Vec<u8> = [0x00u8, 0x00u8, 0x00u8, 0x00u8, 1u8]
     let r1 = try decode_request(bad_magic.view_of())

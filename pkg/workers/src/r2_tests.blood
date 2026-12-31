@@ -255,7 +255,7 @@ fn decode_r2_payload(frame: [u8]) -> R2WireResponse fails { R2Error } {
 }
 
 @budget(max_heap_allocs: 0)
-fn rejects_inconsistent_r2_size(frame: [u8]) -> bool {
+fn rejects_malformed_r2_object(frame: [u8]) -> bool {
     (try decode_r2_response(frame)) is .Err(.BadWire { .. })
 }
 
@@ -272,7 +272,10 @@ test "WKR1 materializes a binary object only once" {
     let .OkObject { object } = decode_r2_payload(frame.view_of())? else { assert false; return }
     assert object.body.len() == 65_536u64 && object.body[65_535] == 0xffu8
     frame.put_u64_le(size_offset, 65_535u64)
-    assert rejects_inconsistent_r2_size(frame.view_of())
+    assert rejects_malformed_r2_object(frame.view_of())
+    frame.put_u64_le(size_offset, 65_536u64)
+    frame.push_byte(1u8)
+    assert rejects_malformed_r2_object(frame.view_of())
 }
 
 test "WKR1 object frames preserve UTF-8 metadata and arbitrary bytes" (seed: u64) {

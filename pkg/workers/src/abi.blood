@@ -107,6 +107,12 @@ fn read_headers(mut r: std.bytes.Reader) -> Headers fails { AbiError } {
     headers
 }
 
+fn read_http_body(mut r: std.bytes.Reader) -> Vec<u8> fails { AbiError } {
+    let body = read_bytes(mut r)?
+    if !r.is_empty() { fail .TrailingBytes { remaining: r.remaining() } }
+    body.to_vec()
+}
+
 pub fn encode_request(req: Request) -> Vec<u8> {
     let buf = std.bytes.Bytes.new()
     buf.push_u32_le(ABI_MAGIC)
@@ -131,10 +137,7 @@ pub fn decode_request(data: [u8]) -> Request fails { AbiError } {
     let path = read_str(mut r)?
     let query = read_str(mut r)?
     let headers = read_headers(mut r)?
-    let body = read_bytes(mut r)?.to_vec()
-    if !r.is_empty() {
-        fail .TrailingBytes { remaining: r.remaining() }
-    }
+    let body = read_http_body(mut r)?
     Request { method, url, path, query, headers, body }
 }
 
@@ -164,9 +167,6 @@ pub fn decode_response(data: [u8]) -> Response fails { AbiError } {
     }
     let status_text = if kind == ABI_KIND_RESPONSE_TEXT { read_str(mut r)? } else { "" }
     let headers = read_headers(mut r)?
-    let body = read_bytes(mut r)?.to_vec()
-    if !r.is_empty() {
-        fail .TrailingBytes { remaining: r.remaining() }
-    }
+    let body = read_http_body(mut r)?
     Response { status, status_text, headers, body }
 }

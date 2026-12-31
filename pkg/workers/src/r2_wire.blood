@@ -209,7 +209,7 @@ fn r2_read_response(mut r: std.bytes.Reader) -> R2WireResponse fails { R2Error }
     if status == R2_RES_OK_OBJECT {
         let head = r2_read_head(mut r)?
         let body = r2_read_bytes(mut r)?
-        if body.len() != head.size { fail .BadWire { reason: "R2 object size mismatch" } }
+        if body.len() != head.size || !r.is_empty() { fail .BadWire { reason: "R2 object size mismatch" } }
         return .OkObject { object: R2Object { head, body: body.to_vec() } }
     }
     if status == R2_RES_OK_KEYS {
