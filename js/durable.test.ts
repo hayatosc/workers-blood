@@ -156,3 +156,126 @@ describe('Durable Object handles', () => {
     expect(stub.count).toBe(0)
   })
 })
+
+function storageFixture() {
+  const values = new Map<string, unknown>()
+  const trace: string[] = []
+  const ctx = new Invocation({})
+  ctx.durable = {
+    id: { toString: () => text },
+    storage: {
+      kv: {
+        get(key) {
+          trace.push('get')
+          return values.get(key)
+        },
+        put(key, value) {
+          trace.push('put')
+          values.set(key, structuredClone(value))
+        },
+        delete(key) {
+          trace.push('delete')
+          return values.delete(key)
+        },
+      },
+      transactionSync(callback) {
+        trace.push('begin')
+        const result = callback()
+        trace.push('commit')
+        return result
+      },
+    },
+  }
+  const call = (op: string, args: Record<string, unknown> = {}, body: Uint8Array = empty) =>
+    runDurableCall(`durable.storage.${op}`, { key: 'job', ...args }, body, ctx)
+  return { call, values, trace }
+}
+
+describe('SQLite-backed Durable Object storage', () => {
+  it('distinguishes missing, empty and arbitrary bytes and reports repeated deletion', async () => {
+    const { call, values } = storageFixture()
+    expect(await call('get')).toEqual(Uint8Array.of(0))
+    expect(await call('put')).toEqual(json(true))
+    expect(await call('get')).toEqual(Uint8Array.of(1))
+    const bytes = Uint8Array.of(0, 255, 1, 0)
+    expect(await call('put', {}, bytes)).toEqual(json(true))
+    expect(await call('get')).toEqual(Uint8Array.of(...bytes, 1))
+    values.set('job/茶', bytes.buffer)
+    expect(await call('get', { key: 'job/茶' })).toEqual(Uint8Array.of(...bytes, 1))
+    expect(await call('delete')).toEqual(json(true))
+    expect(await call('delete')).toEqual(json(false))
+    expect(values.size).toBe(1)
+  })
+
+  it('compares every byte and stores only the replacement inside one synchronous transaction', async () => {
+    const { call, trace, values } = storageFixture()
+    values.set('job', Uint8Array.of(0xff, 0x01))
+    const args = { expected_len: 2, replacement_len: 1 }
+    expect(await call('exchange', args, Uint8Array.of(0xff, 0x02, 5))).toEqual(json(false))
+    expect(trace.splice(0)).toEqual(['begin', 'get', 'commit'])
+    expect(await call('exchange', args, Buffer.from([0xff, 0x01, 5]))).toEqual(json(true))
+    expect(trace.splice(0)).toEqual(['begin', 'get', 'put', 'commit'])
+    const stored = values.get('job')
+    expect(stored).toEqual(Uint8Array.of(5))
+    expect(stored).toHaveProperty('buffer.byteLength', 1)
+    expect(
+      await call('exchange', { expected_len: 1, replacement_len: null }, Uint8Array.of(5)),
+    ).toEqual(json(true))
+    expect(trace).toEqual(['begin', 'get', 'delete', 'commit'])
+    expect(values.has('job')).toBe(false)
+  })
+
+  it('exchanges absence and zero-length values independently', async () => {
+    const { call, values } = storageFixture()
+    const exchange = (expected_len: number | null, replacement_len: number | null) =>
+      call('exchange', { expected_len, replacement_len })
+    expect(await exchange(null, null)).toEqual(json(true))
+    expect(await exchange(0, null)).toEqual(json(false))
+    expect(await exchange(null, 0)).toEqual(json(true))
+    expect(await exchange(null, 0)).toEqual(json(false))
+    expect(await exchange(0, 0)).toEqual(json(true))
+    expect(values.get('job')).toEqual(empty)
+    expect(await exchange(0, null)).toEqual(json(true))
+    expect(values.size).toBe(0)
+  })
+
+  it.each([-1, 1.25, 2 ** 53, undefined, '0', 1])(
+    'rejects invalid or inconsistent exchange lengths (%s) before touching storage',
+    async (bad) => {
+      const { call, trace } = storageFixture()
+      await expect(call('exchange', { expected_len: bad, replacement_len: null })).rejects.toThrow(
+        TypeError,
+      )
+      await expect(call('exchange', { expected_len: null, replacement_len: bad })).rejects.toThrow(
+        TypeError,
+      )
+      expect(trace).toEqual([])
+    },
+  )
+
+  it('rejects malformed keys and unexpected payloads before touching storage', async () => {
+    const { call, trace } = storageFixture()
+    await expect(
+      call('exchange', { expected_len: 0, replacement_len: 0 }, Uint8Array.of(0)),
+    ).rejects.toThrow(TypeError)
+    await expect(call('put', { key: 3 })).rejects.toThrow(TypeError)
+    await expect(call('delete', {}, Uint8Array.of(0))).rejects.toThrow(TypeError)
+    await expect(call('get', {}, Uint8Array.of(0))).rejects.toThrow(TypeError)
+    expect(trace).toEqual([])
+  })
+
+  it('requires object state and refuses to compare unrelated structured values as bytes', async () => {
+    const { call, values } = storageFixture()
+    const other = { version: 1 }
+    values.set('job', other)
+    await expect(call('get')).rejects.toThrow(TypeError)
+    await expect(call('exchange', { expected_len: null, replacement_len: 0 })).rejects.toThrow(
+      TypeError,
+    )
+    expect(values.get('job')).toBe(other)
+    const ctx = new Invocation({ storage: values })
+    await expect(runDurableCall('durable.storage.get', { key: 'job' }, empty, ctx)).rejects.toThrow(
+      MissingBinding,
+    )
+  })
+})

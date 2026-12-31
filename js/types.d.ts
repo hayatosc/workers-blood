@@ -33,6 +33,14 @@ declare module 'cloudflare:workers' {
     abstract run(event: { payload: unknown }): Promise<unknown>
   }
   export interface DurableObjectState {
+    readonly storage: {
+      readonly kv: {
+        get(key: string): unknown
+        put(key: string, value: unknown): void
+        delete(key: string): boolean
+      }
+      transactionSync<T>(callback: () => T): T
+    }
     readonly id: { toString(): string }
     waitUntil(promise: Promise<unknown>): void
   }

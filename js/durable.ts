@@ -1,5 +1,5 @@
 import { RpcStub } from './rpc.ts'
-import { binding, isRecord, json, type Invocation } from './invocation.ts'
+import { binding, isRecord, json, MissingBinding, type Invocation } from './invocation.ts'
 
 interface Namespace {
   idFromName(name: string): unknown
@@ -82,12 +82,90 @@ function idText(id: unknown): string {
   return text
 }
 
+export interface DurableStorageLike {
+  readonly kv: {
+    get(key: string): unknown
+    put(key: string, value: Uint8Array): void
+    delete(key: string): boolean
+  }
+  transactionSync<T>(callback: () => T): T
+}
+
+function storedBytes(value: unknown): Uint8Array | undefined {
+  if (value === undefined || value instanceof Uint8Array) return value
+  if (value instanceof ArrayBuffer) return new Uint8Array(value)
+  throw new TypeError('Expected a binary Durable Object value')
+}
+
+function valueSize(size: unknown): number {
+  if (size === null) return 0
+  if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0)
+    throw new TypeError('Invalid Durable Object value length')
+  return size
+}
+
+function runStorageCall(
+  op: string,
+  args: Record<string, unknown>,
+  body: Uint8Array,
+  storage: DurableStorageLike | undefined,
+): Uint8Array {
+  if (!storage?.kv) throw new MissingBinding('No active SQLite-backed Durable Object')
+  const { key } = args
+  if (typeof key !== 'string') throw new TypeError('Invalid Durable Object storage key')
+  const { kv } = storage
+  switch (op) {
+    case 'durable.storage.get': {
+      if (body.length) throw new TypeError('Unexpected Durable Object read payload')
+      const value = storedBytes(kv.get(key))
+      if (value === undefined) return Uint8Array.of(0)
+      const out = new Uint8Array(value.length + 1)
+      out.set(value)
+      out[value.length] = 1
+      return out
+    }
+    case 'durable.storage.put':
+      kv.put(key, body)
+      return json(true)
+    case 'durable.storage.delete':
+      if (body.length) throw new TypeError('Unexpected Durable Object delete payload')
+      return json(kv.delete(key))
+    case 'durable.storage.exchange': {
+      const expected = valueSize(args.expected_len)
+      const replacement = valueSize(args.replacement_len)
+      if (expected + replacement !== body.length)
+        throw new TypeError('Invalid Durable Object exchange payload')
+      const matched = storage.transactionSync(() => {
+        const current = storedBytes(kv.get(key))
+        if (current === undefined) {
+          if (args.expected_len !== null) return false
+        } else {
+          if (current.length !== args.expected_len) return false
+          for (let i = 0; i < current.length; i++) {
+            if (current[i] !== body[i]) return false
+          }
+        }
+        if (args.replacement_len === null) {
+          if (current !== undefined) kv.delete(key)
+        } else {
+          kv.put(key, new Uint8Array(body.subarray(expected)))
+        }
+        return true
+      })
+      return json(matched)
+    }
+    default:
+      throw new Error('Unknown Durable Object storage operation')
+  }
+}
+
 export async function runDurableCall(
   op: string,
   args: Record<string, unknown>,
   body: Uint8Array,
   ctx: Invocation,
 ): Promise<Uint8Array> {
+  if (op.startsWith('durable.storage.')) return runStorageCall(op, args, body, ctx.durable?.storage)
   if (op === 'durable.id') {
     if (!ctx.durable) throw new Error('No active Durable Object')
     return json(idText(ctx.durable.id))

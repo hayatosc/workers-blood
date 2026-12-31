@@ -14,7 +14,7 @@ import {
 } from './abi.ts'
 import { Invocation, isRecord, json, MissingBinding } from './invocation.ts'
 import { RpcStub, openService } from './rpc.ts'
-import { runDurableCall } from './durable.ts'
+import { runDurableCall, type DurableStorageLike } from './durable.ts'
 import { EmailDelivery, type EmailMessageLike } from './email.ts'
 import { runAiCall } from './ai.ts'
 import { runImagesCall } from './images.ts'
@@ -845,6 +845,7 @@ async function dispatchFetch(
 }
 
 export interface DurableObjectStateLike extends ExecutionContextLike {
+  readonly storage?: DurableStorageLike
   readonly id: { toString(): string }
 }
 

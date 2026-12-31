@@ -146,3 +146,69 @@ pub fn DurableObjectStub.fetch(stub: DurableObjectStub, req: workers.Request) ->
 pub fn DurableObjectStub.rpc<A: std.Json, R: std.Json>(stub: DurableObjectStub, method: str, args: Vec<A>) -> R needs { Host } fails { CallError } {
     rpc_call<A, R>("durable.rpc", stub.id, method, args)?
 }
+
+@derive(std.Json)
+struct StorageKey {
+    key: str
+}
+
+@derive(std.Json)
+struct ExchangeArgs {
+    key: str
+    expected_len: Option<u64>
+    replacement_len: Option<u64>
+}
+
+fn durable_storage_error(err: CallError) -> workers.DurableStorageError {
+    match err {
+        .MissingBinding => .Unavailable,
+        .BadWire => .BadWire,
+        .Failed | .Timeout => .HostFailure,
+    }
+}
+
+fn decode_stored_bytes(move data: Vec<u8>) -> Option<Vec<u8>> fails { workers.DurableStorageError } {
+    let tag = data.pop() catch { _ => fail .BadWire }
+    match tag {
+        0 if data.is_empty() => .None,
+        1 => .Some(move data),
+        _ => fail .BadWire,
+    }
+}
+
+fn storage_value_size(value: Option<Vec<u8>>) -> Option<u64> {
+    match value { .Some(bytes) => .Some(bytes.len()), .None => .None }
+}
+
+fn encode_exchange(key: str, expected: Option<Vec<u8>>, replacement: Option<Vec<u8>>) -> (ExchangeArgs, Vec<u8>) {
+    let expected_len = storage_value_size(expected)
+    let replacement_len = storage_value_size(replacement)
+    let body = Vec.with_capacity_u8((expected_len ?? 0u64) + (replacement_len ?? 0u64))
+    if expected is .Some(bytes) { body.append_copy(bytes) }
+    if replacement is .Some(bytes) { body.append_copy(bytes) }
+    (ExchangeArgs { key: key.clone(), expected_len, replacement_len }, body)
+}
+
+pub layer DurableStorageHost: workers.DurableStorage needs { Host } {
+    fn get(key: str) -> Option<Vec<u8>> fails { workers.DurableStorageError } {
+        let args = std.json.encode(StorageKey { key: key.clone() })
+        let data = call("durable.storage.get", args, []) catch { e => fail durable_storage_error(e) }
+        decode_stored_bytes(move data)?
+    }
+
+    fn put(key: str, value: Vec<u8>) fails { workers.DurableStorageError } {
+        let args = std.json.encode(StorageKey { key: key.clone() })
+        let stored = call_json<bool>("durable.storage.put", args, value) catch { e => fail durable_storage_error(e) }
+        if !stored { fail .BadWire }
+    }
+
+    fn delete(key: str) -> bool fails { workers.DurableStorageError } {
+        let args = std.json.encode(StorageKey { key: key.clone() })
+        call_json<bool>("durable.storage.delete", args, []) catch { e => fail durable_storage_error(e) }
+    }
+
+    fn compare_exchange(key: str, expected: Option<Vec<u8>>, replacement: Option<Vec<u8>>) -> bool fails { workers.DurableStorageError } {
+        let (args, body) = encode_exchange(key, expected, replacement)
+        call_json<bool>("durable.storage.exchange", std.json.encode(args), body) catch { e => fail durable_storage_error(e) }
+    }
+}
