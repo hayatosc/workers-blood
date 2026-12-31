@@ -9,8 +9,12 @@ pub fn bridge_js() -> str {
 var ABI_MAGIC = 826428247;
 var ABI_KIND_REQUEST = 1;
 var ABI_KIND_RESPONSE = 2;
+var ABI_KIND_RESPONSE_TEXT = 3;
 var encoder = new TextEncoder;
-var decoder = new TextDecoder("utf-8", { fatal: true });
+var decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+function decodeWireText(bytes) {
+  return decoder.decode(bytes);
+}
 
 class WireWriter {
   buf;
@@ -102,10 +106,10 @@ class WireReader {
     return out;
   }
   readStr() {
-    return decoder.decode(this.readBytes());
+    return decodeWireText(this.readBytes());
   }
 }
-async function encodeRequest(request) {
+async function encodeRequest(request, headersOnly = false) {
   const url = new URL(request.url);
   const w = new WireWriter;
   w.writeU32(ABI_MAGIC);
@@ -123,24 +127,25 @@ async function encodeRequest(request) {
     w.writeStr(name);
     w.writeStr(value);
   }
-  const bodyBuf = request.body ? new Uint8Array(await request.arrayBuffer()) : new Uint8Array(0);
+  const bodyBuf = !headersOnly && request.body ? new Uint8Array(await request.arrayBuffer()) : new Uint8Array(0);
   w.writeBytes(bodyBuf);
   return w.finish();
 }
-function decodeResponse(bytes) {
+function readResponse(bytes) {
   const r = new WireReader(bytes);
   const magic = r.readU32();
   if (magic !== ABI_MAGIC) {
     throw new Error(`ABI bad magic: 0x${magic.toString(16)}`);
   }
   const kind = r.readU8();
-  if (kind !== ABI_KIND_RESPONSE) {
+  if (kind !== ABI_KIND_RESPONSE && kind !== ABI_KIND_RESPONSE_TEXT) {
     throw new Error(`ABI bad kind: ${kind}`);
   }
   const status = r.readU16();
   if (status < 100 || status > 599) {
     throw new Error(`ABI invalid HTTP status: ${status}`);
   }
+  const statusText = kind === ABI_KIND_RESPONSE_TEXT ? r.readStr() : undefined;
   const headerCount = r.readU32();
   const headers = new Headers;
   for (let i = 0;i < headerCount; i++) {
@@ -153,9 +158,25 @@ function decodeResponse(bytes) {
     throw new Error(`ABI trailing bytes: ${bytes.byteLength - r.pos}`);
   }
   const nullBody = status === 204 || status === 205 || status === 304;
-  return new Response(nullBody ? null : body, { status, headers });
+  return { body: nullBody ? null : body, init: { status, statusText, headers } };
 }
-function decodeRequest(bytes) {
+function decodeResponse(bytes, stream) {
+  const { body, init } = readResponse(bytes);
+  if (stream && body?.length !== 0)
+    throw new Error("Unexpected response stream");
+  return new Response(stream ?? body, init);
+}
+function startResponse(bytes) {
+  const { body, init } = readResponse(bytes);
+  if (body?.length !== 0)
+    throw new Error("Unexpected response stream");
+  const raw = init.headers.get("content-length");
+  const length = raw && /^\+?\d+$/u.test(raw) ? BigInt(raw) : 0n;
+  const stream = length > 0n && typeof FixedLengthStream !== "undefined" ? new FixedLengthStream(length) : new TransformStream;
+  const response = new Response(stream.readable, init);
+  return { response, writer: stream.writable.getWriter() };
+}
+function decodeRequest(bytes, mode = "legacy") {
   const r = new WireReader(bytes);
   const magic = r.readU32();
   if (magic !== ABI_MAGIC) {
@@ -180,14 +201,20 @@ function decodeRequest(bytes) {
   if (r.pos !== bytes.byteLength) {
     throw new Error(`ABI trailing bytes: ${bytes.byteLength - r.pos}`);
   }
-  const hasBody = method !== "GET" && method !== "HEAD" && body.byteLength > 0;
-  return new Request(url, { method, headers, body: hasBody ? body : undefined });
+  const omitBody = mode === "legacy" && (method === "GET" || method === "HEAD");
+  return new Request(url, {
+    method,
+    headers,
+    body: !omitBody && body.byteLength ? body : undefined
+  });
 }
-async function encodeResponse(response) {
+async function encodeResponse(response, streamId, statusText = response.statusText) {
   const w = new WireWriter;
   w.writeU32(ABI_MAGIC);
-  w.writeU8(ABI_KIND_RESPONSE);
+  w.writeU8(statusText ? ABI_KIND_RESPONSE_TEXT : ABI_KIND_RESPONSE);
   w.writeU16(response.status);
+  if (statusText)
+    w.writeStr(statusText);
   const headerPairs = [];
   response.headers.forEach((value, name) => {
     headerPairs.push([name, value]);
@@ -197,14 +224,575 @@ async function encodeResponse(response) {
     w.writeStr(name);
     w.writeStr(value);
   }
-  const bodyBuf = response.body ? new Uint8Array(await response.arrayBuffer()) : new Uint8Array(0);
+  const bodyBuf = streamId !== undefined ? encoder.encode(String(streamId)) : response.body ? new Uint8Array(await response.arrayBuffer()) : new Uint8Array(0);
   w.writeBytes(bodyBuf);
   return w.finish();
+}
+
+// js/invocation.ts
+var encoder2 = new TextEncoder;
+function json(value) {
+  const text = JSON.stringify(value);
+  if (text === undefined)
+    throw new TypeError("Not a JSON value");
+  return encoder2.encode(text);
+}
+function isRecord(value) {
+  return typeof value === "object" && value !== null;
+}
+
+class MissingBinding extends Error {
+}
+function binding(env, name) {
+  if (typeof name !== "string" || !Object.hasOwn(env, name) || env[name] === undefined) {
+    throw new MissingBinding("Binding not found");
+  }
+  return env[name];
+}
+
+class Streams {
+  sources = new Map;
+  nextId = 1;
+  add(stream, signal) {
+    const id = this.nextId++;
+    this.sources.set(id, { stream, signal });
+    return { id };
+  }
+  get(id) {
+    const source = this.sources.get(id);
+    if (!source)
+      throw new Error("Unknown stream");
+    return source;
+  }
+  signal(id) {
+    return this.get(id).signal;
+  }
+  take(id) {
+    const source = this.get(id);
+    this.sources.delete(id);
+    if (!source.reader && !source.ended)
+      return source.stream;
+    const reader = source.reader ?? source.stream.getReader();
+    return new ReadableStream({
+      async pull(controller) {
+        const chunk = await reader.read();
+        if (chunk.done) {
+          reader.releaseLock();
+          controller.close();
+        } else
+          controller.enqueue(chunk.value);
+      },
+      async cancel(reason) {
+        try {
+          await reader.cancel(reason);
+        } finally {
+          reader.releaseLock();
+        }
+      }
+    }, { highWaterMark: 0 });
+  }
+  async run(op, id) {
+    if (typeof id !== "number")
+      throw new TypeError("Invalid stream id");
+    const source = this.get(id);
+    switch (op) {
+      case "stream.used":
+        return json(Boolean(source.reader || source.ended));
+      case "stream.cancel":
+        this.sources.delete(id);
+        source.reader?.releaseLock();
+        await source.stream.cancel();
+        return new Uint8Array;
+      case "stream.read": {
+        if (source.ended)
+          return new Uint8Array;
+        const reader = source.reader ??= source.stream.getReader();
+        const chunk = await reader.read();
+        if (chunk.done) {
+          reader.releaseLock();
+          source.reader = undefined;
+          source.ended = true;
+          return new Uint8Array;
+        }
+        return chunk.value.length ? chunk.value : this.run(op, id);
+      }
+      default:
+        throw new Error("Unknown stream operation");
+    }
+  }
+}
+
+class Invocation {
+  env;
+  streams = new Streams;
+  values = new Map;
+  sockets;
+  batch;
+  queueHandled = false;
+  disposed = new Set;
+  request;
+  requestStream;
+  responseBody;
+  publish;
+  writer;
+  passThrough = false;
+  constructor(env) {
+    this.env = env;
+  }
+  save(value) {
+    const id = this.values.size + 1;
+    this.values.set(id, value);
+    return { id };
+  }
+  value(id) {
+    if (typeof id !== "number" || !this.values.has(id))
+      throw new Error("Unknown value");
+    return this.values.get(id);
+  }
+}
+
+// js/fetch.ts
+function isNamespace(value) {
+  return (isRecord(value) || typeof value === "function") && "idFromName" in value && "get" in value && typeof value.idFromName === "function" && typeof value.get === "function";
+}
+function isFetcher(value) {
+  return (isRecord(value) || typeof value === "function") && "fetch" in value && typeof value.fetch === "function";
+}
+async function runFetchCall(op, args, body, ctx) {
+  switch (op) {
+    case "binding.get":
+      return json(ctx.save(binding(ctx.env, args.name)));
+    case "value.get": {
+      const obj = ctx.value(args.id);
+      const key = args.key;
+      if (!isRecord(obj) || typeof key !== "string" || !Object.hasOwn(obj, key))
+        throw new TypeError("Missing value property");
+      return json(ctx.save(obj[key]));
+    }
+    case "value.json":
+      return json(ctx.value(args.id));
+    case "value.parse": {
+      const value = JSON.parse(decodeWireText(body));
+      return json(ctx.save(value));
+    }
+    case "request.cf": {
+      const req = ctx.request;
+      if (!req || !("cf" in req) || !req.cf)
+        throw new Error("Missing incoming properties");
+      return json(req.cf);
+    }
+    case "request.body": {
+      const stream = ctx.request?.body;
+      if (!stream)
+        return json(null);
+      if (ctx.request?.bodyUsed || ctx.requestStream)
+        throw new Error("Body already consumed");
+      ctx.requestStream = ctx.streams.add(stream);
+      return json(ctx.requestStream);
+    }
+    case "durable.get": {
+      const ns = binding(ctx.env, args.binding);
+      if (!isNamespace(ns) || typeof args.name !== "string") {
+        throw new TypeError("Invalid Durable Object namespace");
+      }
+      const id = ns.idFromName(args.name);
+      const stub = ns.get(id);
+      if (!isFetcher(stub))
+        throw new TypeError("Invalid Durable Object stub");
+      return json(ctx.save(stub));
+    }
+    case "fetch.send":
+    case "fetch.stream": {
+      const target = args.target === 0 ? globalThis : ctx.value(args.target);
+      if (!isFetcher(target))
+        throw new TypeError("Missing fetch method");
+      const redirect = args.redirect;
+      if (redirect !== "error" && redirect !== "follow" && redirect !== "manual")
+        throw new TypeError("Invalid redirect");
+      const init = {
+        redirect: redirect === "error" ? "manual" : redirect
+      };
+      const req = decodeRequest(body, "strict");
+      if (typeof args.stream === "number" && args.stream !== 0) {
+        if (req.method === "GET" || req.method === "HEAD")
+          throw new TypeError(`${req.method} cannot have a body`);
+        if (req.body)
+          throw new Error("Duplicate request body");
+        init.signal = ctx.streams.signal(args.stream);
+        init.body = ctx.streams.take(args.stream);
+        init.duplex = "half";
+      }
+      const response = await target.fetch(new Request(req, init));
+      init.signal?.throwIfAborted();
+      if (redirect === "error" && [301, 302, 303, 307, 308].includes(response.status)) {
+        await response.body?.cancel();
+        throw new Error("Unexpected redirect");
+      }
+      if (op === "fetch.stream")
+        return encodeResponse(response, response.body ? ctx.streams.add(response.body).id : 0);
+      return encodeResponse(response);
+    }
+    default:
+      throw new Error("Unknown host operation");
+  }
+}
+
+// js/kv.ts
+function isKvNamespace(value) {
+  return isRecord(value) && ["get", "put", "list", "delete"].every((method) => typeof value[method] === "function");
+}
+function numberOption(value, name) {
+  if (value === undefined || value === 0)
+    return;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    throw new TypeError(`Invalid KV ${name}`);
+  }
+  return value;
+}
+function listKey(key) {
+  if (!isRecord(key) || typeof key.name !== "string")
+    throw new TypeError("Invalid KV list key");
+  return { name: key.name, expiration: numberOption(key.expiration, "expiration") ?? 0 };
+}
+async function runKvCall(op, args, body, ctx) {
+  const ns = binding(ctx.env, args.binding);
+  if (!isKvNamespace(ns))
+    throw new TypeError("Invalid KV namespace");
+  if (op === "kv.check")
+    return json(true);
+  if (op === "kv.list") {
+    const { prefix = "", cursor = "" } = args;
+    const limit = numberOption(args.limit, "limit");
+    if (typeof prefix !== "string" || typeof cursor !== "string" || limit && limit > 1000) {
+      throw new TypeError("Invalid KV list options");
+    }
+    const page = await ns.list({
+      ...prefix && { prefix },
+      ...cursor && { cursor },
+      ...limit && { limit }
+    });
+    if (!isRecord(page) || !Array.isArray(page.keys) || typeof page.list_complete !== "boolean" || page.cursor !== undefined && typeof page.cursor !== "string" || !page.list_complete && (!page.cursor || page.cursor === cursor)) {
+      throw new TypeError("Invalid KV list result");
+    }
+    return json({
+      keys: page.keys.map(listKey),
+      list_complete: page.list_complete,
+      cursor: page.cursor ?? ""
+    });
+  }
+  const { key } = args;
+  if (typeof key !== "string")
+    throw new TypeError("Invalid KV key");
+  switch (op) {
+    case "kv.text":
+    case "kv.get": {
+      const cacheTtl = numberOption(args.cache_ttl, "cacheTtl");
+      const options = cacheTtl ? { cacheTtl } : {};
+      if (op === "kv.text") {
+        const text = await ns.get(key, { type: "text", ...options });
+        if (text !== null && typeof text !== "string")
+          throw new TypeError("Invalid KV text");
+        return json(text);
+      }
+      const value = await ns.get(key, { type: "stream", ...options });
+      if (value === null)
+        return json(null);
+      if (!(value instanceof ReadableStream))
+        throw new TypeError("Invalid KV stream");
+      return json(ctx.streams.add(value));
+    }
+    case "kv.put": {
+      const expiration = numberOption(args.expiration, "expiration");
+      const expirationTtl = numberOption(args.expiration_ttl, "expirationTtl");
+      await ns.put(key, body, {
+        ...expiration && { expiration },
+        ...expirationTtl && { expirationTtl }
+      });
+      return json(true);
+    }
+    case "kv.delete":
+      await ns.delete(key);
+      return json(true);
+    default:
+      throw new TypeError(`Unknown KV operation: ${op}`);
+  }
+}
+
+// js/cache.ts
+async function cacheFor(name) {
+  const storage = globalThis.caches;
+  if (typeof name === "string")
+    return storage.open(name);
+  if (name !== null && name !== undefined)
+    throw new TypeError("Invalid cache namespace");
+  if (!storage?.default)
+    throw new Error("Default cache unavailable");
+  return storage.default;
+}
+async function runCacheCall(op, args, body, ctx) {
+  if (op === "cache.put") {
+    const split = args.request_len;
+    if (typeof split !== "number" || !Number.isSafeInteger(split) || split <= 0 || split >= body.length) {
+      throw new TypeError("Invalid cache request length");
+    }
+    const request = decodeRequest(body.subarray(0, split), "strict");
+    const stream = args.stream;
+    if (stream !== undefined && typeof stream !== "number")
+      throw new TypeError("Invalid cache stream");
+    const response = decodeResponse(body.subarray(split), stream ? ctx.streams.take(stream) : undefined);
+    const cache = await cacheFor(args.name);
+    await cache.put(request, response);
+    return json(true);
+  }
+  if (op !== "cache.match" && op !== "cache.stream" && op !== "cache.delete")
+    throw new Error("Unknown cache operation");
+  const { ignore_method: ignoreMethod = false } = args;
+  if (typeof ignoreMethod !== "boolean")
+    throw new TypeError("Invalid cache ignoreMethod");
+  const request = decodeRequest(body, "strict");
+  const cache = await cacheFor(args.name);
+  if (op === "cache.delete")
+    return json(await cache.delete(request, { ignoreMethod }));
+  const response = await cache.match(request, { ignoreMethod });
+  if (!response)
+    return json(false);
+  if (op === "cache.stream")
+    return encodeResponse(response, response.body ? ctx.streams.add(response.body).id : 0);
+  return encodeResponse(response);
+}
+
+// js/sockets.ts
+function timeout() {
+  return new DOMException("Socket deadline exceeded", "TimeoutError");
+}
+
+class SocketSide {
+  deadline = 0;
+  closed = false;
+  timer;
+  pending = new Set;
+  setDeadline(deadline) {
+    this.deadline = deadline;
+    clearTimeout(this.timer);
+    if (!deadline || !this.pending.size)
+      return;
+    const delay = deadline - Date.now();
+    if (delay <= 0) {
+      this.interrupt(timeout());
+    } else {
+      this.timer = setTimeout(() => this.setDeadline(deadline), Math.min(delay, 2147483647));
+    }
+  }
+  interrupt(error) {
+    clearTimeout(this.timer);
+    for (const reject of this.pending)
+      reject(error);
+    this.pending.clear();
+  }
+  close() {
+    this.closed = true;
+    this.interrupt(new Error("Socket side closed"));
+  }
+  async run(start) {
+    if (this.closed)
+      throw new Error("Socket side closed");
+    if (this.deadline && this.deadline <= Date.now())
+      throw timeout();
+    const { promise, reject, resolve } = Promise.withResolvers();
+    this.pending.add(reject);
+    if (this.pending.size === 1)
+      this.setDeadline(this.deadline);
+    try {
+      start().then(resolve, reject);
+      return await promise;
+    } finally {
+      this.pending.delete(reject);
+      if (!this.pending.size)
+        clearTimeout(this.timer);
+    }
+  }
+}
+
+class Connection {
+  socket;
+  input = new SocketSide;
+  output = new SocketSide;
+  reader;
+  writer;
+  reading;
+  readQueue = Promise.resolve();
+  constructor(socket) {
+    this.socket = socket;
+    this.reader = socket.readable.getReader();
+    this.writer = socket.writable.getWriter();
+  }
+  async chunk() {
+    const { value, done } = await this.reader.read();
+    if (done)
+      return new Uint8Array;
+    return value.length ? value : this.chunk();
+  }
+  read() {
+    const result = this.readQueue.then(async () => {
+      try {
+        const bytes = await this.input.run(() => this.reading ??= this.chunk());
+        this.reading = undefined;
+        return bytes;
+      } catch (error) {
+        if (!(error instanceof DOMException && error.name === "TimeoutError"))
+          this.reading = undefined;
+        throw error;
+      }
+    });
+    this.readQueue = result.then(() => {
+      return;
+    }, () => {
+      return;
+    });
+    return result;
+  }
+  async write(body) {
+    await this.output.run(() => this.writer.write(body));
+    return json(body.byteLength);
+  }
+  async closeRead() {
+    if (this.input.closed)
+      throw new Error("Socket read side closed");
+    this.input.close();
+    try {
+      await this.reader.cancel();
+    } finally {
+      this.reader.releaseLock();
+    }
+  }
+  async closeWrite() {
+    if (this.output.closed)
+      throw new Error("Socket write side closed");
+    this.output.close();
+    try {
+      await this.writer.close();
+    } finally {
+      this.writer.releaseLock();
+    }
+  }
+  startTls() {
+    if (this.input.closed || this.output.closed)
+      throw new Error("Socket side closed");
+    if (this.reading)
+      throw new Error("Consume the pending read before upgrading TLS");
+    this.reader.releaseLock();
+    this.writer.releaseLock();
+    try {
+      const upgraded = this.socket.startTls();
+      this.input.close();
+      this.output.close();
+      return upgraded;
+    } catch (error) {
+      this.reader = this.socket.readable.getReader();
+      this.writer = this.socket.writable.getWriter();
+      throw error;
+    }
+  }
+  async close() {
+    this.input.close();
+    this.output.close();
+    try {
+      if (this.reading)
+        await this.reader.cancel();
+    } finally {
+      this.reader.releaseLock();
+      this.writer.releaseLock();
+      await this.socket.close();
+    }
+  }
+}
+
+class Sockets {
+  connections = new Map;
+  nextId = 1;
+  async add(socket, previous) {
+    socket.closed.catch(() => {});
+    try {
+      await socket.opened;
+      const connection = new Connection(socket);
+      if (previous) {
+        connection.input.setDeadline(previous.input.deadline);
+        connection.output.setDeadline(previous.output.deadline);
+      }
+      const id = this.nextId++;
+      this.connections.set(id, connection);
+      return json({ id });
+    } catch (error) {
+      await socket.close().catch(() => {});
+      throw error;
+    }
+  }
+  async run(op, args, body) {
+    if (op === "socket.connect") {
+      const {
+        address,
+        secure_transport: secureTransport = "off",
+        allow_half_open: allowHalfOpen = false
+      } = args;
+      if (typeof address !== "string" || !address || typeof allowHalfOpen !== "boolean" || secureTransport !== "off" && secureTransport !== "on" && secureTransport !== "starttls") {
+        throw new TypeError("Invalid TCP socket options");
+      }
+      const { connect } = await import("cloudflare:sockets");
+      return this.add(connect(address, { secureTransport, allowHalfOpen }));
+    }
+    const { id, deadline } = args;
+    if (typeof id !== "number")
+      throw new TypeError("Invalid socket id");
+    const connection = this.connections.get(id);
+    if (!connection)
+      throw new Error("Unknown socket");
+    const { socket, input, output } = connection;
+    switch (op) {
+      case "socket.read":
+        return connection.read();
+      case "socket.write":
+        return connection.write(body);
+      case "socket.local_addr":
+        return json((await socket.opened).localAddress ?? null);
+      case "socket.remote_addr":
+        return json((await socket.opened).remoteAddress ?? null);
+      case "socket.start_tls": {
+        const upgraded = connection.startTls();
+        this.connections.delete(id);
+        return this.add(upgraded, connection);
+      }
+      case "socket.set_deadline":
+      case "socket.set_read_deadline":
+      case "socket.set_write_deadline":
+        if (typeof deadline !== "number" || !Number.isSafeInteger(deadline) || deadline < 0) {
+          throw new TypeError("Invalid socket deadline");
+        }
+        if (op !== "socket.set_write_deadline")
+          input.setDeadline(deadline);
+        if (op !== "socket.set_read_deadline")
+          output.setDeadline(deadline);
+        break;
+      case "socket.close_read":
+        await connection.closeRead();
+        break;
+      case "socket.close_write":
+        await connection.closeWrite();
+        break;
+      case "socket.close":
+        this.connections.delete(id);
+        await connection.close();
+        break;
+      default:
+        throw new Error("Unknown socket operation");
+    }
+    return json(true);
+  }
 }
 
 // js/d1.ts
 var WKD1_MAGIC = 826559319;
 var D1_KIND_EXEC = 0;
+var D1_KIND_EXEC_RESULT = 3;
 var D1_ERR_OK = 0;
 var D1_ERR_UNIQUE = 1;
 var D1_ERR_FOREIGN_KEY = 2;
@@ -213,8 +801,7 @@ var D1_ERR_SYNTAX = 4;
 var D1_ERR_BUSY = 5;
 var D1_ERR_USAGE = 6;
 var D1_ERR_INTERNAL = 7;
-var encoder2 = new TextEncoder;
-var decoder2 = new TextDecoder("utf-8", { fatal: true });
+var encoder3 = new TextEncoder;
 
 class WireWriter2 {
   buf;
@@ -264,7 +851,7 @@ class WireWriter2 {
     this.pos += bytes.byteLength;
   }
   writeStr(s) {
-    this.writeBytes(encoder2.encode(s));
+    this.writeBytes(encoder3.encode(s));
   }
   finish() {
     return this.buf.subarray(0, this.pos);
@@ -317,7 +904,7 @@ class WireReader2 {
     return out;
   }
   readStr() {
-    return decoder2.decode(this.readBytes());
+    return decodeWireText(this.readBytes());
   }
 }
 function extractErrorMessage(err) {
@@ -352,6 +939,8 @@ function decodeD1Request(bytes) {
     throw new Error(`WKD1 bad magic: 0x${magic.toString(16)}`);
   }
   const kind = r.readU8();
+  if (kind > D1_KIND_EXEC_RESULT)
+    throw new Error(`WKD1 unknown kind: ${kind}`);
   const sql = r.readStr();
   const paramCount = r.readU32();
   const params = [];
@@ -389,6 +978,19 @@ function encodeD1ExecOk(changes) {
   const w = new WireWriter2(16);
   w.writeU8(D1_ERR_OK);
   w.writeI64(BigInt(changes ?? 0));
+  return w.finish();
+}
+function encodeD1ExecResult(meta) {
+  const w = new WireWriter2(19);
+  w.writeU8(D1_ERR_OK);
+  for (const value of [meta?.changes, meta?.last_row_id]) {
+    if (typeof value === "number" && Number.isSafeInteger(value)) {
+      w.writeU8(1);
+      w.writeI64(value);
+    } else {
+      w.writeU8(0);
+    }
+  }
   return w.finish();
 }
 function encodeD1RowsOk(columns, rows) {
@@ -447,9 +1049,9 @@ async function runD1(db, reqBytes) {
   }
   try {
     const stmt = decoded.params.length > 0 ? db.prepare(decoded.sql).bind(...decoded.params) : db.prepare(decoded.sql);
-    if (decoded.kind === D1_KIND_EXEC) {
+    if (decoded.kind === D1_KIND_EXEC || decoded.kind === D1_KIND_EXEC_RESULT) {
       const res = await stmt.run();
-      return encodeD1ExecOk(res?.meta?.changes ?? 0);
+      return decoded.kind === D1_KIND_EXEC_RESULT ? encodeD1ExecResult(res?.meta) : encodeD1ExecOk(res?.meta?.changes ?? 0);
     }
     const raw = await stmt.raw({ columnNames: true });
     if (!Array.isArray(raw) || raw.length === 0) {
@@ -469,8 +1071,7 @@ var QUEUE_ABI_KIND_BATCH = 1;
 var QUEUE_ABI_KIND_RESULTS = 2;
 var QUEUE_DISP_ACK = 0;
 var QUEUE_DISP_RETRY = 1;
-var encoder3 = new TextEncoder;
-var decoder3 = new TextDecoder("utf-8", { fatal: true });
+var encoder4 = new TextEncoder;
 
 class WireWriter3 {
   buf;
@@ -516,7 +1117,7 @@ class WireWriter3 {
     this.pos += bytes.byteLength;
   }
   writeStr(s) {
-    this.writeBytes(encoder3.encode(s));
+    this.writeBytes(encoder4.encode(s));
   }
   finish() {
     return this.buf.subarray(0, this.pos);
@@ -556,16 +1157,25 @@ class WireReader3 {
     return Number(v);
   }
 }
-function encodeMessageBody(body) {
+function messageBytes(body) {
   if (body instanceof Uint8Array)
     return body;
+  if (body instanceof Uint8ClampedArray) {
+    return new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+  }
   if (body instanceof ArrayBuffer)
     return new Uint8Array(body);
-  if (typeof body === "string")
-    return encoder3.encode(body);
-  return encoder3.encode(JSON.stringify(body ?? null));
+  return;
 }
-function encodeQueueBatch(batch) {
+function encodeMessageBody(body) {
+  const bytes = messageBytes(body);
+  if (bytes)
+    return bytes;
+  if (typeof body === "string")
+    return encoder4.encode(body);
+  return encoder4.encode(JSON.stringify(body ?? null));
+}
+function encodeQueueBatch(batch, referencesOnly = false) {
   const w = new WireWriter3;
   w.writeU32(QUEUE_ABI_MAGIC);
   w.writeU8(QUEUE_ABI_KIND_BATCH);
@@ -577,7 +1187,10 @@ function encodeQueueBatch(batch) {
     const ts = msg.timestamp instanceof Date ? msg.timestamp.getTime() : msg.timestamp ?? 0;
     w.writeU64(Math.max(0, Math.trunc(ts)));
     w.writeU32(msg.attempts ?? 1);
-    w.writeBytes(encodeMessageBody(msg.body));
+    if (referencesOnly)
+      w.writeU32(0);
+    else
+      w.writeBytes(encodeMessageBody(msg.body));
   }
   return w.finish();
 }
@@ -623,6 +1236,138 @@ function applyQueueDispositions(batch, dispositions) {
     }
   }
 }
+function delayOptions(seconds) {
+  if (seconds === null || seconds === undefined)
+    return {};
+  if (typeof seconds !== "number" || !Number.isInteger(seconds) || seconds < 0 || seconds > 43200) {
+    throw new Error("invalid queue delay");
+  }
+  return { delaySeconds: seconds };
+}
+function sendBody(contentType, bytes, ctx) {
+  switch (contentType) {
+    case "text":
+      return decodeWireText(bytes);
+    case "bytes":
+      return bytes.slice();
+    case "json":
+      return JSON.parse(decodeWireText(bytes));
+    case "v8": {
+      const ref = JSON.parse(decodeWireText(bytes));
+      if (!isRecord(ref))
+        throw new Error("invalid queue V8 reference");
+      return ctx.value(ref.id);
+    }
+    default:
+      throw new Error("invalid queue content type");
+  }
+}
+function sendRequests(items, body, ctx) {
+  if (!Array.isArray(items))
+    throw new Error("invalid queue messages");
+  let offset = 0;
+  const requests = items.map((item) => {
+    if (!isRecord(item))
+      throw new Error("invalid queue message");
+    const size = item.size;
+    if (typeof size !== "number" || !Number.isInteger(size) || size < 0 || size > body.length - offset) {
+      throw new Error("invalid queue message size");
+    }
+    const value = sendBody(item.content_type, body.subarray(offset, offset + size), ctx);
+    offset += size;
+    return { body: value, contentType: item.content_type, ...delayOptions(item.delay_sec) };
+  });
+  if (offset !== body.length)
+    throw new Error("trailing queue message bytes");
+  return requests;
+}
+function isSendMethod(value) {
+  return typeof value === "function";
+}
+async function runQueueCall(op, args, body, ctx) {
+  if (op === "queue.open" || op === "queue.send" || op === "queue.sendBatch") {
+    const queue = binding(ctx.env, args.binding);
+    if (!isRecord(queue))
+      throw new Error("invalid queue binding");
+    if (op === "queue.open") {
+      if (!isSendMethod(queue.send) || !isSendMethod(queue.sendBatch))
+        throw new Error("invalid queue binding");
+      return json(true);
+    }
+    const requests = sendRequests(args.messages, body, ctx);
+    if (op === "queue.send") {
+      if (!isSendMethod(queue.send) || requests.length !== 1)
+        throw new Error("invalid queue send");
+      const { body: value, ...options } = requests[0];
+      await queue.send(value, options);
+    } else {
+      if (!isSendMethod(queue.sendBatch))
+        throw new Error("invalid queue sendBatch");
+      await queue.sendBatch(requests, delayOptions(args.delay_sec));
+    }
+    return json(true);
+  }
+  const batch = ctx.batch;
+  if (!batch)
+    throw new Error("no active queue batch");
+  if (op === "queue.ackAll" || op === "queue.retryAll") {
+    if (ctx.queueHandled)
+      throw new Error("queue batch already handled");
+    ctx.queueHandled = true;
+    try {
+      if (op === "queue.ackAll") {
+        if (!batch.ackAll)
+          throw new Error("missing queue ackAll");
+        batch.ackAll();
+      } else {
+        if (!batch.retryAll)
+          throw new Error("missing queue retryAll");
+        const options = delayOptions(args.delay_sec);
+        batch.retryAll(options.delaySeconds === undefined ? undefined : options);
+      }
+    } catch (error) {
+      ctx.queueHandled = false;
+      throw error;
+    }
+    return json(true);
+  }
+  const message = batch.messages.find((candidate) => candidate.id === args.id);
+  if (!message)
+    throw new Error("unknown queue message");
+  if (op === "queue.dispose" || op === "queue.implicit") {
+    if (ctx.queueHandled || ctx.disposed.has(message.id))
+      throw new Error("Message already handled");
+    ctx.disposed.add(message.id);
+    if (op === "queue.implicit")
+      return new Uint8Array;
+    try {
+      applyQueueDispositions({ messages: [message] }, decodeQueueResults(body));
+    } catch (error) {
+      ctx.disposed.delete(message.id);
+      throw error;
+    }
+    return new Uint8Array;
+  }
+  const value = message.body;
+  switch (op) {
+    case "queue.stringBody":
+      if (typeof value !== "string")
+        throw new Error("queue body is not a string");
+      return json(value);
+    case "queue.bytesBody": {
+      const bytes = messageBytes(value);
+      if (!bytes)
+        throw new Error("queue body is not bytes");
+      return bytes;
+    }
+    case "queue.jsonBody":
+      return json(value);
+    case "queue.v8Body":
+      return json(ctx.save(value));
+    default:
+      throw new Error(`unknown queue operation: ${op}`);
+  }
+}
 
 // js/r2.ts
 var R2_ABI_MAGIC = 827476823;
@@ -648,8 +1393,7 @@ var R2_RES_OK_PART = 6;
 var R2_RES_ERR_PRECONDITION_FAILED = 10;
 var R2_RES_ERR_UPLOAD_NOT_FOUND = 11;
 var R2_RES_ERR_HOST = 12;
-var encoder4 = new TextEncoder;
-var decoder4 = new TextDecoder("utf-8", { fatal: true });
+var encoder5 = new TextEncoder;
 
 class WireWriter4 {
   buf;
@@ -699,7 +1443,7 @@ class WireWriter4 {
     this.pos += bytes.byteLength;
   }
   writeStr(s) {
-    this.writeBytes(encoder4.encode(s));
+    this.writeBytes(encoder5.encode(s));
   }
   writeOptStr(s) {
     if (s === null || s === undefined) {
@@ -760,7 +1504,7 @@ class WireReader4 {
     return out;
   }
   readStr() {
-    return decoder4.decode(this.readBytes());
+    return decodeWireText(this.readBytes());
   }
   readOptStr() {
     return this.readU8() === 1 ? this.readStr() : null;
@@ -974,9 +1718,170 @@ async function runR2(bucket, reqBytes) {
     return encodeR2Error(R2_RES_ERR_HOST, msg);
   }
 }
+function isBucketMethod(value) {
+  return typeof value === "function";
+}
+function isObjectBody(value) {
+  return isRecord(value) && value.body instanceof ReadableStream;
+}
+function optionalString(value) {
+  if (value === null || value === undefined)
+    return null;
+  if (typeof value !== "string")
+    throw new TypeError("Invalid R2 string");
+  return value;
+}
+function customMetadata(value) {
+  if (value === null || value === undefined)
+    return {};
+  if (!isRecord(value) || Array.isArray(value) || Object.values(value).some((v) => typeof v !== "string")) {
+    throw new TypeError("Invalid R2 custom metadata");
+  }
+  return value;
+}
+function milliseconds(value) {
+  if (!(value instanceof Date) || !Number.isFinite(value.getTime())) {
+    throw new TypeError("Invalid R2 date");
+  }
+  return value.getTime();
+}
+function objectMetadata(value) {
+  if (!isRecord(value) || typeof value.key !== "string" || typeof value.version !== "string" || typeof value.etag !== "string" || typeof value.httpEtag !== "string" || typeof value.size !== "number" || !Number.isSafeInteger(value.size) || value.size < 0) {
+    throw new TypeError("Invalid R2 object");
+  }
+  const http = value.httpMetadata ?? {};
+  if (!isRecord(http))
+    throw new TypeError("Invalid R2 HTTP metadata");
+  return {
+    key: value.key,
+    version: value.version,
+    size: value.size,
+    etag: value.etag,
+    http_etag: value.httpEtag,
+    uploaded_ms: milliseconds(value.uploaded),
+    http_metadata: {
+      content_type: optionalString(http.contentType),
+      content_language: optionalString(http.contentLanguage),
+      content_disposition: optionalString(http.contentDisposition),
+      content_encoding: optionalString(http.contentEncoding),
+      cache_control: optionalString(http.cacheControl),
+      cache_expiry_ms: http.cacheExpiry === undefined || http.cacheExpiry === null ? null : milliseconds(http.cacheExpiry)
+    },
+    custom_metadata: customMetadata(value.customMetadata)
+  };
+}
+function putOptions(options) {
+  if (!isRecord(options) || !isRecord(options.http_metadata))
+    throw new TypeError("Invalid R2 put options");
+  const http = options.http_metadata;
+  const fields = {
+    contentType: optionalString(http.content_type),
+    contentLanguage: optionalString(http.content_language),
+    contentDisposition: optionalString(http.content_disposition),
+    contentEncoding: optionalString(http.content_encoding),
+    cacheControl: optionalString(http.cache_control)
+  };
+  const httpMetadata = {};
+  for (const [key, value] of Object.entries(fields)) {
+    if (value)
+      httpMetadata[key] = value;
+  }
+  const expiry = http.cache_expiry_ms;
+  if (expiry !== null && expiry !== undefined) {
+    if (typeof expiry !== "number" || !Number.isSafeInteger(expiry) || Math.abs(expiry) > 8640000000000000) {
+      throw new TypeError("Invalid R2 cache expiry");
+    }
+    httpMetadata.cacheExpiry = new Date(expiry);
+  }
+  const md5 = optionalString(options.md5);
+  return {
+    ...Object.keys(httpMetadata).length && { httpMetadata },
+    customMetadata: customMetadata(options.custom_metadata),
+    ...md5 && { md5 }
+  };
+}
+function listOptions(options) {
+  if (!isRecord(options))
+    throw new TypeError("Invalid R2 list options");
+  const prefix = optionalString(options.prefix);
+  const delimiter = optionalString(options.delimiter);
+  const cursor = optionalString(options.cursor);
+  const { limit } = options;
+  if (limit !== null && limit !== undefined && (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 1000)) {
+    throw new TypeError("Invalid R2 list limit");
+  }
+  return {
+    include: ["httpMetadata", "customMetadata"],
+    ...prefix && { prefix },
+    ...delimiter && { delimiter },
+    ...cursor && { cursor },
+    ...limit && { limit }
+  };
+}
+async function runR2Call(op, args, body, ctx) {
+  const bucket = binding(ctx.env, args.binding);
+  if (!isRecord(bucket))
+    throw new TypeError("Invalid R2 bucket");
+  if (op === "r2.open") {
+    if (!isBucketMethod(bucket.head))
+      throw new TypeError("Invalid R2 bucket");
+    return json(true);
+  }
+  if (op === "r2.list") {
+    if (!isBucketMethod(bucket.list))
+      throw new TypeError("Invalid R2 bucket");
+    const page = await bucket.list(listOptions(args.options));
+    if (!isRecord(page) || !Array.isArray(page.objects) || typeof page.truncated !== "boolean" || !Array.isArray(page.delimitedPrefixes) || page.delimitedPrefixes.some((p) => typeof p !== "string")) {
+      throw new TypeError("Invalid R2 list result");
+    }
+    const cursor = optionalString(page.cursor);
+    if (page.truncated && !cursor)
+      throw new TypeError("Missing R2 list cursor");
+    return json({
+      objects: page.objects.map(objectMetadata),
+      truncated: page.truncated,
+      cursor,
+      delimited_prefixes: page.delimitedPrefixes
+    });
+  }
+  const { key } = args;
+  if (typeof key !== "string" || !key || encoder5.encode(key).length > 1024)
+    throw new TypeError("Invalid R2 key");
+  switch (op) {
+    case "r2.head": {
+      if (!isBucketMethod(bucket.head))
+        throw new TypeError("Invalid R2 bucket");
+      const head = await bucket.head(key);
+      return json(head === null ? null : objectMetadata(head));
+    }
+    case "r2.get": {
+      if (!isBucketMethod(bucket.get))
+        throw new TypeError("Invalid R2 bucket");
+      const obj = await bucket.get(key);
+      if (obj === null)
+        return json(null);
+      if (!isObjectBody(obj))
+        throw new TypeError("Invalid R2 body");
+      return json({ metadata: objectMetadata(obj), body: ctx.streams.add(obj.body) });
+    }
+    case "r2.put": {
+      if (!isBucketMethod(bucket.put))
+        throw new TypeError("Invalid R2 bucket");
+      const head = await bucket.put(key, body, putOptions(args.options));
+      return json(objectMetadata(head));
+    }
+    case "r2.delete":
+      if (!isBucketMethod(bucket.delete))
+        throw new TypeError("Invalid R2 bucket");
+      await bucket.delete(key);
+      return json(true);
+    default:
+      throw new TypeError(`Unknown R2 operation: ${op}`);
+  }
+}
 
 // js/trap.ts
-var decoder5 = new TextDecoder;
+var decoder2 = new TextDecoder;
 function decodeTrap(exports) {
   if (!exports || typeof exports.__blood_last_trap_ptr !== "function" || !exports.memory) {
     return null;
@@ -992,7 +1897,7 @@ function decodeTrap(exports) {
   const fnLen = view.getUint32(12, true);
   let fn = "";
   if (fnLen > 0 && fnWord + fnLen <= buf.byteLength) {
-    fn = decoder5.decode(new Uint8Array(buf, fnWord, fnLen));
+    fn = decoder2.decode(new Uint8Array(buf, fnWord, fnLen));
   }
   return { kind, exprId, fnWord, fnLen, fn };
 }
@@ -1006,9 +1911,6 @@ function formatTrap(exports, err) {
 }
 
 // js/worker.ts
-function isRecord(value) {
-  return typeof value === "object" && value !== null;
-}
 function isAllocFn(value) {
   return typeof value === "function";
 }
@@ -1044,12 +1946,12 @@ function parseBloodExports(exports) {
     rawExports: exports
   };
 }
-function isKvNamespace(value) {
+function isKvNamespace2(value) {
   return isRecord(value) && typeof value.get === "function" && typeof value.put === "function" && typeof value.delete === "function" && typeof value.list === "function";
 }
 function getKvNamespace(env, name) {
   const value = env[name];
-  return isKvNamespace(value) ? value : undefined;
+  return isKvNamespace2(value) ? value : undefined;
 }
 function isD1Database(value) {
   return isRecord(value) && typeof value.prepare === "function";
@@ -1075,15 +1977,14 @@ function getR2Bucket(env, name) {
 function suspending(fn) {
   return new WebAssembly.Suspending(fn);
 }
-var encoder5 = new TextEncoder;
-var decoder6 = new TextDecoder;
+var encoder6 = new TextEncoder;
 function readBytes(exports, ptr, len) {
   const p = ptr >>> 0;
   const n = len >>> 0;
   return new Uint8Array(exports.memory.buffer, p, n);
 }
 function readStr(exports, ptr, len) {
-  return decoder6.decode(readBytes(exports, ptr, len));
+  return decodeWireText(readBytes(exports, ptr, len));
 }
 function writeOut(exports, outPtr, outLen, data) {
   const cap = outLen >>> 0;
@@ -1099,7 +2000,103 @@ function requireExports(getExports) {
     throw new Error("wasm exports accessed before instantiation");
   return exports;
 }
-function createImports(env, ctx, getExports, onResponse, onQueueResult) {
+function createImports(wasmModule, invocation, ctx, background, producer, getExports, onResponse, onQueueResult) {
+  const { env } = invocation;
+  let pending;
+  const sendResult = (outPtr, outLen, data) => {
+    const rc = writeOut(requireExports(getExports), outPtr, outLen, data);
+    pending = rc < -2 ? data : undefined;
+    return rc;
+  };
+  const call = async (op, args, body) => {
+    if (background && (op.startsWith("response.") || op === "context.pass"))
+      throw new Error("Not a foreground fetch");
+    switch (op.split(".")[0]) {
+      case "kv":
+        return runKvCall(op, args, body, invocation);
+      case "r2":
+        return runR2Call(op, args, body, invocation);
+      case "queue":
+        return runQueueCall(op, args, body, invocation);
+      case "cache":
+        return runCacheCall(op, args, body, invocation);
+      case "socket":
+        return (invocation.sockets ??= new Sockets).run(op, args, body);
+      case "stream":
+        return invocation.streams.run(op, args.id);
+    }
+    switch (op) {
+      case "context.pass":
+        if (!ctx?.passThroughOnException || !invocation.request)
+          throw new Error("Missing fetch context");
+        ctx.passThroughOnException();
+        invocation.passThrough = true;
+        break;
+      case "body.generate": {
+        if (!isEntryFn(requireExports(getExports).rawExports.wb_handle_body))
+          throw new Error("Missing body producer");
+        const stream = new TransformStream;
+        const writer = stream.writable.getWriter();
+        const failure = new AbortController;
+        const produce = async () => {
+          try {
+            await runWithBytes(wasmModule, invocation, ctx, "wb_handle_body", body, writer);
+            await writer.close();
+          } catch (error) {
+            failure.abort(error);
+            await writer.abort(error);
+          } finally {
+            writer.releaseLock();
+          }
+        };
+        produce();
+        return json(invocation.streams.add(stream.readable, failure.signal));
+      }
+      case "body.write":
+        if (!producer)
+          throw new Error("Not a body producer");
+        if (body.length)
+          await producer.write(body);
+        break;
+      case "context.task":
+        if (!ctx?.waitUntil || !isEntryFn(requireExports(getExports).rawExports.wb_handle_task))
+          throw new Error("Missing task handler");
+        ctx.waitUntil(runWithBytes(wasmModule, invocation, ctx, "wb_handle_task", body));
+        break;
+      case "response.body":
+        if (!invocation.request || invocation.responseBody || typeof args.id !== "number")
+          throw new Error("Invalid response stream");
+        invocation.responseBody = invocation.streams.take(args.id);
+        break;
+      case "response.start": {
+        if (!invocation.publish || invocation.writer)
+          throw new Error("Invalid stream start");
+        const { response, writer } = startResponse(body);
+        invocation.writer = writer;
+        invocation.publish(response);
+        break;
+      }
+      case "response.write":
+        if (!invocation.writer)
+          throw new Error("Missing stream writer");
+        await invocation.writer.write(body);
+        break;
+      default:
+        return runFetchCall(op, args, body, invocation);
+    }
+    return new Uint8Array;
+  };
+  const fetchImport = (withStatus) => suspending(async (reqPtr, reqLen, outPtr, outLen) => {
+    const exports = requireExports(getExports);
+    const reqBytes = readBytes(exports, reqPtr, reqLen).slice();
+    try {
+      const resp = await globalThis.fetch(decodeRequest(reqBytes));
+      const out = await encodeResponse(resp, undefined, withStatus ? resp.statusText : "");
+      return sendResult(outPtr, outLen, out);
+    } catch {
+      return -1;
+    }
+  });
   const defer = (promise) => {
     if (ctx && typeof ctx.waitUntil === "function") {
       ctx.waitUntil(promise);
@@ -1107,6 +2104,31 @@ function createImports(env, ctx, getExports, onResponse, onQueueResult) {
   };
   return {
     env: {
+      wb_call: suspending(async (opPtr, opLen, argsPtr, argsLen, bodyPtr, bodyLen, outPtr, outLen) => {
+        const exports = requireExports(getExports);
+        try {
+          const op = readStr(exports, opPtr, opLen);
+          const args = JSON.parse(readStr(exports, argsPtr, argsLen));
+          if (!isRecord(args))
+            return -1;
+          const result = await call(op, args, readBytes(exports, bodyPtr, bodyLen).slice());
+          return sendResult(outPtr, outLen, result);
+        } catch (error) {
+          if (error instanceof MissingBinding)
+            return -2;
+          if (error instanceof DOMException && error.name === "TimeoutError")
+            return -3;
+          return -1;
+        }
+      }),
+      wb_take_result(outPtr, outLen) {
+        const data = pending;
+        pending = undefined;
+        return data ? writeOut(requireExports(getExports), outPtr, outLen, data) : -1;
+      },
+      wb_fail_event(ptr, len) {
+        throw new Error(readStr(requireExports(getExports), ptr, len));
+      },
       wb_write_response(ptr, len) {
         const exports = requireExports(getExports);
         onResponse(readBytes(exports, ptr, len).slice());
@@ -1121,7 +2143,7 @@ function createImports(env, ctx, getExports, onResponse, onQueueResult) {
         const val = env ? env[key] : undefined;
         if (typeof val !== "string")
           return -1;
-        return writeOut(exports, outPtr, outLen, encoder5.encode(val));
+        return writeOut(exports, outPtr, outLen, encoder6.encode(val));
       },
       wb_kv_get: suspending(async (nsPtr, nsLen, keyPtr, keyLen, outPtr, outLen) => {
         const exports = requireExports(getExports);
@@ -1169,7 +2191,7 @@ function createImports(env, ctx, getExports, onResponse, onQueueResult) {
         const res = await ns.list(prefix ? { prefix } : undefined);
         const names = (res?.keys ?? []).map((k) => k.name).join(`
 `);
-        return writeOut(requireExports(getExports), outPtr, outLen, encoder5.encode(names));
+        return writeOut(requireExports(getExports), outPtr, outLen, encoder6.encode(names));
       }),
       wb_d1_run: suspending(async (nsPtr, nsLen, reqPtr, reqLen, outPtr, outLen) => {
         const exports = requireExports(getExports);
@@ -1179,7 +2201,7 @@ function createImports(env, ctx, getExports, onResponse, onQueueResult) {
         if (!db)
           return -2;
         const out = await runD1(db, reqBytes);
-        return writeOut(requireExports(getExports), outPtr, outLen, out);
+        return sendResult(outPtr, outLen, out);
       }),
       wb_d1_exec_script: suspending(async (nsPtr, nsLen, scriptPtr, scriptLen) => {
         const exports = requireExports(getExports);
@@ -1195,18 +2217,8 @@ function createImports(env, ctx, getExports, onResponse, onQueueResult) {
           return -10 - classifyD1Error(err);
         }
       }),
-      wb_fetch: suspending(async (reqPtr, reqLen, outPtr, outLen) => {
-        const exports = requireExports(getExports);
-        const reqBytes = readBytes(exports, reqPtr, reqLen).slice();
-        try {
-          const req = decodeRequest(reqBytes);
-          const resp = await globalThis.fetch(req);
-          const out = await encodeResponse(resp);
-          return writeOut(requireExports(getExports), outPtr, outLen, out);
-        } catch {
-          return -1;
-        }
-      }),
+      wb_fetch: fetchImport(false),
+      wb_fetch_status: fetchImport(true),
       wb_ctx_wait_until_fetch(reqPtr, reqLen) {
         const exports = requireExports(getExports);
         const reqBytes = readBytes(exports, reqPtr, reqLen).slice();
@@ -1259,16 +2271,16 @@ function createImports(env, ctx, getExports, onResponse, onQueueResult) {
         if (!bucket)
           return -2;
         const out = await runR2(bucket, reqBytes);
-        return writeOut(requireExports(getExports), outPtr, outLen, out);
+        return sendResult(outPtr, outLen, out);
       })
     }
   };
 }
-async function runWithBytes(wasmModule, env, ctx, exportName, inputBytes) {
+async function runWithBytes(wasmModule, invocation, ctx, exportName, inputBytes, producer) {
   let instanceExports = null;
   let capturedResponse = null;
   let capturedQueueResult = null;
-  const imports = createImports(env, ctx, () => instanceExports, (bytes) => {
+  const imports = createImports(wasmModule, invocation, ctx, exportName === "wb_handle_task" || producer !== undefined, producer, () => instanceExports, (bytes) => {
     capturedResponse = bytes;
   }, (bytes) => {
     capturedQueueResult = bytes;
@@ -1304,31 +2316,69 @@ function createWorker(wasmModule) {
   if (typeof WebAssembly.Suspending !== "function" || typeof WebAssembly.promising !== "function") {
     throw new Error("JSPI (WebAssembly.Suspending / WebAssembly.promising) is required. Use Cloudflare Workers (workerd) or Node.js 24+.");
   }
+  const names = new Set(WebAssembly.Module.exports(wasmModule).map(({ name }) => name));
+  const streaming = names.has("wb_handle_stream");
+  const byReference = names.has("wb_handle_queue_v8");
   return {
+    async scheduled(event, env, ctx) {
+      if (!Number.isSafeInteger(event.scheduledTime) || event.scheduledTime < 0 || typeof event.cron !== "string")
+        throw new TypeError("Invalid scheduled event");
+      await runWithBytes(wasmModule, new Invocation(env), ctx, "wb_handle_scheduled", json({ cron: event.cron, scheduled_time_ms: event.scheduledTime }));
+    },
     async fetch(request, env, ctx) {
       let reqBytes;
       try {
-        reqBytes = await encodeRequest(request);
+        reqBytes = await encodeRequest(request, streaming);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         return new Response(`failed to encode request: ${msg}`, { status: 400 });
       }
-      try {
-        const { capturedResponse } = await runWithBytes(wasmModule, env, ctx, "wb_handle_fetch", reqBytes);
-        if (!capturedResponse) {
-          return new Response("worker returned no response", { status: 500 });
+      const invocation = new Invocation(env);
+      invocation.request = request;
+      const result = Promise.withResolvers();
+      invocation.publish = result.resolve;
+      const run = runWithBytes(wasmModule, invocation, ctx, streaming ? "wb_handle_stream" : "wb_handle_fetch", reqBytes);
+      async function finish() {
+        try {
+          const { capturedResponse } = await run;
+          if (invocation.writer)
+            await invocation.writer.close();
+          else if (capturedResponse)
+            result.resolve(decodeResponse(capturedResponse, invocation.responseBody));
+          else
+            throw new Error("worker returned no response");
+        } catch (err) {
+          if (invocation.writer)
+            await invocation.writer.abort(err).catch(() => {
+              return;
+            });
+          else if (invocation.passThrough)
+            result.reject(err);
+          else {
+            console.error(err);
+            result.resolve(new Response(err instanceof Error ? err.message : String(err), { status: 500 }));
+          }
         }
-        return decodeResponse(capturedResponse);
-      } catch (err) {
-        console.error(err);
-        return new Response(err instanceof Error ? err.message : String(err), { status: 500 });
       }
+      finish();
+      return result.promise;
     },
     async queue(batch, env, ctx) {
-      const batchBytes = encodeQueueBatch(batch);
-      const { capturedQueueResult } = await runWithBytes(wasmModule, env, ctx, "wb_handle_queue", batchBytes);
+      const batchBytes = encodeQueueBatch(batch, byReference);
+      const invocation = new Invocation(env);
+      invocation.batch = batch;
+      const { capturedQueueResult } = await runWithBytes(wasmModule, invocation, ctx, byReference ? "wb_handle_queue_v8" : "wb_handle_queue", batchBytes);
       if (!capturedQueueResult) {
-        throw new Error("worker returned no queue dispositions");
+        if (invocation.queueHandled)
+          return;
+        if (!invocation.disposed.size)
+          throw new Error("worker returned no queue dispositions");
+        if (invocation.disposed.size !== batch.messages.length)
+          throw new Error("Incomplete queue dispositions");
+        return;
+      }
+      if (invocation.queueHandled || invocation.disposed.size) {
+        throw new Error("Conflicting queue dispositions");
       }
       const dispositions = decodeQueueResults(capturedQueueResult);
       applyQueueDispositions(batch, dispositions);

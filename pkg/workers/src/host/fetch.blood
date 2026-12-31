@@ -21,7 +21,7 @@ pub layer FetcherHost: workers.Fetcher needs { Host } {
         if rc < -2 {
             let needed = (0 - (rc + 3)).to_u64()
             let big: Vec<u8> = Vec.filled<u8>(needed, 0u8)
-            let rc2 = Host.http_fetch(encoded.view_of(), mut big.items.slice_mut(0, big.len()))
+            let rc2 = Host.take_result(mut big.items.slice_mut(0, big.len()))
             if rc2 >= 0 {
                 return decode_fetch_response_bytes(big.view_of()[0..rc2.to_u64()])?
             }

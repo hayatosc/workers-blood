@@ -16,10 +16,14 @@ function chooseHashDelimiter(content: string): string {
 }
 
 export function bundleBridgeJs(): string {
-  const raw = execFileSync('bun', ['build', 'js/worker.ts', '--target=browser', '--format=esm'], {
-    cwd: repoRoot,
-    encoding: 'utf8',
-  })
+  const raw = execFileSync(
+    'bun',
+    ['build', 'js/worker.ts', '--target=browser', '--format=esm', '--external=cloudflare:sockets'],
+    {
+      cwd: repoRoot,
+      encoding: 'utf8',
+    },
+  )
   // Normalize line endings and strip trailing whitespace so hk's trailing-whitespace check passes.
   const normalized = raw
     .replaceAll('\r\n', '\n')

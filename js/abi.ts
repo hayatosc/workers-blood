@@ -2,14 +2,19 @@
 //
 // Magic: 0x31424B57 ("WKB1") little-endian u32.
 // Request (kind = 1): method, url, path, query, headers[], body.
-// Response (kind = 2): status (u16 LE), headers[], body.
+// Response (kind = 2 or 3): status (u16 LE), status text (kind 3 only), headers[], body.
 
 export const ABI_MAGIC = 0x31424b57
 export const ABI_KIND_REQUEST = 1
 export const ABI_KIND_RESPONSE = 2
+export const ABI_KIND_RESPONSE_TEXT = 3
 
 const encoder = new TextEncoder()
-const decoder = new TextDecoder('utf-8', { fatal: true })
+const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+
+export function decodeWireText(bytes: Uint8Array): string {
+  return decoder.decode(bytes)
+}
 
 class WireWriter {
   buf: Uint8Array
@@ -114,11 +119,11 @@ class WireReader {
   }
 
   readStr(): string {
-    return decoder.decode(this.readBytes())
+    return decodeWireText(this.readBytes())
   }
 }
 
-export async function encodeRequest(request: Request): Promise<Uint8Array> {
+export async function encodeRequest(request: Request, headersOnly = false): Promise<Uint8Array> {
   const url = new URL(request.url)
   const w = new WireWriter()
   w.writeU32(ABI_MAGIC)
@@ -138,25 +143,27 @@ export async function encodeRequest(request: Request): Promise<Uint8Array> {
     w.writeStr(value)
   }
 
-  const bodyBuf = request.body ? new Uint8Array(await request.arrayBuffer()) : new Uint8Array(0)
+  const bodyBuf =
+    !headersOnly && request.body ? new Uint8Array(await request.arrayBuffer()) : new Uint8Array(0)
   w.writeBytes(bodyBuf)
   return w.finish()
 }
 
-export function decodeResponse(bytes: Uint8Array): Response {
+function readResponse(bytes: Uint8Array) {
   const r = new WireReader(bytes)
   const magic = r.readU32()
   if (magic !== ABI_MAGIC) {
     throw new Error(`ABI bad magic: 0x${magic.toString(16)}`)
   }
   const kind = r.readU8()
-  if (kind !== ABI_KIND_RESPONSE) {
+  if (kind !== ABI_KIND_RESPONSE && kind !== ABI_KIND_RESPONSE_TEXT) {
     throw new Error(`ABI bad kind: ${kind}`)
   }
   const status = r.readU16()
   if (status < 100 || status > 599) {
     throw new Error(`ABI invalid HTTP status: ${status}`)
   }
+  const statusText = kind === ABI_KIND_RESPONSE_TEXT ? r.readStr() : undefined
   const headerCount = r.readU32()
   const headers = new Headers()
   for (let i = 0; i < headerCount; i++) {
@@ -170,10 +177,31 @@ export function decodeResponse(bytes: Uint8Array): Response {
   }
   // Status codes 204, 205, and 304 must not carry a body per the Fetch specification.
   const nullBody = status === 204 || status === 205 || status === 304
-  return new Response(nullBody ? null : body, { status, headers })
+  return { body: nullBody ? null : body, init: { status, statusText, headers } }
 }
 
-export function decodeRequest(bytes: Uint8Array): Request {
+export function decodeResponse(bytes: Uint8Array, stream?: ReadableStream<Uint8Array>): Response {
+  const { body, init } = readResponse(bytes)
+  if (stream && body?.length !== 0) throw new Error('Unexpected response stream')
+  return new Response(stream ?? body, init)
+}
+
+declare const FixedLengthStream: new (length: bigint) => TransformStream<Uint8Array, Uint8Array>
+
+export function startResponse(bytes: Uint8Array) {
+  const { body, init } = readResponse(bytes)
+  if (body?.length !== 0) throw new Error('Unexpected response stream')
+  const raw = init.headers.get('content-length')
+  const length = raw && /^\+?\d+$/u.test(raw) ? BigInt(raw) : 0n
+  const stream =
+    length > 0n && typeof FixedLengthStream !== 'undefined'
+      ? new FixedLengthStream(length)
+      : new TransformStream<Uint8Array, Uint8Array>()
+  const response = new Response(stream.readable, init)
+  return { response, writer: stream.writable.getWriter() }
+}
+
+export function decodeRequest(bytes: Uint8Array, mode: 'legacy' | 'strict' = 'legacy'): Request {
   const r = new WireReader(bytes)
   const magic = r.readU32()
   if (magic !== ABI_MAGIC) {
@@ -198,15 +226,24 @@ export function decodeRequest(bytes: Uint8Array): Request {
   if (r.pos !== bytes.byteLength) {
     throw new Error(`ABI trailing bytes: ${bytes.byteLength - r.pos}`)
   }
-  const hasBody = method !== 'GET' && method !== 'HEAD' && body.byteLength > 0
-  return new Request(url, { method, headers, body: hasBody ? body : undefined })
+  const omitBody = mode === 'legacy' && (method === 'GET' || method === 'HEAD')
+  return new Request(url, {
+    method,
+    headers,
+    body: !omitBody && body.byteLength ? body : undefined,
+  })
 }
 
-export async function encodeResponse(response: Response): Promise<Uint8Array> {
+export async function encodeResponse(
+  response: Response,
+  streamId?: number,
+  statusText = response.statusText,
+): Promise<Uint8Array> {
   const w = new WireWriter()
   w.writeU32(ABI_MAGIC)
-  w.writeU8(ABI_KIND_RESPONSE)
+  w.writeU8(statusText ? ABI_KIND_RESPONSE_TEXT : ABI_KIND_RESPONSE)
   w.writeU16(response.status)
+  if (statusText) w.writeStr(statusText)
 
   const headerPairs: Array<[string, string]> = []
   response.headers.forEach((value, name) => {
@@ -218,7 +255,12 @@ export async function encodeResponse(response: Response): Promise<Uint8Array> {
     w.writeStr(value)
   }
 
-  const bodyBuf = response.body ? new Uint8Array(await response.arrayBuffer()) : new Uint8Array(0)
+  const bodyBuf =
+    streamId !== undefined
+      ? encoder.encode(String(streamId))
+      : response.body
+        ? new Uint8Array(await response.arrayBuffer())
+        : new Uint8Array(0)
   w.writeBytes(bodyBuf)
   return w.finish()
 }

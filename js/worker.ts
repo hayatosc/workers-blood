@@ -1,29 +1,52 @@
 // Cloudflare Workers JSPI bridge for Blood `wasm32-unknown-unknown` modules.
 //
-// Each `fetch` / `queue` call instantiates a fresh Wasm instance so traps and JSPI suspension
+// Each event instantiates a fresh Wasm instance so traps and JSPI suspension
 // frames never leak across invocations. Uses standardized JSPI (`WebAssembly.Suspending`
 // and `WebAssembly.promising`), supported by Cloudflare `workerd` and Node 24+.
 
-import { encodeRequest, decodeResponse, decodeRequest, encodeResponse } from './abi.ts'
+import {
+  encodeRequest,
+  decodeResponse,
+  decodeRequest,
+  decodeWireText,
+  encodeResponse,
+  startResponse,
+} from './abi.ts'
+import { Invocation, isRecord, json, MissingBinding } from './invocation.ts'
+import { runFetchCall } from './fetch.ts'
+import { runKvCall } from './kv.ts'
+import { runCacheCall } from './cache.ts'
+import { Sockets } from './sockets.ts'
 import { classifyD1Error, runD1, type D1DatabaseLike } from './d1.ts'
 import {
   applyQueueDispositions,
+  runQueueCall,
   decodeQueueResults,
   encodeQueueBatch,
   type QueueBatchLike,
 } from './queue.ts'
-import { runR2, type R2BucketLike } from './r2.ts'
+import { runR2Call, runR2, type R2BucketLike } from './r2.ts'
 import { formatTrap, type BloodTrapExports } from './trap.ts'
 
 export type WorkerEnv = Record<string, unknown>
 
 export interface ExecutionContextLike {
   waitUntil?(promise: Promise<unknown>): void
+  passThroughOnException?(): void
+}
+
+export interface ScheduledEventLike {
+  cron: string
+  scheduledTime: number
 }
 
 export interface WorkerHandler {
   fetch(request: Request, env: WorkerEnv, ctx?: ExecutionContextLike): Promise<Response>
   queue(batch: QueueBatchLike, env: WorkerEnv, ctx?: ExecutionContextLike): Promise<void>
+}
+
+export interface ScheduledWorkerHandler extends WorkerHandler {
+  scheduled(event: ScheduledEventLike, env: WorkerEnv, ctx?: ExecutionContextLike): Promise<void>
 }
 
 interface BloodWasmExports extends BloodTrapExports {
@@ -46,10 +69,6 @@ interface KvNamespaceLike {
 
 interface QueueProducerLike {
   send(body: Uint8Array, opts: { contentType: 'bytes'; delaySeconds?: number }): Promise<void>
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null
 }
 
 function isAllocFn(
@@ -146,7 +165,6 @@ function suspending(fn: (...args: never[]) => Promise<unknown>): WebAssembly.Sus
 }
 
 const encoder = new TextEncoder()
-const decoder = new TextDecoder()
 
 function readBytes(exports: BloodWasmExports, ptr: number, len: number): Uint8Array {
   const p = ptr >>> 0
@@ -155,7 +173,7 @@ function readBytes(exports: BloodWasmExports, ptr: number, len: number): Uint8Ar
 }
 
 function readStr(exports: BloodWasmExports, ptr: number, len: number): string {
-  return decoder.decode(readBytes(exports, ptr, len))
+  return decodeWireText(readBytes(exports, ptr, len))
 }
 
 function writeOut(
@@ -180,12 +198,112 @@ function requireExports(getExports: () => BloodWasmExports | null): BloodWasmExp
 }
 
 function createImports(
-  env: WorkerEnv,
+  wasmModule: WebAssembly.Module,
+  invocation: Invocation,
   ctx: ExecutionContextLike | undefined,
+  background: boolean,
+  producer: WritableStreamDefaultWriter<Uint8Array> | undefined,
   getExports: () => BloodWasmExports | null,
   onResponse: (bytes: Uint8Array) => void,
   onQueueResult: (bytes: Uint8Array) => void,
 ): WebAssembly.JspiImports {
+  const { env } = invocation
+  let pending: Uint8Array | undefined
+  const sendResult = (outPtr: number, outLen: number, data: Uint8Array): number => {
+    const rc = writeOut(requireExports(getExports), outPtr, outLen, data)
+    pending = rc < -2 ? data : undefined
+    return rc
+  }
+  const call = async (
+    op: string,
+    args: Record<string, unknown>,
+    body: Uint8Array,
+  ): Promise<Uint8Array> => {
+    if (background && (op.startsWith('response.') || op === 'context.pass'))
+      throw new Error('Not a foreground fetch')
+    switch (op.split('.')[0]) {
+      case 'kv':
+        return runKvCall(op, args, body, invocation)
+      case 'r2':
+        return runR2Call(op, args, body, invocation)
+      case 'queue':
+        return runQueueCall(op, args, body, invocation)
+      case 'cache':
+        return runCacheCall(op, args, body, invocation)
+      case 'socket':
+        return (invocation.sockets ??= new Sockets()).run(op, args, body)
+      case 'stream':
+        return invocation.streams.run(op, args.id)
+    }
+    switch (op) {
+      case 'context.pass':
+        if (!ctx?.passThroughOnException || !invocation.request)
+          throw new Error('Missing fetch context')
+        ctx.passThroughOnException()
+        invocation.passThrough = true
+        break
+      case 'body.generate': {
+        if (!isEntryFn(requireExports(getExports).rawExports.wb_handle_body))
+          throw new Error('Missing body producer')
+        const stream = new TransformStream<Uint8Array, Uint8Array>()
+        const writer = stream.writable.getWriter()
+        const failure = new AbortController()
+        const produce = async () => {
+          try {
+            await runWithBytes(wasmModule, invocation, ctx, 'wb_handle_body', body, writer)
+            await writer.close()
+          } catch (error) {
+            failure.abort(error)
+            await writer.abort(error)
+          } finally {
+            writer.releaseLock()
+          }
+        }
+        void produce()
+        return json(invocation.streams.add(stream.readable, failure.signal))
+      }
+      case 'body.write':
+        if (!producer) throw new Error('Not a body producer')
+        if (body.length) await producer.write(body)
+        break
+      case 'context.task':
+        if (!ctx?.waitUntil || !isEntryFn(requireExports(getExports).rawExports.wb_handle_task))
+          throw new Error('Missing task handler')
+        ctx.waitUntil(runWithBytes(wasmModule, invocation, ctx, 'wb_handle_task', body))
+        break
+      case 'response.body':
+        if (!invocation.request || invocation.responseBody || typeof args.id !== 'number')
+          throw new Error('Invalid response stream')
+        invocation.responseBody = invocation.streams.take(args.id)
+        break
+      case 'response.start': {
+        if (!invocation.publish || invocation.writer) throw new Error('Invalid stream start')
+        const { response, writer } = startResponse(body)
+        invocation.writer = writer
+        invocation.publish(response)
+        break
+      }
+      case 'response.write':
+        if (!invocation.writer) throw new Error('Missing stream writer')
+        await invocation.writer.write(body)
+        break
+      default:
+        return runFetchCall(op, args, body, invocation)
+    }
+    return new Uint8Array()
+  }
+  const fetchImport = (withStatus: boolean) =>
+    suspending(async (reqPtr: number, reqLen: number, outPtr: number, outLen: number) => {
+      const exports = requireExports(getExports)
+      const reqBytes = readBytes(exports, reqPtr, reqLen).slice()
+      try {
+        const resp = await globalThis.fetch(decodeRequest(reqBytes))
+        const out = await encodeResponse(resp, undefined, withStatus ? resp.statusText : '')
+        return sendResult(outPtr, outLen, out)
+      } catch {
+        return -1
+      }
+    })
   const defer = (promise: Promise<unknown>): void => {
     if (ctx && typeof ctx.waitUntil === 'function') {
       ctx.waitUntil(promise)
@@ -194,6 +312,39 @@ function createImports(
 
   return {
     env: {
+      wb_call: suspending(
+        async (
+          opPtr: number,
+          opLen: number,
+          argsPtr: number,
+          argsLen: number,
+          bodyPtr: number,
+          bodyLen: number,
+          outPtr: number,
+          outLen: number,
+        ) => {
+          const exports = requireExports(getExports)
+          try {
+            const op = readStr(exports, opPtr, opLen)
+            const args: unknown = JSON.parse(readStr(exports, argsPtr, argsLen))
+            if (!isRecord(args)) return -1
+            const result = await call(op, args, readBytes(exports, bodyPtr, bodyLen).slice())
+            return sendResult(outPtr, outLen, result)
+          } catch (error) {
+            if (error instanceof MissingBinding) return -2
+            if (error instanceof DOMException && error.name === 'TimeoutError') return -3
+            return -1
+          }
+        },
+      ),
+      wb_take_result(outPtr: number, outLen: number) {
+        const data = pending
+        pending = undefined
+        return data ? writeOut(requireExports(getExports), outPtr, outLen, data) : -1
+      },
+      wb_fail_event(ptr: number, len: number) {
+        throw new Error(readStr(requireExports(getExports), ptr, len))
+      },
       wb_write_response(ptr: number, len: number) {
         const exports = requireExports(getExports)
         onResponse(readBytes(exports, ptr, len).slice())
@@ -303,7 +454,7 @@ function createImports(
           const db = getD1Database(env, nsName)
           if (!db) return -2
           const out = await runD1(db, reqBytes)
-          return writeOut(requireExports(getExports), outPtr, outLen, out)
+          return sendResult(outPtr, outLen, out)
         },
       ),
 
@@ -323,20 +474,8 @@ function createImports(
         },
       ),
 
-      wb_fetch: suspending(
-        async (reqPtr: number, reqLen: number, outPtr: number, outLen: number) => {
-          const exports = requireExports(getExports)
-          const reqBytes = readBytes(exports, reqPtr, reqLen).slice()
-          try {
-            const req = decodeRequest(reqBytes)
-            const resp = await globalThis.fetch(req)
-            const out = await encodeResponse(resp)
-            return writeOut(requireExports(getExports), outPtr, outLen, out)
-          } catch {
-            return -1
-          }
-        },
-      ),
+      wb_fetch: fetchImport(false),
+      wb_fetch_status: fetchImport(true),
 
       wb_ctx_wait_until_fetch(reqPtr: number, reqLen: number) {
         const exports = requireExports(getExports)
@@ -415,7 +554,7 @@ function createImports(
           const bucket = getR2Bucket(env, nsName)
           if (!bucket) return -2
           const out = await runR2(bucket, reqBytes)
-          return writeOut(requireExports(getExports), outPtr, outLen, out)
+          return sendResult(outPtr, outLen, out)
         },
       ),
     },
@@ -424,17 +563,21 @@ function createImports(
 
 async function runWithBytes(
   wasmModule: WebAssembly.Module,
-  env: WorkerEnv,
+  invocation: Invocation,
   ctx: ExecutionContextLike | undefined,
   exportName: string,
   inputBytes: Uint8Array,
+  producer?: WritableStreamDefaultWriter<Uint8Array>,
 ): Promise<{ capturedResponse: Uint8Array | null; capturedQueueResult: Uint8Array | null }> {
   let instanceExports: BloodWasmExports | null = null
   let capturedResponse: Uint8Array | null = null
   let capturedQueueResult: Uint8Array | null = null
   const imports = createImports(
-    env,
+    wasmModule,
+    invocation,
     ctx,
+    exportName === 'wb_handle_task' || producer !== undefined,
+    producer,
     () => instanceExports,
     (bytes) => {
       capturedResponse = bytes
@@ -479,51 +622,93 @@ async function runWithBytes(
   return { capturedResponse, capturedQueueResult }
 }
 
-export function createWorker(wasmModule: WebAssembly.Module): WorkerHandler {
+export function createWorker(wasmModule: WebAssembly.Module): ScheduledWorkerHandler {
   if (typeof WebAssembly.Suspending !== 'function' || typeof WebAssembly.promising !== 'function') {
     throw new Error(
       'JSPI (WebAssembly.Suspending / WebAssembly.promising) is required. Use Cloudflare Workers (workerd) or Node.js 24+.',
     )
   }
 
+  const names = new Set(WebAssembly.Module.exports(wasmModule).map(({ name }) => name))
+  const streaming = names.has('wb_handle_stream')
+  const byReference = names.has('wb_handle_queue_v8')
   return {
+    async scheduled(event, env, ctx) {
+      if (
+        !Number.isSafeInteger(event.scheduledTime) ||
+        event.scheduledTime < 0 ||
+        typeof event.cron !== 'string'
+      )
+        throw new TypeError('Invalid scheduled event')
+      await runWithBytes(
+        wasmModule,
+        new Invocation(env),
+        ctx,
+        'wb_handle_scheduled',
+        json({ cron: event.cron, scheduled_time_ms: event.scheduledTime }),
+      )
+    },
     async fetch(request, env, ctx) {
       let reqBytes: Uint8Array
       try {
-        reqBytes = await encodeRequest(request)
+        reqBytes = await encodeRequest(request, streaming)
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
         return new Response(`failed to encode request: ${msg}`, { status: 400 })
       }
-      try {
-        const { capturedResponse } = await runWithBytes(
-          wasmModule,
-          env,
-          ctx,
-          'wb_handle_fetch',
-          reqBytes,
-        )
-        if (!capturedResponse) {
-          return new Response('worker returned no response', { status: 500 })
+      const invocation = new Invocation(env)
+      invocation.request = request
+      const result = Promise.withResolvers<Response>()
+      invocation.publish = result.resolve
+      const run = runWithBytes(
+        wasmModule,
+        invocation,
+        ctx,
+        streaming ? 'wb_handle_stream' : 'wb_handle_fetch',
+        reqBytes,
+      )
+      async function finish(): Promise<void> {
+        try {
+          const { capturedResponse } = await run
+          if (invocation.writer) await invocation.writer.close()
+          else if (capturedResponse)
+            result.resolve(decodeResponse(capturedResponse, invocation.responseBody))
+          else throw new Error('worker returned no response')
+        } catch (err) {
+          if (invocation.writer) await invocation.writer.abort(err).catch(() => undefined)
+          else if (invocation.passThrough) result.reject(err)
+          else {
+            console.error(err)
+            result.resolve(
+              new Response(err instanceof Error ? err.message : String(err), { status: 500 }),
+            )
+          }
         }
-        return decodeResponse(capturedResponse)
-      } catch (err) {
-        console.error(err)
-        return new Response(err instanceof Error ? err.message : String(err), { status: 500 })
       }
+      void finish()
+      return result.promise
     },
 
     async queue(batch, env, ctx) {
-      const batchBytes = encodeQueueBatch(batch)
+      const batchBytes = encodeQueueBatch(batch, byReference)
+      const invocation = new Invocation(env)
+      invocation.batch = batch
       const { capturedQueueResult } = await runWithBytes(
         wasmModule,
-        env,
+        invocation,
         ctx,
-        'wb_handle_queue',
+        byReference ? 'wb_handle_queue_v8' : 'wb_handle_queue',
         batchBytes,
       )
       if (!capturedQueueResult) {
-        throw new Error('worker returned no queue dispositions')
+        if (invocation.queueHandled) return
+        if (!invocation.disposed.size) throw new Error('worker returned no queue dispositions')
+        if (invocation.disposed.size !== batch.messages.length)
+          throw new Error('Incomplete queue dispositions')
+        return
+      }
+      if (invocation.queueHandled || invocation.disposed.size) {
+        throw new Error('Conflicting queue dispositions')
       }
       const dispositions = decodeQueueResults(capturedQueueResult)
       applyQueueDispositions(batch, dispositions)

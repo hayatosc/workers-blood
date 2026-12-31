@@ -18,8 +18,11 @@ declare namespace WebAssembly {
 }
 
 declare module 'cloudflare:workers' {
+  export class DurableObject {
+    protected ctx: { id: { toString(): string } }
+  }
   export interface KvNamespaceTest {
-    get(key: string): Promise<string | null>
+    get(key: string, options?: { type: 'text'; cacheTtl?: number }): Promise<string | null>
     put(key: string, value: string | ArrayBuffer | ArrayBufferView): Promise<void>
   }
   export interface D1StatementTest {
@@ -48,6 +51,7 @@ declare module 'cloudflare:workers' {
   }
   export const env: TestEnv
   export const exports: {
+    Echo: { idFromName(name: string): { toString(): string } }
     default: {
       fetch(input: string | Request, init?: RequestInit): Promise<Response>
     }

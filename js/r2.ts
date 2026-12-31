@@ -1,3 +1,6 @@
+import { decodeWireText } from './abi.ts'
+import { binding, isRecord, json, type Invocation } from './invocation.ts'
+
 // Binary R2 wire protocol and Cloudflare R2 binding adapter matching `pkg/workers/src/r2_wire.blood`.
 //
 // Magic: 0x31524B57 ("WKR1") little-endian u32.
@@ -105,7 +108,6 @@ interface EncodedHead {
 }
 
 const encoder = new TextEncoder()
-const decoder = new TextDecoder('utf-8', { fatal: true })
 
 class WireWriter {
   buf: Uint8Array
@@ -232,7 +234,7 @@ class WireReader {
   }
 
   readStr(): string {
-    return decoder.decode(this.readBytes())
+    return decodeWireText(this.readBytes())
   }
 
   readOptStr(): string | null {
@@ -452,5 +454,190 @@ export async function runR2(bucket: R2BucketLike, reqBytes: Uint8Array): Promise
       return encodeR2Error(R2_RES_ERR_UPLOAD_NOT_FOUND, msg)
     }
     return encodeR2Error(R2_RES_ERR_HOST, msg)
+  }
+}
+
+function isBucketMethod(value: unknown): value is (...args: unknown[]) => Promise<unknown> {
+  return typeof value === 'function'
+}
+
+function isObjectBody(value: unknown): value is { body: ReadableStream<Uint8Array> } {
+  return isRecord(value) && value.body instanceof ReadableStream
+}
+
+function optionalString(value: unknown): string | null {
+  if (value === null || value === undefined) return null
+  if (typeof value !== 'string') throw new TypeError('Invalid R2 string')
+  return value
+}
+
+function customMetadata(value: unknown) {
+  if (value === null || value === undefined) return {}
+  if (
+    !isRecord(value) ||
+    Array.isArray(value) ||
+    Object.values(value).some((v) => typeof v !== 'string')
+  ) {
+    throw new TypeError('Invalid R2 custom metadata')
+  }
+  return value
+}
+
+function milliseconds(value: unknown) {
+  if (!(value instanceof Date) || !Number.isFinite(value.getTime())) {
+    throw new TypeError('Invalid R2 date')
+  }
+  return value.getTime()
+}
+
+function objectMetadata(value: unknown) {
+  if (
+    !isRecord(value) ||
+    typeof value.key !== 'string' ||
+    typeof value.version !== 'string' ||
+    typeof value.etag !== 'string' ||
+    typeof value.httpEtag !== 'string' ||
+    typeof value.size !== 'number' ||
+    !Number.isSafeInteger(value.size) ||
+    value.size < 0
+  ) {
+    throw new TypeError('Invalid R2 object')
+  }
+  const http = value.httpMetadata ?? {}
+  if (!isRecord(http)) throw new TypeError('Invalid R2 HTTP metadata')
+  return {
+    key: value.key,
+    version: value.version,
+    size: value.size,
+    etag: value.etag,
+    http_etag: value.httpEtag,
+    uploaded_ms: milliseconds(value.uploaded),
+    http_metadata: {
+      content_type: optionalString(http.contentType),
+      content_language: optionalString(http.contentLanguage),
+      content_disposition: optionalString(http.contentDisposition),
+      content_encoding: optionalString(http.contentEncoding),
+      cache_control: optionalString(http.cacheControl),
+      cache_expiry_ms:
+        http.cacheExpiry === undefined || http.cacheExpiry === null
+          ? null
+          : milliseconds(http.cacheExpiry),
+    },
+    custom_metadata: customMetadata(value.customMetadata),
+  }
+}
+
+function putOptions(options: unknown) {
+  if (!isRecord(options) || !isRecord(options.http_metadata))
+    throw new TypeError('Invalid R2 put options')
+  const http = options.http_metadata
+  const fields = {
+    contentType: optionalString(http.content_type),
+    contentLanguage: optionalString(http.content_language),
+    contentDisposition: optionalString(http.content_disposition),
+    contentEncoding: optionalString(http.content_encoding),
+    cacheControl: optionalString(http.cache_control),
+  }
+  const httpMetadata: Record<string, string | Date> = {}
+  for (const [key, value] of Object.entries(fields)) {
+    if (value) httpMetadata[key] = value
+  }
+  const expiry = http.cache_expiry_ms
+  if (expiry !== null && expiry !== undefined) {
+    if (typeof expiry !== 'number' || !Number.isSafeInteger(expiry) || Math.abs(expiry) > 8.64e15) {
+      throw new TypeError('Invalid R2 cache expiry')
+    }
+    httpMetadata.cacheExpiry = new Date(expiry)
+  }
+  const md5 = optionalString(options.md5)
+  return {
+    ...(Object.keys(httpMetadata).length && { httpMetadata }),
+    customMetadata: customMetadata(options.custom_metadata),
+    ...(md5 && { md5 }),
+  }
+}
+
+function listOptions(options: unknown) {
+  if (!isRecord(options)) throw new TypeError('Invalid R2 list options')
+  const prefix = optionalString(options.prefix)
+  const delimiter = optionalString(options.delimiter)
+  const cursor = optionalString(options.cursor)
+  const { limit } = options
+  if (
+    limit !== null &&
+    limit !== undefined &&
+    (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 1000)
+  ) {
+    throw new TypeError('Invalid R2 list limit')
+  }
+  return {
+    include: ['httpMetadata', 'customMetadata'],
+    ...(prefix && { prefix }),
+    ...(delimiter && { delimiter }),
+    ...(cursor && { cursor }),
+    ...(limit && { limit }),
+  }
+}
+
+export async function runR2Call(
+  op: string,
+  args: Record<string, unknown>,
+  body: Uint8Array,
+  ctx: Invocation,
+): Promise<Uint8Array> {
+  const bucket = binding(ctx.env, args.binding)
+  if (!isRecord(bucket)) throw new TypeError('Invalid R2 bucket')
+  if (op === 'r2.open') {
+    if (!isBucketMethod(bucket.head)) throw new TypeError('Invalid R2 bucket')
+    return json(true)
+  }
+  if (op === 'r2.list') {
+    if (!isBucketMethod(bucket.list)) throw new TypeError('Invalid R2 bucket')
+    const page = await bucket.list(listOptions(args.options))
+    if (
+      !isRecord(page) ||
+      !Array.isArray(page.objects) ||
+      typeof page.truncated !== 'boolean' ||
+      !Array.isArray(page.delimitedPrefixes) ||
+      page.delimitedPrefixes.some((p) => typeof p !== 'string')
+    ) {
+      throw new TypeError('Invalid R2 list result')
+    }
+    const cursor = optionalString(page.cursor)
+    if (page.truncated && !cursor) throw new TypeError('Missing R2 list cursor')
+    return json({
+      objects: page.objects.map(objectMetadata),
+      truncated: page.truncated,
+      cursor,
+      delimited_prefixes: page.delimitedPrefixes,
+    })
+  }
+  const { key } = args
+  if (typeof key !== 'string' || !key || encoder.encode(key).length > 1024)
+    throw new TypeError('Invalid R2 key')
+  switch (op) {
+    case 'r2.head': {
+      if (!isBucketMethod(bucket.head)) throw new TypeError('Invalid R2 bucket')
+      const head = await bucket.head(key)
+      return json(head === null ? null : objectMetadata(head))
+    }
+    case 'r2.get': {
+      if (!isBucketMethod(bucket.get)) throw new TypeError('Invalid R2 bucket')
+      const obj = await bucket.get(key)
+      if (obj === null) return json(null)
+      if (!isObjectBody(obj)) throw new TypeError('Invalid R2 body')
+      return json({ metadata: objectMetadata(obj), body: ctx.streams.add(obj.body) })
+    }
+    case 'r2.put': {
+      if (!isBucketMethod(bucket.put)) throw new TypeError('Invalid R2 bucket')
+      const head = await bucket.put(key, body, putOptions(args.options))
+      return json(objectMetadata(head))
+    }
+    case 'r2.delete':
+      if (!isBucketMethod(bucket.delete)) throw new TypeError('Invalid R2 bucket')
+      await bucket.delete(key)
+      return json(true)
+    default:
+      throw new TypeError(`Unknown R2 operation: ${op}`)
   }
 }

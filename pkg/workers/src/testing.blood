@@ -1,0 +1,40 @@
+namespace workers.testing
+
+pub fn method(mut tape: std.Tape) -> workers.Method {
+    match tape.pick(8) {
+        0 => .Get,
+        1 => .Post,
+        2 => .Put,
+        3 => .Patch,
+        4 => .Delete,
+        5 => .Head,
+        6 => .Options,
+        _ => .Custom { name: "PURGE" },
+    }
+}
+
+pub fn request(mut tape: std.Tape, url: str, max_body: u64 = 1024) -> workers.Request fails { workers.FetchError } {
+    let req = workers.Request.new(method(mut tape), url)?
+    if req.method != .Get && req.method != .Head {
+        req.body = tape.bytes(max_body)
+    }
+    let count = tape.pick(6)
+    for i in 0..count {
+        req.headers.append("x-test-${i % 3}", std.enc.hex_str(tape.bytes(16)))
+    }
+    req
+}
+
+pub fn message(mut tape: std.Tape) -> workers.QueueMessage<Vec<u8>> {
+    let id = tape.pick(1000000)
+    let time = tape.uint_span(0, 9007199254740991)
+    let attempts = tape.uint_span(1, 101).to_u32()
+    let body = tape.bytes(1024)
+    workers.QueueMessage.with_meta<Vec<u8>>("msg-$id", time, attempts, move body)
+}
+
+pub fn dispatch(req: workers.Request, handler: workers.Request -> workers.Response from { handler }) -> workers.Response fails { workers.AbiError } {
+    let input = workers.encode_request(req)
+    let response = handler(workers.decode_request(input)?)
+    workers.decode_response(workers.encode_response(response))?
+}

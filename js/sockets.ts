@@ -1,0 +1,238 @@
+import type { Socket } from 'cloudflare:sockets'
+import { json } from './invocation.ts'
+
+function timeout(): DOMException {
+  return new DOMException('Socket deadline exceeded', 'TimeoutError')
+}
+
+// One absolute deadline per direction, shared by all current and future I/O.
+class SocketSide {
+  deadline = 0
+  closed = false
+  private timer?: ReturnType<typeof setTimeout>
+  private pending = new Set<(error: Error) => void>()
+
+  setDeadline(deadline: number): void {
+    this.deadline = deadline
+    clearTimeout(this.timer)
+    if (!deadline || !this.pending.size) return
+    const delay = deadline - Date.now()
+    if (delay <= 0) {
+      this.interrupt(timeout())
+    } else {
+      // Timers only accept signed 32-bit delays. Recheck the absolute time on wakeup.
+      this.timer = setTimeout(() => this.setDeadline(deadline), Math.min(delay, 0x7fffffff))
+    }
+  }
+
+  private interrupt(error: Error): void {
+    clearTimeout(this.timer)
+    for (const reject of this.pending) reject(error)
+    this.pending.clear()
+  }
+
+  close(): void {
+    this.closed = true
+    this.interrupt(new Error('Socket side closed'))
+  }
+
+  async run<T>(start: () => Promise<T>): Promise<T> {
+    if (this.closed) throw new Error('Socket side closed')
+    if (this.deadline && this.deadline <= Date.now()) throw timeout()
+    const { promise, reject, resolve } = Promise.withResolvers<T>()
+    this.pending.add(reject)
+    if (this.pending.size === 1) this.setDeadline(this.deadline)
+    try {
+      start().then(resolve, reject)
+      return await promise
+    } finally {
+      this.pending.delete(reject)
+      if (!this.pending.size) clearTimeout(this.timer)
+    }
+  }
+}
+
+class Connection {
+  readonly socket: Socket
+  readonly input = new SocketSide()
+  readonly output = new SocketSide()
+  private reader: ReadableStreamDefaultReader<Uint8Array>
+  private writer: WritableStreamDefaultWriter<Uint8Array>
+  private reading?: Promise<Uint8Array>
+  private readQueue = Promise.resolve()
+
+  constructor(socket: Socket) {
+    this.socket = socket
+    this.reader = socket.readable.getReader()
+    this.writer = socket.writable.getWriter()
+  }
+
+  private async chunk(): Promise<Uint8Array> {
+    const { value, done } = await this.reader.read()
+    if (done) return new Uint8Array()
+    return value.length ? value : this.chunk()
+  }
+
+  read(): Promise<Uint8Array> {
+    // Timing out cannot cancel a single stream read. Retain it for the next caller,
+    // and serialize consumers so no byte is dropped or delivered twice.
+    const result = this.readQueue.then(async () => {
+      try {
+        const bytes = await this.input.run(() => (this.reading ??= this.chunk()))
+        this.reading = undefined
+        return bytes
+      } catch (error) {
+        if (!(error instanceof DOMException && error.name === 'TimeoutError'))
+          this.reading = undefined
+        throw error
+      }
+    })
+    this.readQueue = result.then(
+      () => undefined,
+      () => undefined,
+    )
+    return result
+  }
+
+  async write(body: Uint8Array): Promise<Uint8Array> {
+    await this.output.run(() => this.writer.write(body))
+    return json(body.byteLength)
+  }
+
+  async closeRead(): Promise<void> {
+    if (this.input.closed) throw new Error('Socket read side closed')
+    this.input.close()
+    try {
+      await this.reader.cancel()
+    } finally {
+      this.reader.releaseLock()
+    }
+  }
+
+  async closeWrite(): Promise<void> {
+    if (this.output.closed) throw new Error('Socket write side closed')
+    this.output.close()
+    try {
+      await this.writer.close()
+    } finally {
+      this.writer.releaseLock()
+    }
+  }
+
+  startTls(): Socket {
+    if (this.input.closed || this.output.closed) throw new Error('Socket side closed')
+    if (this.reading) throw new Error('Consume the pending read before upgrading TLS')
+    // The runtime takes ownership of the unlocked plaintext streams during the upgrade.
+    this.reader.releaseLock()
+    this.writer.releaseLock()
+    try {
+      const upgraded = this.socket.startTls()
+      this.input.close()
+      this.output.close()
+      return upgraded
+    } catch (error) {
+      // A synchronous refusal does not consume the plaintext socket.
+      this.reader = this.socket.readable.getReader()
+      this.writer = this.socket.writable.getWriter()
+      throw error
+    }
+  }
+
+  async close(): Promise<void> {
+    this.input.close()
+    this.output.close()
+    try {
+      if (this.reading) await this.reader.cancel()
+    } finally {
+      this.reader.releaseLock()
+      this.writer.releaseLock()
+      await this.socket.close()
+    }
+  }
+}
+
+export class Sockets {
+  private connections = new Map<number, Connection>()
+  private nextId = 1
+
+  private async add(socket: Socket, previous?: Connection): Promise<Uint8Array> {
+    // A failed dial can reject both promises. Stream errors remain visible to I/O.
+    socket.closed.catch(() => {})
+    try {
+      await socket.opened
+      const connection = new Connection(socket)
+      if (previous) {
+        connection.input.setDeadline(previous.input.deadline)
+        connection.output.setDeadline(previous.output.deadline)
+      }
+      const id = this.nextId++
+      this.connections.set(id, connection)
+      return json({ id })
+    } catch (error) {
+      await socket.close().catch(() => {})
+      throw error
+    }
+  }
+
+  async run(op: string, args: Record<string, unknown>, body: Uint8Array): Promise<Uint8Array> {
+    if (op === 'socket.connect') {
+      const {
+        address,
+        secure_transport: secureTransport = 'off',
+        allow_half_open: allowHalfOpen = false,
+      } = args
+      if (
+        typeof address !== 'string' ||
+        !address ||
+        typeof allowHalfOpen !== 'boolean' ||
+        (secureTransport !== 'off' && secureTransport !== 'on' && secureTransport !== 'starttls')
+      ) {
+        throw new TypeError('Invalid TCP socket options')
+      }
+      const { connect } = await import('cloudflare:sockets')
+      return this.add(connect(address, { secureTransport, allowHalfOpen }))
+    }
+    const { id, deadline } = args
+    if (typeof id !== 'number') throw new TypeError('Invalid socket id')
+    const connection = this.connections.get(id)
+    if (!connection) throw new Error('Unknown socket')
+    const { socket, input, output } = connection
+    switch (op) {
+      case 'socket.read':
+        return connection.read()
+      case 'socket.write':
+        return connection.write(body)
+      case 'socket.local_addr':
+        return json((await socket.opened).localAddress ?? null)
+      case 'socket.remote_addr':
+        return json((await socket.opened).remoteAddress ?? null)
+      case 'socket.start_tls': {
+        const upgraded = connection.startTls()
+        this.connections.delete(id)
+        return this.add(upgraded, connection)
+      }
+      case 'socket.set_deadline':
+      case 'socket.set_read_deadline':
+      case 'socket.set_write_deadline':
+        if (typeof deadline !== 'number' || !Number.isSafeInteger(deadline) || deadline < 0) {
+          throw new TypeError('Invalid socket deadline')
+        }
+        if (op !== 'socket.set_write_deadline') input.setDeadline(deadline)
+        if (op !== 'socket.set_read_deadline') output.setDeadline(deadline)
+        break
+      case 'socket.close_read':
+        await connection.closeRead()
+        break
+      case 'socket.close_write':
+        await connection.closeWrite()
+        break
+      case 'socket.close':
+        this.connections.delete(id)
+        await connection.close()
+        break
+      default:
+        throw new Error('Unknown socket operation')
+    }
+    return json(true)
+  }
+}

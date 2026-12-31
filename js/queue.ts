@@ -2,6 +2,9 @@
 //
 // Magic: 0x31514B57 ("WKQ1") little-endian u32.
 
+import { decodeWireText } from './abi.ts'
+import { binding, isRecord, json, type Invocation } from './invocation.ts'
+
 export const QUEUE_ABI_MAGIC = 0x31514b57
 export const QUEUE_ABI_KIND_BATCH = 1
 export const QUEUE_ABI_KIND_RESULTS = 2
@@ -20,6 +23,8 @@ export interface QueueMessageLike {
 export interface QueueBatchLike {
   queue?: string
   messages: QueueMessageLike[]
+  ackAll?(): void
+  retryAll?(opts?: { delaySeconds?: number }): void
 }
 
 export type QueueDisposition = { kind: 'ack' } | { kind: 'retry'; delaySeconds: number }
@@ -35,7 +40,6 @@ export interface DecodedQueueBatchForTest {
 }
 
 const encoder = new TextEncoder()
-const decoder = new TextDecoder('utf-8', { fatal: true })
 
 class WireWriter {
   buf: Uint8Array
@@ -133,17 +137,31 @@ class WireReader {
   }
 }
 
-function encodeMessageBody(body: unknown): Uint8Array {
+function messageBytes(body: unknown): Uint8Array | undefined {
   if (body instanceof Uint8Array) return body
+  if (body instanceof Uint8ClampedArray) {
+    return new Uint8Array(body.buffer, body.byteOffset, body.byteLength)
+  }
   if (body instanceof ArrayBuffer) return new Uint8Array(body)
+  return undefined
+}
+
+function encodeMessageBody(body: unknown): Uint8Array {
+  const bytes = messageBytes(body)
+  if (bytes) return bytes
   if (typeof body === 'string') return encoder.encode(body)
   return encoder.encode(JSON.stringify(body ?? null))
 }
 
-export function encodeQueueBatch(batch: {
-  queue?: string
-  messages?: Array<{ id?: string; timestamp?: Date | number; attempts?: number; body?: unknown }>
-}): Uint8Array {
+// Only wb_handle_queue_v8 opts in to metadata-only WKQ1: bodies stay on the
+// invocation so cyclic and other structured-clone values never go through JSON.
+export function encodeQueueBatch(
+  batch: {
+    queue?: string
+    messages?: Array<{ id?: string; timestamp?: Date | number; attempts?: number; body?: unknown }>
+  },
+  referencesOnly = false,
+): Uint8Array {
   const w = new WireWriter()
   w.writeU32(QUEUE_ABI_MAGIC)
   w.writeU8(QUEUE_ABI_KIND_BATCH)
@@ -155,7 +173,8 @@ export function encodeQueueBatch(batch: {
     const ts = msg.timestamp instanceof Date ? msg.timestamp.getTime() : (msg.timestamp ?? 0)
     w.writeU64(Math.max(0, Math.trunc(ts)))
     w.writeU32(msg.attempts ?? 1)
-    w.writeBytes(encodeMessageBody(msg.body))
+    if (referencesOnly) w.writeU32(0)
+    else w.writeBytes(encodeMessageBody(msg.body))
   }
   return w.finish()
 }
@@ -218,7 +237,7 @@ export function decodeQueueBatchForTest(bytes: Uint8Array): DecodedQueueBatchFor
   const readStr = (): string => {
     const n = r.readU32()
     r.ensure(n)
-    const s = decoder.decode(r.bytes.subarray(r.pos, r.pos + n))
+    const s = decodeWireText(r.bytes.subarray(r.pos, r.pos + n))
     r.pos += n
     return s
   }
@@ -238,4 +257,140 @@ export function decodeQueueBatchForTest(bytes: Uint8Array): DecodedQueueBatchFor
   if (r.pos !== bytes.byteLength)
     throw new Error(`WKQ1 trailing bytes: ${bytes.byteLength - r.pos}`)
   return { queue, messages }
+}
+
+function delayOptions(seconds: unknown): { delaySeconds?: number } {
+  if (seconds === null || seconds === undefined) return {}
+  if (typeof seconds !== 'number' || !Number.isInteger(seconds) || seconds < 0 || seconds > 43200) {
+    throw new Error('invalid queue delay')
+  }
+  return { delaySeconds: seconds }
+}
+
+function sendBody(contentType: unknown, bytes: Uint8Array, ctx: Invocation): unknown {
+  switch (contentType) {
+    case 'text':
+      return decodeWireText(bytes)
+    case 'bytes':
+      return bytes.slice()
+    case 'json':
+      return JSON.parse(decodeWireText(bytes))
+    case 'v8': {
+      const ref: unknown = JSON.parse(decodeWireText(bytes))
+      if (!isRecord(ref)) throw new Error('invalid queue V8 reference')
+      return ctx.value(ref.id)
+    }
+    default:
+      throw new Error('invalid queue content type')
+  }
+}
+
+// Metadata describes consecutive byte slices. Validate every item before sending
+// once, and use Cloudflare's flat MessageSendRequest options (not nested options).
+function sendRequests(items: unknown, body: Uint8Array, ctx: Invocation) {
+  if (!Array.isArray(items)) throw new Error('invalid queue messages')
+  let offset = 0
+  const requests = items.map((item: unknown) => {
+    if (!isRecord(item)) throw new Error('invalid queue message')
+    const size = item.size
+    if (
+      typeof size !== 'number' ||
+      !Number.isInteger(size) ||
+      size < 0 ||
+      size > body.length - offset
+    ) {
+      throw new Error('invalid queue message size')
+    }
+    const value = sendBody(item.content_type, body.subarray(offset, offset + size), ctx)
+    offset += size
+    return { body: value, contentType: item.content_type, ...delayOptions(item.delay_sec) }
+  })
+  if (offset !== body.length) throw new Error('trailing queue message bytes')
+  return requests
+}
+
+function isSendMethod(value: unknown): value is (body: unknown, options: unknown) => Promise<void> {
+  return typeof value === 'function'
+}
+
+export async function runQueueCall(
+  op: string,
+  args: Record<string, unknown>,
+  body: Uint8Array,
+  ctx: Invocation,
+): Promise<Uint8Array> {
+  if (op === 'queue.open' || op === 'queue.send' || op === 'queue.sendBatch') {
+    const queue = binding(ctx.env, args.binding)
+    if (!isRecord(queue)) throw new Error('invalid queue binding')
+    if (op === 'queue.open') {
+      if (!isSendMethod(queue.send) || !isSendMethod(queue.sendBatch))
+        throw new Error('invalid queue binding')
+      return json(true)
+    }
+    const requests = sendRequests(args.messages, body, ctx)
+    if (op === 'queue.send') {
+      if (!isSendMethod(queue.send) || requests.length !== 1) throw new Error('invalid queue send')
+      const { body: value, ...options } = requests[0]
+      await queue.send(value, options)
+    } else {
+      if (!isSendMethod(queue.sendBatch)) throw new Error('invalid queue sendBatch')
+      await queue.sendBatch(requests, delayOptions(args.delay_sec))
+    }
+    return json(true)
+  }
+
+  const batch = ctx.batch
+  if (!batch) throw new Error('no active queue batch')
+  if (op === 'queue.ackAll' || op === 'queue.retryAll') {
+    if (ctx.queueHandled) throw new Error('queue batch already handled')
+    // Reserve the one disposition before invoking the native method, including
+    // during synchronous re-entry. A failed native call may be retried.
+    ctx.queueHandled = true
+    try {
+      if (op === 'queue.ackAll') {
+        if (!batch.ackAll) throw new Error('missing queue ackAll')
+        batch.ackAll()
+      } else {
+        if (!batch.retryAll) throw new Error('missing queue retryAll')
+        const options = delayOptions(args.delay_sec)
+        batch.retryAll(options.delaySeconds === undefined ? undefined : options)
+      }
+    } catch (error) {
+      ctx.queueHandled = false
+      throw error
+    }
+    return json(true)
+  }
+
+  const message = batch.messages.find((candidate) => candidate.id === args.id)
+  if (!message) throw new Error('unknown queue message')
+  if (op === 'queue.dispose' || op === 'queue.implicit') {
+    if (ctx.queueHandled || ctx.disposed.has(message.id)) throw new Error('Message already handled')
+    ctx.disposed.add(message.id)
+    if (op === 'queue.implicit') return new Uint8Array()
+    try {
+      applyQueueDispositions({ messages: [message] }, decodeQueueResults(body))
+    } catch (error) {
+      ctx.disposed.delete(message.id)
+      throw error
+    }
+    return new Uint8Array()
+  }
+  const value = message.body
+  switch (op) {
+    case 'queue.stringBody':
+      if (typeof value !== 'string') throw new Error('queue body is not a string')
+      return json(value)
+    case 'queue.bytesBody': {
+      const bytes = messageBytes(value)
+      if (!bytes) throw new Error('queue body is not bytes')
+      return bytes
+    }
+    case 'queue.jsonBody':
+      return json(value)
+    case 'queue.v8Body':
+      return json(ctx.save(value))
+    default:
+      throw new Error(`unknown queue operation: ${op}`)
+  }
 }

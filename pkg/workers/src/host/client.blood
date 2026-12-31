@@ -1,0 +1,97 @@
+namespace workers.host
+
+@derive(Copy, Eq, Show)
+pub enum Redirect {
+    Follow,
+    Manual,
+    Error,
+}
+
+@derive(Copy)
+pub struct FetchClient {
+    priv target: u32
+    pub redirect: Redirect
+}
+
+@derive(std.Json)
+struct DurableName {
+    binding: str
+    name: str
+}
+
+pub fn FetchClient.global(redirect: Redirect) -> FetchClient {
+    FetchClient { target: 0, redirect: redirect.clone() }
+}
+
+pub fn FetchClient.service(name: str, redirect: Redirect = .Manual) -> FetchClient needs { Host } fails { CallError } {
+    FetchClient.with_binding(get_binding(name)?, redirect)
+}
+
+pub fn FetchClient.with_binding(value: JsValue, redirect: Redirect) -> FetchClient {
+    FetchClient { target: value.id, redirect: redirect.clone() }
+}
+
+pub fn FetchClient.durable_object(binding: str, name: str, redirect: Redirect = .Manual) -> FetchClient needs { Host } fails { CallError } {
+    let args = DurableName { binding: binding.clone(), name: name.clone() }
+    let stub = call_json<JsValue>("durable.get", std.json.encode(args), [])?
+    FetchClient.with_binding(stub, redirect)
+}
+
+@derive(std.Json)
+struct FetchArgs {
+    target: u32
+    redirect: str
+    stream: u32
+}
+
+fn fetch_args(client: FetchClient, stream: Option<BodyStream>) -> str {
+    let redirect = match client.redirect {
+        .Follow => "follow",
+        .Manual => "manual",
+        .Error => "error",
+    }
+    let id = match stream { .Some(s) => s.id, .None => 0u32 }
+    std.json.encode(FetchArgs { target: client.target, redirect, stream: id })
+}
+
+pub fn FetchClient.fetch(client: FetchClient, req: workers.Request) -> workers.Response needs { Host } fails { CallError } {
+    let bytes = call("fetch.send", fetch_args(client, .None), workers.encode_request(req))?
+    workers.decode_response(bytes) catch { _ => fail .BadWire }
+}
+
+pub layer BoundFetcher(client: FetchClient): workers.Fetcher needs { Host } {
+    fn fetch(req: workers.Request) -> workers.Response fails { workers.FetchError } {
+        workers.validate_fetch_url(req.url)?
+        client.fetch(req) catch {
+            CallError.BadWire => fail .BadWire { reason: "invalid fetch response" },
+            e => fail .NetworkError { message: "fetch failed: $e" },
+        }
+    }
+}
+
+pub struct StreamingResponse {
+    pub head: workers.Response
+    pub body: Option<BodyStream>
+}
+
+pub fn StreamingResponse.finish(resp: StreamingResponse, move token: ResponseToken) needs { Host } {
+    if resp.body is .Some(stream) {
+        finish_stream(move token, resp.head, stream)
+    } else {
+        finish_fetch(move token, resp.head)
+    }
+}
+
+fn decode_streaming_response(bytes: Vec<u8>) -> StreamingResponse fails { CallError } {
+    let head = workers.decode_response(bytes) catch { _ => fail .BadWire }
+    let text = std.text.from_utf8(head.body) catch { _ => fail .BadWire }
+    let id = std.json.decode<u32>(text) catch { _ => fail .BadWire }
+    head.body = []
+    let body: Option<BodyStream> = if id == 0 { .None } else { .Some(BodyStream { id }) }
+    StreamingResponse { head, body }
+}
+
+pub fn FetchClient.stream(client: FetchClient, req: workers.Request, body: Option<BodyStream> = .None) -> StreamingResponse needs { Host } fails { CallError } {
+    let bytes = call("fetch.stream", fetch_args(client, body), workers.encode_request(req))?
+    decode_streaming_response(bytes)?
+}

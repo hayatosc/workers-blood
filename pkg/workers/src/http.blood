@@ -231,6 +231,25 @@ pub struct Request {
     pub body: Vec<u8>
 }
 
+pub fn Request.new(method: Method, url: str) -> Request fails { FetchError } {
+    let parsed = std.url.parse(url) catch { _ => fail .InvalidUrl { url: url.clone() } }
+    if (parsed.scheme != "http" && parsed.scheme != "https") || parsed.host.is_empty() || !parsed.userinfo.is_empty() {
+        fail .InvalidUrl { url: url.clone() }
+    }
+    let query = match parsed.query { .Some(q) if !q.is_empty() => "?$q", _ => "" }
+    Request { method: method.clone(), url: parsed.text, path: parsed.path, query, headers: Headers.new(), body: [] }
+}
+
+pub fn Request.with_header(move req: Request, name: str, value: str) -> Request fails { HeaderError } {
+    req.headers.try_set(name, value)?
+    req
+}
+
+pub fn Request.with_body(move req: Request, move body: Vec<u8>) -> Request {
+    req.body = body
+    req
+}
+
 pub fn Request.text(req: Request) -> str fails { std.Malformed } {
     std.text.from_utf8_slice(req.body.view_of())?
 }
@@ -274,6 +293,7 @@ pub struct Response {
     pub status: StatusCode
     pub headers: Headers
     pub body: Vec<u8>
+    pub status_text: str = ""
 }
 
 pub fn Response.new(status: StatusCode, headers: Headers, move body: Vec<u8>) -> Response {
@@ -324,7 +344,6 @@ pub fn Response.internal_error(msg: str) -> Response {
 }
 
 pub fn Response.with_header(move resp: Response, name: str, value: str) -> Response {
-    let h = resp.headers.clone()
-    h.set(name, value)
-    Response { status: resp.status, headers: h, body: resp.body }
+    resp.headers.set(name, value)
+    resp
 }

@@ -1,0 +1,117 @@
+namespace workers.host
+
+@derive(std.Json, Eq, Show)
+pub struct ScheduledEvent {
+    pub cron: str
+    pub scheduled_time_ms: u64
+}
+
+pub fn ScheduledEvent.decode(bytes: [u8]) -> ScheduledEvent fails { CallError } {
+    decode_task<ScheduledEvent>(bytes)?
+}
+
+pub fn fail_event(reason: str) needs { Host } {
+    Host.fail_event(std.bytes.of_str(reason))
+}
+
+pub fn dispatch_scheduled(bytes: [u8], handler: ScheduledEvent -> () from { handler }) needs { Host } {
+    let event = ScheduledEvent.decode(bytes) catch { e => {
+        fail_event("invalid scheduled event: $e")
+        return
+    } }
+    handler(event)
+}
+
+pub fn wait_until(payload: Vec<u8>) needs { Host } fails { CallError } {
+    let _ = call("context.task", "{}", payload)?
+}
+
+pub fn wait_until_json<T: std.Json>(task: T) needs { Host } fails { CallError } {
+    wait_until(std.bytes.of_str(std.json.encode(task)))?
+}
+
+pub fn decode_task<T: std.Json>(payload: [u8]) -> T fails { CallError } {
+    let text = std.text.from_utf8_slice(payload) catch { _ => fail .BadWire }
+    std.json.decode<T>(text) catch { _ => fail .BadWire }
+}
+
+pub fn pass_through_on_exception() needs { Host } fails { CallError } {
+    let _ = call("context.pass", "{}", [])?
+}
+
+@derive(std.Json)
+struct BindingName {
+    name: str
+}
+
+pub fn get_binding(name: str) -> JsValue needs { Host } fails { CallError } {
+    call_json<JsValue>("binding.get", std.json.encode(BindingName { name: name.clone() }), [])?
+}
+
+pub fn JsValue.from_json<T: std.Json>(value: T) -> JsValue needs { Host } fails { CallError } {
+    call_json<JsValue>("value.parse", "{}", std.bytes.of_str(std.json.encode(value)))?
+}
+
+@derive(std.Json)
+struct Property {
+    id: u32
+    key: str
+}
+
+pub fn JsValue.get(value: JsValue, key: str) -> JsValue needs { Host } fails { CallError } {
+    call_json<JsValue>("value.get", std.json.encode(Property { id: value.id, key: key.clone() }), [])?
+}
+
+pub fn JsValue.field<T: std.Json>(value: JsValue, key: str) -> T needs { Host } fails { CallError } {
+    let member = value.get(key)?
+    JsValue.json<T>(member)?
+}
+
+pub fn JsValue.json<T: std.Json>(value: JsValue) -> T needs { Host } fails { CallError } {
+    call_json<T>("value.json", std.json.encode(value), [])?
+}
+
+pub fn incoming_properties<T: std.Json>() -> T needs { Host } fails { CallError } {
+    call_json<T>("request.cf", "{}", [])?
+}
+
+pub fn request_body() -> Option<BodyStream> needs { Host } fails { CallError } {
+    call_json<Option<BodyStream>>("request.body", "{}", [])?
+}
+
+pub fn dispatch_stream(bytes: [u8], handler: (workers.Request, move ResponseToken) -> () from { handler }) needs { Host } {
+    let token = begin_fetch()
+    let req = workers.decode_request(bytes) catch { e => {
+        finish_fetch(move token, workers.Response.bad_request("invalid request: $e"))
+        return
+    } }
+    handler(req, move token)
+}
+
+pub fn finish_stream(move token: ResponseToken, head: workers.Response, stream: BodyStream) needs { Host } {
+    let result = try call("response.body", std.json.encode(stream), [])
+    if result.is_err() {
+        finish_fetch(move token, workers.Response.internal_error("invalid body stream"))
+        return
+    }
+    finish_fetch(move token, head)
+}
+
+pub linear struct ResponseWriter {
+    priv token: ResponseToken
+}
+
+pub fn start_response(move token: ResponseToken, head: workers.Response) -> ResponseWriter needs { Host } {
+    let result = try call("response.start", "{}", workers.encode_response(head))
+    if result.is_err() { fail_event("invalid streaming response") }
+    ResponseWriter { token }
+}
+
+pub fn ResponseWriter.write(_writer: ResponseWriter, chunk: Vec<u8>) needs { Host } fails { CallError } {
+    let _ = call("response.write", "{}", chunk)?
+}
+
+pub fn ResponseWriter.finish(move writer: ResponseWriter) {
+    let ResponseWriter { token } = writer
+    let ResponseToken { _sealed: _ } = token
+}

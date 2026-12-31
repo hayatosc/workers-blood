@@ -5,9 +5,11 @@ import { describe, expect, it } from 'vitest'
 import {
   ABI_KIND_REQUEST,
   ABI_KIND_RESPONSE,
+  ABI_KIND_RESPONSE_TEXT,
   ABI_MAGIC,
   decodeResponse,
   encodeRequest,
+  encodeResponse,
 } from './abi.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -60,12 +62,15 @@ function buildResponseBytes(
   return out
 }
 
+const created = (statusText: string) => new Response(null, { status: 201, statusText })
+
 describe('WKB1 ABI contract', () => {
   it('stays in sync with pkg/workers/src/abi.blood constants', async () => {
     const src = await readFile(resolve(here, '../pkg/workers/src/abi.blood'), 'utf8')
     expect(ABI_MAGIC).toBe(parseBloodConst(src, 'ABI_MAGIC'))
     expect(ABI_KIND_REQUEST).toBe(parseBloodConst(src, 'ABI_KIND_REQUEST'))
     expect(ABI_KIND_RESPONSE).toBe(parseBloodConst(src, 'ABI_KIND_RESPONSE'))
+    expect(ABI_KIND_RESPONSE_TEXT).toBe(parseBloodConst(src, 'ABI_KIND_RESPONSE_TEXT'))
   })
 
   it('encodes Request fields in little-endian WKB1 layout', async () => {
@@ -126,6 +131,23 @@ describe('WKB1 ABI contract', () => {
 
     expect(decodeResponse(buildResponseBytes(204, [], new Uint8Array([1, 2]))).body).toBeNull()
     expect(decodeResponse(buildResponseBytes(304, [], new Uint8Array([1]))).body).toBeNull()
+  })
+
+  it.each([undefined, 7])('preserves status text with stream id %s', async (id) => {
+    const bytes = await encodeResponse(created('Added'), id)
+    expect(bytes[4]).toBe(ABI_KIND_RESPONSE_TEXT)
+    expect(bytes).not.toEqual(await encodeResponse(created('Created'), id))
+    const response = decodeResponse(bytes)
+    expect(response.statusText).toBe('Added')
+    expect(await response.text()).toBe(id === undefined ? '' : '7')
+    expect(() => decodeResponse(bytes.slice(0, 13))).toThrow(/truncated/u)
+  })
+
+  it('preserves the original WKB1 encoding for legacy consumers', async () => {
+    const legacy = buildResponseBytes(201)
+    expect(await encodeResponse(created(''))).toEqual(legacy)
+    expect(await encodeResponse(created('Added'), undefined, '')).toEqual(legacy)
+    expect(decodeResponse(legacy).statusText).toBe('')
   })
 
   it('rejects bad magic, bad kind, invalid status, truncated frames, and trailing bytes', () => {

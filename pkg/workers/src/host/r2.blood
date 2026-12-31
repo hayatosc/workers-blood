@@ -11,12 +11,10 @@ fn r2_rpc(binding: str, req: Vec<u8>) -> workers.R2WireResponse needs { Host } f
     if rc < -2 {
         let needed = (0 - (rc + 3)).to_u64()
         let big: Vec<u8> = Vec.filled<u8>(needed, 0u8)
-        let rc2 = Host.r2_call(ns.view_of(), req.view_of(), mut big.items.slice_mut(0, big.len()))
-        if rc2 >= 0 {
-            return workers.decode_r2_response(big.view_of()[0..rc2.to_u64()])?
-        }
-        if rc2 == -2 { fail .BindingNotFound { binding: binding.clone() } }
-        fail .HostFailure { code: rc2 }
+        // Consume the cached reply rather than repeating a possibly mutating operation.
+        let rc2 = Host.take_result(mut big.items.slice_mut(0, big.len()))
+        if rc2 != needed.to_i32() { fail .BadWire { reason: "invalid cached R2 response length" } }
+        return workers.decode_r2_response(big.view_of())?
     }
     if rc == -2 {
         fail .BindingNotFound { binding: binding.clone() }

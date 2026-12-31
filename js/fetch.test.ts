@@ -1,0 +1,159 @@
+import { describe, expect, it, vi } from 'vitest'
+import { decodeRequest, decodeResponse, encodeRequest } from './abi.ts'
+import { runFetchCall } from './fetch.ts'
+import { Invocation, json, MissingBinding, Streams } from './invocation.ts'
+
+const empty = new Uint8Array()
+
+describe('invocation resources', () => {
+  it('keeps typed bindings, arbitrary JSON and nested incoming properties local to the invocation', async () => {
+    const value = {
+      botManagement: { jsDetection: { passed: true } },
+      tlsClientAuth: { certVerified: 'SUCCESS' },
+    }
+    const ctx = new Invocation({ CONFIG: value })
+    ctx.request = Object.assign(new Request('https://example.org'), { cf: value })
+    expect(await runFetchCall('request.cf', {}, empty, ctx)).toEqual(json(value))
+    expect(await runFetchCall('binding.get', { name: 'CONFIG' }, empty, ctx)).toEqual(
+      json({ id: 1 }),
+    )
+    expect(await runFetchCall('value.json', { id: 1 }, empty, ctx)).toEqual(json(value))
+    expect(await runFetchCall('value.parse', {}, json(value), ctx)).toEqual(json({ id: 2 }))
+    expect(ctx.value(2)).toEqual(value)
+    const other = new Invocation({})
+    await expect(runFetchCall('value.json', { id: 1 }, empty, other)).rejects.toThrow(
+      'Unknown value',
+    )
+    await expect(runFetchCall('request.cf', {}, empty, other)).rejects.toThrow('Missing incoming')
+    await expect(
+      runFetchCall('binding.get', { name: 'constructor' }, empty, other),
+    ).rejects.toThrow(MissingBinding)
+    await expect(
+      runFetchCall('durable.get', { binding: 'CONFIG', name: 'obj' }, empty, ctx),
+    ).rejects.toThrow('namespace')
+  })
+
+  it('checks every read, cancel, transfer and used trace up to four operations against a two-chunk model', async () => {
+    const actions = ['stream.read', 'stream.cancel', 'stream.used', 'take']
+    const cases = Array.from({ length: 4 ** 4 }, async (_, trace) => {
+      const streams = new Streams()
+      const cancel = vi.fn<() => void>()
+      const { id } = streams.add(
+        new ReadableStream<Uint8Array>({
+          start(c) {
+            c.enqueue(empty)
+            c.enqueue(Uint8Array.of(1))
+            c.enqueue(Uint8Array.of(2))
+            c.close()
+          },
+          cancel,
+        }),
+      )
+      let position = 0
+      let released = false
+      let cancellations = 0
+      const steps = Array.from({ length: 4 }, (_item, step) => actions[(trace >> (step * 2)) & 3])
+      const expected = steps.map((action) => {
+        if (released) return 'Unknown stream'
+        if (action === 'stream.used') return json(position > 0)
+        if (action === 'stream.read') return ++position <= 2 ? Uint8Array.of(position) : empty
+        released = true
+        if (action === 'take') return false
+        cancellations = position < 2 ? 1 : 0
+        return empty
+      })
+      const actual: unknown[] = []
+      const act = async (step: number): Promise<void> => {
+        if (step === steps.length) return
+        const action = steps[step]
+        try {
+          actual.push(action === 'take' ? streams.take(id).locked : await streams.run(action, id))
+        } catch (error) {
+          if (!(error instanceof Error)) throw error
+          actual.push(error.message)
+        }
+        await act(step + 1)
+      }
+      await act(0)
+      expect({ steps, actual }).toEqual({ steps, actual: expected })
+      expect(cancel).toHaveBeenCalledTimes(cancellations)
+    })
+    await Promise.all(cases)
+  })
+
+  it('transfers the unread suffix to a fresh response and forwards cancellation', async () => {
+    const streams = new Streams()
+    const cancel = vi.fn<() => void>()
+    const source = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(Uint8Array.of(1))
+        c.enqueue(Uint8Array.of(2))
+      },
+      cancel,
+    })
+    const { id } = streams.add(source)
+    expect(await streams.run('stream.read', id)).toEqual(Uint8Array.of(1))
+    const response = new Response(streams.take(id))
+    const reader = response.body?.getReader()
+    expect((await reader?.read())?.value).toEqual(Uint8Array.of(2))
+    await reader?.cancel()
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(source.locked).toBe(false)
+  })
+
+  it('refuses to vend an incoming body twice and propagates read failures', async () => {
+    const ctx = new Invocation({})
+    ctx.request = new Request('https://example.org', { method: 'POST', body: 'once' })
+    expect(await runFetchCall('request.body', {}, empty, ctx)).toEqual(json({ id: 1 }))
+    await expect(runFetchCall('request.body', {}, empty, ctx)).rejects.toThrow('already consumed')
+    const { id } = ctx.streams.add(
+      new ReadableStream({
+        start(controller) {
+          controller.error(new Error('broken'))
+        },
+      }),
+    )
+    await expect(ctx.streams.run('stream.read', id)).rejects.toThrow('broken')
+  })
+
+  it.each(['GET', 'HEAD'])(
+    'rejects both %s body sources without consuming the stream or sending',
+    async (method) => {
+      const ctx = new Invocation({})
+      const fetch = vi.fn<(req: Request) => Response>(() => new Response(null))
+      const { id: target } = ctx.save({ fetch })
+      const { id: stream } = ctx.streams.add(new ReadableStream<Uint8Array>())
+      const req = await encodeRequest(new Request('https://example.org', { method }))
+      const args = { target, redirect: 'manual' }
+      await expect(runFetchCall('fetch.stream', { ...args, stream }, req, ctx)).rejects.toThrow(
+        /body/iu,
+      )
+      expect(await ctx.streams.run('stream.used', stream)).toEqual(json(false))
+      const buffered = new Uint8Array(req.length + 1)
+      buffered.set(req)
+      buffered[req.length - 4] = 1
+      expect(decodeRequest(buffered).body).toBeNull()
+      expect(() => decodeRequest(buffered, 'strict')).toThrow(/body/iu)
+      await expect(runFetchCall('fetch.send', args, buffered, ctx)).rejects.toThrow(/body/iu)
+      expect(fetch).not.toHaveBeenCalled()
+    },
+  )
+
+  it('forwards redirect policy and fails on redirects in error mode', async () => {
+    const ctx = new Invocation({})
+    const fetch = vi.fn<(req: Request) => Response>((req) =>
+      Response.redirect('https://example.org/' + req.redirect),
+    )
+    const { id: target } = ctx.save({ fetch })
+    const req = await encodeRequest(new Request('https://example.org/start'))
+    const send = async (redirect: string) =>
+      decodeResponse(await runFetchCall('fetch.send', { target, redirect }, req, ctx))
+    expect((await send('manual')).headers.get('location')).toBe('https://example.org/manual')
+    expect((await send('follow')).headers.get('location')).toBe('https://example.org/follow')
+    await expect(send('error')).rejects.toThrow('Unexpected redirect')
+    fetch.mockReturnValueOnce(new Response(null, { status: 302 }))
+    await expect(send('error')).rejects.toThrow('Unexpected redirect')
+    await expect(send('invalid')).rejects.toThrow('Invalid redirect')
+    expect(fetch).toHaveBeenCalledTimes(4)
+  })
+})

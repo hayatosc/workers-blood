@@ -1,0 +1,75 @@
+namespace workers.host
+
+test "host result lengths separate inline data, retained data and errors" {
+    verify.property(seed: 510, trials: 512) { mut t =>
+        let cap = t.pick(8193)
+        let n = t.uint_span(0, 2147483645)
+        let size = n.to_i32()
+        let code = if n <= cap { size } else { 0 - size - 3 }
+        let decoded = try result_size(code, cap)
+        let wrong_mode = if n <= cap { 0 - size - 3 } else { size }
+        decoded == .Ok(n) && (try result_size(wrong_mode, cap)).is_err()
+    }
+    assert (try result_size(-1, 0)) == .Err(.Failed)
+    assert (try result_size(-2, 0)) == .Err(.MissingBinding)
+    assert (try result_size(-3, 0)) == .Err(.Timeout)
+    assert (try result_size(std.i32.MIN, 4096)) == .Ok(2147483645u64)
+    assert (try result_size(4096, 4096)) == .Ok(4096u64)
+    assert (try result_size(-4100, 4096)) == .Ok(4097u64)
+}
+
+@derive(std.Json, Eq)
+struct TaskHandles {
+    value: JsValue
+    stream: Option<BodyStream>
+}
+
+test "deferred tasks round-trip host handles and reject incomplete payloads" {
+    verify.property(seed: 515, trials: 200) { mut t =>
+        let value = JsValue { id: t.uint_span(1, 4294967295).to_u32() }
+        let stream = BodyStream { id: t.uint_span(1, 4294967295).to_u32() }
+        let job = TaskHandles { value, stream: if t.pick(2) == 0 { .None } else { .Some(stream) } }
+        let bytes = std.bytes.of_str(std.json.encode(job))
+        let end = t.pick(bytes.len())
+        (try decode_task<TaskHandles>(bytes)) == .Ok(job) && (try decode_task<TaskHandles>(bytes.view_of()[0..end])) == .Err(.BadWire)
+    }
+}
+
+test "scheduled events preserve millisecond precision and reject truncated JSON" {
+    verify.property(seed: 511, trials: 200) { mut t =>
+        let event = ScheduledEvent { cron: t.ascii(32), scheduled_time_ms: t.uint_span(0, 9007199254740991) }
+        let bytes = std.bytes.of_str(std.json.encode(event))
+        let end = t.pick(bytes.len())
+        (try ScheduledEvent.decode(bytes)) == .Ok(event) && (try ScheduledEvent.decode(bytes.view_of()[0..end])).is_err()
+    }
+}
+
+test "streaming response separates handle and HTTP payload for every status" {
+    verify.property(seed: 512, trials: 300) { mut t =>
+        let .Some(status) = workers.StatusCode.check(t.uint_span(100, 599).to_u16()) else { return false }
+        let id = if t.pick(2) == 0 { 0u32 } else { t.uint_span(1, 4294967295).to_u32() }
+        let response = workers.Response.text(status, "$id")
+        let bytes = workers.encode_response(response)
+        let .Ok(decoded) = (try decode_streaming_response(bytes)) else { return false }
+        let valid = match decoded.body { .Some(stream) => stream.id == id && id > 0, .None => id == 0 }
+        valid && decoded.head.status == status && decoded.head.body.is_empty()
+    }
+    for invalid in ["", "-1", "1e9", "4294967296", "null"] {
+        let bytes = workers.encode_response(workers.Response.ok_text(invalid))
+        assert (try decode_streaming_response(bytes)).is_err()
+    }
+}
+
+test "typed request construction uses canonical URL parts and validated headers" {
+    verify.property(seed: 513, trials: 160) { mut t =>
+        let id = t.pick(1000000)
+        let data = t.bytes(128)
+        let req = try {
+            workers.Request.new(.Post, "https://EXAMPLE.com:443/a/../b/$id?q=$id")?.with_header("X-ID", "$id")?.with_body(data.clone())
+        } catch { _ => return false }
+        req.url == "https://example.com/b/$id?q=$id" && req.path == "/b/$id" && req.query_param("q") == .Some("$id") && req.header("x-id") == .Some("$id") && req.body == data
+    }
+    for url in ["not a url", "file:///tmp/x", "https://user:pw@example.com/"] {
+        assert (try workers.Request.new(.Get, url)).is_err()
+    }
+}

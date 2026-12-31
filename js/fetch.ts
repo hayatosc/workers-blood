@@ -1,0 +1,100 @@
+import { decodeRequest, decodeWireText, encodeResponse } from './abi.ts'
+import { binding, isRecord, json, type Invocation } from './invocation.ts'
+
+function isNamespace(
+  value: unknown,
+): value is { idFromName(name: string): unknown; get(id: unknown): unknown } {
+  return (
+    (isRecord(value) || typeof value === 'function') &&
+    'idFromName' in value &&
+    'get' in value &&
+    typeof value.idFromName === 'function' &&
+    typeof value.get === 'function'
+  )
+}
+
+function isFetcher(value: unknown): value is Pick<typeof globalThis, 'fetch'> {
+  return (
+    (isRecord(value) || typeof value === 'function') &&
+    'fetch' in value &&
+    typeof value.fetch === 'function'
+  )
+}
+
+export async function runFetchCall(
+  op: string,
+  args: Record<string, unknown>,
+  body: Uint8Array,
+  ctx: Invocation,
+): Promise<Uint8Array> {
+  switch (op) {
+    case 'binding.get':
+      return json(ctx.save(binding(ctx.env, args.name)))
+    case 'value.get': {
+      const obj = ctx.value(args.id)
+      const key = args.key
+      if (!isRecord(obj) || typeof key !== 'string' || !Object.hasOwn(obj, key))
+        throw new TypeError('Missing value property')
+      return json(ctx.save(obj[key]))
+    }
+    case 'value.json':
+      return json(ctx.value(args.id))
+    case 'value.parse': {
+      const value: unknown = JSON.parse(decodeWireText(body))
+      return json(ctx.save(value))
+    }
+    case 'request.cf': {
+      const req = ctx.request
+      if (!req || !('cf' in req) || !req.cf) throw new Error('Missing incoming properties')
+      return json(req.cf)
+    }
+    case 'request.body': {
+      const stream = ctx.request?.body
+      if (!stream) return json(null)
+      if (ctx.request?.bodyUsed || ctx.requestStream) throw new Error('Body already consumed')
+      ctx.requestStream = ctx.streams.add(stream)
+      return json(ctx.requestStream)
+    }
+    case 'durable.get': {
+      const ns = binding(ctx.env, args.binding)
+      if (!isNamespace(ns) || typeof args.name !== 'string') {
+        throw new TypeError('Invalid Durable Object namespace')
+      }
+      const id: unknown = ns.idFromName(args.name)
+      const stub: unknown = ns.get(id)
+      if (!isFetcher(stub)) throw new TypeError('Invalid Durable Object stub')
+      return json(ctx.save(stub))
+    }
+    case 'fetch.send':
+    case 'fetch.stream': {
+      const target = args.target === 0 ? globalThis : ctx.value(args.target)
+      if (!isFetcher(target)) throw new TypeError('Missing fetch method')
+      const redirect = args.redirect
+      if (redirect !== 'error' && redirect !== 'follow' && redirect !== 'manual')
+        throw new TypeError('Invalid redirect')
+      const init: RequestInit & { duplex?: string } = {
+        redirect: redirect === 'error' ? 'manual' : redirect,
+      }
+      const req = decodeRequest(body, 'strict')
+      if (typeof args.stream === 'number' && args.stream !== 0) {
+        if (req.method === 'GET' || req.method === 'HEAD')
+          throw new TypeError(`${req.method} cannot have a body`)
+        if (req.body) throw new Error('Duplicate request body')
+        init.signal = ctx.streams.signal(args.stream)
+        init.body = ctx.streams.take(args.stream)
+        init.duplex = 'half'
+      }
+      const response = await target.fetch(new Request(req, init))
+      init.signal?.throwIfAborted()
+      if (redirect === 'error' && [301, 302, 303, 307, 308].includes(response.status)) {
+        await response.body?.cancel()
+        throw new Error('Unexpected redirect')
+      }
+      if (op === 'fetch.stream')
+        return encodeResponse(response, response.body ? ctx.streams.add(response.body).id : 0)
+      return encodeResponse(response)
+    }
+    default:
+      throw new Error('Unknown host operation')
+  }
+}

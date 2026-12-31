@@ -1,21 +1,8 @@
 namespace workers
 
-fn draw_method(mut t: std.Tape) -> Method {
-    match t.pick(8) {
-        0 => .Get,
-        1 => .Post,
-        2 => .Put,
-        3 => .Patch,
-        4 => .Delete,
-        5 => .Head,
-        6 => .Options,
-        _ => .Custom { name: "PURGE" },
-    }
-}
-
 test "abi request round-trips under property testing" {
     verify.property(seed: 101, trials: 120) { mut t =>
-        let method = draw_method(mut t)
+        let method = testing.method(mut t)
         let path_suffix = t.ascii(24)
         let path = "/$path_suffix"
         let qk = t.ascii(8)
@@ -55,9 +42,15 @@ test "abi response round-trips under property testing" {
         }
         let body = t.bytes(64)
         let resp = Response.new(status, headers, body.clone())
+        let text = if t.bool() { t.ascii(40) } else { "" }
+        resp.status_text = text.clone()
         let encoded = encode_response(resp)
+        let kind = if text.is_empty() { ABI_KIND_RESPONSE } else { ABI_KIND_RESPONSE_TEXT }
+        if encoded[4] != kind { return false }
+        let cut = t.pick(encoded.len())
+        if (try decode_response(encoded.view_of()[0..cut])).is_ok() { return false }
         let decoded = try { decode_response(encoded.view_of())? } catch { _ => return false }
-        decoded.status == status && decoded.body == body && decoded.headers.len() == hcount
+        decoded.status == status && decoded.status_text == text && decoded.body == body && decoded.headers.len() == hcount
     }
 }
 
@@ -112,7 +105,7 @@ test "abi property test achieves non-vacuous ReachTracker coverage" {
 
     for trial in 0u64..200u64 {
         let t = std.tape.fresh_biased(404u64 + trial)
-        let method = draw_method(mut t)
+        let method = testing.method(mut t)
         let path_suffix = t.ascii(16)
         let path = "/$path_suffix"
         let has_query = t.bool()

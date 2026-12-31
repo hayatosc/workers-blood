@@ -1,0 +1,89 @@
+namespace workers.host
+
+@derive(Copy, Eq, Show)
+pub enum CallError {
+    MissingBinding,
+    Failed,
+    Timeout,
+    BadWire,
+}
+
+fn result_size(rc: i32, capacity: u64) -> u64 fails { CallError }
+    ensures { n => (rc >= 0 && n <= capacity) || (rc < -3 && n > capacity) } {
+    if rc == -3 { fail .Timeout }
+    if rc == -2 { fail .MissingBinding }
+    if rc == -1 { fail .Failed }
+    if rc >= 0 {
+        if rc.to_u64() > capacity { fail .BadWire }
+        return rc.to_u64()
+    }
+    let size = (0 - (rc + 3)).to_u64()
+    if size <= capacity { fail .BadWire }
+    size
+}
+
+pub fn call(op: str, args: str, body: Vec<u8>) -> Vec<u8> needs { Host } fails { CallError } {
+    let buf = Vec.filled<u8>(4096, 0u8)
+    let rc = Host.call(std.bytes.of_str(op), std.bytes.of_str(args), body.view_of(), mut buf.items.slice_mut(0, buf.len()))
+    let size = result_size(rc, buf.len())?
+    if size <= buf.len() { return buf.slice(0, size) }
+    let out = Vec.filled<u8>(size, 0u8)
+    if Host.take_result(mut out.items.slice_mut(0, size)) != size.to_i32() { fail .BadWire }
+    out
+}
+
+pub fn call_json<T: std.Json>(op: str, args: str, body: Vec<u8>) -> T needs { Host } fails { CallError } {
+    let bytes = call(op, args, body)?
+    let text = std.text.from_utf8(bytes) catch { _ => fail .BadWire }
+    std.json.decode<T>(text) catch { _ => fail .BadWire }
+}
+
+@derive(std.Json, Copy, Eq)
+pub struct JsValue {
+    pub id: u32
+}
+
+@derive(std.Json, Copy, Eq)
+pub struct BodyStream {
+    pub id: u32
+}
+
+pub fn BodyStream.generate<T: std.Json>(payload: T) -> BodyStream needs { Host } fails { CallError } {
+    call_json<BodyStream>("body.generate", "{}", std.bytes.of_str(std.json.encode(payload)))?
+}
+
+pub fn write_body_chunk(chunk: Vec<u8>) needs { Host } fails { CallError } {
+    let _ = call("body.write", "{}", chunk)?
+}
+
+pub fn BodyStream.read(stream: BodyStream) -> Vec<u8> needs { Host } fails { CallError } {
+    call("stream.read", std.json.encode(stream), [])?
+}
+
+pub struct BodyTooLarge {
+    pub size: u64
+}
+
+pub fn BodyStream.collect(stream: BodyStream, limit: u64) -> Vec<u8> needs { Host } fails { CallError, BodyTooLarge }
+    ensures { data => data.len() <= limit } {
+    let bytes = std.bytes.Bytes.new()
+    loop {
+        let chunk = stream.read()?
+        if chunk.is_empty() { break }
+        let size = bytes.len() + chunk.len()
+        if size > limit {
+            stream.cancel() catch { _ => fail BodyTooLarge { size } }
+            fail BodyTooLarge { size }
+        }
+        bytes.push_bytes(chunk.view_of())
+    }
+    std.bytes.Bytes.into_vec(move bytes)
+}
+
+pub fn BodyStream.cancel(stream: BodyStream) needs { Host } fails { CallError } {
+    let _ = call("stream.cancel", std.json.encode(stream), [])?
+}
+
+pub fn BodyStream.used(stream: BodyStream) -> bool needs { Host } fails { CallError } {
+    call_json<bool>("stream.used", std.json.encode(stream), [])?
+}

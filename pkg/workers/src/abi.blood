@@ -13,8 +13,9 @@
 ///
 ///   Response:
 ///     magic:   u32 LE (`0x31424B57` = "WKB1")
-///     kind:    u8     (2 = Response)
+///     kind:    u8     (2 = Response, 3 = Response with status text)
 ///     status:  u16 LE (100..=599)
+///     status_text: len_str (only kind 3)
 ///     headers: u32 LE count + count * (len_str name, len_str value)
 ///     body:    u32 LE len + raw bytes
 namespace workers
@@ -22,6 +23,7 @@ namespace workers
 pub const ABI_MAGIC: u32 = 0x3142_4B57u32
 pub const ABI_KIND_REQUEST: u8 = 1u8
 pub const ABI_KIND_RESPONSE: u8 = 2u8
+pub const ABI_KIND_RESPONSE_TEXT: u8 = 3u8
 
 @derive(Eq, Show)
 pub enum AbiError {
@@ -165,9 +167,11 @@ pub fn decode_request(data: [u8]) -> Request fails { AbiError } {
 pub fn encode_response(resp: Response) -> Vec<u8> {
     let buf = std.bytes.Bytes.new()
     buf.push_u32_le(ABI_MAGIC)
-    buf.push_byte(ABI_KIND_RESPONSE)
+    let has_text = !resp.status_text.is_empty()
+    buf.push_byte(if has_text { ABI_KIND_RESPONSE_TEXT } else { ABI_KIND_RESPONSE })
     let st: u16 = resp.status
     buf.push_u16_le(st)
+    if has_text { write_str(mut buf, resp.status_text) }
     write_headers(mut buf, resp.headers)
     write_bytes(mut buf, resp.body.view_of())
     std.bytes.Bytes.into_vec(move buf)
@@ -178,16 +182,17 @@ pub fn decode_response(data: [u8]) -> Response fails { AbiError } {
     let magic = read_u32_le(data, mut r)?
     if magic != ABI_MAGIC { fail .BadMagic { got: magic } }
     let kind = read_u8(data, mut r)?
-    if kind != ABI_KIND_RESPONSE { fail .BadKind { got: kind } }
+    if kind != ABI_KIND_RESPONSE && kind != ABI_KIND_RESPONSE_TEXT { fail .BadKind { got: kind } }
     let raw_status = read_u16_le(data, mut r)?
     let status = match StatusCode.check(raw_status) {
         .Some(s) => s,
         .None => fail .BadStatus { status: raw_status },
     }
+    let status_text = if kind == ABI_KIND_RESPONSE_TEXT { read_str(data, mut r)? } else { "" }
     let headers = read_headers(data, mut r)?
     let body = read_bytes(data, mut r)?
     if r.pos != data.len() {
         fail .TrailingBytes { remaining: data.len() - r.pos }
     }
-    Response { status, headers, body }
+    Response { status, status_text, headers, body }
 }

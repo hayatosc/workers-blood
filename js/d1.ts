@@ -2,7 +2,7 @@
 //
 // Request:
 //   magic:       u32 LE (`0x31444B57` = "WKD1")
-//   kind:        u8     (0 = Exec, 1 = Query, 2 = Returning)
+//   kind:        u8     (0 = Exec, 1 = Query, 2 = Returning, 3 = ExecResult)
 //   sql:         len_str (u32 LE len + UTF-8 bytes)
 //   param_count: u32 LE
 //   params:      param_count * (tag: u8, payload)
@@ -18,16 +18,21 @@
 //               4 = Syntax, 5 = Busy, 6 = Usage, 7 = Internal)
 //   When status == 0 and kind == Exec:
 //     changes: i64 LE
+//   When status == 0 and kind == ExecResult:
+//     changes, last_row_id: each u8 (0 = absent, 1 = followed by i64 LE)
 //   When status == 0 and kind == Query | Returning:
 //     col_count: u32 LE
 //     columns:   col_count * len_str
 //     row_count: u32 LE
 //     rows:      row_count * col_count * (tag: u8, payload)
 
+import { decodeWireText } from './abi.ts'
+
 export const WKD1_MAGIC = 0x31444b57
 export const D1_KIND_EXEC = 0
 export const D1_KIND_QUERY = 1
 export const D1_KIND_RETURNING = 2
+export const D1_KIND_EXEC_RESULT = 3
 
 export const D1_ERR_OK = 0
 export const D1_ERR_UNIQUE = 1
@@ -46,9 +51,14 @@ export interface DecodedD1Request {
   params: D1Param[]
 }
 
+interface D1Meta {
+  changes?: number
+  last_row_id?: number
+}
+
 export interface D1StatementLike {
   bind(...values: unknown[]): D1StatementLike
-  run(): Promise<{ meta?: { changes?: number } }>
+  run(): Promise<{ meta?: D1Meta }>
   raw(opts: { columnNames: true }): Promise<unknown[][]>
 }
 
@@ -58,7 +68,6 @@ export interface D1DatabaseLike {
 }
 
 const encoder = new TextEncoder()
-const decoder = new TextDecoder('utf-8', { fatal: true })
 
 class WireWriter {
   buf: Uint8Array
@@ -176,7 +185,7 @@ class WireReader {
   }
 
   readStr(): string {
-    return decoder.decode(this.readBytes())
+    return decodeWireText(this.readBytes())
   }
 }
 
@@ -215,6 +224,7 @@ export function decodeD1Request(bytes: Uint8Array): DecodedD1Request {
     throw new Error(`WKD1 bad magic: 0x${magic.toString(16)}`)
   }
   const kind = r.readU8()
+  if (kind > D1_KIND_EXEC_RESULT) throw new Error(`WKD1 unknown kind: ${kind}`)
   const sql = r.readStr()
   const paramCount = r.readU32()
   const params: D1Param[] = []
@@ -254,6 +264,20 @@ export function encodeD1ExecOk(changes: number | bigint | undefined): Uint8Array
   const w = new WireWriter(16)
   w.writeU8(D1_ERR_OK)
   w.writeI64(BigInt(changes ?? 0))
+  return w.finish()
+}
+
+function encodeD1ExecResult(meta?: D1Meta): Uint8Array {
+  const w = new WireWriter(19)
+  w.writeU8(D1_ERR_OK)
+  for (const value of [meta?.changes, meta?.last_row_id]) {
+    if (typeof value === 'number' && Number.isSafeInteger(value)) {
+      w.writeU8(1)
+      w.writeI64(value)
+    } else {
+      w.writeU8(0)
+    }
+  }
   return w.finish()
 }
 
@@ -319,9 +343,11 @@ export async function runD1(db: D1DatabaseLike, reqBytes: Uint8Array): Promise<U
         ? db.prepare(decoded.sql).bind(...decoded.params)
         : db.prepare(decoded.sql)
 
-    if (decoded.kind === D1_KIND_EXEC) {
+    if (decoded.kind === D1_KIND_EXEC || decoded.kind === D1_KIND_EXEC_RESULT) {
       const res = await stmt.run()
-      return encodeD1ExecOk(res?.meta?.changes ?? 0)
+      return decoded.kind === D1_KIND_EXEC_RESULT
+        ? encodeD1ExecResult(res?.meta)
+        : encodeD1ExecOk(res?.meta?.changes ?? 0)
     }
 
     const raw = await stmt.raw({ columnNames: true })
