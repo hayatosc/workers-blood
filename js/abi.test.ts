@@ -7,6 +7,8 @@ import {
   ABI_KIND_RESPONSE,
   ABI_KIND_RESPONSE_TEXT,
   ABI_MAGIC,
+  WireReader,
+  WireWriter,
   decodeResponse,
   encodeRequest,
   encodeResponse,
@@ -63,6 +65,58 @@ function buildResponseBytes(
 }
 
 const created = (statusText: string) => new Response(null, { status: 201, statusText })
+
+function readFields(r: WireReader) {
+  return [r.readU8(), r.readU16(), r.readU32(), r.readU64(), r.readStr(), r.readBytes()]
+}
+
+describe('shared binary fields', () => {
+  const unsigned = [0x7f, 0x34, 0x12, 4, 3, 2, 1, 8, 7, 6, 5, 4, 3, 2, 0xf1]
+  const snow = Uint8Array.of(3, 0, 0, 0, 0xe9, 0x9b, 0xaa)
+  const fields = Uint8Array.of(...unsigned, ...snow, 2, 0, 0, 0, 0, 255)
+
+  it('writes exact little-endian values through growth and reads a nonzero byte offset', () => {
+    const w = new WireWriter(0)
+    w.writeU8(0x7f)
+    w.writeU16(0x1234)
+    w.writeU32(0x01020304)
+    w.writeU64(0xf102030405060708n)
+    w.writeStr('雪')
+    w.writeBytes(Uint8Array.of(0, 255))
+    expect(w.finish()).toEqual(fields)
+    const framed = Uint8Array.of(0, 0, 0, ...fields, 0)
+    const r = new WireReader(framed.subarray(3, -1))
+    const decoded = readFields(r)
+    framed.fill(0)
+    expect(r.pos).toBe(fields.length)
+    expect(decoded).toEqual([
+      0x7f,
+      0x1234,
+      0x01020304,
+      0xf102030405060708n,
+      '雪',
+      Uint8Array.of(0, 255),
+    ])
+  })
+
+  it('rejects every truncated prefix even when the backing store contains the missing bytes', () => {
+    for (const protocol of ['ABI', 'WKD1', 'WKQ1', 'WKR1'] as const) {
+      for (let len = 0; len < fields.length; len++) {
+        const r = new WireReader(fields.subarray(0, len), protocol)
+        expect(() => readFields(r)).toThrow(`${protocol} truncated at offset`)
+      }
+    }
+  })
+
+  it('enforces UTF-8 byte limits before reading the field and rejects incomplete code points', () => {
+    expect(new WireReader(snow).readStr(3)).toBe('雪')
+    expect(() => new WireReader(snow, 'WKD1').readStr(2)).toThrow('WKD1 field too large')
+    expect(() => new WireReader(snow.subarray(0, 4), 'WKD1').readStr(2)).toThrow(
+      'WKD1 field too large',
+    )
+    expect(() => new WireReader(Uint8Array.of(2, 0, 0, 0, 0xe9, 0x9b)).readStr()).toThrow(/utf-8/i)
+  })
+})
 
 describe('WKB1 ABI contract', () => {
   it('stays in sync with pkg/workers/src/abi.blood constants', async () => {

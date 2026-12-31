@@ -16,10 +16,10 @@ export function decodeWireText(bytes: Uint8Array): string {
   return decoder.decode(bytes)
 }
 
-class WireWriter {
-  buf: Uint8Array
-  view: DataView
-  pos: number
+export class WireWriter {
+  private buf: Uint8Array
+  protected view: DataView
+  protected pos: number
 
   constructor(initialSize = 256) {
     this.buf = new Uint8Array(initialSize)
@@ -27,10 +27,10 @@ class WireWriter {
     this.pos = 0
   }
 
-  ensure(extra: number): void {
+  protected ensure(extra: number): void {
     const needed = this.pos + extra
     if (needed <= this.buf.byteLength) return
-    let next = this.buf.byteLength
+    let next = Math.max(1, this.buf.byteLength)
     while (next < needed) next *= 2
     const grown = new Uint8Array(next)
     grown.set(this.buf.subarray(0, this.pos))
@@ -56,6 +56,12 @@ class WireWriter {
     this.pos += 4
   }
 
+  writeU64(v: number | bigint): void {
+    this.ensure(8)
+    this.view.setBigUint64(this.pos, BigInt(v), true)
+    this.pos += 8
+  }
+
   writeBytes(bytes: Uint8Array): void {
     this.writeU32(bytes.byteLength)
     this.ensure(bytes.byteLength)
@@ -72,20 +78,22 @@ class WireWriter {
   }
 }
 
-class WireReader {
-  bytes: Uint8Array
-  view: DataView
+export class WireReader {
+  private readonly bytes: Uint8Array
+  private readonly protocol: string
+  protected readonly view: DataView
   pos: number
 
-  constructor(bytes: Uint8Array) {
+  constructor(bytes: Uint8Array, protocol: 'ABI' | 'WKD1' | 'WKQ1' | 'WKR1' = 'ABI') {
+    this.protocol = protocol
     this.bytes = bytes
     this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
     this.pos = 0
   }
 
-  ensure(n: number): void {
+  protected ensure(n: number): void {
     if (n > this.bytes.byteLength - this.pos) {
-      throw new Error(`ABI truncated at offset ${this.pos}, needed ${n} bytes`)
+      throw new Error(`${this.protocol} truncated at offset ${this.pos}, needed ${n} bytes`)
     }
   }
 
@@ -110,16 +118,24 @@ class WireReader {
     return v
   }
 
-  readBytes(): Uint8Array<ArrayBuffer> {
+  readU64(): bigint {
+    this.ensure(8)
+    const v = this.view.getBigUint64(this.pos, true)
+    this.pos += 8
+    return v
+  }
+
+  readBytes(limit?: number): Uint8Array<ArrayBuffer> {
     const n = this.readU32()
+    if (limit !== undefined && n > limit) throw new Error(`${this.protocol} field too large`)
     this.ensure(n)
     const out = this.bytes.slice(this.pos, this.pos + n)
     this.pos += n
     return out
   }
 
-  readStr(): string {
-    return decodeWireText(this.readBytes())
+  readStr(limit?: number): string {
+    return decodeWireText(this.readBytes(limit))
   }
 }
 

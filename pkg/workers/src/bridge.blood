@@ -29,7 +29,7 @@ class WireWriter {
     const needed = this.pos + extra;
     if (needed <= this.buf.byteLength)
       return;
-    let next = this.buf.byteLength;
+    let next = Math.max(1, this.buf.byteLength);
     while (next < needed)
       next *= 2;
     const grown = new Uint8Array(next);
@@ -52,6 +52,11 @@ class WireWriter {
     this.view.setUint32(this.pos, v >>> 0, true);
     this.pos += 4;
   }
+  writeU64(v) {
+    this.ensure(8);
+    this.view.setBigUint64(this.pos, BigInt(v), true);
+    this.pos += 8;
+  }
   writeBytes(bytes) {
     this.writeU32(bytes.byteLength);
     this.ensure(bytes.byteLength);
@@ -68,16 +73,18 @@ class WireWriter {
 
 class WireReader {
   bytes;
+  protocol;
   view;
   pos;
-  constructor(bytes) {
+  constructor(bytes, protocol = "ABI") {
+    this.protocol = protocol;
     this.bytes = bytes;
     this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     this.pos = 0;
   }
   ensure(n) {
     if (n > this.bytes.byteLength - this.pos) {
-      throw new Error(`ABI truncated at offset ${this.pos}, needed ${n} bytes`);
+      throw new Error(`${this.protocol} truncated at offset ${this.pos}, needed ${n} bytes`);
     }
   }
   readU8() {
@@ -98,15 +105,23 @@ class WireReader {
     this.pos += 4;
     return v;
   }
-  readBytes() {
+  readU64() {
+    this.ensure(8);
+    const v = this.view.getBigUint64(this.pos, true);
+    this.pos += 8;
+    return v;
+  }
+  readBytes(limit) {
     const n = this.readU32();
+    if (limit !== undefined && n > limit)
+      throw new Error(`${this.protocol} field too large`);
     this.ensure(n);
     const out = this.bytes.slice(this.pos, this.pos + n);
     this.pos += n;
     return out;
   }
-  readStr() {
-    return decodeWireText(this.readBytes());
+  readStr(limit) {
+    return decodeWireText(this.readBytes(limit));
   }
 }
 async function encodeRequest(request, headersOnly = false) {
@@ -1714,39 +1729,8 @@ async function runD1Call(op, args, body, invocation) {
       throw new Error("Unknown D1 operation");
   }
 }
-var encoder6 = new TextEncoder;
 
-class WireWriter2 {
-  buf;
-  view;
-  pos;
-  constructor(initialSize = 256) {
-    this.buf = new Uint8Array(initialSize);
-    this.view = new DataView(this.buf.buffer);
-    this.pos = 0;
-  }
-  ensure(extra) {
-    const needed = this.pos + extra;
-    if (needed <= this.buf.byteLength)
-      return;
-    let next = this.buf.byteLength;
-    while (next < needed)
-      next *= 2;
-    const grown = new Uint8Array(next);
-    grown.set(this.buf.subarray(0, this.pos));
-    this.buf = grown;
-    this.view = new DataView(this.buf.buffer);
-  }
-  writeU8(v) {
-    this.ensure(1);
-    this.view.setUint8(this.pos, v);
-    this.pos += 1;
-  }
-  writeU32(v) {
-    this.ensure(4);
-    this.view.setUint32(this.pos, v >>> 0, true);
-    this.pos += 4;
-  }
+class D1Writer extends WireWriter {
   writeI64(v) {
     if (typeof v === "number" && !Number.isSafeInteger(v))
       throw new RangeError("Unsafe D1 integer");
@@ -1762,46 +1746,9 @@ class WireWriter2 {
     this.view.setFloat64(this.pos, v, true);
     this.pos += 8;
   }
-  writeBytes(bytes) {
-    this.writeU32(bytes.byteLength);
-    this.ensure(bytes.byteLength);
-    this.buf.set(bytes, this.pos);
-    this.pos += bytes.byteLength;
-  }
-  writeStr(s) {
-    this.writeBytes(encoder6.encode(s));
-  }
-  finish() {
-    return this.buf.subarray(0, this.pos);
-  }
 }
 
-class WireReader2 {
-  bytes;
-  view;
-  pos;
-  constructor(bytes) {
-    this.bytes = bytes;
-    this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    this.pos = 0;
-  }
-  ensure(n) {
-    if (n > this.bytes.byteLength - this.pos) {
-      throw new Error(`WKD1 truncated at offset ${this.pos}, needed ${n} bytes`);
-    }
-  }
-  readU8() {
-    this.ensure(1);
-    const v = this.view.getUint8(this.pos);
-    this.pos += 1;
-    return v;
-  }
-  readU32() {
-    this.ensure(4);
-    const v = this.view.getUint32(this.pos, true);
-    this.pos += 4;
-    return v;
-  }
+class D1Reader extends WireReader {
   readI64() {
     this.ensure(8);
     const v = this.view.getBigInt64(this.pos, true);
@@ -1813,18 +1760,6 @@ class WireReader2 {
     const v = this.view.getFloat64(this.pos, true);
     this.pos += 8;
     return v;
-  }
-  readBytes(limit) {
-    const n = this.readU32();
-    if (limit !== undefined && n > limit)
-      throw new Error("WKD1 field too large");
-    this.ensure(n);
-    const out = this.bytes.slice(this.pos, this.pos + n);
-    this.pos += n;
-    return out;
-  }
-  readStr(limit) {
-    return decodeWireText(this.readBytes(limit));
   }
 }
 function extractErrorMessage(err) {
@@ -1889,7 +1824,7 @@ function readStatement(r) {
   return { sql, params };
 }
 function decodeD1Frame(bytes) {
-  const r = new WireReader2(bytes);
+  const r = new D1Reader(bytes, "WKD1");
   const magic = r.readU32();
   if (magic !== WKD1_MAGIC) {
     throw new Error(`WKD1 bad magic: 0x${magic.toString(16)}`);
@@ -1918,7 +1853,7 @@ function encodeD1Error(code) {
   return new Uint8Array([code & 255]);
 }
 function encodeD1ExecOk(changes) {
-  const w = new WireWriter2(16);
+  const w = new D1Writer(16);
   w.writeU8(D1_ERR_OK);
   w.writeI64(changes ?? 0);
   return w.finish();
@@ -1934,7 +1869,7 @@ function writeExecResult(w, meta) {
   }
 }
 function encodeD1ExecResult(meta) {
-  const w = new WireWriter2(19);
+  const w = new D1Writer(19);
   w.writeU8(D1_ERR_OK);
   writeExecResult(w, meta);
   return w.finish();
@@ -1990,7 +1925,7 @@ function writeColumns(w, columns, rowCount) {
   w.writeU32(rowCount);
 }
 function encodeD1RowsOk(columns, rows) {
-  const w = new WireWriter2(256);
+  const w = new D1Writer(256);
   w.writeU8(D1_ERR_OK);
   writeColumns(w, columns, rows.length);
   for (const row of rows) {
@@ -2050,7 +1985,7 @@ async function runD1(db, reqBytes) {
       if (!Array.isArray(results) || results.length !== statements.length) {
         return encodeD1Error(D1_ERR_INTERNAL);
       }
-      const w = new WireWriter2;
+      const w = new D1Writer;
       w.writeU8(D1_ERR_OK);
       w.writeU32(results.length);
       for (const result of results) {
@@ -2094,92 +2029,7 @@ var QUEUE_MAX_DELAY_SEC = 86400;
 var QUEUE_BATCH_MAX_MESSAGES = 100;
 var QUEUE_MESSAGE_MAX_BYTES = 128000;
 var QUEUE_BATCH_MAX_BYTES = 256000;
-var encoder7 = new TextEncoder;
-
-class WireWriter3 {
-  buf;
-  view;
-  pos;
-  constructor(initialSize = 256) {
-    this.buf = new Uint8Array(initialSize);
-    this.view = new DataView(this.buf.buffer);
-    this.pos = 0;
-  }
-  ensure(extra) {
-    const needed = this.pos + extra;
-    if (needed <= this.buf.byteLength)
-      return;
-    let next = this.buf.byteLength;
-    while (next < needed)
-      next *= 2;
-    const grown = new Uint8Array(next);
-    grown.set(this.buf.subarray(0, this.pos));
-    this.buf = grown;
-    this.view = new DataView(this.buf.buffer);
-  }
-  writeU8(v) {
-    this.ensure(1);
-    this.view.setUint8(this.pos, v);
-    this.pos += 1;
-  }
-  writeU32(v) {
-    this.ensure(4);
-    this.view.setUint32(this.pos, v >>> 0, true);
-    this.pos += 4;
-  }
-  writeU64(v) {
-    const n = BigInt(v);
-    this.ensure(8);
-    this.view.setBigUint64(this.pos, n, true);
-    this.pos += 8;
-  }
-  writeBytes(bytes) {
-    this.writeU32(bytes.byteLength);
-    this.ensure(bytes.byteLength);
-    this.buf.set(bytes, this.pos);
-    this.pos += bytes.byteLength;
-  }
-  writeStr(s) {
-    this.writeBytes(encoder7.encode(s));
-  }
-  finish() {
-    return this.buf.subarray(0, this.pos);
-  }
-}
-
-class WireReader3 {
-  bytes;
-  view;
-  pos;
-  constructor(bytes) {
-    this.bytes = bytes;
-    this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    this.pos = 0;
-  }
-  ensure(n) {
-    if (n > this.bytes.byteLength - this.pos) {
-      throw new Error(`WKQ1 truncated at offset ${this.pos}, needed ${n} bytes`);
-    }
-  }
-  readU8() {
-    this.ensure(1);
-    const v = this.view.getUint8(this.pos);
-    this.pos += 1;
-    return v;
-  }
-  readU32() {
-    this.ensure(4);
-    const v = this.view.getUint32(this.pos, true);
-    this.pos += 4;
-    return v;
-  }
-  readU64() {
-    this.ensure(8);
-    const v = this.view.getBigUint64(this.pos, true);
-    this.pos += 8;
-    return Number(v);
-  }
-}
+var encoder6 = new TextEncoder;
 function messageBytes(body) {
   if (body instanceof Uint8Array)
     return body;
@@ -2195,11 +2045,11 @@ function encodeMessageBody(body) {
   if (bytes)
     return bytes;
   if (typeof body === "string")
-    return encoder7.encode(body);
-  return encoder7.encode(JSON.stringify(body ?? null));
+    return encoder6.encode(body);
+  return encoder6.encode(JSON.stringify(body ?? null));
 }
 function encodeQueueBatch(batch, referencesOnly = false) {
-  const w = new WireWriter3;
+  const w = new WireWriter;
   w.writeU32(QUEUE_ABI_MAGIC);
   w.writeU8(QUEUE_ABI_KIND_BATCH);
   w.writeStr(batch.queue ?? "");
@@ -2230,7 +2080,7 @@ function encodeQueueBatch(batch, referencesOnly = false) {
   return w.finish();
 }
 function decodeQueueResults(bytes) {
-  const r = new WireReader3(bytes);
+  const r = new WireReader(bytes, "WKQ1");
   const magic = r.readU32();
   if (magic !== QUEUE_ABI_MAGIC) {
     throw new Error(`WKQ1 bad magic: 0x${magic.toString(16)}`);
@@ -2245,7 +2095,7 @@ function decodeQueueResults(bytes) {
   const out = [];
   for (let i = 0;i < count; i++) {
     const tag = r.readU8();
-    const delaySec = r.readU64();
+    const delaySec = Number(r.readU64());
     if (tag === QUEUE_DISP_ACK) {
       if (delaySec !== 0)
         throw new Error("invalid queue delay on acknowledgement");
@@ -2472,58 +2322,9 @@ var R2_RES_OK_PART = 6;
 var R2_RES_ERR_PRECONDITION_FAILED = 10;
 var R2_RES_ERR_UPLOAD_NOT_FOUND = 11;
 var R2_RES_ERR_HOST = 12;
-var encoder8 = new TextEncoder;
+var encoder7 = new TextEncoder;
 
-class WireWriter4 {
-  buf;
-  view;
-  pos;
-  constructor(initialSize = 256) {
-    this.buf = new Uint8Array(initialSize);
-    this.view = new DataView(this.buf.buffer);
-    this.pos = 0;
-  }
-  ensure(extra) {
-    const needed = this.pos + extra;
-    if (needed <= this.buf.byteLength)
-      return;
-    let next = this.buf.byteLength;
-    while (next < needed)
-      next *= 2;
-    const grown = new Uint8Array(next);
-    grown.set(this.buf.subarray(0, this.pos));
-    this.buf = grown;
-    this.view = new DataView(this.buf.buffer);
-  }
-  writeU8(v) {
-    this.ensure(1);
-    this.view.setUint8(this.pos, v);
-    this.pos += 1;
-  }
-  writeU16(v) {
-    this.ensure(2);
-    this.view.setUint16(this.pos, v & 65535, true);
-    this.pos += 2;
-  }
-  writeU32(v) {
-    this.ensure(4);
-    this.view.setUint32(this.pos, v >>> 0, true);
-    this.pos += 4;
-  }
-  writeU64(v) {
-    this.ensure(8);
-    this.view.setBigUint64(this.pos, BigInt(v), true);
-    this.pos += 8;
-  }
-  writeBytes(bytes) {
-    this.writeU32(bytes.byteLength);
-    this.ensure(bytes.byteLength);
-    this.buf.set(bytes, this.pos);
-    this.pos += bytes.byteLength;
-  }
-  writeStr(s) {
-    this.writeBytes(encoder8.encode(s));
-  }
+class R2Writer extends WireWriter {
   writeOptStr(s) {
     if (s === null || s === undefined) {
       this.writeU8(0);
@@ -2538,53 +2339,9 @@ class WireWriter4 {
     this.writeStr(head.etag);
     this.writeOptStr(head.contentType);
   }
-  finish() {
-    return this.buf.subarray(0, this.pos);
-  }
 }
 
-class WireReader4 {
-  bytes;
-  view;
-  pos;
-  constructor(bytes) {
-    this.bytes = bytes;
-    this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    this.pos = 0;
-  }
-  ensure(n) {
-    if (n > this.bytes.byteLength - this.pos) {
-      throw new Error(`WKR1 truncated at offset ${this.pos}, needed ${n} bytes`);
-    }
-  }
-  readU8() {
-    this.ensure(1);
-    const v = this.view.getUint8(this.pos);
-    this.pos += 1;
-    return v;
-  }
-  readU16() {
-    this.ensure(2);
-    const v = this.view.getUint16(this.pos, true);
-    this.pos += 2;
-    return v;
-  }
-  readU32() {
-    this.ensure(4);
-    const v = this.view.getUint32(this.pos, true);
-    this.pos += 4;
-    return v;
-  }
-  readBytes() {
-    const n = this.readU32();
-    this.ensure(n);
-    const out = this.bytes.slice(this.pos, this.pos + n);
-    this.pos += n;
-    return out;
-  }
-  readStr() {
-    return decodeWireText(this.readBytes());
-  }
+class R2Reader extends WireReader {
   readOptStr() {
     const tag = this.readU8();
     if (tag === 0)
@@ -2620,7 +2377,7 @@ function toHead(obj) {
   };
 }
 function responseHeader(status) {
-  const w = new WireWriter4;
+  const w = new R2Writer;
   w.writeU32(R2_ABI_MAGIC);
   w.writeU8(status);
   return w;
@@ -2632,7 +2389,7 @@ function encodeR2Error(status, message) {
   return w.finish();
 }
 function decodeR2Request(bytes) {
-  const r = new WireReader4(bytes);
+  const r = new R2Reader(bytes, "WKR1");
   const magic = r.readU32();
   if (magic !== R2_ABI_MAGIC)
     throw new Error(`WKR1 bad magic: 0x${magic.toString(16)}`);
@@ -2987,7 +2744,7 @@ function listOptions(options) {
   };
 }
 function objectKey(key) {
-  if (typeof key !== "string" || !key || encoder8.encode(key).length > 1024)
+  if (typeof key !== "string" || !key || encoder7.encode(key).length > 1024)
     throw new TypeError("Invalid R2 key");
   return key;
 }
@@ -3117,7 +2874,7 @@ async function runR2Call(op, args, body, ctx) {
 }
 
 // js/analytics.ts
-var encoder9 = new TextEncoder;
+var encoder8 = new TextEncoder;
 function isDataset(value) {
   return isRecord(value) && typeof value.writeDataPoint === "function";
 }
@@ -3137,7 +2894,7 @@ async function runAnalyticsCall(op, args, ctx) {
     if (!isDataset(target) || !isRecord(point))
       throw new TypeError("Invalid Analytics Engine dataset or point");
     const { index, blobs, doubles } = point;
-    if (index !== null && (typeof index !== "string" || encoder9.encode(index).length > 96))
+    if (index !== null && (typeof index !== "string" || encoder8.encode(index).length > 96))
       throw new TypeError("Invalid Analytics Engine index");
     if (!Array.isArray(blobs) || blobs.length > 20 || !Array.isArray(doubles) || doubles.length > 20)
       throw new TypeError("Invalid Analytics Engine columns");
@@ -3147,7 +2904,7 @@ async function runAnalyticsCall(op, args, ctx) {
         return null;
       if (typeof blob !== "string")
         throw new TypeError("Invalid Analytics Engine blob");
-      total += encoder9.encode(blob).length;
+      total += encoder8.encode(blob).length;
       return blob;
     });
     if (total > 16384)
@@ -3215,7 +2972,7 @@ function formatTrap(exports, err) {
 }
 
 // js/websocket.ts
-var encoder10 = new TextEncoder;
+var encoder9 = new TextEncoder;
 var maxPendingBytes = 32 * 1024 * 1024;
 var maxPendingMessages = 128;
 function frame(tag, body) {
@@ -3247,7 +3004,7 @@ class WebSocketConnection {
         this.stop(1003, "Unsupported message");
         return;
       }
-      const bytes = typeof data === "string" ? encoder10.encode(data) : new Uint8Array(data);
+      const bytes = typeof data === "string" ? encoder9.encode(data) : new Uint8Array(data);
       if (this.pendingCount >= maxPendingMessages || this.pendingBytes + bytes.length > maxPendingBytes) {
         this.stop(1013, "Message backlog exceeded");
         return;
@@ -3406,7 +3163,7 @@ function getR2Bucket(env, name) {
 function suspending(fn) {
   return new WebAssembly.Suspending(fn);
 }
-var encoder11 = new TextEncoder;
+var encoder10 = new TextEncoder;
 function readBytes(exports, ptr, len) {
   const p = ptr >>> 0;
   const n = len >>> 0;
@@ -3649,7 +3406,7 @@ function createImports(wasmModule, invocation, ctx, background, producer, getExp
         const val = env ? env[key] : undefined;
         if (typeof val !== "string")
           return -1;
-        return sendResult(outPtr, outLen, encoder11.encode(val));
+        return sendResult(outPtr, outLen, encoder10.encode(val));
       },
       wb_kv_get: suspending(async (nsPtr, nsLen, keyPtr, keyLen, outPtr, outLen) => {
         const exports = requireExports(getExports);
@@ -3697,7 +3454,7 @@ function createImports(wasmModule, invocation, ctx, background, producer, getExp
         const res = await ns.list(prefix ? { prefix } : undefined);
         const names = (res?.keys ?? []).map((k) => k.name).join(`
 `);
-        return writeOut(requireExports(getExports), outPtr, outLen, encoder11.encode(names));
+        return writeOut(requireExports(getExports), outPtr, outLen, encoder10.encode(names));
       }),
       wb_d1_run: suspending(async (nsPtr, nsLen, reqPtr, reqLen, outPtr, outLen) => {
         const exports = requireExports(getExports);

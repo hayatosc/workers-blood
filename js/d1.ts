@@ -31,7 +31,7 @@
 //     row_count: u32 LE
 //     rows:      row_count * col_count * (tag: u8, payload)
 
-import { decodeWireText } from './abi.ts'
+import { WireReader, WireWriter } from './abi.ts'
 import { binding, isRecord, json, MissingBinding, type Invocation } from './invocation.ts'
 
 export const WKD1_MAGIC = 0x31444b57
@@ -132,42 +132,7 @@ export async function runD1Call(
   }
 }
 
-const encoder = new TextEncoder()
-
-class WireWriter {
-  buf: Uint8Array
-  view: DataView
-  pos: number
-
-  constructor(initialSize = 256) {
-    this.buf = new Uint8Array(initialSize)
-    this.view = new DataView(this.buf.buffer)
-    this.pos = 0
-  }
-
-  ensure(extra: number): void {
-    const needed = this.pos + extra
-    if (needed <= this.buf.byteLength) return
-    let next = this.buf.byteLength
-    while (next < needed) next *= 2
-    const grown = new Uint8Array(next)
-    grown.set(this.buf.subarray(0, this.pos))
-    this.buf = grown
-    this.view = new DataView(this.buf.buffer)
-  }
-
-  writeU8(v: number): void {
-    this.ensure(1)
-    this.view.setUint8(this.pos, v)
-    this.pos += 1
-  }
-
-  writeU32(v: number): void {
-    this.ensure(4)
-    this.view.setUint32(this.pos, v >>> 0, true)
-    this.pos += 4
-  }
-
+class D1Writer extends WireWriter {
   writeI64(v: number | bigint): void {
     if (typeof v === 'number' && !Number.isSafeInteger(v)) throw new RangeError('Unsafe D1 integer')
     const integer = BigInt(v)
@@ -182,54 +147,9 @@ class WireWriter {
     this.view.setFloat64(this.pos, v, true)
     this.pos += 8
   }
-
-  writeBytes(bytes: Uint8Array): void {
-    this.writeU32(bytes.byteLength)
-    this.ensure(bytes.byteLength)
-    this.buf.set(bytes, this.pos)
-    this.pos += bytes.byteLength
-  }
-
-  writeStr(s: string): void {
-    this.writeBytes(encoder.encode(s))
-  }
-
-  finish(): Uint8Array {
-    return this.buf.subarray(0, this.pos)
-  }
 }
 
-class WireReader {
-  bytes: Uint8Array
-  view: DataView
-  pos: number
-
-  constructor(bytes: Uint8Array) {
-    this.bytes = bytes
-    this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-    this.pos = 0
-  }
-
-  ensure(n: number): void {
-    if (n > this.bytes.byteLength - this.pos) {
-      throw new Error(`WKD1 truncated at offset ${this.pos}, needed ${n} bytes`)
-    }
-  }
-
-  readU8(): number {
-    this.ensure(1)
-    const v = this.view.getUint8(this.pos)
-    this.pos += 1
-    return v
-  }
-
-  readU32(): number {
-    this.ensure(4)
-    const v = this.view.getUint32(this.pos, true)
-    this.pos += 4
-    return v
-  }
-
+class D1Reader extends WireReader {
   readI64(): bigint {
     this.ensure(8)
     const v = this.view.getBigInt64(this.pos, true)
@@ -242,19 +162,6 @@ class WireReader {
     const v = this.view.getFloat64(this.pos, true)
     this.pos += 8
     return v
-  }
-
-  readBytes(limit?: number): Uint8Array {
-    const n = this.readU32()
-    if (limit !== undefined && n > limit) throw new Error('WKD1 field too large')
-    this.ensure(n)
-    const out = this.bytes.slice(this.pos, this.pos + n)
-    this.pos += n
-    return out
-  }
-
-  readStr(limit?: number): string {
-    return decodeWireText(this.readBytes(limit))
   }
 }
 
@@ -286,7 +193,7 @@ export function classifyD1Error(err: unknown): number {
   return D1_ERR_INTERNAL
 }
 
-function readStatement(r: WireReader): D1Statement {
+function readStatement(r: D1Reader): D1Statement {
   const sql = r.readStr(D1_MAX_SQL_BYTES)
   const paramCount = r.readU32()
   if (paramCount > D1_MAX_PARAMS) throw new Error('WKD1 too many parameters')
@@ -321,7 +228,7 @@ function readStatement(r: WireReader): D1Statement {
 }
 
 function decodeD1Frame(bytes: Uint8Array): DecodedD1Request | D1BatchRequest {
-  const r = new WireReader(bytes)
+  const r = new D1Reader(bytes, 'WKD1')
   const magic = r.readU32()
   if (magic !== WKD1_MAGIC) {
     throw new Error(`WKD1 bad magic: 0x${magic.toString(16)}`)
@@ -355,13 +262,13 @@ export function encodeD1Error(code: number): Uint8Array {
 }
 
 export function encodeD1ExecOk(changes: number | bigint | undefined): Uint8Array {
-  const w = new WireWriter(16)
+  const w = new D1Writer(16)
   w.writeU8(D1_ERR_OK)
   w.writeI64(changes ?? 0)
   return w.finish()
 }
 
-function writeExecResult(w: WireWriter, meta?: D1Meta): void {
+function writeExecResult(w: D1Writer, meta?: D1Meta): void {
   for (const value of [meta?.changes, meta?.last_row_id]) {
     if (typeof value === 'number' && Number.isSafeInteger(value)) {
       w.writeU8(1)
@@ -373,13 +280,13 @@ function writeExecResult(w: WireWriter, meta?: D1Meta): void {
 }
 
 function encodeD1ExecResult(meta?: D1Meta): Uint8Array {
-  const w = new WireWriter(19)
+  const w = new D1Writer(19)
   w.writeU8(D1_ERR_OK)
   writeExecResult(w, meta)
   return w.finish()
 }
 
-function writeD1Value(w: WireWriter, val: unknown): void {
+function writeD1Value(w: D1Writer, val: unknown): void {
   if (val === null) {
     w.writeU8(0)
   } else if (typeof val === 'boolean') {
@@ -417,7 +324,7 @@ function writeD1Value(w: WireWriter, val: unknown): void {
   }
 }
 
-function writeColumns(w: WireWriter, columns: unknown[], rowCount: number): void {
+function writeColumns(w: D1Writer, columns: unknown[], rowCount: number): void {
   if (!Array.isArray(columns) || (!columns.length && rowCount))
     throw new TypeError('Invalid D1 columns')
   w.writeU32(columns.length)
@@ -429,7 +336,7 @@ function writeColumns(w: WireWriter, columns: unknown[], rowCount: number): void
 }
 
 export function encodeD1RowsOk(columns: unknown[], rows: unknown[][]): Uint8Array {
-  const w = new WireWriter(256)
+  const w = new D1Writer(256)
   w.writeU8(D1_ERR_OK)
   writeColumns(w, columns, rows.length)
   for (const row of rows) {
@@ -439,7 +346,7 @@ export function encodeD1RowsOk(columns: unknown[], rows: unknown[][]): Uint8Arra
   return w.finish()
 }
 
-function writeBatchRows(w: WireWriter, results: unknown[] | null | undefined): void {
+function writeBatchRows(w: D1Writer, results: unknown[] | null | undefined): void {
   if (results === null) {
     w.writeU8(0)
     return
@@ -488,7 +395,7 @@ export async function runD1(db: D1DatabaseLike, reqBytes: Uint8Array): Promise<U
       if (!Array.isArray(results) || results.length !== statements.length) {
         return encodeD1Error(D1_ERR_INTERNAL)
       }
-      const w = new WireWriter()
+      const w = new D1Writer()
       w.writeU8(D1_ERR_OK)
       w.writeU32(results.length)
       for (const result of results) {

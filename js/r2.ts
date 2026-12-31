@@ -1,4 +1,4 @@
-import { decodeWireText } from './abi.ts'
+import { WireReader, WireWriter } from './abi.ts'
 import { binding, cancelUnused, isRecord, json, type Invocation } from './invocation.ts'
 
 // Binary R2 wire protocol and Cloudflare R2 binding adapter matching `pkg/workers/src/r2_wire.blood`.
@@ -113,63 +113,7 @@ interface EncodedHead {
 
 const encoder = new TextEncoder()
 
-class WireWriter {
-  buf: Uint8Array
-  view: DataView
-  pos: number
-
-  constructor(initialSize = 256) {
-    this.buf = new Uint8Array(initialSize)
-    this.view = new DataView(this.buf.buffer)
-    this.pos = 0
-  }
-
-  ensure(extra: number): void {
-    const needed = this.pos + extra
-    if (needed <= this.buf.byteLength) return
-    let next = this.buf.byteLength
-    while (next < needed) next *= 2
-    const grown = new Uint8Array(next)
-    grown.set(this.buf.subarray(0, this.pos))
-    this.buf = grown
-    this.view = new DataView(this.buf.buffer)
-  }
-
-  writeU8(v: number): void {
-    this.ensure(1)
-    this.view.setUint8(this.pos, v)
-    this.pos += 1
-  }
-
-  writeU16(v: number): void {
-    this.ensure(2)
-    this.view.setUint16(this.pos, v & 0xffff, true)
-    this.pos += 2
-  }
-
-  writeU32(v: number): void {
-    this.ensure(4)
-    this.view.setUint32(this.pos, v >>> 0, true)
-    this.pos += 4
-  }
-
-  writeU64(v: number | bigint): void {
-    this.ensure(8)
-    this.view.setBigUint64(this.pos, BigInt(v), true)
-    this.pos += 8
-  }
-
-  writeBytes(bytes: Uint8Array): void {
-    this.writeU32(bytes.byteLength)
-    this.ensure(bytes.byteLength)
-    this.buf.set(bytes, this.pos)
-    this.pos += bytes.byteLength
-  }
-
-  writeStr(s: string): void {
-    this.writeBytes(encoder.encode(s))
-  }
-
+class R2Writer extends WireWriter {
   writeOptStr(s: string | null | undefined): void {
     if (s === null || s === undefined) {
       this.writeU8(0)
@@ -185,62 +129,9 @@ class WireWriter {
     this.writeStr(head.etag)
     this.writeOptStr(head.contentType)
   }
-
-  finish(): Uint8Array {
-    return this.buf.subarray(0, this.pos)
-  }
 }
 
-class WireReader {
-  bytes: Uint8Array
-  view: DataView
-  pos: number
-
-  constructor(bytes: Uint8Array) {
-    this.bytes = bytes
-    this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-    this.pos = 0
-  }
-
-  ensure(n: number): void {
-    if (n > this.bytes.byteLength - this.pos) {
-      throw new Error(`WKR1 truncated at offset ${this.pos}, needed ${n} bytes`)
-    }
-  }
-
-  readU8(): number {
-    this.ensure(1)
-    const v = this.view.getUint8(this.pos)
-    this.pos += 1
-    return v
-  }
-
-  readU16(): number {
-    this.ensure(2)
-    const v = this.view.getUint16(this.pos, true)
-    this.pos += 2
-    return v
-  }
-
-  readU32(): number {
-    this.ensure(4)
-    const v = this.view.getUint32(this.pos, true)
-    this.pos += 4
-    return v
-  }
-
-  readBytes(): Uint8Array {
-    const n = this.readU32()
-    this.ensure(n)
-    const out = this.bytes.slice(this.pos, this.pos + n)
-    this.pos += n
-    return out
-  }
-
-  readStr(): string {
-    return decodeWireText(this.readBytes())
-  }
-
+class R2Reader extends WireReader {
   readOptStr(): string | null {
     const tag = this.readU8()
     if (tag === 0) return null
@@ -273,8 +164,8 @@ function toHead(obj: R2HeadLike): EncodedHead {
   }
 }
 
-function responseHeader(status: number): WireWriter {
-  const w = new WireWriter()
+function responseHeader(status: number): R2Writer {
+  const w = new R2Writer()
   w.writeU32(R2_ABI_MAGIC)
   w.writeU8(status)
   return w
@@ -295,7 +186,7 @@ export function encodeR2Error(status: number, message: unknown): Uint8Array {
 }
 
 export function decodeR2Request(bytes: Uint8Array): R2Request {
-  const r = new WireReader(bytes)
+  const r = new R2Reader(bytes, 'WKR1')
   const magic = r.readU32()
   if (magic !== R2_ABI_MAGIC) throw new Error(`WKR1 bad magic: 0x${magic.toString(16)}`)
   const request = readR2Request(r)
@@ -303,7 +194,7 @@ export function decodeR2Request(bytes: Uint8Array): R2Request {
   return request
 }
 
-function readR2Request(r: WireReader): R2Request {
+function readR2Request(r: R2Reader): R2Request {
   const op = r.readU8()
   switch (op) {
     case R2_OP_GET:

@@ -2,7 +2,7 @@
 //
 // Magic: 0x31514B57 ("WKQ1") little-endian u32.
 
-import { decodeWireText } from './abi.ts'
+import { decodeWireText, WireReader, WireWriter } from './abi.ts'
 import { binding, isRecord, json, type Invocation } from './invocation.ts'
 
 export const QUEUE_ABI_MAGIC = 0x31514b57
@@ -45,102 +45,6 @@ export interface DecodedQueueBatchForTest {
 }
 
 const encoder = new TextEncoder()
-
-class WireWriter {
-  buf: Uint8Array
-  view: DataView
-  pos: number
-
-  constructor(initialSize = 256) {
-    this.buf = new Uint8Array(initialSize)
-    this.view = new DataView(this.buf.buffer)
-    this.pos = 0
-  }
-
-  ensure(extra: number): void {
-    const needed = this.pos + extra
-    if (needed <= this.buf.byteLength) return
-    let next = this.buf.byteLength
-    while (next < needed) next *= 2
-    const grown = new Uint8Array(next)
-    grown.set(this.buf.subarray(0, this.pos))
-    this.buf = grown
-    this.view = new DataView(this.buf.buffer)
-  }
-
-  writeU8(v: number): void {
-    this.ensure(1)
-    this.view.setUint8(this.pos, v)
-    this.pos += 1
-  }
-
-  writeU32(v: number): void {
-    this.ensure(4)
-    this.view.setUint32(this.pos, v >>> 0, true)
-    this.pos += 4
-  }
-
-  writeU64(v: number | bigint): void {
-    const n = BigInt(v)
-    this.ensure(8)
-    this.view.setBigUint64(this.pos, n, true)
-    this.pos += 8
-  }
-
-  writeBytes(bytes: Uint8Array): void {
-    this.writeU32(bytes.byteLength)
-    this.ensure(bytes.byteLength)
-    this.buf.set(bytes, this.pos)
-    this.pos += bytes.byteLength
-  }
-
-  writeStr(s: string): void {
-    this.writeBytes(encoder.encode(s))
-  }
-
-  finish(): Uint8Array {
-    return this.buf.subarray(0, this.pos)
-  }
-}
-
-class WireReader {
-  bytes: Uint8Array
-  view: DataView
-  pos: number
-
-  constructor(bytes: Uint8Array) {
-    this.bytes = bytes
-    this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-    this.pos = 0
-  }
-
-  ensure(n: number): void {
-    if (n > this.bytes.byteLength - this.pos) {
-      throw new Error(`WKQ1 truncated at offset ${this.pos}, needed ${n} bytes`)
-    }
-  }
-
-  readU8(): number {
-    this.ensure(1)
-    const v = this.view.getUint8(this.pos)
-    this.pos += 1
-    return v
-  }
-
-  readU32(): number {
-    this.ensure(4)
-    const v = this.view.getUint32(this.pos, true)
-    this.pos += 4
-    return v
-  }
-
-  readU64(): number {
-    this.ensure(8)
-    const v = this.view.getBigUint64(this.pos, true)
-    this.pos += 8
-    return Number(v)
-  }
-}
 
 function messageBytes(body: unknown): Uint8Array | undefined {
   if (body instanceof Uint8Array) return body
@@ -195,7 +99,7 @@ export function encodeQueueBatch(
 }
 
 export function decodeQueueResults(bytes: Uint8Array): QueueDisposition[] {
-  const r = new WireReader(bytes)
+  const r = new WireReader(bytes, 'WKQ1')
   const magic = r.readU32()
   if (magic !== QUEUE_ABI_MAGIC) {
     throw new Error(`WKQ1 bad magic: 0x${magic.toString(16)}`)
@@ -209,7 +113,7 @@ export function decodeQueueResults(bytes: Uint8Array): QueueDisposition[] {
   const out: QueueDisposition[] = []
   for (let i = 0; i < count; i++) {
     const tag = r.readU8()
-    const delaySec = r.readU64()
+    const delaySec = Number(r.readU64())
     if (tag === QUEUE_DISP_ACK) {
       if (delaySec !== 0) throw new Error('invalid queue delay on acknowledgement')
       out.push({ kind: 'ack' })
@@ -249,29 +153,19 @@ export function applyQueueDispositions(
 }
 
 export function decodeQueueBatchForTest(bytes: Uint8Array): DecodedQueueBatchForTest {
-  const r = new WireReader(bytes)
+  const r = new WireReader(bytes, 'WKQ1')
   const magic = r.readU32()
   if (magic !== QUEUE_ABI_MAGIC) throw new Error(`WKQ1 bad magic: 0x${magic.toString(16)}`)
   const kind = r.readU8()
   if (kind !== QUEUE_ABI_KIND_BATCH) throw new Error(`WKQ1 bad kind: ${kind}`)
-  const readStr = (): string => {
-    const n = r.readU32()
-    r.ensure(n)
-    const s = decodeWireText(r.bytes.subarray(r.pos, r.pos + n))
-    r.pos += n
-    return s
-  }
-  const queue = readStr()
+  const queue = r.readStr()
   const count = r.readU32()
   const messages: DecodedQueueBatchForTest['messages'] = []
   for (let i = 0; i < count; i++) {
-    const id = readStr()
-    const timestampMs = r.readU64()
+    const id = r.readStr()
+    const timestampMs = Number(r.readU64())
     const attempts = r.readU32()
-    const bodyLen = r.readU32()
-    r.ensure(bodyLen)
-    const body = r.bytes.slice(r.pos, r.pos + bodyLen)
-    r.pos += bodyLen
+    const body = r.readBytes()
     messages.push({ id, timestampMs, attempts, body })
   }
   if (r.pos !== bytes.byteLength)
