@@ -1922,6 +1922,8 @@ var QUEUE_DISP_ACK = 0;
 var QUEUE_DISP_RETRY = 1;
 var QUEUE_MAX_DELAY_SEC = 86400;
 var QUEUE_BATCH_MAX_MESSAGES = 100;
+var QUEUE_MESSAGE_MAX_BYTES = 128000;
+var QUEUE_BATCH_MAX_BYTES = 256000;
 var encoder6 = new TextEncoder;
 
 class WireWriter3 {
@@ -2140,16 +2142,22 @@ function sendRequests(items, body, ctx) {
   if (!Array.isArray(items) || items.length === 0 || items.length > QUEUE_BATCH_MAX_MESSAGES)
     throw new Error("invalid queue batch size");
   let offset = 0;
+  let payloadBytes = 0;
   const requests = items.map((item) => {
     if (!isRecord(item))
       throw new Error("invalid queue message");
     const size = item.size;
-    if (typeof size !== "number" || !Number.isInteger(size) || size < 0 || size > body.length - offset) {
+    if (typeof size !== "number" || !Number.isInteger(size) || size < 0 || size > QUEUE_MESSAGE_MAX_BYTES || size > body.length - offset) {
       throw new Error("invalid queue message size");
     }
-    const value = sendBody(item.content_type, body.subarray(offset, offset + size), ctx);
+    const contentType = item.content_type;
+    if (contentType !== "v8")
+      payloadBytes += size;
+    if (payloadBytes > QUEUE_BATCH_MAX_BYTES)
+      throw new Error("queue batch too large");
+    const value = sendBody(contentType, body.subarray(offset, offset + size), ctx);
     offset += size;
-    return { body: value, contentType: item.content_type, ...delayOptions(item.delay_sec) };
+    return { body: value, contentType, ...delayOptions(item.delay_sec) };
   });
   if (offset !== body.length)
     throw new Error("trailing queue message bytes");
@@ -3583,12 +3591,14 @@ function createImports(wasmModule, invocation, ctx, background, producer, getExp
       wb_queue_send: suspending(async (nsPtr, nsLen, bodyPtr, bodyLen, delaySec) => {
         const exports = requireExports(getExports);
         const nsName = readStr(exports, nsPtr, nsLen);
-        const body = readBytes(exports, bodyPtr, bodyLen).slice();
         const q = getQueueProducer(env, nsName);
         if (!q)
           return -2;
+        const delay = Number(delaySec);
+        if (bodyLen < 0 || bodyLen > QUEUE_MESSAGE_MAX_BYTES || delay < 0 || delay > QUEUE_MAX_DELAY_SEC)
+          return -1;
         try {
-          const delay = Number(delaySec);
+          const body = readBytes(exports, bodyPtr, bodyLen).slice();
           await q.send(body, delay > 0 ? { contentType: "bytes", delaySeconds: delay } : { contentType: "bytes" });
           return 0;
         } catch {

@@ -5,10 +5,12 @@ import {
   QUEUE_ABI_KIND_BATCH,
   QUEUE_ABI_KIND_RESULTS,
   QUEUE_ABI_MAGIC,
+  QUEUE_BATCH_MAX_BYTES,
   QUEUE_BATCH_MAX_MESSAGES,
   QUEUE_DISP_ACK,
   QUEUE_DISP_RETRY,
   QUEUE_MAX_DELAY_SEC,
+  QUEUE_MESSAGE_MAX_BYTES,
   applyQueueDispositions,
   decodeQueueBatchForTest,
   decodeQueueResults,
@@ -41,6 +43,8 @@ describe('WKQ1 queue wire protocol', () => {
     expect(QUEUE_DISP_RETRY).toBe(parseDec('QUEUE_DISP_RETRY'))
     expect(QUEUE_MAX_DELAY_SEC).toBe(parseDec('QUEUE_MAX_DELAY_SEC'))
     expect(QUEUE_BATCH_MAX_MESSAGES).toBe(parseDec('QUEUE_BATCH_MAX_MESSAGES'))
+    expect(QUEUE_MESSAGE_MAX_BYTES).toBe(parseDec('QUEUE_MESSAGE_MAX_BYTES'))
+    expect(QUEUE_BATCH_MAX_BYTES).toBe(parseDec('QUEUE_BATCH_MAX_BYTES'))
   })
 
   it('bounds WKQ1 batches and dispositions at 100 before reading any oversized payload', () => {
@@ -285,6 +289,38 @@ describe('runQueueCall', () => {
     await expect(
       runQueueCall('queue.sendBatch', { binding: 'JOBS', messages: [item] }, empty, ctx),
     ).rejects.toThrow('send rejected')
+  })
+
+  it('enforces message and batch byte limits without charging V8 handles as payloads', async () => {
+    const send = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+    const sendBatch = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+    const ctx = new Invocation({ JOBS: { send, sendBatch } })
+    const large = { content_type: 'bytes', size: 128000 }
+    const oversized = { ...large, size: 128001 }
+    await expect(
+      runQueueCall(
+        'queue.send',
+        { binding: 'JOBS', messages: [oversized] },
+        new Uint8Array(128001),
+        ctx,
+      ),
+    ).rejects.toThrow('invalid queue message size')
+    const call = (messages: unknown[], body: Uint8Array) =>
+      runQueueCall('queue.sendBatch', { binding: 'JOBS', messages }, body, ctx)
+    await expect(call([large, oversized], new Uint8Array(256001))).rejects.toThrow(
+      'invalid queue message size',
+    )
+    const small = { content_type: 'text', size: 1 }
+    await expect(call([large, small, large], new Uint8Array(256001))).rejects.toThrow(
+      'queue batch too large',
+    )
+    expect(send).not.toHaveBeenCalled()
+    expect(sendBatch).not.toHaveBeenCalled()
+    const handle = json(ctx.save(new Map([['data', 42n]])))
+    const body = new Uint8Array(256000 + handle.length)
+    body.set(handle, 128000)
+    await call([large, { content_type: 'v8', size: handle.length }, large], body)
+    expect(sendBatch).toHaveBeenCalledOnce()
   })
 
   it('checks original types, not the WKQ1 projection, and preserves byte view offsets', async () => {

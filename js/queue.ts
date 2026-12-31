@@ -12,6 +12,8 @@ export const QUEUE_DISP_ACK = 0
 export const QUEUE_DISP_RETRY = 1
 export const QUEUE_MAX_DELAY_SEC = 86400
 export const QUEUE_BATCH_MAX_MESSAGES = 100
+export const QUEUE_MESSAGE_MAX_BYTES = 128000
+export const QUEUE_BATCH_MAX_BYTES = 256000
 
 export interface QueueMessageLike {
   id: string
@@ -318,6 +320,7 @@ function sendRequests(items: unknown, body: Uint8Array, ctx: Invocation) {
   if (!Array.isArray(items) || items.length === 0 || items.length > QUEUE_BATCH_MAX_MESSAGES)
     throw new Error('invalid queue batch size')
   let offset = 0
+  let payloadBytes = 0
   const requests = items.map((item: unknown) => {
     if (!isRecord(item)) throw new Error('invalid queue message')
     const size = item.size
@@ -325,13 +328,17 @@ function sendRequests(items: unknown, body: Uint8Array, ctx: Invocation) {
       typeof size !== 'number' ||
       !Number.isInteger(size) ||
       size < 0 ||
+      size > QUEUE_MESSAGE_MAX_BYTES ||
       size > body.length - offset
     ) {
       throw new Error('invalid queue message size')
     }
-    const value = sendBody(item.content_type, body.subarray(offset, offset + size), ctx)
+    const contentType = item.content_type
+    if (contentType !== 'v8') payloadBytes += size
+    if (payloadBytes > QUEUE_BATCH_MAX_BYTES) throw new Error('queue batch too large')
+    const value = sendBody(contentType, body.subarray(offset, offset + size), ctx)
     offset += size
-    return { body: value, contentType: item.content_type, ...delayOptions(item.delay_sec) }
+    return { body: value, contentType, ...delayOptions(item.delay_sec) }
   })
   if (offset !== body.length) throw new Error('trailing queue message bytes')
   return requests
