@@ -109,30 +109,30 @@ fn vectorize_query_args<F: std.Json + std.Clone>(binding: str, query: VectorizeQ
 
 pub fn vectorize_insert<T: std.Json>(binding: str, vectors: Vec<VectorizeVector<T>>) -> VectorizeMutation needs { Host } fails { CallError, VectorizeInvalid } {
     vectorize_vectors(vectors)?
-    call_json<VectorizeMutation>("vectorize.insert", std.json.encode(VectorizeBinding { binding: binding.clone() }), std.bytes.of_str(std.json.encode(vectors)))?
+    call_json<VectorizeMutation>("vectorize.insert", std.json.encode(VectorizeBinding { binding: binding.clone() }), encode_host_json(vectors))?
 }
 
 pub fn vectorize_upsert<T: std.Json>(binding: str, vectors: Vec<VectorizeVector<T>>) -> VectorizeMutation needs { Host } fails { CallError, VectorizeInvalid } {
     vectorize_vectors(vectors)?
-    call_json<VectorizeMutation>("vectorize.upsert", std.json.encode(VectorizeBinding { binding: binding.clone() }), std.bytes.of_str(std.json.encode(vectors)))?
+    call_json<VectorizeMutation>("vectorize.upsert", std.json.encode(VectorizeBinding { binding: binding.clone() }), encode_host_json(vectors))?
 }
 
 pub fn vectorize_get_by_ids<T: std.Json>(binding: str, ids: Vec<str>) -> Vec<VectorizeVector<T>> needs { Host } fails { CallError, VectorizeInvalid } {
     vectorize_ids(ids)?
-    call_json<Vec<VectorizeVector<T>>>("vectorize.get_by_ids", std.json.encode(VectorizeBinding { binding: binding.clone() }), std.bytes.of_str(std.json.encode(ids)))?
+    call_json<Vec<VectorizeVector<T>>>("vectorize.get_by_ids", std.json.encode(VectorizeBinding { binding: binding.clone() }), encode_host_json(ids))?
 }
 
 pub fn vectorize_delete_by_ids(binding: str, ids: Vec<str>) -> VectorizeMutation needs { Host } fails { CallError, VectorizeInvalid } {
     vectorize_ids(ids)?
-    call_json<VectorizeMutation>("vectorize.delete_by_ids", std.json.encode(VectorizeBinding { binding: binding.clone() }), std.bytes.of_str(std.json.encode(ids)))?
+    call_json<VectorizeMutation>("vectorize.delete_by_ids", std.json.encode(VectorizeBinding { binding: binding.clone() }), encode_host_json(ids))?
 }
 
 pub fn vectorize_query<T: std.Json, F: std.Json + std.Clone>(binding: str, values: Vec<f64>, query: VectorizeQuery<F>) -> VectorizeMatches<T> needs { Host } fails { CallError, VectorizeInvalid } {
     vectorize_values(values)?
-    call_json<VectorizeMatches<T>>("vectorize.query", vectorize_query_args(binding, query)?, std.bytes.of_str(std.json.encode(values)))?
+    call_json<VectorizeMatches<T>>("vectorize.query", vectorize_query_args(binding, query)?, encode_host_json(values))?
 }
 
 pub fn vectorize_query_by_id<T: std.Json, F: std.Json + std.Clone>(binding: str, id: str, query: VectorizeQuery<F>) -> VectorizeMatches<T> needs { Host } fails { CallError, VectorizeInvalid } {
     vectorize_id(id)?
-    call_json<VectorizeMatches<T>>("vectorize.query_by_id", vectorize_query_args(binding, query)?, std.bytes.of_str(std.json.encode(id)))?
+    call_json<VectorizeMatches<T>>("vectorize.query_by_id", vectorize_query_args(binding, query)?, encode_host_json(id))?
 }

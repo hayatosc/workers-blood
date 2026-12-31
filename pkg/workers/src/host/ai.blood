@@ -37,7 +37,7 @@ fn ai_args(ai: Ai, model: str, options: AiRunOptions) -> str {
 }
 
 fn ai_call<I: std.Json, O: std.Json>(op: str, ai: Ai, model: str, input: I, options: AiRunOptions) -> O needs { Host } fails { CallError } {
-    call_json<O>(op, ai_args(ai, model, options), std.bytes.of_str(std.json.encode(input)))?
+    call_json<O>(op, ai_args(ai, model, options), encode_host_json(input))?
 }
 
 pub fn Ai.run<I: std.Json, O: std.Json>(ai: Ai, model: str, input: I, options: AiRunOptions = AiRunOptions {}) -> O needs { Host } fails { CallError } {

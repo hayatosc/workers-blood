@@ -99,13 +99,13 @@ pub fn QueueSendRequest.bytes(body: Vec<u8>) -> QueueSendRequest {
 }
 
 pub fn QueueSendRequest.json<T: std.Json>(body: T) -> QueueSendRequest {
-    QueueSendRequest { content_type: "json", body: std.bytes.of_str(std.json.encode<T>(body)) }
+    QueueSendRequest { content_type: "json", body: encode_host_json(body) }
 }
 
 /// The reference must belong to this invocation. The original value is sent
 /// directly; only its handle, never its structured-clone data, travels via JSON.
 pub fn QueueSendRequest.v8(body: JsValue) -> QueueSendRequest {
-    QueueSendRequest { content_type: "v8", body: std.bytes.of_str(std.json.encode(body)) }
+    QueueSendRequest { content_type: "v8", body: encode_host_json(body) }
 }
 
 pub fn QueueSendRequest.delayed(move req: QueueSendRequest, delay_sec: u64) -> QueueSendRequest fails { workers.QueueError } {

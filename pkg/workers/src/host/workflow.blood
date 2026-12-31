@@ -74,11 +74,11 @@ pub struct WorkflowBatchResult {
 }
 
 pub fn Workflow.create<T: std.Json>(workflow: Workflow, options: WorkflowCreate<T>) -> WorkflowInstance needs { Host } fails { CallError } {
-    call_json<WorkflowInstance>("workflow.create", std.json.encode(workflow), std.bytes.of_str(std.json.encode(options)))?
+    call_json<WorkflowInstance>("workflow.create", std.json.encode(workflow), encode_host_json(options))?
 }
 
 pub fn Workflow.create_batch<T: std.Json>(workflow: Workflow, instances: Vec<WorkflowCreate<T>>) -> WorkflowBatchResult needs { Host } fails { CallError } {
-    call_json<WorkflowBatchResult>("workflow.createBatch", std.json.encode(workflow), std.bytes.of_str(std.json.encode(instances)))?
+    call_json<WorkflowBatchResult>("workflow.createBatch", std.json.encode(workflow), encode_host_json(instances))?
 }
 
 pub fn Workflow.get(workflow: Workflow, id: str) -> WorkflowInstance needs { Host } fails { CallError } {
@@ -97,7 +97,7 @@ struct WorkflowEventArgs {
 
 pub fn WorkflowInstance.send_event<T: std.Json>(instance: WorkflowInstance, event_type: str, payload: T) needs { Host } fails { CallError } {
     let args = WorkflowEventArgs { handle: instance.handle, event_type: event_type.clone() }
-    let _ = call("workflow.sendEvent", std.json.encode(args), std.bytes.of_str(std.json.encode(payload)))?
+    let _ = call("workflow.sendEvent", std.json.encode(args), encode_host_json(payload))?
 }
 
 pub fn WorkflowInstance.pause(instance: WorkflowInstance) needs { Host } fails { CallError } {

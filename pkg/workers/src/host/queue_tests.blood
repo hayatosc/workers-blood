@@ -1,5 +1,19 @@
 namespace workers.host
 
+@budget(max_heap_allocs: 1)
+fn encode_queue_text_as_json(text: str) -> QueueSendRequest {
+    QueueSendRequest.json<str>(text)
+}
+
+test "queue JSON owns the encoder buffer without a second copy" {
+    for text in ["", "hello", std.text.repeat("雪\"\\", 4096u64)] {
+        let req = encode_queue_text_as_json(text)
+        assert req.content_type == "json"
+        assert std.bytes.eq(req.body, std.json.encode(text))
+        assert decode_task<str>(req.body)? == text
+    }
+}
+
 test "QueueSendRequest frames mixed payloads and preserves explicit zero versus inherited delay" {
     let messages: Vec<QueueSendRequest> = [
         QueueSendRequest.text("é"),

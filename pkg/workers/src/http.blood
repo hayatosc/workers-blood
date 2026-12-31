@@ -350,10 +350,8 @@ pub fn Response.no_content() -> Response {
 }
 
 pub fn Response.json<T: std.Json>(status: StatusCode, value: T) -> Response {
-    let encoded = std.json.encode<T>(value)
-    let h = Headers.new()
-    h.set("content-type", "application/json; charset=utf-8")
-    Response { status, headers: h, body: std.bytes.of_str(encoded) }
+    let body = std.text.into_bytes(std.json.encode<T>(value))
+    Response.bytes(status, "application/json; charset=utf-8", std.bytes.Bytes.into_vec(move body))
 }
 
 pub fn Response.bad_request(msg: str) -> Response {

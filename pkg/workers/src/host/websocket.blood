@@ -36,7 +36,7 @@ struct WebSocketOptions {
 
 pub fn upgrade_websocket<T: std.Json>(move token: ResponseToken, initial: T, protocol: Option<str> = .None) needs { Host } {
     let args = WebSocketOptions { protocol: protocol.clone() }
-    let result = try call("websocket.upgrade", std.json.encode(args), std.bytes.of_str(std.json.encode(initial)))
+    let result = try call("websocket.upgrade", std.json.encode(args), encode_host_json(initial))
     if result.is_err() {
         finish_fetch(move token, workers.Response.bad_request("invalid WebSocket upgrade"))
         return
@@ -57,7 +57,7 @@ pub fn websocket_state<T: std.Json>() -> T needs { Host } fails { CallError } {
 }
 
 pub fn set_websocket_state<T: std.Json>(value: T) needs { Host } fails { CallError } {
-    let _ = call("websocket.setState", "{}", std.bytes.of_str(std.json.encode(value)))?
+    let _ = call("websocket.setState", "{}", encode_host_json(value))?
 }
 
 pub fn websocket_send_text(text: str) needs { Host } fails { CallError } {

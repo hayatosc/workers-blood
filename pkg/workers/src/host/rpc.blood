@@ -13,7 +13,7 @@ struct RpcArgs {
 
 fn rpc_call<A: std.Json, R: std.Json>(op: str, id: u32, method: str, args: Vec<A>) -> R needs { Host } fails { CallError } {
     let target = RpcArgs { id, method: method.clone() }
-    call_json<R>(op, std.json.encode(target), std.bytes.of_str(std.json.encode(args)))?
+    call_json<R>(op, std.json.encode(target), encode_host_json(args))?
 }
 
 fn open_service(op: str, name: str, props: Vec<u8>) -> RpcService needs { Host } fails { CallError } {
@@ -31,7 +31,7 @@ pub fn RpcService.loopback(name: str) -> RpcService needs { Host } fails { CallE
 }
 
 pub fn RpcService.with_props<P: std.Json>(name: str, props: P) -> RpcService needs { Host } fails { CallError } {
-    open_service("service.loopback", name, std.bytes.of_str(std.json.encode(props)))?
+    open_service("service.loopback", name, encode_host_json(props))?
 }
 
 pub fn RpcService.client(service: RpcService, redirect: Redirect = .Manual) -> FetchClient {

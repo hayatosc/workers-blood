@@ -31,7 +31,7 @@ pub fn wait_until(payload: Vec<u8>) needs { Host } fails { CallError } {
 }
 
 pub fn wait_until_json<T: std.Json>(task: T) needs { Host } fails { CallError } {
-    wait_until(std.bytes.of_str(std.json.encode(task)))?
+    wait_until(encode_host_json(task))?
 }
 
 pub fn decode_task<T: std.Json>(payload: [u8]) -> T fails { CallError } {
@@ -77,7 +77,7 @@ pub fn get_binding(name: str) -> JsValue needs { Host } fails { CallError } {
 }
 
 pub fn JsValue.from_json<T: std.Json>(value: T) -> JsValue needs { Host } fails { CallError } {
-    call_json<JsValue>("value.parse", "{}", std.bytes.of_str(std.json.encode(value)))?
+    call_json<JsValue>("value.parse", "{}", encode_host_json(value))?
 }
 
 @derive(std.Json)
