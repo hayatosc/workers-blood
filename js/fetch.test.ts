@@ -245,6 +245,20 @@ describe('invocation resources', () => {
     },
   )
 
+  it.each(['1', null, true, -1, 1.5, Number.NaN])(
+    'rejects malformed stream reference %# before sending',
+    async (stream) => {
+      const ctx = new Invocation({})
+      const fetch = vi.fn<() => Response>(() => new Response(null))
+      const { id: target } = ctx.save({ fetch })
+      const req = await encodeRequest(new Request('https://app/upload', { method: 'POST' }))
+      await expect(
+        runFetchCall('fetch.stream', { target, stream, redirect: 'manual' }, req, ctx),
+      ).rejects.toThrow('Invalid fetch stream')
+      expect(fetch).not.toHaveBeenCalled()
+    },
+  )
+
   it('leaves a failed upload with the downstream reader that acquired it', async () => {
     const ctx = new Invocation({})
     const cancel = vi.fn<() => void>()

@@ -1,5 +1,5 @@
 import { decodeWireText } from './abi.ts'
-import { binding, isRecord, json, type Invocation } from './invocation.ts'
+import { binding, cancelUnused, isRecord, json, type Invocation } from './invocation.ts'
 
 // Binary R2 wire protocol and Cloudflare R2 binding adapter matching `pkg/workers/src/r2_wire.blood`.
 //
@@ -703,9 +703,7 @@ async function putObject(
     stored = true
     return result
   } finally {
-    if (!stored && value instanceof ReadableStream && !value.locked) {
-      await value.cancel().catch(() => undefined)
-    }
+    if (!stored && value instanceof ReadableStream) await cancelUnused(value)
   }
 }
 
@@ -807,7 +805,7 @@ export async function runR2Call(
         stream = ctx.streams.add(obj.body)
         return json({ metadata, body: stream, ...(options && { range: actual }) })
       } finally {
-        if (!stream) await obj.body.cancel().catch(() => undefined)
+        if (!stream) await cancelUnused(obj.body)
       }
     }
     case 'r2.delete':

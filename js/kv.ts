@@ -1,4 +1,4 @@
-import { binding, isRecord, json, type Invocation } from './invocation.ts'
+import { binding, cancelUnused, isRecord, json, type Invocation } from './invocation.ts'
 
 const KV_BULK_MAX_KEYS = 100
 const KV_METADATA_MAX_BYTES = 1024
@@ -142,7 +142,7 @@ export async function runKvCall(
       encoded = JSON.stringify(metadata)
       if (encoded === undefined) throw new TypeError('Invalid KV metadata result')
     } catch (error) {
-      await value.cancel()
+      await cancelUnused(value)
       throw error
     }
     return json({ value: ctx.streams.add(value), metadata_json: encoded })

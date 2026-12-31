@@ -1,4 +1,4 @@
-import { binding, isRecord, json, type Invocation } from './invocation.ts'
+import { binding, cancelUnused, isRecord, json, type Invocation } from './invocation.ts'
 
 interface ImagesBinding {
   info?(stream: ReadableStream<Uint8Array>): Promise<unknown>
@@ -99,7 +99,7 @@ async function transformImage(
   if (!(stream instanceof ReadableStream) || stream.locked)
     throw new TypeError('Invalid image output stream')
   if (!isImageType(contentType)) {
-    await stream.cancel().catch(() => undefined)
+    await cancelUnused(stream)
     throw new TypeError('Invalid image content type')
   }
   return { content_type: contentType, body: ctx.streams.add(stream) }
@@ -125,7 +125,7 @@ export async function runImagesCall(
     const result = imageInfo(await images.info(source))
     return json({ result, error: null })
   } catch (error) {
-    if (!source.locked) await source.cancel().catch(() => undefined)
+    await cancelUnused(source)
     if (error instanceof DOMException) throw error
     if (isRecord(error) && positiveU32(error.code)) {
       return json({ result: null, error: { code: error.code } })

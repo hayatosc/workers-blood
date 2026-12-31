@@ -128,12 +128,15 @@ export async function runFetchCall(
       }
       const req = decodeRequest(body, 'strict')
       let input: ReadableStream<Uint8Array> | undefined
-      if (typeof args.stream === 'number' && args.stream !== 0) {
+      const { stream } = args
+      if (stream !== undefined && stream !== 0) {
+        if (typeof stream !== 'number' || !Number.isSafeInteger(stream) || stream < 1)
+          throw new TypeError('Invalid fetch stream')
         if (req.method === 'GET' || req.method === 'HEAD')
           throw new TypeError(`${req.method} cannot have a body`)
         if (req.body) throw new Error('Duplicate request body')
-        init.signal = ctx.streams.signal(args.stream)
-        input = ctx.streams.take(args.stream)
+        init.signal = ctx.streams.signal(stream)
+        input = ctx.streams.take(stream)
         init.body = input
         init.duplex = 'half'
       }

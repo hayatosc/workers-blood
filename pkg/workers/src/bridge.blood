@@ -273,6 +273,8 @@ class Streams {
   sources = new Map;
   nextId = 1;
   add(stream, signal) {
+    if (stream.locked)
+      throw new TypeError("Stream already locked");
     const id = this.nextId++;
     this.sources.set(id, { stream, signal });
     return { id };
@@ -602,8 +604,7 @@ async function runAiCall(op, args, body, ctx) {
   if (isAiStream(result)) {
     if (op !== "ai.run" && !result.locked)
       return json(ctx.streams.add(result));
-    if (!result.locked)
-      await result.cancel();
+    await cancelUnused(result);
     throw new TypeError("Unexpected AI stream");
   }
   if (result instanceof ArrayBuffer || ArrayBuffer.isView(result)) {
@@ -690,9 +691,7 @@ async function transformImage(images, source, args, ctx) {
   if (!(stream instanceof ReadableStream) || stream.locked)
     throw new TypeError("Invalid image output stream");
   if (!isImageType(contentType)) {
-    await stream.cancel().catch(() => {
-      return;
-    });
+    await cancelUnused(stream);
     throw new TypeError("Invalid image content type");
   }
   return { content_type: contentType, body: ctx.streams.add(stream) };
@@ -716,10 +715,7 @@ async function runImagesCall(op, args, ctx) {
     const result = imageInfo(await images.info(source));
     return json({ result, error: null });
   } catch (error) {
-    if (!source.locked)
-      await source.cancel().catch(() => {
-        return;
-      });
+    await cancelUnused(source);
     if (error instanceof DOMException)
       throw error;
     if (isRecord(error) && positiveU32(error.code)) {
@@ -823,13 +819,16 @@ async function runFetchCall(op, args, body, ctx) {
       };
       const req = decodeRequest(body, "strict");
       let input;
-      if (typeof args.stream === "number" && args.stream !== 0) {
+      const { stream } = args;
+      if (stream !== undefined && stream !== 0) {
+        if (typeof stream !== "number" || !Number.isSafeInteger(stream) || stream < 1)
+          throw new TypeError("Invalid fetch stream");
         if (req.method === "GET" || req.method === "HEAD")
           throw new TypeError(`${req.method} cannot have a body`);
         if (req.body)
           throw new Error("Duplicate request body");
-        init.signal = ctx.streams.signal(args.stream);
-        input = ctx.streams.take(args.stream);
+        init.signal = ctx.streams.signal(stream);
+        input = ctx.streams.take(stream);
         init.body = input;
         init.duplex = "half";
       }
@@ -953,7 +952,7 @@ async function runKvCall(op, args, body, ctx) {
       if (encoded === undefined)
         throw new TypeError("Invalid KV metadata result");
     } catch (error) {
-      await value.cancel();
+      await cancelUnused(value);
       throw error;
     }
     return json({ value: ctx.streams.add(value), metadata_json: encoded });
@@ -2861,11 +2860,8 @@ async function putObject(ctx, args, value, guarded) {
     stored = true;
     return result;
   } finally {
-    if (!stored && value instanceof ReadableStream && !value.locked) {
-      await value.cancel().catch(() => {
-        return;
-      });
-    }
+    if (!stored && value instanceof ReadableStream)
+      await cancelUnused(value);
   }
 }
 async function runR2Call(op, args, body, ctx) {
@@ -2958,9 +2954,7 @@ async function runR2Call(op, args, body, ctx) {
         return json({ metadata, body: stream, ...options && { range: actual } });
       } finally {
         if (!stream)
-          await obj.body.cancel().catch(() => {
-            return;
-          });
+          await cancelUnused(obj.body);
       }
     }
     case "r2.delete":

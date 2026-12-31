@@ -110,7 +110,7 @@ describe('Workers AI binding', () => {
 
   it('propagates failures and rejects responses of the wrong kind', async () => {
     const { run, call } = mockAi()
-    const cancel = vi.fn<() => void>()
+    const cancel = vi.fn<() => Promise<void>>().mockRejectedValue(new Error('cleanup failed'))
     run
       .mockRejectedValueOnce(new Error('inference failed'))
       .mockResolvedValueOnce(new ReadableStream({ cancel }))

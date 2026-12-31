@@ -38,6 +38,7 @@ export class Streams {
   private nextId = 1
 
   add(stream: ReadableStream<Uint8Array>, signal?: AbortSignal): { id: number } {
+    if (stream.locked) throw new TypeError('Stream already locked')
     const id = this.nextId++
     this.sources.set(id, { stream, signal })
     return { id }

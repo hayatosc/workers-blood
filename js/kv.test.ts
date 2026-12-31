@@ -70,9 +70,28 @@ describe('KV namespace calls', () => {
     expect(() => ctx.streams.take(2)).toThrow('Unknown stream')
   })
 
+  it('does not publish a reader when the binding returns a locked stream', async () => {
+    const { call, ctx, kv } = namespace()
+    const bytes = Uint8Array.of(92)
+    const source = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(bytes)
+        c.close()
+      },
+    })
+    const owner = source.getReader()
+    kv.get.mockResolvedValueOnce(source)
+    kv.getWithMetadata.mockResolvedValueOnce({ value: source, metadata: null })
+    await expect(call('kv.get', { key: 'locked' })).rejects.toThrow('locked')
+    await expect(call('kv.stream_metadata', { key: 'locked' })).rejects.toThrow('locked')
+    expect(await owner.read()).toEqual({ value: bytes, done: false })
+    owner.releaseLock()
+    expect(ctx.streams.add(new ReadableStream<Uint8Array>())).toEqual({ id: 1 })
+  })
+
   it('cancels a KV stream if metadata cannot cross the bridge', async () => {
     const { call, ctx, kv } = namespace()
-    const cancel = vi.fn<() => void>()
+    const cancel = vi.fn<() => Promise<void>>().mockRejectedValue(new Error('cleanup failed'))
     const value = new ReadableStream<Uint8Array>({ cancel })
     kv.getWithMetadata.mockResolvedValueOnce({ value, metadata: 1n })
     await expect(call('kv.stream_metadata', { key: 'raw' })).rejects.toThrow(TypeError)

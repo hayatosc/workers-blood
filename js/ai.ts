@@ -1,5 +1,5 @@
 import { decodeWireText } from './abi.ts'
-import { binding, isRecord, json, type Invocation } from './invocation.ts'
+import { binding, cancelUnused, isRecord, json, type Invocation } from './invocation.ts'
 
 interface AiBinding {
   run(model: string, input: Record<string, unknown>, options?: AiOptions): Promise<unknown>
@@ -71,7 +71,7 @@ export async function runAiCall(
   const result = options ? await ai.run(model, input, options) : await ai.run(model, input)
   if (isAiStream(result)) {
     if (op !== 'ai.run' && !result.locked) return json(ctx.streams.add(result))
-    if (!result.locked) await result.cancel()
+    await cancelUnused(result)
     throw new TypeError('Unexpected AI stream')
   }
   if (result instanceof ArrayBuffer || ArrayBuffer.isView(result)) {
