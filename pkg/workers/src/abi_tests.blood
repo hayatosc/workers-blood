@@ -1,5 +1,29 @@
 namespace workers
 
+@budget(max_heap_allocs: 1)
+fn decode_wire_text(data: [u8]) -> str fails { AbiError } {
+    let reader = std.bytes.Reader.new(data)
+    read_str(mut reader)?
+}
+
+test "wire text allocates only its owned result and reports exact byte offsets" {
+    let value = std.text.repeat("é", 64u64)
+    let frame = std.bytes.Bytes.new()
+    write_str(mut frame, value)
+    let data = std.bytes.Bytes.into_vec(move frame)
+    assert decode_wire_text(data.view_of())? == value
+    for cut in 0..data.len() {
+        let err = if cut < 4u64 {
+            AbiError.Truncated { offset: 0u64, needed: 4u64 }
+        } else {
+            AbiError.Truncated { offset: 4u64, needed: value.len() }
+        }
+        assert (try decode_wire_text(data.view_of()[0..cut])).err() == .Some(err)
+    }
+    data[12] = 0xffu8
+    assert (try decode_wire_text(data.view_of())).err() == .Some(.InvalidUtf8 { offset: 12u64 })
+}
+
 @budget(max_heap_allocs: 0)
 fn encode_headers_into_reserved_buffer(mut buf: std.bytes.Bytes, headers: Headers) {
     write_headers(mut buf, headers)

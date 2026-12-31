@@ -43,7 +43,7 @@ pub fn encode_queue_batch(batch: RawQueueBatch) -> Vec<u8> {
     buf.push_u32_le(batch.messages.len().to_u32())
     for m in batch.messages {
         write_str(mut buf, m.id)
-        write_u64_le(mut buf, m.timestamp_ms)
+        buf.push_u64_le(m.timestamp_ms)
         buf.push_u32_le(m.attempts)
         write_bytes(mut buf, m.body.view_of())
     }
@@ -51,23 +51,23 @@ pub fn encode_queue_batch(batch: RawQueueBatch) -> Vec<u8> {
 }
 
 pub fn decode_queue_batch(data: [u8]) -> RawQueueBatch fails { AbiError } {
-    let r = WireReader { pos: 0 }
-    let magic = read_u32_le(data, mut r)?
+    let r = std.bytes.Reader.new(data)
+    let magic = read_u32_le(mut r)?
     if magic != QUEUE_ABI_MAGIC { fail .BadMagic { got: magic } }
-    let kind = read_u8(data, mut r)?
+    let kind = read_u8(mut r)?
     if kind != QUEUE_ABI_KIND_BATCH { fail .BadKind { got: kind } }
-    let queue = read_str(data, mut r)?
-    let count = read_u32_le(data, mut r)?.to_u64()
+    let queue = read_str(mut r)?
+    let count = read_u32_le(mut r)?.to_u64()
     let messages: Vec<RawQueueMessage> = []
     for _i in 0..count {
-        let id = read_str(data, mut r)?
-        let timestamp_ms = read_u64_le(data, mut r)?
-        let attempts = read_u32_le(data, mut r)?
-        let body = read_bytes(data, mut r)?
+        let id = read_str(mut r)?
+        let timestamp_ms = read_u64_le(mut r)?
+        let attempts = read_u32_le(mut r)?
+        let body = read_bytes(mut r)?.to_vec()
         messages.push(RawQueueMessage { id, timestamp_ms, attempts, body })
     }
-    if r.pos != data.len() {
-        fail .TrailingBytes { remaining: data.len() - r.pos }
+    if !r.is_empty() {
+        fail .TrailingBytes { remaining: r.remaining() }
     }
     RawQueueBatch { queue, messages }
 }
@@ -81,11 +81,11 @@ pub fn encode_queue_results(results: [QueueDisposition]) -> Vec<u8> {
         match d {
             .Acked => {
                 buf.push_byte(QUEUE_DISP_ACK)
-                write_u64_le(mut buf, 0u64)
+                buf.push_u64_le(0u64)
             }
             .Retried { delay_sec } => {
                 buf.push_byte(QUEUE_DISP_RETRY)
-                write_u64_le(mut buf, delay_sec)
+                buf.push_u64_le(delay_sec)
             }
         }
     }
@@ -93,16 +93,16 @@ pub fn encode_queue_results(results: [QueueDisposition]) -> Vec<u8> {
 }
 
 pub fn decode_queue_results(data: [u8]) -> Vec<QueueDisposition> fails { AbiError } {
-    let r = WireReader { pos: 0 }
-    let magic = read_u32_le(data, mut r)?
+    let r = std.bytes.Reader.new(data)
+    let magic = read_u32_le(mut r)?
     if magic != QUEUE_ABI_MAGIC { fail .BadMagic { got: magic } }
-    let kind = read_u8(data, mut r)?
+    let kind = read_u8(mut r)?
     if kind != QUEUE_ABI_KIND_RESULTS { fail .BadKind { got: kind } }
-    let count = read_u32_le(data, mut r)?.to_u64()
+    let count = read_u32_le(mut r)?.to_u64()
     let out: Vec<QueueDisposition> = []
     for _i in 0..count {
-        let tag = read_u8(data, mut r)?
-        let delay_sec = read_u64_le(data, mut r)?
+        let tag = read_u8(mut r)?
+        let delay_sec = read_u64_le(mut r)?
         if tag == QUEUE_DISP_ACK {
             if delay_sec != 0u64 { fail .BadQueueDelay { delay_sec } }
             out.push(.Acked)
@@ -113,8 +113,8 @@ pub fn decode_queue_results(data: [u8]) -> Vec<QueueDisposition> fails { AbiErro
             fail .BadKind { got: tag }
         }
     }
-    if r.pos != data.len() {
-        fail .TrailingBytes { remaining: data.len() - r.pos }
+    if !r.is_empty() {
+        fail .TrailingBytes { remaining: r.remaining() }
     }
     out
 }

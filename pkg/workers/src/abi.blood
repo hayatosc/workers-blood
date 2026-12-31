@@ -37,71 +37,42 @@ pub enum AbiError {
     LengthOverflow
 }
 
-@derive(Copy)
-struct WireReader {
-    pos: u64
+fn read_u8(mut r: std.bytes.Reader) -> u8 fails { AbiError } {
+    let .Some(n) = r.u8() else { fail .Truncated { offset: r.pos(), needed: 1 } }
+    n
 }
 
-fn read_u8(data: [u8], mut r: WireReader) -> u8 fails { AbiError } requires r.pos <= data.len() ensures { _ => r.pos <= data.len() } {
-    if r.pos + 1 > data.len() {
-        fail .Truncated { offset: r.pos, needed: 1 }
-    }
-    let b = data[r.pos]
-    r.pos += 1
-    b
+fn read_u16_le(mut r: std.bytes.Reader) -> u16 fails { AbiError } {
+    let .Some(n) = r.u16_le() else { fail .Truncated { offset: r.pos(), needed: 2 } }
+    n
 }
 
-fn read_u16_le(data: [u8], mut r: WireReader) -> u16 fails { AbiError } requires r.pos <= data.len() ensures { _ => r.pos <= data.len() } {
-    if r.pos + 2 > data.len() {
-        fail .Truncated { offset: r.pos, needed: 2 }
-    }
-    let b0 = data[r.pos].to_u16()
-    let b1 = data[r.pos + 1].to_u16()
-    r.pos += 2
-    b0 | (b1 << 8u16)
+fn read_u32_le(mut r: std.bytes.Reader) -> u32 fails { AbiError } {
+    let .Some(n) = r.u32_le() else { fail .Truncated { offset: r.pos(), needed: 4 } }
+    n
 }
 
-fn read_u32_le(data: [u8], mut r: WireReader) -> u32 fails { AbiError } requires r.pos <= data.len() ensures { _ => r.pos <= data.len() } {
-    if r.pos + 4 > data.len() {
-        fail .Truncated { offset: r.pos, needed: 4 }
-    }
-    let b0 = data[r.pos].to_u32()
-    let b1 = data[r.pos + 1].to_u32()
-    let b2 = data[r.pos + 2].to_u32()
-    let b3 = data[r.pos + 3].to_u32()
-    r.pos += 4
-    b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32)
-}
-
-fn read_u64_le(data: [u8], mut r: WireReader) -> u64 fails { AbiError } requires r.pos <= data.len() ensures { _ => r.pos <= data.len() } {
-    let lo = read_u32_le(data, mut r)?.to_u64()
-    let hi = read_u32_le(data, mut r)?.to_u64()
+fn read_u64_le(mut r: std.bytes.Reader) -> u64 fails { AbiError } {
+    let lo = read_u32_le(mut r)?.to_u64()
+    let hi = read_u32_le(mut r)?.to_u64()
     lo | (hi << 32u64)
 }
 
-fn read_bytes(data: [u8], mut r: WireReader) -> Vec<u8> fails { AbiError } requires r.pos <= data.len() ensures { _ => r.pos <= data.len() } {
-    let n = read_u32_le(data, mut r)?.to_u64()
-    if n > data.len() - r.pos {
-        fail .Truncated { offset: r.pos, needed: n }
-    }
-    let out = data[r.pos..(r.pos + n)].to_vec()
-    r.pos += n
-    out
+fn read_bytes(mut r: std.bytes.Reader) -> [u8] fails { AbiError } {
+    let n = read_u32_le(mut r)?.to_u64()
+    let offset = r.pos()
+    let .Some(bytes) = r.take(n) else { fail .Truncated { offset, needed: n } }
+    bytes
 }
 
-fn read_str(data: [u8], mut r: WireReader) -> str fails { AbiError } {
-    let start = r.pos
-    let bytes = read_bytes(data, mut r)?
+fn read_str(mut r: std.bytes.Reader) -> str fails { AbiError } {
+    let start = r.pos()
+    let bytes = read_bytes(mut r)?
     try {
-        std.text.from_utf8(bytes)?
+        std.text.from_utf8_slice(bytes)?
     } catch {
         Malformed { at } => fail .InvalidUtf8 { offset: start + 4 + at }
     }
-}
-
-fn write_u64_le(mut buf: std.bytes.Bytes, v: u64) {
-    buf.push_u32_le((v & 0xFFFF_FFFFu64).to_u32())
-    buf.push_u32_le(((v >> 32u64) & 0xFFFF_FFFFu64).to_u32())
 }
 
 fn write_bytes(mut buf: std.bytes.Bytes, bytes: [u8]) {
@@ -123,12 +94,12 @@ fn write_headers(mut buf: std.bytes.Bytes, headers: Headers) {
     }
 }
 
-fn read_headers(data: [u8], mut r: WireReader) -> Headers fails { AbiError } {
-    let count = read_u32_le(data, mut r)?.to_u64()
+fn read_headers(mut r: std.bytes.Reader) -> Headers fails { AbiError } {
+    let count = read_u32_le(mut r)?.to_u64()
     let headers = Headers.new()
     for _i in 0..count {
-        let name = read_str(data, mut r)?
-        let value = read_str(data, mut r)?
+        let name = read_str(mut r)?
+        let value = read_str(mut r)?
         headers.append(name, value)
     }
     headers
@@ -148,19 +119,19 @@ pub fn encode_request(req: Request) -> Vec<u8> {
 }
 
 pub fn decode_request(data: [u8]) -> Request fails { AbiError } {
-    let r = WireReader { pos: 0 }
-    let magic = read_u32_le(data, mut r)?
+    let r = std.bytes.Reader.new(data)
+    let magic = read_u32_le(mut r)?
     if magic != ABI_MAGIC { fail .BadMagic { got: magic } }
-    let kind = read_u8(data, mut r)?
+    let kind = read_u8(mut r)?
     if kind != ABI_KIND_REQUEST { fail .BadKind { got: kind } }
-    let method = Method.parse(read_str(data, mut r)?)
-    let url = read_str(data, mut r)?
-    let path = read_str(data, mut r)?
-    let query = read_str(data, mut r)?
-    let headers = read_headers(data, mut r)?
-    let body = read_bytes(data, mut r)?
-    if r.pos != data.len() {
-        fail .TrailingBytes { remaining: data.len() - r.pos }
+    let method = Method.parse(read_str(mut r)?)
+    let url = read_str(mut r)?
+    let path = read_str(mut r)?
+    let query = read_str(mut r)?
+    let headers = read_headers(mut r)?
+    let body = read_bytes(mut r)?.to_vec()
+    if !r.is_empty() {
+        fail .TrailingBytes { remaining: r.remaining() }
     }
     Request { method, url, path, query, headers, body }
 }
@@ -179,21 +150,21 @@ pub fn encode_response(resp: Response) -> Vec<u8> {
 }
 
 pub fn decode_response(data: [u8]) -> Response fails { AbiError } {
-    let r = WireReader { pos: 0 }
-    let magic = read_u32_le(data, mut r)?
+    let r = std.bytes.Reader.new(data)
+    let magic = read_u32_le(mut r)?
     if magic != ABI_MAGIC { fail .BadMagic { got: magic } }
-    let kind = read_u8(data, mut r)?
+    let kind = read_u8(mut r)?
     if kind != ABI_KIND_RESPONSE && kind != ABI_KIND_RESPONSE_TEXT { fail .BadKind { got: kind } }
-    let raw_status = read_u16_le(data, mut r)?
+    let raw_status = read_u16_le(mut r)?
     let status = match StatusCode.check(raw_status) {
         .Some(s) => s,
         .None => fail .BadStatus { status: raw_status },
     }
-    let status_text = if kind == ABI_KIND_RESPONSE_TEXT { read_str(data, mut r)? } else { "" }
-    let headers = read_headers(data, mut r)?
-    let body = read_bytes(data, mut r)?
-    if r.pos != data.len() {
-        fail .TrailingBytes { remaining: data.len() - r.pos }
+    let status_text = if kind == ABI_KIND_RESPONSE_TEXT { read_str(mut r)? } else { "" }
+    let headers = read_headers(mut r)?
+    let body = read_bytes(mut r)?.to_vec()
+    if !r.is_empty() {
+        fail .TrailingBytes { remaining: r.remaining() }
     }
     Response { status, status_text, headers, body }
 }
