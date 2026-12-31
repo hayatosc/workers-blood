@@ -62,20 +62,16 @@ test "Kv.Memory expires keys deterministically with TestClock" {
     }
 }
 
-// ── Formal model checking, temporal liveness, real MemKvStore conformance & mutation gates ─────
-
 @derive(Copy, Eq, Hash, Show)
-struct KvSlot {
-    present: bool
-    val: u8
-    // Remaining TTL buckets: 0 = no expiry, 1 = expires at next tick.
-    ttl_flag: u8
+enum KvSlot {
+    Empty
+    Stored { value: u8, expires: bool }
 }
 
 @derive(Copy, Eq, Hash, Show)
 struct KvModelState {
-    a: KvSlot
-    b: KvSlot
+    a: KvSlot = .Empty
+    b: KvSlot = .Empty
 }
 
 @derive(Copy, Eq, Hash, Show)
@@ -83,6 +79,7 @@ enum KvAction {
     PutA1
     PutA2Ttl
     PutB1
+    PutB2Ttl
     DeleteA
     DeleteB
     Tick
@@ -92,6 +89,8 @@ enum KvAction {
 enum KvPred {
     HasTtlA
     TtlClearedA
+    HasTtlB
+    TtlClearedB
 }
 
 @derive(Copy, Eq, Show)
@@ -101,74 +100,71 @@ enum KvLaw {
 
 @derive(Copy)
 struct KvModel {
-    // When true, Tick fails to expire TTL entries (planted bug for mutation gate).
     bug_skip_expiry: bool = false
 }
 
-fn empty_slot() -> KvSlot {
-    KvSlot { present: false, val: 0u8, ttl_flag: 0u8 }
+fn expires_next_tick(slot: KvSlot) -> bool {
+    slot is .Stored { expires: true, .. }
 }
 
 impl verify.Model<KvModelState, KvAction> for KvModel {
     fn init(_m: KvModel, mut out: Vec<KvModelState>) {
-        let e = empty_slot()
-        out.push(KvModelState { a: e, b: e })
+        out.push(KvModelState {})
     }
 
     fn actions(_m: KvModel, _s: KvModelState, mut out: Vec<KvAction>) {
         out.push(.PutA1)
         out.push(.PutA2Ttl)
         out.push(.PutB1)
+        out.push(.PutB2Ttl)
         out.push(.DeleteA)
         out.push(.DeleteB)
         out.push(.Tick)
     }
 
     fn step(m: KvModel, s: KvModelState, a: KvAction) -> Option<KvModelState> {
-        let e = empty_slot()
+        let next = s
         match a {
-            .PutA1 => .Some(KvModelState { a: KvSlot { present: true, val: 1u8, ttl_flag: 0u8 }, b: s.b }),
-            .PutA2Ttl => .Some(KvModelState { a: KvSlot { present: true, val: 2u8, ttl_flag: 1u8 }, b: s.b }),
-            .PutB1 => .Some(KvModelState { a: s.a, b: KvSlot { present: true, val: 1u8, ttl_flag: 0u8 } }),
-            .DeleteA => .Some(KvModelState { a: e, b: s.b }),
-            .DeleteB => .Some(KvModelState { a: s.a, b: e }),
+            .PutA1 => next.a = .Stored { value: 1u8, expires: false },
+            .PutA2Ttl => next.a = .Stored { value: 2u8, expires: true },
+            .PutB1 => next.b = .Stored { value: 1u8, expires: false },
+            .PutB2Ttl => next.b = .Stored { value: 2u8, expires: true },
+            .DeleteA => next.a = .Empty,
+            .DeleteB => next.b = .Empty,
             .Tick => {
-                if m.bug_skip_expiry {
-                    .Some(s)
-                } else {
-                    let next_a = if s.a.present && s.a.ttl_flag == 1u8 { e } else { s.a }
-                    let next_b = if s.b.present && s.b.ttl_flag == 1u8 { e } else { s.b }
-                    .Some(KvModelState { a: next_a, b: next_b })
+                if !m.bug_skip_expiry {
+                    if expires_next_tick(s.a) { next.a = .Empty }
+                    if expires_next_tick(s.b) { next.b = .Empty }
                 }
             }
         }
+        .Some(next)
     }
 
     fn check(_m: KvModel, s: KvModelState, mut broken: Vec<verify.FailureId>) {
-        if !s.a.present && (s.a.val != 0u8 || s.a.ttl_flag != 0u8) {
-            broken.push(verify.FailureId.invariant("absent_slot_is_clean", .Custom("absent_slot_is_clean")))
+        for slot in [s.a, s.b] {
+            if slot is .Stored { value, expires } {
+                if value != (if expires { 2u8 } else { 1u8 }) {
+                    broken.push(verify.FailureId.invariant("ttl_matches_write", .Custom("ttl_matches_write")))
+                }
+            }
         }
     }
 }
 
 impl verify.Named<KvAction> for KvModel {
     fn action_name(_m: KvModel, a: KvAction) -> str {
-        match a {
-            .PutA1 => "put(a, 1)",
-            .PutA2Ttl => "put(a, 2, ttl=60)",
-            .PutB1 => "put(b, 1)",
-            .DeleteA => "delete(a)",
-            .DeleteB => "delete(b)",
-            .Tick => "advance_clock(60s)",
-        }
+        std.text.show(a)
     }
 }
 
 impl verify.Temporal<KvModelState, KvAction, KvPred, KvLaw> for KvModel {
     fn holds(_m: KvModel, p: KvPred, s: KvModelState) -> bool {
         match p {
-            .HasTtlA => s.a.present && s.a.ttl_flag == 1u8,
-            .TtlClearedA => !s.a.present || s.a.ttl_flag == 0u8,
+            .HasTtlA => expires_next_tick(s.a),
+            .TtlClearedA => !expires_next_tick(s.a),
+            .HasTtlB => expires_next_tick(s.b),
+            .TtlClearedB => !expires_next_tick(s.b),
         }
     }
 
@@ -181,118 +177,104 @@ impl verify.Temporal<KvModelState, KvAction, KvPred, KvLaw> for KvModel {
 
     fn properties(_m: KvModel, mut props: Vec<verify.Property<KvPred>>, mut fair: Vec<verify.Fairness<KvLaw>>) {
         props.push(.LeadsTo { trigger: .HasTtlA, response: .TtlClearedA })
+        props.push(.LeadsTo { trigger: .HasTtlB, response: .TtlClearedB })
         fair.push(.Weak { law: .ClockTick })
     }
 }
 
-/// Real `MemKvStore` SUT wrapper (verifies the exact implementation used by `Kv.Memory`).
+@derive(Copy, Eq)
+enum KvMutation {
+    None
+    IgnoreClock
+    DropTtl
+    RetainTtl
+    AliasKeys
+}
+
 struct RealKvSut {
     store: MemKvStore
-    now_ns: u64
-    a_ttl: bool
-    bug_ignore_clock: bool = false
+    now_ns: u64 = 0u64
+    a: KvKey
+    b: KvKey
+    mutation: KvMutation
 }
 
-fn real_kv_sut(bug_ignore_clock: bool) -> RealKvSut {
-    RealKvSut {
-        store: MemKvStore.new(),
-        now_ns: 0u64,
-        a_ttl: false,
-        bug_ignore_clock,
-    }
+fn real_kv_sut(mutation: KvMutation) -> RealKvSut fails { KvError } {
+    RealKvSut { store: MemKvStore.new(), a: KvKey.parse("a")?, b: KvKey.parse("b")?, mutation }
 }
 
-fn observe_real_slot(mut sut: RealKvSut, key_str: str, ttl_flag_if_present: bool) -> KvSlot {
-    let .Ok(key) = (try KvKey.parse(key_str)) else { assert false; return empty_slot() }
-    let read_now = if sut.bug_ignore_clock { 0u64 } else { sut.now_ns }
-    match sut.store.get("KV", key, read_now) {
-        .Some(bytes) => {
-            let v = if bytes.len() > 0 { bytes[0] } else { 0u8 }
-            let tf = if ttl_flag_if_present { 1u8 } else { 0u8 }
-            KvSlot { present: true, val: v, ttl_flag: tf }
-        }
-        .None => empty_slot(),
+fn observe_real_slot(sut: RealKvSut, key: KvKey) -> KvSlot {
+    let reader = sut.store.clone()
+    let listing = sut.store.clone()
+    let page = listing.list("KV", .{ prefix: key.as_str() }, sut.now_ns)
+    assert page.list_complete && page.cursor.is_empty()
+    let .Some(bytes) = reader.get("KV", key, sut.now_ns) else {
+        assert page.keys.is_empty()
+        return .Empty
     }
+    assert bytes.len() == 1 && page.keys.len() == 1
+    assert page.keys[0].name == key.as_str()
+    let expiration = page.keys[0].expiration
+    assert expiration == 0 || expiration == sut.now_ns / 1_000_000_000u64 + 60u64
+    .Stored { value: bytes[0], expires: expiration != 0 }
 }
 
 impl verify.Sut<KvModelState, KvAction> for RealKvSut {
     fn reset(mut sut: RealKvSut) {
         sut.store = MemKvStore.new()
         sut.now_ns = 0u64
-        sut.a_ttl = false
     }
 
     fn apply(mut sut: RealKvSut, a: KvAction) fails { verify.Refused } {
-        let key_a = try { KvKey.parse("a")? } catch { _ => fail verify.Refused {} }
-        let key_b = try { KvKey.parse("b")? } catch { _ => fail verify.Refused {} }
-        let ttl60 = match KvTtl.check(60u64) {
-            .Some(t) => t,
-            .None => fail verify.Refused {},
+        if a == .Tick {
+            if sut.mutation != .IgnoreClock { sut.now_ns += 60_000_000_000u64 }
+            return
         }
-        match a {
-            .PutA1 => {
-                try { sut.store.put("KV", key_a, [1u8], .None, sut.now_ns)? } catch { _ => fail verify.Refused {} }
-                sut.a_ttl = false
-            }
-            .PutA2Ttl => {
-                try { sut.store.put("KV", key_a, [2u8], .Some(ttl60), sut.now_ns)? } catch { _ => fail verify.Refused {} }
-                sut.a_ttl = true
-            }
-            .PutB1 => {
-                try { sut.store.put("KV", key_b, [1u8], .None, sut.now_ns)? } catch { _ => fail verify.Refused {} }
-            }
-            .DeleteA => {
-                sut.store.delete("KV", key_a)
-                sut.a_ttl = false
-            }
-            .DeleteB => {
-                sut.store.delete("KV", key_b)
-            }
-            .Tick => {
-                sut.now_ns += 60u64 * 1_000_000_000u64
-                if !sut.bug_ignore_clock {
-                    let _ = sut.store.get("KV", key_a, sut.now_ns)
-                    let still_present = sut.store.get("KV", key_a, sut.now_ns).is_some()
-                    if !still_present {
-                        sut.a_ttl = false
-                    }
-                }
-            }
+        let use_b = a is .PutB1 | .PutB2Ttl | .DeleteB
+        let key = if use_b && sut.mutation != .AliasKeys { sut.b.clone() } else { sut.a.clone() }
+        if a is .DeleteA | .DeleteB {
+            sut.store.delete("KV", key)
+            return
         }
+        let expiring = a is .PutA2Ttl | .PutB2Ttl
+        let value = if expiring { 2u8 } else { 1u8 }
+        let retain = sut.mutation == .RetainTtl && expires_next_tick(observe_real_slot(sut, key))
+        let ttl: Option<KvTtl> = if (expiring && sut.mutation != .DropTtl) || retain { .Some(60u64) } else { .None }
+        sut.store.put("KV", key, [value], ttl, sut.now_ns) catch { _ => fail verify.Refused {} }
     }
 
     fn observe(sut: RealKvSut) -> KvModelState {
-        let copy = sut.clone()
-        let a_slot = observe_real_slot(mut copy, "a", copy.a_ttl)
-        let b_slot = observe_real_slot(mut copy, "b", false)
-        KvModelState { a: a_slot, b: b_slot }
+        KvModelState { a: observe_real_slot(sut, sut.a), b: observe_real_slot(sut, sut.b) }
     }
 }
 
-test "KV model checking, temporal liveness, and real MemKvStore conformance proof" {
+test "KV reads and listings conform to both slots and expiring writes eventually clear" {
     let sp = verify.spec<KvModel, KvModelState, KvAction>(KvModel {})
-    let space = sp.explore(.{ name: "kv_ttl_model", deadlock: false })
+    let space = sp.explore(.{ name: "kv_ttl_model", max_states: .Some(10u64), deadlock: true })
+    assert space.states_len() == 9u64
+    assert space.generated_edges() == 9u64 * 7u64
     sp.liveness(space, .{ name: "kv_ttl_liveness" })
-    let sut = real_kv_sut(false)
+    let sut = real_kv_sut(.None)?
     sp.conform(space, mut sut, .{ name: "kv_mem_conform" })
+
+    let mutants: Vec<(str, KvMutation)> = [
+        ("ignore_clock_sut", .IgnoreClock),
+        ("drop_ttl", .DropTtl),
+        ("retain_ttl_on_overwrite", .RetainTtl),
+        ("alias_keys", .AliasKeys),
+    ]
+    for (name, mutation) in mutants {
+        let bad = real_kv_sut(mutation)?
+        let proof = sp.try_conform(space, mut bad, .{ name: name.clone() })
+        verify.breaks(name, proof, kind: .Some(.ConformDrift)).assert_caught()
+    }
 }
 
-test "KV mutation gates catch broken TTL expiry in both model and MemKvStore" {
-    // Mutant 1: Model forgets to expire TTL entries on Tick -> violates LeadsTo liveness.
-    let bad_sp = verify.spec<KvModel, KvModelState, KvAction>(KvModel { bug_skip_expiry: true })
-    let bad_space = bad_sp.explore(.{ name: "kv_mutant_model", deadlock: false })
-    let bad_live = bad_sp.try_liveness(bad_space, .{ name: "kv_mutant_liveness" })
-
-    // Mutant 2: SUT ignores clock advancement -> drifts from exact model during conformance.
-    let good_sp = verify.spec<KvModel, KvModelState, KvAction>(KvModel {})
-    let good_space = good_sp.explore(.{ name: "kv_good_model", deadlock: false })
-    let bad_sut = real_kv_sut(true)
-    let bad_conform = good_sp.try_conform(good_space, mut bad_sut, .{ name: "kv_mutant_conform" })
-
-    verify.assert_all_break([
-        verify.breaks("skip_ttl_expiry_model", bad_live, kind: .Some(.Liveness)),
-        verify.breaks("ignore_clock_sut", bad_conform, kind: .Some(.ConformDrift)),
-    ])
+test "KV liveness rejects a model that never expires keys" {
+    let sp = verify.spec<KvModel, KvModelState, KvAction>(KvModel { bug_skip_expiry: true })
+    let space = sp.explore(.{ name: "kv_mutant_model", deadlock: true })
+    let proof = sp.try_liveness(space, .{ name: "kv_mutant_liveness" })
+    verify.breaks("skip_ttl_expiry_model", proof, kind: .Some(.Liveness)).assert_caught()
 }
 
 test "KvNamespace shares memory state, expires absolute timestamps and pages sorted keys" {
@@ -438,9 +420,9 @@ fn kv_reference_pages(c: KvPageCase) -> Vec<Vec<KvListKey>> {
     pages
 }
 
-test "KV pagination matches independent ordered live-key slices for every page" {
+test "KV pagination matches independent ordered live-key slices for every page" (seed: u64) {
     verify.compare<KvPageCase, Vec<Vec<KvListKey>>>(
-        .{ name: "kv_page_diff", seed: 704, trials: 160, shrink_replays: 512 },
+        .{ name: "kv_page_diff", seed: seed ^ 704u64, trials: 160, shrink_replays: 512 },
         draw_kv_page_case,
         kv_store_pages,
         kv_reference_pages,
@@ -457,8 +439,8 @@ test "long KV deadlines retain exact Unix seconds beyond the nanosecond counter"
     assert store.get("KV", key, std.u64.MAX) == .Some([2u8])
 }
 
-test "KV read and pagination order agree at the exact nanosecond TTL boundary" {
-    verify.property(seed: 705, trials: 120) { mut t =>
+test "KV read and pagination order agree at the exact nanosecond TTL boundary" (seed: u64) {
+    verify.property(seed: seed ^ 705u64, trials: 120) { mut t =>
         let store = MemKvStore.new()
         let .Ok(key) = try KvKey.parse("item") else { return false }
         let now = t.uint_span(0, 2_000_000_000u64)
