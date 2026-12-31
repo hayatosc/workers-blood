@@ -110,3 +110,21 @@ test "conditional job results preserve the first value and reject ambiguous writ
         assert job_result(get)?.status == 404u16
     }
 }
+
+test "alarm scheduling, retries and storage snapshots keep independent state" {
+    provide { workers.DurableStorage.Memory, workers.DurableAlarm.Memory } {
+        let read = make_req(.Get, "/job/alarm", "", "")
+        assert job_alarm(make_req(.Put, "/job/alarm", "", "4102444800123"))?.status == 204u16
+        let pending = std.json.decode_bytes<JobAlarmStatus>(job_alarm(read)?.body.view_of())?
+        assert pending.scheduled_time_ms == .Some(4_102_444_800_123u64) && pending.last.is_none()
+        assert job_alarm(make_req(.Delete, "/job/alarm", "", ""))?.status == 204u16
+        let retry = workers.host.DurableAlarmInfo {
+            retry_count: 2, is_retry: true, scheduled_time_ms: pending.scheduled_time_ms,
+        }
+        record_job_alarm(.Some(retry))?
+        record_job_alarm(.Some(retry))?
+        let after = std.json.decode_bytes<JobAlarmStatus>(job_alarm(read)?.body.view_of())?
+        let .Some(last) = after.last else { assert false; return }
+        assert after.scheduled_time_ms.is_none() && last.info == .Some(retry)
+    }
+}

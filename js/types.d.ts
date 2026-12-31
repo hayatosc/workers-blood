@@ -32,6 +32,9 @@ declare module 'cloudflare:workers' {
   export abstract class WorkflowEntrypoint {
     abstract run(event: { payload: unknown }): Promise<unknown>
   }
+  export interface DurableObjectStub {
+    fetch(input: Request | string, init?: RequestInit): Promise<Response>
+  }
   export interface DurableObjectState {
     readonly storage: {
       getAlarm(): Promise<number | null>
@@ -96,9 +99,7 @@ declare module 'cloudflare:workers' {
     GreetingWorkflow: unknown
     JobObject: {
       idFromName(name: string): { toString(): string }
-      getByName(name: string): {
-        fetch(input: Request | string, init?: RequestInit): Promise<Response>
-      }
+      getByName(name: string): DurableObjectStub
     }
     Echo: { idFromName(name: string): { toString(): string } }
     default: {
@@ -108,6 +109,8 @@ declare module 'cloudflare:workers' {
 }
 
 declare module 'cloudflare:test' {
+  import type { DurableObjectStub } from 'cloudflare:workers'
+  export function runDurableObjectAlarm(stub: DurableObjectStub): Promise<boolean>
   export interface TestExecutionContext {
     waitUntil(promise: Promise<unknown>): void
     passThroughOnException(): void

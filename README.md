@@ -45,6 +45,8 @@ Each example has a Blood package, a thin `wasm/` entry, `cloudflare.config.ts` f
 
 The [queue-fetch Durable Object](examples/queue-fetch/src/typed.blood) stores binary job results in [SQLite-backed storage](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/). Use `PUT`, `GET`, `HEAD` and `DELETE` on `/job/result?name=blue`. A plain `PUT` replaces the result. Add `If-None-Match: *` to create it only if absent (201 on success or 412 if it exists). The example accepts unauthenticated writes and deletes.
 
+On the same named object, `PUT /job/alarm?name=blue` accepts a JSON integer containing Unix milliseconds. `GET` returns the pending time and the last delivery, and `DELETE` cancels the pending alarm. The [local tests](examples/queue-fetch/worker.test.ts) trigger the alarm with Cloudflare's `runDurableObjectAlarm` helper.
+
 The [hello-kv email handler](examples/hello-kv/src/namespace.blood) accepts mail for `MAIL_RECIPIENT` and stores the most recent raw message as `latest.eml` for one hour in a separate `INBOX` KV namespace. Each save replaces that key. The HTTP routes use only `KV`. Set `MAIL_FORWARD_TO` to a verified destination to forward matching mail instead. Tests simulate deliveries and forwarding on `workerd` with local storage. For live mail, replace the example address and [configure inbound email routing](https://developers.cloudflare.com/email-service/api/route-emails/email-handler/).
 
 With a [Hyperdrive binding](https://developers.cloudflare.com/hyperdrive/configuration/local-development/) named `HYPERDRIVE`, `GET /hyperdrive` in `http-api` opens and closes a TCP socket. A `204` confirms the transport is available. The local test uses a loopback listener and does not log in or run SQL.

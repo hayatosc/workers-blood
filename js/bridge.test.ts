@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   bridgeBloodPath,
   bundleBridgeJs,
@@ -91,6 +91,34 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
       }),
     )
     expect(replies).toEqual(ids)
+  })
+
+  it('preserves retry metadata and rejects an alarm delivery when the object write fails', async () => {
+    const { loaded, wasmMod } = await loadBridge('queue-fetch')
+    const alarm = loaded.createDurableObjectAlarm(wasmMod)
+    const id = { toString: () => 'f'.repeat(64) }
+    const kv = {
+      get: vi.fn<() => undefined>(),
+      put: vi.fn<(key: string, value: Uint8Array) => void>(),
+      delete: vi.fn<() => boolean>(),
+    }
+    const info = { isRetry: true, retryCount: 2, scheduledTime: 4_102_444_800_123 }
+    await alarm(info, {}, { id, storage: { kv } })
+    expect(kv.put).toHaveBeenCalledOnce()
+    const [key, bytes] = kv.put.mock.calls[0]
+    expect(key).toBe('last_alarm')
+    expect(JSON.parse(new TextDecoder().decode(bytes))).toEqual({
+      info: { is_retry: true, retry_count: 2, scheduled_time_ms: info.scheduledTime },
+    })
+    kv.put.mockImplementationOnce(() => {
+      throw new Error('write failed')
+    })
+    await expect(alarm(info, {}, { id, storage: { kv } })).rejects.toThrow('alarm storage failed')
+    expect(kv.put).toHaveBeenCalledTimes(2)
+    await expect(alarm({ ...info, retryCount: -1 }, {}, { id, storage: { kv } })).rejects.toThrow(
+      TypeError,
+    )
+    expect(kv.put).toHaveBeenCalledTimes(2)
   })
 
   it('keeps concurrent Pages requests and their environment bindings separate', async () => {

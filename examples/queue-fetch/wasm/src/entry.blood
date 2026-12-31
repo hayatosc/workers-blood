@@ -14,8 +14,17 @@ pub fn wb_handle_fetch(req_bytes: [u8]) {
 
 @export("wb_handle_durable")
 pub fn wb_handle_durable(req_bytes: [u8]) {
-    provide { workers.host.Host, workers.host.DurableStorageHost } {
+    provide { workers.host.Host, workers.host.DurableStorageHost, workers.host.DurableAlarmHost } {
         workers.host.dispatch_fetch(req_bytes, queue_fetch.handle_job_object)
+    }
+}
+
+@export("wb_handle_alarm")
+pub fn wb_handle_alarm(bytes: [u8]) {
+    provide { workers.host.Host, workers.host.DurableStorageHost } {
+        workers.host.dispatch_alarm(bytes) { info =>
+            queue_fetch.record_job_alarm(info) catch { e => workers.host.fail_event("alarm storage failed: $e") }
+        }
     }
 }
 

@@ -2,6 +2,7 @@ import {
   createExecutionContext,
   createMessageBatch,
   getQueueResult,
+  runDurableObjectAlarm,
   waitOnExecutionContext,
 } from 'cloudflare:test'
 import { env, exports } from 'cloudflare:workers'
@@ -56,6 +57,59 @@ describe('queue-fetch Worker on real workerd (Vitest)', () => {
     expect(head.body).toBeNull()
     expect((await stub.fetch('https://object/audit/key')).status).toBe(404)
     expect((await stub.fetch('https://object/job', { method: 'POST' })).status).toBe(405)
+  })
+
+  it('replaces a pending alarm, records one forced delivery and respects cancellation', async () => {
+    const url = 'https://app/job/alarm?name=timer'
+    const stub = exports.JobObject.getByName('timer')
+    const set = (time: number) => exports.default.fetch(url, { method: 'PUT', body: String(time) })
+    const get = async (): Promise<unknown> => (await exports.default.fetch(url)).json()
+    const at = Date.now() + 3_600_000
+    expect(await get()).toEqual({ scheduled_time_ms: null, last: null })
+    expect((await set(at)).status).toBe(204)
+    expect((await set(at + 123)).status).toBe(204)
+    expect(await get()).toEqual({ scheduled_time_ms: at + 123, last: null })
+    expect(await runDurableObjectAlarm(stub)).toBe(true)
+    expect(await runDurableObjectAlarm(stub)).toBe(false)
+    expect(await get()).toEqual({ scheduled_time_ms: null, last: { info: null } })
+    expect((await set(at)).status).toBe(204)
+    expect((await exports.default.fetch(url, { method: 'DELETE' })).status).toBe(204)
+    expect(await runDurableObjectAlarm(stub)).toBe(false)
+    expect(await get()).toEqual({ scheduled_time_ms: null, last: { info: null } })
+  })
+
+  it('round-trips the last whole millisecond within the signed nanosecond range', async () => {
+    const url = 'https://app/job/alarm?name=last'
+    const time = 9_223_372_036_854
+    try {
+      const result = await exports.default.fetch(url, { method: 'PUT', body: String(time) })
+      expect(result.status).toBe(204)
+      expect(await (await exports.default.fetch(url)).json()).toEqual({
+        scheduled_time_ms: time,
+        last: null,
+      })
+    } finally {
+      await exports.default.fetch(url, { method: 'DELETE' })
+    }
+  })
+
+  it.each([
+    '-1',
+    '0',
+    '1.25',
+    '9223372036855',
+    '9007199254740991',
+    '9007199254740992',
+    '0 true',
+    'null',
+  ])('leaves the object unscheduled for malformed time %s', async (body) => {
+    const url = 'https://app/job/alarm?name=invalid'
+    const result = await exports.default.fetch(url, { method: 'PUT', body })
+    expect(result.status).toBe(400)
+    expect(await (await exports.default.fetch(url)).json()).toEqual({
+      scheduled_time_ms: null,
+      last: null,
+    })
   })
 
   it('admits exactly one of eight concurrent conditional result writers', async () => {
