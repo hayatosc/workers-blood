@@ -5,7 +5,10 @@ export default defineConfig({
     name: 'workers-blood-http-api',
     compatibilityDate: '2026-09-23',
     entrypoint: './worker.ts',
-    exports: { Echo: exports.durableObject({ storage: 'sqlite' }) },
+    exports: {
+      Echo: exports.durableObject({ storage: 'sqlite' }),
+      GreetingWorkflow: exports.workflow({ name: 'workers-blood-greetings' }),
+    },
     env: {
       GREETING: bindings.text('Hello from @derive(http.Api)'),
       KV: bindings.kv(),

@@ -1,0 +1,117 @@
+namespace workers.host
+
+@derive(std.Json)
+pub struct Workflow {
+    pub binding: str
+}
+
+@derive(std.Json)
+pub struct WorkflowCreate<T> {
+    @std.Json(omit_empty)
+    pub id: Option<str> = .None
+    pub params: T
+}
+
+@derive(std.Json)
+pub struct WorkflowInstance {
+    pub id: str
+    priv handle: u32
+}
+
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub enum WorkflowState {
+    Queued,
+    Running,
+    Paused,
+    Errored,
+    Terminated,
+    Complete,
+    Waiting,
+    WaitingForPause,
+    Unknown,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct WorkflowError {
+    pub name: str
+    pub message: str
+}
+
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub enum WorkflowRollbackOutcome {
+    Complete,
+    Failed,
+}
+
+@derive(std.Json)
+pub struct WorkflowRollback {
+    pub outcome: WorkflowRollbackOutcome
+    pub error: Option<WorkflowError>
+}
+
+@derive(std.Json)
+pub struct WorkflowStatus<T> {
+    pub status: WorkflowState
+    pub output: Option<T>
+    pub error: Option<WorkflowError>
+    pub rollback: Option<WorkflowRollback>
+}
+
+@derive(std.Json)
+pub struct WorkflowBatchError {
+    pub index: u32
+    pub id: Option<str>
+    pub code: u32
+    pub message: str
+}
+
+@derive(std.Json)
+pub struct WorkflowBatchResult {
+    pub created: Vec<WorkflowInstance>
+    pub errors: Vec<WorkflowBatchError>
+}
+
+pub fn Workflow.create<T: std.Json>(workflow: Workflow, options: WorkflowCreate<T>) -> WorkflowInstance needs { Host } fails { CallError } {
+    call_json<WorkflowInstance>("workflow.create", std.json.encode(workflow), std.bytes.of_str(std.json.encode(options)))?
+}
+
+pub fn Workflow.create_batch<T: std.Json>(workflow: Workflow, instances: Vec<WorkflowCreate<T>>) -> WorkflowBatchResult needs { Host } fails { CallError } {
+    call_json<WorkflowBatchResult>("workflow.createBatch", std.json.encode(workflow), std.bytes.of_str(std.json.encode(instances)))?
+}
+
+pub fn Workflow.get(workflow: Workflow, id: str) -> WorkflowInstance needs { Host } fails { CallError } {
+    call_json<WorkflowInstance>("workflow.get", std.json.encode(workflow), std.bytes.of_str(id))?
+}
+
+pub fn WorkflowInstance.status<T: std.Json>(instance: WorkflowInstance) -> WorkflowStatus<T> needs { Host } fails { CallError } {
+    call_json<WorkflowStatus<T>>("workflow.status", std.json.encode(instance), [])?
+}
+
+@derive(std.Json)
+struct WorkflowEventArgs {
+    handle: u32
+    event_type: str
+}
+
+pub fn WorkflowInstance.send_event<T: std.Json>(instance: WorkflowInstance, event_type: str, payload: T) needs { Host } fails { CallError } {
+    let args = WorkflowEventArgs { handle: instance.handle, event_type: event_type.clone() }
+    let _ = call("workflow.sendEvent", std.json.encode(args), std.bytes.of_str(std.json.encode(payload)))?
+}
+
+pub fn WorkflowInstance.pause(instance: WorkflowInstance) needs { Host } fails { CallError } {
+    let _ = call("workflow.pause", std.json.encode(instance), [])?
+}
+
+pub fn WorkflowInstance.resume(instance: WorkflowInstance) needs { Host } fails { CallError } {
+    let _ = call("workflow.resume", std.json.encode(instance), [])?
+}
+
+pub fn WorkflowInstance.terminate(instance: WorkflowInstance) needs { Host } fails { CallError } {
+    let _ = call("workflow.terminate", std.json.encode(instance), [])?
+}
+
+pub fn WorkflowInstance.restart(instance: WorkflowInstance) needs { Host } fails { CallError } {
+    let _ = call("workflow.restart", std.json.encode(instance), [])?
+}

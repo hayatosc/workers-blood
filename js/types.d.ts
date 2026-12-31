@@ -26,6 +26,9 @@ declare namespace WebAssembly {
 }
 
 declare module 'cloudflare:workers' {
+  export abstract class WorkflowEntrypoint {
+    abstract run(event: { payload: unknown }): Promise<unknown>
+  }
   export class DurableObject {
     protected ctx: { id: { toString(): string } }
   }

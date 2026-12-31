@@ -29,6 +29,80 @@ async function openWebSocket() {
   return { socket, received, closed: closed.promise }
 }
 
+const workflowRequest = (binding: unknown, query: string, method = 'POST') =>
+  worker.fetch(new Request(`https://app/workflow?${query}`, { method }), { GREETINGS: binding })
+
+describe('Workflows through Blood on workerd', () => {
+  it('creates and reads a local Workflow through the exported binding', async () => {
+    const local: Record<string, unknown> = exports
+    const created = await workflowRequest(local.GreetingWorkflow, 'action=create&name=Cloudflare')
+    expect(created.status).toBe(200)
+    const id = await created.text()
+    await expect
+      .poll(async () => {
+        const status = await workflowRequest(local.GreetingWorkflow, `id=${id}`, 'GET')
+        const result: unknown = await status.json()
+        return result
+      })
+      .toMatchObject({ status: 'complete', output: { message: 'Hello, Cloudflare!' } })
+  })
+
+  it('preserves typed parameters, outcomes, batch errors and lifecycle calls', async () => {
+    const instance = {
+      id: 'job',
+      status: vi.fn<() => Promise<unknown>>(),
+      sendEvent: vi.fn<(event: unknown) => Promise<void>>(),
+      pause: vi.fn<() => Promise<void>>(),
+      resume: vi.fn<() => Promise<void>>(),
+      terminate: vi.fn<() => Promise<void>>(),
+      restart: vi.fn<() => Promise<void>>(),
+    }
+    const errors = [{ index: 0, id: 'job', code: 10405, message: 'already exists' }]
+    const flow = {
+      create: vi.fn<(value: unknown) => Promise<typeof instance>>().mockResolvedValue(instance),
+      get: vi.fn<(value: unknown) => Promise<typeof instance>>().mockResolvedValue(instance),
+      createBatch: vi
+        .fn<(batch: unknown) => Promise<unknown>>()
+        .mockResolvedValue({ created: [{ ...instance, id: 'generated' }], errors }),
+    }
+    const query = 'id=job&name=Tokyo'
+    expect(await (await workflowRequest(flow, `${query}&action=create`)).text()).toBe('job')
+    const params = { name: 'Tokyo' }
+    expect(flow.create).toHaveBeenCalledWith({ id: 'job', params })
+    expect(await (await workflowRequest(flow, `${query}&action=batch`)).json()).toEqual(errors)
+    expect(flow.createBatch).toHaveBeenCalledWith({
+      instances: [{ id: 'job', params }, { params }],
+    })
+    const output = { message: 'x'.repeat(8193) }
+    const error = { name: 'Failure', message: 'failed' }
+    instance.status
+      .mockResolvedValueOnce({ status: 'complete', output })
+      .mockResolvedValueOnce({ status: 'errored', error })
+    expect(await (await workflowRequest(flow, query, 'GET')).json()).toMatchObject({
+      status: 'complete',
+      output,
+    })
+    expect(await (await workflowRequest(flow, query, 'GET')).json()).toMatchObject({
+      status: 'errored',
+      error,
+    })
+    expect(flow.get).toHaveBeenCalledWith('job')
+    expect((await workflowRequest(flow, `${query}&action=event`)).status).toBe(204)
+    expect(instance.sendEvent).toHaveBeenCalledWith({ type: 'greet', payload: params })
+    await Promise.all(
+      (['pause', 'resume', 'terminate', 'restart'] as const).map(async (action) => {
+        expect((await workflowRequest(flow, `${query}&action=${action}`)).status).toBe(204)
+        expect(instance[action]).toHaveBeenCalledExactlyOnceWith()
+      }),
+    )
+    instance.status.mockResolvedValueOnce({ status: 'complete', output: { message: 42 } })
+    expect(await (await workflowRequest(flow, query, 'GET')).text()).toContain('BadWire')
+    expect(await (await workflowRequest(undefined, query, 'GET')).text()).toContain(
+      'MissingBinding',
+    )
+  })
+})
+
 describe('http-api (@derive(http.Api)) Worker on workerd (Vitest)', () => {
   it('only accepts WebSocket upgrades and offered subprotocols', async () => {
     expect((await call('/ws')).status).toBe(400)

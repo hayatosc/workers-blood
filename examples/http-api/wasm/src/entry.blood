@@ -73,8 +73,52 @@ fn redirect(req: workers.Request) -> workers.Response needs { workers.Env, worke
     workers.host.FetchClient.global(mode).fetch(upstream)?
 }
 
+@derive(std.Json)
+struct Greeting {
+    name: str
+}
+
+@derive(std.Json)
+struct GreetingResult {
+    message: str
+}
+
+fn workflow(req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError } {
+    let flow = workers.host.Workflow { binding: "GREETINGS" }
+    let id = req.query_param("id")
+    let params = Greeting { name: req.query_param("name") ?? "Blood" }
+    let action = req.query_param("action") ?? "status"
+    if req.method == .Post && action == "create" {
+        let instance = flow.create(workers.host.WorkflowCreate { id, params })?
+        return workers.Response.ok_text(instance.id)
+    }
+    if req.method == .Post && action == "batch" {
+        let batch = flow.create_batch([
+            workers.host.WorkflowCreate { id, params: params.clone() },
+            workers.host.WorkflowCreate { params },
+        ])?
+        return workers.Response.json(workers.status_ok(), batch.errors)
+    }
+    let .Some(key) = id else { return workers.Response.bad_request("missing id") }
+    let instance = flow.get(key)?
+    if req.method == .Post {
+        match action {
+            "event" => instance.send_event("greet", params)?,
+            "pause" => instance.pause()?,
+            "resume" => instance.resume()?,
+            "terminate" => instance.terminate()?,
+            "restart" => instance.restart()?,
+            _ => return workers.Response.bad_request("unknown action"),
+        }
+        return workers.Response.no_content()
+    }
+    let status = workers.host.WorkflowInstance.status<GreetingResult>(instance)?
+    workers.Response.json(workers.status_ok(), status)
+}
+
 fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers.Kv, workers.Cache, workers.host.Host } fails { workers.host.CallError } {
     match req.path {
+        "/workflow" => workflow(req)?,
         "/cache" => cache(req) catch {
             workers.CacheError.NotFound => workers.Response.not_found("miss"),
             e => workers.Response.internal_error("cache failure: $e"),

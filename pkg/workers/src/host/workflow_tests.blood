@@ -1,0 +1,40 @@
+namespace workers.host
+
+@derive(std.Json, Eq)
+struct WorkflowTestPayload {
+    label: str
+}
+
+test "WorkflowCreate omits generated IDs and preserves typed parameters" {
+    verify.property(seed: 963, trials: 100) { mut t =>
+        let params = WorkflowTestPayload { label: t.utf8(64) }
+        let options = WorkflowCreate { params: params.clone() }
+        let wire = std.json.encode(options)
+        let decoded = std.json.decode<WorkflowCreate<WorkflowTestPayload>>(wire) catch { _ => return false }
+        !wire.contains("\"id\":") && decoded.id.is_none() && decoded.params == params
+    }
+}
+
+test "WorkflowStatus decodes waiting, output, errors and rollback with declared types" {
+    let pending = std.json.decode<WorkflowStatus<str>>(r#"{"status":"waitingForPause"}"#)?
+    assert pending.status == .WaitingForPause && pending.output.is_none() && pending.error.is_none()
+    let complete = r#"{"status":"complete","output":{"label":"done"},"rollback":null}"#
+    let done = std.json.decode<WorkflowStatus<WorkflowTestPayload>>(complete)?
+    assert done.status == .Complete && done.output == .Some(WorkflowTestPayload { label: "done" })
+    assert (try std.json.decode<WorkflowStatus<str>>(complete)).is_err()
+    let failed = r#"{"status":"errored","error":{"name":"Error","message":"bad"},"rollback":{"outcome":"complete","error":null}}"#
+    let result = std.json.decode<WorkflowStatus<str>>(failed)?
+    assert result.error == .Some(WorkflowError { name: "Error", message: "bad" })
+    let .Some(rollback) = result.rollback else { assert false; return }
+    assert rollback.outcome == .Complete && rollback.error.is_none()
+    for invalid in [r#"{"status":"invalid"}"#, r#"{"status":"errored","error":{"name":"bad"}}"#] {
+        assert (try std.json.decode<WorkflowStatus<str>>(invalid)).is_err()
+    }
+}
+
+test "WorkflowBatchResult preserves instance handles and per-entry errors" {
+    let wire = r#"{"created":[{"id":"one","handle":5}],"errors":[{"index":1,"code":10415,"message":"duplicate"}]}"#
+    let batch = std.json.decode<WorkflowBatchResult>(wire)?
+    assert batch.created[0].id == "one" && batch.created[0].handle == 5u32
+    assert batch.errors[0].index == 1u32 && batch.errors[0].code == 10415u32 && batch.errors[0].id.is_none()
+}

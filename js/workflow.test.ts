@@ -1,0 +1,95 @@
+import { describe, expect, it, vi } from 'vitest'
+import { Invocation, json, MissingBinding } from './invocation.ts'
+import { runWorkflowCall } from './workflow.ts'
+
+const binding = { binding: 'FLOW' }
+const empty = new Uint8Array()
+const text = (s: string) => new TextEncoder().encode(s)
+
+function setup() {
+  const instance = {
+    id: 'task_1',
+    status: vi.fn<() => Promise<unknown>>().mockResolvedValue({ status: 'waitingForPause' }),
+    sendEvent: vi.fn<(event: unknown) => Promise<void>>(),
+    pause: vi.fn<() => Promise<void>>(),
+    resume: vi.fn<() => Promise<void>>(),
+    terminate: vi.fn<() => Promise<void>>(),
+    restart: vi.fn<() => Promise<void>>(),
+  }
+  const flow = {
+    create: vi.fn<(value: unknown) => Promise<typeof instance>>().mockResolvedValue(instance),
+    get: vi.fn<(value: unknown) => Promise<typeof instance>>().mockResolvedValue(instance),
+    createBatch: vi.fn<(batch: unknown) => Promise<unknown>>(),
+  }
+  const ctx = new Invocation({ FLOW: flow })
+  const run = (op: string, args: Record<string, unknown>, body: Uint8Array = empty) =>
+    runWorkflowCall(`workflow.${op}`, args, body, ctx)
+  return { instance, flow, run }
+}
+
+describe('runWorkflowCall', () => {
+  it('saves invocation-local instances, forwards JSON events and awaits controls', async () => {
+    const { instance, flow, run } = setup()
+    const params = { label: '東京', nested: [true, null, 42] }
+    const handle = { handle: 1 }
+    expect(await run('create', binding, json({ params }))).toEqual(
+      json({ id: 'task_1', ...handle }),
+    )
+    expect(flow.create).toHaveBeenCalledWith({ params })
+    expect(await run('status', handle)).toEqual(json({ status: 'waitingForPause' }))
+    await run('sendEvent', { ...handle, event_type: 'step-2' }, json(params))
+    expect(instance.sendEvent).toHaveBeenCalledWith({ type: 'step-2', payload: params })
+    await Promise.all(
+      (['pause', 'resume', 'terminate', 'restart'] as const).map(async (action) => {
+        expect(await run(action, handle)).toEqual(empty)
+        expect(instance[action].mock.contexts).toEqual([instance])
+      }),
+    )
+    instance.pause.mockRejectedValueOnce(new Error('already paused'))
+    await expect(run('pause', handle)).rejects.toThrow('already paused')
+    await expect(setup().run('pause', handle)).rejects.toThrow('Unknown value')
+    await expect(run('delete', handle)).rejects.toThrow('Unknown workflow operation')
+  })
+
+  it('uses the instances batch form and keeps partial failures and usable handles', async () => {
+    const { instance, flow, run } = setup()
+    const instances = [{ id: 'task_1' }, { params: { n: 1 } }]
+    const errors = [{ index: 1, code: 10002, message: 'invalid' }]
+    flow.createBatch.mockResolvedValueOnce({ created: [instance], errors })
+    expect(await run('createBatch', binding, json(instances))).toEqual(
+      json({ created: [{ id: 'task_1', handle: 1 }], errors }),
+    )
+    expect(flow.createBatch).toHaveBeenCalledWith({ instances })
+    await run('pause', { handle: 1 })
+    expect(instance.pause).toHaveBeenCalledOnce()
+    flow.createBatch.mockResolvedValueOnce({ created: [], errors: [...errors, ...errors] })
+    await expect(run('createBatch', binding, json(instances))).rejects.toThrow('Duplicate')
+    flow.createBatch.mockResolvedValueOnce({ created: [], errors })
+    await expect(run('createBatch', binding, json(instances))).rejects.toThrow('batch result')
+  })
+
+  it('rejects invalid arguments before invoking the binding', async () => {
+    const { flow, instance, run } = setup()
+    await expect(run('get', { binding: 'MISSING' }, text('id'))).rejects.toThrow(MissingBinding)
+    await run('get', binding, text('task_1'))
+    expect(flow.get).toHaveBeenCalledWith('task_1')
+    await Promise.all(
+      ['', '-leading', 'bad/id', 'a'.repeat(101)].map(async (id) => {
+        await expect(run('create', binding, json({ id }))).rejects.toThrow(TypeError)
+        await expect(run('get', binding, text(id))).rejects.toThrow(TypeError)
+        await expect(run('sendEvent', { handle: 1, event_type: id }, json(null))).rejects.toThrow(
+          TypeError,
+        )
+      }),
+    )
+    await Promise.all(
+      [[], Array.from({ length: 101 }, () => ({})), [{}, { id: 1 }]].map(async (batch) => {
+        await expect(run('createBatch', binding, json(batch))).rejects.toThrow(TypeError)
+      }),
+    )
+    expect(flow.create).not.toHaveBeenCalled()
+    expect(flow.createBatch).not.toHaveBeenCalled()
+    expect(flow.get).toHaveBeenCalledOnce()
+    expect(instance.sendEvent).not.toHaveBeenCalled()
+  })
+})
