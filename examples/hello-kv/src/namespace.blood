@@ -19,6 +19,35 @@ pub fn download(encoded_key: str) -> workers.host.StreamingResponse needs { work
     workers.host.StreamingResponse { head, body: .Some(entry.value) }
 }
 
+@derive(std.Json, Copy)
+struct InboxMetadata {
+    raw_size: u64
+    has_subject: bool
+}
+
+pub fn receive_email(move message: workers.host.IncomingEmail) -> workers.host.EmailDisposition needs { workers.Env, workers.host.Host } {
+    let .Some(recipient) = workers.Env.get("MAIL_RECIPIENT") else { return message.retry() }
+    if recipient.trim_view().is_empty() { return message.retry() }
+    if message.envelope.recipient != recipient { return message.reject("Unknown recipient") }
+    if workers.Env.get("MAIL_FORWARD_TO") is .Some(destination) {
+        if message.envelope.can_be_forwarded == .Some(false) || destination.trim_view().is_empty() { return message.retry() }
+        return message.forward(destination)
+    }
+    let size = message.envelope.raw_size
+    if size > workers.KV_VALUE_MAX_BYTES { return message.reject("Message exceeds 25 MiB") }
+    let .Ok(key) = (try workers.KvKey.parse("latest.eml")) else { return message.retry() }
+    let .Ok(subject) = (try message.header("subject")) else { return message.retry() }
+    let .Ok(raw) = (try message.raw()) else { return message.retry() }
+    let collected: Option<Vec<u8>> = try raw.collect(size)
+    let .Some(bytes) = collected else { return message.retry() }
+    if bytes.len() != size { return message.retry() }
+    let metadata = InboxMetadata { raw_size: size, has_subject: subject.is_some() }
+    let opts = workers.KvPutOptions { expiration_ttl: .Some(3600u64) }
+    let stored: Option<()> = try workers.host.kv_put_with_metadata("INBOX", key, bytes, metadata, opts)
+    if stored.is_none() { return message.retry() }
+    message.accept()
+}
+
 pub fn handle_with_namespace(req: workers.Request) -> workers.Response needs { workers.Env, workers.Kv, workers.KvNamespace, workers.host.Host } {
     if req.path != "/namespace" && !req.path.starts_with("/namespace/") { return handle(req) }
     namespace_request(req) catch {

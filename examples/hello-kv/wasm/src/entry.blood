@@ -55,6 +55,13 @@ fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs {
     workers.host.finish_fetch(move token, hello_kv.handle_with_namespace(req))
 }
 
+@export("wb_handle_email")
+pub fn wb_handle_email(bytes: [u8]) {
+    provide { workers.host.Host, workers.host.EnvHost } {
+        workers.host.dispatch_email(bytes, hello_kv.receive_email)
+    }
+}
+
 /// Freestanding Wasm export entry invoked by `js/worker.ts` under JSPI.
 @export("wb_handle_fetch")
 pub fn wb_handle_fetch(req_bytes: [u8]) {

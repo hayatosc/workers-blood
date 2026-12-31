@@ -37,6 +37,10 @@ declare module 'cloudflare:workers' {
   }
   export interface KvNamespaceTest {
     get(key: string, options?: { type: 'text'; cacheTtl?: number }): Promise<string | null>
+    getWithMetadata(
+      key: string,
+      type: 'arrayBuffer',
+    ): Promise<{ value: ArrayBuffer | null; metadata: unknown }>
     put(
       key: string,
       value: string | ArrayBuffer | ArrayBufferView,
@@ -62,6 +66,7 @@ declare module 'cloudflare:workers' {
   }
   export interface TestEnv {
     KV: KvNamespaceTest
+    INBOX: KvNamespaceTest
     DB: D1Test
     JOBS: QueueTest
     BUCKET: R2Test

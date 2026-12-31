@@ -35,6 +35,121 @@ it('reads a large UTF-8 environment value once even when it exceeds the inline b
   expect(read).toHaveBeenCalledOnce()
 })
 
+describe('Email Worker through Blood on workerd', () => {
+  const address = 'inbox@example.com'
+  const content = Uint8Array.of(0, 255, 99, 13, 10, 128)
+
+  function delivery() {
+    const forward = vi.fn<(to: string) => Promise<void>>().mockResolvedValue(undefined)
+    const setReject = vi.fn<(reason: string) => void>()
+    const open = vi.fn<() => ReadableStream<Uint8Array>>(
+      () =>
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(content.slice(0, 2))
+            controller.enqueue(content.slice(2))
+            controller.close()
+          },
+        }),
+    )
+    const message = {
+      from: 'sender@example.org',
+      to: address,
+      canBeForwarded: true,
+      rawSize: content.length,
+      headers: new Headers({ subject: 'test' }),
+      get raw() {
+        return open()
+      },
+      forward,
+      setReject,
+    }
+    return { message, open, forward, setReject }
+  }
+
+  it('stores the exact MIME bytes in a namespace isolated from HTTP routes', async () => {
+    const { message, open, forward, setReject } = delivery()
+    const put = vi.spyOn(env.INBOX, 'put')
+    try {
+      await worker.email(message, env)
+      expect(put).toHaveBeenCalledExactlyOnceWith('latest.eml', content, {
+        expirationTtl: 3600,
+        metadata: { raw_size: content.length, has_subject: true },
+      })
+    } finally {
+      put.mockRestore()
+    }
+    const stored = await env.INBOX.getWithMetadata('latest.eml', 'arrayBuffer')
+    expect(stored).toMatchObject({
+      value: content.buffer,
+      metadata: { raw_size: content.length, has_subject: true },
+    })
+    expect((await call('/kv/latest.eml')).status).toBe(404)
+    expect((await call('/download/latest.eml')).status).toBe(404)
+    expect(open).toHaveBeenCalledOnce()
+    expect(forward).not.toHaveBeenCalled()
+    expect(setReject).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { to: 'other@example.org', rawSize: 0, reason: 'Unknown recipient' },
+    { to: address, rawSize: 25 * 1024 * 1024 + 1, reason: 'Message exceeds 25 MiB' },
+  ])('rejects $reason without opening MIME data', async ({ to, rawSize, reason }) => {
+    const { message, open, forward, setReject } = delivery()
+    message.to = to
+    message.rawSize = rawSize
+    await worker.email(message, env)
+    expect(setReject).toHaveBeenCalledExactlyOnceWith(reason)
+    expect(forward).not.toHaveBeenCalled()
+    expect(open).not.toHaveBeenCalled()
+  })
+
+  it.each([content.length - 1, content.length + 1])(
+    'does not save a body claiming %i bytes',
+    async (size) => {
+      const { message, setReject } = delivery()
+      message.rawSize = size
+      const put = vi.spyOn(env.INBOX, 'put')
+      try {
+        await expect(worker.email(message, env)).rejects.toThrow('email handler requested retry')
+        expect(put).not.toHaveBeenCalled()
+        expect(setReject).not.toHaveBeenCalled()
+      } finally {
+        put.mockRestore()
+      }
+    },
+  )
+
+  it('lets a storage failure propagate without a permanent rejection', async () => {
+    const { message, setReject, forward } = delivery()
+    const put = vi.spyOn(env.INBOX, 'put').mockRejectedValueOnce(new Error('offline'))
+    try {
+      await expect(worker.email(message, env)).rejects.toThrow('email handler requested retry')
+      expect(put).toHaveBeenCalledOnce()
+      expect(setReject).not.toHaveBeenCalled()
+      expect(forward).not.toHaveBeenCalled()
+    } finally {
+      put.mockRestore()
+    }
+  })
+
+  it('forwards only to a configured destination and propagates temporary failures', async () => {
+    const { message, open, forward, setReject } = delivery()
+    const bindings = { MAIL_RECIPIENT: address, MAIL_FORWARD_TO: 'team@example.net' }
+    await worker.email(message, bindings)
+    expect(forward).toHaveBeenCalledExactlyOnceWith(bindings.MAIL_FORWARD_TO)
+    forward.mockRejectedValueOnce(new Error('temporary failure'))
+    await expect(worker.email(message, bindings)).rejects.toThrow('temporary failure')
+    expect(forward).toHaveBeenCalledTimes(2)
+    message.canBeForwarded = false
+    await expect(worker.email(message, bindings)).rejects.toThrow('email handler requested retry')
+    await expect(worker.email(message, {})).rejects.toThrow('email handler requested retry')
+    expect(forward).toHaveBeenCalledTimes(2)
+    expect(open).not.toHaveBeenCalled()
+    expect(setReject).not.toHaveBeenCalled()
+  })
+})
+
 describe('Workers AI with a local binding on workerd', () => {
   const prompt = 'こんにちは "Blood"'
   const request = (path = '/ai') =>
