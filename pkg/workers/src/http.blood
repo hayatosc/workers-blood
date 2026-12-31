@@ -149,14 +149,13 @@ pub fn Headers.set_validated(mut h: Headers, name: HeaderName, value: HeaderValu
     h.items.insert(name.as_str(), [value.as_str()])
 }
 
+fn Headers.append_lowercase(mut h: Headers, key: str, value: str) {
+    let i = h.items.ensure_str(key, [])
+    h.items.push_at(i, value.clone())
+}
+
 pub fn Headers.append_validated(mut h: Headers, name: HeaderName, value: HeaderValue) {
-    let key = name.as_str()
-    let vals = match h.items.get_cloned(key) {
-        .Some(existing) => existing,
-        .None => [],
-    }
-    vals.push(value.as_str())
-    h.items.insert(key, vals)
+    h.append_lowercase(name.raw, value.raw)
 }
 
 pub fn Headers.try_set(mut h: Headers, name: str, value: str) fails { HeaderError } {
@@ -177,18 +176,12 @@ pub fn Headers.set(mut h: Headers, name: str, value: str) {
 }
 
 pub fn Headers.append(mut h: Headers, name: str, value: str) {
-    let key = std.text.ascii_lower_str(name)
-    let vals = match h.items.get_cloned(key) {
-        .Some(existing) => existing,
-        .None => [],
-    }
-    vals.push(value.clone())
-    h.items.insert(key, vals)
+    h.append_lowercase(std.text.ascii_lower_str(name), value)
 }
 
 pub fn Headers.get(h: Headers, name: str) -> Option<str> {
     let key = std.text.ascii_lower_str(name)
-    match h.items.get_cloned(key) {
+    match h.items.get_view(key) {
         .Some(vals) => {
             if vals.len() > 0 { .Some(vals[0].clone()) } else { .None }
         }

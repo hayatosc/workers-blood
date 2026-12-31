@@ -1,5 +1,27 @@
 namespace workers
 
+@budget(max_heap_allocs: 2)
+fn read_first_header(h: Headers) -> Option<str> {
+    h.get("Set-Cookie")
+}
+
+@budget(max_heap_allocs: 2)
+fn append_cookie(mut h: Headers, name: HeaderName, value: HeaderValue) {
+    h.append_validated(name, value)
+}
+
+test "header lookups and appends do not copy prior cookies" {
+    let h = Headers.new()
+    let name = HeaderName.parse("SET-COOKIE")?
+    let value = HeaderValue.parse("last=1; Path=/; Secure; HttpOnly")?
+    for i in 0..32 {
+        h.append("set-cookie", "cookie-$i=1; Path=/; Secure; HttpOnly")
+    }
+    append_cookie(mut h, name, value)
+    assert read_first_header(h) == .Some("cookie-0=1; Path=/; Secure; HttpOnly")
+    assert h.get_all("SET-cookie")[32] == value.as_str()
+}
+
 test "HeaderName and HeaderValue enforce RFC 9110 constraints" {
     let n = HeaderName.parse("X-Custom_Key.1")?
     assert n.as_str() == "x-custom_key.1"
