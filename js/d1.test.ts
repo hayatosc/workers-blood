@@ -169,7 +169,12 @@ describe('D1 sessions', () => {
 })
 
 function cursor(columns: string[] = [], rows: unknown[][] = [], rowsWritten = 0) {
-  return { columnNames: columns, raw: () => rows.values(), rowsWritten, close: vi.fn<() => void>() }
+  return {
+    columnNames: columns,
+    raw: (): Iterable<unknown[]> => rows.values(),
+    rowsWritten,
+    close: vi.fn<() => void>(),
+  }
 }
 
 function durableFixture() {
@@ -247,6 +252,52 @@ describe('SQLite-backed Durable Objects', () => {
     expect(returning.close).toHaveBeenCalledOnce()
     expect(empty.close).toHaveBeenCalledOnce()
     expect(events).toEqual(['begin', 'commit', 'begin', 'commit'])
+  })
+
+  it('encodes each row before advancing the cursor, including after the writer grows', async () => {
+    const { exec, run } = durableFixture()
+    const columns = ['id', 'payload']
+    const data = new Uint8Array(8192)
+    const rows = cursor(columns, [], 2)
+    const values = function* () {
+      data[0] = 42
+      yield [1, data.buffer]
+      data[0] = 99
+      yield [2, data.buffer]
+      data[0] = 0
+    }
+    const statement = buildD1Request(D1_KIND_RETURNING, 'UPDATE t SET id=id RETURNING *')
+    const expected = encodeD1RowsOk(columns, [
+      [1, data.with(0, 42)],
+      [2, data.with(0, 99)],
+    ])
+    exec.mockReturnValueOnce({ ...rows, raw: values })
+    expect(await run(statement)).toEqual(expected)
+    exec
+      .mockReturnValueOnce({ ...rows, raw: values })
+      .mockReturnValueOnce(cursor(['changes()'], [[2]]))
+    const slot = [1, ...encodeD1ExecOk(2).subarray(1), 0, 1]
+    expect(await run(buildBatchResults(statement))).toEqual(
+      Uint8Array.of(0, 1, 0, 0, 0, ...slot, ...expected.subarray(1)),
+    )
+    expect(rows.close).toHaveBeenCalledTimes(2)
+  })
+
+  it('closes a failed iterator and rolls back before reading another slot', async () => {
+    const { events, exec, run } = durableFixture()
+    const first = cursor(['id'])
+    exec.mockReturnValueOnce({
+      ...first,
+      *raw() {
+        yield [1]
+        throw new Error('database is locked')
+      },
+    })
+    const update = buildD1Request(D1_KIND_RETURNING, 'UPDATE t SET id=id RETURNING id')
+    expect(await run(buildBatchResults(update, update))).toEqual(Uint8Array.of(D1_ERR_BUSY))
+    expect(first.close).toHaveBeenCalledOnce()
+    expect(exec).toHaveBeenCalledOnce()
+    expect(events).toEqual(['begin', 'rollback'])
   })
 
   it('counts direct changes independently of index writes and preserves zero', async () => {

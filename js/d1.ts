@@ -135,6 +135,44 @@ export async function runD1Call(
 }
 
 class D1Writer extends WireWriter {
+  writeRows(columns: unknown[], rows: Iterable<unknown[]>, emit = true): void {
+    if (emit) writeColumns(this, columns)
+    const offset = this.pos
+    if (emit) this.writeU32(0)
+    let count = 0
+    for (const row of rows) {
+      if (!emit) continue
+      if (!Array.isArray(row) || !columns.length || row.length !== columns.length)
+        throw new TypeError('Invalid D1 row')
+      for (const val of row) writeD1Value(this, val)
+      count++
+    }
+    if (emit) this.view.setUint32(offset, count, true)
+  }
+
+  writeDurableStatement(db: DurableSqlLike, kind: number, stmt: D1Statement): void {
+    const batch = kind === D1_KIND_BATCH || kind === D1_KIND_BATCH_RESULTS
+    const changes = batch || kind === D1_KIND_EXEC
+    const rows = kind !== D1_KIND_EXEC && kind !== D1_KIND_BATCH
+    if (batch) this.writeU8(1)
+    const offset = this.pos
+    if (changes) this.writeI64(0)
+    if (batch) this.writeU8(0)
+    if (kind === D1_KIND_BATCH_RESULTS) this.writeU8(1)
+    const cursor = db.exec(
+      stmt.sql,
+      ...stmt.params.map((value) => (value instanceof Uint8Array ? value.buffer : value)),
+    )
+    let written: number
+    try {
+      this.writeRows(cursor.columnNames, cursor.raw(), rows)
+      written = cursor.rowsWritten
+    } finally {
+      cursor.close()
+    }
+    if (changes && written !== 0) this.view.setBigInt64(offset, BigInt(directChanges(db)), true)
+  }
+
   writeI64(v: number | bigint): void {
     if (typeof v === 'number' && !Number.isSafeInteger(v)) throw new RangeError('Unsafe D1 integer')
     const integer = BigInt(v)
@@ -326,30 +364,20 @@ function writeD1Value(w: D1Writer, val: unknown): void {
   }
 }
 
-function writeColumns(w: D1Writer, columns: unknown[], rowCount: number): void {
-  if (!Array.isArray(columns) || (!columns.length && rowCount))
-    throw new TypeError('Invalid D1 columns')
+function writeColumns(w: D1Writer, columns: unknown[]): void {
+  if (!Array.isArray(columns)) throw new TypeError('Invalid D1 columns')
   w.writeU32(columns.length)
   for (const col of columns) {
     if (typeof col !== 'string') throw new TypeError('Invalid D1 column name')
     w.writeStr(col)
   }
-  w.writeU32(rowCount)
 }
 
 export function encodeD1RowsOk(columns: unknown[], rows: unknown[][]): Uint8Array {
   const w = new D1Writer(256)
   w.writeU8(D1_ERR_OK)
-  writeRawRows(w, columns, rows)
+  w.writeRows(columns, rows)
   return w.finish()
-}
-
-function writeRawRows(w: D1Writer, columns: unknown[], rows: unknown[][]): void {
-  writeColumns(w, columns, rows.length)
-  for (const row of rows) {
-    if (!Array.isArray(row) || row.length !== columns.length) throw new TypeError('Invalid D1 row')
-    for (const val of row) writeD1Value(w, val)
-  }
 }
 
 function writeBatchRows(w: D1Writer, results: unknown[] | null | undefined): void {
@@ -361,7 +389,9 @@ function writeBatchRows(w: D1Writer, results: unknown[] | null | undefined): voi
   w.writeU8(1)
   const first = results[0]
   const columns = isRecord(first) ? Object.keys(first) : []
-  writeColumns(w, columns, results.length)
+  if (!columns.length && results.length) throw new TypeError('Invalid D1 columns')
+  writeColumns(w, columns)
+  w.writeU32(results.length)
   for (const row of results) {
     if (!isRecord(row) || Array.isArray(row) || Object.keys(row).length !== columns.length)
       throw new TypeError('Invalid D1 batch row')
@@ -385,27 +415,17 @@ function prepare(db: D1DatabaseLike, { sql, params }: D1Statement): D1StatementL
   return params.length > 0 ? stmt.bind(...params) : stmt
 }
 
-function readCursor(db: DurableSqlLike, query: string, params: D1Param[] = []) {
-  const cursor = db.exec(
-    query,
-    ...params.map((value) => (value instanceof Uint8Array ? value.buffer : value)),
-  )
+function directChanges(db: DurableSqlLike): number {
+  const cursor = db.exec('SELECT changes()')
   try {
-    const columns = cursor.columnNames
-    const rows = Array.from(cursor.raw())
-    return { columns, rows, written: cursor.rowsWritten }
+    const [row] = cursor.raw()
+    const count = row?.[0]
+    if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0)
+      throw new TypeError('Invalid SQLite change count')
+    return count
   } finally {
     cursor.close()
   }
-}
-
-function directChanges(db: DurableSqlLike, written: number): number {
-  if (written === 0) return 0
-  const { rows } = readCursor(db, 'SELECT changes()')
-  const count = rows[0]?.[0]
-  if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0)
-    throw new TypeError('Invalid SQLite change count')
-  return count
 }
 
 function runDurableSql(storage: DurableStorageLike | undefined, body: Uint8Array): Uint8Array {
@@ -421,22 +441,13 @@ function runDurableSql(storage: DurableStorageLike | undefined, body: Uint8Array
   if (request.kind === D1_KIND_EXEC_RESULT) return encodeD1Error(D1_ERR_USAGE)
   try {
     return storage.transactionSync(() => {
-      if (!('statements' in request)) {
-        const { columns, rows, written } = readCursor(sql, request.sql, request.params)
-        return request.kind === D1_KIND_EXEC
-          ? encodeD1ExecOk(directChanges(sql, written))
-          : encodeD1RowsOk(columns, rows)
-      }
       const w = new D1Writer()
       w.writeU8(D1_ERR_OK)
-      w.writeU32(request.statements.length)
-      for (const stmt of request.statements) {
-        const { columns, rows, written } = readCursor(sql, stmt.sql, stmt.params)
-        writeExecResult(w, { changes: directChanges(sql, written) })
-        if (request.kind === D1_KIND_BATCH_RESULTS) {
-          w.writeU8(1)
-          writeRawRows(w, columns, rows)
-        }
+      if ('statements' in request) {
+        w.writeU32(request.statements.length)
+        for (const stmt of request.statements) w.writeDurableStatement(sql, request.kind, stmt)
+      } else {
+        w.writeDurableStatement(sql, request.kind, request)
       }
       return w.finish()
     })
