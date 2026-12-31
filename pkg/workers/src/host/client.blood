@@ -61,6 +61,10 @@ pub fn FetchClient.dispatch(binding: str, script: str, options: DispatchOptions 
     bound_client(call_json<JsValue>("binding.dispatch", args, [])?, redirect)?
 }
 
+pub fn FetchClient.pages_next() -> FetchClient needs { Host } fails { CallError } {
+    bound_client(call_json<JsValue>("pages.next", "{}", [])?, .Manual)?
+}
+
 pub fn FetchClient.with_binding(value: JsValue, redirect: Redirect) -> FetchClient {
     FetchClient { target: value.id, redirect }
 }

@@ -1,5 +1,32 @@
 namespace workers.host
 
+@derive(std.Json, Eq)
+struct RouteParams {
+    user: str
+    path: Vec<str>
+}
+
+test "Pages routes distinguish one dynamic segment from an ordered catch-all" (seed: u64) {
+    verify.property(seed: seed ^ 519u64, trials: 140) { mut t =>
+        let user = t.utf8(80)
+        let path: Vec<str> = []
+        for _i in 0..t.pick(7) { path.push(t.utf8(80)) }
+        let location = "/${t.utf8(64)}"
+        let wire = "{\"params\":{\"user\":${std.json.encode(user)},\"ignored\":true,\"path\":${std.json.encode(path)}},\"function_path\":${std.json.encode(location)}}"
+        let .Ok(route) = (try decode_host_json<PagesRoute<RouteParams>>(wire)) else { return false }
+        route.function_path == location && route.params.user == user && route.params.path == path
+    }
+    for invalid in [
+        r#"{"function_path":"/","params":{"user":["a"],"path":[]}}"#,
+        r#"{"function_path":"/","params":{"user":"a","path":"a/b"}}"#,
+        r#"{"function_path":"/","params":{"user":"a","path":[1]}}"#,
+        r#"{"params":{"user":"a","path":[]}}"#,
+    ] {
+        let .Err(err) = (try decode_host_json<PagesRoute<RouteParams>>(invalid)) else { assert false; return }
+        assert err == .BadWire
+    }
+}
+
 test "dispatch keeps outbound arguments separate and refuses global fetch handles" {
     let empty = DispatchOptions {}
     assert (try dispatch_args("POOL", " \t", empty)) == .Err(.Failed)

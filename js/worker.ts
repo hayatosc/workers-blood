@@ -54,6 +54,18 @@ export interface PagesContextLike extends ExecutionContextLike {
   next(input: Request): Promise<Response>
 }
 
+function isPagesContext(ctx?: ExecutionContextLike): ctx is PagesContextLike {
+  return (
+    ctx !== undefined &&
+    'functionPath' in ctx &&
+    typeof ctx.functionPath === 'string' &&
+    'params' in ctx &&
+    isRecord(ctx.params) &&
+    'next' in ctx &&
+    typeof ctx.next === 'function'
+  )
+}
+
 export interface ScheduledEventLike {
   cron: string
   scheduledTime: number
@@ -307,6 +319,21 @@ function createImports(
         return invocation.websocket.run(op, args, body)
       case 'stream':
         return invocation.streams.run(op, args.id)
+      case 'pages': {
+        if (!invocation.request || !isPagesContext(ctx))
+          throw new MissingBinding('Missing Pages context')
+        if (op === 'pages.route')
+          return json({ function_path: ctx.functionPath, params: ctx.params })
+        if (op === 'pages.data') {
+          const { data } = ctx
+          const { name } = args
+          if (typeof name !== 'string') throw new TypeError('Invalid Pages field')
+          return json(isRecord(data) && Object.hasOwn(data, name) ? (data[name] ?? null) : null)
+        }
+        if (op === 'pages.next' && !background)
+          return json(invocation.save({ fetch: (request: Request) => ctx.next(request) }))
+        throw new Error('Invalid Pages operation')
+      }
     }
     switch (op) {
       case 'scheduled.noRetry':
