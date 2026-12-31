@@ -257,6 +257,63 @@ describe('http-api (@derive(http.Api)) Worker on workerd (Vitest)', () => {
     expect(query).toHaveBeenCalledTimes(3)
   })
 
+  it.each(['blue', 'green'])(
+    'streams a request through the %s tenant with fixed dispatch limits',
+    async (tenant) => {
+      const fetch = vi.fn<(req: Request) => Response>(
+        (req) =>
+          new Response(req.body, {
+            status: 201,
+            headers: { 'x-mode': req.redirect, 'x-method': req.method },
+          }),
+      )
+      const get = vi.fn<() => unknown>().mockReturnValue({ fetch })
+      const body = Uint8Array.of(0, 1, 255, 128)
+      const req = new Request(`https://app/dispatch?tenant=${tenant}`, { method: 'POST', body })
+      const response = await worker.fetch(req, { DISPATCH: { get } })
+      expect(response.status).toBe(201)
+      expect(response.headers.get('x-mode')).toBe('manual')
+      expect(response.headers.get('x-method')).toBe('POST')
+      expect(new Uint8Array(await response.arrayBuffer())).toEqual(body)
+      expect(get).toHaveBeenCalledExactlyOnceWith(
+        `tenant-${tenant}`,
+        {},
+        { limits: { cpuMs: 10, subRequests: 5 } },
+      )
+      expect(fetch).toHaveBeenCalledOnce()
+    },
+  )
+
+  it.each([
+    ['', 400],
+    ['tenant=blue&ten%61nt=green', 400],
+    ['tenant=blue&bad=%', 400],
+    ['tenant=other', 404],
+  ] as const)('rejects %s before resolving a dispatch target', async (query, status) => {
+    const get = vi.fn<() => unknown>()
+    const response = await worker.fetch(new Request(`https://app/dispatch?${query}`), {
+      DISPATCH: { get },
+    })
+    expect(response.status).toBe(status)
+    expect(get).not.toHaveBeenCalled()
+  })
+
+  it('reports lookup and fetch failures without rerouting a tenant', async () => {
+    const fetch = vi.fn<() => Promise<Response>>().mockRejectedValue(new Error('Worker not found'))
+    const get = vi
+      .fn<() => unknown>()
+      .mockImplementationOnce(() => {
+        throw new Error('Missing script')
+      })
+      .mockReturnValue({ fetch })
+    const invoke = () =>
+      worker.fetch(new Request('https://app/dispatch?tenant=blue'), { DISPATCH: { get } })
+    expect((await invoke()).status).toBe(500)
+    expect(fetch).not.toHaveBeenCalled()
+    expect((await invoke()).status).toBe(500)
+    expect(fetch).toHaveBeenCalledOnce()
+  })
+
   it('uses the native loopback service with isolated props for each invocation', async () => {
     const hello = await call('/loopback')
     expect(await hello.text()).toBe('Hello, Blood!')

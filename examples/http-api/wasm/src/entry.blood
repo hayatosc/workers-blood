@@ -235,6 +235,18 @@ pub fn wb_handle_body(bytes: [u8]) {
 }
 
 fn stream(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host, workers.Env } fails { workers.host.CallError } {
+    if req.path == "/dispatch" {
+        let names = req.query_params_decoded("tenant") catch { std.Malformed { .. } => return buffered(workers.Response.bad_request("invalid tenant")) }
+        if names.len() != 1u64 { return buffered(workers.Response.bad_request("expected one tenant")) }
+        let script = match names[0] {
+            "blue" => "tenant-blue",
+            "green" => "tenant-green",
+            _ => return buffered(workers.Response.not_found("unknown tenant")),
+        }
+        let limits = workers.host.DispatchLimits { cpu_ms: .Some(10u32), sub_requests: .Some(5u32) }
+        let client = workers.host.FetchClient.dispatch("DISPATCH", script, workers.host.DispatchOptions { limits: .Some(limits) })?
+        return client.stream(req, workers.host.request_body()?)?
+    }
     let source = workers.host.request_body()?
     if req.path == "/upload" {
         let (client, target) = match workers.Env.get("UPLOAD_URL") {
@@ -300,7 +312,7 @@ fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs {
         workers.host.upgrade_websocket<u64>(move token, 0u64, req.query_param("protocol"))
         return
     }
-    if req.path == "/stream" || req.path == "/upload" {
+    if req.path == "/stream" || req.path == "/upload" || req.path == "/dispatch" {
         let response = stream(req) catch { e => {
             workers.host.finish_fetch(move token, workers.Response.internal_error("upstream error: $e"))
             return
