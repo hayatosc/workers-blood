@@ -324,15 +324,15 @@ describe('Durable Object alarm storage', () => {
     const get = () => runDurableCall('durable.alarm.get', {}, empty, ctx)
     const set = (time_ms: number) => runDurableCall('durable.alarm.set', { time_ms }, empty, ctx)
     expect(await get()).toEqual(json(null))
-    expect(await set(0)).toEqual(json(true))
-    expect(await get()).toEqual(json(0))
-    expect(await set(4_102_444_800_123)).toEqual(json(true))
-    expect(await get()).toEqual(json(4_102_444_800_123))
+    expect(await set(1)).toEqual(json(true))
+    expect(await get()).toEqual(json(1))
+    expect(await set(9_223_372_036_854)).toEqual(json(true))
+    expect(await get()).toEqual(json(9_223_372_036_854))
     expect(await runDurableCall('durable.alarm.delete', {}, empty, ctx)).toEqual(json(true))
     expect(await get()).toEqual(json(null))
   })
 
-  it.each([-1, 0.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53])(
+  it.each([-1, 0, 0.5, Number.NaN, Number.POSITIVE_INFINITY, 9_223_372_036_855, 2 ** 53])(
     'rejects an unrepresentable time of %s in both directions',
     async (time_ms) => {
       const ctx = new Invocation({})

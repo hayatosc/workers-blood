@@ -560,8 +560,9 @@ function encodeDurableAlarm(info) {
     scheduled_time_ms: info.scheduledTime === undefined ? null : alarmTime(info.scheduledTime)
   });
 }
+var MAX_ALARM_MS = Number(0x7fffffffffffffffn / 1000000n);
 function alarmTime(value) {
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0)
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > MAX_ALARM_MS)
     throw new TypeError("Invalid Durable Object alarm time");
   return value;
 }

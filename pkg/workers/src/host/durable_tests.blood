@@ -75,7 +75,7 @@ test "Durable Object alarm metadata preserves the timestamp and retry fields ind
         let info = DurableAlarmInfo {
             retry_count: t.uint_span(0, 6).to_u32(),
             is_retry: t.bool(),
-            scheduled_time_ms: if t.bool() { .Some(t.uint_span(0, 9_007_199_254_740_991)) } else { .None },
+            scheduled_time_ms: if t.bool() { .Some(t.uint_span(1, 9_223_372_036_854)) } else { .None },
         }
         let encoded = std.json.encode(info)
         if (try decode_alarm(encoded)) != .Ok(.Some(info)) { return false }
@@ -86,10 +86,11 @@ test "Durable Object alarm metadata preserves the timestamp and retry fields ind
 
 test "Durable Object alarms reject unsafe times and malformed retry fields" {
     for invalid in [
-        r#"{"retry_count":1,"is_retry":true,"scheduled_time_ms":9007199254740992}"#,
+        r#"{"retry_count":1,"is_retry":true,"scheduled_time_ms":0}"#,
+        r#"{"retry_count":1,"is_retry":true,"scheduled_time_ms":9223372036855}"#,
         r#"{"retry_count":-1,"is_retry":true,"scheduled_time_ms":null}"#,
         r#"{"retry_count":0,"is_retry":1,"scheduled_time_ms":null}"#,
-        r#"{"retry_count":0,"scheduled_time_ms":0}"#,
+        r#"{"retry_count":0,"scheduled_time_ms":1}"#,
         "null true",
     ] {
         assert (try decode_alarm(invalid)) == .Err(.BadWire)

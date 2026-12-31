@@ -307,24 +307,26 @@ enum AlarmAction {
 
 fn draw_alarm_actions(mut t: std.Tape) -> Vec<AlarmAction> {
     t.vec<AlarmAction>(24) { mut t =>
-        match t.pick(8) {
+        match t.pick(9) {
             0 => .Read,
             1 => .Delete,
             2 => .Set(0),
-            3 => .Set(9_007_199_254_740_991),
-            4 => .Set(9_007_199_254_740_992),
-            5 => .Set(std.u64.MAX),
+            3 => .Set(1),
+            4 => .Set(9_223_372_036_854),
+            5 => .Set(9_223_372_036_855),
+            6 => .Set(std.u64.MAX),
             _ => .Set(t.uint_span(1, 4_102_444_800_000)),
         }
     }
 }
 
 fn latest_valid_alarm(actions: [AlarmAction]) -> Option<u64> {
+    let last_ms = std.i64.MAX.to_u64() / 1_000_000u64
     let i = actions.len()
     while i > 0 {
         i -= 1
         match actions[i] {
-            .Set(ms) if ms < 9_007_199_254_740_992u64 => return .Some(ms),
+            .Set(ms) if ms > 0u64 && ms <= last_ms => return .Some(ms),
             .Delete => return .None,
             _ => (),
         }
@@ -345,7 +347,7 @@ enum AlarmFault {
     None
     IgnoreReplacement
     IgnoreDeletion
-    ForgetEpoch
+    DropFirstMillisecond
 }
 
 fn apply_alarm_trace(actions: Vec<AlarmAction>, fault: AlarmFault) -> Vec<Option<u64>> needs { DurableAlarm } fails { DurableStorageError } {
@@ -363,7 +365,7 @@ fn apply_alarm_trace(actions: Vec<AlarmAction>, fault: AlarmFault) -> Vec<Option
             _ => (),
         }
         let observed: Option<u64> = match DurableAlarm.get()? {
-            .Some(time) if fault == .ForgetEpoch && time == 0u64 => .None,
+            .Some(time) if fault == .DropFirstMillisecond && time == 1u64 => .None,
             .Some(time) => .Some(time),
             .None => .None,
         }
@@ -387,11 +389,11 @@ test "DurableAlarm follows the last valid scheduling or cancellation at every st
     )
 }
 
-test "DurableAlarm traces catch discarded replacements, lost deletions and zero timestamps" {
+test "DurableAlarm traces catch discarded replacements, lost deletions and first-millisecond loss" {
     for (fault, name) in [
         (AlarmFault.IgnoreReplacement, "ignore_alarm_replacement"),
         (.IgnoreDeletion, "ignore_alarm_deletion"),
-        (.ForgetEpoch, "forget_alarm_epoch"),
+        (.DropFirstMillisecond, "drop_first_alarm_millisecond"),
     ] {
         let proof = verify.check_compare<Vec<AlarmAction>, Result<Vec<Option<u64>>, DurableStorageError>>(
             .{ name: name.clone(), seed: 724, trials: 128 },

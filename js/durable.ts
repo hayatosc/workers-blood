@@ -116,8 +116,10 @@ export function encodeDurableAlarm(info: DurableAlarmInfoLike | undefined): Uint
   })
 }
 
+const MAX_ALARM_MS = Number(0x7fff_ffff_ffff_ffffn / 1_000_000n)
+
 function alarmTime(value: unknown): number {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0)
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > MAX_ALARM_MS)
     throw new TypeError('Invalid Durable Object alarm time')
   return value
 }

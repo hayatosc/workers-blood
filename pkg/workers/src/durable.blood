@@ -7,7 +7,7 @@ pub enum DurableStorageError {
     BadWire
 }
 
-pub type DurableAlarmTime = u64 where self <= 9_007_199_254_740_991u64
+pub type DurableAlarmTime = u64 where self >= 1u64 && self <= 9_223_372_036_854u64
 
 pub service DurableAlarm {
     fn get() -> Option<DurableAlarmTime> fails { DurableStorageError }
