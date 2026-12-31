@@ -270,6 +270,31 @@ test "WKQ1 rejects retries over 24 hours and nonzero acknowledgement delays" {
     assert (try decode_queue_results(wire.view_of())) == .Err(.BadQueueDelay { delay_sec: 1u64 })
 }
 
+test "WKQ1 preserves delivery metadata, message order and binary payloads only in complete frames" (seed: u64) {
+    verify.property(seed: seed ^ 517u64, trials: 120) { mut t =>
+        let messages: Vec<RawQueueMessage> = []
+        for i in 0..t.pick(10) {
+            let timestamp_ms = match t.pick(4) {
+                0 => 0u64,
+                1 => 4_294_967_296u64,
+                2 => 9_007_199_254_740_991u64,
+                _ => t.uint_span(0, 9_007_199_254_740_991u64),
+            }
+            messages.push(RawQueueMessage {
+                id: "$i-${t.utf8(24)}", timestamp_ms, attempts: t.uint_span(1, 101).to_u32(), body: t.bytes(96),
+            })
+        }
+        let batch = RawQueueBatch { queue: t.utf8(24), messages }
+        let wire = encode_queue_batch(batch)
+        let .Ok(decoded) = (try decode_queue_batch(wire.view_of())) else { return false }
+        if decoded != batch { return false }
+        let cut = t.pick(wire.len())
+        if (try decode_queue_batch(wire.view_of()[0..cut])).is_ok() { return false }
+        wire.push(0u8)
+        (try decode_queue_batch(wire.view_of())) == .Err(.TrailingBytes { remaining: 1u64 })
+    }
+}
+
 test "WKQ1 batch and results wire codecs round-trip and reject corruption" {
     let batch = RawQueueBatch {
         queue: "jobs",

@@ -47,7 +47,7 @@ Use `workers.worker_js("./app.wasm")` for the default ESM entry or `workers.brid
 | `wb_handle_task` | Receives `wait_until` or `wait_until_json` payloads in a separate Wasm instance. Report failure with `fail_event`. |
 | `wb_handle_scheduled` | Call `dispatch_scheduled`. `ScheduledEvent` exposes `cron`, `scheduled_time_ms` and `no_retry()` for the active controller. |
 | `wb_handle_websocket` | Call `dispatch_websocket` for each event on an accepted connection. |
-| `wb_handle_queue` | `dispatch_queue` decodes the batch and collects explicit decisions before returning them to JS. |
+| `wb_handle_queue` | `dispatch_queue` rejects malformed WKQ1 batches before invoking the handler. For a valid batch it collects explicit decisions before returning them to JS. |
 | `wb_handle_queue_v8` | Takes precedence over `wb_handle_queue`. Read bodies by message ID from the active batch, rather than assuming `msg.body` contains serialized V8 data. |
 
 See the [bridge dispatch](../../js/worker.ts), [HTTP entry](../../examples/http-api/wasm/src/entry.blood) and [queue entry](../../examples/queue-fetch/wasm/src/entry.blood).

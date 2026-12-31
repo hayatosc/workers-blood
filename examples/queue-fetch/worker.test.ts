@@ -6,6 +6,7 @@ import {
 } from 'cloudflare:test'
 import { env, exports } from 'cloudflare:workers'
 import { describe, expect, it, vi } from 'vitest'
+import * as queueWire from '../../js/queue.ts'
 import { createWorker } from '../../js/worker.ts'
 import mod from './dist/app.wasm'
 import worker from './worker.ts'
@@ -277,6 +278,21 @@ function legacyWorker() {
 }
 
 describe('typed queue calls through JSPI', () => {
+  it('rejects a truncated WKQ1 envelope even when no dispositions are expected', async () => {
+    const legacy = legacyWorker()
+    const batch = createMessageBatch('jobs', [])
+    const wire = queueWire.encodeQueueBatch(batch)
+    const broken = vi.spyOn(queueWire, 'encodeQueueBatch').mockReturnValueOnce(wire.slice(0, -1))
+    try {
+      await expect(legacy.queue(batch, env, createExecutionContext())).rejects.toThrow(
+        'invalid queue batch',
+      )
+    } finally {
+      broken.mockRestore()
+    }
+    await legacy.queue(batch, env, createExecutionContext())
+  })
+
   it('commits legacy dispositions only after the entire Blood handler succeeds', async () => {
     const legacy = legacyWorker()
     const batch = createMessageBatch('jobs', [

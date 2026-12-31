@@ -14,12 +14,10 @@ pub fn dispatch_queue(
     batch_bytes: [u8],
     handler: (str, move workers.QueueMessage<Vec<u8>>) -> workers.QueueDisposition from { handler }
 ) needs { Host } {
-    let .Ok(batch) = (try workers.decode_queue_batch(batch_bytes)) else {
-        let empty: Vec<workers.QueueDisposition> = []
-        let out = workers.encode_queue_results(empty.view_of())
-        Host.write_queue_result(out.view_of())
+    let batch = workers.decode_queue_batch(batch_bytes) catch { err => {
+        fail_event("invalid queue batch: $err")
         return
-    }
+    } }
     dispatch_queue_batch(batch, handler)
 }
 
