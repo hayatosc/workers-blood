@@ -59,14 +59,15 @@ pub fn handle_fetch(req: workers.Request) -> workers.Response needs { workers.Fe
         }
     }
 
-    if req.method == .Post && req.path.starts_with("/audit/") {
-        let key_str = req.path[7..req.path.len()].clone()
+    if (req.method == .Post || req.method == .Delete) && req.path.starts_with("/audit/") {
+        let key_str: view str = req.path[7..]
         let key = try {
             workers.KvKey.from_path(key_str)?
         } catch {
             workers.KvError.InvalidKey { reason } => return workers.Response.bad_request(reason),
             workers.KvError.InvalidTtl { .. } | workers.KvError.ValueTooLarge { .. } | workers.KvError.BindingNotFound { .. } | workers.KvError.HostFailure { .. } | workers.KvError.MalformedUtf8 => return workers.Response.bad_request("invalid key"),
         }
+        if req.method == .Delete { return schedule(.KvDelete { binding: "KV", key }) }
         return schedule(.KvPut { binding: "KV", key, value: req.body.clone(), ttl: .None })
     }
 

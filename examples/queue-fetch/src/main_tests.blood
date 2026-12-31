@@ -56,6 +56,14 @@ test "handle_fetch proxies upstream, schedules waitUntil, and enqueues jobs" {
             }
         }
         assert (try workers.kv_get_text("KV", k)) == .Ok(.Some("payload-1"))
+        let deletion = handle_fetch(make_req(.Delete, "/audit/evt1", "", ""))
+        assert deletion.status == 202u16
+        assert (try workers.kv_get_text("KV", k)) == .Ok(.Some("payload-1"))
+        let deletes = std.sync.Shared.with_mutex(ctx_log) { mut l => l.drain() }
+        assert deletes.len() == 1
+        let completed: Option<()> = try workers.run_background_tasks(deletes)
+        assert completed.is_some()
+        assert (try workers.kv_get_text("KV", k)) == .Ok(.None)
     }
 
     let sent = std.sync.Shared.with_mutex(queue_log) { l => l.messages() }

@@ -74,6 +74,27 @@ describe('queue-fetch Worker on real workerd (Vitest)', () => {
     expect(await env.KV.get('bg-key-1')).toBe('audit-value')
   })
 
+  it('defers deletion of the decoded audit key and refuses an absent namespace', async () => {
+    const key = 'audit/雪 + notes'
+    const url = `https://app/audit/${encodeURIComponent(key)}`
+    await env.KV.put(key, 'old')
+    const ctx = createExecutionContext()
+    const queued = await worker.fetch(new Request(url, { method: 'DELETE' }), env, ctx)
+    expect(queued.status).toBe(202)
+    await waitOnExecutionContext(ctx)
+    expect(await env.KV.get(key)).toBeNull()
+    const waitUntil = vi.fn<(work: Promise<unknown>) => void>()
+    const missing = await worker.fetch(new Request(url, { method: 'DELETE' }), {}, { waitUntil })
+    expect(missing.status).toBe(500)
+    const invalid = await worker.fetch(
+      new Request('https://app/audit/%FF', { method: 'DELETE' }),
+      env,
+      { waitUntil },
+    )
+    expect(invalid.status).toBe(400)
+    expect(waitUntil).not.toHaveBeenCalled()
+  })
+
   it('does not accept a background write without its binding or a working execution context', async () => {
     const waitUntil = vi.fn<(work: Promise<unknown>) => void>()
     const missing = await worker.fetch(auditRequest(), {}, { waitUntil })
