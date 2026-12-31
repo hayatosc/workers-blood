@@ -127,3 +127,243 @@ test "waitUntil reports the first failure across different services" {
         }
     }
 }
+
+@derive(Copy, Eq, Hash, Show)
+enum PendingJob {
+    Write
+    Delete
+    FailFetch
+}
+
+@derive(Copy, Eq, Show)
+enum ContextStep {
+    Schedule(PendingJob)
+    Invalid
+    Drain
+}
+
+@derive(Copy, Eq, Hash, Show)
+enum TaskOutcome {
+    Ok
+    Rejected
+    Failed
+}
+
+@derive(Copy, Eq, Hash, Show)
+struct ContextState {
+    pending: [Option<PendingJob>; 2] = [.None, .None]
+    stored: bool = false
+    outcome: TaskOutcome = .Ok
+}
+
+@derive(Copy)
+struct ContextModel {
+    starved: bool = false
+}
+
+impl verify.Model<ContextState, ContextStep> for ContextModel {
+    fn init(_model: ContextModel, mut out: Vec<ContextState>) {
+        out.push(ContextState {})
+    }
+
+    fn actions(_model: ContextModel, state: ContextState, mut out: Vec<ContextStep>) {
+        if state.pending[1].is_none() {
+            for job in [PendingJob.Write, PendingJob.Delete, PendingJob.FailFetch] {
+                out.push(.Schedule(job))
+            }
+        }
+        out.push(.Invalid)
+        out.push(.Drain)
+    }
+
+    fn step(model: ContextModel, state: ContextState, step: ContextStep) -> Option<ContextState> {
+        let next = state
+        next.outcome = .Ok
+        match step {
+            .Schedule(job) => {
+                let slot = if state.pending[0].is_none() { 0u64 } else { 1u64 }
+                next.pending[slot] = .Some(job)
+            },
+            .Invalid => next.outcome = .Rejected,
+            .Drain => {
+                if model.starved { return .Some(state) }
+                for slot in state.pending {
+                    match slot {
+                        .Some(.Write) => next.stored = true,
+                        .Some(.Delete) => next.stored = false,
+                        .Some(.FailFetch) => next.outcome = .Failed,
+                        .None => (),
+                    }
+                }
+                next.pending = [.None, .None]
+            },
+        }
+        .Some(next)
+    }
+
+    fn check(_model: ContextModel, state: ContextState, mut broken: Vec<verify.FailureId>) {
+        if state.pending[0].is_none() && state.pending[1].is_some() {
+            broken.push(verify.FailureId.invariant("contiguous_tasks", .Custom("contiguous_tasks")))
+        }
+        if state.outcome == .Failed && state.pending[0].is_some() {
+            broken.push(verify.FailureId.invariant("settled_after_failure", .Custom("settled_after_failure")))
+        }
+    }
+}
+
+impl verify.Named<ContextStep> for ContextModel {
+    fn action_name(_model: ContextModel, step: ContextStep) -> str { std.text.show(step) }
+}
+
+@derive(Copy, Eq, Show)
+enum TaskPredicate {
+    Pending
+    Empty
+}
+
+@derive(Copy, Eq, Show)
+enum ContextLaw {
+    Drain
+}
+
+impl verify.Temporal<ContextState, ContextStep, TaskPredicate, ContextLaw> for ContextModel {
+    fn holds(_model: ContextModel, p: TaskPredicate, state: ContextState) -> bool {
+        match p {
+            .Pending => state.pending[0].is_some(),
+            .Empty => state.pending[0].is_none(),
+        }
+    }
+
+    fn law(_model: ContextModel, step: ContextStep) -> Option<ContextLaw> {
+        if step == .Drain { .Some(.Drain) } else { .None }
+    }
+
+    fn properties(_model: ContextModel, mut props: Vec<verify.Property<TaskPredicate>>, mut fair: Vec<verify.Fairness<ContextLaw>>) {
+        props.push(.LeadsTo { trigger: .Pending, response: .Empty })
+        fair.push(.Weak { law: .Drain })
+    }
+}
+
+@derive(Copy, Eq)
+enum ContextFault {
+    None
+    FailFast
+    Reverse
+    DiscardOnRejection
+    HideFailure
+}
+
+struct ContextSut {
+    trace: Vec<ContextStep> = []
+    observed: ContextState = ContextState {}
+    fault: ContextFault = .None
+}
+
+fn run_context_step(step: ContextStep, key: KvKey, log: std.sync.Shared<std.sync.Mutex<MemCtxLog>>, fault: ContextFault) -> TaskOutcome needs { ExecutionContext, Kv, Fetcher } fails { verify.Refused } {
+    if step == .Drain {
+        let tasks = std.sync.Shared.with_mutex(log) { mut state => state.drain() }
+        if fault == .Reverse { tasks.reverse() }
+        if fault == .FailFast && !tasks.is_empty() && tasks[0] is .Fetch { .. } {
+            tasks.truncate(1u64)
+        }
+        run_background_tasks(tasks) catch {
+            FetchError.NetworkError { .. } => return if fault == .HideFailure { .Ok } else { .Failed },
+            _ => fail verify.Refused {},
+        }
+        return .Ok
+    }
+    let task: BackgroundTask = match step {
+        .Schedule(.Write) => .KvPut { binding: "KV", key: key.clone(), value: [1u8], ttl: .None },
+        .Schedule(.Delete) => .KvDelete { binding: "KV", key: key.clone() },
+        .Schedule(.FailFetch) | .Invalid => {
+            let req = Request.new(.Get, "https://example.org/task") catch { _ => fail verify.Refused {} }
+            if step == .Invalid { req.url = "https://example.org:65536/task" }
+            .Fetch { request: req }
+        },
+        .Drain => fail verify.Refused {},
+    }
+    ExecutionContext.wait_until(task) catch {
+        CtxError.InvalidTask { .. } => {
+            if fault == .DiscardOnRejection {
+                let _ = std.sync.Shared.with_mutex(log) { mut state => state.drain() }
+            }
+            return .Rejected
+        }
+    }
+    .Ok
+}
+
+fn replay_context(sut: ContextSut, log: std.sync.Shared<std.sync.Mutex<MemCtxLog>>) -> ContextState needs { ExecutionContext, Kv, Fetcher } fails { verify.Refused } {
+    let key = KvKey.parse("task") catch { _ => fail verify.Refused {} }
+    let result = ContextState {}
+    for step in sut.trace {
+        result.outcome = run_context_step(step, key, log, sut.fault)?
+    }
+    let pending = std.sync.Shared.with_mutex(log) { mut state =>
+        let count = state.pending_count()
+        let tasks = state.drain()
+        assert count == tasks.len() && state.pending_count() == 0
+        tasks
+    }
+    if pending.len() > 2 { fail verify.Refused {} }
+    for i in 0..pending.len() {
+        result.pending[i] = match pending[i] {
+            .KvPut { .. } => .Some(.Write),
+            .KvDelete { .. } => .Some(.Delete),
+            .Fetch { .. } => .Some(.FailFetch),
+        }
+    }
+    result.stored = match (try Kv.get("KV", key)) {
+        .Ok(.Some(value)) if value == [1u8] => true,
+        .Ok(.None) => false,
+        _ => fail verify.Refused {},
+    }
+    result
+}
+
+impl verify.Sut<ContextState, ContextStep> for ContextSut {
+    fn reset(mut sut: ContextSut) {
+        sut.trace.clear()
+        sut.observed = ContextState {}
+    }
+
+    fn apply(mut sut: ContextSut, step: ContextStep) fails { verify.Refused } {
+        sut.trace.push(step)
+        let log = std.sync.Shared.new_mutex<MemCtxLog>(MemCtxLog.new())
+        let result = provide { std.sys.Clock.Test, Kv.Memory, Fetcher.Failing, ExecutionContext.Memory(log) } {
+            try replay_context(sut, log)
+        }
+        std.sync.Shared.release_mutex(move log)
+        sut.observed = result?
+    }
+
+    fn observe(sut: ContextSut) -> ContextState { sut.observed }
+}
+
+test "waitUntil conforms to ordered settlement and eventually clears under fair drains" {
+    let spec = verify.spec<ContextModel, ContextState, ContextStep>(ContextModel {})
+    let space = spec.explore(.{ name: "background_tasks", max_states: .Some(55u64), deadlock: true })
+    assert space.states_len() == 54u64
+    assert space.generated_edges() == 162u64
+    spec.liveness(space, .{ name: "eventual_drain" })
+    let real = ContextSut {}
+    spec.conform(space, mut real, .{ name: "context_memory" })
+    let mutants: Vec<(str, ContextFault)> = [
+        ("cancel_after_error", .FailFast),
+        ("reverse_task_order", .Reverse),
+        ("discard_pending_on_rejection", .DiscardOnRejection),
+        ("hide_background_failure", .HideFailure),
+    ]
+    for (name, fault) in mutants {
+        let mutant = ContextSut { fault }
+        let verdict = spec.try_conform(space, mut mutant, .{ name: name.clone() })
+        verify.breaks(name, verdict, kind: .Some(.ConformDrift)).assert_caught()
+    }
+}
+
+test "waitUntil liveness detects starvation even with repeated drain requests" {
+    let spec = verify.spec<ContextModel, ContextState, ContextStep>(ContextModel { starved: true })
+    let space = spec.explore(.{ name: "starved_tasks", deadlock: true })
+    let verdict = spec.try_liveness(space, .{ name: "starved_drain" })
+    verify.breaks("ignore_drain", verdict, kind: .Some(.Liveness)).assert_caught()
+}
