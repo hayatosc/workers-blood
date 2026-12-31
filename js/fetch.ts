@@ -1,6 +1,8 @@
 import { decodeRequest, decodeWireText, encodeResponse } from './abi.ts'
 import { binding, cancelUnused, isRecord, json, type Invocation } from './invocation.ts'
 
+const encoder = new TextEncoder()
+
 function dispatchLimit(value: unknown): value is number | undefined {
   return (
     value === undefined ||
@@ -49,6 +51,10 @@ function isRateLimiter(
   return isRecord(value) && typeof value.limit === 'function'
 }
 
+function isSecretBinding(value: unknown): value is { get(): Promise<unknown> } {
+  return isRecord(value) && typeof value.get === 'function'
+}
+
 function isFetcher(value: unknown): value is Pick<typeof globalThis, 'fetch'> {
   return (
     (isRecord(value) || typeof value === 'function') &&
@@ -64,6 +70,14 @@ export async function runFetchCall(
   ctx: Invocation,
 ): Promise<Uint8Array> {
   switch (op) {
+    case 'binding.secret': {
+      const secret = binding(ctx.env, args.name)
+      if (!isSecretBinding(secret)) throw new TypeError('Invalid Secrets Store binding')
+      const value = await secret.get()
+      if (typeof value !== 'string' || !value.isWellFormed())
+        throw new TypeError('Invalid Secrets Store result')
+      return encoder.encode(value)
+    }
     case 'binding.limit': {
       const limiter = binding(ctx.env, args.binding)
       const { key, delta } = args

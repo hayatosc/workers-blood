@@ -808,6 +808,7 @@ async function runImagesCall(op, args, ctx) {
 }
 
 // js/fetch.ts
+var encoder3 = new TextEncoder;
 function dispatchLimit(value) {
   return value === undefined || typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 4294967295;
 }
@@ -830,11 +831,23 @@ function isDispatchNamespace(value) {
 function isRateLimiter(value) {
   return isRecord(value) && typeof value.limit === "function";
 }
+function isSecretBinding(value) {
+  return isRecord(value) && typeof value.get === "function";
+}
 function isFetcher(value) {
   return (isRecord(value) || typeof value === "function") && "fetch" in value && typeof value.fetch === "function";
 }
 async function runFetchCall(op, args, body, ctx) {
   switch (op) {
+    case "binding.secret": {
+      const secret = binding(ctx.env, args.name);
+      if (!isSecretBinding(secret))
+        throw new TypeError("Invalid Secrets Store binding");
+      const value = await secret.get();
+      if (typeof value !== "string" || !value.isWellFormed())
+        throw new TypeError("Invalid Secrets Store result");
+      return encoder3.encode(value);
+    }
     case "binding.limit": {
       const limiter = binding(ctx.env, args.binding);
       const { key, delta } = args;
@@ -939,7 +952,7 @@ async function runFetchCall(op, args, body, ctx) {
 // js/kv.ts
 var KV_BULK_MAX_KEYS = 100;
 var KV_METADATA_MAX_BYTES = 1024;
-var encoder3 = new TextEncoder;
+var encoder4 = new TextEncoder;
 function isKvNamespace(value) {
   return isRecord(value) && ["get", "put", "list", "delete"].every((method) => typeof value[method] === "function");
 }
@@ -958,7 +971,7 @@ function cacheOptions(args) {
   return cacheTtl ? { cacheTtl } : {};
 }
 function kvKey(key) {
-  if (typeof key !== "string" || !key || key === "." || key === ".." || encoder3.encode(key).length > 512) {
+  if (typeof key !== "string" || !key || key === "." || key === ".." || encoder4.encode(key).length > 512) {
     throw new TypeError("Invalid KV key");
   }
   return key;
@@ -1252,9 +1265,9 @@ function object(value) {
 function invalid(field) {
   throw new TypeError(`Invalid Vectorize ${field}`);
 }
-var encoder4 = new TextEncoder;
+var encoder5 = new TextEncoder;
 function name(value, field) {
-  if (typeof value !== "string" || field === "id" && !value || encoder4.encode(value).length > 64)
+  if (typeof value !== "string" || field === "id" && !value || encoder5.encode(value).length > 64)
     invalid(field);
   return value;
 }
@@ -1675,7 +1688,7 @@ async function runD1Call(op, args, body, invocation) {
       throw new Error("Unknown D1 operation");
   }
 }
-var encoder5 = new TextEncoder;
+var encoder6 = new TextEncoder;
 
 class WireWriter2 {
   buf;
@@ -1730,7 +1743,7 @@ class WireWriter2 {
     this.pos += bytes.byteLength;
   }
   writeStr(s) {
-    this.writeBytes(encoder5.encode(s));
+    this.writeBytes(encoder6.encode(s));
   }
   finish() {
     return this.buf.subarray(0, this.pos);
@@ -2055,7 +2068,7 @@ var QUEUE_MAX_DELAY_SEC = 86400;
 var QUEUE_BATCH_MAX_MESSAGES = 100;
 var QUEUE_MESSAGE_MAX_BYTES = 128000;
 var QUEUE_BATCH_MAX_BYTES = 256000;
-var encoder6 = new TextEncoder;
+var encoder7 = new TextEncoder;
 
 class WireWriter3 {
   buf;
@@ -2101,7 +2114,7 @@ class WireWriter3 {
     this.pos += bytes.byteLength;
   }
   writeStr(s) {
-    this.writeBytes(encoder6.encode(s));
+    this.writeBytes(encoder7.encode(s));
   }
   finish() {
     return this.buf.subarray(0, this.pos);
@@ -2156,8 +2169,8 @@ function encodeMessageBody(body) {
   if (bytes)
     return bytes;
   if (typeof body === "string")
-    return encoder6.encode(body);
-  return encoder6.encode(JSON.stringify(body ?? null));
+    return encoder7.encode(body);
+  return encoder7.encode(JSON.stringify(body ?? null));
 }
 function encodeQueueBatch(batch, referencesOnly = false) {
   const w = new WireWriter3;
@@ -2433,7 +2446,7 @@ var R2_RES_OK_PART = 6;
 var R2_RES_ERR_PRECONDITION_FAILED = 10;
 var R2_RES_ERR_UPLOAD_NOT_FOUND = 11;
 var R2_RES_ERR_HOST = 12;
-var encoder7 = new TextEncoder;
+var encoder8 = new TextEncoder;
 
 class WireWriter4 {
   buf;
@@ -2483,7 +2496,7 @@ class WireWriter4 {
     this.pos += bytes.byteLength;
   }
   writeStr(s) {
-    this.writeBytes(encoder7.encode(s));
+    this.writeBytes(encoder8.encode(s));
   }
   writeOptStr(s) {
     if (s === null || s === undefined) {
@@ -2948,7 +2961,7 @@ function listOptions(options) {
   };
 }
 function objectKey(key) {
-  if (typeof key !== "string" || !key || encoder7.encode(key).length > 1024)
+  if (typeof key !== "string" || !key || encoder8.encode(key).length > 1024)
     throw new TypeError("Invalid R2 key");
   return key;
 }
@@ -3078,7 +3091,7 @@ async function runR2Call(op, args, body, ctx) {
 }
 
 // js/analytics.ts
-var encoder8 = new TextEncoder;
+var encoder9 = new TextEncoder;
 function isDataset(value) {
   return isRecord(value) && typeof value.writeDataPoint === "function";
 }
@@ -3098,7 +3111,7 @@ async function runAnalyticsCall(op, args, ctx) {
     if (!isDataset(target) || !isRecord(point))
       throw new TypeError("Invalid Analytics Engine dataset or point");
     const { index, blobs, doubles } = point;
-    if (index !== null && (typeof index !== "string" || encoder8.encode(index).length > 96))
+    if (index !== null && (typeof index !== "string" || encoder9.encode(index).length > 96))
       throw new TypeError("Invalid Analytics Engine index");
     if (!Array.isArray(blobs) || blobs.length > 20 || !Array.isArray(doubles) || doubles.length > 20)
       throw new TypeError("Invalid Analytics Engine columns");
@@ -3108,7 +3121,7 @@ async function runAnalyticsCall(op, args, ctx) {
         return null;
       if (typeof blob !== "string")
         throw new TypeError("Invalid Analytics Engine blob");
-      total += encoder8.encode(blob).length;
+      total += encoder9.encode(blob).length;
       return blob;
     });
     if (total > 16384)
@@ -3176,7 +3189,7 @@ function formatTrap(exports, err) {
 }
 
 // js/websocket.ts
-var encoder9 = new TextEncoder;
+var encoder10 = new TextEncoder;
 var maxPendingBytes = 32 * 1024 * 1024;
 var maxPendingMessages = 128;
 function frame(tag, body) {
@@ -3208,7 +3221,7 @@ class WebSocketConnection {
         this.stop(1003, "Unsupported message");
         return;
       }
-      const bytes = typeof data === "string" ? encoder9.encode(data) : new Uint8Array(data);
+      const bytes = typeof data === "string" ? encoder10.encode(data) : new Uint8Array(data);
       if (this.pendingCount >= maxPendingMessages || this.pendingBytes + bytes.length > maxPendingBytes) {
         this.stop(1013, "Message backlog exceeded");
         return;
@@ -3367,7 +3380,7 @@ function getR2Bucket(env, name) {
 function suspending(fn) {
   return new WebAssembly.Suspending(fn);
 }
-var encoder10 = new TextEncoder;
+var encoder11 = new TextEncoder;
 function readBytes(exports, ptr, len) {
   const p = ptr >>> 0;
   const n = len >>> 0;
@@ -3608,7 +3621,7 @@ function createImports(wasmModule, invocation, ctx, background, producer, getExp
         const val = env ? env[key] : undefined;
         if (typeof val !== "string")
           return -1;
-        return sendResult(outPtr, outLen, encoder10.encode(val));
+        return sendResult(outPtr, outLen, encoder11.encode(val));
       },
       wb_kv_get: suspending(async (nsPtr, nsLen, keyPtr, keyLen, outPtr, outLen) => {
         const exports = requireExports(getExports);
@@ -3656,7 +3669,7 @@ function createImports(wasmModule, invocation, ctx, background, producer, getExp
         const res = await ns.list(prefix ? { prefix } : undefined);
         const names = (res?.keys ?? []).map((k) => k.name).join(`
 `);
-        return writeOut(requireExports(getExports), outPtr, outLen, encoder10.encode(names));
+        return writeOut(requireExports(getExports), outPtr, outLen, encoder11.encode(names));
       }),
       wb_d1_run: suspending(async (nsPtr, nsLen, reqPtr, reqLen, outPtr, outLen) => {
         const exports = requireExports(getExports);

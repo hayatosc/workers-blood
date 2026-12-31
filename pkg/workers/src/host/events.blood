@@ -127,8 +127,24 @@ struct BindingName {
     name: str
 }
 
+fn binding_name(name: str) -> str {
+    std.json.encode(BindingName { name: name.clone() })
+}
+
+fn decode_secret(move bytes: Vec<u8>) -> std.Redacted<str> fails { CallError } {
+    let value = std.bytes.Bytes.into_str(std.bytes.Bytes.from_vec(move bytes)) catch {
+        std.Malformed { .. } => fail .BadWire,
+    }
+    std.Redacted.new(move value)
+}
+
+pub fn get_secret(name: str) -> std.Redacted<str> needs { Host } fails { CallError } {
+    let bytes = call("binding.secret", binding_name(name), [])?
+    decode_secret(move bytes)?
+}
+
 pub fn get_binding(name: str) -> JsValue needs { Host } fails { CallError } {
-    call_json<JsValue>("binding.get", std.json.encode(BindingName { name: name.clone() }), [])?
+    call_json<JsValue>("binding.get", binding_name(name), [])?
 }
 
 pub fn JsValue.from_json<T: std.Json>(value: T) -> JsValue needs { Host } fails { CallError } {

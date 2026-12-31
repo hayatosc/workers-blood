@@ -76,6 +76,8 @@ For [incoming email](https://developers.cloudflare.com/email-service/api/route-e
 
 ## Storage
 
+Use `workers.host.get_secret(name)` with a [Secrets Store binding](https://developers.cloudflare.com/secrets-store/integrations/workers/). It calls `get()` on each read and returns `std.Redacted<str>`. Compare with `eq_str` or explicitly borrow the value with `expose()`. Formatting and JSON serialization redact the wrapper. An absent binding fails with `CallError.MissingBinding`. A failed lookup never falls back to a plain environment variable.
+
 ### KV
 
 Use `workers.KvKey.from_path` for a URL-encoded path suffix. It decodes once, preserving literal `+`, then checks the decoded key (1–512 UTF-8 bytes, excluding `.` and `..`). Use `workers.KvKey.parse` for an already decoded key. `workers.KvTtl` is at least 60 seconds. `KvHost` supplies both `workers.Kv` and `workers.KvNamespace`. Use `KvNamespace.list` with an opaque cursor for pagination. Use `workers.KvCacheTtl.check` for read TTLs: zero selects the platform default; an explicit TTL must be at least 30 seconds. TTLs and absolute expiration timestamps must fit a JavaScript safe integer. Use Unix seconds, not milliseconds, for `expiration`. Set it at least 60 seconds in the future; `expiration_ttl` takes precedence.

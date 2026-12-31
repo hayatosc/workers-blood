@@ -1,5 +1,27 @@
 namespace workers.host
 
+@budget(max_heap_allocs: 0)
+fn receive_secret(move bytes: Vec<u8>) -> std.Redacted<str> fails { CallError } {
+    decode_secret(move bytes)?
+}
+
+test "Secrets Store preserves UTF-8 and redacts both text and JSON output" (seed: u64) {
+    verify.property(seed: seed ^ 522u64, trials: 140) { mut t =>
+        let value = t.utf8(96)
+        let bytes = std.bytes.of_str(value)
+        let .Ok(secret) = (try receive_secret(move bytes)) else { return false }
+        secret.expose() == value &&
+            std.text.show(secret) == "<REDACTED>" &&
+            std.json.encode(secret) == r#""<REDACTED>""#
+    }
+    let large = std.text.repeat("雪", 4096u64)
+    let bytes = std.bytes.of_str(large)
+    let secret = receive_secret(move bytes)?
+    assert secret.expose() == large
+    let invalid: Vec<u8> = [0xf0, 0x9f]
+    assert (try receive_secret(move invalid)).err() == .Some(CallError.BadWire)
+}
+
 @derive(std.Json, Eq)
 struct RouteParams {
     user: str

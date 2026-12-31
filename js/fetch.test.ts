@@ -6,6 +6,40 @@ import { binding, Invocation, json, MissingBinding, Streams } from './invocation
 const empty = new Uint8Array()
 
 describe('invocation resources', () => {
+  it('reads the current secret without caching, JSON quoting or saving a JS handle', async () => {
+    const get = vi
+      .fn<() => Promise<string>>()
+      .mockResolvedValueOnce('\uFEFF雪\u0000"'.repeat(1024))
+      .mockResolvedValueOnce('')
+      .mockResolvedValueOnce('rotated')
+    const ctx = new Invocation({ ACCESS: { get } })
+    const read = () => runFetchCall('binding.secret', { name: 'ACCESS' }, empty, ctx)
+    const encoder = new TextEncoder()
+    expect(await read()).toEqual(encoder.encode('\uFEFF雪\u0000"'.repeat(1024)))
+    expect(await read()).toEqual(empty)
+    expect(await read()).toEqual(encoder.encode('rotated'))
+    expect(get).toHaveBeenCalledTimes(3)
+    expect(ctx.save('next')).toEqual({ id: 1 })
+  })
+
+  it('rejects unavailable, failed and malformed Secrets Store reads without a text fallback', async () => {
+    const get = vi
+      .fn<() => Promise<unknown>>()
+      .mockRejectedValueOnce(new Error('not provisioned'))
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ value: 'not text' })
+      .mockResolvedValueOnce('\ud800')
+    const ctx = new Invocation({ PLAIN: 'value', SECRET: { get } })
+    const read = (name: string) => runFetchCall('binding.secret', { name }, empty, ctx)
+    await expect(read('MISSING')).rejects.toThrow(MissingBinding)
+    await expect(read('PLAIN')).rejects.toThrow('Invalid Secrets Store binding')
+    await expect(read('SECRET')).rejects.toThrow('not provisioned')
+    await expect(read('SECRET')).rejects.toThrow('Invalid Secrets Store result')
+    await expect(read('SECRET')).rejects.toThrow('Invalid Secrets Store result')
+    await expect(read('SECRET')).rejects.toThrow('Invalid Secrets Store result')
+    expect(get).toHaveBeenCalledTimes(4)
+  })
+
   it('uses the same binding value it checked', () => {
     const read = vi.fn<() => string | undefined>().mockReturnValueOnce('first')
     const env = {
