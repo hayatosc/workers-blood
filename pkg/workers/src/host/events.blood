@@ -10,6 +10,10 @@ pub fn ScheduledEvent.decode(bytes: [u8]) -> ScheduledEvent fails { CallError } 
     decode_task<ScheduledEvent>(bytes)?
 }
 
+pub fn ScheduledEvent.no_retry(_event: ScheduledEvent) needs { Host } fails { CallError } {
+    let _ = call("scheduled.noRetry", "{}", [])?
+}
+
 pub fn fail_event(reason: str) needs { Host } {
     Host.fail_event(std.bytes.of_str(reason))
 }

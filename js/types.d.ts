@@ -84,6 +84,11 @@ declare module 'cloudflare:test' {
     explicitAcks: string[]
     retryMessages: Array<{ msgId: string }>
   }
+  export function createScheduledController(options: { cron: string; scheduledTime: number }): {
+    cron: string
+    scheduledTime: number
+    noRetry(): void
+  }
   export function createExecutionContext(): TestExecutionContext
   export function waitOnExecutionContext(ctx: TestExecutionContext): Promise<void>
   export function createMessageBatch(

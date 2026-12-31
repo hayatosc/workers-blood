@@ -108,6 +108,7 @@ export class Invocation {
   readonly env: Record<string, unknown>
   readonly streams = new Streams()
   readonly values = new Map<number, unknown>()
+  noRetry?: () => void
   sockets?: Sockets
   batch?: QueueBatchLike
   queueHandled = false

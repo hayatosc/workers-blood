@@ -38,6 +38,7 @@ export interface ExecutionContextLike {
 export interface ScheduledEventLike {
   cron: string
   scheduledTime: number
+  noRetry?(): void
 }
 
 export interface WorkerHandler {
@@ -236,6 +237,10 @@ function createImports(
         return invocation.streams.run(op, args.id)
     }
     switch (op) {
+      case 'scheduled.noRetry':
+        if (!invocation.noRetry) throw new Error('Missing scheduled controller')
+        invocation.noRetry()
+        break
       case 'context.pass':
         if (!ctx?.passThroughOnException || !invocation.request)
           throw new Error('Missing fetch context')
@@ -640,9 +645,11 @@ export function createWorker(wasmModule: WebAssembly.Module): ScheduledWorkerHan
         typeof event.cron !== 'string'
       )
         throw new TypeError('Invalid scheduled event')
+      const invocation = new Invocation(env)
+      invocation.noRetry = event.noRetry?.bind(event)
       await runWithBytes(
         wasmModule,
-        new Invocation(env),
+        invocation,
         ctx,
         'wb_handle_scheduled',
         json({ cron: event.cron, scheduled_time_ms: event.scheduledTime }),

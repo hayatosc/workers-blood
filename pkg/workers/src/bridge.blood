@@ -326,6 +326,7 @@ class Invocation {
   env;
   streams = new Streams;
   values = new Map;
+  noRetry;
   sockets;
   batch;
   queueHandled = false;
@@ -2228,6 +2229,11 @@ function createImports(wasmModule, invocation, ctx, background, producer, getExp
         return invocation.streams.run(op, args.id);
     }
     switch (op) {
+      case "scheduled.noRetry":
+        if (!invocation.noRetry)
+          throw new Error("Missing scheduled controller");
+        invocation.noRetry();
+        break;
       case "context.pass":
         if (!ctx?.passThroughOnException || !invocation.request)
           throw new Error("Missing fetch context");
@@ -2525,7 +2531,9 @@ function createWorker(wasmModule) {
     async scheduled(event, env, ctx) {
       if (!Number.isSafeInteger(event.scheduledTime) || event.scheduledTime < 0 || typeof event.cron !== "string")
         throw new TypeError("Invalid scheduled event");
-      await runWithBytes(wasmModule, new Invocation(env), ctx, "wb_handle_scheduled", json({ cron: event.cron, scheduled_time_ms: event.scheduledTime }));
+      const invocation = new Invocation(env);
+      invocation.noRetry = event.noRetry?.bind(event);
+      await runWithBytes(wasmModule, invocation, ctx, "wb_handle_scheduled", json({ cron: event.cron, scheduled_time_ms: event.scheduledTime }));
     },
     async fetch(request, env, ctx) {
       let reqBytes;

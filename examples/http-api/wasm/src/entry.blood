@@ -206,6 +206,9 @@ fn record(key: str, value: Vec<u8>) needs { workers.host.Host, workers.Kv } {
 }
 
 fn scheduled(event: workers.host.ScheduledEvent) needs { workers.host.Host, workers.Kv } {
+    if event.cron == "0 0 * * *" {
+        event.no_retry() catch { e => workers.host.fail_event("noRetry failed: $e") }
+    }
     record("last-cron", std.bytes.of_str(std.json.encode(event)))
 }
 

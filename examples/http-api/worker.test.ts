@@ -1,4 +1,8 @@
-import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test'
+import {
+  createExecutionContext,
+  createScheduledController,
+  waitOnExecutionContext,
+} from 'cloudflare:test'
 import { env, exports } from 'cloudflare:workers'
 import worker from './worker.ts'
 import { describe, expect, it, vi } from 'vitest'
@@ -12,6 +16,15 @@ describe('http-api (@derive(http.Api)) Worker on workerd (Vitest)', () => {
   it('reports invalid TCP addresses as host failures', async () => {
     const req = new Request('https://app/socket')
     expect((await worker.fetch(req, { ECHO_ADDRESS: 'invalid' })).status).toBe(500)
+  })
+
+  it('forwards noRetry to the active scheduled controller before a task fails', async () => {
+    const options = { cron: '0 0 * * *', scheduledTime: 1740000000123 }
+    const controller = createScheduledController(options)
+    const noRetry = vi.spyOn(controller, 'noRetry')
+    await expect(worker.scheduled(controller, {})).rejects.toThrow('record failed')
+    expect(noRetry).toHaveBeenCalledOnce()
+    await expect(worker.scheduled(options, env)).rejects.toThrow('noRetry failed')
   })
 
   it('dispatches scheduled events and surfaces failures', async () => {
