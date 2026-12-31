@@ -303,7 +303,38 @@ fn image_response(req: workers.Request) -> workers.host.StreamingResponse needs 
     buffered(workers.Response.json(workers.status_ok(), images.info(body)?))
 }
 
+@derive(std.Json)
+struct PageParams {
+    user: Option<str> = .None
+    path: Option<Vec<str>> = .None
+}
+
+@derive(std.Json)
+struct PageInfo {
+    route: workers.host.PagesRoute<PageParams>
+    locale: Option<str>
+}
+
+fn pages(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError } {
+    if req.path == "/pages/next" {
+        let next = workers.host.FetchClient.pages_next()?
+        return next.stream(req, workers.host.request_body()?)?
+    }
+    if req.method != .Get && req.method != .Head { return buffered(workers.Response.method_not_allowed()) }
+    let route = workers.host.pages_route<PageParams>()?
+    let locale = workers.host.pages_data<str>("locale")?
+    buffered(workers.Response.json(workers.status_ok(), PageInfo { route, locale }))
+}
+
 fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs { workers.Env, workers.Kv, workers.Cache, workers.host.Host } {
+    if req.path.starts_with("/pages/") {
+        let response = pages(req) catch {
+            workers.host.CallError.MissingBinding => buffered(workers.Response.not_found("missing Pages context")),
+            err => buffered(workers.Response.internal_error("Pages error: $err")),
+        }
+        response.finish(move token)
+        return
+    }
     if req.path == "/images/info" || req.path == "/images/resize" {
         let response = image_response(req) catch {
             workers.host.ImagesError { code } => buffered(workers.Response.text(422u16, "Images error $code")),

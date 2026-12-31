@@ -5,6 +5,8 @@ import {
 } from 'cloudflare:test'
 import { env, exports } from 'cloudflare:workers'
 import worker from './worker.ts'
+import mod from './dist/app.wasm'
+import { createPagesFunction } from '../../js/worker.ts'
 import { upgradeWebSocket } from '../../js/websocket.ts'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -36,6 +38,89 @@ const workflowRequest = (binding: unknown, query: string, method = 'POST') =>
 const gif = Uint8Array.from(atob('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='), (c) =>
   c.charCodeAt(0),
 )
+
+describe('Pages Functions through Blood on workerd', () => {
+  const onRequest = createPagesFunction(mod)
+  const context = {
+    env,
+    functionPath: '/pages/tea/a/b',
+    params: { user: 'tea', path: ['a', 'b'] },
+    next() {
+      throw new Error('Unexpected next call')
+    },
+  }
+
+  it('projects route parameters and reads just the requested middleware field', async () => {
+    const data = {
+      locale: 'ja-JP',
+      get unused() {
+        throw new Error('Unexpected field access')
+      },
+    }
+    const request = new Request('https://app/pages/tea/a/b?q=1')
+    const response = await onRequest({ ...context, request, data })
+    expect(await response.json()).toEqual({
+      route: { function_path: context.functionPath, params: context.params },
+      locale: 'ja-JP',
+    })
+    const absent = await onRequest({ ...context, request, params: { path: ['雪'] } })
+    expect(await absent.json()).toMatchObject({ route: { params: { path: ['雪'] } }, locale: null })
+    const mismatch = await onRequest({ ...context, request, params: { path: 'a/b' } })
+    expect(mismatch.status).toBe(500)
+    expect(await mismatch.text()).toContain('BadWire')
+  })
+
+  it('forwards headers, query and a binary upload once to the next function', async () => {
+    const bytes = new Uint8Array(65537).fill(255)
+    bytes[4096] = 0
+    const request = new Request('https://app/pages/next?part=1&part=2', {
+      method: 'POST',
+      headers: { 'x-file': 'a.bin' },
+      body: bytes,
+    })
+    const next = vi.fn<(req: Request) => Promise<Response>>((req) =>
+      Promise.resolve(new Response(req.body, { status: 201, headers: { 'x-next': 'true' } })),
+    )
+    const response = await onRequest({ ...context, request, next })
+    expect(response.status).toBe(201)
+    expect(response.headers.get('x-next')).toBe('true')
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes)
+    expect(next).toHaveBeenCalledOnce()
+    const forwarded = next.mock.calls[0]?.[0]
+    expect(forwarded?.method).toBe('POST')
+    expect(forwarded?.url).toBe(request.url)
+    expect(forwarded?.headers.get('x-file')).toBe('a.bin')
+  })
+
+  it('uses the Pages context for task registration and pass-through', async () => {
+    const ctx = createExecutionContext()
+    const waitUntil = vi.fn<(task: Promise<unknown>) => void>((task) => ctx.waitUntil(task))
+    const queued = await onRequest({ ...context, request: taskRequest('pages'), waitUntil })
+    expect(queued.status).toBe(200)
+    expect(waitUntil).toHaveBeenCalledOnce()
+    await waitOnExecutionContext(ctx)
+    expect(await env.KV.get('last-task')).toBe('pages')
+    const passThroughOnException = vi.fn<() => void>()
+    const request = new Request('https://app/pass')
+    await expect(onRequest({ ...context, request, passThroughOnException })).rejects.toThrow(
+      'delegate to origin',
+    )
+    expect(passThroughOnException).toHaveBeenCalledOnce()
+  })
+
+  it('reports missing Pages bindings and downstream failures without falling back to fetch', async () => {
+    expect((await call('/pages/next')).status).toBe(404)
+    expect((await call('/pages/tea/a/b')).status).toBe(404)
+    const next = vi.fn<() => Promise<Response>>().mockRejectedValue(new Error('failed'))
+    const failed = await onRequest({
+      ...context,
+      request: new Request('https://app/pages/next'),
+      next,
+    })
+    expect(failed.status).toBe(500)
+    expect(next).toHaveBeenCalledOnce()
+  })
+})
 
 describe('Images through Blood on workerd', () => {
   it('reads raster metadata and distinguishes SVG with the local binding', async () => {

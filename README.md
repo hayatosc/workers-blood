@@ -99,6 +99,8 @@ Point `entrypoint` in `cloudflare.config.ts` at `./dist/worker.mjs`. If you need
 
 For [Pages Functions](https://developers.cloudflare.com/pages/functions/module-support/), write `workers.pages_function_js("../dist/app.wasm")` to `functions/[[path]].js`. It exports `onRequest` and passes the request, bindings and execution context to the same Wasm handler. The Wasm import path is relative to the generated file.
 
+The [http-api tests](examples/http-api/worker.test.ts) supply a simulated Pages context on `workerd`. `GET /pages/tea/a/b` reads route parameters and the middleware's `locale` field. `/pages/next` forwards the request to the next Function or the asset server. Both routes return `404` outside Pages.
+
 ## Programming model
 
 - **Portable handlers** declare effects such as `needs { workers.Kv, workers.Cache }`. Provide `workers.host.KvHost` and `workers.host.CacheHost` with `workers.host.Host` on Workers. Use the corresponding `Memory` layers in native tests. For `sql.Db`, use `workers.d1.Live` on Workers and `sql.sqlite.Memory` in native tests.
