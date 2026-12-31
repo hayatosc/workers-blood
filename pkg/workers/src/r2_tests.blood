@@ -69,6 +69,79 @@ test "failed multipart completion consumes the upload without replacing the obje
     }
 }
 
+fn draw_completion_parts(mut t: std.Tape) -> Vec<R2UploadedPart> {
+    t.vec<R2UploadedPart>(8) { mut t =>
+        let part_number = match t.pick(12) {
+            0 => 0u16,
+            1 => 10_000u16,
+            2 => 10_001u16,
+            3 => t.uint_span(1, 65_535).to_u16(),
+            _ => t.uint_span(1, 4).to_u16(),
+        }
+        let etag = if t.pick(5) == 0 { "" } else { "etag" }
+        R2UploadedPart { part_number, etag }
+    }
+}
+
+fn completion_matches_spec(parts: Vec<R2UploadedPart>) -> bool {
+    if parts.is_empty() { return false }
+    for i in 0..parts.len() {
+        let number = parts[i].part_number
+        if number == 0 || number > 10_000 || parts[i].etag.is_empty() { return false }
+        for j in 0..i {
+            if parts[j].part_number >= number { return false }
+        }
+    }
+    true
+}
+
+test "R2 completion validation agrees with all ordered pairs of selected parts" (seed: u64) {
+    verify.compare<Vec<R2UploadedPart>, bool>(
+        .{ name: "r2_completion", seed: seed ^ 610u64, trials: 240 },
+        draw_completion_parts,
+        { parts => (try validate_multipart_parts(parts.view_of())).is_ok() },
+        completion_matches_spec,
+    )
+}
+
+@derive(Copy, Eq)
+enum CompletionFault {
+    MergeDuplicates
+    ForbidGaps
+    IgnoreMissingEtag
+}
+
+fn faulty_completion(parts: Vec<R2UploadedPart>, fault: CompletionFault) -> bool {
+    let selected: Vec<R2UploadedPart> = []
+    for i in 0..parts.len() {
+        if i > 0 {
+            let previous = parts[i - 1].part_number.to_u64()
+            let current = parts[i].part_number.to_u64()
+            if fault == .MergeDuplicates && current == previous { continue }
+            if fault == .ForbidGaps && current > previous + 1 { return false }
+        }
+        let etag = if fault == .IgnoreMissingEtag { "fallback" } else { parts[i].etag.clone() }
+        selected.push(R2UploadedPart { part_number: parts[i].part_number, etag })
+    }
+    (try validate_multipart_parts(selected.view_of())).is_ok()
+}
+
+test "R2 completion checks catch merged duplicates, prohibited gaps and ignored ETags" {
+    for (fault, name) in [
+        (CompletionFault.MergeDuplicates, "merge_duplicate_parts"),
+        (.ForbidGaps, "require_consecutive_parts"),
+        (.IgnoreMissingEtag, "ignore_missing_etag"),
+    ] {
+        let result = verify.check_compare<Vec<R2UploadedPart>, bool>(
+            .{ name: name.clone(), seed: 610, trials: 240 },
+            draw_completion_parts,
+            { parts => faulty_completion(parts, fault) },
+            completion_matches_spec,
+        )
+        verify.breaks(name, result, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
 test "R2 non-final parts share one size of at least five MiB" (seed: u64) {
     verify.property(seed: seed ^ 606u64, trials: 180) { mut t =>
         let first = match t.pick(4) {
