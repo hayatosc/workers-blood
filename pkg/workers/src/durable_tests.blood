@@ -38,6 +38,68 @@ test "DurableStorage isolates instances and keeps distinct UTF-8 keys" {
     }
 }
 
+@derive(std.Json, Eq)
+struct StoredJob {
+    number: u64
+    title: str
+}
+
+@budget(max_heap_allocs: 1)
+fn read_stored_text() -> Option<str> needs { DurableStorage } fails { DurableStorageError, std.Malformed } {
+    durable_get_text("job")?
+}
+
+test "DurableStorage text and JSON keep missing keys distinct from empty text and JSON null" {
+    provide { DurableStorage.Memory } {
+        assert read_stored_text()?.is_none()
+        assert durable_get_json<Option<str>>("job")?.is_none()
+        durable_put_text("job", "")?
+        assert read_stored_text()? == .Some("")
+        durable_put_json<Option<str>>("job", .None)?
+        assert read_stored_text()? == .Some("null")
+        assert durable_get_json<Option<str>>("job")? == .Some(.None)
+        let text = std.text.repeat("茶\"\\", 8_192u64)
+        durable_put_text("job", text)?
+        assert read_stored_text()? == .Some(text)
+    }
+}
+
+test "DurableStorage reports malformed UTF-8 separately from JSON schema mismatches" {
+    provide { DurableStorage.Memory } {
+        DurableStorage.put("job", [123u8, 34u8, 255u8])?
+        let malformed = false
+        let _ = durable_get_json<StoredJob>("job") catch {
+            std.Malformed { at } => { malformed = at == 2; .None },
+            e => fail e,
+        }
+        assert malformed
+        durable_put_json<str>("job", "123")?
+        let mismatch = false
+        let _ = durable_get_json<u64>("job") catch {
+            std.json.Bad { .. } => { mismatch = true; .None },
+            e => fail e,
+        }
+        assert mismatch
+    }
+}
+
+test "DurableStorage typed values preserve UTF-8 and 64-bit integers as bytes" (seed: u64) {
+    verify.property(seed: seed ^ 723u64, trials: 120) { mut t =>
+        let number = match t.pick(4) {
+            0 => std.u64.MAX,
+            1 => 9_007_199_254_740_993u64,
+            _ => t.uint_span(0, 1_000_000),
+        }
+        let job = StoredJob { number, title: t.utf8(128) }
+        provide { DurableStorage.Memory } {
+            if (try durable_put_json<StoredJob>("job", job)).is_err() { return false }
+            let loaded: Option<Option<StoredJob>> = try durable_get_json<StoredJob>("job")
+            let raw: Option<Option<str>> = try durable_get_text("job")
+            raw == .Some(.Some(std.json.encode(job))) && loaded == .Some(.Some(job))
+        }
+    }
+}
+
 @derive(Copy, Eq, Hash, Show)
 enum StoredValue {
     Missing

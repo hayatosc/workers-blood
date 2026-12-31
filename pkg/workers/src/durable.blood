@@ -14,6 +14,25 @@ pub service DurableStorage {
     fn compare_exchange(key: str, expected: Option<Vec<u8>>, replacement: Option<Vec<u8>>) -> bool fails { DurableStorageError }
 }
 
+pub fn durable_get_text(key: str) -> Option<str> needs { DurableStorage } fails { DurableStorageError, std.Malformed } {
+    let .Some(bytes) = DurableStorage.get(key)? else { return .None }
+    .Some(std.bytes.Bytes.into_str(std.bytes.Bytes.from_vec(move bytes))?)
+}
+
+pub fn durable_put_text(key: str, text: str) needs { DurableStorage } fails { DurableStorageError } {
+    DurableStorage.put(key, std.bytes.of_str(text))?
+}
+
+pub fn durable_get_json<T: std.Json>(key: str) -> Option<T> needs { DurableStorage } fails { DurableStorageError, std.Malformed, std.json.Bad } {
+    let .Some(text) = durable_get_text(key)? else { return .None }
+    .Some(std.json.decode<T>(text)?)
+}
+
+pub fn durable_put_json<T: std.Json>(key: str, value: T) needs { DurableStorage } fails { DurableStorageError } {
+    let encoded = std.text.into_bytes(std.json.encode<T>(value))
+    DurableStorage.put(key, std.bytes.Bytes.into_vec(move encoded))?
+}
+
 fn durable_value_matches(store: Map<str, Vec<u8>>, key: str, expected: Option<Vec<u8>>) -> bool {
     let .Some(actual) = store.get_view_str(key) else { return expected.is_none() }
     let .Some(value) = expected else { return false }
