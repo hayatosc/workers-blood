@@ -67,3 +67,205 @@ test "batch delete validates all IDs first and preserves positions for absent ro
         assert sql"SELECT id, title, done FROM todos".query_as<Todo>()?.is_empty()
     }
 }
+
+@derive(Copy, Eq, Hash, Show)
+struct TodoState {
+    done: [Option<i64>; 2] = [.Some(0), .Some(0)]
+    valid: bool = true
+}
+
+@derive(Copy, Eq, Show)
+enum TodoAction {
+    List
+    Finish(u64)
+    Delete(u64)
+    DeleteBoth(u64)
+    InvalidBatch(u64)
+}
+
+@derive(Copy)
+struct TodoModel {}
+
+impl verify.Model<TodoState, TodoAction> for TodoModel {
+    fn init(_m: TodoModel, mut out: Vec<TodoState>) {
+        out.push(TodoState {})
+    }
+
+    fn actions(_m: TodoModel, _s: TodoState, mut out: Vec<TodoAction>) {
+        out.push(.List)
+        for i in 0u64..2u64 {
+            out.push(.Finish(i))
+            out.push(.Delete(i))
+            out.push(.DeleteBoth(i))
+            out.push(.InvalidBatch(i))
+        }
+    }
+
+    fn step(_m: TodoModel, s: TodoState, a: TodoAction) -> Option<TodoState> {
+        let next = s
+        match a {
+            .Finish(i) if s.done[i].is_some() => { next.done[i] = .Some(1) }
+            .Delete(i) => { next.done[i] = .None }
+            .DeleteBoth(_) => { next.done = [.None, .None] }
+            _ => (),
+        }
+        .Some(next)
+    }
+}
+
+impl verify.Named<TodoAction> for TodoModel {
+    fn action_name(_m: TodoModel, a: TodoAction) -> str { std.text.show(a) }
+}
+
+fn expected_todo(s: TodoState, i: u64) -> Option<Todo> {
+    let .Some(done) = s.done[i] else { return .None }
+    .Some(Todo { id: i.to_i64() + 1, title: if i == 0 { "first" } else { "second" }, done })
+}
+
+fn expected_todos(s: TodoState) -> Vec<Todo> {
+    let rows: Vec<Todo> = []
+    for i in 0u64..2u64 {
+        if expected_todo(s, i) is .Some(todo) { rows.push(todo.clone()) }
+    }
+    rows
+}
+
+fn project_todos(rows: Vec<Todo>) -> TodoState {
+    let s = TodoState { done: [.None, .None] }
+    for row in rows {
+        if row.id == 1 { s.done[0] = .Some(row.done) }
+        if row.id == 2 { s.done[1] = .Some(row.done) }
+    }
+    s.valid = rows == expected_todos(s)
+    s
+}
+
+@derive(Copy)
+enum TodoMutation {
+    None
+    WrongId
+    DeleteBeforeValidation
+    ReverseResults
+    HideMiss
+}
+
+struct TodoObservation {
+    before: Vec<Todo>
+    action: TodoAction
+    after: Vec<Todo>
+    response: workers.Response
+}
+
+struct TodoSut {
+    observations: Vec<TodoObservation>
+    rows: Vec<Todo> = []
+    last: Option<workers.Response> = .None
+    mutation: TodoMutation = .None
+}
+
+impl verify.Snapshot<Vec<Todo>> for TodoSut {
+    fn save(sut: TodoSut) -> Vec<Todo> { sut.rows.clone() }
+
+    fn restore(mut sut: TodoSut, move rows: Vec<Todo>) {
+        sut.rows = move rows
+        sut.last = .None
+    }
+}
+
+fn run_todo_action(a: TodoAction) -> workers.Response needs { sql.Db } fails { workers.FetchError } {
+    let req = match a {
+        .List => make_req(.Get, "/todos", ""),
+        .Finish(i) => make_req(.Post, "/todos/${1u64 + i}/done", ""),
+        .Delete(i) => make_req(.Delete, "/todos/${1u64 + i}", ""),
+        .DeleteBoth(i) => workers.Request.new(.Delete, "https://example.com/todos/batch?id=${1u64 + i}&id=${2u64 - i}&id=${1u64 + i}")?,
+        .InvalidBatch(i) => workers.Request.new(.Delete, "https://example.com/todos/batch?id=${1u64 + i}&id=0")?,
+    }
+    handle(req)
+}
+
+impl verify.Sut<Vec<Todo>, TodoAction> for TodoSut {
+    fn reset(mut sut: TodoSut) {
+        sut.rows = expected_todos(TodoState {})
+        sut.last = .None
+    }
+
+    fn apply(mut sut: TodoSut, a: TodoAction) fails { verify.Refused } {
+        let action: TodoAction = match (sut.mutation, a) {
+            (.WrongId, .Finish(i)) => .Finish(1u64 - i),
+            (.DeleteBeforeValidation, .InvalidBatch(i)) => .Delete(i),
+            (.ReverseResults, .DeleteBoth(i)) => .DeleteBoth(1u64 - i),
+            _ => a,
+        }
+        for step in sut.observations {
+            if step.before != sut.rows || step.action != action { continue }
+            sut.rows = step.after.clone()
+            sut.last = if sut.mutation is .HideMiss && step.response.status == 404u16 {
+                .Some(workers.Response.no_content())
+            } else {
+                .Some(step.response.clone())
+            }
+            return
+        }
+        fail verify.Refused {}
+    }
+
+    fn observe(sut: TodoSut) -> Vec<Todo> { sut.rows.clone() }
+}
+
+fn todo_reply_matches(s: TodoState, a: TodoAction, sut: TodoSut) -> bool {
+    let .Some(response) = sut.last else { return false }
+    match a {
+        .List => {
+            let .Ok(list) = (try std.json.decode_bytes<TodoList>(response.body.view_of())) else { return false }
+            response.status == 200u16 && list.todos == expected_todos(s)
+        }
+        .Finish(i) => response.status == if s.done[i].is_some() { 200u16 } else { 404u16 },
+        .Delete(i) => response.status == if s.done[i].is_some() { 204u16 } else { 404u16 },
+        .InvalidBatch(_) => response.status == 400u16,
+        .DeleteBoth(i) => {
+            let .Ok(rows) = (try std.json.decode_bytes<Vec<Option<Todo>>>(response.body.view_of())) else { return false }
+            response.status == 200u16 && rows.len() == 3u64 &&
+                rows[0] == expected_todo(s, i) && rows[1] == expected_todo(s, 1u64 - i) && rows[2].is_none()
+        }
+    }
+}
+
+test "todo responses and SQLite state refine the two-record model" {
+    let spec = verify.spec<TodoModel, TodoState, TodoAction>(TodoModel {})
+    let space = spec.explore(.{ name: "todo_model", max_states: .Some(9u64), deadlock: true })
+    assert space.states_len() == 9u64
+    assert space.generated_edges() == 81u64
+    let observations: Vec<TodoObservation> = []
+    let model = TodoModel {}
+    for i in 0u64..space.states_len() {
+        let .Some(state) = space.get_cloned(i) else { assert false; return }
+        let before = expected_todos(state)
+        let actions: Vec<TodoAction> = []
+        model.actions(state, mut actions)
+        for action in actions {
+            provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+                init_schema()?
+                for row in before {
+                    let _ = sql"INSERT INTO todos(id,title,done) VALUES(${row.id},${row.title},${row.done})".exec()?
+                }
+                let response = run_todo_action(action)?
+                let after = sql"SELECT id,title,done FROM todos ORDER BY id".query_as<Todo>()?
+                observations.push(TodoObservation { before: before.clone(), action, after, response })
+            }
+        }
+    }
+    assert observations.len() == space.generated_edges()
+    let sut = TodoSut { observations }
+    spec.refine_out(space, mut sut, .{ name: "todo_sqlite" }, project_todos, todo_reply_matches)
+    let mutants: Vec<(str, TodoMutation, verify.FailureKind)> = [
+        ("finish_wrong_id", .WrongId, .ConformDrift),
+        ("delete_before_validation", .DeleteBeforeValidation, .ConformDrift),
+        ("reverse_deleted_rows", .ReverseResults, .ConformOutput),
+        ("hide_missing_todo", .HideMiss, .ConformOutput),
+    ]
+    for (name, mutation, kind) in mutants {
+        sut.mutation = mutation
+        let proof = spec.try_refine_out(space, mut sut, .{ name: name.clone() }, project_todos, todo_reply_matches)
+        verify.breaks(name, proof, kind: .Some(kind.clone())).assert_caught()
+    }
+}
