@@ -12,7 +12,7 @@ Workspace {
         "examples/r2-objects"
         "examples/r2-objects/wasm"
     ]
-    toolchain: "0.0.28"
+    toolchain: "0.0.29"
     grants: [
         Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
         Grant { via: ["http", "tls"], source: .Blood, caps: [.Fs] }
