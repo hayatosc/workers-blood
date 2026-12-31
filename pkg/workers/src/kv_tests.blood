@@ -491,6 +491,40 @@ test "KV pagination matches independent ordered live-key slices for every page" 
     )
 }
 
+@derive(Copy, Eq, Show)
+enum KvPageFault {
+    KeepAtExpiry,
+    IgnorePrefix,
+    Overfill,
+    StopAfterFirst,
+}
+
+fn faulty_kv_pages(input: KvPageCase, fault: KvPageFault) -> Vec<Vec<KvListKey>> {
+    let c = input.clone()
+    match fault {
+        .KeepAtExpiry => { c.now -= 1u64 },
+        .IgnorePrefix => { c.prefix = "" },
+        .Overfill => { c.limit += 1u64 },
+        .StopAfterFirst => {},
+    }
+    let pages = kv_store_pages(c)
+    if fault == .StopAfterFirst { pages.truncate(1u64) }
+    pages
+}
+
+test "KV page comparison detects expired entries, wrong prefixes, overfilled and missing pages" {
+    for fault in [KvPageFault.KeepAtExpiry, KvPageFault.IgnorePrefix, KvPageFault.Overfill, KvPageFault.StopAfterFirst] {
+        let name = std.text.show(fault)
+        let verdict = verify.check_compare<KvPageCase, Vec<Vec<KvListKey>>>(
+            .{ name: name.clone(), seed: 704, trials: 160, shrink_replays: 512 },
+            draw_kv_page_case,
+            { input => faulty_kv_pages(input, fault) },
+            kv_reference_pages,
+        )
+        verify.breaks(name, verdict, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
 test "long KV deadlines retain exact Unix seconds beyond the nanosecond counter" {
     let store = MemKvStore.new()
     let key = KvKey.parse("item")?
