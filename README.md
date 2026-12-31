@@ -38,10 +38,12 @@ Each example has a Blood package, a thin `wasm/` entry, `cloudflare.config.ts` f
 | Example | What to try | Implementation |
 | --- | --- | --- |
 | [hello-kv](examples/hello-kv) | KV text and stream reads, expiration, pagination, metadata and bulk reads; Workers AI JSON, SSE and binary output | [KV routes](examples/hello-kv/src/namespace.blood) · [AI handler](examples/hello-kv/wasm/src/entry.blood) |
-| [http-api](examples/http-api) | `@derive(http.Api)`, streaming HTTP, local Images metadata (`POST /images/info`), named caches, TCP/TLS, WebSockets (`/ws`), scheduled events, rate limits, version metadata, Workflows, Analytics and service RPC | [Handlers](examples/http-api/wasm/src/entry.blood) · [Local exports](examples/http-api/worker.ts) |
+| [http-api](examples/http-api) | `@derive(http.Api)`, streaming HTTP, local Images metadata (`POST /images/info`) and WebP conversion (`POST /images/resize?width=320`), named caches, TCP/TLS, WebSockets (`/ws`), scheduled events, rate limits, version metadata, Workflows, Analytics and service RPC | [Handlers](examples/http-api/wasm/src/entry.blood) · [Local exports](examples/http-api/worker.ts) |
 | [d1-todos](examples/d1-todos) | Run `POST /init` first. Try `sql.Db` CRUD, insert IDs, atomic writes (`POST /todos/batch`) and sessions (`GET` or `POST /todos/session` with optional `x-d1-bookmark`) | [Schema](examples/d1-todos/src/main.blood) · [D1 handlers](examples/d1-todos/wasm/src/entry.blood) |
 | [queue-fetch](examples/queue-fetch) | Outbound HTTP, `waitUntil`, typed batches (`POST /enqueue/batch`), delivery decisions, backlog metrics and Durable Object fetch/RPC (`/job`) | [Typed operations](examples/queue-fetch/src/typed.blood) · [Queue exports](examples/queue-fetch/wasm/src/entry.blood) |
 | [r2-objects](examples/r2-objects) | Multipart uploads (`POST /multipart/:key`), metadata, conditional and ranged reads, multi-key deletion and Vectorize V2 | [Uploads](examples/r2-objects/src/main.blood) · [R2 routes](examples/r2-objects/src/bucket.blood) · [Vector routes](examples/r2-objects/src/vectorize.blood) |
+
+Send raw image bytes to either Images route in `http-api`. The resize example accepts a single width from 1 to 1,024 pixels and streams a still WebP. Tests use the [offline Images binding](https://developers.cloudflare.com/images/optimization/binding/#interact-with-your-images-binding-locally).
 
 For `HEAD`, the bridge returns the handler's status and headers without a body. This applies to buffered, forwarded and incremental responses. Check the method in your handler before doing expensive work to produce a body.
 

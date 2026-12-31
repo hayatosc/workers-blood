@@ -46,3 +46,91 @@ pub fn Images.info(images: Images, source: BodyStream) -> ImageInfo needs { Host
     let reply = call_json<ImageReply<ImageInfo>>("images.info", std.json.encode(args), [])?
     image_result(move reply)?
 }
+
+pub type ImageDimension = u32 where self > 0u32
+pub type ImageRotation = u16 where self == 0u16 || self == 90u16 || self == 180u16 || self == 270u16
+pub type ImageQuality = u8 where self >= 1u8 && self <= 100u8
+
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "kebab-case")
+pub enum ImageFit { ScaleDown, Contain, Cover, Crop, Pad, Squeeze }
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum ImageFormat {
+    @std.Json(rename: "image/jpeg") Jpeg,
+    @std.Json(rename: "image/png") Png,
+    @std.Json(rename: "image/webp") Webp,
+    @std.Json(rename: "image/avif") Avif,
+    @std.Json(rename: "image/gif") Gif,
+}
+
+@derive(Copy)
+pub struct ImageTransform {
+    pub width: Option<ImageDimension> = .None
+    pub height: Option<ImageDimension> = .None
+    pub fit: Option<ImageFit> = .None
+    pub rotate: Option<ImageRotation> = .None
+}
+
+@derive(Copy)
+pub struct ImageOutput {
+    pub format: ImageFormat
+    pub quality: Option<ImageQuality> = .None
+    pub anim: Option<bool> = .None
+}
+
+@derive(std.Json, Copy, Eq, Show)
+struct ImageStep {
+    @std.Json(omit_empty)
+    width: Option<u32>
+    @std.Json(omit_empty)
+    height: Option<u32>
+    @std.Json(omit_empty)
+    fit: Option<ImageFit>
+    @std.Json(omit_empty)
+    rotate: Option<u16>
+}
+
+@derive(std.Json)
+struct ImageTransformArgs {
+    binding: str
+    stream: u32
+    transforms: Vec<ImageStep>
+    format: ImageFormat
+    @std.Json(omit_empty)
+    quality: Option<u8>
+    @std.Json(omit_empty)
+    anim: Option<bool>
+}
+
+@derive(std.Json)
+struct ImageResult {
+    content_type: str
+    body: BodyStream
+}
+
+fn image_transform_args(images: Images, source: BodyStream, transforms: [ImageTransform], output: ImageOutput) -> str {
+    let steps = Vec.with_capacity<ImageStep>(transforms.len())
+    for step in transforms {
+        steps.push(ImageStep {
+            width: match step.width { .Some(n) => .Some(n), .None => .None },
+            height: match step.height { .Some(n) => .Some(n), .None => .None },
+            fit: step.fit,
+            rotate: match step.rotate { .Some(n) => .Some(n), .None => .None },
+        })
+    }
+    std.json.encode(ImageTransformArgs {
+        binding: images.binding.clone(), stream: source.id, transforms: steps,
+        format: output.format, anim: output.anim,
+        quality: match output.quality { .Some(n) => .Some(n), .None => .None },
+    })
+}
+
+pub fn Images.transform(images: Images, source: BodyStream, transforms: [ImageTransform], output: ImageOutput) -> StreamingResponse needs { Host } fails { CallError, ImagesError } {
+    let args = image_transform_args(images, source, transforms, output)
+    let reply = call_json<ImageReply<ImageResult>>("images.transform", args, [])?
+    let result = image_result(move reply)?
+    if result.body.id == 0u32 { fail .BadWire }
+    let head = workers.Response.bytes(workers.status_ok(), result.content_type, [])
+    StreamingResponse { head, body: .Some(result.body) }
+}

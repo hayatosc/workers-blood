@@ -128,16 +128,6 @@ struct MetricCount {
 
 fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers.Kv, workers.Cache, workers.host.Host } fails { workers.host.CallError } {
     match req.path {
-        "/images/info" => {
-            if req.method != .Post { return workers.Response.method_not_allowed() }
-            let .Some(body) = workers.host.request_body()? else { return workers.Response.bad_request("missing image") }
-            let images = workers.host.Images { binding: "IMAGES" }
-            let info = images.info(body) catch {
-                workers.host.ImagesError { code } => return workers.Response.text(422u16, "Images error $code"),
-                err => fail err,
-            }
-            workers.Response.json(workers.status_ok(), info)
-        },
         "/rpc" => {
             let service = match workers.host.context_props<GreeterProps>()? {
                 .Some(props) => workers.host.RpcService.with_props("Greeter", props)?,
@@ -265,7 +255,47 @@ fn stream(req: workers.Request) -> workers.host.StreamingResponse needs { worker
     upstream
 }
 
+fn preview_width(req: workers.Request) -> Option<workers.host.ImageDimension> {
+    let values = req.query_params_decoded("width") catch { std.Malformed { .. } => return .None }
+    if values.len() != 1u64 { return .None }
+    let n = std.num.parse_u32(values[0]) catch {
+        std.Malformed { .. } | std.Overflow { .. } => return .None
+    }
+    if n > 1024u32 { return .None }
+    workers.host.ImageDimension.check(n)
+}
+
+fn buffered(move head: workers.Response) -> workers.host.StreamingResponse {
+    workers.host.StreamingResponse { head, body: .None }
+}
+
+fn image_response(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError, workers.host.ImagesError } {
+    if req.method != .Post { return buffered(workers.Response.method_not_allowed()) }
+    let width: Option<workers.host.ImageDimension> = if req.path == "/images/resize" {
+        let .Some(w) = preview_width(req) else {
+            return buffered(workers.Response.bad_request("expected one width from 1 to 1024"))
+        }
+        .Some(w)
+    } else { .None }
+    let .Some(body) = workers.host.request_body()? else { return buffered(workers.Response.bad_request("missing image")) }
+    let images = workers.host.Images { binding: "IMAGES" }
+    if width.is_some() {
+        let step = workers.host.ImageTransform { width, fit: .Some(.Contain) }
+        let output = workers.host.ImageOutput { format: .Webp, quality: .Some(80u8), anim: .Some(false) }
+        return images.transform(body, [step], output)?
+    }
+    buffered(workers.Response.json(workers.status_ok(), images.info(body)?))
+}
+
 fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs { workers.Env, workers.Kv, workers.Cache, workers.host.Host } {
+    if req.path == "/images/info" || req.path == "/images/resize" {
+        let response = image_response(req) catch {
+            workers.host.ImagesError { code } => buffered(workers.Response.text(422u16, "Images error $code")),
+            err => buffered(workers.Response.internal_error("Images binding error: $err")),
+        }
+        response.finish(move token)
+        return
+    }
     if req.path == "/ws" {
         workers.host.upgrade_websocket<u64>(move token, 0u64, req.query_param("protocol"))
         return

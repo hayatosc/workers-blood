@@ -1,5 +1,41 @@
 namespace workers.host
 
+test "Images numeric controls accept exactly the supported integer ranges" {
+    assert ImageDimension.check(0u32).is_none()
+    assert ImageDimension.check(1u32).is_some()
+    for n in 0u64..=255u64 {
+        assert ImageQuality.check(n.to_u8()).is_some() == (n > 0u64 && n <= 100u64)
+    }
+    for n in 0u64..=65535u64 {
+        assert ImageRotation.check(n.to_u16()).is_some() == (n < 360u64 && n % 90u64 == 0u64)
+    }
+}
+
+test "Images sends native MIME types and ordered transformation options" (seed: u64) {
+    let formats: Vec<ImageFormat> = [.Jpeg, .Png, .Webp, .Avif, .Gif]
+    assert std.json.encode(formats) == "[\"image/jpeg\",\"image/png\",\"image/webp\",\"image/avif\",\"image/gif\"]"
+    let fits: Vec<ImageFit> = [.ScaleDown, .Contain, .Cover, .Crop, .Pad, .Squeeze]
+    assert std.json.encode(fits) == "[\"scale-down\",\"contain\",\"cover\",\"crop\",\"pad\",\"squeeze\"]"
+    verify.property(seed: seed ^ 602u64, trials: 128) { mut t =>
+        let id = t.uint_span(1, 4294967295).to_u32()
+        let w = t.uint_span(1, 12000).to_u32()
+        let q = t.uint_span(1, 100).to_u8()
+        let .Some(width) = ImageDimension.check(w) else { return false }
+        let .Some(quality) = ImageQuality.check(q) else { return false }
+        let images = Images { binding: t.utf8(32) }
+        let source = BodyStream { id }
+        let steps = [ImageTransform { rotate: ImageRotation.check(90u16) }, ImageTransform { width: .Some(width), fit: .Some(.ScaleDown) }]
+        let output = ImageOutput { format: .Webp, quality: .Some(quality), anim: .Some(false) }
+        let raw = image_transform_args(images, source, steps, output)
+        let .Ok(args) = (try std.json.decode<ImageTransformArgs>(raw)) else { return false }
+        args.binding == images.binding && args.stream == id && args.format == .Webp &&
+            args.quality == .Some(q) && args.anim == .Some(false) && args.transforms == [
+                ImageStep { width: .None, height: .None, fit: .None, rotate: .Some(90u16) },
+                ImageStep { width: .Some(w), height: .None, fit: .Some(.ScaleDown), rotate: .None },
+            ]
+    }
+}
+
 test "Images accepts exactly one successful result or nonzero service error" {
     let ok = ImageReply<u32> { result: .Some(7u32), error: .None }
     assert image_result(move ok)? == 7u32

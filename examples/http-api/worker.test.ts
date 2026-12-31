@@ -61,6 +61,22 @@ describe('Images through Blood on workerd', () => {
     expect(invalid.status).toBe(422)
     expect(await invalid.text()).toMatch(/^Images error \d+$/)
   })
+
+  it('pipes a resized WebP back to the metadata endpoint', async () => {
+    const resized = await call('/images/resize?width=16', { method: 'POST', body: gif })
+    expect(resized.status).toBe(200)
+    expect(resized.headers.get('content-type')).toBe('image/webp')
+    const inspected = await call('/images/info', { method: 'POST', body: resized.body })
+    expect(await inspected.json()).toMatchObject({ format: 'image/webp', width: 16, height: 16 })
+  })
+
+  it.each(['', 'width=0', 'width=1025', 'width=1&width=2', 'width=%FF', 'width=1.2'])(
+    'rejects invalid resize widths in %s',
+    async (query) => {
+      const response = await call(`/images/resize?${query}`, { method: 'POST', body: gif })
+      expect(response.status).toBe(400)
+    },
+  )
 })
 
 describe('Workflows through Blood on workerd', () => {
