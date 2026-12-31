@@ -160,7 +160,7 @@ function encodeMessageBody(body: unknown): Uint8Array {
 export function encodeQueueBatch(
   batch: {
     queue?: string
-    messages?: Array<{ id?: string; timestamp?: Date | number; attempts?: number; body?: unknown }>
+    messages?: Array<Pick<QueueMessageLike, 'id' | 'timestamp' | 'attempts' | 'body'>>
   },
   referencesOnly = false,
 ): Uint8Array {
@@ -169,12 +169,21 @@ export function encodeQueueBatch(
   w.writeU8(QUEUE_ABI_KIND_BATCH)
   w.writeStr(batch.queue ?? '')
   const messages = batch.messages ?? []
+  const ids = new Set<string>()
   w.writeU32(messages.length)
   for (const msg of messages) {
-    w.writeStr(msg.id ?? '')
+    const { id, attempts = 1 } = msg
+    if (typeof id !== 'string' || !id || ids.has(id))
+      throw new TypeError('Invalid queue message ID')
+    ids.add(id)
     const ts = msg.timestamp instanceof Date ? msg.timestamp.getTime() : (msg.timestamp ?? 0)
-    w.writeU64(Math.max(0, Math.trunc(ts)))
-    w.writeU32(msg.attempts ?? 1)
+    if (!Number.isSafeInteger(ts) || ts < 0) throw new TypeError('Invalid queue timestamp')
+    if (!Number.isInteger(attempts) || attempts < 1 || attempts > 0xffffffff) {
+      throw new TypeError('Invalid queue attempts')
+    }
+    w.writeStr(id)
+    w.writeU64(ts)
+    w.writeU32(attempts)
     if (referencesOnly) w.writeU32(0)
     else w.writeBytes(encodeMessageBody(msg.body))
   }

@@ -61,6 +61,38 @@ describe('WKQ1 queue wire protocol', () => {
     expect(Array.from(decoded.messages[2].body)).toEqual([1, 2, 3])
   })
 
+  it.each([false, true])('requires distinct message IDs with referencesOnly=%s', (byRef) => {
+    expect(() => encodeQueueBatch({ messages: [{ id: '' }] }, byRef)).toThrow(/message ID/u)
+    expect(() => encodeQueueBatch({ messages: [{ id: 'a' }, { id: 'a' }] }, byRef)).toThrow(
+      /message ID/u,
+    )
+    const messages = [
+      { id: 'a' },
+      { id: 'A', timestamp: Number.MAX_SAFE_INTEGER, attempts: 0xffffffff },
+    ]
+    const decoded = decodeQueueBatchForTest(encodeQueueBatch({ messages }, byRef))
+    expect(decoded.messages[0]).toMatchObject({ id: 'a', timestampMs: 0, attempts: 1 })
+    expect(decoded.messages[1]).toMatchObject({
+      id: 'A',
+      timestampMs: Number.MAX_SAFE_INTEGER,
+      attempts: 0xffffffff,
+    })
+  })
+
+  it.each([0, -1, 1.5, 0x100000000, Number.NaN])(
+    'rejects unrepresentable attempts %s',
+    (attempts) => {
+      expect(() => encodeQueueBatch({ messages: [{ id: 'a', attempts }] })).toThrow(/attempts/u)
+    },
+  )
+
+  it.each([-1, 1.5, Number.MAX_SAFE_INTEGER + 1, new Date(Number.NaN)])(
+    'rejects unrepresentable queue timestamp %s',
+    (timestamp) => {
+      expect(() => encodeQueueBatch({ messages: [{ id: 'a', timestamp }] })).toThrow(/timestamp/u)
+    },
+  )
+
   it('decodes dispositions and applies ack/retry to batch messages', () => {
     const buf = new Uint8Array(4 + 1 + 4 + 2 * (1 + 8))
     const view = new DataView(buf.buffer)
