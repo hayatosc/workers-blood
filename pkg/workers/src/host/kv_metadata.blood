@@ -19,6 +19,34 @@ pub struct KvStringWithMetadata<T> {
     pub metadata: Option<T>
 }
 
+@derive(Copy)
+pub struct KvReaderWithMetadata<T> {
+    pub value: BodyStream
+    pub metadata: Option<T>
+}
+
+@derive(std.Json)
+struct KvStreamReply {
+    value: BodyStream
+    metadata_json: str
+}
+
+fn decode_kv_reader<T: std.Json>(hit: KvStreamReply) -> KvReaderWithMetadata<T> fails { std.json.Bad } {
+    let metadata = std.json.decode<Option<T>>(hit.metadata_json)?
+    KvReaderWithMetadata { value: hit.value, metadata }
+}
+
+pub fn kv_get_reader_with_metadata<T: std.Json>(binding: str, key: workers.KvKey, opts: workers.KvGetOptions = workers.KvGetOptions {}) -> Option<KvReaderWithMetadata<T>> needs { Host } fails { workers.KvError } {
+    let args = kv_get_args(binding, key, opts)?
+    let reply = kv_call<Option<KvStreamReply>>(binding, "kv.stream_metadata", std.json.encode(args), [])?
+    let .Some(hit) = reply else { return .None }
+    let reader = decode_kv_reader<T>(hit) catch { std.json.Bad { .. } => {
+        hit.value.cancel() catch { _ => fail .HostFailure { code: -4 } }
+        fail .HostFailure { code: -4 }
+    } }
+    .Some(reader)
+}
+
 @derive(std.Json)
 pub struct KvListKeyWithMetadata<T> {
     pub name: str

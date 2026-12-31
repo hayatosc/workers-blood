@@ -6,6 +6,10 @@ const encoder = new TextEncoder()
 
 interface KvNamespace {
   getWithMetadata?(
+    key: string,
+    options: { type: 'stream'; cacheTtl?: number },
+  ): Promise<{ value: ReadableStream<Uint8Array> | null; metadata: unknown }>
+  getWithMetadata?(
     key: string | string[],
     options: { type: 'text'; cacheTtl?: number },
   ): Promise<unknown>
@@ -121,6 +125,27 @@ export async function runKvCall(
       list_complete: page.list_complete,
       cursor: page.cursor ?? '',
     })
+  }
+
+  if (op === 'kv.stream_metadata') {
+    if (typeof ns.getWithMetadata !== 'function') throw new TypeError('Invalid KV namespace')
+    const entry = await ns.getWithMetadata(kvKey(args.key), {
+      type: 'stream',
+      ...cacheOptions(args),
+    })
+    if (!isRecord(entry)) throw new TypeError('Invalid KV metadata result')
+    const { value, metadata } = entry
+    if (value === null && metadata === null) return json(null)
+    if (!(value instanceof ReadableStream)) throw new TypeError('Invalid KV stream')
+    let encoded: string | undefined
+    try {
+      encoded = JSON.stringify(metadata)
+      if (encoded === undefined) throw new TypeError('Invalid KV metadata result')
+    } catch (error) {
+      await value.cancel()
+      throw error
+    }
+    return json({ value: ctx.streams.add(value), metadata_json: encoded })
   }
 
   if (op === 'kv.metadata' || op === 'kv.bulk_metadata') {

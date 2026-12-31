@@ -28,6 +28,18 @@ fn inference(path: str, input: Prompt) -> workers.host.StreamingResponse needs {
 }
 
 fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs { workers.Env, workers.Kv, workers.KvNamespace, workers.host.Host } {
+    if req.path.starts_with("/download/") {
+        if req.method != .Get && req.method != .Head {
+            workers.host.finish_fetch(move token, workers.Response.method_not_allowed())
+            return
+        }
+        let result = hello_kv.download(req.path[10..req.path.len()].clone()) catch { e => {
+            workers.host.finish_fetch(move token, hello_kv.kv_error_response(e))
+            return
+        } }
+        result.finish(move token)
+        return
+    }
     if req.method == .Post && (req.path == "/ai" || req.path == "/ai/stream" || req.path == "/ai/binary") {
         let input = req.json<Prompt>() catch { std.Malformed { .. } | std.json.Bad { .. } => {
             workers.host.finish_fetch(move token, workers.Response.bad_request("invalid prompt"))

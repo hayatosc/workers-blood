@@ -48,6 +48,38 @@ describe('KV namespace calls', () => {
     expect(await ctx.streams.run('stream.read', 2)).toHaveLength(0)
   })
 
+  it('reads a stream and typed metadata in one call without locking the body', async () => {
+    const { call, ctx, kv } = namespace()
+    const value = new ReadableStream<Uint8Array>()
+    kv.getWithMetadata
+      .mockResolvedValueOnce({ value, metadata: false })
+      .mockResolvedValueOnce({ value: null, metadata: null })
+    const args = { key: 'raw', cache_ttl: 60 }
+    expect(await call('kv.stream_metadata', args)).toEqual(
+      json({ value: { id: 1 }, metadata_json: 'false' }),
+    )
+    expect(kv.getWithMetadata).toHaveBeenCalledExactlyOnceWith('raw', {
+      type: 'stream',
+      cacheTtl: 60,
+    })
+    expect(kv.get).not.toHaveBeenCalled()
+    expect(ctx.streams.take(1)).toBe(value)
+    expect(value.locked).toBe(false)
+    await value.cancel()
+    expect(await call('kv.stream_metadata', args)).toEqual(json(null))
+    expect(() => ctx.streams.take(2)).toThrow('Unknown stream')
+  })
+
+  it('cancels a KV stream if metadata cannot cross the bridge', async () => {
+    const { call, ctx, kv } = namespace()
+    const cancel = vi.fn<() => void>()
+    const value = new ReadableStream<Uint8Array>({ cancel })
+    kv.getWithMetadata.mockResolvedValueOnce({ value, metadata: 1n })
+    await expect(call('kv.stream_metadata', { key: 'raw' })).rejects.toThrow(TypeError)
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(() => ctx.streams.take(1)).toThrow('Unknown stream')
+  })
+
   it('uses native text mode without interpreting the returned string as a stream', async () => {
     const { call, kv } = namespace()
     kv.get

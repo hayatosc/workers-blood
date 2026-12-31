@@ -73,6 +73,8 @@ Use `workers.KvKey.from_path` for a URL-encoded path suffix. It decodes once, pr
 
 Choose `workers.kv_get_text_with_options` for strict UTF-8, `kv_get_string` for native text decoding, or `kv_get_reader` / `kv_put_reader` for a stream. Use `kv_put_with_metadata`, `kv_get_string_with_metadata<T>` and `kv_get_strings_with_metadata<T>` for typed JSON metadata (at most 1,024 bytes). A bulk read accepts up to 100 keys, preserving duplicates and misses. Distinguish a missing value from an empty string or absent metadata.
 
+Use `kv_get_reader_with_metadata<T>` to read a binary value and its metadata in one call. A miss returns `.None`. On a hit, consume, forward or cancel the stream in `entry.value`, even if the optional `entry.metadata` is absent. A metadata schema mismatch cancels the stream and fails the call.
+
 Use `kv_list_with_metadata<T>(binding, opts)` to read one page of names, expirations and optional metadata without fetching values. A schema mismatch fails the page. Keep the prefix and follow the opaque cursor until `list_complete`, even after an empty page. `Kv.list_prefix` collects names across all pages and fails on missing or repeated continuation tokens. See [namespace routes](../../examples/hello-kv/src/namespace.blood).
 
 ### R2

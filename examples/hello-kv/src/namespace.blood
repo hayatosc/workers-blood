@@ -5,6 +5,20 @@ struct LabelMetadata {
     label: str
 }
 
+pub fn download(encoded_key: str) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.KvError } {
+    let key = workers.KvKey.from_path(encoded_key)?
+    let .Some(entry) = workers.host.kv_get_reader_with_metadata<LabelMetadata>("KV", key)? else {
+        return workers.host.StreamingResponse { head: workers.Response.not_found("key not found"), body: .None }
+    }
+    let head = workers.Response.bytes(workers.status_ok(), "application/octet-stream", [])
+    if entry.metadata is .Some(metadata) {
+        let label = ""
+        std.url.encode_component(mut label, metadata.label)
+        head.headers.set("x-label", label)
+    }
+    workers.host.StreamingResponse { head, body: .Some(entry.value) }
+}
+
 pub fn handle_with_namespace(req: workers.Request) -> workers.Response needs { workers.Env, workers.Kv, workers.KvNamespace, workers.host.Host } {
     if req.path != "/namespace" && !req.path.starts_with("/namespace/") { return handle(req) }
     namespace_request(req) catch {

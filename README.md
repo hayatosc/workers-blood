@@ -17,7 +17,7 @@ bun run test examples/hello-kv/worker.test.ts
 
 `mise bootstrap` installs the project tools and dependencies, syncs the Blood skill, and installs local Git hooks. The commands above build one Wasm module and run it on local `workerd` via [Vitest](examples/hello-kv/worker.test.ts), without a Cloudflare account.
 
-For example, `PUT /namespace/tagged?label=drinks` with body `tea` returns `204`. Use `GET /namespace?prefix=tag&type=metadata` to list labels without fetching values. On a fresh namespace, `GET /namespace?keys=tagged,absent,tagged` preserves the requested order, including the duplicate:
+For example, `PUT /namespace/tagged?label=drinks` with body `tea` returns `204`. Use `GET /namespace?prefix=tag&type=metadata` to list labels without fetching values. `GET /download/tagged` streams the original bytes and returns the percent-encoded label in `X-Label`. On a fresh namespace, `GET /namespace?keys=tagged,absent,tagged` preserves the requested order, including the duplicate:
 
 ```json
 [

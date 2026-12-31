@@ -296,6 +296,50 @@ describe('hello-kv Worker on workerd (Vitest)', () => {
     expect((await call(`/namespace?keys=${Array(101).fill('key').join(',')}`)).status).toBe(400)
   })
 
+  it('streams binary downloads with typed labels and distinguishes empty values from misses', async () => {
+    const bytes = new Uint8Array(65537).fill(255)
+    bytes[4096] = 0
+    const label = 'ice/tea\r\n'
+    await env.KV.put('downloads/tea', bytes, { metadata: { label } })
+    const path = '/download/downloads%2Ftea'
+    const response = await call(path)
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toBe('application/octet-stream')
+    expect(response.headers.get('x-label')).toBe(encodeURIComponent(label))
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes)
+    const head = await call(path, { method: 'HEAD' })
+    expect(head.headers.get('x-label')).toBe(encodeURIComponent(label))
+    expect(head.body).toBeNull()
+    await env.KV.put('downloads/empty', '')
+    const empty = await call('/download/downloads/empty')
+    expect(empty.status).toBe(200)
+    expect(empty.headers.has('x-label')).toBe(false)
+    expect((await empty.arrayBuffer()).byteLength).toBe(0)
+    expect((await call('/download/downloads/missing')).status).toBe(404)
+    expect((await call('/download/%FF')).status).toBe(400)
+    expect((await call(path, { method: 'POST' })).status).toBe(405)
+  })
+
+  it('cancels a download if Blood rejects its metadata schema', async () => {
+    const cancel = vi.fn<() => void>()
+    const value = new ReadableStream<Uint8Array>({ cancel })
+    const getWithMetadata = vi.fn<() => Promise<unknown>>().mockResolvedValue({
+      value,
+      metadata: { label: false },
+    })
+    const KV = {
+      get: unavailable,
+      put: unavailable,
+      delete: unavailable,
+      list: unavailable,
+      getWithMetadata,
+    }
+    const response = await worker.fetch(new Request('https://app/download/bad'), { KV })
+    expect(response.status).toBe(500)
+    expect(getWithMetadata).toHaveBeenCalledExactlyOnceWith('bad', { type: 'stream' })
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
   it('copies a binary KV stream through Wasm and distinguishes misses from empty values', async () => {
     const bytes = new Uint8Array(9000).fill(255)
     bytes[8192] = 0

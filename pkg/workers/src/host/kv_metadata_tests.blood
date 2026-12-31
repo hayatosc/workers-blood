@@ -32,6 +32,18 @@ test "KvStringWithMetadata decodes typed metadata and rejects mismatched schemas
     assert (try std.json.decode<KvStringWithMetadata<KvTestMetadata>>(bad)).is_err()
 }
 
+test "KV readers preserve stream identity and optional typed metadata" (seed: u64) {
+    verify.property(seed: seed ^ 844u64, trials: 100) { mut t =>
+        let stream = BodyStream { id: t.uint_span(1, 4294967295).to_u32() }
+        let tag = KvTestMetadata { label: t.utf8(120), enabled: t.bool() }
+        let metadata: Option<KvTestMetadata> = if t.bool() { .Some(tag) } else { .None }
+        let reply = KvStreamReply { value: stream, metadata_json: std.json.encode(metadata) }
+        let .Ok(decoded) = (try std.json.decode<KvStreamReply>(std.json.encode(reply))) else { return false }
+        let .Ok(reader) = (try decode_kv_reader<KvTestMetadata>(decoded)) else { return false }
+        reader.value == stream && reader.metadata == metadata
+    }
+}
+
 test "typed KV listings preserve optional metadata, expirations and opaque tokens" {
     verify.property(seed: 843, trials: 160) { mut t =>
         let metadata = KvTestMetadata { label: t.utf8(96), enabled: t.pick(2) == 1 }
