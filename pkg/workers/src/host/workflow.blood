@@ -57,6 +57,61 @@ pub layer WorkflowSteps.Live: WorkflowSteps needs { Host } {
     }
 }
 
+@derive(Eq)
+pub struct WorkflowReplayStep {
+    priv name: str
+    priv input: Vec<u8>
+    priv outcome: Result<Vec<u8>, CallError>
+}
+
+pub fn WorkflowReplayStep.success<I: std.Json, O: std.Json>(name: str, input: I, output: O) -> WorkflowReplayStep {
+    WorkflowReplayStep { name: name.clone(), input: encode_host_json(input), outcome: .Ok(encode_host_json(output)) }
+}
+
+pub fn WorkflowReplayStep.failure<I: std.Json>(name: str, input: I, error: CallError) -> WorkflowReplayStep {
+    WorkflowReplayStep { name: name.clone(), input: encode_host_json(input), outcome: .Err(error) }
+}
+
+@derive(Eq)
+pub struct WorkflowReplay {
+    priv pending: Vec<WorkflowReplayStep>
+    priv mismatched: bool = false
+}
+
+pub fn WorkflowReplay.new(move steps: Vec<WorkflowReplayStep>) -> WorkflowReplay {
+    steps.reverse()
+    WorkflowReplay { pending: steps }
+}
+
+pub fn WorkflowReplay.remaining(replay: WorkflowReplay) -> u64 {
+    replay.pending.len()
+}
+
+pub fn WorkflowReplay.is_complete(replay: WorkflowReplay) -> bool {
+    !replay.mismatched && replay.pending.is_empty()
+}
+
+fn replay_step(mut replay: WorkflowReplay, name: str, input: Vec<u8>) -> Result<Vec<u8>, CallError> {
+    if !replay.mismatched && !replay.pending.is_empty() {
+        let i = replay.pending.len() - 1u64
+        if replay.pending[i].name == name && replay.pending[i].input == input {
+            if (try replay.pending.pop()) is .Ok(step) { return step.outcome }
+        }
+    }
+    replay.mismatched = true
+    .Err(.BadWire)
+}
+
+pub layer WorkflowSteps.Replay(history: std.sync.Shared<std.sync.Mutex<WorkflowReplay>>): WorkflowSteps {
+    fn execute(name: str, input: Vec<u8>) -> Vec<u8> fails { CallError } {
+        let outcome = std.sync.Shared.with_mutex(history) { mut replay => replay_step(mut replay, name, input) }
+        match move outcome {
+            .Ok(bytes) => bytes,
+            .Err(error) => fail error,
+        }
+    }
+}
+
 pub struct WorkflowStep<T> {
     pub name: str
     pub count: std.NonZeroU32
