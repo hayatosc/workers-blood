@@ -23,8 +23,8 @@ version = "latest"
 [tasks.bootstrap]
 description = "Fetch Blood packages, install JS dependencies, and configure hk git hooks"
 run = [
-  "mise upgrade github:anomalyco/blood",
-  "mise skills upgrade blood --minimum-release-age 0d",
+  '{% if not env.CI %}mise upgrade github:anomalyco/blood{% endif %}',
+  '{% if not env.CI %}mise skills upgrade blood --minimum-release-age 0d{% endif %}',
   "blood pkg fetch",
   "bun install --frozen-lockfile",
   '{% if os() != "windows" and not env.CI and ".git" is dir %}hk install --mise{% endif %}',

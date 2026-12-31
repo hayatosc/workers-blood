@@ -13,7 +13,7 @@
 ## Tooling & Environment
 
 - This project uses `mise` for tools, agent skills, and setup (`mise trust && mise bootstrap`); run `mise doctor` before adding a version manager, an `.envrc`, or a Makefile target.
-- `mise.toml` pins the JSPI-capable Node.js runtime used by the embedded bridge test. `mise bootstrap` updates the Blood toolchain and the upstream `blood` skill. The repository's own SDK guide is `skills/workers-blood/SKILL.md`.
+- `mise.toml` pins the JSPI-capable Node.js runtime used by the embedded bridge test. Local `mise bootstrap` updates the Blood toolchain and the upstream `blood` skill. CI uses the locked versions. Keep `workspace.blood` and `package.lock` aligned with the compiler in `mise.lock`. The repository's own SDK guide is `skills/workers-blood/SKILL.md`.
 - Use **Bun** (`bun run ...`, `bunx cf ...`) and **Cloudflare `cf` CLI** (`cloudflare.config.ts`); do not use `npm`/`npx` or `wrangler`.
 
 ## Architectural Invariants
