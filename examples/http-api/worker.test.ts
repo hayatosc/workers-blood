@@ -299,6 +299,51 @@ describe('http-api (@derive(http.Api)) Worker on workerd (Vitest)', () => {
     expect(missing.status).toBe(500)
   })
 
+  it('checks a fresh Secrets Store value for each private greeting and never sends it back', async () => {
+    const first = 'demo'.repeat(1300)
+    const get = vi
+      .fn<() => Promise<string>>()
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce('second')
+      .mockResolvedValueOnce('second')
+      .mockRejectedValueOnce(new Error('private failure details'))
+    const visit = (value: string, method = 'GET') =>
+      worker.fetch(
+        new Request('https://app/private', { method, headers: { Authorization: value } }),
+        { ACCESS_TOKEN: { get } },
+      )
+    expect((await visit('Basic dummy')).status).toBe(401)
+    expect((await visit('Bearer second', 'POST')).status).toBe(405)
+    expect(get).not.toHaveBeenCalled()
+    const ok = await visit(`Bearer ${first}`)
+    expect(ok.status).toBe(200)
+    expect(ok.headers.get('cache-control')).toBe('no-store')
+    expect(await ok.text()).toBe('Hello, member!')
+    const stale = await visit(`Bearer ${first}`)
+    expect(stale.status).toBe(401)
+    expect(stale.headers.get('www-authenticate')).toBe('Bearer')
+    expect(await stale.text()).toBe('unauthorized')
+    const headResponse = await visit('bearer second', 'HEAD')
+    expect(headResponse.status).toBe(200)
+    expect(headResponse.body).toBeNull()
+    const failed = await visit('Bearer second')
+    expect(failed.status).toBe(503)
+    expect(await failed.text()).toBe('unavailable')
+    expect(get).toHaveBeenCalledTimes(4)
+  })
+
+  it('keeps a plain environment variable separate from a Secrets Store binding', async () => {
+    const headers = { authorization: 'Bearer demo' }
+    const request = () => new Request('https://app/private', { headers })
+    const responses = await Promise.all([
+      worker.fetch(request(), {}),
+      worker.fetch(request(), { ACCESS_TOKEN: 'demo' }),
+      worker.fetch(request(), { ACCESS_TOKEN: { get: () => Promise.resolve('demo') } }),
+    ])
+    expect(responses.map((res) => res.status)).toEqual([503, 503, 200])
+    for (const res of responses) expect(res.headers.get('cache-control')).toBe('no-store')
+  })
+
   it('returns the bound Worker version and rejects malformed metadata', async () => {
     const response = await call('/version')
     expect(response.status).toBe(200)

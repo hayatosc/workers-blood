@@ -35,3 +35,28 @@ test "http-api serves @derive(http.Api) routes with pure memory layers" {
         assert bad_method.status == 405u16
     }
 }
+
+test "private greetings require one bearer credential and a successful secret lookup" {
+    let req = make_req(.Get, "/private")
+    let reads = 0u64
+    let absent = private_greeting(req) { => reads += 1; .Err(.MissingBinding) }
+    assert absent.status == 401u16
+    assert absent.headers.get("www-authenticate") == .Some("Bearer")
+    for value in ["Basic trial", "Bearer ", "Bearer test value", "Bearer a, Bearer b"] {
+        req.headers.set("Authorization", value)
+        let malformed = private_greeting(req) { => reads += 1; .Err(.MissingBinding) }
+        assert malformed.status == 401u16
+    }
+    req.headers.set("Authorization", "bearer trial")
+    req.headers.append("Authorization", "Bearer another")
+    let duplicate = private_greeting(req) { => reads += 1; .Err(.MissingBinding) }
+    assert duplicate.status == 401u16
+    assert reads == 0u64
+    req.headers.set("Authorization", "bEaReR   trial")
+    let failed = private_greeting(req) { => .Err(.Timeout) }
+    assert failed.status == 503u16
+    let wrong = private_greeting(req) { => .Ok(std.Redacted.new("other")) }
+    assert wrong.status == 401u16
+    let allowed = private_greeting(req) { => .Ok(std.Redacted.new("trial")) }
+    assert allowed.status == 200u16
+}

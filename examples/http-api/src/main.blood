@@ -35,7 +35,20 @@ pub layer GreeterApi.Live: GreeterApi needs { workers.Env, workers.Kv } {
     }
 }
 
-/// Entry handler bridging `workers.Request` -> `@derive(http.Api)` -> `workers.Response`.
+fn bearer_challenge() -> workers.Response {
+    workers.Response.text(401u16, "unauthorized").with_header("WWW-Authenticate", "Bearer")
+}
+
+pub fn private_greeting(req: workers.Request, read: () -> Result<std.Redacted<str>, workers.host.CallError> from { read }) -> workers.Response {
+    if req.method != .Get && req.method != .Head { return workers.Response.method_not_allowed() }
+    if req.headers.get_all("authorization").len() != 1u64 { return bearer_challenge() }
+    let .Ok(parsed) = (try workers.http.to_http_request(req)) else { return workers.Response.bad_request("invalid request") }
+    let .Some(token) = parsed.bearer() else { return bearer_challenge() }
+    let .Ok(secret) = read() else { return workers.Response.text(503u16, "unavailable") }
+    if !secret.eq_str(token) { return bearer_challenge() }
+    workers.Response.ok_text("Hello, member!")
+}
+
 pub fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers.Kv } {
     provide { GreeterApi.Live, GreeterApi.Http.App } {
         workers.http.handle_app(req)

@@ -128,6 +128,10 @@ struct MetricCount {
 
 fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers.Kv, workers.Cache, workers.host.Host } fails { workers.host.CallError } {
     match req.path {
+        "/private" => {
+            let response = http_api.private_greeting(req) { => try workers.host.get_secret("ACCESS_TOKEN") }
+            response.with_header("Cache-Control", "no-store")
+        },
         "/rpc" => {
             let service = match workers.host.context_props<GreeterProps>()? {
                 .Some(props) => workers.host.RpcService.with_props("Greeter", props)?,
