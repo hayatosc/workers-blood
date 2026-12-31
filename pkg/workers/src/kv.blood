@@ -132,11 +132,11 @@ pub fn kv_get_text_with_options(binding: str, key: KvKey, opts: KvGetOptions) ->
     kv_decode_text(KvNamespace.get_with_options(binding, key, opts)?)?
 }
 
-fn kv_decode_text(value: Option<Vec<u8>>) -> Option<str> fails { KvError } {
-    match value {
+fn kv_decode_text(move value: Option<Vec<u8>>) -> Option<str> fails { KvError } {
+    match move value {
         .Some(bytes) => {
             try {
-                .Some(std.text.from_utf8(bytes)?)
+                .Some(std.bytes.Bytes.into_str(std.bytes.Bytes.from_vec(move bytes))?)
             } catch {
                 Malformed { .. } => fail .MalformedUtf8
             }
@@ -161,7 +161,8 @@ pub fn kv_get_json<T: std.Json>(binding: str, key: KvKey) -> Option<T> needs { K
 }
 
 pub fn kv_put_json<T: std.Json>(binding: str, key: KvKey, value: T, ttl: Option<KvTtl>) needs { Kv } fails { KvError } {
-    kv_put_text(binding, key, std.json.encode<T>(value), ttl)?
+    let bytes = std.text.into_bytes(std.json.encode<T>(value))
+    Kv.put(binding, key, std.bytes.Bytes.into_vec(move bytes), ttl)?
 }
 
 struct MemKvEntry {

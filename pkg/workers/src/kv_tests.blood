@@ -44,6 +44,51 @@ test "validate_kv_value_len enforces 25 MiB Cloudflare limit" {
     assert (try validate_kv_value_len(KV_VALUE_MAX_BYTES + 1u64)).is_err()
 }
 
+@budget(max_heap_allocs: 1)
+fn read_large_kv_text(key: KvKey) -> Option<str> needs { Kv } fails { KvError } {
+    kv_get_text("KV", key)?
+}
+
+@budget(max_heap_allocs: 2)
+fn replace_kv_json(key: KvKey, text: str) needs { Kv } fails { KvError } {
+    kv_put_json<str>("KV", key, text, .None)?
+}
+
+test "KV text and JSON transfer owned buffers without copying the serialized value" {
+    let key = KvKey.parse("entry")?
+    let text = std.text.repeat("雪\"\\", 8192u64)
+    provide { std.sys.Clock.Test, Kv.Memory } {
+        kv_put_text("KV", key, text, .None)?
+        assert read_large_kv_text(key)? == .Some(text.clone())
+        replace_kv_json(key, text)?
+        assert read_large_kv_text(key)? == .Some(std.json.encode(text))
+        assert kv_get_json<str>("KV", key)? == .Some(text)
+        Kv.put("KV", key, [], .None)?
+        assert read_large_kv_text(key)? == .Some("")
+    }
+}
+
+test "KV JSON separates missing keys, invalid UTF-8 and schema errors" {
+    let key = KvKey.parse("number")?
+    provide { std.sys.Clock.Test, Kv.Memory } {
+        assert kv_get_json<u64>("KV", key)?.is_none()
+        Kv.put("KV", key, [255u8], .None)?
+        let malformed = false
+        let _ = kv_get_json<u64>("KV", key) catch {
+            KvError.MalformedUtf8 => { malformed = true; .None },
+            e => fail e,
+        }
+        assert malformed
+        kv_put_json<str>("KV", key, "42", .None)?
+        let mismatched = false
+        let _ = kv_get_json<u64>("KV", key) catch {
+            std.json.Bad { .. } => { mismatched = true; .None },
+            e => fail e,
+        }
+        assert mismatched
+    }
+}
+
 @budget(max_heap_allocs: 0)
 fn kv_miss_without_allocations(mut store: MemKvStore, key: KvKey) -> bool {
     store.get("KV", key, 0u64).is_none() && store.list_prefix("KV", "unused", 0u64).is_empty()
