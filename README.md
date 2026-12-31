@@ -97,6 +97,8 @@ std.sys.write_text("dist/worker.mjs", workers.worker_js("./app.wasm"))?
 
 Point `entrypoint` in `cloudflare.config.ts` at `./dist/worker.mjs`. If you need additional JavaScript exports such as a `DurableObject` or `WorkflowEntrypoint` class, use `workers.bridge_js()` and compose your own entry around `createWorker(wasmModule)`, as in [http-api](examples/http-api/worker.ts).
 
+For [Pages Functions](https://developers.cloudflare.com/pages/functions/module-support/), write `workers.pages_function_js("../dist/app.wasm")` to `functions/[[path]].js`. It exports `onRequest` and passes the request, bindings and execution context to the same Wasm handler. The Wasm import path is relative to the generated file.
+
 ## Programming model
 
 - **Portable handlers** declare effects such as `needs { workers.Kv, workers.Cache }`. Provide `workers.host.KvHost` and `workers.host.CacheHost` with `workers.host.Host` on Workers. Use the corresponding `Memory` layers in native tests. For `sql.Db`, use `workers.d1.Live` on Workers and `sql.sqlite.Memory` in native tests.

@@ -8,10 +8,11 @@ import {
   renderBridgeBlood,
   repoRoot,
 } from '../scripts/gen-bridge.ts'
-import type { WorkerHandler } from './worker.ts'
+import type { createPagesFunction, createWorker } from './worker.ts'
 
 interface BridgeModule {
-  createWorker(wasmModule: WebAssembly.Module): WorkerHandler
+  createWorker: typeof createWorker
+  createPagesFunction: typeof createPagesFunction
 }
 
 function isBridgeModule(value: unknown): value is BridgeModule {
@@ -19,8 +20,24 @@ function isBridgeModule(value: unknown): value is BridgeModule {
     typeof value === 'object' &&
     value !== null &&
     'createWorker' in value &&
-    typeof value.createWorker === 'function'
+    typeof value.createWorker === 'function' &&
+    'createPagesFunction' in value &&
+    typeof value.createPagesFunction === 'function'
   )
+}
+
+async function loadBridge() {
+  const bloodSource = readFileSync(bridgeBloodPath, 'utf8')
+  const embeddedJs = extractEmbeddedJs(bloodSource)
+  const dataUrl = `data:text/javascript;base64,${Buffer.from(embeddedJs, 'utf8').toString('base64')}`
+  const loaded: unknown = await import(dataUrl)
+  if (!isBridgeModule(loaded)) {
+    throw new Error('Missing Worker or Pages bridge export')
+  }
+
+  const wasmBytes = readFileSync(resolve(repoRoot, 'examples/hello-kv/dist/app.wasm'))
+  const wasmMod = await WebAssembly.compile(wasmBytes)
+  return { loaded, wasmMod }
 }
 
 describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
@@ -31,20 +48,31 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
   })
 
   it('executes real hello-kv Wasm directly from the embedded ESM source', async () => {
-    const bloodSource = readFileSync(bridgeBloodPath, 'utf8')
-    const embeddedJs = extractEmbeddedJs(bloodSource)
-    const dataUrl = `data:text/javascript;base64,${Buffer.from(embeddedJs, 'utf8').toString('base64')}`
-    const loaded: unknown = await import(dataUrl)
-    if (!isBridgeModule(loaded)) {
-      throw new Error('embedded bridge module does not export createWorker')
-    }
-
-    const wasmBytes = readFileSync(resolve(repoRoot, 'examples/hello-kv/dist/app.wasm'))
-    const wasmMod = await WebAssembly.compile(wasmBytes)
+    const { loaded, wasmMod } = await loadBridge()
     const worker = loaded.createWorker(wasmMod)
 
     const res = await worker.fetch(new Request('http://example.com/health'), {})
     expect(res.status).toBe(200)
     expect(await res.text()).toBe('ok')
+  })
+
+  it('keeps concurrent Pages requests and their environment bindings separate', async () => {
+    const { loaded, wasmMod } = await loadBridge()
+    const onRequest = loaded.createPagesFunction(wasmMod)
+    const invoke = (message: string, method = 'GET') =>
+      onRequest({
+        request: new Request('https://pages.example/', { method }),
+        env: { GREETING: message },
+        params: {},
+        functionPath: '/',
+        next() {
+          throw new Error('Unexpected middleware call')
+        },
+      })
+    const [a, b, head] = await Promise.all([invoke('雪'), invoke('茶'), invoke('head', 'HEAD')])
+    expect(await a.json()).toMatchObject({ message: '雪' })
+    expect(await b.json()).toMatchObject({ message: '茶' })
+    expect(head.status).toBe(405)
+    expect(head.body).toBeNull()
   })
 })

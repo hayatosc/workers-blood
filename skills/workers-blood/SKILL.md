@@ -39,6 +39,8 @@ blood build my_worker.wasm.wb_handle_fetch --target wasm32-unknown-unknown --emi
 
 Use `workers.worker_js("./app.wasm")` for the default ESM entry or `workers.bridge_js()` to compose `createWorker(wasmModule)` with additional JS exports. Configure the entry and bindings in `cloudflare.config.ts`. Exporting a Wasm function alone does not configure a queue consumer or cron trigger.
 
+For a [Pages Function](https://developers.cloudflare.com/pages/functions/api-reference/), `workers.pages_function_js(wasm_import_path)` generates a named `onRequest` export. Use `createPagesFunction(wasmModule)` to compose a custom Pages entry. Both use the same Wasm fetch exports as a Worker.
+
 | Wasm export | Dispatch and lifetime |
 | --- | --- |
 | `wb_handle_fetch` | Buffered HTTP. `dispatch_fetch` accepts a handler returning `workers.Response`. Use `dispatch_stream` instead if you need a linear `ResponseToken` with a buffered request. |

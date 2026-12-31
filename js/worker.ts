@@ -45,6 +45,15 @@ export interface ExecutionContextLike {
   passThroughOnException?(): void
 }
 
+export interface PagesContextLike extends ExecutionContextLike {
+  readonly request: Request
+  readonly env: object
+  readonly functionPath: string
+  readonly params: Record<string, string | readonly string[] | undefined>
+  readonly data?: unknown
+  next(input: Request): Promise<Response>
+}
+
 export interface ScheduledEventLike {
   cron: string
   scheduledTime: number
@@ -727,6 +736,15 @@ function websocketResponse(
     event.websocket = socket
     await runWithBytes(wasmModule, event, undefined, 'wb_handle_websocket', bytes)
   })
+}
+
+export function createPagesFunction(wasmModule: WebAssembly.Module) {
+  const worker = createWorker(wasmModule)
+  return (context: PagesContextLike): Promise<Response> => {
+    const { env, request } = context
+    if (!isRecord(env)) throw new TypeError('Invalid Pages environment')
+    return worker.fetch(request, env, context)
+  }
 }
 
 export function createWorker(wasmModule: WebAssembly.Module): TailWorkerHandler {

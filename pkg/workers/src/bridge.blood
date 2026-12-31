@@ -3627,6 +3627,15 @@ function websocketResponse(wasmModule, env, upgrade) {
     await runWithBytes(wasmModule, event, undefined, "wb_handle_websocket", bytes);
   });
 }
+function createPagesFunction(wasmModule) {
+  const worker = createWorker(wasmModule);
+  return (context) => {
+    const { env, request } = context;
+    if (!isRecord(env))
+      throw new TypeError("Invalid Pages environment");
+    return worker.fetch(request, env, context);
+  };
+}
 function createWorker(wasmModule) {
   if (typeof WebAssembly.Suspending !== "function" || typeof WebAssembly.promising !== "function") {
     throw new Error("JSPI (WebAssembly.Suspending / WebAssembly.promising) is required. Use Cloudflare Workers (workerd) or Node.js 24+.");
@@ -3720,6 +3729,7 @@ function createWorker(wasmModule) {
   };
 }
 export {
+  createPagesFunction,
   createWorker
 };
 "#
@@ -3728,13 +3738,21 @@ export {
 /// Returns a self-contained Cloudflare Workers ESM entrypoint that imports the given Wasm module path
 /// and exports `default createWorker(mod)`.
 pub fn worker_js(wasm_import_path: str) -> str {
-    let out = bridge_js()
-    out.push("\nimport __wb_wasm from \"")
-    out.push(escape_js_str(wasm_import_path))
-    out.push("\";\nexport default createWorker(__wb_wasm);\n")
+    let out = bridge_with_wasm(wasm_import_path)
+    out.push("export default createWorker(__wb_wasm);\n")
     out
 }
 
-priv fn escape_js_str(s: str) -> str {
-    s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r")
+pub fn pages_function_js(wasm_import_path: str) -> str {
+    let out = bridge_with_wasm(wasm_import_path)
+    out.push("export const onRequest = createPagesFunction(__wb_wasm);\n")
+    out
+}
+
+priv fn bridge_with_wasm(wasm_import_path: str) -> str {
+    let out = bridge_js()
+    out.push("\nimport __wb_wasm from ")
+    out.push(std.json.encode(wasm_import_path))
+    out.push(";\n")
+    out
 }

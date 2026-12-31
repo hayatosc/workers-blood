@@ -4,9 +4,19 @@ test "bridge_js returns bundled JSPI ESM runtime" {
     let js = bridge_js()
     assert js.len() > 1000
     assert js.contains("createWorker")
+    assert js.contains("createPagesFunction")
     assert js.contains("WebAssembly.Suspending")
     assert js.contains("WebAssembly.promising")
     assert js.contains("export {")
+}
+
+test "pages_function_js exports onRequest with the same Wasm module as worker_js" {
+    let entry = pages_function_js("../dist/雪.wasm")
+    assert entry.starts_with(bridge_js())
+    assert entry.ends_with("import __wb_wasm from \"../dist/雪.wasm\";\nexport const onRequest = createPagesFunction(__wb_wasm);\n")
+    assert !entry.contains("export default createWorker(")
+    let escaped = pages_function_js("./dir\"name\\test\nline\r.wasm")
+    assert escaped.contains("import __wb_wasm from \"./dir\\\"name\\\\test\\nline\\r.wasm\";")
 }
 
 test "worker_js appends escaped wasm import and default export" {

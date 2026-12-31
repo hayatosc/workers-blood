@@ -48,15 +48,23 @@ pub fn bridge_js() -> str {
 /// Returns a self-contained Cloudflare Workers ESM entrypoint that imports the given Wasm module path
 /// and exports \`default createWorker(mod)\`.
 pub fn worker_js(wasm_import_path: str) -> str {
-    let out = bridge_js()
-    out.push("\\nimport __wb_wasm from \\"")
-    out.push(escape_js_str(wasm_import_path))
-    out.push("\\";\\nexport default createWorker(__wb_wasm);\\n")
+    let out = bridge_with_wasm(wasm_import_path)
+    out.push("export default createWorker(__wb_wasm);\\n")
     out
 }
 
-priv fn escape_js_str(s: str) -> str {
-    s.replace("\\\\", "\\\\\\\\").replace("\\"", "\\\\\\"").replace("\\n", "\\\\n").replace("\\r", "\\\\r")
+pub fn pages_function_js(wasm_import_path: str) -> str {
+    let out = bridge_with_wasm(wasm_import_path)
+    out.push("export const onRequest = createPagesFunction(__wb_wasm);\\n")
+    out
+}
+
+priv fn bridge_with_wasm(wasm_import_path: str) -> str {
+    let out = bridge_js()
+    out.push("\\nimport __wb_wasm from ")
+    out.push(std.json.encode(wasm_import_path))
+    out.push(";\\n")
+    out
 }
 `
 }
