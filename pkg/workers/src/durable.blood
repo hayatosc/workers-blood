@@ -1,0 +1,54 @@
+namespace workers
+
+@derive(Copy, Eq, Show)
+pub enum DurableStorageError {
+    Unavailable
+    HostFailure
+    BadWire
+}
+
+pub service DurableStorage {
+    fn get(key: str) -> Option<Vec<u8>> fails { DurableStorageError }
+    fn put(key: str, value: Vec<u8>) fails { DurableStorageError }
+    fn delete(key: str) -> bool fails { DurableStorageError }
+    fn compare_exchange(key: str, expected: Option<Vec<u8>>, replacement: Option<Vec<u8>>) -> bool fails { DurableStorageError }
+}
+
+fn durable_value_matches(store: Map<str, Vec<u8>>, key: str, expected: Option<Vec<u8>>) -> bool {
+    let .Some(actual) = store.get_view_str(key) else { return expected.is_none() }
+    let .Some(value) = expected else { return false }
+    std.bytes.eq(actual.view_of(), value.view_of())
+}
+
+pub layer DurableStorage.Memory: DurableStorage {
+    let entries: std.sync.Shared<std.sync.Mutex<Map<str, Vec<u8>>>> = std.sync.Shared.new_mutex<Map<str, Vec<u8>>>(Map.new<str, Vec<u8>>())
+
+    fn get(key: str) -> Option<Vec<u8>> fails { DurableStorageError } {
+        std.sync.Shared.with_mutex(entries) { mut store =>
+            store.lookup_str(key)
+        }
+    }
+
+    fn put(key: str, value: Vec<u8>) fails { DurableStorageError } {
+        std.sync.Shared.with_mutex(entries) { mut store =>
+            store.insert_str_view(key, value.clone())
+        }
+    }
+
+    fn delete(key: str) -> bool fails { DurableStorageError } {
+        std.sync.Shared.with_mutex(entries) { mut store =>
+            store.remove(key).is_some()
+        }
+    }
+
+    fn compare_exchange(key: str, expected: Option<Vec<u8>>, replacement: Option<Vec<u8>>) -> bool fails { DurableStorageError } {
+        std.sync.Shared.with_mutex(entries) { mut store =>
+            if !durable_value_matches(store, key, expected) { return false }
+            match replacement {
+                .Some(value) => store.insert_str_view(key, value.clone()),
+                .None => { let _ = store.remove(key) },
+            }
+            true
+        }
+    }
+}

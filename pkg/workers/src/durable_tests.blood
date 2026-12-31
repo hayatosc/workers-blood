@@ -1,0 +1,237 @@
+namespace workers
+
+@budget(max_heap_allocs: 0)
+fn stale_durable_write(expected: Option<Vec<u8>>, replacement: Option<Vec<u8>>) -> bool needs { DurableStorage } fails { DurableStorageError } {
+    DurableStorage.compare_exchange("job", expected, replacement)?
+}
+
+test "DurableStorage compares bytes in place and returns independent snapshots" {
+    let data = Vec.filled<u8>(65_536u64, 0x7fu8)
+    let stale = data.clone()
+    stale[65_535] = 0x80u8
+    provide { DurableStorage.Memory } {
+        assert DurableStorage.get("job")?.is_none()
+        DurableStorage.put("job", data)?
+        assert !stale_durable_write(.Some(stale.clone()), .Some(data.clone()))?
+        let .Some(copy) = DurableStorage.get("job")? else { assert false; return }
+        copy[0] = 0u8
+        assert DurableStorage.get("job")? == .Some(data.clone())
+        assert DurableStorage.compare_exchange("job", .Some(data), .None)?
+        assert !DurableStorage.delete("job")?
+        assert DurableStorage.compare_exchange("job", .None, .Some([]))?
+        assert !DurableStorage.compare_exchange("job", .None, .Some(stale))?
+        assert DurableStorage.get("job")? == .Some([])
+        assert DurableStorage.delete("job")?
+    }
+}
+
+test "DurableStorage isolates instances and keeps distinct UTF-8 keys" {
+    provide { DurableStorage.Memory } {
+        DurableStorage.put("job", [])?
+        DurableStorage.put("job/茶", [1u8])?
+        assert DurableStorage.get("job")? == .Some([])
+        assert DurableStorage.get("job/茶")? == .Some([1u8])
+    }
+    provide { DurableStorage.Memory } {
+        assert DurableStorage.get("job")?.is_none()
+        assert DurableStorage.get("job/茶")?.is_none()
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+enum StoredValue {
+    Missing
+    Empty
+    A
+    B
+}
+
+@derive(Copy, Eq, Hash, Show)
+struct StorageState {
+    values: [StoredValue; 2] = [.Missing, .Missing]
+}
+
+@derive(Copy, Eq, Show)
+enum StorageOp {
+    Read
+    Put(StoredValue)
+    Delete
+    Exchange(StoredValue, StoredValue)
+}
+
+@derive(Copy, Eq, Show)
+struct StorageAction {
+    slot: u64
+    op: StorageOp
+}
+
+@derive(Copy, Eq)
+enum StorageReply {
+    Read(StoredValue)
+    Written
+    Deleted(bool)
+    Matched(bool)
+}
+
+@derive(Copy)
+struct StorageModel {}
+
+impl verify.Model<StorageState, StorageAction> for StorageModel {
+    fn init(_m: StorageModel, mut out: Vec<StorageState>) {
+        out.push(StorageState {})
+    }
+
+    fn actions(_m: StorageModel, _s: StorageState, mut out: Vec<StorageAction>) {
+        let values = [StoredValue.Missing, .Empty, .A, .B]
+        for slot in 0u64..2u64 {
+            out.push(StorageAction { slot, op: .Read })
+            out.push(StorageAction { slot, op: .Delete })
+            for value in values {
+                if value != .Missing { out.push(StorageAction { slot, op: .Put(value) }) }
+                for next in values { out.push(StorageAction { slot, op: .Exchange(value, next) }) }
+            }
+        }
+    }
+
+    fn step(_m: StorageModel, s: StorageState, a: StorageAction) -> Option<StorageState> {
+        let next = s
+        match a.op {
+            .Put(value) => { next.values[a.slot] = value }
+            .Delete => { next.values[a.slot] = .Missing }
+            .Exchange(old, value) if old == s.values[a.slot] => { next.values[a.slot] = value }
+            _ => (),
+        }
+        .Some(next)
+    }
+}
+
+impl verify.Named<StorageAction> for StorageModel {
+    fn action_name(_m: StorageModel, a: StorageAction) -> str { std.text.show(a) }
+}
+
+fn storage_key(slot: u64) -> str {
+    if slot == 0 { "job" } else { "job/茶" }
+}
+
+fn storage_bytes(value: StoredValue) -> Option<Vec<u8>> {
+    match value {
+        .Missing => .None,
+        .Empty => .Some([]),
+        .A => .Some([0xffu8, 0u8]),
+        .B => .Some([0xffu8, 1u8]),
+    }
+}
+
+fn read_storage_value(key: str) -> StoredValue needs { DurableStorage } fails { DurableStorageError } {
+    let .Some(bytes) = DurableStorage.get(key)? else { return .Missing }
+    if bytes.is_empty() { return .Empty }
+    if bytes == [0xffu8, 0u8] { return .A }
+    if bytes == [0xffu8, 1u8] { return .B }
+    fail .BadWire
+}
+
+fn write_storage_value(key: str, value: StoredValue) needs { DurableStorage } fails { DurableStorageError } {
+    match storage_bytes(value) {
+        .Some(bytes) => DurableStorage.put(key, bytes)?,
+        .None => { let _ = DurableStorage.delete(key)? },
+    }
+}
+
+@derive(Copy, Eq)
+enum StorageFault {
+    None
+    WriteOnMismatch
+    WriteBoth
+    HideEmpty
+    ClaimDeleted
+    DenyNoopExchange
+}
+
+fn run_storage_op(a: StorageAction, fault: StorageFault) -> StorageReply needs { DurableStorage } fails { DurableStorageError } {
+    let key = storage_key(a.slot)
+    match a.op {
+        .Read => {
+            let value = read_storage_value(key)?
+            if fault == .HideEmpty && value == .Empty { return .Read(.Missing) }
+            .Read(value)
+        }
+        .Put(value) => {
+            write_storage_value(key, value)?
+            .Written
+        }
+        .Delete => .Deleted(DurableStorage.delete(key)? || fault == .ClaimDeleted),
+        .Exchange(old, value) => {
+            let matched = DurableStorage.compare_exchange(key, storage_bytes(old), storage_bytes(value))?
+            if fault == .WriteOnMismatch && !matched { write_storage_value(key, value)? }
+            if fault == .WriteBoth && matched { write_storage_value(storage_key(1u64 - a.slot), value)? }
+            .Matched(matched && !(fault == .DenyNoopExchange && old == value))
+        }
+    }
+}
+
+@derive(Copy)
+struct StorageSut {
+    state: StorageState = StorageState {}
+    last: Option<StorageReply> = .None
+    fault: StorageFault = .None
+}
+
+impl verify.Snapshot<StorageState> for StorageSut {
+    fn save(sut: StorageSut) -> StorageState { sut.state }
+
+    fn restore(mut sut: StorageSut, move state: StorageState) {
+        sut.state = state
+        sut.last = .None
+    }
+}
+
+impl verify.Sut<StorageState, StorageAction> for StorageSut {
+    fn reset(mut sut: StorageSut) {
+        sut.state = StorageState {}
+        sut.last = .None
+    }
+
+    fn apply(mut sut: StorageSut, a: StorageAction) fails { verify.Refused } {
+        provide { DurableStorage.Memory } {
+            try {
+                for i in 0u64..2u64 { write_storage_value(storage_key(i), sut.state.values[i])? }
+                sut.last = .Some(run_storage_op(a, sut.fault)?)
+                for i in 0u64..2u64 { sut.state.values[i] = read_storage_value(storage_key(i))? }
+            } catch { _ => fail verify.Refused {} }
+        }
+    }
+
+    fn observe(sut: StorageSut) -> StorageState { sut.state }
+}
+
+fn storage_reply_matches(s: StorageState, a: StorageAction, sut: StorageSut) -> bool {
+    let old = s.values[a.slot]
+    let expected: StorageReply = match a.op {
+        .Read => .Read(old),
+        .Put(_) => .Written,
+        .Delete => .Deleted(old != .Missing),
+        .Exchange(value, _) => .Matched(old == value),
+    }
+    sut.last == .Some(expected)
+}
+
+test "DurableStorage refines two keys with missing, empty and competing binary values" {
+    let spec = verify.spec<StorageModel, StorageState, StorageAction>(StorageModel {})
+    let space = spec.explore(.{ name: "durable_storage", max_states: .Some(16u64), deadlock: true })
+    assert space.states_len() == 16u64
+    assert space.generated_edges() == 672u64
+    let sut = StorageSut {}
+    spec.refine_out(space, mut sut, .{ name: "durable_memory" }, { state => state }, storage_reply_matches)
+    let mutants: Vec<(str, StorageFault, verify.FailureKind)> = [
+        ("write_stale_value", .WriteOnMismatch, .ConformDrift),
+        ("overwrite_adjacent_key", .WriteBoth, .ConformDrift),
+        ("empty_means_absent", .HideEmpty, .ConformOutput),
+        ("report_missing_delete", .ClaimDeleted, .ConformOutput),
+        ("reject_equal_exchange", .DenyNoopExchange, .ConformOutput),
+    ]
+    for (name, fault, kind) in mutants {
+        sut.fault = fault
+        let proof = spec.try_refine_out(space, mut sut, .{ name: name.clone() }, { state => state }, storage_reply_matches)
+        verify.breaks(name, proof, kind: .Some(kind.clone())).assert_caught()
+    }
+}
