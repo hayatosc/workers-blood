@@ -336,6 +336,69 @@ describe('http-api (@derive(http.Api)) Worker on workerd (Vitest)', () => {
     expect((await worker.fetch(req, { ECHO_ADDRESS: 'invalid' })).status).toBe(500)
   })
 
+  it('records Tail outcomes in producer order without storing request or log contents', async () => {
+    const writeDataPoint = vi.fn<() => void>()
+    const getUnredacted = vi.fn<() => unknown>()
+    const events = [
+      {
+        scriptName: 'dispatch',
+        eventTimestamp: 1700000000123,
+        outcome: 'ok',
+        event: {
+          request: { method: 'GET', url: 'https://app/REDACTED', getUnredacted },
+          response: { status: 503 },
+        },
+        logs: [{ timestamp: 1700000000124, level: 'warn', message: ['sample', { count: 1 }] }],
+        exceptions: [],
+      },
+      {
+        scriptName: 'tenant',
+        eventTimestamp: 1700000000125,
+        outcome: 'exception',
+        event: { response: { status: 200 } },
+        logs: [],
+        exceptions: [{ timestamp: 1700000000126, name: 'Error', message: 'deferred job' }],
+      },
+      {
+        scriptName: null,
+        eventTimestamp: null,
+        outcome: 'unknown',
+        event: null,
+        logs: [],
+        exceptions: [],
+      },
+    ]
+    await worker.tail(events, { METRICS: { writeDataPoint } })
+    expect(writeDataPoint.mock.calls).toEqual([
+      [{ indexes: ['tail'], blobs: ['dispatch', 'ok'], doubles: [503, 1, 0] }],
+      [{ indexes: ['tail'], blobs: ['tenant', 'exception'], doubles: [200, 0, 1] }],
+      [{ indexes: ['tail'], blobs: [null, 'unknown'], doubles: [0, 0, 0] }],
+    ])
+    expect(getUnredacted).not.toHaveBeenCalled()
+    await worker.tail(events, env)
+    await expect(worker.tail(events, {})).rejects.toThrow('tail metrics failed')
+  })
+
+  it('validates the entire Tail batch before writing the first metric', async () => {
+    const writeDataPoint = vi.fn<() => void>()
+    const target = { METRICS: { writeDataPoint } }
+    const item = {
+      scriptName: 'first',
+      eventTimestamp: 0,
+      outcome: 'ok',
+      event: null,
+      logs: [],
+      exceptions: [],
+    }
+    const invalid = { ...item, event: { response: { status: '200' } } }
+    await worker.tail([], target)
+    await expect(worker.tail([item, invalid], target)).rejects.toThrow('invalid tail events')
+    await expect(
+      worker.tail([item, { ...item, eventTimestamp: Number.NaN }], target),
+    ).rejects.toThrow('Invalid tail event timestamp')
+    expect(writeDataPoint).not.toHaveBeenCalled()
+  })
+
   it('forwards noRetry to the active scheduled controller before a task fails', async () => {
     const options = { cron: '0 0 * * *', scheduledTime: 1740000000123 }
     const controller = createScheduledController(options)
