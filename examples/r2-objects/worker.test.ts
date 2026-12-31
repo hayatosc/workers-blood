@@ -152,6 +152,55 @@ describe('r2-objects Worker on real Cloudflare R2 (Vitest workerd)', () => {
     expect((await create()).status).toBe(200)
   })
 
+  it('downloads large objects and ranges without the preview limit', async () => {
+    const key = 'large/雪 + notes'
+    const path = `/download/${encodeURIComponent(key)}`
+    const text = 'AB'.repeat(524288) + '雪!'
+    const saved = await call(`/bucket/${encodeURIComponent(key)}`, {
+      method: 'PUT',
+      body: text,
+      headers: { 'content-type': 'text/plain' },
+    })
+    const etag = saved.headers.get('etag')
+    if (!etag) throw new Error('missing upload ETag')
+    const get = (headers: Record<string, string>) => call(path, { headers })
+    const full = await get({ 'if-match': etag })
+    expect(full.status).toBe(200)
+    expect(full.headers.get('etag')).toBe(etag)
+    expect(full.headers.get('accept-ranges')).toBe('bytes')
+    expect(full.headers.get('content-type')).toBe('text/plain')
+    expect(full.headers.has('x-body-used')).toBe(false)
+    expect(await full.text()).toBe(text)
+    const range = await get({ range: 'bytes=2-' })
+    expect(range.status).toBe(206)
+    expect(range.headers.get('content-range')).toBe('bytes 2-1048579/1048580')
+    expect(await range.text()).toBe(text.slice(2))
+    const cached = await get({ 'if-none-match': etag, range: 'bytes=2-' })
+    expect(cached.status).toBe(304)
+    expect(cached.body).toBeNull()
+    expect((await get({ 'if-match': '"stale"' })).status).toBe(412)
+    const head = await call(path, { method: 'HEAD' })
+    expect(head.status).toBe(200)
+    expect(head.body).toBeNull()
+    expect(head.headers.get('etag')).toBe(etag)
+    expect(head.headers.get('content-length')).toBe(String(new TextEncoder().encode(text).length))
+    expect((await call(path, { method: 'HEAD', headers: { 'if-none-match': etag } })).status).toBe(
+      304,
+    )
+  })
+
+  it('distinguishes a zero-byte download from a missing or invalid key', async () => {
+    const path = '/download/blank'
+    expect((await call(path)).status).toBe(404)
+    expect((await call(path, { method: 'HEAD' })).status).toBe(404)
+    expect((await call(path, { method: 'POST' })).status).toBe(405)
+    expect((await call('/download/%FF')).status).toBe(400)
+    expect((await call('/bucket/blank', { method: 'PUT', body: '' })).status).toBe(200)
+    const empty = await call(path)
+    expect(empty.status).toBe(200)
+    expect((await empty.arrayBuffer()).byteLength).toBe(0)
+  })
+
   it('streams copies above the preview limit with metadata and destination conditions', async () => {
     const source = encodeURIComponent('original/雪 + notes')
     const payload = 'a'.repeat(1024 * 1024) + '雪'
@@ -371,6 +420,41 @@ describe('r2-objects Worker on real Cloudflare R2 (Vitest workerd)', () => {
     expect(await aborted.text()).toBe('aborted')
     expect(await env.BUCKET.head('cancelled.txt')).toBeNull()
   })
+})
+
+it('uses only metadata for HEAD and transfers cancellation to the original download stream', async () => {
+  const meta = {
+    key: 'audio',
+    version: 'v1',
+    size: 2,
+    etag: 'abc',
+    httpEtag: '"abc"',
+    uploaded: new Date(0),
+  }
+  const cancel = vi.fn<() => void>()
+  const pull = vi
+    .fn<(c: ReadableStreamDefaultController<Uint8Array>) => void>()
+    .mockImplementationOnce((c) => c.enqueue(Uint8Array.of(10)))
+    .mockImplementation((c) => {
+      c.enqueue(Uint8Array.of(11))
+      c.close()
+    })
+  const body = new ReadableStream<Uint8Array>({ pull, cancel }, { highWaterMark: 0 })
+  const head = vi.fn<() => Promise<unknown>>().mockResolvedValue(meta)
+  const get = vi.fn<() => Promise<unknown>>().mockResolvedValue({ ...meta, body })
+  const request = (method: string) =>
+    worker.fetch(new Request('https://app/download/audio', { method }), { BUCKET: { get, head } })
+  const info = await request('HEAD')
+  expect(info.status).toBe(200)
+  expect(head).toHaveBeenCalledExactlyOnceWith('audio')
+  expect(get).not.toHaveBeenCalled()
+  const result = await request('GET')
+  expect(get).toHaveBeenCalledOnce()
+  expect(pull).not.toHaveBeenCalled()
+  const reader = result.body?.getReader()
+  expect((await reader?.read())?.value).toEqual(Uint8Array.of(10))
+  await reader?.cancel()
+  expect(cancel).toHaveBeenCalledOnce()
 })
 
 it('collects all R2 prefix pages across empty pages and rejects missing or cyclic cursors', async () => {

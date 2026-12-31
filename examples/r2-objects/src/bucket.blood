@@ -55,11 +55,7 @@ fn bucket_request(req: workers.Request) -> workers.Response needs { workers.host
         return workers.Response.json(workers.status_ok(), page)
     }
     let key = workers.R2Key.from_path(req.path[8..req.path.len()].clone()) catch { e => return r2_err_response(e) }
-    let matched = etag_value(req.header("if-match"))
-    let excluded = etag_value(req.header("if-none-match"))
-    let only_if: Option<workers.host.R2Conditional> = if matched.is_some() || excluded.is_some() {
-        .Some(workers.host.R2Conditional { etag_matches: matched, etag_does_not_match: excluded })
-    } else { .None }
+    let only_if = conditions(req)
     if req.method == .Put {
         let sources = req.query_params_decoded("from")?
         if sources.len() > 1 { return workers.Response.bad_request("expected one copy source") }
@@ -115,58 +111,95 @@ fn bucket_request(req: workers.Request) -> workers.Response needs { workers.host
                 .None => workers.Response.not_found("object not found"),
             }
         }
-        let range: Option<workers.host.R2Range> = match req.header("range") {
-            .Some(value) => if req.header("if-range").is_some() { .None } else { .Some(workers.host.R2Range.from_header(value)) },
-            .None => .None,
-        }
-        let options = workers.host.R2GetOptions { range, only_if }
-        let result = bucket.get_with_options(key, options) catch {
-            workers.host.R2InvalidRange {} => {
-                let .Some(head) = bucket.head(key)? else { return workers.Response.not_found("object not found") }
-                let size = head.size
-                let resp = workers.Response.text(416, "range not satisfiable")
-                return workers.Response.with_header(move resp, "content-range", "bytes */$size")
-            }
-            e => fail e,
-        }
-        let (obj, returned) = match result {
-            .NotFound => return workers.Response.not_found("object not found"),
-            .PreconditionFailed { metadata } => {
-                let headers = workers.Headers.new()
-                headers.set("etag", metadata.http_etag)
-                if req.header("if-none-match").is_some() { return workers.Response.new(304, headers, []) }
-                return workers.Response.new(412, headers, [])
-            }
-            .Found { object, range } => (object, range),
-        }
-        let before = obj.body_used()?
-        let bytes = obj.body.collect(1024u64 * 1024u64) catch {
+        let response = read_object(req, bucket, key, only_if)?
+        let .Some(body) = response.body else { return response.head }
+        let before = body.used()?
+        let bytes = body.collect(1024u64 * 1024u64) catch {
             workers.host.BodyTooLarge { .. } => return workers.Response.text(413, "object exceeds preview limit"),
             e => fail e,
         }
-        let after = obj.body_used()?
-        let headers = workers.Headers.new()
-        headers.set("etag", obj.metadata.http_etag)
-        headers.set("x-body-used", "$before,$after")
-        headers.set("content-type", obj.metadata.http_metadata.content_type.unwrap_or("application/octet-stream"))
-        headers.set("accept-ranges", "bytes")
-        match returned {
-            .Some(slice) => {
-                let size = obj.metadata.size
-                if slice.length > 0 && slice.length < size {
-                    let start = slice.offset
-                    let end = start + slice.length - 1
-                    headers.set("content-range", "bytes $start-$end/$size")
-                    return workers.Response.new(206, headers, move bytes)
-                }
-            }
-            .None => (),
-        }
-        return workers.Response.new(workers.status_ok(), headers, move bytes)
+        let after = body.used()?
+        response.head.headers.set("x-body-used", "$before,$after")
+        response.head.body = bytes
+        return response.head
     }
     if req.method == .Delete {
         bucket.delete(key)?
         return workers.Response.no_content()
     }
     workers.Response.method_not_allowed()
+}
+
+fn conditions(req: workers.Request) -> Option<workers.host.R2Conditional> {
+    let matched = etag_value(req.header("if-match"))
+    let excluded = etag_value(req.header("if-none-match"))
+    if matched.is_some() || excluded.is_some() {
+        .Some(workers.host.R2Conditional { etag_matches: matched, etag_does_not_match: excluded })
+    } else { .None }
+}
+
+fn buffered(move head: workers.Response) -> workers.host.StreamingResponse {
+    workers.host.StreamingResponse { head, body: .None }
+}
+
+fn object_head(metadata: workers.host.R2Metadata, returned: Option<workers.host.R2ReturnedRange>) -> workers.Response {
+    let headers = workers.Headers.new()
+    headers.set("etag", metadata.http_etag)
+    match metadata.http_metadata.content_type {
+        .Some(value) => headers.set("content-type", value),
+        .None => headers.set("content-type", "application/octet-stream"),
+    }
+    headers.set("accept-ranges", "bytes")
+    let size = metadata.size
+    if returned is .Some(slice) {
+        if slice.length > 0 && slice.length < size {
+            let start = slice.offset
+            let end = start + slice.length - 1
+            headers.set("content-range", "bytes $start-$end/$size")
+            headers.set("content-length", "${slice.length}")
+            return workers.Response { status: 206, headers, body: [] }
+        }
+    }
+    headers.set("content-length", "$size")
+    workers.Response { status: workers.status_ok(), headers, body: [] }
+}
+
+fn read_object(req: workers.Request, bucket: workers.host.R2Bucket, key: workers.R2Key, only_if: Option<workers.host.R2Conditional>) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError } {
+    if req.method == .Head && only_if.is_none() {
+        let .Some(head) = bucket.head(key)? else { return buffered(workers.Response.not_found("object not found")) }
+        return buffered(object_head(head, .None))
+    }
+    let range: Option<workers.host.R2Range> = match req.header("range") {
+        .Some(value) if req.method == .Get && req.header("if-range").is_none() => .Some(workers.host.R2Range.from_header(value)),
+        _ => .None,
+    }
+    let options = workers.host.R2GetOptions { range, only_if: only_if.clone() }
+    let result = bucket.get_with_options(key, options) catch {
+        workers.host.R2InvalidRange {} => {
+            let .Some(head) = bucket.head(key)? else { return buffered(workers.Response.not_found("object not found")) }
+            let size = head.size
+            let resp = workers.Response.text(416, "range not satisfiable")
+            return buffered(workers.Response.with_header(move resp, "content-range", "bytes */$size"))
+        }
+        e => fail e,
+    }
+    match result {
+        .NotFound => buffered(workers.Response.not_found("object not found")),
+        .PreconditionFailed { metadata } => {
+            let headers = workers.Headers.new()
+            headers.set("etag", metadata.http_etag)
+            let status: workers.StatusCode = if req.header("if-none-match").is_some() { 304u16 } else { 412u16 }
+            buffered(workers.Response { status, headers, body: [] })
+        }
+        .Found { object, range: returned } => workers.host.StreamingResponse {
+            head: object_head(object.metadata, returned), body: .Some(object.body),
+        },
+    }
+}
+
+pub fn download(req: workers.Request, path: str) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError } {
+    if req.method != .Get && req.method != .Head { return buffered(workers.Response.method_not_allowed()) }
+    let key = workers.R2Key.from_path(path) catch { e => return buffered(r2_err_response(e)) }
+    let bucket = workers.host.R2Bucket.open("BUCKET")?
+    read_object(req, bucket, key, conditions(req))?
 }
