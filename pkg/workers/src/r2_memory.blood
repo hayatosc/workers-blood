@@ -16,21 +16,17 @@ fn format_etag(version: u64, size: u64) -> str {
     "etag-v$version-$size"
 }
 
-fn check_condition(cond: R2Condition, existing_etag: Option<str>) -> bool {
+fn check_condition(cond: R2Condition, existing: Option<view MemR2Entry>) -> bool {
     match cond {
         .None => true,
-        .EtagMatches { etag } => {
-            match existing_etag {
-                .Some(cur) => etag == "*" || cur == etag,
-                .None => false,
-            }
-        }
-        .EtagDoesNotMatch { etag } => {
-            match existing_etag {
-                .Some(cur) => etag != "*" && cur != etag,
-                .None => true,
-            }
-        }
+        .EtagMatches { etag } => match existing {
+            .Some(entry) => etag == "*" || entry.head.etag == etag,
+            .None => false,
+        },
+        .EtagDoesNotMatch { etag } => match existing {
+            .Some(entry) => etag != "*" && entry.head.etag != etag,
+            .None => true,
+        },
     }
 }
 
@@ -51,88 +47,56 @@ pub fn MemR2Store.new() -> MemR2Store {
     }
 }
 
-fn existing_etag(st: MemR2Store, binding: str, key_str: str) -> Option<str> {
-    match st.buckets.lookup(binding) {
-        .Some(b) => match b.lookup(key_str) {
-            .Some(entry) => .Some(entry.head.etag.clone()),
-            .None => .None,
-        },
-        .None => .None,
-    }
+fn MemR2Store.entry(st: MemR2Store, binding: str, key: R2Key) -> Option<view MemR2Entry> {
+    let .Some(bucket) = st.buckets.get_view(binding) else { return .None }
+    bucket.get_view(key.raw)
 }
 
 pub fn MemR2Store.head(st: MemR2Store, binding: str, key: R2Key) -> Option<R2Head> {
-    let k = key.as_str()
-    match st.buckets.lookup(binding) {
-        .Some(b) => match b.lookup(k) {
-            .Some(entry) => .Some(entry.head.clone()),
-            .None => .None,
-        },
-        .None => .None,
-    }
+    let .Some(entry) = st.entry(binding, key) else { return .None }
+    .Some(entry.head.clone())
 }
 
 pub fn MemR2Store.get(st: MemR2Store, binding: str, key: R2Key, only_if: R2Condition) -> Option<R2Object> fails { R2Error } {
-    let k = key.as_str()
-    match st.buckets.lookup(binding) {
-        .Some(b) => match b.lookup(k) {
-            .Some(entry) => {
-                if !check_condition(only_if, .Some(entry.head.etag.clone())) {
-                    fail .PreconditionFailed { reason: "etag condition not satisfied" }
-                }
-                .Some(R2Object { head: entry.head.clone(), body: entry.body.clone() })
-            }
-            .None => .None,
-        },
-        .None => .None,
+    let entry = st.entry(binding, key)
+    let .Some(obj) = entry else { return .None }
+    if !check_condition(only_if, entry) {
+        fail .PreconditionFailed { reason: "etag condition not satisfied" }
     }
+    .Some(R2Object { head: obj.head.clone(), body: obj.body.clone() })
 }
 
 pub fn MemR2Store.put(mut st: MemR2Store, binding: str, key: R2Key, body: Vec<u8>, opts: R2PutOptions) -> R2Head fails { R2Error } {
-    let k = key.as_str()
-    let cur_etag = existing_etag(st, binding, k)
-    if !check_condition(opts.only_if, cur_etag) {
+    if !check_condition(opts.only_if, st.entry(binding, key)) {
         fail .PreconditionFailed { reason: "etag condition not satisfied" }
     }
     let ver = st.next_version
     st.next_version += 1u64
     let head = R2Head {
-        key: k.clone(),
+        key: key.as_str(),
         size: body.len(),
         etag: format_etag(ver, body.len()),
         content_type: opts.content_type.clone(),
     }
-    let b = match st.buckets.lookup(binding) {
-        .Some(existing) => existing,
-        .None => Map.new<str, MemR2Entry>(),
+    let i = st.buckets.ensure_str(binding, Map.new<str, MemR2Entry>())
+    st.buckets.with_value_mut(i) { mut bucket =>
+        bucket.insert_str_view(key.raw, MemR2Entry { head: head.clone(), body: body.clone() })
     }
-    b.insert(k, MemR2Entry { head: head.clone(), body: body.clone() })
-    st.buckets.insert(binding.clone(), b)
     head
 }
 
 pub fn MemR2Store.delete(mut st: MemR2Store, binding: str, key: R2Key) {
-    let k = key.as_str()
-    match st.buckets.lookup(binding) {
-        .Some(b) => {
-            let _ = b.remove(k)
-            st.buckets.insert(binding.clone(), b)
-        }
-        .None => (),
+    let _ = st.buckets.modify(binding) { mut bucket =>
+        let _ = bucket.remove(key.raw)
     }
 }
 
 pub fn MemR2Store.list_prefix(st: MemR2Store, binding: str, prefix: str) -> Vec<str> {
     let out: Vec<str> = []
-    match st.buckets.lookup(binding) {
-        .Some(b) => {
-            b.for_each { k, _entry =>
-                if k.starts_with(prefix) {
-                    out.push(k.clone())
-                }
-            }
+    if st.buckets.get_view(binding) is .Some(bucket) {
+        for k in bucket.keys_view() {
+            if k.starts_with(prefix) { out.push(k.clone()) }
         }
-        .None => (),
     }
     out.sort()
     out

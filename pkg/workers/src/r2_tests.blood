@@ -1,5 +1,24 @@
 namespace workers
 
+@budget(max_heap_allocs: 0)
+fn r2_lookups_without_body_copies(store: MemR2Store, key: R2Key, missing: R2Key) -> bool fails { R2Error } {
+    let .Some(head) = store.head("B", key) else { return false }
+    head.size == 65536u64 && store.get("B", missing, .None)?.is_none() && store.list_prefix("B", "unused").is_empty()
+}
+
+test "R2 head, misses and empty listings avoid copying object bodies" {
+    let store = MemR2Store.new()
+    let key = R2Key.parse("saved")?
+    let missing = R2Key.parse("missing")?
+    let bytes = Vec.filled<u8>(65536u64, 42u8)
+    let _ = store.put("B", key, bytes, R2PutOptions.default())?
+    assert r2_lookups_without_body_copies(store, key, missing)?
+    let .Some(object) = store.get("B", key, .None)? else { assert false; return }
+    object.body[0] = 0u8
+    let .Some(saved) = store.get("B", key, .None)? else { assert false; return }
+    assert saved.body == bytes
+}
+
 test "R2Key enforces Cloudflare 1..=1024 byte bounds" {
     assert (try R2Key.parse("dir/file.bin")).is_ok()
     assert (try R2Key.parse("")).is_err()
