@@ -888,7 +888,77 @@ async function exchange(
   }
 }
 
+async function closeJobSocket(socket: WebSocket) {
+  if (socket.readyState !== WebSocket.OPEN) return
+  const closed = Promise.withResolvers<void>()
+  socket.addEventListener('close', () => closed.resolve(), { once: true })
+  socket.close(1000, 'done')
+  await closed.promise
+}
+
+function collectUntilPong(socket: WebSocket) {
+  const frames: unknown[] = []
+  const finished = Promise.withResolvers<unknown[]>()
+  const collect = ({ data }: MessageEvent<unknown>) => {
+    if (data === 'pong') {
+      socket.removeEventListener('message', collect)
+      finished.resolve(frames)
+    } else frames.push(data)
+  }
+  socket.addEventListener('message', collect)
+  return () => {
+    socket.send('ping')
+    return finished.promise
+  }
+}
+
 describe('hibernating JobObject WebSockets', () => {
+  it('broadcasts text by exact tag and binary to all peers of one evicted object', async () => {
+    const name = 'broadcast'
+    const [{ socket: news }, { socket: blank }, { socket: all }, { socket: other }] =
+      await Promise.all([
+        openJobSocket(name, 'tag=news&tag=%E8%8C%B6'),
+        openJobSocket(name, 'tag='),
+        openJobSocket(name, ''),
+        openJobSocket('another-group', 'tag=news'),
+      ])
+    const sockets = [news, blank, all, other]
+    try {
+      const results = sockets.map(collectUntilPong)
+      await evictDurableObject(exports.JobObject.getByName(name))
+      const post = async (tag: string, body: string | Uint8Array<ArrayBuffer>, sent: number) => {
+        const response = await exports.default.fetch(
+          `https://app/job/broadcast?name=${name}${tag}`,
+          {
+            method: 'POST',
+            headers: {
+              'content-type':
+                typeof body === 'string' ? 'Text/Plain; charset=UTF-8' : 'application/octet-stream',
+            },
+            body,
+          },
+        )
+        expect(response.status).toBe(200)
+        expect(await response.json()).toEqual({ sent, skipped: 0, failed: 0 })
+      }
+      const bytes = new Uint8Array(8192).fill(255)
+      await post('&tag=news', '\uFEFFnews', 1)
+      await post('&tag=%E8%8C%B6', 'お茶', 1)
+      await post('&tag=News', 'nobody', 0)
+      await post('&tag=', 'blank', 1)
+      await post('', bytes, 3)
+      expect(await Promise.all(results.map((finish) => finish()))).toEqual([
+        ['\uFEFFnews', 'お茶', bytes.buffer],
+        ['blank', bytes.buffer],
+        [bytes.buffer],
+        [],
+      ])
+      expect(await exchange(news, 'echo')).toMatchObject({ sequence: 1, text: 'echo' })
+    } finally {
+      await Promise.all(sockets.map(closeJobSocket))
+    }
+  })
+
   it('enforces separate byte limits when replacing the object-wide heartbeat', async () => {
     await runInDurableObject(
       exports.JobObject.getByName('heart-limit'),
@@ -943,8 +1013,7 @@ describe('hibernating JobObject WebSockets', () => {
         last_ping_ms: timestamp,
       })
     } finally {
-      a.socket.close()
-      b.socket.close()
+      await Promise.all([closeJobSocket(a.socket), closeJobSocket(b.socket)])
     }
   })
 
@@ -966,7 +1035,7 @@ describe('hibernating JobObject WebSockets', () => {
       await evictDurableObject(stub)
       expect(await exchange(socket, 'after')).toMatchObject({ sequence: 9, text: 'after' })
     } finally {
-      socket.close()
+      await closeJobSocket(socket)
     }
   })
 
@@ -1012,8 +1081,7 @@ describe('hibernating JobObject WebSockets', () => {
       a.socket.send('bye')
       await expect(closed.promise).resolves.toMatchObject({ code: 4000, reason: 'done' })
     } finally {
-      a.socket.close()
-      b.socket.close()
+      await Promise.all([closeJobSocket(a.socket), closeJobSocket(b.socket)])
     }
   })
 
@@ -1035,7 +1103,7 @@ describe('hibernating JobObject WebSockets', () => {
         messages.map((text, i) => ({ text, tags: ['news'], object_id: id, sequence: i + 1 })),
       )
     } finally {
-      socket.close()
+      await closeJobSocket(socket)
     }
   })
 
@@ -1051,7 +1119,7 @@ describe('hibernating JobObject WebSockets', () => {
       expect(reply).toHaveProperty('tags.length', 10)
       expect(reply).toHaveProperty('tags', expect.arrayContaining(tags))
     } finally {
-      socket.close()
+      await closeJobSocket(socket)
     }
   })
 

@@ -101,7 +101,33 @@ fn forward_job_request(req: workers.Request) -> workers.Response needs { workers
     workers.host.DurableObjectStub.get_by_name("JOB_OBJECT", names[0])?.fetch(req)?
 }
 
-pub fn handle_job_object(req: workers.Request) -> workers.Response needs { workers.host.Host, workers.DurableStorage, workers.DurableAlarm } {
+fn broadcast_job(req: workers.Request) -> workers.Response needs { workers.host.WebSocketGroup } fails { workers.host.CallError } {
+    if req.method != .Post { return workers.Response.method_not_allowed() }
+    let .Ok(tags) = (try req.query_params_decoded("tag")) else { return workers.Response.bad_request("invalid tag") }
+    if tags.len() > 1 || tags.len() == 1 && tags[0].len() > workers.host.WEBSOCKET_MAX_TAG_BYTES {
+        return workers.Response.bad_request("expected at most one tag of up to 256 bytes")
+    }
+    let tag: Option<str> = if tags.is_empty() { .None } else { .Some(tags[0].clone()) }
+    let content_type = req.headers.get("content-type") ?? ""
+    let media = match try std.text.split_once(content_type, ";") {
+        .Ok(pair) => pair.before.clone(),
+        .Err(_) => content_type,
+    }
+    let result = if std.text.eq_ignore_ascii_case(media.trim_view(), "text/plain") {
+        let .Ok(text) = (try req.text()) else { return workers.Response.bad_request("expected UTF-8") }
+        workers.host.WebSocketGroup.broadcast_text(text, tag)?
+    } else if std.text.eq_ignore_ascii_case(media.trim_view(), "application/octet-stream") {
+        workers.host.WebSocketGroup.broadcast_bytes(req.body, tag)?
+    } else {
+        return workers.Response.text(415u16, "expected text/plain or application/octet-stream")
+    }
+    workers.Response.json(workers.status_ok(), result)
+}
+
+pub fn handle_job_object(req: workers.Request) -> workers.Response needs { workers.host.Host, workers.DurableStorage, workers.DurableAlarm, workers.host.WebSocketGroup } {
+    if req.path == "/job/broadcast" {
+        return broadcast_job(req) catch { e => workers.Response.internal_error("broadcast unavailable: $e") }
+    }
     if req.path == "/job/alarm" {
         return job_alarm(req) catch {
             std.Malformed { .. } => workers.Response.internal_error("invalid stored alarm text"),
@@ -135,7 +161,7 @@ fn describe_job(req: workers.Request) -> workers.Response needs { workers.host.H
 }
 
 pub fn handle_with_batch(req: workers.Request) -> workers.Response needs { workers.host.Host, workers.Fetcher, workers.ExecutionContext, workers.Queue } {
-    if req.path == "/job/result" || req.path == "/job/alarm" {
+    if req.path == "/job/result" || req.path == "/job/alarm" || req.path == "/job/broadcast" {
         return forward_job_request(req) catch { e => workers.Response.internal_error("job unavailable: $e") }
     }
     if req.method == .Get && req.path == "/job" {

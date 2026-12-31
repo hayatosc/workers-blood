@@ -90,6 +90,31 @@ test "handle_queue acks normal messages into KV and retries retry: messages" {
     }
 }
 
+test "job broadcasts reject malformed requests before contacting any peer" {
+    let socket = workers.host.MemWebSocket.new(0u64, .Some(["news"]))?
+    let group = std.sync.Shared.new_mutex<Vec<workers.host.MemWebSocket>>([socket])
+    defer std.sync.Shared.release_mutex(move group)
+    provide { workers.host.WebSocketGroup.Memory(group) } {
+        assert broadcast_job(make_req(.Get, "/job/broadcast", "", ""))?.status == 405u16
+        let long_tag = std.text.repeat("x", 257u64)
+        for query in ["tag=news&tag=news", "tag=%FF", "tag=%", "tag=$long_tag"] {
+            let req = make_req(.Post, "/job/broadcast", query, "invalid")
+            req.headers.append("Content-Type", "text/plain")
+            assert broadcast_job(req)?.status == 400u16
+        }
+        let req = make_req(.Post, "/job/broadcast", "", "")
+        assert broadcast_job(req)?.status == 415u16
+        req.body = [255u8]
+        req.headers.set("Content-Type", "text/plain")
+        assert broadcast_job(req)?.status == 400u16
+        req.headers.set("Content-Type", "application/octet-stream")
+        assert broadcast_job(req)?.status == 200u16
+    }
+    std.sync.Shared.with_mutex(group) { mut peers =>
+        assert peers[0].drain() == [workers.host.WebSocketOutput.Binary([255u8])]
+    }
+}
+
 test "conditional job results preserve the first value and reject ambiguous write conditions" {
     provide { workers.DurableStorage.Memory } {
         let create = make_req(.Put, "/job/result", "", "first")
