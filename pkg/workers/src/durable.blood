@@ -15,7 +15,7 @@ pub service DurableAlarm {
     fn delete() fails { DurableStorageError }
 }
 
-pub layer DurableAlarm.Memory: DurableAlarm {
+pub layer DurableAlarm.Memory: DurableAlarm needs { std.sys.Clock.TestControl } {
     let alarm: std.sync.Shared<std.sync.Mutex<Option<DurableAlarmTime>>> = std.sync.Shared.new_mutex<Option<DurableAlarmTime>>(.None)
 
     fn get() -> Option<DurableAlarmTime> fails { DurableStorageError } {
@@ -23,7 +23,10 @@ pub layer DurableAlarm.Memory: DurableAlarm {
     }
 
     fn set(time_ms: DurableAlarmTime) fails { DurableStorageError } {
-        std.sync.Shared.with_mutex(alarm) { mut slot => slot = .Some(time_ms) }
+        let now = std.sys.Clock.Test.reading() / 1_000_000u64
+        let requested: u64 = time_ms
+        let .Some(time) = DurableAlarmTime.check(std.num.max<u64>(now, requested)) else { fail .HostFailure }
+        std.sync.Shared.with_mutex(alarm) { mut slot => slot = .Some(time) }
     }
 
     fn delete() fails { DurableStorageError } {

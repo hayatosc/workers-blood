@@ -112,7 +112,7 @@ test "conditional job results preserve the first value and reject ambiguous writ
 }
 
 test "alarm scheduling, retries and storage snapshots keep independent state" {
-    provide { workers.DurableStorage.Memory, workers.DurableAlarm.Memory } {
+    provide { std.sys.Clock.Test, workers.DurableStorage.Memory, workers.DurableAlarm.Memory } {
         let read = make_req(.Get, "/job/alarm", "", "")
         assert job_alarm(make_req(.Put, "/job/alarm", "", "4102444800123"))?.status == 204u16
         let pending = std.json.decode_bytes<JobAlarmStatus>(job_alarm(read)?.body.view_of())?

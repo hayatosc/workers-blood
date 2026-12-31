@@ -300,6 +300,7 @@ test "DurableStorage refines two keys with missing, empty and competing binary v
 
 @derive(Copy, Eq, Show)
 enum AlarmAction {
+    Advance(u64)
     Read
     Set(u64)
     Delete
@@ -307,7 +308,7 @@ enum AlarmAction {
 
 fn draw_alarm_actions(mut t: std.Tape) -> Vec<AlarmAction> {
     t.vec<AlarmAction>(24) { mut t =>
-        match t.pick(9) {
+        match t.pick(11) {
             0 => .Read,
             1 => .Delete,
             2 => .Set(0),
@@ -315,6 +316,7 @@ fn draw_alarm_actions(mut t: std.Tape) -> Vec<AlarmAction> {
             4 => .Set(9_223_372_036_854),
             5 => .Set(9_223_372_036_855),
             6 => .Set(std.u64.MAX),
+            7 | 8 => .Advance(t.uint_span(2, 5_000)),
             _ => .Set(t.uint_span(1, 4_102_444_800_000)),
         }
     }
@@ -326,7 +328,13 @@ fn latest_valid_alarm(actions: [AlarmAction]) -> Option<u64> {
     while i > 0 {
         i -= 1
         match actions[i] {
-            .Set(ms) if ms > 0u64 && ms <= last_ms => return .Some(ms),
+            .Set(ms) if ms > 0u64 && ms <= last_ms => {
+                let elapsed = 0u64
+                for earlier in actions[0..i] {
+                    if earlier is .Advance(delta) { elapsed += delta }
+                }
+                return .Some(if ms < elapsed { elapsed } else { ms })
+            }
             .Delete => return .None,
             _ => (),
         }
@@ -348,9 +356,10 @@ enum AlarmFault {
     IgnoreReplacement
     IgnoreDeletion
     DropFirstMillisecond
+    FrozenClock
 }
 
-fn apply_alarm_trace(actions: Vec<AlarmAction>, fault: AlarmFault) -> Vec<Option<u64>> needs { DurableAlarm } fails { DurableStorageError } {
+fn apply_alarm_trace(actions: Vec<AlarmAction>, fault: AlarmFault) -> Vec<Option<u64>> needs { DurableAlarm, std.sys.Clock.TestControl } fails { DurableStorageError } {
     let trace: Vec<Option<u64>> = []
     for action in actions {
         match action {
@@ -361,6 +370,7 @@ fn apply_alarm_trace(actions: Vec<AlarmAction>, fault: AlarmFault) -> Vec<Option
                     }
                 }
             }
+            .Advance(delta) if fault != .FrozenClock => std.sys.Clock.Test.advance(std.time.millis(delta.to_i64())),
             .Delete if fault != .IgnoreDeletion => DurableAlarm.delete()?,
             _ => (),
         }
@@ -375,8 +385,24 @@ fn apply_alarm_trace(actions: Vec<AlarmAction>, fault: AlarmFault) -> Vec<Option
 }
 
 fn run_alarm_trace(actions: Vec<AlarmAction>, fault: AlarmFault) -> Result<Vec<Option<u64>>, DurableStorageError> {
-    provide { DurableAlarm.Memory } {
+    provide { std.sys.Clock.Test, DurableAlarm.Memory } {
         try apply_alarm_trace(actions, fault)
+    }
+}
+
+test "DurableAlarm clamps past times once when scheduling without firing on reads" {
+    provide { std.sys.Clock.Test, DurableAlarm.Memory } {
+        std.sys.Clock.Test.advance(std.time.nanos(12_345_678u64))
+        DurableAlarm.set(1u64)?
+        assert DurableAlarm.get()? is .Some(time) && time == 12u64
+        std.sys.Clock.Test.advance(std.time.millis(8))
+        assert DurableAlarm.get()? is .Some(time) && time == 12u64
+        DurableAlarm.set(1u64)?
+        assert DurableAlarm.get()? is .Some(time) && time == 20u64
+        DurableAlarm.set(50u64)?
+        assert DurableAlarm.get()? is .Some(time) && time == 50u64
+        DurableAlarm.delete()?
+        assert DurableAlarm.get()?.is_none()
     }
 }
 
@@ -389,11 +415,12 @@ test "DurableAlarm follows the last valid scheduling or cancellation at every st
     )
 }
 
-test "DurableAlarm traces catch discarded replacements, lost deletions and first-millisecond loss" {
+test "DurableAlarm traces catch incorrect replacement, deletion and clock behavior" {
     for (fault, name) in [
         (AlarmFault.IgnoreReplacement, "ignore_alarm_replacement"),
         (.IgnoreDeletion, "ignore_alarm_deletion"),
         (.DropFirstMillisecond, "drop_first_alarm_millisecond"),
+        (.FrozenClock, "ignore_elapsed_time"),
     ] {
         let proof = verify.check_compare<Vec<AlarmAction>, Result<Vec<Option<u64>>, DurableStorageError>>(
             .{ name: name.clone(), seed: 724, trials: 128 },
