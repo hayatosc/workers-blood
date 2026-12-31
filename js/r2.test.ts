@@ -371,6 +371,33 @@ describe('R2Bucket host calls', () => {
     )
   })
 
+  it.each([undefined, null, '', 'abc+/='])(
+    'rejects a stalled R2 list cursor %s',
+    async (cursor) => {
+      const { bucket, call } = fixture()
+      bucket.list.mockResolvedValueOnce({
+        objects: [],
+        truncated: true,
+        delimitedPrefixes: [],
+        cursor,
+      })
+      await expect(call('r2.list', { cursor: 'abc+/=' })).rejects.toThrow(/cursor/u)
+    },
+  )
+
+  it('allows an empty truncated page with a fresh cursor', async () => {
+    const { bucket, call } = fixture()
+    bucket.list.mockResolvedValueOnce({
+      objects: [],
+      truncated: true,
+      delimitedPrefixes: [],
+      cursor: 'def+/=',
+    })
+    expect(await call('r2.list', { cursor: 'abc+/=' })).toEqual(
+      json({ objects: [], truncated: true, cursor: 'def+/=', delimited_prefixes: [] }),
+    )
+  })
+
   it('propagates missing bindings, malformed metadata and bucket failures', async () => {
     const { bucket, call } = fixture()
     await expect(

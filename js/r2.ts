@@ -697,7 +697,8 @@ export async function runR2Call(
   }
   if (op === 'r2.list') {
     if (!isBucketMethod(bucket.list)) throw new TypeError('Invalid R2 bucket')
-    const page = await bucket.list(listOptions(args.options))
+    const options = listOptions(args.options)
+    const page = await bucket.list(options)
     if (
       !isRecord(page) ||
       !Array.isArray(page.objects) ||
@@ -708,7 +709,9 @@ export async function runR2Call(
       throw new TypeError('Invalid R2 list result')
     }
     const cursor = optionalString(page.cursor)
-    if (page.truncated && !cursor) throw new TypeError('Missing R2 list cursor')
+    if (page.truncated && (!cursor || cursor === options.cursor)) {
+      throw new TypeError('Missing or repeated R2 list cursor')
+    }
     return json({
       objects: page.objects.map(objectMetadata),
       truncated: page.truncated,
