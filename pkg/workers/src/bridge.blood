@@ -15,6 +15,10 @@ var decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 function decodeWireText(bytes) {
   return decoder.decode(bytes);
 }
+function checkUnsigned(value, max) {
+  if (!Number.isInteger(value) || value < 0 || value > max)
+    throw new RangeError("Invalid unsigned integer");
+}
 
 class WireWriter {
   buf;
@@ -38,21 +42,30 @@ class WireWriter {
     this.view = new DataView(this.buf.buffer);
   }
   writeU8(v) {
+    checkUnsigned(v, 255);
     this.ensure(1);
     this.view.setUint8(this.pos, v);
     this.pos += 1;
   }
   writeU16(v) {
+    checkUnsigned(v, 65535);
     this.ensure(2);
-    this.view.setUint16(this.pos, v & 65535, true);
+    this.view.setUint16(this.pos, v, true);
     this.pos += 2;
   }
   writeU32(v) {
+    checkUnsigned(v, 4294967295);
     this.ensure(4);
-    this.view.setUint32(this.pos, v >>> 0, true);
+    this.view.setUint32(this.pos, v, true);
     this.pos += 4;
   }
   writeU64(v) {
+    if (typeof v === "bigint") {
+      if (BigInt.asUintN(64, v) !== v)
+        throw new RangeError("Invalid unsigned integer");
+    } else {
+      checkUnsigned(v, Number.MAX_SAFE_INTEGER);
+    }
     this.ensure(8);
     this.view.setBigUint64(this.pos, BigInt(v), true);
     this.pos += 8;

@@ -76,6 +76,31 @@ describe('shared binary fields', () => {
   const snow = Uint8Array.of(3, 0, 0, 0, 0xe9, 0x9b, 0xaa)
   const fields = Uint8Array.of(...unsigned, ...snow, 2, 0, 0, 0, 0, 255)
 
+  it.each([
+    ['writeU8', 255],
+    ['writeU16', 65535],
+    ['writeU32', 0xffff_ffff],
+    ['writeU64', Number.MAX_SAFE_INTEGER],
+  ] as const)('rejects out-of-range numbers in %s before advancing', (method, max) => {
+    const w = new WireWriter()
+    w[method](max)
+    const size = w.finish().length
+    for (const value of [-1, 1.5, max + 1, NaN, Infinity]) {
+      expect(() => w[method](value)).toThrow(/unsigned integer/)
+    }
+    expect(w.finish()).toHaveLength(size)
+  })
+
+  it('preserves the full u64 bigint range and rejects wrapping', () => {
+    const w = new WireWriter()
+    const max = (1n << 64n) - 1n
+    w.writeU64(max)
+    expect(() => w.writeU64(-1n)).toThrow(/unsigned integer/)
+    expect(() => w.writeU64(max + 1n)).toThrow(/unsigned integer/)
+    expect(w.finish()).toHaveLength(8)
+    expect(new WireReader(w.finish()).readU64()).toBe(max)
+  })
+
   it('owns decoded binary data even when a Node Buffer shares its slice', () => {
     const source = Buffer.from([0xaa, 2, 0, 0, 0, 9, 8, 0xbb])
     const bytes = new WireReader(source.subarray(1, -1)).readBytes()

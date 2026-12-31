@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
+import { WireWriter } from './abi.ts'
 import { Invocation, MissingBinding, json } from './invocation.ts'
 import {
   R2_ABI_MAGIC,
@@ -64,6 +65,34 @@ describe('WKR1 R2 wire protocol', () => {
     expect(R2_RES_OK_PART).toBe(parseDec('R2_RES_OK_PART'))
     expect(R2_RES_ERR_PRECONDITION_FAILED).toBe(parseDec('R2_RES_ERR_PRECONDITION_FAILED'))
     expect(R2_RES_ERR_UPLOAD_NOT_FOUND).toBe(parseDec('R2_RES_ERR_UPLOAD_NOT_FOUND'))
+    expect(R2_RES_ERR_HOST).toBe(parseDec('R2_RES_ERR_HOST'))
+  })
+
+  it.each([-1, 2 ** 53, 1.5])('never wraps or rounds a bucket size of %s', async (size) => {
+    const w = new WireWriter()
+    w.writeU32(R2_ABI_MAGIC)
+    w.writeU8(R2_OP_HEAD)
+    w.writeStr('item')
+    const head = (key: string) => Promise.resolve({ key, size, etag: 'tag' })
+    expect((await runR2({ head }, w.finish()))[4]).toBe(R2_RES_ERR_HOST)
+  })
+
+  it('never narrows an oversized upload part number to the requested number', async () => {
+    const w = new WireWriter()
+    w.writeU32(R2_ABI_MAGIC)
+    w.writeU8(R2_OP_UPLOAD_PART)
+    w.writeStr('item')
+    w.writeStr('upload')
+    w.writeU16(1)
+    w.writeBytes(Uint8Array.of(1))
+    const upload = {
+      uploadId: 'upload',
+      uploadPart: () => Promise.resolve({ partNumber: 65537, etag: 'tag' }),
+      complete: vi.fn<() => never>(),
+      abort: vi.fn<() => never>(),
+    }
+    const result = await runR2({ resumeMultipartUpload: () => upload }, w.finish())
+    expect(result[4]).toBe(R2_RES_ERR_HOST)
   })
 
   it('rejects extra bytes and unknown optional tags before mutating R2', async () => {

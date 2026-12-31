@@ -16,6 +16,11 @@ export function decodeWireText(bytes: Uint8Array): string {
   return decoder.decode(bytes)
 }
 
+function checkUnsigned(value: number, max: number): void {
+  if (!Number.isInteger(value) || value < 0 || value > max)
+    throw new RangeError('Invalid unsigned integer')
+}
+
 export class WireWriter {
   private buf: Uint8Array
   protected view: DataView
@@ -39,24 +44,32 @@ export class WireWriter {
   }
 
   writeU8(v: number): void {
+    checkUnsigned(v, 0xff)
     this.ensure(1)
     this.view.setUint8(this.pos, v)
     this.pos += 1
   }
 
   writeU16(v: number): void {
+    checkUnsigned(v, 0xffff)
     this.ensure(2)
-    this.view.setUint16(this.pos, v & 0xffff, true)
+    this.view.setUint16(this.pos, v, true)
     this.pos += 2
   }
 
   writeU32(v: number): void {
+    checkUnsigned(v, 0xffff_ffff)
     this.ensure(4)
-    this.view.setUint32(this.pos, v >>> 0, true)
+    this.view.setUint32(this.pos, v, true)
     this.pos += 4
   }
 
   writeU64(v: number | bigint): void {
+    if (typeof v === 'bigint') {
+      if (BigInt.asUintN(64, v) !== v) throw new RangeError('Invalid unsigned integer')
+    } else {
+      checkUnsigned(v, Number.MAX_SAFE_INTEGER)
+    }
     this.ensure(8)
     this.view.setBigUint64(this.pos, BigInt(v), true)
     this.pos += 8
