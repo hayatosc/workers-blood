@@ -60,3 +60,56 @@ test "private greetings require one bearer credential and a successful secret lo
     let allowed = private_greeting(req) { => .Ok(std.Redacted.new("trial")) }
     assert allowed.status == 200u16
 }
+
+test "http-api echoes generated WebSocket frames across independent event scopes" (seed: u64) {
+    verify.property(seed: seed ^ 813u64, trials: 120) { mut t =>
+        let n = if t.bool() { 0u64 } else { 9_007_199_254_740_993u64 }
+        let .Ok(initial) = (try workers.host.MemWebSocket.new(n)) else { return false }
+        let socket = std.sync.Shared.new_mutex<workers.host.MemWebSocket>(move initial)
+        defer std.sync.Shared.release_mutex(move socket)
+        let expected: Vec<workers.host.WebSocketOutput> = []
+        let count = 1u64 + t.pick(20)
+        for i in 0u64..count {
+            let raw = std.bytes.Bytes.new()
+            if i + 1u64 == count {
+                raw.push_byte(0u8)
+                raw.push_str("bye")
+                expected.push(.Close { code: 4000, reason: "done" })
+            } else {
+                match t.pick(5) {
+                    0 => raw.push_byte(3u8),
+                    1 | 2 => {
+                        let data = t.bytes(80)
+                        raw.push_byte(1u8)
+                        raw.push_bytes(data.view_of())
+                        expected.push(.Binary(data))
+                    }
+                    _ => {
+                        let text = t.utf8(64)
+                        if text == "bye" { text.push("!") }
+                        raw.push_byte(0u8)
+                        raw.push_str(text)
+                        n += 1u64
+                        expected.push(.Text("$n:$text"))
+                    }
+                }
+            }
+            let .Ok(event) = (try workers.host.WebSocketEvent.decode(raw.view_of())) else { return false }
+            provide { workers.host.WebSocket.Memory(socket) } {
+                if (try on_websocket(event)).is_err() { return false }
+                if (try workers.host.WebSocket.state<u64>()).ok() != .Some(n) { return false }
+            }
+        }
+        std.sync.Shared.with_mutex(socket) { mut s => s.is_closed() && s.drain() == expected }
+    }
+}
+
+test "http-api never wraps a WebSocket counter or emits a false sequence number" {
+    let socket = std.sync.Shared.new_mutex<workers.host.MemWebSocket>(workers.host.MemWebSocket.new(std.u64.MAX)?)
+    defer std.sync.Shared.release_mutex(move socket)
+    provide { workers.host.WebSocket.Memory(socket) } {
+        assert (try on_websocket(.Text { text: "more" })).err() == .Some(workers.host.CallError.Failed)
+        assert workers.host.WebSocket.state<u64>()? == std.u64.MAX
+    }
+    assert std.sync.Shared.with_mutex(socket) { mut s => s.drain().is_empty() }
+}

@@ -54,3 +54,21 @@ pub fn handle(req: workers.Request) -> workers.Response needs { workers.Env, wor
         workers.http.handle_app(req)
     }
 }
+
+pub fn on_websocket(event: workers.host.WebSocketEvent) needs { workers.host.WebSocket } fails { workers.host.CallError } {
+    match event {
+        .Text { text } if text == "bye" => {
+            let .Some(code) = workers.host.WebSocketCloseCode.check(4000u16) else { fail .Failed }
+            workers.host.WebSocket.close(code, "done")?
+        }
+        .Text { text } => {
+            let current = workers.host.WebSocket.state<u64>()?
+            if current == std.u64.MAX { fail .Failed }
+            let n = current + 1u64
+            workers.host.WebSocket.set_state(n)?
+            workers.host.WebSocket.send_text("$n:$text")?
+        }
+        .Binary { data } => workers.host.WebSocket.send_bytes(data)?,
+        .Close { .. } | .Error => (),
+    }
+}

@@ -388,27 +388,11 @@ fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs {
     workers.host.finish_fetch(move token, resp)
 }
 
-fn on_websocket(event: workers.host.WebSocketEvent) needs { workers.host.Host } fails { workers.host.CallError } {
-    match event {
-        .Text { text } if text == "bye" => {
-            let .Some(code) = workers.host.WebSocketCloseCode.check(4000u16) else { fail .Failed }
-            workers.host.websocket_close(code, "done")?
-        },
-        .Text { text } => {
-            let n = workers.host.websocket_state<u64>()? + 1u64
-            workers.host.set_websocket_state(n)?
-            workers.host.websocket_send_text("$n:$text")?
-        },
-        .Binary { data } => workers.host.websocket_send_bytes(data)?,
-        .Close { .. } | .Error => (),
-    }
-}
-
 @export("wb_handle_websocket")
 pub fn wb_handle_websocket(bytes: [u8]) {
-    provide { workers.host.Host } {
+    provide { workers.host.Host, workers.host.WebSocket.Live } {
         workers.host.dispatch_websocket(bytes) { event =>
-            on_websocket(event) catch { e => workers.host.fail_event("WebSocket failed: $e") }
+            http_api.on_websocket(event) catch { e => workers.host.fail_event("WebSocket failed: $e") }
         }
     }
 }
