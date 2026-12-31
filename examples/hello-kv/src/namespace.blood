@@ -55,6 +55,10 @@ fn namespace_request(req: workers.Request) -> workers.Response needs { workers.K
             opts.limit = workers.KvListLimit.check(n)
             if opts.limit.is_none() { return workers.Response.bad_request("invalid limit") }
         }
+        if req.query_param_decoded("type")? == .Some("metadata") {
+            let page = workers.host.kv_list_with_metadata<LabelMetadata>("KV", opts)?
+            return workers.Response.json(workers.status_ok(), page)
+        }
         let page = workers.KvNamespace.list("KV", opts)?
         return workers.Response.json(workers.status_ok(), page)
     }

@@ -78,9 +78,13 @@ function metadataResult(entry: unknown) {
   return { value: entry.value, metadata: entry.metadata }
 }
 
-function listKey(key: unknown) {
-  if (!isRecord(key) || typeof key.name !== 'string') throw new TypeError('Invalid KV list key')
-  return { name: key.name, expiration: numberOption(key.expiration, 'expiration') ?? 0 }
+function listKey(key: unknown, includeMetadata: boolean) {
+  if (!isRecord(key)) throw new TypeError('Invalid KV list key')
+  return {
+    name: kvKey(key.name),
+    expiration: numberOption(key.expiration, 'expiration') ?? 0,
+    ...(includeMetadata && { metadata: key.metadata ?? null }),
+  }
 }
 
 export async function runKvCall(
@@ -92,7 +96,7 @@ export async function runKvCall(
   const ns = binding(ctx.env, args.binding)
   if (!isKvNamespace(ns)) throw new TypeError('Invalid KV namespace')
   if (op === 'kv.check') return json(true)
-  if (op === 'kv.list') {
+  if (op === 'kv.list' || op === 'kv.list_metadata') {
     const { prefix = '', cursor = '' } = args
     const limit = numberOption(args.limit, 'limit')
     if (typeof prefix !== 'string' || typeof cursor !== 'string' || (limit && limit > 1000)) {
@@ -113,7 +117,7 @@ export async function runKvCall(
       throw new TypeError('Invalid KV list result')
     }
     return json({
-      keys: page.keys.map(listKey),
+      keys: page.keys.map((key: unknown) => listKey(key, op === 'kv.list_metadata')),
       list_complete: page.list_complete,
       cursor: page.cursor ?? '',
     })

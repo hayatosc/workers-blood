@@ -9,6 +9,20 @@ function unavailable() {
   throw new Error('network failure')
 }
 
+async function firstPage(path: string) {
+  const page: unknown = await (await call(path)).json()
+  if (
+    !page ||
+    typeof page !== 'object' ||
+    !('cursor' in page) ||
+    typeof page.cursor !== 'string' ||
+    !page.cursor
+  ) {
+    throw new Error('Missing KV cursor')
+  }
+  return { page, cursor: page.cursor }
+}
+
 it('reads a large UTF-8 environment value once even when it exceeds the inline buffer', async () => {
   const greeting = 'こんにちは'.repeat(50)
   const read = vi.fn<() => string>().mockReturnValue(greeting)
@@ -194,23 +208,13 @@ describe('hello-kv Worker on workerd (Vitest)', () => {
     const get = await call('/namespace/page:a?cache_ttl=120')
     expect(await get.text()).toBe('alpha')
     expect((await call('/namespace?limit=1001')).status).toBe(400)
-    const first = await call('/namespace?prefix=page:&limit=1')
-    const page: unknown = await first.json()
-    if (
-      !page ||
-      typeof page !== 'object' ||
-      !('cursor' in page) ||
-      typeof page.cursor !== 'string'
-    ) {
-      throw new Error('Missing KV cursor')
-    }
+    const { page, cursor } = await firstPage('/namespace?prefix=page:&limit=1')
     expect(page).toEqual({
       keys: [{ name: 'page:a', expiration }],
       list_complete: false,
-      cursor: page.cursor,
+      cursor,
     })
-    expect(page.cursor.length).toBeGreaterThan(0)
-    const next = await call(`/namespace?prefix=page:&cursor=${encodeURIComponent(page.cursor)}`)
+    const next = await call(`/namespace?prefix=page:&cursor=${encodeURIComponent(cursor)}`)
     expect(await next.json()).toEqual({
       keys: [{ name: 'page:b', expiration: 0 }],
       list_complete: true,
@@ -258,6 +262,28 @@ describe('hello-kv Worker on workerd (Vitest)', () => {
     expect(await bulk.json()).toEqual([empty, tagged, missing, tagged])
     const list = await call('/namespace?prefix=tagged')
     expect(await list.text()).toMatch(/"expiration":[1-9]\d+/)
+  })
+
+  it('pages typed KV metadata and reports incompatible schemas', async () => {
+    const metadata = { label: '茶 🍵' }
+    await env.KV.put('labels:a', '', { metadata })
+    await env.KV.put('labels:b', 'plain')
+    const path = '/namespace?prefix=labels:&type=metadata&limit=1'
+    const { page, cursor } = await firstPage(path)
+    expect(page).toEqual({
+      keys: [{ name: 'labels:a', expiration: 0, metadata }],
+      list_complete: false,
+      cursor,
+    })
+    const next = await call(`${path}&cursor=${encodeURIComponent(cursor)}`)
+    expect(await next.json()).toEqual({
+      keys: [{ name: 'labels:b', expiration: 0, metadata: null }],
+      list_complete: true,
+      cursor: '',
+    })
+    await env.KV.put('mismatch:a', '', { metadata: { label: 42 } })
+    expect((await call('/namespace?prefix=mismatch:&type=metadata')).status).toBe(500)
+    expect((await call('/namespace?prefix=mismatch:')).status).toBe(200)
   })
 
   it('rejects oversized metadata, invalid keys and overlong batches before KV operations', async () => {

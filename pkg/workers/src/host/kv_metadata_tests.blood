@@ -32,6 +32,25 @@ test "KvStringWithMetadata decodes typed metadata and rejects mismatched schemas
     assert (try std.json.decode<KvStringWithMetadata<KvTestMetadata>>(bad)).is_err()
 }
 
+test "typed KV listings preserve optional metadata, expirations and opaque tokens" {
+    verify.property(seed: 843, trials: 160) { mut t =>
+        let metadata = KvTestMetadata { label: t.utf8(96), enabled: t.pick(2) == 1 }
+        let expiration = t.uint_span(60, 9_007_199_254_740_991u64)
+        let cursor = "x+/=${t.utf8(80)}"
+        let wire = "{\"keys\":[{\"name\":\"a\",\"expiration\":0,\"metadata\":null},{\"name\":\"b\",\"expiration\":$expiration,\"metadata\":${std.json.encode(metadata)}}],\"list_complete\":false,\"cursor\":${std.json.encode(cursor)}}"
+        let .Ok(page) = (try std.json.decode<KvListWithMetadata<KvTestMetadata>>(wire)) else { return false }
+        if page.list_complete || page.cursor != cursor || page.keys.len() != 2 { return false }
+        if page.keys[0].name != "a" || page.keys[0].expiration != 0 || page.keys[0].metadata.is_some() { return false }
+        let limit = t.uint_span(1, 1000)
+        let opts = workers.KvListOptions { prefix: t.utf8(64), cursor: page.cursor.clone(), limit: workers.KvListLimit.check(limit) }
+        let args = kv_list_args("KV", opts)
+        page.keys[1].name == "b" && page.keys[1].expiration == expiration && page.keys[1].metadata == .Some(metadata)
+            && args.prefix == opts.prefix && args.cursor == cursor && args.limit == limit
+    }
+    let bad = r#"{"keys":[{"name":"k","expiration":0,"metadata":false}],"list_complete":true,"cursor":""}"#
+    assert (try std.json.decode<KvListWithMetadata<KvTestMetadata>>(bad)).is_err()
+}
+
 test "kv_bulk_args keeps repeated validated keys and cache TTL up to 100 keys" {
     let keys: Vec<workers.KvKey> = []
     let opts = workers.KvGetOptions { cache_ttl: 30u64 }

@@ -37,7 +37,11 @@ declare module 'cloudflare:workers' {
   }
   export interface KvNamespaceTest {
     get(key: string, options?: { type: 'text'; cacheTtl?: number }): Promise<string | null>
-    put(key: string, value: string | ArrayBuffer | ArrayBufferView): Promise<void>
+    put(
+      key: string,
+      value: string | ArrayBuffer | ArrayBufferView,
+      options?: { metadata?: unknown },
+    ): Promise<void>
   }
   export interface D1StatementTest {
     bind(...values: unknown[]): D1StatementTest

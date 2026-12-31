@@ -83,12 +83,16 @@ pub fn kv_put_reader(binding: str, key: workers.KvKey, stream: BodyStream, opts:
     kv_put_bytes(binding, key, kv_read_all(stream)?, opts)?
 }
 
-fn kv_list_page(binding: str, opts: workers.KvListOptions) -> workers.KvListResult needs { Host } fails { workers.KvError } {
+fn kv_list_args(binding: str, opts: workers.KvListOptions) -> KvListArgs {
     let limit: u64 = match opts.limit {
         .Some(n) => n,
         .None => 0u64,
     }
-    let args = KvListArgs { binding: binding.clone(), prefix: opts.prefix.clone(), cursor: opts.cursor.clone(), limit }
+    KvListArgs { binding: binding.clone(), prefix: opts.prefix.clone(), cursor: opts.cursor.clone(), limit }
+}
+
+fn kv_list_page(binding: str, opts: workers.KvListOptions) -> workers.KvListResult needs { Host } fails { workers.KvError } {
+    let args = kv_list_args(binding, opts)
     kv_call<workers.KvListResult>(binding, "kv.list", std.json.encode(args), [])?
 }
 

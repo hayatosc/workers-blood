@@ -20,6 +20,25 @@ pub struct KvStringWithMetadata<T> {
 }
 
 @derive(std.Json)
+pub struct KvListKeyWithMetadata<T> {
+    pub name: str
+    pub expiration: u64
+    pub metadata: Option<T>
+}
+
+@derive(std.Json)
+pub struct KvListWithMetadata<T> {
+    pub keys: Vec<KvListKeyWithMetadata<T>>
+    pub list_complete: bool
+    pub cursor: str
+}
+
+pub fn kv_list_with_metadata<T: std.Json>(binding: str, opts: workers.KvListOptions) -> KvListWithMetadata<T> needs { Host } fails { workers.KvError } {
+    let args = kv_list_args(binding, opts)
+    kv_call<KvListWithMetadata<T>>(binding, "kv.list_metadata", std.json.encode(args), [])?
+}
+
+@derive(std.Json)
 struct KvBulkArgs {
     binding: str
     keys: Vec<str>

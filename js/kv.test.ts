@@ -210,6 +210,37 @@ describe('KV namespace calls', () => {
     expect(kv.list).toHaveBeenCalledWith(opts)
   })
 
+  it('returns metadata only on request without a read per key', async () => {
+    const { kv, call } = namespace()
+    const keys = [
+      { name: 'a', metadata: false },
+      { name: 'b', metadata: 0 },
+      { name: 'c', metadata: '' },
+      { name: 'd' },
+      { name: 'e', expiration: 123, metadata: { label: '雪' } },
+    ]
+    const page = { keys, list_complete: false, cursor: 'next+/=' }
+    kv.list.mockResolvedValue(page)
+    expect(await call('kv.list_metadata', { limit: 5 })).toEqual(
+      json({
+        ...page,
+        keys: [
+          { name: 'a', expiration: 0, metadata: false },
+          { name: 'b', expiration: 0, metadata: 0 },
+          { name: 'c', expiration: 0, metadata: '' },
+          { name: 'd', expiration: 0, metadata: null },
+          { name: 'e', expiration: 123, metadata: { label: '雪' } },
+        ],
+      }),
+    )
+    expect(kv.list).toHaveBeenCalledExactlyOnceWith({ limit: 5 })
+    expect(kv.get).not.toHaveBeenCalled()
+    expect(kv.getWithMetadata).not.toHaveBeenCalled()
+    expect(await call('kv.list')).toEqual(
+      json({ ...page, keys: keys.map(({ name, expiration = 0 }) => ({ name, expiration })) }),
+    )
+  })
+
   it('propagates missing bindings and invalid pages as errors', async () => {
     const { kv, call } = namespace()
     expect(await call('kv.check')).toEqual(json(true))

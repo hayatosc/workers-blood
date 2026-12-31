@@ -747,10 +747,14 @@ function metadataResult(entry) {
   }
   return { value: entry.value, metadata: entry.metadata };
 }
-function listKey(key) {
-  if (!isRecord(key) || typeof key.name !== "string")
+function listKey(key, includeMetadata) {
+  if (!isRecord(key))
     throw new TypeError("Invalid KV list key");
-  return { name: key.name, expiration: numberOption(key.expiration, "expiration") ?? 0 };
+  return {
+    name: kvKey(key.name),
+    expiration: numberOption(key.expiration, "expiration") ?? 0,
+    ...includeMetadata && { metadata: key.metadata ?? null }
+  };
 }
 async function runKvCall(op, args, body, ctx) {
   const ns = binding(ctx.env, args.binding);
@@ -758,7 +762,7 @@ async function runKvCall(op, args, body, ctx) {
     throw new TypeError("Invalid KV namespace");
   if (op === "kv.check")
     return json(true);
-  if (op === "kv.list") {
+  if (op === "kv.list" || op === "kv.list_metadata") {
     const { prefix = "", cursor = "" } = args;
     const limit = numberOption(args.limit, "limit");
     if (typeof prefix !== "string" || typeof cursor !== "string" || limit && limit > 1000) {
@@ -773,7 +777,7 @@ async function runKvCall(op, args, body, ctx) {
       throw new TypeError("Invalid KV list result");
     }
     return json({
-      keys: page.keys.map(listKey),
+      keys: page.keys.map((key) => listKey(key, op === "kv.list_metadata")),
       list_complete: page.list_complete,
       cursor: page.cursor ?? ""
     });
