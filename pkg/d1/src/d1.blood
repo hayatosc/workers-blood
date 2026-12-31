@@ -1,0 +1,68 @@
+/// Cloudflare D1 `sql.Db` layer backed by JSPI (`workers.host.Host`).
+namespace workers.d1
+
+fn call_d1_host(binding: str, req: [u8]) -> Vec<u8> needs { workers.host.Host } fails { sql.Error } {
+    let ns = std.bytes.of_str(binding)
+    let buf: Vec<u8> = Vec.filled<u8>(4096, 0u8)
+    let rc = workers.host.Host.d1_run(ns.view_of(), req, mut buf.items.slice_mut(0, buf.len()))
+    if rc >= 0 {
+        return buf.view_of()[0..rc.to_u64()].to_vec()
+    }
+    if rc == -2 {
+        fail .Connection
+    }
+    if rc < -2 {
+        let needed = (0 - (rc + 3)).to_u64()
+        let big: Vec<u8> = Vec.filled<u8>(needed, 0u8)
+        let rc2 = workers.host.Host.d1_run(ns.view_of(), req, mut big.items.slice_mut(0, big.len()))
+        if rc2 >= 0 {
+            return big.view_of()[0..rc2.to_u64()].to_vec()
+        }
+        if rc2 == -2 { fail .Connection }
+        fail .Internal
+    }
+    fail .Internal
+}
+
+/// Cloudflare D1 layer implementing Blood's standard `sql.Db` service.
+///
+/// D1 does not support interactive multi-statement transactions across async round trips,
+/// so `TxScope.In(_)` and `begin` / `commit` / `rollback` fail closed with `sql.Error.Usage`.
+pub layer Live(binding: str): sql.Db needs { workers.host.Host } {
+    fn dialect() -> sql.Dialect {
+        .Sqlite
+    }
+
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], _stmt_id: u64) -> sql.BatchOut fails { sql.Error } {
+        if !(tx is .Auto) {
+            fail .Usage
+        }
+        let req = encode_d1_request(kind, s, params)?
+        let resp = call_d1_host(binding, req.view_of())?
+        decode_d1_response(kind, resp.view_of())?
+    }
+
+    fn exec_script(s: str) fails { sql.Error } {
+        let ns = std.bytes.of_str(binding)
+        let script = std.bytes.of_str(s)
+        let rc = workers.host.Host.d1_exec_script(ns.view_of(), script.view_of())
+        if rc == 0 { return () }
+        if rc == -2 { fail .Connection }
+        if rc <= -10 {
+            fail map_d1_error((0 - (rc + 10)).to_u8())
+        }
+        fail .Internal
+    }
+
+    fn begin(_mode: sql.TxMode) -> u64 fails { sql.Error } {
+        fail .Usage
+    }
+
+    fn commit(_tx_id: u64) fails { sql.Error } {
+        fail .Usage
+    }
+
+    fn rollback(_tx_id: u64) fails { sql.Error } {
+        fail .Usage
+    }
+}

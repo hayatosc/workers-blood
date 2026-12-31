@@ -1,0 +1,18 @@
+/// Freestanding wasm32-unknown-unknown cdylib entry for `d1_todos`.
+Package {
+    name: "d1_todos.wasm"
+    src: "src"
+    entry: "d1_todos.wasm.wb_handle_fetch"
+    caps: [.Clock]
+    deps: [
+        Dep { name: "d1_todos", caps: [.Clock] }
+        Dep { name: "workers", caps: [] }
+        Dep { name: "workers.d1", allow_ffi: true, caps: [.Clock] }
+        Dep { name: "workers.host", allow_ffi: true, caps: [] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+    ]
+    ffi: Ffi {
+        symbols: ["wb_*"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}

@@ -34,6 +34,18 @@ export default defineConfig({
           include: ['examples/http-api/**/*.test.mjs'],
         },
       },
+      {
+        plugins: [
+          cloudflareTest({
+            remoteBindings: false,
+            config: './examples/d1-todos/cloudflare.config.ts',
+          }),
+        ],
+        test: {
+          name: 'd1-todos',
+          include: ['examples/d1-todos/**/*.test.mjs'],
+        },
+      },
     ],
   },
 })

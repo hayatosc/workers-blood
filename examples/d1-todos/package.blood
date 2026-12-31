@@ -1,0 +1,15 @@
+/// Pure Blood D1 Todo API example using Blood's standard `sql.Db` interface.
+/// Tests run locally against `sql.sqlite.Memory`; Wasm production wires `workers.d1.Live("DB")`.
+Package {
+    name: "d1_todos"
+    src: "src"
+    caps: [.Clock]
+    test_caps: [.Clock, .Env, .Fs, .Random, .Stdio]
+    deps: [
+        Dep { name: "workers", caps: [] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+    ]
+    test_deps: [
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
+    ]
+}

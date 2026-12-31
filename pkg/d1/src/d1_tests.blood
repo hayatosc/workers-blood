@@ -1,0 +1,67 @@
+namespace workers.d1
+
+fn draw_sql_val(mut t: std.Tape) -> sql.Val {
+    match t.pick(6) {
+        0 => .Null,
+        1 => .Bool(t.bool()),
+        2 => .Int(t.int_span(-1_000_000, 1_000_000)),
+        3 => .Real(1.5),
+        4 => .Text(t.ascii(24)),
+        _ => .Bytes(t.bytes(24)),
+    }
+}
+
+test "WKD1 rows response round-trips under property testing" {
+    verify.property(seed: 505, trials: 100) { mut t =>
+        let ncols = t.pick(4) + 1u64
+        let cols: Vec<str> = []
+        for c in 0u64..ncols {
+            cols.push("c$c")
+        }
+        let nrows = t.pick(5)
+        let items: Vec<sql.Record> = []
+        for _r in 0u64..nrows {
+            let vals: Vec<sql.Val> = []
+            for _c in 0u64..ncols {
+                vals.push(draw_sql_val(mut t))
+            }
+            items.push(sql.Record { vals })
+        }
+        let rows = sql.Rows { columns: cols.clone(), items: items.clone() }
+        let encoded = try { encode_d1_rows_response(rows)? } catch { _ => return false }
+        let decoded = try { decode_d1_response(.Query, encoded.view_of())? } catch { _ => return false }
+        match decoded {
+            .Rows { rows: got } => got == rows,
+            .Exec { .. } => false,
+        }
+    }
+}
+
+test "WKD1 exec response and error codes decode accurately" {
+    let ok = encode_d1_exec_response(7i64)
+    let got = decode_d1_response(.Exec, ok.view_of())?
+    assert got == .Exec { changes: 7i64 }
+
+    assert map_d1_error(D1_ERR_UNIQUE) == .UniqueViolation
+    assert map_d1_error(D1_ERR_FOREIGN_KEY) == .ForeignKeyViolation
+    assert map_d1_error(D1_ERR_CONSTRAINT) == .Constraint
+    assert map_d1_error(D1_ERR_SYNTAX) == .Syntax { at: 0u64 }
+    assert map_d1_error(D1_ERR_BUSY) == .Busy
+    assert map_d1_error(D1_ERR_USAGE) == .Usage
+    assert map_d1_error(D1_ERR_INTERNAL) == .Internal
+
+    let err_frame: [u8; 1] = [D1_ERR_UNIQUE]
+    let res = try decode_d1_response(.Exec, err_frame)
+    assert res.is_err()
+}
+
+test "WKD1 rejects malformed frames" {
+    let empty: [u8; 0] = []
+    assert (try decode_d1_response(.Exec, empty)).is_err()
+
+    let bad_exec: [u8; 2] = [D1_ERR_OK, 0u8]
+    assert (try decode_d1_response(.Exec, bad_exec)).is_err()
+
+    let trailing: [u8; 10] = [0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 99u8]
+    assert (try decode_d1_response(.Exec, trailing)).is_err()
+}

@@ -1,0 +1,196 @@
+/// Binary D1 wire protocol (`WKD1`) matching `js/d1.mjs` byte-for-byte.
+namespace workers.d1
+
+pub const WKD1_MAGIC: u32 = 0x3144_4B57u32
+
+pub const D1_KIND_EXEC: u8 = 0u8
+pub const D1_KIND_QUERY: u8 = 1u8
+pub const D1_KIND_RETURNING: u8 = 2u8
+
+pub const D1_ERR_OK: u8 = 0u8
+pub const D1_ERR_UNIQUE: u8 = 1u8
+pub const D1_ERR_FOREIGN_KEY: u8 = 2u8
+pub const D1_ERR_CONSTRAINT: u8 = 3u8
+pub const D1_ERR_SYNTAX: u8 = 4u8
+pub const D1_ERR_BUSY: u8 = 5u8
+pub const D1_ERR_USAGE: u8 = 6u8
+pub const D1_ERR_INTERNAL: u8 = 7u8
+
+pub fn map_d1_error(code: u8) -> sql.Error {
+    match code {
+        1u8 => .UniqueViolation,
+        2u8 => .ForeignKeyViolation,
+        3u8 => .Constraint,
+        4u8 => .Syntax { at: 0u64 },
+        5u8 => .Busy,
+        6u8 => .Usage,
+        _ => .Internal,
+    }
+}
+
+fn push_bytes(mut buf: std.bytes.Bytes, bytes: [u8]) {
+    buf.push_u32_le(bytes.len().to_u32())
+    buf.push_bytes(bytes)
+}
+
+fn push_str(mut buf: std.bytes.Bytes, s: str) {
+    let b = std.bytes.of_str(s)
+    push_bytes(mut buf, b.view_of())
+}
+
+fn push_val(mut buf: std.bytes.Bytes, v: sql.Val) fails { sql.Error } {
+    match v {
+        .Null => buf.push_byte(0u8),
+        .Bool(b) => {
+            buf.push_byte(1u8)
+            buf.push_byte(if b { 1u8 } else { 0u8 })
+        }
+        .Int(i) => {
+            buf.push_byte(2u8)
+            buf.push_u64_le(i.to_u64())
+        }
+        .Real(f) => {
+            buf.push_byte(3u8)
+            buf.push_u64_le(std.f64.to_bits(f))
+        }
+        .Text(s) => {
+            buf.push_byte(4u8)
+            push_str(mut buf, s)
+        }
+        .Bytes(b) => {
+            buf.push_byte(5u8)
+            push_bytes(mut buf, b.view_of())
+        }
+        .Ext { .. } => fail .Usage,
+    }
+}
+
+pub fn encode_d1_request(kind: sql.BatchKind, query_sql: str, params: [sql.Val]) -> Vec<u8> fails { sql.Error } {
+    let buf = std.bytes.Bytes.new()
+    buf.push_u32_le(WKD1_MAGIC)
+    let kbyte: u8 = match kind {
+        .Exec => D1_KIND_EXEC,
+        .Query => D1_KIND_QUERY,
+        .Returning => D1_KIND_RETURNING,
+    }
+    buf.push_byte(kbyte)
+    push_str(mut buf, query_sql)
+    buf.push_u32_le(params.len().to_u32())
+    for i in 0u64..params.len() {
+        push_val(mut buf, params[i])?
+    }
+    std.bytes.Bytes.into_vec(move buf)
+}
+
+pub fn encode_d1_rows_response(rows: sql.Rows) -> Vec<u8> fails { sql.Error } {
+    let buf = std.bytes.Bytes.new()
+    buf.push_byte(D1_ERR_OK)
+    buf.push_u32_le(rows.columns.len().to_u32())
+    for col in rows.columns {
+        push_str(mut buf, col)
+    }
+    buf.push_u32_le(rows.items.len().to_u32())
+    for rec in rows.items {
+        for v in rec.vals {
+            push_val(mut buf, v)?
+        }
+    }
+    std.bytes.Bytes.into_vec(move buf)
+}
+
+pub fn encode_d1_exec_response(changes: i64) -> Vec<u8> {
+    let buf = std.bytes.Bytes.new()
+    buf.push_byte(D1_ERR_OK)
+    buf.push_u64_le(changes.to_u64())
+    std.bytes.Bytes.into_vec(move buf)
+}
+
+struct D1Reader {
+    pos: u64
+}
+
+fn read_u8(data: [u8], mut r: D1Reader) -> u8 fails { sql.Error } requires r.pos <= data.len() ensures { _ => r.pos <= data.len() } {
+    if r.pos + 1 > data.len() { fail .Internal }
+    let b = data[r.pos]
+    r.pos += 1
+    b
+}
+
+fn read_u32_le(data: [u8], mut r: D1Reader) -> u32 fails { sql.Error } requires r.pos <= data.len() ensures { _ => r.pos <= data.len() } {
+    if r.pos + 4 > data.len() { fail .Internal }
+    let b0 = data[r.pos].to_u32()
+    let b1 = data[r.pos + 1].to_u32()
+    let b2 = data[r.pos + 2].to_u32()
+    let b3 = data[r.pos + 3].to_u32()
+    r.pos += 4
+    b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32)
+}
+
+fn read_u64_le(data: [u8], mut r: D1Reader) -> u64 fails { sql.Error } requires r.pos <= data.len() ensures { _ => r.pos <= data.len() } {
+    let lo = read_u32_le(data, mut r)?.to_u64()
+    let hi = read_u32_le(data, mut r)?.to_u64()
+    lo | (hi << 32u64)
+}
+
+fn read_bytes(data: [u8], mut r: D1Reader) -> Vec<u8> fails { sql.Error } requires r.pos <= data.len() ensures { _ => r.pos <= data.len() } {
+    let n = read_u32_le(data, mut r)?.to_u64()
+    if n > data.len() - r.pos { fail .Internal }
+    let out = data[r.pos..(r.pos + n)].to_vec()
+    r.pos += n
+    out
+}
+
+fn read_str(data: [u8], mut r: D1Reader) -> str fails { sql.Error } requires r.pos <= data.len() ensures { _ => r.pos <= data.len() } {
+    let bytes = read_bytes(data, mut r)?
+    try {
+        std.text.from_utf8(bytes)?
+    } catch {
+        Malformed { .. } => fail .Decode
+    }
+}
+
+fn read_val(data: [u8], mut r: D1Reader) -> sql.Val fails { sql.Error } requires r.pos <= data.len() ensures { _ => r.pos <= data.len() } {
+    let tag = read_u8(data, mut r)?
+    match tag {
+        0u8 => .Null,
+        1u8 => .Bool(read_u8(data, mut r)? != 0u8),
+        2u8 => .Int(read_u64_le(data, mut r)?.to_i64()),
+        3u8 => .Real(std.f64.from_bits(read_u64_le(data, mut r)?)),
+        4u8 => .Text(read_str(data, mut r)?),
+        5u8 => .Bytes(read_bytes(data, mut r)?),
+        _ => fail .Decode,
+    }
+}
+
+pub fn decode_d1_response(kind: sql.BatchKind, data: [u8]) -> sql.BatchOut fails { sql.Error } {
+    let r = D1Reader { pos: 0u64 }
+    let status = read_u8(data, mut r)?
+    if status != D1_ERR_OK {
+        fail map_d1_error(status)
+    }
+    match kind {
+        .Exec => {
+            let changes = read_u64_le(data, mut r)?.to_i64()
+            if r.pos != data.len() { fail .Internal }
+            .Exec { changes }
+        }
+        .Query | .Returning => {
+            let col_count = read_u32_le(data, mut r)?.to_u64()
+            let columns: Vec<str> = Vec.with_capacity<str>(col_count)
+            for _c in 0u64..col_count {
+                columns.push(read_str(data, mut r)?)
+            }
+            let row_count = read_u32_le(data, mut r)?.to_u64()
+            let items: Vec<sql.Record> = Vec.with_capacity<sql.Record>(row_count)
+            for _row in 0u64..row_count {
+                let vals: Vec<sql.Val> = Vec.with_capacity<sql.Val>(col_count)
+                for _c in 0u64..col_count {
+                    vals.push(read_val(data, mut r)?)
+                }
+                items.push(sql.Record { vals })
+            }
+            if r.pos != data.len() { fail .Internal }
+            .Rows { rows: sql.Rows { columns, items } }
+        }
+    }
+}

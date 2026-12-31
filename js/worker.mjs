@@ -5,6 +5,7 @@
 // and `WebAssembly.promising`), supported by Cloudflare `workerd` and Node 24+.
 
 import { encodeRequest, decodeResponse } from './abi.mjs'
+import { classifyD1Error, runD1 } from './d1.mjs'
 import { formatTrap } from './trap.mjs'
 
 const encoder = new TextEncoder()
@@ -92,6 +93,30 @@ function createImports(env, getExports, onResponse) {
         const res = await ns.list(prefix ? { prefix } : undefined)
         const names = (res?.keys ?? []).map((k) => k.name).join('\n')
         return writeOut(getExports(), outPtr, outLen, encoder.encode(names))
+      }),
+
+      wb_d1_run: suspending(async (nsPtr, nsLen, reqPtr, reqLen, outPtr, outLen) => {
+        const exports = getExports()
+        const nsName = readStr(exports, nsPtr, nsLen)
+        const reqBytes = readBytes(exports, reqPtr, reqLen).slice()
+        const db = env ? env[nsName] : undefined
+        if (!db || typeof db.prepare !== 'function') return -2
+        const out = await runD1(db, reqBytes)
+        return writeOut(getExports(), outPtr, outLen, out)
+      }),
+
+      wb_d1_exec_script: suspending(async (nsPtr, nsLen, scriptPtr, scriptLen) => {
+        const exports = getExports()
+        const nsName = readStr(exports, nsPtr, nsLen)
+        const script = readStr(exports, scriptPtr, scriptLen)
+        const db = env ? env[nsName] : undefined
+        if (!db || typeof db.exec !== 'function') return -2
+        try {
+          await db.exec(script)
+          return 0
+        } catch (err) {
+          return -10 - classifyD1Error(err)
+        }
       }),
     },
   }

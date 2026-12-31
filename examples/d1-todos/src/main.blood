@@ -1,0 +1,111 @@
+namespace d1_todos
+
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct Todo {
+    pub id: i64
+    pub title: str
+    pub done: i64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct NewTodo {
+    pub title: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TodoList {
+    pub todos: Vec<Todo>
+}
+
+pub fn init_schema() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE IF NOT EXISTS todos (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0)")?
+}
+
+fn parse_todo_id(raw: str) -> i64 fails { std.Malformed } {
+    let n = try { std.num.parse_i64(raw)? } catch { _ => fail std.Malformed { at: 0u64 } }
+    if n <= 0i64 { fail std.Malformed { at: 0u64 } }
+    n
+}
+
+/// Pure handler declaring only `sql.Db` — runs identically on `sql.sqlite.Memory` and Cloudflare D1!
+pub fn handle(req: workers.Request) -> workers.Response needs { sql.Db } {
+    if req.path == "/health" {
+        if !(req.method is .Get) { return workers.Response.method_not_allowed() }
+        return workers.Response.ok_text("ok")
+    }
+    if req.path == "/init" {
+        if !(req.method is .Post) { return workers.Response.method_not_allowed() }
+        return try {
+            init_schema()?
+            workers.Response.ok_text("initialized")
+        } catch {
+            e => workers.Response.internal_error("init failed: $e")
+        }
+    }
+    if req.path == "/todos" {
+        match req.method {
+            .Get => {
+                return try {
+                    let todos = sql"SELECT id, title, done FROM todos ORDER BY id".query_as<Todo>()?
+                    workers.Response.json(workers.status_ok(), TodoList { todos })
+                } catch {
+                    e => workers.Response.internal_error("list failed: $e")
+                }
+            }
+            .Post => {
+                let draft = try {
+                    req.json<NewTodo>()?
+                } catch {
+                    std.Malformed { .. } => return workers.Response.bad_request("invalid utf-8 body"),
+                    std.json.Bad { .. } => return workers.Response.bad_request("invalid json body"),
+                }
+                if draft.title.is_empty() {
+                    return workers.Response.bad_request("title must not be empty")
+                }
+                return try {
+                    let title = draft.title
+                    let created = sql"INSERT INTO todos(title, done) VALUES($title, 0) RETURNING id, title, done".returning_one<Todo>()?
+                    workers.Response.json(workers.status_created(), created)
+                } catch {
+                    e => workers.Response.internal_error("insert failed: $e")
+                }
+            }
+            _ => return workers.Response.method_not_allowed(),
+        }
+    }
+    if req.path.starts_with("/todos/") {
+        let rest = req.path[7..req.path.len()].clone()
+        if rest.ends_with("/done") {
+            if !(req.method is .Post) { return workers.Response.method_not_allowed() }
+            let id_str = rest[0..(rest.len() - 5u64)].clone()
+            let id = try { parse_todo_id(id_str)? } catch { _ => return workers.Response.bad_request("invalid id") }
+            return try {
+                let changed = sql"UPDATE todos SET done = 1 WHERE id = $id".exec()?
+                if changed == 0i64 {
+                    workers.Response.not_found("todo not found")
+                } else {
+                    workers.Response.ok_text("done")
+                }
+            } catch {
+                e => workers.Response.internal_error("update failed: $e")
+            }
+        }
+        match req.method {
+            .Delete => {
+                let id = try { parse_todo_id(rest)? } catch { _ => return workers.Response.bad_request("invalid id") }
+                return try {
+                    let changed = sql"DELETE FROM todos WHERE id = $id".exec()?
+                    if changed == 0i64 {
+                        workers.Response.not_found("todo not found")
+                    } else {
+                        workers.Response.no_content()
+                    }
+                } catch {
+                    e => workers.Response.internal_error("delete failed: $e")
+                }
+            }
+            _ => return workers.Response.method_not_allowed(),
+        }
+    }
+    workers.Response.not_found("route not found")
+}
