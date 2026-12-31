@@ -397,6 +397,40 @@ describe('typed queue calls through JSPI', () => {
     await legacy.queue(batch, env, createExecutionContext())
   })
 
+  it.each([false, true])(
+    'rejects invalid final delivery metadata before processing the first message with v8=%s',
+    async (v8) => {
+      const consumer = v8 ? worker : legacyWorker()
+      const batch = createMessageBatch('jobs', [
+        { id: 'first', timestamp: new Date(), attempts: 1, body: 'ready' },
+        { id: 'last', timestamp: new Date(), attempts: 1, body: '' },
+      ])
+      const wire = queueWire.encodeQueueBatch(batch, v8)
+      new DataView(wire.buffer, wire.byteOffset, wire.byteLength).setUint32(
+        wire.length - 8,
+        0,
+        true,
+      )
+      const broken = vi.spyOn(queueWire, 'encodeQueueBatch').mockReturnValueOnce(wire)
+      const put = vi.spyOn(env.KV, 'put').mockResolvedValue(undefined)
+      const ack = vi.spyOn(batch.messages[0], 'ack')
+      const retry = vi.spyOn(batch.messages[0], 'retry')
+      try {
+        await expect(consumer.queue(batch, env, createExecutionContext())).rejects.toThrow(
+          v8 ? 'queue handler failed' : 'invalid queue batch',
+        )
+        expect(put).not.toHaveBeenCalled()
+        expect(ack).not.toHaveBeenCalled()
+        expect(retry).not.toHaveBeenCalled()
+      } finally {
+        retry.mockRestore()
+        ack.mockRestore()
+        put.mockRestore()
+        broken.mockRestore()
+      }
+    },
+  )
+
   it('commits legacy dispositions only after the entire Blood handler succeeds', async () => {
     const legacy = legacyWorker()
     const batch = createMessageBatch('jobs', [

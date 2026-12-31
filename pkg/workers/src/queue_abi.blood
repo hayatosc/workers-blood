@@ -50,19 +50,31 @@ pub fn encode_queue_batch(batch: RawQueueBatch) -> Vec<u8> {
     std.bytes.Bytes.into_vec(move buf)
 }
 
-pub fn decode_queue_batch(data: [u8]) -> RawQueueBatch fails { AbiError } {
+fn queue_count(mut r: std.bytes.Reader) -> u64 fails { AbiError }
+    ensures { count => count <= QUEUE_BATCH_MAX_MESSAGES } {
+    let count = read_u32_le(mut r)?.to_u64()
+    if count > QUEUE_BATCH_MAX_MESSAGES { fail .BadQueueCount { count } }
+    count
+}
+
+pub fn decode_queue_batch(data: [u8]) -> RawQueueBatch fails { AbiError }
+    ensures { batch => batch.messages.len() <= QUEUE_BATCH_MAX_MESSAGES } {
     let r = std.bytes.Reader.new(data)
     let magic = read_u32_le(mut r)?
     if magic != QUEUE_ABI_MAGIC { fail .BadMagic { got: magic } }
     let kind = read_u8(mut r)?
     if kind != QUEUE_ABI_KIND_BATCH { fail .BadKind { got: kind } }
     let queue = read_str(mut r)?
-    let count = read_u32_le(mut r)?.to_u64()
-    let messages: Vec<RawQueueMessage> = []
-    for _i in 0..count {
+    let count = queue_count(mut r)?
+    let seen = std.Set.new<str>()
+    let messages = Vec.with_capacity<RawQueueMessage>(count)
+    for index in 0..count {
         let id = read_str(mut r)?
         let timestamp_ms = read_u64_le(mut r)?
         let attempts = read_u32_le(mut r)?
+        if id.is_empty() || attempts == 0u32 || timestamp_ms > 9_007_199_254_740_991u64 || (count > 1u64 && !seen.insert(id.clone())) {
+            fail .BadQueueDelivery { index }
+        }
         let body = read_bytes(mut r)?.to_vec()
         messages.push(RawQueueMessage { id, timestamp_ms, attempts, body })
     }
@@ -92,14 +104,15 @@ pub fn encode_queue_results(results: [QueueDisposition]) -> Vec<u8> {
     std.bytes.Bytes.into_vec(move buf)
 }
 
-pub fn decode_queue_results(data: [u8]) -> Vec<QueueDisposition> fails { AbiError } {
+pub fn decode_queue_results(data: [u8]) -> Vec<QueueDisposition> fails { AbiError }
+    ensures { results => results.len() <= QUEUE_BATCH_MAX_MESSAGES } {
     let r = std.bytes.Reader.new(data)
     let magic = read_u32_le(mut r)?
     if magic != QUEUE_ABI_MAGIC { fail .BadMagic { got: magic } }
     let kind = read_u8(mut r)?
     if kind != QUEUE_ABI_KIND_RESULTS { fail .BadKind { got: kind } }
-    let count = read_u32_le(mut r)?.to_u64()
-    let out: Vec<QueueDisposition> = []
+    let count = queue_count(mut r)?
+    let out = Vec.with_capacity<QueueDisposition>(count)
     for _i in 0..count {
         let tag = read_u8(mut r)?
         let delay_sec = read_u64_le(mut r)?

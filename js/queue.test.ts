@@ -5,6 +5,7 @@ import {
   QUEUE_ABI_KIND_BATCH,
   QUEUE_ABI_KIND_RESULTS,
   QUEUE_ABI_MAGIC,
+  QUEUE_BATCH_MAX_MESSAGES,
   QUEUE_DISP_ACK,
   QUEUE_DISP_RETRY,
   QUEUE_MAX_DELAY_SEC,
@@ -39,6 +40,34 @@ describe('WKQ1 queue wire protocol', () => {
     expect(QUEUE_DISP_ACK).toBe(parseDec('QUEUE_DISP_ACK'))
     expect(QUEUE_DISP_RETRY).toBe(parseDec('QUEUE_DISP_RETRY'))
     expect(QUEUE_MAX_DELAY_SEC).toBe(parseDec('QUEUE_MAX_DELAY_SEC'))
+    expect(QUEUE_BATCH_MAX_MESSAGES).toBe(parseDec('QUEUE_BATCH_MAX_MESSAGES'))
+  })
+
+  it('bounds WKQ1 batches and dispositions at 100 before reading any oversized payload', () => {
+    const messages = Array.from({ length: 100 }, (_, i) => ({ id: String(i) }))
+    expect(decodeQueueBatchForTest(encodeQueueBatch({ messages })).messages).toHaveLength(100)
+    const read = vi.fn<() => string>().mockReturnValue('extra')
+    messages.push({
+      get id() {
+        return read()
+      },
+    })
+    for (const referencesOnly of [true, false]) {
+      expect(() => encodeQueueBatch({ messages }, referencesOnly)).toThrow(
+        'invalid queue batch size',
+      )
+    }
+    expect(read).not.toHaveBeenCalled()
+    const frame = new Uint8Array(9 + 9 * 100)
+    const view = new DataView(frame.buffer)
+    view.setUint32(0, QUEUE_ABI_MAGIC, true)
+    view.setUint8(4, QUEUE_ABI_KIND_RESULTS)
+    view.setUint32(5, 100, true)
+    expect(decodeQueueResults(frame)).toHaveLength(100)
+    for (const count of [101, 0xffffffff]) {
+      view.setUint32(5, count, true)
+      expect(() => decodeQueueResults(frame)).toThrow('invalid queue result count')
+    }
   })
 
   it('encodes queue batches with string, JSON, and binary payloads', () => {

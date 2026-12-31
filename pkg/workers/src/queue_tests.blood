@@ -397,6 +397,50 @@ test "WKQ1 rejects retries over 24 hours and nonzero acknowledgement delays" {
     assert (try decode_queue_results(wire.view_of())) == .Err(.BadQueueDelay { delay_sec: 1u64 })
 }
 
+test "WKQ1 rejects invalid delivery metadata at its first message index" (seed: u64) {
+    verify.property(seed: seed ^ 520u64, trials: 120) { mut t =>
+        let messages: Vec<RawQueueMessage> = []
+        let index = t.pick(12)
+        for i in 0..index {
+            messages.push(RawQueueMessage {
+                id: "$i:${t.utf8(32)}", timestamp_ms: 9_007_199_254_740_991u64, attempts: std.u32.MAX, body: t.bytes(64),
+            })
+        }
+        let fault = t.pick(if index == 0u64 { 3u64 } else { 4u64 })
+        let id = match fault {
+            0 => "",
+            3 => messages[t.pick(index)].id.clone(),
+            _ => "new",
+        }
+        let timestamp_ms = if fault == 1u64 { t.uint_span(9_007_199_254_740_992u64, std.u64.MAX) } else { 0u64 }
+        let attempts = if fault == 2u64 { 0u32 } else { 1u32 }
+        messages.push(RawQueueMessage { id, timestamp_ms, attempts, body: t.bytes(64) })
+        messages.push(RawQueueMessage { id: "", timestamp_ms: 0u64, attempts: 0u32, body: [] })
+        let wire = encode_queue_batch(RawQueueBatch { queue: "jobs", messages })
+        (try decode_queue_batch(wire.view_of())) == .Err(.BadQueueDelivery { index })
+    }
+}
+
+test "WKQ1 limits batch and result counts before allocating delivery records" {
+    for count in [100u64, 101u64] {
+        let batch = RawQueueBatch { queue: "jobs", messages: [] }
+        let results: Vec<QueueDisposition> = []
+        for i in 0..count {
+            batch.messages.push(RawQueueMessage { id: "m$i", timestamp_ms: 0u64, attempts: 1u32, body: [] })
+            results.push(.Acked)
+        }
+        let messages = encode_queue_batch(batch)
+        let frame = encode_queue_results(results.view_of())
+        if count == 100u64 {
+            assert decode_queue_batch(messages.view_of())? == batch
+            assert decode_queue_results(frame.view_of())? == results
+        } else {
+            assert (try decode_queue_batch(messages.view_of())) == .Err(.BadQueueCount { count: 101u64 })
+            assert (try decode_queue_results(frame.view_of())) == .Err(.BadQueueCount { count: 101u64 })
+        }
+    }
+}
+
 test "WKQ1 preserves delivery metadata, message order and binary payloads only in complete frames" (seed: u64) {
     verify.property(seed: seed ^ 517u64, trials: 120) { mut t =>
         let messages: Vec<RawQueueMessage> = []

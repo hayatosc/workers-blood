@@ -30,6 +30,8 @@ pub enum AbiError {
     BadMagic { got: u32 }
     BadKind { got: u8 }
     BadStatus { status: u16 }
+    BadQueueCount { count: u64 }
+    BadQueueDelivery { index: u64 }
     BadQueueDelay { delay_sec: u64 }
     Truncated { offset: u64, needed: u64 }
     TrailingBytes { remaining: u64 }

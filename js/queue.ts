@@ -11,6 +11,7 @@ export const QUEUE_ABI_KIND_RESULTS = 2
 export const QUEUE_DISP_ACK = 0
 export const QUEUE_DISP_RETRY = 1
 export const QUEUE_MAX_DELAY_SEC = 86400
+export const QUEUE_BATCH_MAX_MESSAGES = 100
 
 export interface QueueMessageLike {
   id: string
@@ -169,6 +170,7 @@ export function encodeQueueBatch(
   w.writeU8(QUEUE_ABI_KIND_BATCH)
   w.writeStr(batch.queue ?? '')
   const messages = batch.messages ?? []
+  if (messages.length > QUEUE_BATCH_MAX_MESSAGES) throw new Error('invalid queue batch size')
   const ids = new Set<string>()
   w.writeU32(messages.length)
   for (const msg of messages) {
@@ -201,6 +203,7 @@ export function decodeQueueResults(bytes: Uint8Array): QueueDisposition[] {
     throw new Error(`WKQ1 bad kind: ${kind}`)
   }
   const count = r.readU32()
+  if (count > QUEUE_BATCH_MAX_MESSAGES) throw new Error('invalid queue result count')
   const out: QueueDisposition[] = []
   for (let i = 0; i < count; i++) {
     const tag = r.readU8()
@@ -312,7 +315,7 @@ function sendBody(contentType: unknown, bytes: Uint8Array, ctx: Invocation): unk
 // Metadata describes consecutive byte slices. Validate every item before sending
 // once, and use Cloudflare's flat MessageSendRequest options (not nested options).
 function sendRequests(items: unknown, body: Uint8Array, ctx: Invocation) {
-  if (!Array.isArray(items) || items.length === 0 || items.length > 100)
+  if (!Array.isArray(items) || items.length === 0 || items.length > QUEUE_BATCH_MAX_MESSAGES)
     throw new Error('invalid queue batch size')
   let offset = 0
   const requests = items.map((item: unknown) => {
