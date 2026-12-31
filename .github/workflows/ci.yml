@@ -22,10 +22,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install lld (wasm-ld)
-        run: sudo apt-get update && sudo apt-get install -y lld
-
       - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
+        with:
+          bootstrap: true
+          min_version: 2026.12.0
 
       - name: Check GitHub Actions workflows
         run: arbitre
@@ -33,8 +33,8 @@ jobs:
       - name: Run hk checks (whitespace, arbitre, blood check & test)
         run: hk check --all
 
-      - name: Install JS dependencies and build Wasm examples
-        run: bun install --frozen-lockfile && bun run build:examples
+      - name: Build Wasm examples
+        run: bun run build:examples
 
       - name: Run Vitest (JS unit + Cloudflare workerd)
         run: bun run test

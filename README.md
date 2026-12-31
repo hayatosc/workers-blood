@@ -24,7 +24,7 @@ Cloudflare Workers library and JSPI Wasm runtime bridge for the [Blood](https://
 
 ```text
 workers-blood/
-├── mise.toml                  # Blood 0.0.28 (http: backend), Bun, arbitre, and hk
+├── mise.toml                  # Full environment setup (`mise bootstrap`): OS packages, tools, deps, and hooks
 ├── hk.pkl                     # hk checks (`trailing-whitespace`, `newlines`, `arbitre`, `blood-check`, `blood-test`)
 ├── workspace.blood            # Multi-package workspace + transitive grants for `http` and `sql.sqlite`
 ├── package.lock               # Locked Blood dependencies
@@ -73,15 +73,21 @@ blood pkg add github:hayatosc/workers-blood@v0.1.0 --path pkg/d1 --allow-ffi
 blood pkg add github:hayatosc/workers-blood@v0.1.0 --path pkg/http --allow-ffi
 ```
 
-## Prerequisites
+## Setup
 
-Install Blood, Bun, `arbitre`, and `hk` via [mise](https://mise.jdx.dev/):
+Everything (OS packages, toolchains, Blood/JS dependencies, and git hooks) is set up with a single [mise](https://mise.jdx.dev/) command (requires `mise >= 2026.12.0`):
 
 ```sh
-mise install
+mise trust
+mise bootstrap
 ```
 
-For `wasm32-unknown-unknown` builds, you also need Clang 16+ and `wasm-ld` (from LLVM/`lld`).
+`mise bootstrap` automatically configures:
+
+- **OS packages**: Xcode Command Line Tools on macOS, `clang` on Linux, `lld` (`wasm-ld`) on Linux/macOS, and `LLVM.LLVM` via WinGet on Windows
+- **Tools**: `blood` (`0.0.28`), `bun`, `node` (`24`, for `@cloudflare/vitest-plugin`), `hk`, `arbitre`, and `shellcheck`
+- **Agent skills (`[skills]`)**: Official `blood` skill from `anomalyco/blood` (`dev` branch), auto-synced into `.agents/skills` via `mise skills`
+- **Project setup (`[tasks.bootstrap]`)**: `blood pkg fetch`, `bun install --frozen-lockfile`, and local `hk install --mise` git hooks (skipped when `CI` is set)
 
 ## Test Pyramid & CI
 
@@ -93,7 +99,6 @@ blood check
 blood test
 
 # L1 + L2: JS/ABI contract unit tests + real Cloudflare `workerd` integration tests (Vitest 4)
-bun install
 bun run build:examples
 bun run test          # or `bun run test:watch`
 
