@@ -1,5 +1,5 @@
 import { decodeRequest, decodeResponse, encodeResponse } from './abi.ts'
-import { json, type Invocation } from './invocation.ts'
+import { cancelUnused, json, type Invocation } from './invocation.ts'
 
 async function cacheFor(name: unknown): Promise<Cache> {
   // Workers extends the standard CacheStorage with a default cache.
@@ -18,26 +18,32 @@ export async function runCacheCall(
 ): Promise<Uint8Array> {
   if (op === 'cache.put') {
     // The two consecutive WKB1 envelopes contain the request key and response.
-    const split = args.request_len
+    const { request_len: split, stream } = args
     if (
-      typeof split !== 'number' ||
-      !Number.isSafeInteger(split) ||
-      split <= 0 ||
-      split >= body.length
-    ) {
-      throw new TypeError('Invalid cache request length')
-    }
-    const request = decodeRequest(body.subarray(0, split), 'strict')
-    const stream = args.stream
-    if (stream !== undefined && typeof stream !== 'number')
-      throw new TypeError('Invalid cache stream')
-    const response = decodeResponse(
-      body.subarray(split),
-      stream ? ctx.streams.take(stream) : undefined,
+      stream !== undefined &&
+      (typeof stream !== 'number' || !Number.isSafeInteger(stream) || stream < 0)
     )
-    const cache = await cacheFor(args.name)
-    await cache.put(request, response)
-    return json(true)
+      throw new TypeError('Invalid cache stream')
+    let input = stream ? ctx.streams.take(stream) : undefined
+    try {
+      if (
+        typeof split !== 'number' ||
+        !Number.isSafeInteger(split) ||
+        split <= 0 ||
+        split >= body.length
+      ) {
+        throw new TypeError('Invalid cache request length')
+      }
+      const request = decodeRequest(body.subarray(0, split), 'strict')
+      const response = decodeResponse(body.subarray(split), input)
+      if (input) input = response.body ?? input
+      const cache = await cacheFor(args.name)
+      await cache.put(request, response)
+      return json(true)
+    } catch (error) {
+      await cancelUnused(input)
+      throw error
+    }
   }
   if (op !== 'cache.match' && op !== 'cache.stream' && op !== 'cache.delete')
     throw new Error('Unknown cache operation')

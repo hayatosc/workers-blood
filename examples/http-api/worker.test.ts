@@ -729,6 +729,23 @@ describe('http-api (@derive(http.Api)) Worker on workerd (Vitest)', () => {
     expect(cancel).toHaveBeenCalledOnce()
   })
 
+  it('cancels the upstream body if the cache rejects the write before reading', async () => {
+    const cancel = vi.fn<() => void>()
+    const upstream = new ReadableStream<Uint8Array>({ cancel })
+    const put = vi.fn<Cache['put']>().mockRejectedValue(new Error('cache unavailable'))
+    vi.stubGlobal('caches', { default: { put } })
+    try {
+      const response = await worker.fetch(new Request('https://example.com/stream?cache=1'), {
+        SERVICE: { fetch: () => new Response(upstream) },
+      })
+      expect(response.status).toBe(500)
+      expect(put).toHaveBeenCalledOnce()
+      expect(cancel).toHaveBeenCalledOnce()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it.each(['/cache', '/cache?name=photos'])('uses the Workers cache at %s', async (path) => {
     expect(await (await call(path)).text()).toBe('cached')
     expect(await (await call(path, { method: 'POST' })).text()).toBe('cached')

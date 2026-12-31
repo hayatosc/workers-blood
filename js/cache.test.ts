@@ -22,10 +22,10 @@ function stubCaches() {
   return { cache, named, open }
 }
 
-async function putBody() {
+async function putBody(value = Uint8Array.of(0, 255)) {
   const request = await encodeRequest(new Request(url, { headers: { 'x-key': 'abc' } }))
   const response = await encodeResponse(
-    new Response(new Uint8Array([0, 255]), { status: 201, headers: { 'cache-control': 'public' } }),
+    new Response(value, { status: 201, headers: { 'cache-control': 'public' } }),
   )
   const body = new Uint8Array(request.length + response.length)
   body.set(request)
@@ -92,6 +92,45 @@ describe('runCacheCall', () => {
     cache.put.mockRejectedValueOnce(new Error('not cacheable'))
     const { body, args } = await putBody()
     await expect(runCacheCall('cache.put', args, body, ctx)).rejects.toThrow('not cacheable')
+  })
+
+  it.each([
+    ['split', 'Invalid cache request length'],
+    ['decode', 'Unexpected response stream'],
+    ['open', 'open failed'],
+    ['put', 'put failed'],
+  ])('releases transferred cache input after %s fails', async (stage, failure) => {
+    const { open, named } = stubCaches()
+    const { body, args } = await putBody(stage === 'decode' ? Uint8Array.of(1) : new Uint8Array())
+    const cancel = vi.fn<() => Promise<void>>().mockRejectedValue(new Error('cleanup failed'))
+    const { id: stream } = ctx.streams.add(new ReadableStream<Uint8Array>({ cancel }))
+    if (stage === 'open') open.mockRejectedValueOnce(new Error('open failed'))
+    if (stage === 'put') named.put.mockRejectedValueOnce(new Error('put failed'))
+    if (stage === 'split') args.request_len = 0
+    await expect(
+      runCacheCall('cache.put', { ...args, name: 'assets', stream }, body, ctx),
+    ).rejects.toThrow(failure)
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(() => ctx.streams.take(stream)).toThrow('Unknown stream')
+  })
+
+  it('leaves a reader acquired by a failing cache with its owner', async () => {
+    const { cache } = stubCaches()
+    const { body, args } = await putBody(new Uint8Array())
+    const cancel = vi.fn<() => void>()
+    const { id: stream } = ctx.streams.add(new ReadableStream<Uint8Array>({ cancel }))
+    let owner: ReadableStreamDefaultReader<Uint8Array> | undefined
+    cache.put.mockImplementationOnce((_request, response) => {
+      owner = response.body?.getReader()
+      return Promise.reject(new Error('failed after lock'))
+    })
+    await expect(runCacheCall('cache.put', { ...args, stream }, body, ctx)).rejects.toThrow(
+      'failed after lock',
+    )
+    expect(cancel).not.toHaveBeenCalled()
+    await owner?.cancel()
+    owner?.releaseLock()
+    expect(cancel).toHaveBeenCalledOnce()
   })
 
   it('rejects malformed envelopes and options before dispatching cache operations', async () => {

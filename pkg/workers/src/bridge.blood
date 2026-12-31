@@ -262,6 +262,12 @@ function binding(env, name) {
     throw new MissingBinding("Binding not found");
   return value;
 }
+async function cancelUnused(stream) {
+  if (stream && !stream.locked)
+    await stream.cancel().catch(() => {
+      return;
+    });
+}
 
 class Streams {
   sources = new Map;
@@ -1018,18 +1024,25 @@ async function cacheFor(name) {
 }
 async function runCacheCall(op, args, body, ctx) {
   if (op === "cache.put") {
-    const split = args.request_len;
-    if (typeof split !== "number" || !Number.isSafeInteger(split) || split <= 0 || split >= body.length) {
-      throw new TypeError("Invalid cache request length");
-    }
-    const request = decodeRequest(body.subarray(0, split), "strict");
-    const stream = args.stream;
-    if (stream !== undefined && typeof stream !== "number")
+    const { request_len: split, stream } = args;
+    if (stream !== undefined && (typeof stream !== "number" || !Number.isSafeInteger(stream) || stream < 0))
       throw new TypeError("Invalid cache stream");
-    const response = decodeResponse(body.subarray(split), stream ? ctx.streams.take(stream) : undefined);
-    const cache = await cacheFor(args.name);
-    await cache.put(request, response);
-    return json(true);
+    let input = stream ? ctx.streams.take(stream) : undefined;
+    try {
+      if (typeof split !== "number" || !Number.isSafeInteger(split) || split <= 0 || split >= body.length) {
+        throw new TypeError("Invalid cache request length");
+      }
+      const request = decodeRequest(body.subarray(0, split), "strict");
+      const response = decodeResponse(body.subarray(split), input);
+      if (input)
+        input = response.body ?? input;
+      const cache = await cacheFor(args.name);
+      await cache.put(request, response);
+      return json(true);
+    } catch (error) {
+      await cancelUnused(input);
+      throw error;
+    }
   }
   if (op !== "cache.match" && op !== "cache.stream" && op !== "cache.delete")
     throw new Error("Unknown cache operation");

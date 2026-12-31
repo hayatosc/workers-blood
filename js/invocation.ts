@@ -22,6 +22,10 @@ export function binding(env: Record<string, unknown>, name: unknown): unknown {
   return value
 }
 
+export async function cancelUnused(stream: ReadableStream<Uint8Array> | null | undefined) {
+  if (stream && !stream.locked) await stream.cancel().catch(() => undefined)
+}
+
 interface Source {
   stream: ReadableStream<Uint8Array>
   signal?: AbortSignal
