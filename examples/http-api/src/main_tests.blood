@@ -1,5 +1,40 @@
 namespace http_api
 
+test "greeting Workflow replays the recorded result or failure for generated Unicode names" (seed: u64) {
+    verify.property(seed: seed ^ 967u64, trials: 120) { mut t =>
+        let name = t.utf8(80)
+        let event = workers.host.WorkflowEvent {
+            instance_id: "daily-1",
+            workflow_name: "greetings",
+            timestamp_ms: 42u64,
+            payload: GreetingInput { name: name.clone() },
+        }
+        let .Some(count) = std.NonZeroU32.new(1u32) else { return false }
+        let .Some(attempt) = std.NonZeroU32.new(t.uint_span(1u64, 10_001u64).to_u32()) else { return false }
+        let step = workers.host.WorkflowStep { name: "Build greeting", count, attempt, input: event.payload.clone() }
+        let .Ok(current) = build_greeting(step) else { return false }
+        if current.message != "Hello, $name!" { return false }
+        let cached = if t.bool() { current } else { GreetingResult { message: t.utf8(96) } }
+        let unavailable = t.bool()
+        let entry = if unavailable {
+            workers.host.WorkflowReplayStep.failure("Build greeting", event.payload, .Timeout)
+        } else {
+            workers.host.WorkflowReplayStep.success("Build greeting", event.payload, cached)
+        }
+        let replay = workers.host.WorkflowReplay.new([entry])
+        let history = std.sync.Shared.new_mutex<workers.host.WorkflowReplay>(move replay)
+        defer std.sync.Shared.release_mutex(move history)
+        let result = provide { workers.host.WorkflowSteps.Replay(history) } { run_greeting(event) }
+        let complete = std.sync.Shared.with_mutex(history) { state => state.is_complete() }
+        if !complete { return false }
+        if unavailable {
+            result == .Err("greeting step failed: CallError.Timeout")
+        } else {
+            result == .Ok(cached)
+        }
+    }
+}
+
 fn make_req(method: workers.Method, path: str) -> workers.Request {
     workers.Request {
         method: method.clone(),

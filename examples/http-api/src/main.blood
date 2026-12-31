@@ -6,6 +6,28 @@ pub struct Greeting {
     pub name: str
 }
 
+@derive(std.Json, Eq)
+pub struct GreetingInput {
+    pub name: str
+}
+
+@derive(std.Json, Eq)
+pub struct GreetingResult {
+    pub message: str
+}
+
+const GREETING_STEP: str = "Build greeting"
+
+pub fn run_greeting(event: workers.host.WorkflowEvent<GreetingInput>) -> Result<GreetingResult, str> needs { workers.host.WorkflowSteps } {
+    let result = workers.host.WorkflowSteps.run<GreetingInput, GreetingResult>(GREETING_STEP, event.payload) catch { e => return .Err("greeting step failed: $e") }
+    .Ok(result)
+}
+
+pub fn build_greeting(step: workers.host.WorkflowStep<GreetingInput>) -> Result<GreetingResult, str> {
+    if step.name != GREETING_STEP { return .Err("unknown greeting step") }
+    .Ok(GreetingResult { message: "Hello, ${step.input.name}!" })
+}
+
 @derive(http.Api)
 pub service GreeterApi {
     @http.get(path: "/hello/{name}")

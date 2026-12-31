@@ -73,40 +73,24 @@ fn redirect(req: workers.Request) -> workers.Response needs { workers.Env, worke
     workers.host.FetchClient.global(mode).fetch(upstream)?
 }
 
-@derive(std.Json)
-struct Greeting {
-    name: str
-}
-
-@derive(std.Json)
-struct GreetingResult {
-    message: str
-}
-
 @export("wb_handle_workflow")
 pub fn wb_handle_workflow(bytes: [u8]) {
     provide { workers.host.Host, workers.host.WorkflowSteps.Live } {
-        workers.host.dispatch_workflow<Greeting, GreetingResult>(bytes) { event =>
-            let result = workers.host.WorkflowSteps.run<Greeting, GreetingResult>("Build greeting", event.payload) catch { e => return .Err("greeting step failed: $e") }
-            .Ok(result)
-        }
+        workers.host.dispatch_workflow<http_api.GreetingInput, http_api.GreetingResult>(bytes, http_api.run_greeting)
     }
 }
 
 @export("wb_handle_workflow_step")
 pub fn wb_handle_workflow_step(bytes: [u8]) {
     provide { workers.host.Host } {
-        workers.host.dispatch_workflow_step<Greeting, GreetingResult>(bytes) { step =>
-            if step.name != "Build greeting" { return .Err("unknown greeting step") }
-            .Ok(GreetingResult { message: "Hello, ${step.input.name}!" })
-        }
+        workers.host.dispatch_workflow_step<http_api.GreetingInput, http_api.GreetingResult>(bytes, http_api.build_greeting)
     }
 }
 
 fn workflow(req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError } {
     let flow = workers.host.Workflow { binding: "GREETINGS" }
     let id = req.query_param("id")
-    let params = Greeting { name: req.query_param("name") ?? "Blood" }
+    let params = http_api.GreetingInput { name: req.query_param("name") ?? "Blood" }
     let action = req.query_param("action") ?? "status"
     if req.method == .Post && action == "create" {
         let instance = flow.create(workers.host.WorkflowCreate { id, params })?
@@ -132,7 +116,7 @@ fn workflow(req: workers.Request) -> workers.Response needs { workers.host.Host 
         }
         return workers.Response.no_content()
     }
-    let status = workers.host.WorkflowInstance.status<GreetingResult>(instance)?
+    let status = workers.host.WorkflowInstance.status<http_api.GreetingResult>(instance)?
     workers.Response.json(workers.status_ok(), status)
 }
 
@@ -141,7 +125,7 @@ struct GreeterProps {
     prefix: str
 }
 
-fn greet(input: Greeting) -> Result<str, str> needs { workers.host.Host } {
+fn greet(input: http_api.GreetingInput) -> Result<str, str> needs { workers.host.Host } {
     let .Ok(.Some(props)) = (try workers.host.context_props<GreeterProps>()) else { return .Err("Missing prefix") }
     .Ok("${props.prefix}, ${input.name}!")
 }
@@ -149,7 +133,7 @@ fn greet(input: Greeting) -> Result<str, str> needs { workers.host.Host } {
 @export("wb_handle_rpc")
 pub fn wb_handle_rpc(bytes: [u8]) {
     provide { workers.host.Host } {
-        workers.host.dispatch_rpc<Greeting, str>(bytes, greet)
+        workers.host.dispatch_rpc<http_api.GreetingInput, str>(bytes, greet)
     }
 }
 
