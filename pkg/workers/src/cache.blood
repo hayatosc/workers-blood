@@ -1,0 +1,65 @@
+/// Cloudflare Workers Cache API. A `.None` name selects `caches.default`;
+/// `.Some(name)` selects the namespace returned by `caches.open(name)`.
+namespace workers
+
+@derive(Copy, Eq, Show)
+pub enum CacheError {
+    NotFound
+    InvalidMethod
+    PartialContent
+    HostFailure
+    BadWire
+}
+
+@derive(Copy, Eq, Show)
+pub struct CacheQueryOptions {
+    /// Treat the request as GET when matching or deleting an entry.
+    pub ignore_method: bool = false
+}
+
+pub service Cache {
+    fn put(name: Option<str>, req: Request, resp: Response) fails { CacheError }
+    fn match_request(name: Option<str>, req: Request, opts: CacheQueryOptions) -> Response fails { CacheError }
+    fn delete(name: Option<str>, req: Request, opts: CacheQueryOptions) fails { CacheError }
+}
+
+pub fn validate_cache_put(req: Request, resp: Response) fails { CacheError } {
+    if req.method != .Get { fail .InvalidMethod }
+    if resp.status == 206u16 { fail .PartialContent }
+}
+
+@derive(Eq, Hash)
+struct CacheKey {
+    name: Option<str>
+    url: str
+}
+
+/// URL-keyed test layer. Expiration, size limits and HTTP caching policy are
+/// runtime concerns; the memory layer models namespaces and method checks.
+pub layer Cache.Memory: Cache {
+    let entries: std.sync.Shared<std.sync.Mutex<Map<CacheKey, Response>>> = std.sync.Shared.new_mutex<Map<CacheKey, Response>>(Map.new<CacheKey, Response>())
+
+    fn put(name: Option<str>, req: Request, resp: Response) fails { CacheError } {
+        validate_cache_put(req, resp)?
+        std.sync.Shared.with_mutex(entries) { mut store =>
+            store.insert(CacheKey { name: name.clone(), url: req.url.clone() }, resp.clone())
+        }
+    }
+
+    fn match_request(name: Option<str>, req: Request, opts: CacheQueryOptions) -> Response fails { CacheError } {
+        if !opts.ignore_method && req.method != .Get { fail .NotFound }
+        let hit = std.sync.Shared.with_mutex(entries) { mut store =>
+            store.lookup(CacheKey { name: name.clone(), url: req.url.clone() })
+        }
+        let .Some(resp) = hit else { fail .NotFound }
+        resp
+    }
+
+    fn delete(name: Option<str>, req: Request, opts: CacheQueryOptions) fails { CacheError } {
+        if !opts.ignore_method && req.method != .Get { fail .NotFound }
+        let removed = std.sync.Shared.with_mutex(entries) { mut store =>
+            store.remove(CacheKey { name: name.clone(), url: req.url.clone() })
+        }
+        if removed.is_none() { fail .NotFound }
+    }
+}

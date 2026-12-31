@@ -1,0 +1,17 @@
+namespace workers.host
+
+test "CacheHost encodes the namespace, method option and put boundary for JS" {
+    let put = std.json.encode(CacheArgs { name: .None, request_len: 123 })
+    assert put.contains("\"name\":null")
+    assert put.contains("\"request_len\":123")
+    let query = std.json.encode(CacheArgs { name: .Some("assets"), ignore_method: true })
+    assert query.contains("\"name\":\"assets\"")
+    assert query.contains("\"ignore_method\":true")
+}
+
+test "CacheHost distinguishes a cached 404 from a miss and a malformed response" {
+    let wire = workers.encode_response(workers.Response.not_found("cached"))
+    assert decode_cache_match(wire)?.status == 404u16
+    assert (try decode_cache_match(std.bytes.of_str("false"))).err() == .Some(.NotFound)
+    assert (try decode_cache_match([])).err() == .Some(.BadWire)
+}

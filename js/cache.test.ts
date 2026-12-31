@@ -1,0 +1,118 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { decodeResponse, encodeRequest, encodeResponse } from './abi.ts'
+import { runCacheCall } from './cache.ts'
+import { Invocation, json } from './invocation.ts'
+
+const url = 'https://example.com/item?id=2'
+const ctx = new Invocation({})
+
+function stubCache() {
+  return {
+    put: vi.fn<Cache['put']>().mockResolvedValue(undefined),
+    match: vi.fn<Cache['match']>().mockResolvedValue(undefined),
+    delete: vi.fn<Cache['delete']>().mockResolvedValue(false),
+  }
+}
+
+function stubCaches() {
+  const cache = stubCache()
+  const named = stubCache()
+  const open = vi.fn<(name: string) => Promise<typeof named>>().mockResolvedValue(named)
+  vi.stubGlobal('caches', { default: cache, open })
+  return { cache, named, open }
+}
+
+async function putBody() {
+  const request = await encodeRequest(new Request(url, { headers: { 'x-key': 'abc' } }))
+  const response = await encodeResponse(
+    new Response(new Uint8Array([0, 255]), { status: 201, headers: { 'cache-control': 'public' } }),
+  )
+  const body = new Uint8Array(request.length + response.length)
+  body.set(request)
+  body.set(response, request.length)
+  return { body, args: { name: null, request_len: request.length } }
+}
+
+afterEach(() => vi.unstubAllGlobals())
+
+describe('runCacheCall', () => {
+  it('puts both WKB1 envelopes in the default cache', async () => {
+    const { cache, open } = stubCaches()
+    const { body, args } = await putBody()
+    expect(await runCacheCall('cache.put', args, body, ctx)).toEqual(json(true))
+    expect(open).not.toHaveBeenCalled()
+    expect(cache.put).toHaveBeenCalledOnce()
+    const [key, response] = cache.put.mock.calls[0]
+    expect(key).toBeInstanceOf(Request)
+    expect(key).toMatchObject({ url, method: 'GET' })
+    expect(new Request(key).headers.get('x-key')).toBe('abc')
+    expect(response.status).toBe(201)
+    expect(response.headers.get('cache-control')).toBe('public')
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(new Uint8Array([0, 255]))
+  })
+
+  it('uses a named cache for put, match and delete and forwards ignoreMethod', async () => {
+    const { named: cache, open } = stubCaches()
+    const { body, args } = await putBody()
+    await runCacheCall('cache.put', { ...args, name: 'assets' }, body, ctx)
+    cache.match.mockResolvedValueOnce(cache.put.mock.calls[0][1])
+    cache.delete.mockResolvedValueOnce(true)
+    const post = await encodeRequest(new Request(url, { method: 'POST' }))
+    const opts = { name: 'assets', ignore_method: true }
+    const hit = decodeResponse(await runCacheCall('cache.match', opts, post, ctx))
+    expect(hit.status).toBe(201)
+    expect(hit.headers.get('cache-control')).toBe('public')
+    expect(new Uint8Array(await hit.arrayBuffer())).toEqual(new Uint8Array([0, 255]))
+    expect(await runCacheCall('cache.delete', opts, post, ctx)).toEqual(json(true))
+    expect(open.mock.calls).toEqual([['assets'], ['assets'], ['assets']])
+    for (const call of [cache.match, cache.delete]) {
+      expect(call).toHaveBeenCalledWith(expect.objectContaining({ method: 'POST', url }), {
+        ignoreMethod: true,
+      })
+    }
+  })
+
+  it('reports missing entries separately from runtime failures', async () => {
+    const { cache, open } = stubCaches()
+    const request = await encodeRequest(new Request(url))
+    expect(await runCacheCall('cache.match', {}, request, ctx)).toEqual(json(false))
+    expect(await runCacheCall('cache.delete', {}, request, ctx)).toEqual(json(false))
+    expect(open).not.toHaveBeenCalled()
+    for (const call of [cache.match, cache.delete]) {
+      expect(call).toHaveBeenCalledWith(expect.any(Request), { ignoreMethod: false })
+    }
+    open.mockRejectedValueOnce(new Error('open failed'))
+    await expect(runCacheCall('cache.match', { name: 'broken' }, request, ctx)).rejects.toThrow(
+      'open failed',
+    )
+    cache.match.mockRejectedValueOnce(new Error('match failed'))
+    await expect(runCacheCall('cache.match', {}, request, ctx)).rejects.toThrow('match failed')
+    cache.delete.mockRejectedValueOnce(new Error('delete failed'))
+    await expect(runCacheCall('cache.delete', {}, request, ctx)).rejects.toThrow('delete failed')
+    cache.put.mockRejectedValueOnce(new Error('not cacheable'))
+    const { body, args } = await putBody()
+    await expect(runCacheCall('cache.put', args, body, ctx)).rejects.toThrow('not cacheable')
+  })
+
+  it('rejects malformed envelopes and options before dispatching cache operations', async () => {
+    const { cache } = stubCaches()
+    const { body, args } = await putBody()
+    const request = body.subarray(0, args.request_len)
+    await expect(runCacheCall('cache.put', {}, body, ctx)).rejects.toThrow('request length')
+    await expect(runCacheCall('cache.put', args, body.subarray(0, -1), ctx)).rejects.toThrow(
+      'ABI truncated',
+    )
+    await expect(runCacheCall('cache.match', { name: 1 }, request, ctx)).rejects.toThrow(
+      'namespace',
+    )
+    await expect(
+      runCacheCall('cache.delete', { ignore_method: 'false' }, request, ctx),
+    ).rejects.toThrow('ignoreMethod')
+    await expect(runCacheCall('cache.unknown', {}, request, ctx)).rejects.toThrow(
+      'Unknown cache operation',
+    )
+    expect(cache.put).not.toHaveBeenCalled()
+    expect(cache.match).not.toHaveBeenCalled()
+    expect(cache.delete).not.toHaveBeenCalled()
+  })
+})

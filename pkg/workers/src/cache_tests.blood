@@ -1,0 +1,208 @@
+namespace workers
+
+fn cache_request(method: Method) -> Request {
+    Request {
+        method: method.clone(),
+        url: "https://example.com/item?id=2",
+        path: "/item",
+        query: "?id=2",
+        headers: Headers.new(),
+        body: [],
+    }
+}
+
+test "Cache.Memory isolates named caches, replaces entries and reports misses" {
+    provide { Cache.Memory } {
+        let req = cache_request(.Get)
+        let opts = CacheQueryOptions {}
+        let named: Option<str> = .Some("assets")
+        assert (try Cache.match_request(.None, req, opts)).err() == .Some(.NotFound)
+        Cache.put(.None, req, Response.ok_text("default"))?
+        Cache.put(named, req, Response.ok_text("old"))?
+        Cache.put(named, req, Response.bytes(201u16, "application/octet-stream", [0u8, 255u8]))?
+        let hit = Cache.match_request(named, req, opts)?
+        assert hit.status == 201u16
+        assert hit.headers.get("content-type") == .Some("application/octet-stream")
+        assert hit.body == [0u8, 255u8]
+        Cache.delete(named, req, opts)?
+        assert (try Cache.delete(named, req, opts)).err() == .Some(.NotFound)
+        assert (try Cache.match_request(named, req, opts)).err() == .Some(.NotFound)
+        assert std.text.from_utf8(Cache.match_request(.None, req, opts)?.body)? == "default"
+    }
+}
+
+test "Cache.Memory only ignores the method when requested for match and delete" {
+    provide { Cache.Memory } {
+        let post = cache_request(.Post)
+        let strict = CacheQueryOptions {}
+        let relaxed = CacheQueryOptions { ignore_method: true }
+        Cache.put(.None, cache_request(.Get), Response.ok_text("cached"))?
+        assert (try Cache.match_request(.None, post, strict)).err() == .Some(.NotFound)
+        assert (try Cache.delete(.None, post, strict)).err() == .Some(.NotFound)
+        assert std.text.from_utf8(Cache.match_request(.None, post, relaxed)?.body)? == "cached"
+        Cache.delete(.None, post, relaxed)?
+        assert (try Cache.match_request(.None, post, relaxed)).err() == .Some(.NotFound)
+    }
+}
+
+test "Cache.Memory rejects non-GET and partial content without overwriting existing data" {
+    provide { Cache.Memory } {
+        let get = cache_request(.Get)
+        Cache.put(.None, get, Response.ok_text("original"))?
+        assert (try Cache.put(.None, cache_request(.Post), Response.ok_text("bad"))).err() == .Some(.InvalidMethod)
+        assert (try Cache.put(.None, get, Response.text(206u16, "part"))).err() == .Some(.PartialContent)
+        let hit = Cache.match_request(.None, get, CacheQueryOptions {})?
+        assert std.text.from_utf8(hit.body)? == "original"
+    }
+}
+
+// One URL in the default cache and two named caches. A zero slot means absent;
+// values 1 and 2 make replacements observable. Include the result of the last
+// operation so even a read-only hit/miss disagreement is a conformance drift.
+@derive(Copy, Eq, Hash, Show)
+enum CacheOutcome {
+    Ok
+    Miss
+    Hit { value: u8 }
+    InvalidMethod
+}
+
+@derive(Copy, Eq, Hash, Show)
+struct CacheState {
+    slots: [u8; 3] = [0u8, 0u8, 0u8]
+    result: CacheOutcome = .Ok
+}
+
+@derive(Copy, Show)
+enum CacheOp {
+    Put { value: u8 }
+    Match
+    Delete
+}
+
+@derive(Copy, Show)
+struct CacheAction {
+    slot: u64
+    op: CacheOp
+    post: bool = false
+    ignore_method: bool = false
+}
+
+@derive(Copy)
+struct CacheModel {}
+
+impl verify.Model<CacheState, CacheAction> for CacheModel {
+    fn init(_m: CacheModel, mut out: Vec<CacheState>) {
+        out.push(CacheState {})
+    }
+
+    fn actions(_m: CacheModel, _s: CacheState, mut out: Vec<CacheAction>) {
+        for slot in 0..3 {
+            out.push(CacheAction { slot, op: .Put { value: 1u8 } })
+            out.push(CacheAction { slot, op: .Put { value: 2u8 } })
+            out.push(CacheAction { slot, op: .Put { value: 1u8 }, post: true })
+            for op in [CacheOp.Match, CacheOp.Delete] {
+                for post in [false, true] {
+                    out.push(CacheAction { slot, op, post })
+                    out.push(CacheAction { slot, op, post, ignore_method: true })
+                }
+            }
+        }
+    }
+
+    fn step(_m: CacheModel, s: CacheState, a: CacheAction) -> Option<CacheState> {
+        let next = s
+        let old = s.slots[a.slot]
+        next.result = match a.op {
+            .Put { .. } if a.post => .InvalidMethod,
+            .Put { value } => {
+                next.slots[a.slot] = value
+                .Ok
+            }
+            _ if old == 0u8 || (a.post && !a.ignore_method) => .Miss,
+            .Match => .Hit { value: old },
+            .Delete => {
+                next.slots[a.slot] = 0u8
+                .Ok
+            }
+        }
+        .Some(next)
+    }
+}
+
+impl verify.Named<CacheAction> for CacheModel {
+    fn action_name(_m: CacheModel, a: CacheAction) -> str { std.text.show(a) }
+}
+
+fn run_cache_action(a: CacheAction) -> CacheOutcome needs { Cache } fails { verify.Refused } {
+    let name: Option<str> = if a.slot == 0 { .None } else { .Some("cache-${a.slot}") }
+    let req = cache_request(if a.post { .Post } else { .Get })
+    let opts = CacheQueryOptions { ignore_method: a.ignore_method }
+    try {
+        match a.op {
+            .Put { value } => Cache.put(name, req, Response.bytes(200u16, "application/octet-stream", [value]))?,
+            .Match => {
+                let hit = Cache.match_request(name, req, opts)?
+                if hit.body.len() != 1 { fail verify.Refused {} }
+                return .Hit { value: hit.body[0] }
+            }
+            .Delete => Cache.delete(name, req, opts)?,
+        }
+        .Ok
+    } catch {
+        CacheError.NotFound => .Miss,
+        CacheError.InvalidMethod => .InvalidMethod,
+        _ => fail verify.Refused {},
+    }
+}
+
+// A layer lives only inside `provide`. Replay the prefix in a fresh layer, then
+// probe all three namespaces through Cache itself, never through the model.
+struct CacheSut {
+    trace: Vec<CacheAction> = []
+    observed: CacheState = CacheState {}
+    drop_ignore_method: bool = false
+    alias_named_caches: bool = false
+}
+
+impl verify.Sut<CacheState, CacheAction> for CacheSut {
+    fn reset(mut sut: CacheSut) {
+        sut.trace.clear()
+        sut.observed = CacheState {}
+    }
+
+    fn apply(mut sut: CacheSut, a: CacheAction) fails { verify.Refused } {
+        let action = a
+        if sut.drop_ignore_method { action.ignore_method = false }
+        if sut.alias_named_caches && action.slot == 2 { action.slot = 1 }
+        sut.trace.push(action)
+        provide { Cache.Memory } {
+            for step in sut.trace { sut.observed.result = run_cache_action(step)? }
+            for slot in 0..3 {
+                sut.observed.slots[slot] = match run_cache_action(CacheAction { slot, op: .Match })? {
+                    .Hit { value } => value,
+                    .Miss => 0u8,
+                    _ => fail verify.Refused {},
+                }
+            }
+        }
+    }
+
+    fn observe(sut: CacheSut) -> CacheState { sut.observed }
+}
+
+test "Cache.Memory conforms across namespaces and method options and rejects both mutants" {
+    let spec = verify.spec<CacheModel, CacheState, CacheAction>(CacheModel {})
+    // 3^3 slot configurations × 5 outcomes. A hit requires its value in at least one slot.
+    let space = spec.explore(.{ name: "cache_model", max_states: .Some(135u64), deadlock: true })
+    assert space.states_len() == 119u64
+    assert space.generated_edges() == 119u64 * 3u64 * 11u64
+    let real = CacheSut {}
+    spec.conform(space, mut real, .{ name: "cache_memory" })
+    let strict = CacheSut { drop_ignore_method: true }
+    let aliased = CacheSut { alias_named_caches: true }
+    verify.assert_all_break([
+        verify.breaks("drop_ignore_method", spec.try_conform(space, mut strict, .{}), kind: .Some(.ConformDrift)),
+        verify.breaks("alias_named_caches", spec.try_conform(space, mut aliased, .{}), kind: .Some(.ConformDrift)),
+    ])
+}
