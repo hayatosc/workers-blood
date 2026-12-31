@@ -160,6 +160,29 @@ describe('hello-kv Worker on workerd (Vitest)', () => {
     expect(await env.KV.get('expiry')).toBe('relative')
   })
 
+  it('follows empty KV pages and rejects a cycle before requesting a cursor twice', async () => {
+    const list = vi.fn<() => Promise<unknown>>()
+    const KV = { get: unavailable, put: unavailable, delete: unavailable, list }
+    const fetch = () => worker.fetch(new Request('https://app/kv?prefix=page:'), { KV })
+    const first = { keys: [{ name: 'page:a' }], list_complete: false, cursor: 'x+/=' }
+    const empty = { keys: [], list_complete: false, cursor: 'y' }
+    const last = { keys: [{ name: 'page:b' }], list_complete: true }
+    list.mockResolvedValueOnce(first).mockResolvedValueOnce(empty).mockResolvedValueOnce(last)
+    expect(await (await fetch()).json()).toEqual({ keys: ['page:a', 'page:b'] })
+    expect(list.mock.calls).toEqual([
+      [{ prefix: 'page:' }],
+      [{ prefix: 'page:', cursor: 'x+/=' }],
+      [{ prefix: 'page:', cursor: 'y' }],
+    ])
+
+    list.mockClear().mockResolvedValueOnce(first).mockResolvedValueOnce(empty)
+    list.mockResolvedValueOnce(first).mockResolvedValueOnce(last)
+    const response = await fetch()
+    expect(response.status).toBe(500)
+    expect(await response.text()).toBe('KV operation failed')
+    expect(list).toHaveBeenCalledTimes(3)
+  })
+
   it('uses cache and expiration options and continues a paged list with its opaque cursor', async () => {
     const expiration = Math.floor(Date.now() / 1000) + 3600
     const put = await call(`/namespace/page:a?expiration=${expiration}`, {
