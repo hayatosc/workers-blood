@@ -1,6 +1,6 @@
 ---
 name: workers-blood
-description: Build and test Cloudflare Workers in Blood with workers-blood. Use for Wasm entrypoints, JSPI, HTTP streaming, WebSockets, TCP, scheduled events, KV, R2, Cache, D1 sessions, Queues, Durable Objects, service RPC, Workflows, Workers AI, Vectorize, Analytics and the workers.http adapter.
+description: Build and test Cloudflare Workers in Blood with workers-blood. Use for Wasm entrypoints, JSPI, HTTP streaming, WebSockets, TCP, scheduled events, Tail Workers, Email Workers, Pages Functions, Images, KV, R2, Cache, D1 sessions, Queues, Durable Objects, service RPC, Workflows, Workers AI, Vectorize, Analytics and the workers.http adapter.
 ---
 
 # workers-blood
@@ -50,12 +50,15 @@ Read `pages_route<P>()` as a `PagesRoute<P>` with `function_path` and typed `par
 | `wb_handle_body` | Producer for `BodyStream.generate<T>`. Decode its payload with `decode_task<T>` and emit bytes with `write_body_chunk`. |
 | `wb_handle_task` | Receives `wait_until` or `wait_until_json` payloads in a separate Wasm instance after registration succeeds. If registration fails, the caller retains any streams in the payload. Report task failure with `fail_event`. |
 | `wb_handle_scheduled` | Call `dispatch_scheduled`. `ScheduledEvent` exposes `cron`, `scheduled_time_ms` and `no_retry()` for the active controller. |
+| `wb_handle_email` | Use `dispatch_email` with a handler taking `move IncomingEmail` and returning `EmailDisposition`. Choose `accept()`, `reject(reason)`, `forward(destination)` or `retry()` exactly once. |
 | `wb_handle_tail` | Call `dispatch_tail<E>` to receive the complete ordered batch of `TailItem<E>` values. `event` is optional. Use a typed projection for the triggering event or `std.json.Value` for mixed schemas. HTTP status and Worker outcome are independent. |
 | `wb_handle_websocket` | Call `dispatch_websocket` for each event on an accepted connection. |
 | `wb_handle_queue` | `dispatch_queue` rejects malformed WKQ1 batches before invoking the handler. For a valid batch it collects explicit decisions before returning them to JS. |
 | `wb_handle_queue_v8` | Takes precedence over `wb_handle_queue`. Read bodies by message ID from the active batch, rather than assuming `msg.body` contains serialized V8 data. |
 
 See the [bridge dispatch](../../js/worker.ts), [HTTP entry](../../examples/http-api/wasm/src/entry.blood) and [queue entry](../../examples/queue-fetch/wasm/src/entry.blood).
+
+For [incoming email](https://developers.cloudflare.com/email-service/api/route-emails/email-handler/), inspect `message.envelope` and `message.header(name)?` without opening the body. `message.raw()?` yields a single-use MIME stream. Consume or cancel it. Use `EmailEnvelope.into_message` for native tests. The bridge applies one decision after Wasm succeeds. `accept` finishes local processing. `forward` needs a verified destination. `reject` is permanent. Use `retry` for temporary failures. An error during forwarding propagates to the runtime. A subsequent delivery can repeat work even after `waitUntil`, so make side effects idempotent.
 
 ## HTTP, streams and connections
 

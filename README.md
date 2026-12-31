@@ -105,7 +105,7 @@ The [http-api tests](examples/http-api/worker.test.ts) supply a simulated Pages 
 
 - **Portable handlers** declare effects such as `needs { workers.Kv, workers.Cache }`. Provide `workers.host.KvHost` and `workers.host.CacheHost` with `workers.host.Host` on Workers. Use the corresponding `Memory` layers in native tests. For `sql.Db`, use `workers.d1.Live` on Workers and `sql.sqlite.Memory` in native tests.
 - **Host-specific APIs** such as `R2Bucket`, `Workflow`, `Ai` and `RpcService` need `workers.host.Host`. A stream, socket, stub or session handle belongs to its invocation. Persist a bookmark or object ID, not the handle.
-- **Ownership and validation**: `ResponseToken`, `QueueMessage<T>` and `R2Multipart` are linear. Every path must consume them. Validate external values with `KvKey.parse`, `R2Key.parse` and refinement types such as `StatusCode` (100–599), `KvTtl` and `QueueDelay`. `Headers` uses `std.SecureMap`; use `Headers.new_with_key` to supply a CSPRNG-generated key.
+- **Ownership and validation**: `ResponseToken`, `QueueMessage<T>`, `R2Multipart` and `IncomingEmail` are linear. Every path must consume them. Validate external values with `KvKey.parse`, `R2Key.parse` and refinement types such as `StatusCode` (100–599), `KvTtl` and `QueueDelay`. `Headers` uses `std.SecureMap`; use `Headers.new_with_key` to supply a CSPRNG-generated key.
 
 ## Development and verification
 

@@ -1,0 +1,92 @@
+namespace workers.host
+
+test "email envelopes preserve null reverse paths, availability and exact MIME sizes" (seed: u64) {
+    verify.property(seed: seed ^ 861u64, trials: 120) { mut t =>
+        let sender = if t.bool() { "" } else { "from+${t.pick(32)}@example.org" }
+        let recipient = "雪+${t.pick(32)}@example.net"
+        let raw_size = t.uint_span(0, 9_007_199_254_740_991u64)
+        let can_be_forwarded: Option<bool> = if t.bool() { .Some(t.bool()) } else { .None }
+        let envelope = EmailEnvelope { sender, recipient, raw_size, can_be_forwarded }
+        let wire = std.json.encode(envelope)
+        let .Ok(decoded) = (try EmailEnvelope.decode(wire)) else { return false }
+        let message = decoded.into_message()
+        let same = message.envelope == envelope
+        let accepted = message.accept()
+        same && accepted == .Accept
+    }
+    for wire in [
+        r#"{"sender":"a","recipient":" ","raw_size":1}"#,
+        r#"{"sender":"a\r","recipient":"b","raw_size":2}"#,
+        r#"{"sender":"a","recipient":"b\u0000","raw_size":3}"#,
+        r#"{"sender":"a","recipient":"b","raw_size":9007199254740992}"#,
+        r#"{"sender":"a","recipient":"b","raw_size":-1}"#,
+        r#"{"sender":"a","recipient":"b","raw_size":1,"can_be_forwarded":0}"#,
+    ] {
+        assert (try EmailEnvelope.decode(wire)) == .Err(.BadWire)
+    }
+}
+
+@derive(Copy, Eq, Show)
+enum MailAction { Accept, Reject, Forward, Retry }
+
+@derive(Show)
+struct MailCase {
+    action: MailAction
+    destination: str
+    reason: str
+}
+
+fn draw_mail_case(mut t: std.Tape) -> MailCase {
+    let action: MailAction = match t.pick(4) {
+        0 => .Accept,
+        1 => .Reject,
+        2 => .Forward,
+        _ => .Retry,
+    }
+    MailCase { action, destination: "team+${t.pick(100)}@example.org", reason: "No such \"box\" ${t.pick(9)}" }
+}
+
+fn mail_command_for(input: MailCase) -> Option<(str, str)> {
+    let message = EmailEnvelope { sender: "user@example.net", recipient: "box@example.net", raw_size: 0 }.into_message()
+    let decision = match input.action {
+        .Accept => message.accept(),
+        .Reject => message.reject(input.reason),
+        .Forward => message.forward(input.destination),
+        .Retry => message.retry(),
+    }
+    email_command(move decision)
+}
+
+fn expected_mail_command(input: MailCase) -> Option<(str, str)> {
+    match input.action {
+        .Accept => .Some(("email.accept", "{}")),
+        .Reject => .Some(("email.reject", "{\"reason\":${std.json.encode(input.reason)}}")),
+        .Forward => .Some(("email.forward", "{\"destination\":${std.json.encode(input.destination)}}")),
+        .Retry => .None,
+    }
+}
+
+test "email decisions preserve destinations and reasons without staging temporary failures" (seed: u64) {
+    verify.compare<MailCase, Option<(str, str)>>(
+        .{ name: "email_disposition", seed: seed ^ 862u64, trials: 100 },
+        draw_mail_case, mail_command_for, expected_mail_command,
+    )
+}
+
+test "email decisions detect permanent rejection on retry and forwarding to the sender" {
+    for reject_retry in [true, false] {
+        let name = if reject_retry { "reject_transient" } else { "forward_to_sender" }
+        let verdict = verify.check_compare<MailCase, Option<(str, str)>>(
+            .{ name: name.clone(), seed: 862, trials: 80 },
+            draw_mail_case,
+            { input =>
+                let changed = input.clone()
+                if reject_retry && input.action == .Retry { changed.action = .Reject }
+                if !reject_retry && input.action == .Forward { changed.destination = "user@example.net" }
+                mail_command_for(changed)
+            },
+            expected_mail_command,
+        )
+        verify.breaks(name, verdict, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}

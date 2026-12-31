@@ -15,6 +15,7 @@ import {
 import { Invocation, isRecord, json, MissingBinding } from './invocation.ts'
 import { RpcStub, openService } from './rpc.ts'
 import { runDurableCall } from './durable.ts'
+import { EmailDelivery, type EmailMessageLike } from './email.ts'
 import { runAiCall } from './ai.ts'
 import { runImagesCall } from './images.ts'
 import { runFetchCall } from './fetch.ts'
@@ -100,6 +101,10 @@ export interface TailItemLike {
 
 export interface TailWorkerHandler extends ScheduledWorkerHandler {
   tail(events: readonly TailItemLike[], env: WorkerEnv, ctx?: ExecutionContextLike): Promise<void>
+}
+
+export interface EmailWorkerHandler extends TailWorkerHandler {
+  email(message: EmailMessageLike, env: WorkerEnv, ctx?: ExecutionContextLike): Promise<void>
 }
 
 interface BloodWasmExports extends BloodTrapExports {
@@ -276,6 +281,9 @@ function createImports(
     if (background && (op.startsWith('response.') || op === 'context.pass'))
       throw new Error('Not a foreground fetch')
     switch (op.split('.')[0]) {
+      case 'email':
+        if (background || !invocation.email) throw new Error('No active email delivery')
+        return invocation.email.run(op, args, invocation)
       case 'd1':
         return runD1Call(op, args, body, invocation)
       case 'ai':
@@ -783,7 +791,7 @@ export function createPagesFunction(wasmModule: WebAssembly.Module) {
   }
 }
 
-export function createWorker(wasmModule: WebAssembly.Module): TailWorkerHandler {
+export function createWorker(wasmModule: WebAssembly.Module): EmailWorkerHandler {
   if (typeof WebAssembly.Suspending !== 'function' || typeof WebAssembly.promising !== 'function') {
     throw new Error(
       'JSPI (WebAssembly.Suspending / WebAssembly.promising) is required. Use Cloudflare Workers (workerd) or Node.js 24+.',
@@ -794,6 +802,13 @@ export function createWorker(wasmModule: WebAssembly.Module): TailWorkerHandler 
   const streaming = names.has('wb_handle_stream')
   const byReference = names.has('wb_handle_queue_v8')
   return {
+    async email(message, env, ctx) {
+      const invocation = new Invocation(env)
+      const email = new EmailDelivery(message)
+      invocation.email = email
+      await runWithBytes(wasmModule, invocation, ctx, 'wb_handle_email', email.envelope)
+      await email.finish()
+    },
     async tail(events, env, ctx) {
       for (const { eventTimestamp } of events) {
         if (

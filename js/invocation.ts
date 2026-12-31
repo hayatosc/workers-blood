@@ -1,6 +1,7 @@
 import type { WebSocketConnection } from './websocket.ts'
 import type { Sockets } from './sockets.ts'
 import type { QueueBatchLike } from './queue.ts'
+import type { EmailDelivery } from './email.ts'
 
 const encoder = new TextEncoder()
 
@@ -130,6 +131,7 @@ export class Invocation {
   websocket?: WebSocketConnection
   upgrade?: { headers: Headers; initial: Uint8Array }
   batch?: QueueBatchLike
+  email?: EmailDelivery
   analyticsWrites = 0
   queueHandled = false
   readonly disposed = new Set<string>()

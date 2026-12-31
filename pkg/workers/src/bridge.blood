@@ -365,6 +365,7 @@ class Invocation {
   websocket;
   upgrade;
   batch;
+  email;
   analyticsWrites = 0;
   queueHandled = false;
   disposed = new Set;
@@ -548,6 +549,87 @@ async function runDurableCall(op, args, body, ctx) {
   if (!validId(text))
     throw new TypeError("Invalid Durable Object ID");
   return json({ ...ctx.save(new DurableId(ns, id)), text });
+}
+
+// js/email.ts
+function singleLine(value) {
+  return typeof value === "string" && !value.includes("\r") && !value.includes(`
+`) && !value.includes("\x00");
+}
+
+class EmailDelivery {
+  envelope;
+  message;
+  canForward;
+  opened = false;
+  action;
+  constructor(message) {
+    const { from, to, rawSize, canBeForwarded } = message;
+    if (!singleLine(from) || !singleLine(to) || !to.trim() || !Number.isSafeInteger(rawSize) || rawSize < 0 || canBeForwarded !== undefined && typeof canBeForwarded !== "boolean")
+      throw new TypeError("Invalid email envelope");
+    this.message = message;
+    this.canForward = canBeForwarded !== false;
+    this.envelope = json({
+      sender: from,
+      recipient: to,
+      raw_size: rawSize,
+      can_be_forwarded: canBeForwarded ?? null
+    });
+  }
+  run(op, args, ctx) {
+    if (this.action)
+      throw new Error("Email already handled");
+    switch (op) {
+      case "email.header": {
+        if (typeof args.name !== "string")
+          throw new TypeError("Invalid email header");
+        return json(this.message.headers.get(args.name));
+      }
+      case "email.raw": {
+        if (this.opened)
+          throw new Error("Email stream already taken");
+        const raw = this.message.raw;
+        if (!(raw instanceof ReadableStream))
+          throw new TypeError("Invalid email stream");
+        const handle = ctx.streams.add(raw);
+        this.opened = true;
+        return json(handle);
+      }
+      case "email.accept":
+        this.action = () => {
+          return;
+        };
+        break;
+      case "email.reject": {
+        const { reason } = args;
+        if (!singleLine(reason) || !reason.trim())
+          throw new TypeError("Invalid rejection reason");
+        this.action = () => this.message.setReject(reason);
+        break;
+      }
+      case "email.forward": {
+        const { destination } = args;
+        if (!this.canForward)
+          throw new Error("Email cannot be forwarded");
+        if (!singleLine(destination) || !destination.trim())
+          throw new TypeError("Invalid email destination");
+        this.action = () => this.message.forward(destination);
+        break;
+      }
+      default:
+        throw new TypeError("Unknown email operation");
+    }
+    return json(true);
+  }
+  async finish() {
+    const action = this.action;
+    if (action === "finished")
+      throw new Error("Email already handled");
+    if (!action)
+      throw new Error("Missing email disposition");
+    this.action = "finished";
+    await action();
+  }
 }
 
 // js/ai.ts
@@ -3294,6 +3376,10 @@ function createImports(wasmModule, invocation, ctx, background, producer, getExp
     if (background && (op.startsWith("response.") || op === "context.pass"))
       throw new Error("Not a foreground fetch");
     switch (op.split(".")[0]) {
+      case "email":
+        if (background || !invocation.email)
+          throw new Error("No active email delivery");
+        return invocation.email.run(op, args, invocation);
       case "d1":
         return runD1Call(op, args, body, invocation);
       case "ai":
@@ -3694,6 +3780,13 @@ function createWorker(wasmModule) {
   const streaming = names.has("wb_handle_stream");
   const byReference = names.has("wb_handle_queue_v8");
   return {
+    async email(message, env, ctx) {
+      const invocation = new Invocation(env);
+      const email = new EmailDelivery(message);
+      invocation.email = email;
+      await runWithBytes(wasmModule, invocation, ctx, "wb_handle_email", email.envelope);
+      await email.finish();
+    },
     async tail(events, env, ctx) {
       for (const { eventTimestamp } of events) {
         if (eventTimestamp !== null && (!Number.isSafeInteger(eventTimestamp) || eventTimestamp < 0))

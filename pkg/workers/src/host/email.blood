@@ -1,0 +1,106 @@
+namespace workers.host
+
+@derive(std.Json, Eq, Show)
+pub struct EmailEnvelope {
+    pub sender: str
+    pub recipient: str
+    pub raw_size: u64
+    pub can_be_forwarded: Option<bool> = .None
+}
+
+fn email_line(value: str) -> bool {
+    for i in 0..value.len() {
+        if !workers.is_valid_header_value_byte(value.byte(i)) { return false }
+    }
+    true
+}
+
+pub fn EmailEnvelope.decode(bytes: [u8]) -> EmailEnvelope fails { CallError }
+    ensures { envelope => envelope.raw_size <= 9_007_199_254_740_991u64 && !envelope.recipient.is_empty() } {
+    let envelope = decode_host_json<EmailEnvelope>(bytes)?
+    if envelope.raw_size > 9_007_199_254_740_991u64 || envelope.recipient.trim_view().is_empty() ||
+        !email_line(envelope.sender) || !email_line(envelope.recipient) { fail .BadWire }
+    envelope
+}
+
+pub linear struct IncomingEmail {
+    pub envelope: EmailEnvelope
+    priv _sealed: u8
+}
+
+pub fn EmailEnvelope.into_message(move envelope: EmailEnvelope) -> IncomingEmail {
+    IncomingEmail { envelope, _sealed: 0u8 }
+}
+
+@derive(Eq, Show)
+pub enum EmailDisposition {
+    Accept
+    Reject { reason: str }
+    Forward { destination: str }
+    Retry
+}
+
+pub fn IncomingEmail.accept(move message: IncomingEmail) -> EmailDisposition {
+    let IncomingEmail { envelope: _, _sealed: _ } = message
+    .Accept
+}
+
+pub fn IncomingEmail.reject(move message: IncomingEmail, reason: str) -> EmailDisposition {
+    let IncomingEmail { envelope: _, _sealed: _ } = message
+    .Reject { reason: reason.clone() }
+}
+
+pub fn IncomingEmail.forward(move message: IncomingEmail, destination: str) -> EmailDisposition {
+    let IncomingEmail { envelope: _, _sealed: _ } = message
+    .Forward { destination: destination.clone() }
+}
+
+pub fn IncomingEmail.retry(move message: IncomingEmail) -> EmailDisposition {
+    let IncomingEmail { envelope: _, _sealed: _ } = message
+    .Retry
+}
+
+pub fn IncomingEmail.header(_message: IncomingEmail, name: str) -> Option<str> needs { Host } fails { CallError } {
+    call_json<Option<str>>("email.header", std.json.encode(BindingName { name: name.clone() }), [])?
+}
+
+pub fn IncomingEmail.raw(_message: IncomingEmail) -> BodyStream needs { Host } fails { CallError }
+    ensures { stream => stream.id != 0u32 } {
+    let stream = call_json<BodyStream>("email.raw", "{}", [])?
+    if stream.id == 0u32 { fail .BadWire }
+    stream
+}
+
+@derive(std.Json)
+struct EmailReject {
+    reason: str
+}
+
+@derive(std.Json)
+struct EmailForward {
+    destination: str
+}
+
+fn email_command(move decision: EmailDisposition) -> Option<(str, str)> {
+    match move decision {
+        .Accept => .Some(("email.accept", "{}")),
+        .Reject { reason } => .Some(("email.reject", std.json.encode(EmailReject { reason }))),
+        .Forward { destination } => .Some(("email.forward", std.json.encode(EmailForward { destination }))),
+        .Retry => .None,
+    }
+}
+
+pub fn dispatch_email(bytes: [u8], handler: (move IncomingEmail) -> EmailDisposition from { handler }) needs { Host } {
+    let envelope = EmailEnvelope.decode(bytes) catch { err => {
+        fail_event("invalid email envelope: $err")
+        return
+    } }
+    let decision = handler(envelope.into_message())
+    let .Some((op, args)) = email_command(move decision) else {
+        fail_event("email handler requested retry")
+        return
+    }
+    if (try call_json<bool>(op, args, [])) != .Ok(true) {
+        fail_event("email disposition failed")
+    }
+}
