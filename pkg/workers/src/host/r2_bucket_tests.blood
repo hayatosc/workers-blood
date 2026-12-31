@@ -211,3 +211,93 @@ test "R2Bucket.get_with_options rejects malformed metadata" {
     }
     assert false
 }
+
+@derive(Copy, Show)
+struct ReturnedRangeCase {
+    size: u64
+    offset: u64
+    length: u64
+}
+
+fn draw_returned_range(mut t: std.Tape) -> ReturnedRangeCase {
+    let size = match t.pick(4) {
+        0 => 0u64,
+        1 => std.u64.MAX,
+        _ => t.uint_span(1, 5_000_000_000_000),
+    }
+    let offset = match t.pick(5) {
+        0 => 0u64,
+        1 => size,
+        2 => std.u64.MAX,
+        _ => t.uint_span(0, 5_000_000_000_000),
+    }
+    let remaining = if offset <= size { size - offset } else { 0u64 }
+    let length = match t.pick(5) {
+        0 => 0u64,
+        1 => remaining,
+        2 => std.u64.saturating_add(remaining, 1u64),
+        3 => std.u64.MAX,
+        _ => t.uint_span(1, 5_000_000_000_000),
+    }
+    ReturnedRangeCase { size, offset, length }
+}
+
+fn range_reply(input: ReturnedRangeCase, body: Option<BodyStream>) -> Vec<u8> {
+    let metadata = R2Metadata {
+        key: "k", version: "1", size: input.size,
+        etag: "t", http_etag: "\"t\"", uploaded_ms: 0,
+        http_metadata: R2HttpMetadata {}, custom_metadata: Map.new<str, str>(),
+    }
+    let part = R2ReturnedRange { offset: input.offset, length: input.length }
+    encode_host_json(R2GetReply { metadata, body, range: .Some(part) })
+}
+
+fn accepts_returned_range(input: ReturnedRangeCase) -> bool {
+    let bytes = range_reply(input, .Some(BodyStream { id: 1 }))
+    let result = decode_r2_get(bytes) catch {
+        CallError.BadWire => return false,
+        _ => { assert false; return false },
+    }
+    let .Found { object, range: .Some(part) } = result else { assert false; return false }
+    object.metadata.size == input.size && part.offset == input.offset && part.length == input.length
+}
+
+fn fits_object(input: ReturnedRangeCase) -> bool {
+    let .Ok(end) = (try std.u64.checked_add(input.offset, input.length)) else { return false }
+    end <= input.size
+}
+
+test "R2 returned ranges fit their objects without overflowing at the end" (seed: u64) {
+    verify.compare<ReturnedRangeCase, bool>(
+        .{ name: "r2_returned_range", seed: seed ^ 609u64, trials: 120 },
+        draw_returned_range, accepts_returned_range, fits_object,
+    )
+}
+
+test "R2 returned ranges detect wrapped ends and missing final bytes" {
+    for wrap in [true, false] {
+        let name = if wrap { "wrap_range_end" } else { "exclude_last_byte" }
+        let verdict = verify.check_compare<ReturnedRangeCase, bool>(
+            .{ name: name.clone(), seed: 609, trials: 120 },
+            draw_returned_range,
+            { input =>
+                if wrap { std.u64.wrapping_add(input.offset, input.length) <= input.size }
+                else { input.offset < input.size && input.length < input.size - input.offset }
+            },
+            fits_object,
+        )
+        verify.breaks(name, verdict, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
+test "R2 returned ranges require a live body handle" {
+    let input = ReturnedRangeCase { size: 10, offset: 0, length: 2 }
+    let missing: Option<BodyStream> = .None
+    for body in [missing, .Some(BodyStream { id: 0 })] {
+        let _ = decode_r2_get(range_reply(input, body)) catch {
+            CallError.BadWire => continue,
+            e => fail e,
+        }
+        assert false
+    }
+}

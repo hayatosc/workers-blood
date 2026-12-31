@@ -103,7 +103,11 @@ pub fn R2Bucket.head(bucket: R2Bucket, key: workers.R2Key) -> Option<R2Metadata>
 }
 
 pub fn R2Bucket.get(bucket: R2Bucket, key: workers.R2Key) -> Option<R2ObjectBody> needs { Host } fails { CallError } {
-    call_json<Option<R2ObjectBody>>("r2.get", r2_key_args(bucket, key), [])?
+    let result = call_json<Option<R2ObjectBody>>("r2.get", r2_key_args(bucket, key), [])?
+    if result is .Some(obj) {
+        if obj.body.id == 0u32 { fail .BadWire }
+    }
+    result
 }
 
 fn R2Bucket.put_args(bucket: R2Bucket, key: workers.R2Key, options: R2BucketPutOptions) -> R2PutArgs {
@@ -242,11 +246,21 @@ struct R2GetReply {
     range: Option<R2ReturnedRange>
 }
 
+fn validate_returned_range(part: R2ReturnedRange, size: u64) fails { CallError }
+    ensures { _ => part.offset <= size && part.length <= size - part.offset } {
+    if part.offset > size || part.length > size - part.offset { fail .BadWire }
+}
+
 fn decode_r2_get(bytes: Vec<u8>) -> R2GetResult fails { CallError, R2InvalidRange } {
     if std.bytes.eq(bytes, "\"invalid_range\"") { fail R2InvalidRange {} }
     let reply = decode_host_json<Option<R2GetReply>>(bytes.view_of())?
     let .Some(hit) = reply else { return .NotFound }
-    let .Some(body) = hit.body else { return .PreconditionFailed { metadata: hit.metadata } }
+    let .Some(body) = hit.body else {
+        if hit.range.is_some() { fail .BadWire }
+        return .PreconditionFailed { metadata: hit.metadata }
+    }
+    if body.id == 0u32 { fail .BadWire }
+    if hit.range is .Some(part) { validate_returned_range(part, hit.metadata.size)? }
     .Found { object: R2ObjectBody { metadata: hit.metadata, body }, range: hit.range }
 }
 
