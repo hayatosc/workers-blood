@@ -1,0 +1,93 @@
+/// JSPI host layer implementing `workers.r2.R2` over the `WKR1` binary RPC import.
+namespace workers.r2
+
+fn r2_rpc(binding: str, req: Vec<u8>) -> R2WireResponse needs { workers.host.Host } fails { R2Error } {
+    let ns = std.bytes.of_str(binding)
+    let buf: Vec<u8> = Vec.filled<u8>(4096, 0u8)
+    let rc = workers.host.Host.r2_call(ns.view_of(), req.view_of(), mut buf.items.slice_mut(0, buf.len()))
+    if rc >= 0 {
+        return decode_r2_response(buf.view_of()[0..rc.to_u64()])?
+    }
+    if rc < -2 {
+        let needed = (0 - (rc + 3)).to_u64()
+        let big: Vec<u8> = Vec.filled<u8>(needed, 0u8)
+        let rc2 = workers.host.Host.r2_call(ns.view_of(), req.view_of(), mut big.items.slice_mut(0, big.len()))
+        if rc2 >= 0 {
+            return decode_r2_response(big.view_of()[0..rc2.to_u64()])?
+        }
+        if rc2 == -2 { fail .BindingNotFound { binding: binding.clone() } }
+        fail .HostFailure { code: rc2 }
+    }
+    if rc == -2 {
+        fail .BindingNotFound { binding: binding.clone() }
+    }
+    fail .HostFailure { code: rc }
+}
+
+pub layer R2Host: R2 needs { workers.host.Host } {
+    fn get(binding: str, key: R2Key, only_if: R2Condition) -> Option<R2Object> fails { R2Error } {
+        match r2_rpc(binding, encode_r2_get(key, only_if))? {
+            .NotFound => .None,
+            .OkObject { object } => .Some(object),
+            _ => fail .BadWire { reason: "unexpected response for R2 get" },
+        }
+    }
+
+    fn head(binding: str, key: R2Key) -> Option<R2Head> fails { R2Error } {
+        match r2_rpc(binding, encode_r2_head(key))? {
+            .NotFound => .None,
+            .OkHead { head } => .Some(head),
+            _ => fail .BadWire { reason: "unexpected response for R2 head" },
+        }
+    }
+
+    fn put(binding: str, key: R2Key, body: Vec<u8>, opts: R2PutOptions) -> R2Head fails { R2Error } {
+        match r2_rpc(binding, encode_r2_put(key, body.view_of(), opts))? {
+            .OkHead { head } => head,
+            _ => fail .BadWire { reason: "unexpected response for R2 put" },
+        }
+    }
+
+    fn delete(binding: str, key: R2Key) fails { R2Error } {
+        match r2_rpc(binding, encode_r2_delete(key))? {
+            .OkEmpty => (),
+            _ => fail .BadWire { reason: "unexpected response for R2 delete" },
+        }
+    }
+
+    fn list_prefix(binding: str, prefix: str) -> Vec<str> fails { R2Error } {
+        match r2_rpc(binding, encode_r2_list(prefix))? {
+            .OkKeys { keys } => keys,
+            _ => fail .BadWire { reason: "unexpected response for R2 list" },
+        }
+    }
+
+    fn create_multipart(binding: str, key: R2Key, content_type: Option<str>) -> str fails { R2Error } {
+        match r2_rpc(binding, encode_r2_create_multipart(key, content_type))? {
+            .OkUploadId { upload_id } => upload_id,
+            _ => fail .BadWire { reason: "unexpected response for R2 create_multipart" },
+        }
+    }
+
+    fn upload_part(binding: str, key: R2Key, upload_id: str, part_number: u16, body: Vec<u8>) -> R2UploadedPart fails { R2Error } {
+        validate_part_number(part_number)?
+        match r2_rpc(binding, encode_r2_upload_part(key, upload_id, part_number, body.view_of()))? {
+            .OkPart { part } => part,
+            _ => fail .BadWire { reason: "unexpected response for R2 upload_part" },
+        }
+    }
+
+    fn complete_multipart(binding: str, key: R2Key, upload_id: str, parts: Vec<R2UploadedPart>) -> R2Head fails { R2Error } {
+        match r2_rpc(binding, encode_r2_complete_multipart(key, upload_id, parts.view_of()))? {
+            .OkHead { head } => head,
+            _ => fail .BadWire { reason: "unexpected response for R2 complete_multipart" },
+        }
+    }
+
+    fn abort_multipart(binding: str, key: R2Key, upload_id: str) fails { R2Error } {
+        match r2_rpc(binding, encode_r2_abort_multipart(key, upload_id))? {
+            .OkEmpty => (),
+            _ => fail .BadWire { reason: "unexpected response for R2 abort_multipart" },
+        }
+    }
+}

@@ -1,0 +1,54 @@
+namespace r2_objects
+
+fn req_with(method: workers.Method, path: str, body: str, headers: workers.Headers) -> workers.Request {
+    let url = "https://worker.example.com"
+    url.push(path)
+    workers.Request {
+        method: method.clone(),
+        url,
+        path: path.clone(),
+        query: "",
+        headers: headers.clone(),
+        body: std.bytes.of_str(body),
+    }
+}
+
+test "r2_objects CRUD, ETag preconditions, and linear multipart on R2.Memory" {
+    provide { workers.r2.R2.Memory } {
+        let h = workers.Headers.new()
+        let put1 = handle(req_with(.Put, "/objects/hello.txt", "first", h))
+        assert put1.status == 200u16
+        let etag1 = match put1.headers.get("etag") {
+            .Some(e) => e,
+            .None => { assert false; return },
+        }
+
+        let bad_h = workers.Headers.new()
+        bad_h.set("if-match", "wrong-etag")
+        let put_fail = handle(req_with(.Put, "/objects/hello.txt", "nope", bad_h))
+        assert put_fail.status == 412u16
+
+        let ok_h = workers.Headers.new()
+        ok_h.set("if-match", etag1)
+        let put2 = handle(req_with(.Put, "/objects/hello.txt", "second", ok_h))
+        assert put2.status == 200u16
+
+        let got = handle(req_with(.Get, "/objects/hello.txt", "", workers.Headers.new()))
+        assert got.status == 200u16
+        assert (try std.text.from_utf8(got.body)) == .Ok("second")
+
+        let mp = handle(req_with(.Post, "/multipart/joined.txt", "part1-part2", workers.Headers.new()))
+        assert mp.status == 200u16
+        let got_mp = handle(req_with(.Get, "/objects/joined.txt", "", workers.Headers.new()))
+        assert got_mp.status == 200u16
+        assert (try std.text.from_utf8(got_mp.body)) == .Ok("part1-part2")
+
+        let ab = handle(req_with(.Post, "/multipart-abort/cancel.txt", "", workers.Headers.new()))
+        assert ab.status == 200u16
+        let got_ab = handle(req_with(.Get, "/objects/cancel.txt", "", workers.Headers.new()))
+        assert got_ab.status == 404u16
+
+        let del = handle(req_with(.Delete, "/objects/hello.txt", "", workers.Headers.new()))
+        assert del.status == 204u16
+    }
+}

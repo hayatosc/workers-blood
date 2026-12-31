@@ -1,0 +1,16 @@
+/// Cloudflare R2 binding for `workers-blood` with linear multipart uploads,
+/// ETag conditional operations, pure `R2.Memory` store, and `pkg/verify` conformance tests.
+Package {
+    name: "workers.r2"
+    version: "0.1.0"
+    src: "src"
+    caps: []
+    test_caps: [.Stdio]
+    deps: [
+        Dep { name: "workers", caps: [] }
+        Dep { name: "workers.host", allow_ffi: true, caps: [] }
+    ]
+    test_deps: [
+        Dep { name: "verify", source: .Blood, caps: [] }
+    ]
+}

@@ -1,0 +1,17 @@
+/// Freestanding wasm32-unknown-unknown cdylib entry for `r2_objects`.
+Package {
+    name: "r2_objects.wasm"
+    src: "src"
+    entry: "r2_objects.wasm.wb_handle_fetch"
+    caps: []
+    deps: [
+        Dep { name: "r2_objects", caps: [] }
+        Dep { name: "workers", caps: [] }
+        Dep { name: "workers.r2", allow_ffi: true, caps: [] }
+        Dep { name: "workers.host", allow_ffi: true, caps: [] }
+    ]
+    ffi: Ffi {
+        symbols: ["wb_*"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}

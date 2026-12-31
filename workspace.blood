@@ -9,6 +9,8 @@ Workspace {
         "examples/d1-todos/wasm"
         "examples/queue-fetch"
         "examples/queue-fetch/wasm"
+        "examples/r2-objects"
+        "examples/r2-objects/wasm"
     ]
     toolchain: "0.0.28"
     grants: [

@@ -1,0 +1,270 @@
+/// Binary `WKR1` wire protocol shared with `js/r2.mjs`.
+namespace workers.r2
+
+pub const R2_ABI_MAGIC: u32 = 0x3152_4B57u32
+
+pub const R2_OP_GET: u8 = 1u8
+pub const R2_OP_HEAD: u8 = 2u8
+pub const R2_OP_PUT: u8 = 3u8
+pub const R2_OP_DELETE: u8 = 4u8
+pub const R2_OP_LIST: u8 = 5u8
+pub const R2_OP_CREATE_MULTIPART: u8 = 6u8
+pub const R2_OP_UPLOAD_PART: u8 = 7u8
+pub const R2_OP_COMPLETE_MULTIPART: u8 = 8u8
+pub const R2_OP_ABORT_MULTIPART: u8 = 9u8
+
+pub const R2_COND_NONE: u8 = 0u8
+pub const R2_COND_ETAG_MATCHES: u8 = 1u8
+pub const R2_COND_ETAG_DOES_NOT_MATCH: u8 = 2u8
+
+pub const R2_RES_OK_EMPTY: u8 = 0u8
+pub const R2_RES_NOT_FOUND: u8 = 1u8
+pub const R2_RES_OK_HEAD: u8 = 2u8
+pub const R2_RES_OK_OBJECT: u8 = 3u8
+pub const R2_RES_OK_KEYS: u8 = 4u8
+pub const R2_RES_OK_UPLOAD_ID: u8 = 5u8
+pub const R2_RES_OK_PART: u8 = 6u8
+pub const R2_RES_ERR_PRECONDITION_FAILED: u8 = 10u8
+pub const R2_RES_ERR_UPLOAD_NOT_FOUND: u8 = 11u8
+pub const R2_RES_ERR_HOST: u8 = 12u8
+
+struct R2Reader {
+    pos: u64
+}
+
+fn read_u8(data: [u8], mut r: R2Reader) -> u8 fails { R2Error } requires r.pos <= data.len() ensures { _ => r.pos <= data.len() } {
+    if r.pos + 1 > data.len() { fail .BadWire { reason: "truncated u8" } }
+    let b = data[r.pos]
+    r.pos += 1
+    b
+}
+
+fn read_u16_le(data: [u8], mut r: R2Reader) -> u16 fails { R2Error } requires r.pos <= data.len() ensures { _ => r.pos <= data.len() } {
+    if r.pos + 2 > data.len() { fail .BadWire { reason: "truncated u16" } }
+    let b0 = data[r.pos].to_u16()
+    let b1 = data[r.pos + 1].to_u16()
+    r.pos += 2
+    b0 | (b1 << 8u16)
+}
+
+fn read_u32_le(data: [u8], mut r: R2Reader) -> u32 fails { R2Error } requires r.pos <= data.len() ensures { _ => r.pos <= data.len() } {
+    if r.pos + 4 > data.len() { fail .BadWire { reason: "truncated u32" } }
+    let b0 = data[r.pos].to_u32()
+    let b1 = data[r.pos + 1].to_u32()
+    let b2 = data[r.pos + 2].to_u32()
+    let b3 = data[r.pos + 3].to_u32()
+    r.pos += 4
+    b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32)
+}
+
+fn read_u64_le(data: [u8], mut r: R2Reader) -> u64 fails { R2Error } requires r.pos <= data.len() ensures { _ => r.pos <= data.len() } {
+    let lo = read_u32_le(data, mut r)?.to_u64()
+    let hi = read_u32_le(data, mut r)?.to_u64()
+    lo | (hi << 32u64)
+}
+
+fn read_bytes(data: [u8], mut r: R2Reader) -> Vec<u8> fails { R2Error } requires r.pos <= data.len() ensures { _ => r.pos <= data.len() } {
+    let n = read_u32_le(data, mut r)?.to_u64()
+    if n > data.len() - r.pos { fail .BadWire { reason: "truncated bytes" } }
+    let out = data[r.pos..(r.pos + n)].to_vec()
+    r.pos += n
+    out
+}
+
+fn read_str(data: [u8], mut r: R2Reader) -> str fails { R2Error } {
+    let bytes = read_bytes(data, mut r)?
+    try {
+        std.text.from_utf8(bytes)?
+    } catch {
+        Malformed { .. } => fail .BadWire { reason: "invalid utf-8" },
+    }
+}
+
+fn read_opt_str(data: [u8], mut r: R2Reader) -> Option<str> fails { R2Error } {
+    let flag = read_u8(data, mut r)?
+    if flag == 1u8 { .Some(read_str(data, mut r)?) } else { .None }
+}
+
+fn read_head(data: [u8], mut r: R2Reader) -> R2Head fails { R2Error } {
+    let key = read_str(data, mut r)?
+    let size = read_u64_le(data, mut r)?
+    let etag = read_str(data, mut r)?
+    let content_type = read_opt_str(data, mut r)?
+    R2Head { key, size, etag, content_type }
+}
+
+fn write_u16_le(mut buf: std.bytes.Bytes, v: u16) {
+    buf.push_byte((v & 0xFFu16).to_u8())
+    buf.push_byte(((v >> 8u16) & 0xFFu16).to_u8())
+}
+
+fn write_bytes(mut buf: std.bytes.Bytes, bytes: [u8]) {
+    buf.push_u32_le(bytes.len().to_u32())
+    buf.push_bytes(bytes)
+}
+
+fn write_str(mut buf: std.bytes.Bytes, s: str) {
+    let b = std.bytes.of_str(s)
+    write_bytes(mut buf, b.view_of())
+}
+
+fn write_opt_str(mut buf: std.bytes.Bytes, opt: Option<str>) {
+    match opt {
+        .Some(s) => {
+            buf.push_byte(1u8)
+            write_str(mut buf, s)
+        }
+        .None => buf.push_byte(0u8),
+    }
+}
+
+fn write_condition(mut buf: std.bytes.Bytes, cond: R2Condition) {
+    match cond {
+        .None => buf.push_byte(R2_COND_NONE),
+        .EtagMatches { etag } => {
+            buf.push_byte(R2_COND_ETAG_MATCHES)
+            write_str(mut buf, etag)
+        }
+        .EtagDoesNotMatch { etag } => {
+            buf.push_byte(R2_COND_ETAG_DOES_NOT_MATCH)
+            write_str(mut buf, etag)
+        }
+    }
+}
+
+fn start_req(op: u8) -> std.bytes.Bytes {
+    let buf = std.bytes.Bytes.new()
+    buf.push_u32_le(R2_ABI_MAGIC)
+    buf.push_byte(op)
+    buf
+}
+
+pub fn encode_r2_get(key: R2Key, only_if: R2Condition) -> Vec<u8> {
+    let buf = start_req(R2_OP_GET)
+    write_str(mut buf, key.as_str())
+    write_condition(mut buf, only_if)
+    std.bytes.Bytes.into_vec(move buf)
+}
+
+pub fn encode_r2_head(key: R2Key) -> Vec<u8> {
+    let buf = start_req(R2_OP_HEAD)
+    write_str(mut buf, key.as_str())
+    std.bytes.Bytes.into_vec(move buf)
+}
+
+pub fn encode_r2_put(key: R2Key, body: [u8], opts: R2PutOptions) -> Vec<u8> {
+    let buf = start_req(R2_OP_PUT)
+    write_str(mut buf, key.as_str())
+    write_opt_str(mut buf, opts.content_type)
+    write_condition(mut buf, opts.only_if)
+    write_bytes(mut buf, body)
+    std.bytes.Bytes.into_vec(move buf)
+}
+
+pub fn encode_r2_delete(key: R2Key) -> Vec<u8> {
+    let buf = start_req(R2_OP_DELETE)
+    write_str(mut buf, key.as_str())
+    std.bytes.Bytes.into_vec(move buf)
+}
+
+pub fn encode_r2_list(prefix: str) -> Vec<u8> {
+    let buf = start_req(R2_OP_LIST)
+    write_str(mut buf, prefix)
+    std.bytes.Bytes.into_vec(move buf)
+}
+
+pub fn encode_r2_create_multipart(key: R2Key, content_type: Option<str>) -> Vec<u8> {
+    let buf = start_req(R2_OP_CREATE_MULTIPART)
+    write_str(mut buf, key.as_str())
+    write_opt_str(mut buf, content_type)
+    std.bytes.Bytes.into_vec(move buf)
+}
+
+pub fn encode_r2_upload_part(key: R2Key, upload_id: str, part_number: u16, body: [u8]) -> Vec<u8> {
+    let buf = start_req(R2_OP_UPLOAD_PART)
+    write_str(mut buf, key.as_str())
+    write_str(mut buf, upload_id)
+    write_u16_le(mut buf, part_number)
+    write_bytes(mut buf, body)
+    std.bytes.Bytes.into_vec(move buf)
+}
+
+pub fn encode_r2_complete_multipart(key: R2Key, upload_id: str, parts: [R2UploadedPart]) -> Vec<u8> {
+    let buf = start_req(R2_OP_COMPLETE_MULTIPART)
+    write_str(mut buf, key.as_str())
+    write_str(mut buf, upload_id)
+    buf.push_u32_le(parts.len().to_u32())
+    for p in parts {
+        write_u16_le(mut buf, p.part_number)
+        write_str(mut buf, p.etag)
+    }
+    std.bytes.Bytes.into_vec(move buf)
+}
+
+pub fn encode_r2_abort_multipart(key: R2Key, upload_id: str) -> Vec<u8> {
+    let buf = start_req(R2_OP_ABORT_MULTIPART)
+    write_str(mut buf, key.as_str())
+    write_str(mut buf, upload_id)
+    std.bytes.Bytes.into_vec(move buf)
+}
+
+@derive(Eq, Show)
+pub enum R2WireResponse {
+    OkEmpty
+    NotFound
+    OkHead { head: R2Head }
+    OkObject { object: R2Object }
+    OkKeys { keys: Vec<str> }
+    OkUploadId { upload_id: str }
+    OkPart { part: R2UploadedPart }
+}
+
+pub fn decode_r2_response(data: [u8]) -> R2WireResponse fails { R2Error } {
+    let r = R2Reader { pos: 0 }
+    let magic = read_u32_le(data, mut r)?
+    if magic != R2_ABI_MAGIC { fail .BadWire { reason: "bad WKR1 magic" } }
+    let status = read_u8(data, mut r)?
+    if status == R2_RES_OK_EMPTY {
+        return .OkEmpty
+    }
+    if status == R2_RES_NOT_FOUND {
+        return .NotFound
+    }
+    if status == R2_RES_OK_HEAD {
+        return .OkHead { head: read_head(data, mut r)? }
+    }
+    if status == R2_RES_OK_OBJECT {
+        let head = read_head(data, mut r)?
+        let body = read_bytes(data, mut r)?
+        return .OkObject { object: R2Object { head, body } }
+    }
+    if status == R2_RES_OK_KEYS {
+        let count = read_u32_le(data, mut r)?.to_u64()
+        let keys: Vec<str> = []
+        for _i in 0..count {
+            keys.push(read_str(data, mut r)?)
+        }
+        return .OkKeys { keys }
+    }
+    if status == R2_RES_OK_UPLOAD_ID {
+        return .OkUploadId { upload_id: read_str(data, mut r)? }
+    }
+    if status == R2_RES_OK_PART {
+        let part_number = read_u16_le(data, mut r)?
+        let etag = read_str(data, mut r)?
+        return .OkPart { part: R2UploadedPart { part_number, etag } }
+    }
+    if status == R2_RES_ERR_PRECONDITION_FAILED {
+        let reason = read_str(data, mut r)?
+        fail .PreconditionFailed { reason }
+    }
+    if status == R2_RES_ERR_UPLOAD_NOT_FOUND {
+        let upload_id = read_str(data, mut r)?
+        fail .UploadNotFound { upload_id }
+    }
+    if status == R2_RES_ERR_HOST {
+        let reason = read_str(data, mut r)?
+        fail .BadWire { reason }
+    }
+    fail .BadWire { reason: "unknown WKR1 response status" }
+}

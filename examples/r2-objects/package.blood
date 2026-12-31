@@ -1,0 +1,11 @@
+/// Pure Blood R2 object storage example with ETag preconditions and linear multipart uploads.
+Package {
+    name: "r2_objects"
+    src: "src"
+    caps: []
+    test_caps: [.Stdio]
+    deps: [
+        Dep { name: "workers", caps: [] }
+        Dep { name: "workers.r2", allow_ffi: true, caps: [] }
+    ]
+}

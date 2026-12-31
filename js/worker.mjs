@@ -7,6 +7,7 @@
 import { encodeRequest, decodeResponse, decodeRequest, encodeResponse } from './abi.mjs'
 import { classifyD1Error, runD1 } from './d1.mjs'
 import { applyQueueDispositions, decodeQueueResults, encodeQueueBatch } from './queue.mjs'
+import { runR2 } from './r2.mjs'
 import { formatTrap } from './trap.mjs'
 
 const encoder = new TextEncoder()
@@ -184,6 +185,16 @@ function createImports(env, ctx, getExports, onResponse, onQueueResult) {
         } catch {
           return -1
         }
+      }),
+
+      wb_r2_call: suspending(async (nsPtr, nsLen, reqPtr, reqLen, outPtr, outLen) => {
+        const exports = getExports()
+        const nsName = readStr(exports, nsPtr, nsLen)
+        const reqBytes = readBytes(exports, reqPtr, reqLen).slice()
+        const bucket = env ? env[nsName] : undefined
+        if (!bucket || typeof bucket.get !== 'function') return -2
+        const out = await runR2(bucket, reqBytes)
+        return writeOut(getExports(), outPtr, outLen, out)
       }),
     },
   }

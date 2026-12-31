@@ -1,0 +1,276 @@
+/// Pure in-memory R2 store implementing ETag preconditions and multipart uploads.
+namespace workers.r2
+
+struct MemR2Entry {
+    head: R2Head
+    body: Vec<u8>
+}
+
+struct MemR2Upload {
+    key: str
+    content_type: Option<str>
+    parts: Map<u16, (Vec<u8>, str)>
+}
+
+fn format_etag(version: u64, size: u64) -> str {
+    "etag-v$version-$size"
+}
+
+fn check_condition(cond: R2Condition, existing_etag: Option<str>, bug_ignore_etag_matches: bool) -> bool {
+    match cond {
+        .None => true,
+        .EtagMatches { etag } => {
+            if bug_ignore_etag_matches {
+                return true
+            }
+            match existing_etag {
+                .Some(cur) => cur == etag,
+                .None => false,
+            }
+        }
+        .EtagDoesNotMatch { etag } => {
+            match existing_etag {
+                .Some(cur) => cur != etag,
+                .None => true,
+            }
+        }
+    }
+}
+
+/// Pure, deterministic in-memory R2 store shared by `R2.Memory` and formal conformance tests.
+pub struct MemR2Store {
+    priv buckets: Map<str, Map<str, MemR2Entry>>
+    priv uploads: Map<str, MemR2Upload>
+    priv next_version: u64
+    priv next_upload_id: u64
+    pub bug_ignore_etag_matches: bool = false
+}
+
+pub fn MemR2Store.new() -> MemR2Store {
+    MemR2Store {
+        buckets: Map.new<str, Map<str, MemR2Entry>>(),
+        uploads: Map.new<str, MemR2Upload>(),
+        next_version: 1u64,
+        next_upload_id: 1u64,
+        bug_ignore_etag_matches: false,
+    }
+}
+
+fn existing_etag(st: MemR2Store, binding: str, key_str: str) -> Option<str> {
+    match st.buckets.lookup(binding) {
+        .Some(b) => match b.lookup(key_str) {
+            .Some(entry) => .Some(entry.head.etag.clone()),
+            .None => .None,
+        },
+        .None => .None,
+    }
+}
+
+pub fn MemR2Store.head(st: MemR2Store, binding: str, key: R2Key) -> Option<R2Head> {
+    let k = key.as_str()
+    match st.buckets.lookup(binding) {
+        .Some(b) => match b.lookup(k) {
+            .Some(entry) => .Some(entry.head.clone()),
+            .None => .None,
+        },
+        .None => .None,
+    }
+}
+
+pub fn MemR2Store.get(st: MemR2Store, binding: str, key: R2Key, only_if: R2Condition) -> Option<R2Object> fails { R2Error } {
+    let k = key.as_str()
+    match st.buckets.lookup(binding) {
+        .Some(b) => match b.lookup(k) {
+            .Some(entry) => {
+                if !check_condition(only_if, .Some(entry.head.etag.clone()), st.bug_ignore_etag_matches) {
+                    fail .PreconditionFailed { reason: "etag condition not satisfied" }
+                }
+                .Some(R2Object { head: entry.head.clone(), body: entry.body.clone() })
+            }
+            .None => .None,
+        },
+        .None => .None,
+    }
+}
+
+pub fn MemR2Store.put(mut st: MemR2Store, binding: str, key: R2Key, body: Vec<u8>, opts: R2PutOptions) -> R2Head fails { R2Error } {
+    let k = key.as_str()
+    let cur_etag = existing_etag(st, binding, k)
+    if !check_condition(opts.only_if, cur_etag, st.bug_ignore_etag_matches) {
+        fail .PreconditionFailed { reason: "etag condition not satisfied" }
+    }
+    let ver = st.next_version
+    st.next_version += 1u64
+    let head = R2Head {
+        key: k.clone(),
+        size: body.len(),
+        etag: format_etag(ver, body.len()),
+        content_type: opts.content_type.clone(),
+    }
+    let b = match st.buckets.lookup(binding) {
+        .Some(existing) => existing,
+        .None => Map.new<str, MemR2Entry>(),
+    }
+    b.insert(k, MemR2Entry { head: head.clone(), body: body.clone() })
+    st.buckets.insert(binding.clone(), b)
+    head
+}
+
+pub fn MemR2Store.delete(mut st: MemR2Store, binding: str, key: R2Key) {
+    let k = key.as_str()
+    match st.buckets.lookup(binding) {
+        .Some(b) => {
+            let _ = b.remove(k)
+            st.buckets.insert(binding.clone(), b)
+        }
+        .None => (),
+    }
+}
+
+pub fn MemR2Store.list_prefix(st: MemR2Store, binding: str, prefix: str) -> Vec<str> {
+    let out: Vec<str> = []
+    match st.buckets.lookup(binding) {
+        .Some(b) => {
+            b.for_each { k, _entry =>
+                if k.starts_with(prefix) {
+                    out.push(k.clone())
+                }
+            }
+        }
+        .None => (),
+    }
+    out.sort()
+    out
+}
+
+fn upload_map_key(binding: str, key: str, upload_id: str) -> str {
+    let s = binding.clone()
+    s.push("\u{0000}")
+    s.push(key)
+    s.push("\u{0000}")
+    s.push(upload_id)
+    s
+}
+
+pub fn MemR2Store.create_multipart(mut st: MemR2Store, binding: str, key: R2Key, content_type: Option<str>) -> str {
+    let id = st.next_upload_id
+    st.next_upload_id += 1u64
+    let upload_id = "mp-$id"
+    let mk = upload_map_key(binding, key.as_str(), upload_id)
+    st.uploads.insert(mk, MemR2Upload {
+        key: key.as_str(),
+        content_type: content_type.clone(),
+        parts: Map.new<u16, (Vec<u8>, str)>(),
+    })
+    upload_id
+}
+
+pub fn MemR2Store.upload_part(mut st: MemR2Store, binding: str, key: R2Key, upload_id: str, part_number: u16, body: Vec<u8>) -> R2UploadedPart fails { R2Error } {
+    validate_part_number(part_number)?
+    let mk = upload_map_key(binding, key.as_str(), upload_id)
+    let u = match st.uploads.lookup(mk) {
+        .Some(existing) => existing,
+        .None => fail .UploadNotFound { upload_id: upload_id.clone() },
+    }
+    let ver = st.next_version
+    st.next_version += 1u64
+    let etag = format_etag(ver, body.len())
+    u.parts.insert(part_number, (body.clone(), etag.clone()))
+    st.uploads.insert(mk, u)
+    R2UploadedPart { part_number, etag }
+}
+
+pub fn MemR2Store.complete_multipart(mut st: MemR2Store, binding: str, key: R2Key, upload_id: str, parts: Vec<R2UploadedPart>) -> R2Head fails { R2Error } {
+    let mk = upload_map_key(binding, key.as_str(), upload_id)
+    let u = match st.uploads.lookup(mk) {
+        .Some(existing) => existing,
+        .None => fail .UploadNotFound { upload_id: upload_id.clone() },
+    }
+    let combined: Vec<u8> = []
+    for part in parts {
+        let stored = match u.parts.lookup(part.part_number) {
+            .Some(pair) => pair,
+            .None => fail .PreconditionFailed { reason: "missing uploaded part" },
+        }
+        if stored.1 != part.etag {
+            fail .PreconditionFailed { reason: "part etag mismatch" }
+        }
+        for b in stored.0 {
+            combined.push(b)
+        }
+    }
+    let _ = st.uploads.remove(mk)
+    let opts = R2PutOptions { content_type: u.content_type.clone(), only_if: .None }
+    st.put(binding, key, combined, opts)?
+}
+
+pub fn MemR2Store.abort_multipart(mut st: MemR2Store, binding: str, key: R2Key, upload_id: str) fails { R2Error } {
+    let mk = upload_map_key(binding, key.as_str(), upload_id)
+    match st.uploads.remove(mk) {
+        .Some(_) => (),
+        .None => fail .UploadNotFound { upload_id: upload_id.clone() },
+    }
+}
+
+pub fn MemR2Store.active_uploads(st: MemR2Store) -> u64 {
+    st.uploads.len()
+}
+
+/// Pure-Blood in-memory R2 layer backed by `MemR2Store`.
+pub layer R2.Memory: R2 {
+    let state: std.sync.Shared<std.sync.Mutex<MemR2Store>> = std.sync.Shared.new_mutex<MemR2Store>(MemR2Store.new())
+
+    fn get(binding: str, key: R2Key, only_if: R2Condition) -> Option<R2Object> fails { R2Error } {
+        std.sync.Shared.with_mutex(state) { st =>
+            st.get(binding, key, only_if)?
+        }
+    }
+
+    fn head(binding: str, key: R2Key) -> Option<R2Head> fails { R2Error } {
+        std.sync.Shared.with_mutex(state) { st =>
+            st.head(binding, key)
+        }
+    }
+
+    fn put(binding: str, key: R2Key, body: Vec<u8>, opts: R2PutOptions) -> R2Head fails { R2Error } {
+        std.sync.Shared.with_mutex(state) { mut st =>
+            st.put(binding, key, body, opts)?
+        }
+    }
+
+    fn delete(binding: str, key: R2Key) fails { R2Error } {
+        std.sync.Shared.with_mutex(state) { mut st =>
+            st.delete(binding, key)
+        }
+    }
+
+    fn list_prefix(binding: str, prefix: str) -> Vec<str> fails { R2Error } {
+        std.sync.Shared.with_mutex(state) { st =>
+            st.list_prefix(binding, prefix)
+        }
+    }
+
+    fn create_multipart(binding: str, key: R2Key, content_type: Option<str>) -> str fails { R2Error } {
+        std.sync.Shared.with_mutex(state) { mut st =>
+            st.create_multipart(binding, key, content_type)
+        }
+    }
+
+    fn upload_part(binding: str, key: R2Key, upload_id: str, part_number: u16, body: Vec<u8>) -> R2UploadedPart fails { R2Error } {
+        std.sync.Shared.with_mutex(state) { mut st =>
+            st.upload_part(binding, key, upload_id, part_number, body)?
+        }
+    }
+
+    fn complete_multipart(binding: str, key: R2Key, upload_id: str, parts: Vec<R2UploadedPart>) -> R2Head fails { R2Error } {
+        std.sync.Shared.with_mutex(state) { mut st =>
+            st.complete_multipart(binding, key, upload_id, parts)?
+        }
+    }
+
+    fn abort_multipart(binding: str, key: R2Key, upload_id: str) fails { R2Error } {
+        std.sync.Shared.with_mutex(state) { mut st =>
+            st.abort_multipart(binding, key, upload_id)?
+        }
+    }
+}

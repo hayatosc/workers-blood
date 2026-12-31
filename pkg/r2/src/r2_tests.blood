@@ -1,0 +1,299 @@
+namespace workers.r2
+
+test "R2Key enforces Cloudflare 1..=1024 byte bounds" {
+    assert (try R2Key.parse("dir/file.bin")).is_ok()
+    assert (try R2Key.parse("")).is_err()
+
+    let max_ok = ""
+    for _i in 0..1024 {
+        max_ok.push("x")
+    }
+    assert (try R2Key.parse(max_ok)).is_ok()
+
+    let too_long = max_ok.clone()
+    too_long.push("y")
+    assert (try R2Key.parse(too_long)).is_err()
+}
+
+test "R2.Memory enforces ETag conditional get/put and multipart lifecycle" {
+    provide { R2.Memory } {
+        let key = R2Key.parse("notes/a.txt")?
+        let h1 = R2.put("BUCKET", key.clone(), std.bytes.of_str("v1"), R2PutOptions {
+            content_type: .Some("text/plain"),
+            only_if: .None,
+        })?
+        assert h1.size == 2
+
+        // Conditional get with matching ETag succeeds; mismatched ETag fails precondition.
+        let got = R2.get("BUCKET", key.clone(), .EtagMatches { etag: h1.etag.clone() })?
+        assert got.is_some()
+        assert (try R2.get("BUCKET", key.clone(), .EtagMatches { etag: "stale" })).is_err()
+        assert (try R2.get("BUCKET", key.clone(), .EtagDoesNotMatch { etag: h1.etag.clone() })).is_err()
+
+        // Conditional put updates only when ETag matches.
+        assert (try R2.put("BUCKET", key.clone(), std.bytes.of_str("bad"), R2PutOptions {
+            content_type: .None,
+            only_if: .EtagMatches { etag: "stale" },
+        })).is_err()
+        let h2 = R2.put("BUCKET", key.clone(), std.bytes.of_str("v2!"), R2PutOptions {
+            content_type: .Some("text/plain"),
+            only_if: .EtagMatches { etag: h1.etag.clone() },
+        })?
+        assert h2.etag != h1.etag
+        assert h2.size == 3
+
+        // Linear multipart upload: complete combines ordered parts.
+        let mp_key = R2Key.parse("uploads/big.txt")?
+        let mp = r2_begin_multipart("BUCKET", mp_key.clone(), .Some("text/plain"))?
+        let (mp, p1) = R2Multipart.upload_part(move mp, 1u16, std.bytes.of_str("hello "))?
+        let (mp, p2) = R2Multipart.upload_part(move mp, 2u16, std.bytes.of_str("world"))?
+        let mp_head = R2Multipart.complete(move mp, [p1, p2])?
+        assert mp_head.size == 11
+        let mp_obj = R2.get("BUCKET", mp_key.clone(), .None)?
+        match mp_obj {
+            .Some(o) => assert std.text.from_utf8(o.body)? == "hello world",
+            .None => assert false,
+        }
+
+        // Linear multipart abort leaves no object behind.
+        let abort_key = R2Key.parse("uploads/cancelled.txt")?
+        let mp_cancel = r2_begin_multipart("BUCKET", abort_key.clone(), .None)?
+        let (mp_cancel, _pc) = R2Multipart.upload_part(move mp_cancel, 1u16, std.bytes.of_str("discard"))?
+        R2Multipart.abort(move mp_cancel)?
+        assert R2.head("BUCKET", abort_key)?.is_none()
+
+        let listed = R2.list_prefix("BUCKET", "uploads/")?
+        assert listed == ["uploads/big.txt"]
+    }
+}
+
+test "WKR1 response decoder handles head, errors, and rejects corruption" {
+    let buf = std.bytes.Bytes.new()
+    buf.push_u32_le(R2_ABI_MAGIC)
+    buf.push_byte(R2_RES_ERR_PRECONDITION_FAILED)
+    let msg = std.bytes.of_str("mismatch")
+    buf.push_u32_le(msg.len().to_u32())
+    buf.push_bytes(msg.view_of())
+    let raw = std.bytes.Bytes.into_vec(move buf)
+    match (try decode_r2_response(raw.view_of())) {
+        .Err(R2Error.PreconditionFailed { reason }) => assert reason == "mismatch",
+        _ => assert false,
+    }
+    assert (try decode_r2_response([0u8, 1u8, 2u8])).is_err()
+}
+
+// ── Formal model checking, conformance proof & mutation gate for R2 ETag conditional semantics ──
+
+@derive(Copy, Eq, Hash, Show)
+struct R2ModelState {
+    present: bool
+    val: u8
+    // Monotonic version representing the object's ETag (0 when absent).
+    version: u8
+    last_known_version: u8
+    last_op_ok: bool
+}
+
+@derive(Copy, Eq, Hash, Show)
+enum R2Action {
+    PutUncondV1
+    PutUncondV2
+    PutIfMatchKnown
+    PutIfMatchStale
+    Delete
+}
+
+struct R2Model {}
+
+impl verify.Model<R2ModelState, R2Action> for R2Model {
+    fn init(_m: R2Model, mut out: Vec<R2ModelState>) {
+        out.push(R2ModelState {
+            present: false,
+            val: 0u8,
+            version: 0u8,
+            last_known_version: 0u8,
+            last_op_ok: true,
+        })
+    }
+
+    fn actions(_m: R2Model, s: R2ModelState, mut out: Vec<R2Action>) {
+        if s.version < 3u8 {
+            out.push(.PutUncondV1)
+            out.push(.PutUncondV2)
+            out.push(.PutIfMatchKnown)
+            out.push(.PutIfMatchStale)
+        }
+        out.push(.Delete)
+    }
+
+    fn step(_m: R2Model, s: R2ModelState, a: R2Action) -> Option<R2ModelState> {
+        match a {
+            .PutUncondV1 => {
+                if s.version >= 3u8 { return .None }
+                let nv = s.version + 1u8
+                .Some(R2ModelState { present: true, val: 1u8, version: nv, last_known_version: nv, last_op_ok: true })
+            }
+            .PutUncondV2 => {
+                if s.version >= 3u8 { return .None }
+                let nv = s.version + 1u8
+                .Some(R2ModelState { present: true, val: 2u8, version: nv, last_known_version: nv, last_op_ok: true })
+            }
+            .PutIfMatchKnown => {
+                if s.present && s.version == s.last_known_version && s.version < 3u8 {
+                    let nv = s.version + 1u8
+                    .Some(R2ModelState { present: true, val: 2u8, version: nv, last_known_version: nv, last_op_ok: true })
+                } else {
+                    .Some(R2ModelState { present: s.present, val: s.val, version: s.version, last_known_version: s.last_known_version, last_op_ok: false })
+                }
+            }
+            .PutIfMatchStale => {
+                // Stale ETag ("etag-stale") must never overwrite an object.
+                .Some(R2ModelState { present: s.present, val: s.val, version: s.version, last_known_version: s.last_known_version, last_op_ok: false })
+            }
+            .Delete => {
+                .Some(R2ModelState { present: false, val: 0u8, version: s.version, last_known_version: s.last_known_version, last_op_ok: true })
+            }
+        }
+    }
+
+    fn check(_m: R2Model, s: R2ModelState, mut broken: Vec<verify.FailureId>) {
+        if !s.present && s.val != 0u8 {
+            broken.push(verify.FailureId.invariant("absent_r2_has_zero_val", .Custom("absent_r2_has_zero_val")))
+        }
+    }
+}
+
+impl verify.Named<R2Action> for R2Model {
+    fn action_name(_m: R2Model, a: R2Action) -> str {
+        match a {
+            .PutUncondV1 => "put(1)",
+            .PutUncondV2 => "put(2)",
+            .PutIfMatchKnown => "put_if_match(known_etag)",
+            .PutIfMatchStale => "put_if_match(stale_etag)",
+            .Delete => "delete",
+        }
+    }
+}
+
+struct RealR2Sut {
+    store: MemR2Store
+    version_map: Map<str, u8>
+    last_etag: str
+    last_known_version: u8
+    last_op_ok: bool
+    bug_ignore_etag_matches: bool
+}
+
+fn real_r2_sut(bug_ignore_etag_matches: bool) -> RealR2Sut {
+    let st = MemR2Store.new()
+    st.bug_ignore_etag_matches = bug_ignore_etag_matches
+    RealR2Sut {
+        store: st,
+        version_map: Map.new<str, u8>(),
+        last_etag: "",
+        last_known_version: 0u8,
+        last_op_ok: true,
+        bug_ignore_etag_matches,
+    }
+}
+
+impl verify.Sut<R2ModelState, R2Action> for RealR2Sut {
+    fn reset(mut sut: RealR2Sut) {
+        let st = MemR2Store.new()
+        st.bug_ignore_etag_matches = sut.bug_ignore_etag_matches
+        sut.store = st
+        sut.version_map = Map.new<str, u8>()
+        sut.last_etag = ""
+        sut.last_known_version = 0u8
+        sut.last_op_ok = true
+    }
+
+    fn apply(mut sut: RealR2Sut, a: R2Action) fails { verify.Refused } {
+        let key = try { R2Key.parse("k")? } catch { _ => fail verify.Refused {} }
+        match a {
+            .PutUncondV1 => {
+                let h = try { sut.store.put("B", key, [1u8], R2PutOptions.default())? } catch { _ => fail verify.Refused {} }
+                let nv = sut.version_map.len().to_u8() + 1u8
+                sut.version_map.insert(h.etag.clone(), nv)
+                sut.last_etag = h.etag
+                sut.last_known_version = nv
+                sut.last_op_ok = true
+            }
+            .PutUncondV2 => {
+                let h = try { sut.store.put("B", key, [2u8], R2PutOptions.default())? } catch { _ => fail verify.Refused {} }
+                let nv = sut.version_map.len().to_u8() + 1u8
+                sut.version_map.insert(h.etag.clone(), nv)
+                sut.last_etag = h.etag
+                sut.last_known_version = nv
+                sut.last_op_ok = true
+            }
+            .PutIfMatchKnown => {
+                let cond = if sut.last_etag.is_empty() {
+                    R2Condition.EtagMatches { etag: "missing" }
+                } else {
+                    R2Condition.EtagMatches { etag: sut.last_etag.clone() }
+                }
+                match (try sut.store.put("B", key, [2u8], R2PutOptions { content_type: .None, only_if: cond })) {
+                    .Ok(h) => {
+                        let nv = sut.version_map.len().to_u8() + 1u8
+                        sut.version_map.insert(h.etag.clone(), nv)
+                        sut.last_etag = h.etag
+                        sut.last_known_version = nv
+                        sut.last_op_ok = true
+                    }
+                    .Err(_) => sut.last_op_ok = false,
+                }
+            }
+            .PutIfMatchStale => {
+                let opts = R2PutOptions { content_type: .None, only_if: .EtagMatches { etag: "etag-stale" } }
+                match (try sut.store.put("B", key, [9u8], opts)) {
+                    .Ok(_) => sut.last_op_ok = true,
+                    .Err(_) => sut.last_op_ok = false,
+                }
+            }
+            .Delete => {
+                sut.store.delete("B", key)
+                sut.last_op_ok = true
+            }
+        }
+    }
+
+    fn observe(sut: RealR2Sut) -> R2ModelState {
+        let key = try { R2Key.parse("k")? } catch { _ => return R2ModelState { present: false, val: 0u8, version: 0u8, last_known_version: 0u8, last_op_ok: false } }
+        match (try sut.store.get("B", key, .None)) {
+            .Ok(.Some(obj)) => {
+                let v = if obj.body.len() > 0 { obj.body[0] } else { 0u8 }
+                let ver = match sut.version_map.lookup(obj.head.etag) {
+                    .Some(n) => n,
+                    .None => 255u8,
+                }
+                R2ModelState {
+                    present: true,
+                    val: v,
+                    version: ver,
+                    last_known_version: sut.last_known_version,
+                    last_op_ok: sut.last_op_ok,
+                }
+            }
+            _ => R2ModelState {
+                present: false,
+                val: 0u8,
+                version: sut.last_known_version,
+                last_known_version: sut.last_known_version,
+                last_op_ok: sut.last_op_ok,
+            },
+        }
+    }
+}
+
+test "R2 conditional ETag model conforms to MemR2Store and catches ignored EtagMatches mutant" {
+    let sp = verify.spec<R2Model, R2ModelState, R2Action>(R2Model {})
+    let space = sp.explore(.{ name: "r2_etag_model", deadlock: false })
+
+    let good_sut = real_r2_sut(false)
+    sp.conform(space, mut good_sut, .{ name: "r2_mem_conform" })
+
+    let bad_sut = real_r2_sut(true)
+    let bad_conform = sp.try_conform(space, mut bad_sut, .{ name: "r2_mutant_conform" })
+    verify.breaks("ignore_etag_matches_sut", bad_conform, kind: .Some(.ConformDrift)).assert_caught()
+}

@@ -1,0 +1,129 @@
+/// Cloudflare R2 types, ETag conditions, linear `R2Multipart` uploads, and `service R2`.
+namespace workers.r2
+
+pub const R2_KEY_MAX_BYTES: u64 = 1024u64
+pub const R2_MAX_PART_NUMBER: u16 = 10000u16
+
+@derive(Eq, Show)
+pub enum R2Error {
+    InvalidKey { reason: str }
+    InvalidPartNumber { part_number: u16 }
+    PreconditionFailed { reason: str }
+    UploadNotFound { upload_id: str }
+    BindingNotFound { binding: str }
+    HostFailure { code: i32 }
+    BadWire { reason: str }
+}
+
+/// Validated R2 object key (`1..=1024` UTF-8 bytes).
+@derive(Eq, Show)
+pub struct R2Key {
+    priv raw: str
+}
+
+pub fn R2Key.parse(s: str) -> R2Key fails { R2Error } ensures { k => k.raw.len() >= 1 && k.raw.len() <= R2_KEY_MAX_BYTES } {
+    if s.is_empty() {
+        fail .InvalidKey { reason: "R2 key must not be empty" }
+    }
+    if s.len() > R2_KEY_MAX_BYTES {
+        fail .InvalidKey { reason: "R2 key exceeds 1024 bytes" }
+    }
+    R2Key { raw: s.clone() }
+}
+
+pub fn R2Key.as_str(k: R2Key) -> str {
+    k.raw.clone()
+}
+
+@derive(Eq, Show)
+pub enum R2Condition {
+    None
+    EtagMatches { etag: str }
+    EtagDoesNotMatch { etag: str }
+}
+
+@derive(Eq, Show)
+pub struct R2PutOptions {
+    pub content_type: Option<str>
+    pub only_if: R2Condition
+}
+
+pub fn R2PutOptions.default() -> R2PutOptions {
+    R2PutOptions { content_type: .None, only_if: .None }
+}
+
+@derive(Eq, Show)
+pub struct R2Head {
+    pub key: str
+    pub size: u64
+    pub etag: str
+    pub content_type: Option<str>
+}
+
+@derive(Eq, Show)
+pub struct R2Object {
+    pub head: R2Head
+    pub body: Vec<u8>
+}
+
+@derive(Eq, Show)
+pub struct R2UploadedPart {
+    pub part_number: u16
+    pub etag: str
+}
+
+/// Linear multipart upload handle enforcing explicit `.complete(...)` or `.abort(...)` at compile time.
+pub linear struct R2Multipart {
+    pub binding: str
+    pub key: R2Key
+    pub upload_id: str
+    priv _sealed: u8
+}
+
+pub service R2 {
+    fn get(binding: str, key: R2Key, only_if: R2Condition) -> Option<R2Object> fails { R2Error }
+    fn head(binding: str, key: R2Key) -> Option<R2Head> fails { R2Error }
+    fn put(binding: str, key: R2Key, body: Vec<u8>, opts: R2PutOptions) -> R2Head fails { R2Error }
+    fn delete(binding: str, key: R2Key) fails { R2Error }
+    fn list_prefix(binding: str, prefix: str) -> Vec<str> fails { R2Error }
+    fn create_multipart(binding: str, key: R2Key, content_type: Option<str>) -> str fails { R2Error }
+    fn upload_part(binding: str, key: R2Key, upload_id: str, part_number: u16, body: Vec<u8>) -> R2UploadedPart fails { R2Error }
+    fn complete_multipart(binding: str, key: R2Key, upload_id: str, parts: Vec<R2UploadedPart>) -> R2Head fails { R2Error }
+    fn abort_multipart(binding: str, key: R2Key, upload_id: str) fails { R2Error }
+}
+
+pub fn validate_part_number(part_number: u16) fails { R2Error } ensures { _ => part_number >= 1u16 && part_number <= R2_MAX_PART_NUMBER } {
+    if part_number < 1u16 || part_number > R2_MAX_PART_NUMBER {
+        fail .InvalidPartNumber { part_number }
+    }
+}
+
+pub fn r2_begin_multipart(binding: str, key: R2Key, content_type: Option<str>) -> R2Multipart needs { R2 } fails { R2Error } {
+    let upload_id = R2.create_multipart(binding, key, content_type)?
+    R2Multipart { binding: binding.clone(), key: key.clone(), upload_id, _sealed: 0u8 }
+}
+
+pub fn R2Multipart.upload_part(move upload: R2Multipart, part_number: u16, body: Vec<u8>) -> (R2Multipart, R2UploadedPart) needs { R2 } fails { R2Error } {
+    // If part upload fails or part_number is invalid, abort the handle so no upload leaks on error paths.
+    let res: Result<R2UploadedPart, R2Error> = try {
+        validate_part_number(part_number)?
+        R2.upload_part(upload.binding, upload.key, upload.upload_id, part_number, body)?
+    }
+    match res {
+        .Ok(part) => (upload, part),
+        .Err(err) => {
+            let _ = try R2Multipart.abort(move upload)
+            fail err
+        }
+    }
+}
+
+pub fn R2Multipart.complete(move upload: R2Multipart, parts: Vec<R2UploadedPart>) -> R2Head needs { R2 } fails { R2Error } {
+    let R2Multipart { binding, key, upload_id, _sealed: _ } = upload
+    R2.complete_multipart(binding, key, upload_id, parts)?
+}
+
+pub fn R2Multipart.abort(move upload: R2Multipart) needs { R2 } fails { R2Error } {
+    let R2Multipart { binding, key, upload_id, _sealed: _ } = upload
+    R2.abort_multipart(binding, key, upload_id)?
+}

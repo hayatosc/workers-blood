@@ -58,6 +58,18 @@ export default defineConfig({
           include: ['examples/queue-fetch/**/*.test.mjs'],
         },
       },
+      {
+        plugins: [
+          cloudflareTest({
+            remoteBindings: false,
+            config: './examples/r2-objects/cloudflare.config.ts',
+          }),
+        ],
+        test: {
+          name: 'r2-objects',
+          include: ['examples/r2-objects/**/*.test.mjs'],
+        },
+      },
     ],
   },
 })
