@@ -41,10 +41,16 @@ steps {
     check = "blood check"
     workspace_indicator = "workspace.blood"
   }
+  ["blood-lint"] {
+    glob = List("**/*.blood")
+    check = "blood lint"
+    workspace_indicator = "workspace.blood"
+    depends = List("blood-check")
+  }
   ["blood-test"] {
     glob = List("**/*.blood")
     check = "blood test"
     workspace_indicator = "workspace.blood"
-    depends = List("blood-check")
+    depends = List("blood-lint")
   }
 }
