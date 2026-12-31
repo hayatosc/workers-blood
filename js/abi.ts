@@ -143,29 +143,43 @@ export class WireReader {
   }
 }
 
+class HttpWriter extends WireWriter {
+  writeHeaders(headers: Headers): void {
+    const start = this.pos
+    this.writeU32(0)
+    let count = 0
+    headers.forEach((value, name) => {
+      this.writeStr(name)
+      this.writeStr(value)
+      count++
+    })
+    this.view.setUint32(start, count, true)
+  }
+}
+
+function readHeaders(r: WireReader): Headers {
+  const count = r.readU32()
+  const headers = new Headers()
+  for (let i = 0; i < count; i++) {
+    const name = r.readStr()
+    const value = r.readStr()
+    headers.append(name, value)
+  }
+  return headers
+}
+
 export async function encodeRequest(request: Request, headersOnly = false): Promise<Uint8Array> {
   const url = new URL(request.url)
-  const w = new WireWriter()
+  const w = new HttpWriter()
   w.writeU32(ABI_MAGIC)
   w.writeU8(ABI_KIND_REQUEST)
   w.writeStr(request.method.toUpperCase())
   w.writeStr(request.url)
   w.writeStr(url.pathname)
   w.writeStr(url.search)
-
-  const headerPairs: Array<[string, string]> = []
-  request.headers.forEach((value, name) => {
-    headerPairs.push([name, value])
-  })
-  w.writeU32(headerPairs.length)
-  for (const [name, value] of headerPairs) {
-    w.writeStr(name)
-    w.writeStr(value)
-  }
-
-  const bodyBuf =
-    !headersOnly && request.body ? new Uint8Array(await request.arrayBuffer()) : new Uint8Array(0)
-  w.writeBytes(bodyBuf)
+  w.writeHeaders(request.headers)
+  if (!headersOnly && request.body) w.writeBytes(new Uint8Array(await request.arrayBuffer()))
+  else w.writeU32(0)
   return w.finish()
 }
 
@@ -184,13 +198,7 @@ function readResponse(bytes: Uint8Array) {
     throw new Error(`ABI invalid HTTP status: ${status}`)
   }
   const statusText = kind === ABI_KIND_RESPONSE_TEXT ? r.readStr() : undefined
-  const headerCount = r.readU32()
-  const headers = new Headers()
-  for (let i = 0; i < headerCount; i++) {
-    const name = r.readStr()
-    const value = r.readStr()
-    headers.append(name, value)
-  }
+  const headers = readHeaders(r)
   const body = r.readBytes()
   if (r.pos !== bytes.byteLength) {
     throw new Error(`ABI trailing bytes: ${bytes.byteLength - r.pos}`)
@@ -249,13 +257,7 @@ export function decodeRequest(bytes: Uint8Array, mode: 'legacy' | 'strict' = 'le
   const url = r.readStr()
   r.readStr() // path (derived from url)
   r.readStr() // query (derived from url)
-  const headerCount = r.readU32()
-  const headers = new Headers()
-  for (let i = 0; i < headerCount; i++) {
-    const name = r.readStr()
-    const value = r.readStr()
-    headers.append(name, value)
-  }
+  const headers = readHeaders(r)
   const body = r.readBytes()
   if (r.pos !== bytes.byteLength) {
     throw new Error(`ABI trailing bytes: ${bytes.byteLength - r.pos}`)
@@ -273,28 +275,14 @@ export async function encodeResponse(
   streamId?: number,
   statusText = response.statusText,
 ): Promise<Uint8Array> {
-  const w = new WireWriter()
+  const w = new HttpWriter()
   w.writeU32(ABI_MAGIC)
   w.writeU8(statusText ? ABI_KIND_RESPONSE_TEXT : ABI_KIND_RESPONSE)
   w.writeU16(response.status)
   if (statusText) w.writeStr(statusText)
-
-  const headerPairs: Array<[string, string]> = []
-  response.headers.forEach((value, name) => {
-    headerPairs.push([name, value])
-  })
-  w.writeU32(headerPairs.length)
-  for (const [name, value] of headerPairs) {
-    w.writeStr(name)
-    w.writeStr(value)
-  }
-
-  const bodyBuf =
-    streamId !== undefined
-      ? encoder.encode(String(streamId))
-      : response.body
-        ? new Uint8Array(await response.arrayBuffer())
-        : new Uint8Array(0)
-  w.writeBytes(bodyBuf)
+  w.writeHeaders(response.headers)
+  if (streamId !== undefined) w.writeStr(String(streamId))
+  else if (response.body) w.writeBytes(new Uint8Array(await response.arrayBuffer()))
+  else w.writeU32(0)
   return w.finish()
 }

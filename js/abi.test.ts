@@ -9,6 +9,7 @@ import {
   ABI_MAGIC,
   WireReader,
   WireWriter,
+  decodeRequest,
   decodeResponse,
   encodeRequest,
   encodeResponse,
@@ -183,6 +184,20 @@ describe('WKB1 ABI contract', () => {
     expect(headers['x-custom']).toBe('val')
     expect(readStr()).toBe('hello')
     expect(pos).toBe(bytes.byteLength)
+  })
+
+  it('keeps the header count and body aligned when names and values grow the writer', async () => {
+    const headers = new Headers()
+    for (let i = 0; i < 48; i++) headers.set(`x-test-${i}`, 'x'.repeat(i * 3 + 1))
+    const body = Uint8Array.of(1, 0, 255)
+    const request = new Request('https://example.com/long', { method: 'POST', headers, body })
+    const decoded = decodeRequest(await encodeRequest(request))
+    expect([...decoded.headers]).toEqual([...request.headers])
+    expect(new Uint8Array(await decoded.arrayBuffer())).toEqual(body)
+    const response = new Response(body, { status: 201, statusText: 'Created', headers })
+    const result = decodeResponse(await encodeResponse(response))
+    expect([...result.headers]).toEqual([...response.headers])
+    expect(new Uint8Array(await result.arrayBuffer())).toEqual(body)
   })
 
   it('decodes Response including binary bodies and null-body statuses (204, 304)', async () => {
