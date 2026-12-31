@@ -665,6 +665,17 @@ describe('http-api (@derive(http.Api)) Worker on workerd (Vitest)', () => {
     expect(cancel).toHaveBeenCalledOnce()
   })
 
+  it('cancels unread request bytes after the service rejects the forwarded upload', async () => {
+    const cancel = vi.fn<() => void>()
+    const body = new ReadableStream<Uint8Array>({ cancel })
+    const request = new Request('https://app/stream', { method: 'POST', body })
+    const fetch = vi.fn<() => Promise<Response>>().mockRejectedValue(new Error('unavailable'))
+    const response = await worker.fetch(request, { SERVICE: { fetch } })
+    expect(response.status).toBe(500)
+    expect(fetch).toHaveBeenCalledOnce()
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
   it('forwards incoming and upstream streams and supports incremental writes', async () => {
     const input = new Uint8Array(131072).fill(127)
     const req = new Request('https://app/stream', { method: 'POST', body: input })

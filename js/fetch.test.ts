@@ -245,6 +245,70 @@ describe('invocation resources', () => {
     },
   )
 
+  it('leaves a failed upload with the downstream reader that acquired it', async () => {
+    const ctx = new Invocation({})
+    const cancel = vi.fn<() => void>()
+    const { id: stream } = ctx.streams.add(new ReadableStream<Uint8Array>({ cancel }))
+    let owner: ReadableStreamDefaultReader<Uint8Array> | undefined
+    const { id: target } = ctx.save({
+      fetch(request: Request) {
+        owner = request.body?.getReader()
+        throw new Error('destination failed after lock')
+      },
+    })
+    const req = await encodeRequest(new Request('https://app/upload', { method: 'POST' }))
+    await expect(
+      runFetchCall('fetch.stream', { target, stream, redirect: 'manual' }, req, ctx),
+    ).rejects.toThrow('destination failed after lock')
+    expect(cancel).not.toHaveBeenCalled()
+    await owner?.cancel()
+    owner?.releaseLock()
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
+  it('cancels transferred uploads when the destination rejects before reading', async () => {
+    const ctx = new Invocation({})
+    const cancel = vi.fn<() => Promise<void>>().mockRejectedValue(new Error('cleanup failed'))
+    const { id: stream } = ctx.streams.add(new ReadableStream<Uint8Array>({ cancel }))
+    const fetch = vi
+      .fn<() => Promise<Response>>()
+      .mockRejectedValue(new Error('destination failed'))
+    const { id: target } = ctx.save({ fetch })
+    const req = await encodeRequest(new Request('https://app/upload', { method: 'POST' }))
+    await expect(
+      runFetchCall('fetch.stream', { target, stream, redirect: 'manual' }, req, ctx),
+    ).rejects.toThrow('destination failed')
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(() => ctx.streams.take(stream)).toThrow('Unknown stream')
+  })
+
+  it.each(['abort', 'redirect'])(
+    'releases the response while preserving the %s failure',
+    async (stage) => {
+      const ctx = new Invocation({})
+      const producer = new AbortController()
+      const { id: stream } = ctx.streams.add(
+        new ReadableStream<Uint8Array>({ start: (c) => c.close() }),
+        producer.signal,
+      )
+      const cancel = vi.fn<() => Promise<void>>().mockRejectedValue(new Error('cleanup failed'))
+      const { id: target } = ctx.save({
+        async fetch(request: Request) {
+          await request.arrayBuffer()
+          if (stage === 'abort') producer.abort(new Error('producer failed'))
+          return new Response(new ReadableStream<Uint8Array>({ cancel }), {
+            status: stage === 'abort' ? 200 : 302,
+          })
+        },
+      })
+      const req = await encodeRequest(new Request('https://app/upload', { method: 'POST' }))
+      await expect(
+        runFetchCall('fetch.stream', { target, stream, redirect: 'error' }, req, ctx),
+      ).rejects.toThrow(stage === 'abort' ? 'producer failed' : 'Unexpected redirect')
+      expect(cancel).toHaveBeenCalledOnce()
+    },
+  )
+
   it('forwards redirect policy and fails on redirects in error mode', async () => {
     const ctx = new Invocation({})
     const fetch = vi.fn<(req: Request) => Response>((req) =>

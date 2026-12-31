@@ -1,5 +1,5 @@
 import { decodeRequest, decodeWireText, encodeResponse } from './abi.ts'
-import { binding, isRecord, json, type Invocation } from './invocation.ts'
+import { binding, cancelUnused, isRecord, json, type Invocation } from './invocation.ts'
 
 function dispatchLimit(value: unknown): value is number | undefined {
   return (
@@ -127,19 +127,27 @@ export async function runFetchCall(
         redirect: redirect === 'error' ? 'manual' : redirect,
       }
       const req = decodeRequest(body, 'strict')
+      let input: ReadableStream<Uint8Array> | undefined
       if (typeof args.stream === 'number' && args.stream !== 0) {
         if (req.method === 'GET' || req.method === 'HEAD')
           throw new TypeError(`${req.method} cannot have a body`)
         if (req.body) throw new Error('Duplicate request body')
         init.signal = ctx.streams.signal(args.stream)
-        init.body = ctx.streams.take(args.stream)
+        input = ctx.streams.take(args.stream)
+        init.body = input
         init.duplex = 'half'
       }
-      const response = await target.fetch(new Request(req, init))
-      init.signal?.throwIfAborted()
-      if (redirect === 'error' && [301, 302, 303, 307, 308].includes(response.status)) {
-        await response.body?.cancel()
-        throw new Error('Unexpected redirect')
+      let response: Response | undefined
+      try {
+        const request = new Request(req, init)
+        if (input) input = request.body ?? input
+        response = await target.fetch(request)
+        init.signal?.throwIfAborted()
+        if (redirect === 'error' && [301, 302, 303, 307, 308].includes(response.status))
+          throw new Error('Unexpected redirect')
+      } catch (error) {
+        await cancelUnused(response ? response.body : input)
+        throw error
       }
       if (op === 'fetch.stream')
         return encodeResponse(response, response.body ? ctx.streams.add(response.body).id : 0)
