@@ -89,3 +89,24 @@ test "handle_queue acks normal messages into KV and retries retry: messages" {
         assert workers.kv_get_text("KV", k2)? == .None
     }
 }
+
+test "conditional job results preserve the first value and reject ambiguous write conditions" {
+    provide { workers.DurableStorage.Memory } {
+        let create = make_req(.Put, "/job/result", "", "first")
+        create.headers.append("If-None-Match", "*")
+        assert job_result(create)?.status == 201u16
+        create.body = std.bytes.of_str("second")
+        assert job_result(create)?.status == 412u16
+        create.headers.append("If-None-Match", "*")
+        assert job_result(create)?.status == 400u16
+        let get = make_req(.Get, "/job/result", "", "")
+        assert job_result(get)?.body == std.bytes.of_str("first")
+        assert job_result(make_req(.Put, "/job/result", "", ""))?.status == 204u16
+        let empty = job_result(get)?
+        assert empty.status == 200u16 && empty.body.is_empty()
+        let delete = make_req(.Delete, "/job/result", "", "")
+        assert job_result(delete)?.status == 204u16
+        assert job_result(delete)?.status == 404u16
+        assert job_result(get)?.status == 404u16
+    }
+}

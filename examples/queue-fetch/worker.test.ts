@@ -58,6 +58,75 @@ describe('queue-fetch Worker on real workerd (Vitest)', () => {
     expect((await stub.fetch('https://object/job', { method: 'POST' })).status).toBe(405)
   })
 
+  it('admits exactly one of eight concurrent conditional result writers', async () => {
+    const url = 'https://app/job/result?name=race'
+    const candidates = Array.from({ length: 8 }, (_, i) => Uint8Array.of(0, i, 255))
+    const results = await Promise.all(
+      candidates.map(async (body) => {
+        const response = await exports.default.fetch(url, {
+          method: 'PUT',
+          headers: { 'If-None-Match': '*' },
+          body,
+        })
+        await response.arrayBuffer()
+        return response.status
+      }),
+    )
+    expect(results.filter((status) => status === 201)).toHaveLength(1)
+    expect(results.filter((status) => status === 412)).toHaveLength(7)
+    const winner = await exports.default.fetch(url)
+    expect(winner.status).toBe(200)
+    expect(new Uint8Array(await winner.arrayBuffer())).toEqual(candidates[results.indexOf(201)])
+  })
+
+  it('persists large and empty results across object requests and isolates decoded names', async () => {
+    const url = 'https://app/job/result?name=%E8%8C%B6%2B1'
+    const other = 'https://app/job/result?name=%E8%8C%B6+1'
+    const body = Uint8Array.from({ length: 65_537 }, (_, i) => i % 251)
+    expect((await exports.default.fetch(url, { method: 'PUT', body })).status).toBe(204)
+    const stored = await exports.JobObject.getByName('茶+1').fetch('https://object/job/result')
+    expect(stored.headers.get('content-type')).toBe('application/octet-stream')
+    expect(stored.headers.get('cache-control')).toBe('no-store')
+    expect(new Uint8Array(await stored.arrayBuffer())).toEqual(body)
+    const head = await exports.default.fetch(url, { method: 'HEAD' })
+    expect(head.status).toBe(200)
+    expect(head.body).toBeNull()
+    expect((await exports.default.fetch(other)).status).toBe(404)
+    expect((await exports.default.fetch(url, { method: 'PUT', body: '' })).status).toBe(204)
+    const empty = await exports.default.fetch(url)
+    expect(empty.status).toBe(200)
+    expect((await empty.arrayBuffer()).byteLength).toBe(0)
+    const duplicate = await exports.default.fetch(url, {
+      method: 'PUT',
+      headers: { 'If-None-Match': '*' },
+      body: 'overwrite',
+    })
+    expect(duplicate.status).toBe(412)
+    expect((await exports.default.fetch(url, { method: 'DELETE' })).status).toBe(204)
+    expect((await exports.default.fetch(url)).status).toBe(404)
+    expect((await exports.default.fetch(url, { method: 'DELETE' })).status).toBe(404)
+  })
+
+  it.each(['', 'name=', 'name=a&name=b', 'name=%ff'])(
+    'requires one valid job result name for %s',
+    async (query) => {
+      const res = await exports.default.fetch(`https://app/job/result?${query}`, {
+        method: 'PUT',
+        body: 'data',
+      })
+      expect(res.status).toBe(400)
+    },
+  )
+
+  it('rejects unsupported write conditions without creating a result', async () => {
+    const url = 'https://app/job/result?name=invalid'
+    const put = (headers: HeadersInit) =>
+      exports.default.fetch(url, { method: 'PUT', headers, body: 'data' })
+    expect((await put({ 'If-Match': '*' })).status).toBe(400)
+    expect((await put({ 'If-None-Match': '"specific"' })).status).toBe(400)
+    expect((await exports.default.fetch(url)).status).toBe(404)
+  })
+
   it('reads native queue backlog counts, bytes and the oldest timestamp', async () => {
     await env.JOBS.send('metrics', { contentType: 'text' })
     const req = new Request('https://app/metrics')

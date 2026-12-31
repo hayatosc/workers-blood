@@ -14,7 +14,7 @@ pub fn wb_handle_fetch(req_bytes: [u8]) {
 
 @export("wb_handle_durable")
 pub fn wb_handle_durable(req_bytes: [u8]) {
-    provide { workers.host.Host } {
+    provide { workers.host.Host, workers.host.DurableStorageHost } {
         workers.host.dispatch_fetch(req_bytes, queue_fetch.handle_job_object)
     }
 }

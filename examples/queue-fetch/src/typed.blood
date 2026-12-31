@@ -11,7 +11,45 @@ struct JobDescription {
     task: str
 }
 
-pub fn handle_job_object(req: workers.Request) -> workers.Response needs { workers.host.Host } {
+fn job_result(req: workers.Request) -> workers.Response needs { workers.DurableStorage } fails { workers.DurableStorageError } {
+    let conditions = req.headers.get_all("if-none-match")
+    if req.headers.has("if-match") || !conditions.is_empty() &&
+        (req.method != .Put || conditions.len() != 1 || conditions[0].trim_view() != "*") {
+        return workers.Response.bad_request("only PUT with If-None-Match: * is supported")
+    }
+    match req.method {
+        .Get | .Head => {
+            let .Some(value) = workers.DurableStorage.get("result")? else { return workers.Response.not_found("no result") }
+            workers.Response.bytes(workers.status_ok(), "application/octet-stream", move value)
+                .with_header("cache-control", "no-store")
+        }
+        .Put if !conditions.is_empty() => {
+            let created = workers.DurableStorage.compare_exchange("result", .None, .Some(req.body.clone()))?
+            if !created { return workers.Response.text(412u16, "result already exists") }
+            workers.Response.new(workers.status_created(), workers.Headers.new(), [])
+        }
+        .Put => {
+            workers.DurableStorage.put("result", req.body)?
+            workers.Response.no_content()
+        }
+        .Delete => {
+            if !workers.DurableStorage.delete("result")? { return workers.Response.not_found("no result") }
+            workers.Response.no_content()
+        }
+        _ => workers.Response.method_not_allowed(),
+    }
+}
+
+fn forward_job_result(req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError } {
+    let .Ok(names) = (try req.query_params_decoded("name")) else { return workers.Response.bad_request("invalid job name") }
+    if names.len() != 1 || names[0].is_empty() { return workers.Response.bad_request("expected one job name") }
+    workers.host.DurableObjectStub.get_by_name("JOB_OBJECT", names[0])?.fetch(req)?
+}
+
+pub fn handle_job_object(req: workers.Request) -> workers.Response needs { workers.host.Host, workers.DurableStorage } {
+    if req.path == "/job/result" {
+        return job_result(req) catch { e => workers.Response.internal_error("result unavailable: $e") }
+    }
     if req.path != "/job" { return workers.Response.not_found("unknown job route") }
     if req.method != .Get && req.method != .Head { return workers.Response.method_not_allowed() }
     let id = workers.host.durable_object_id() catch { e => return workers.Response.internal_error("object ID unavailable: $e") }
@@ -35,6 +73,9 @@ fn describe_job(req: workers.Request) -> workers.Response needs { workers.host.H
 }
 
 pub fn handle_with_batch(req: workers.Request) -> workers.Response needs { workers.host.Host, workers.Fetcher, workers.ExecutionContext, workers.Queue } {
+    if req.path == "/job/result" {
+        return forward_job_result(req) catch { e => workers.Response.internal_error("job unavailable: $e") }
+    }
     if req.method == .Get && req.path == "/job" {
         return describe_job(req) catch { e => workers.Response.internal_error("job unavailable: $e") }
     }
