@@ -72,6 +72,21 @@ describe('KV namespace calls', () => {
     expect(kv.delete).toHaveBeenCalledWith('a')
   })
 
+  it('rejects absolute deadlines under 60 seconds before writing', async () => {
+    const { call, kv } = namespace()
+    const now = 1_900_000_000
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now * 1000)
+    try {
+      expect(await call('kv.put', { key: 'a', expiration: now - 1 })).toEqual(json(false))
+      expect(await call('kv.put', { key: 'a', expiration: now + 59 })).toEqual(json(false))
+      expect(kv.put).not.toHaveBeenCalled()
+      expect(await call('kv.put', { key: 'a', expiration: now + 60 })).toEqual(json(true))
+      expect(kv.put).toHaveBeenCalledTimes(1)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
   it('puts JSON metadata with raw bytes, TTLs and a 1024-byte UTF-8 boundary', async () => {
     const { call, kv } = namespace()
     const bytes = Uint8Array.of(0, 255)

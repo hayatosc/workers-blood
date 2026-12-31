@@ -1,131 +1,117 @@
 # workers-blood
 
-Cloudflare Workers library and JSPI Wasm runtime bridge for the [Blood](https://github.com/anomalyco/blood) programming language, inspired by [`syumai/workers-go`](https://github.com/syumai/workers-go).
+Build Cloudflare Workers in [Blood](https://github.com/anomalyco/blood). Blood compiles the handler to `wasm32-unknown-unknown`. A JavaScript Promise Integration (JSPI) bridge lets it call asynchronous Workers APIs without a separate npm runtime package. Inspired by [syumai/workers-go](https://github.com/syumai/workers-go).
 
-## Why Blood on Cloudflare Workers?
+Start with [a local Worker](#run-a-worker-locally), [find an example](#examples-and-bindings), or [add the SDK to a Blood package](#use-the-sdk-in-another-project). The [SDK guide](skills/workers-blood/SKILL.md) covers handler exports, binding APIs, and resource lifetimes.
 
-- **No-GC `wasm32-unknown-unknown` binaries**: Freestanding Wasm output with a minimal allocator (`blood_alloc` / `blood_free`).
-- **3-Package Split (by capability / dependency boundary)**:
-  - `pkg/workers` (`workers`) — Single main package (`caps: []`, zero external deps, `ffi: Ffi { symbols: ["wb_*"] }`): HTTP/ABI (`WKB1`), `Env`, `Kv`, `R2` (`WKR1`, linear `R2Multipart`), `Fetcher`, `ExecutionContext`, `Queue` (`WKQ1`, linear `QueueMessage<T>`), pure in-memory test layers, **and** JSPI host bindings (`workers.host.*`).
-  - `pkg/d1` (`workers.d1`) — **Opt-in** Cloudflare D1 adapter implementing Blood's standard `sql.Db` layer (`WKD1`). Separate because it depends on `sql` (`caps: [.Clock]`).
-  - `pkg/http` (`workers.http`) — **Opt-in** adapter for Blood's official `pkg/http` (`http.App`, `@derive(http.Api)`). Separate because Blood 0.0.28's `pkg/http` declares `[.Clock, .Fs, .Net, .Process, .Random, .Scheduler]` plus transitive `Grant`s (`schedule`, `tls`, `tls.io`).
-- **Effect System (`service` / `layer` / `needs` / `provide`)**: Handlers declare only the bindings they use (e.g., `needs { workers.Env, workers.Kv, workers.R2 }`). Swap `workers.host.*` / `workers.d1.Live` (production JSPI) for `workers.*.Memory` / `sql.sqlite.Memory` (pure Blood tests) with zero globals.
-- **Refinement & Linear Types**:
-  - `workers.StatusCode` (`100..=599`)
-  - `workers.KvTtl` (`>= 60` seconds per Cloudflare KV limits), `workers.KvKey` (`1..=512` bytes, rejects `"."` and `".."`)
-  - `workers.QueueDelay` (`<= 43200` seconds), `validate_queue_message_len` (`<= 128,000 bytes`)
-  - `workers.QueueMessage<T>` (`linear`: forgetting to call `.ack()`, `.retry()`, or `.implicit()` fails compilation with `linear_not_consumed`)
-  - `workers.R2Key` (`1..=1024` bytes), `validate_part_number` (`1..=10000`)
-  - `workers.R2Multipart` (`linear`: forgetting to call `.complete()` or `.abort()` fails compilation with `linear_not_consumed`)
-- **HashDoS-safe Headers**: `workers.Headers` uses `std.SecureMap` (SipHash-1-3). Callers handling untrusted input can supply a CSPRNG key via `Headers.new_with_key`.
-- **Built-in Verification (`pkg/verify`)**: Property-based testing (`verify.property`), differential testing (`verify.compare`), reachability tracking (`verify.ReachTracker`), finite model checking, temporal liveness (`LeadsTo`), real-store conformance (`Spec.conform`), and mutation gates (`verify.breaks`) across `abi`, `kv`, `queue`, `d1`, and `r2`.
+## Run a Worker locally
 
-## Repository Layout
-
-```text
-workers-blood/
-├── mise.toml                  # Full environment setup (`mise bootstrap`): tools, deps, and hooks
-├── hk.pkl                     # hk checks (`bun-fmt`, `bun-lint`, `bun-check`, `no-lint-disable`, `bridge-sync`, `arbitre`, `blood-*`)
-├── bunfig.toml                # Bun built-in formatter (`[fmt]`) & strict type-aware linter (`[lint]`, `inlineConfig = false`)
-├── workspace.blood            # Multi-package workspace + transitive grants for `http` and `sql.sqlite`
-├── package.lock               # Locked Blood dependencies
-├── package.json               # Root scripts (`bun run gen:bridge`, `bun run typecheck`, `bun run test`, `bun run test:watch`, `bun run build:examples`)
-├── vitest.config.ts          # Vitest 4 projects: `js` unit + `@cloudflare/vitest-plugin` (`workerd`)
-├── scripts/
-│   └── gen-bridge.ts          # Bundles `js/worker.ts` into `pkg/workers/src/bridge.blood` (`--check` enforced by hk)
-├── pkg/
-│   ├── workers/               # All-in-one Workers SDK (`caps: []`, `ffi: wb_*`)
-│   │   ├── package.blood
-│   │   └── src/
-│   │       ├── *.blood        # http, abi, env, kv, r2, r2_memory, r2_wire, fetch, ctx, queue, queue_abi, bridge, *_tests
-│   │       └── host/          # JSPI Wasm host bindings (`namespace workers.host`: host, env, kv, r2, fetch, ctx, queue)
-│   ├── d1/                    # Opt-in Cloudflare D1 adapter implementing official `sql.Db` (`workers.d1`)
-│   │   ├── package.blood
-│   │   └── src/               # wire.blood (`WKD1`), d1.blood (`Live`), d1_tests.blood
-│   └── http/                  # Opt-in official `pkg/http` / `@derive(http.Api)` adapter
-│       ├── package.blood
-│       └── src/               # adapter.blood + adapter_tests.blood
-├── js/                        # Zero-dependency standardized JSPI bridge (ESM) + unit tests
-│   ├── worker.ts             # WebAssembly.Suspending / WebAssembly.promising (`fetch` + `queue`)
-│   ├── bridge.test.ts         # Byte-exact sync & runtime execution tests for `pkg/workers/src/bridge.blood`
-│   ├── abi.ts / abi.test.ts         # WKB1 codec (`Request` / `Response`)
-│   ├── d1.ts / d1.test.ts           # WKD1 codec & D1Database executor
-│   ├── queue.ts / queue.test.ts     # WKQ1 codec & disposition applier
-│   ├── r2.ts / r2.test.ts           # WKR1 codec & R2Bucket executor
-│   └── trap.ts / trap.test.ts       # __blood_last_trap_ptr decoder
-├── skills/
-│   └── workers-blood/
-│       └── SKILL.md           # Agent guide for using workers-blood
-└── examples/
-    ├── hello-kv/              # Minimal Worker (`workers` only)
-    ├── http-api/              # `@derive(http.Api)` Worker using opt-in `workers.http`
-    ├── d1-todos/              # Blood `sql.Db` CRUD API (`sql.sqlite.Memory` in tests, D1 on workerd)
-    ├── queue-fetch/           # Outbound `Fetcher`, `ExecutionContext.wait_until`, `Queue` producer & linear consumer
-    └── r2-objects/            # R2 CRUD, ETag conditional PUT/GET, and linear `R2Multipart` upload/abort
-```
-
-## Using as a Blood Package
-
-```sh
-# Main SDK (HTTP, Env, KV, R2, Fetcher, ExecutionContext, Queue, and workers.host.*)
-blood pkg add github:hayatosc/workers-blood@v0.1.0 --path pkg/workers --allow-ffi
-
-# Opt-in: Cloudflare D1 `sql.Db` adapter
-blood pkg add github:hayatosc/workers-blood@v0.1.0 --path pkg/d1 --allow-ffi
-
-# Opt-in: official pkg/http (@derive(http.Api)) adapter
-blood pkg add github:hayatosc/workers-blood@v0.1.0 --path pkg/http --allow-ffi
-```
-
-No npm package is required: `pkg/workers` embeds the bundled zero-dependency ESM JSPI runtime bridge while staying at `caps: []` (and unused bridge code is dead-code eliminated from Worker `.wasm` binaries). Emit `dist/worker.mjs` from your own build/tooling `main()` and point `cloudflare.config.ts` `entrypoint` to `./dist/worker.mjs`:
-
-```blood
-std.sys.write_text("dist/worker.mjs", workers.worker_js("./app.wasm"))?
-// or use `workers.bridge_js()` to build a custom entrypoint
-```
-
-## Setup
-
-Prerequisite: Blood requires Clang 16+ and `lld` (`wasm-ld`) installed on the host for native tests and `wasm32-unknown-unknown` builds.
-
-Set up the toolchain, dependencies, agent skills, and Git hooks with [mise](https://mise.jdx.dev/) 2026.12.0 or later:
+Install [mise](https://mise.jdx.dev/) 2026.12.0 or later, Clang 16+, and `lld` (including `wasm-ld`). From the repository root:
 
 ```sh
 mise trust
 mise bootstrap
+bun run --cwd examples/hello-kv build
+bun run test examples/hello-kv/worker.test.ts
 ```
 
-`mise bootstrap` automatically configures:
+`mise bootstrap` installs the project tools and dependencies, syncs the Blood skill, and installs local Git hooks. The commands above build one Wasm module and run it on local `workerd` via [Vitest](examples/hello-kv/worker.test.ts), without a Cloudflare account.
 
-- **Tools**: `blood` (updated to the latest release on bootstrap), `bun`, `hk`, `arbitre`, and `shellcheck`
-- **Agent skills (`[skills]`)**: Official `blood` skill from `anomalyco/blood` (latest release), auto-synced into `.agents/skills` via `mise skills`
-- **Project setup (`[tasks.bootstrap]`)**: `blood pkg fetch`, `bun install --frozen-lockfile`, and local `hk install --mise` git hooks (skipped when `CI` is set)
+For example, `PUT /namespace/tagged?label=drinks` with body `tea` returns `204`. On a fresh namespace, `GET /namespace?keys=tagged,absent,tagged` preserves the requested order, including the duplicate:
 
-## Test Pyramid & CI
+```json
+[
+  { "value": "tea", "metadata": { "label": "drinks" } },
+  { "value": null, "metadata": null },
+  { "value": "tea", "metadata": { "label": "drinks" } }
+]
+```
+
+For keys containing spaces, non-ASCII characters or punctuation, encode each key separately. For example, `PUT /kv/tea+%20%E9%9B%AA` stores `tea+ 雪`. Read it with `GET /namespace?keys=tea%2B+%E9%9B%AA`. In a path, `+` is literal; in a query, `+` represents a space. Use `%2C` for a comma inside a bulk key. Invalid escapes return `400` without writing.
+
+For an interactive server, the example's `bun run dev` script runs `cf dev` after building. This requires a [compatible development server](https://developers.cloudflare.com/workers/vite-plugin/existing-worker/) in the example project. The checkout includes `cf` and the Vitest plugin, not a standalone dev server.
+
+## Examples and bindings
+
+Each example has a Blood package, a thin `wasm/` entry, `cloudflare.config.ts` for local bindings, and a `worker.test.ts` suite running on `workerd`.
+
+| Example | What to try | Implementation |
+| --- | --- | --- |
+| [hello-kv](examples/hello-kv) | KV text and stream reads, expiration, pagination, metadata and bulk reads; Workers AI JSON, SSE and binary output | [KV routes](examples/hello-kv/src/namespace.blood) · [AI handler](examples/hello-kv/wasm/src/entry.blood) |
+| [http-api](examples/http-api) | `@derive(http.Api)`, streaming HTTP, named caches, TCP/TLS, WebSockets (`/ws`), scheduled events, rate limits, version metadata, Workflows, Analytics and service RPC | [Handlers](examples/http-api/wasm/src/entry.blood) · [Local exports](examples/http-api/worker.ts) |
+| [d1-todos](examples/d1-todos) | Run `POST /init` first. Try `sql.Db` CRUD, insert IDs, atomic writes (`POST /todos/batch`) and sessions (`GET` or `POST /todos/session` with optional `x-d1-bookmark`) | [Schema](examples/d1-todos/src/main.blood) · [D1 handlers](examples/d1-todos/wasm/src/entry.blood) |
+| [queue-fetch](examples/queue-fetch) | Outbound HTTP, `waitUntil`, typed batches (`POST /enqueue/batch`), delivery decisions, backlog metrics and Durable Object fetch/RPC (`/job`) | [Typed operations](examples/queue-fetch/src/typed.blood) · [Queue exports](examples/queue-fetch/wasm/src/entry.blood) |
+| [r2-objects](examples/r2-objects) | Multipart uploads (`POST /multipart/:key`), metadata, conditional and ranged reads, multi-key deletion and Vectorize V2 | [Uploads](examples/r2-objects/src/main.blood) · [R2 routes](examples/r2-objects/src/bucket.blood) · [Vector routes](examples/r2-objects/src/vectorize.blood) |
+
+For `HEAD`, the bridge returns the handler's status and headers without a body. This applies to buffered, forwarded and incremental responses. Check the method in your handler before doing expensive work to produce a body.
+
+The D1 example accepts nonblank titles and integer IDs from 1 to 9,007,199,254,740,991. Invalid items return `400` before the batch runs. For larger identifiers, use a text column and bind strings so JavaScript never rounds the value.
+
+The R2 upload example uses a single PUT for bodies up to 5 MiB, including empty files. Larger bodies use two parts. Use `R2Key.from_path` for URL-encoded names and `R2Key.parse` for keys already decoded from JSON. Both `/objects/` and `/bucket/` address the same keys. `GET /objects?prefix=notes%2F` collects every matching key, while `GET /bucket?prefix=notes%2F` returns one page with metadata and a continuation cursor.
+
+The queue producer reports whether a request exceeded the per-message limit (128,000 bytes), the batch limit (256,000 bytes), or the batch count (1–100). For consumer retries, validate a dynamic delay with `workers.QueueDelay.check(seconds)` before calling `msg.retry(delay)`. Integer literals in the 0–43,200 range still work directly.
+
+**Running on `workerd` does not mean every binding connects to a Cloudflare account.** The tests inject doubles for `TEST_AI`, `INDEX`, `ANALYTICS_SQL` and the external `GREETER` service. The AI example uses test model and gateway IDs. Configure real bindings and replace those IDs before using these routes against live services. For local RPC, try `/loopback` in `http-api`; it uses the exported `Greeter` without a remote service. The [network tests](js/network.test.ts) start local HTTP, TCP and TLS peers.
+
+## Use the SDK in another project
+
+Run this from the consuming Blood package. The core [workers](pkg/workers/package.blood) package has `caps: []`, no external runtime dependencies, and an FFI boundary restricted to `wb_*`.
 
 ```sh
-# L0: Pure Blood unit tests, PBT (`verify.property`), differential tests (`verify.compare`),
-#     ReachTracker coverage, model checking, Temporal liveness (`LeadsTo`), real-store
-#     conformance (`MemKvStore`, `MemR2Store`), and mutation gates (`verify.breaks`).
-blood check
-blood test
+blood pkg add github:hayatosc/workers-blood --branch main --path pkg/workers --allow-ffi
+```
 
-# L1 + L2: JS/ABI contract unit tests + real Cloudflare `workerd` integration tests (Vitest 4)
+Keep `package.lock` under version control to reproduce the resolved revision. Use the same revision for the SDK, any adapters and the JSPI bridge.
+
+For native KV tests, use `provide { std.sys.Clock.Test, workers.Kv.Memory }`. Advance time with `std.sys.Clock.Test.advance(std.time.seconds(60))` rather than sleeping. The memory layer reads the test clock without stepping it and does not require a host clock grant on `workers`.
+
+### Optional adapters
+
+Install only the adapters you need. A package's own capability ceiling must cover the requested capabilities. Before adding an adapter, preview the command with `--dry-run` and review the transitive `Grant` entries Blood reports. Add the grants for **your dependency graph** to the consuming manifest or workspace before running the command without `--dry-run`.
+
+```sh
+# D1: Blood's sql.Db, prepared writes, batches and sessions
+blood pkg add github:hayatosc/workers-blood --branch main --path pkg/d1 --name workers.d1 --caps Clock --allow-ffi
+
+# HTTP: Blood's http.App and @derive(http.Api)
+blood pkg add github:hayatosc/workers-blood --branch main --path pkg/http --name workers.http --caps Clock,Fs,Net,Process,Random,Scheduler
+```
+
+D1 calls the Workers host, so `--allow-ffi` is required on the adapter as well as on `workers`. A consumer that reaches `sql` through `workers.d1` needs `Grant { via: ["workers.d1", "sql"], source: .Blood, caps: [.Clock] }`. The HTTP adapter can also require grants for `http`, `schedule`, `tls` and `tls.io`. The paths in this repository's [workspace](workspace.blood) reflect its own direct dependencies.
+
+### Connect Wasm to the runtime
+
+In the Wasm entry package, declare `ffi: Ffi { symbols: ["wb_*"], common: Link { ld_flags: ["--allow-undefined"] } }`. Keep this link flag out of reusable libraries. See the [hello-kv manifest](examples/hello-kv/wasm/package.blood) and [entry functions](examples/hello-kv/wasm/src/entry.blood).
+
+The SDK embeds the bridge. From a separate build tool with filesystem access, write the entry module next to `dist/app.wasm`:
+
+```blood
+std.sys.write_text("dist/worker.mjs", workers.worker_js("./app.wasm"))?
+```
+
+Point `entrypoint` in `cloudflare.config.ts` at `./dist/worker.mjs`. If you need additional JavaScript exports such as a `DurableObject` or `WorkflowEntrypoint` class, use `workers.bridge_js()` and compose your own entry around `createWorker(wasmModule)`, as in [http-api](examples/http-api/worker.ts).
+
+## Programming model
+
+- **Portable handlers** declare effects such as `needs { workers.Kv, workers.Cache }`. Provide `workers.host.KvHost` and `workers.host.CacheHost` with `workers.host.Host` on Workers. Use the corresponding `Memory` layers in native tests. For `sql.Db`, use `workers.d1.Live` on Workers and `sql.sqlite.Memory` in native tests.
+- **Host-specific APIs** such as `R2Bucket`, `Workflow`, `Ai` and `RpcService` need `workers.host.Host`. A stream, socket, stub or session handle belongs to its invocation. Persist a bookmark or object ID, not the handle.
+- **Ownership and validation**: `ResponseToken`, `QueueMessage<T>` and `R2Multipart` are linear. Every path must consume them. Validate external values with `KvKey.parse`, `R2Key.parse` and refinement types such as `StatusCode` (100–599), `KvTtl` and `QueueDelay`. `Headers` uses `std.SecureMap`; use `Headers.new_with_key` to supply a CSPRNG-generated key.
+
+## Development and verification
+
+Install the OpenSSL CLI for the local TLS tests. The [Blood SDK](pkg/workers/src) and [host bindings](pkg/workers/src/host) share the runtime in [js/worker.ts](js/worker.ts). After changing runtime code, run `bun run gen:bridge` to regenerate `pkg/workers/src/bridge.blood`. Do not edit the generated file by hand.
+
+```sh
+blood check
+blood lint
+blood test
 bun fmt --check
 bun lint --max-warnings=0
 bun check
 bun run build:examples
-bun run test          # or `bun run test:watch`
-
-# Lint & hooks (hk + arbitre)
-hk check --all
+bun run test
 arbitre
+hk check --all
 ```
 
-## Run Examples Locally with Cloudflare CLI (`cf`)
-
-```sh
-cd examples/hello-kv   # or http-api, d1-todos, queue-fetch, r2-objects
-bun run build
-bunx cf dev
-```
+Build the examples before running Vitest: it loads the compiled Wasm modules. Native Blood tests cover properties, differential checks, finite models, memory-layer conformance and mutation checks. Vitest checks the wire protocols, embedded bridge and example Workers. The [bridge test](js/bridge.test.ts) also runs Wasm under the JSPI-capable Node.js version pinned in [mise.toml](mise.toml).

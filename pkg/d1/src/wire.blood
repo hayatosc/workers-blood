@@ -52,6 +52,7 @@ fn push_val(mut buf: std.bytes.Bytes, v: sql.Val) fails { sql.Error } {
             buf.push_u64_le(i.to_u64())
         }
         .Real(f) => {
+            if !std.f64.is_finite(f) { fail .Usage }
             buf.push_byte(3u8)
             buf.push_u64_le(std.f64.to_bits(f))
         }
@@ -80,6 +81,9 @@ fn push_statement(mut buf: std.bytes.Bytes, query_sql: str, params: [sql.Val]) f
     push_str(mut buf, query_sql)
     buf.push_u32_le(params.len().to_u32())
     for i in 0u64..params.len() {
+        if params[i] is .Int(n) {
+            if n < -9_007_199_254_740_991i64 || n > 9_007_199_254_740_991i64 { fail .Usage }
+        }
         push_val(mut buf, params[i])?
     }
 }
@@ -114,6 +118,7 @@ pub fn encode_d1_rows_response(rows: sql.Rows) -> Vec<u8> fails { sql.Error } {
     }
     buf.push_u32_le(rows.items.len().to_u32())
     for rec in rows.items {
+        if rows.columns.is_empty() || rec.vals.len() != rows.columns.len() { fail .Usage }
         for v in rec.vals {
             push_val(mut buf, v)?
         }
@@ -128,6 +133,7 @@ pub fn encode_d1_exec_response(changes: i64) -> Vec<u8> {
     std.bytes.Bytes.into_vec(move buf)
 }
 
+@derive(Copy)
 struct D1Reader {
     pos: u64
 }
@@ -176,9 +182,17 @@ fn read_val(data: [u8], mut r: D1Reader) -> sql.Val fails { sql.Error } requires
     let tag = read_u8(data, mut r)?
     match tag {
         0u8 => .Null,
-        1u8 => .Bool(read_u8(data, mut r)? != 0u8),
+        1u8 => match read_u8(data, mut r)? {
+            0u8 => .Bool(false),
+            1u8 => .Bool(true),
+            _ => fail .Decode,
+        },
         2u8 => .Int(read_u64_le(data, mut r)?.to_i64()),
-        3u8 => .Real(std.f64.from_bits(read_u64_le(data, mut r)?)),
+        3u8 => {
+            let value = std.f64.from_bits(read_u64_le(data, mut r)?)
+            if !std.f64.is_finite(value) { fail .Decode }
+            .Real(value)
+        }
         4u8 => .Text(read_str(data, mut r)?),
         5u8 => .Bytes(read_bytes(data, mut r)?),
         _ => fail .Decode,
@@ -199,19 +213,25 @@ fn read_exec_result(data: [u8], mut r: D1Reader) -> ExecResult fails { sql.Error
     ExecResult { changes, last_insert_id }
 }
 
-fn decode_d1_exec_result(data: [u8]) -> ExecResult fails { sql.Error } {
+fn response_reader(data: [u8]) -> D1Reader fails { sql.Error } ensures { r => r.pos <= data.len() } {
     let r = D1Reader { pos: 0u64 }
     let status = read_u8(data, mut r)?
-    if status != D1_ERR_OK { fail map_d1_error(status) }
+    if status != D1_ERR_OK {
+        if r.pos != data.len() { fail .Decode }
+        fail map_d1_error(status)
+    }
+    r
+}
+
+fn decode_d1_exec_result(data: [u8]) -> ExecResult fails { sql.Error } {
+    let r = response_reader(data)?
     let result = read_exec_result(data, mut r)?
     if r.pos != data.len() { fail .Internal }
     result
 }
 
 fn decode_d1_batch(data: [u8], expected: u64) -> Vec<ExecResult> fails { sql.Error } {
-    let r = D1Reader { pos: 0u64 }
-    let status = read_u8(data, mut r)?
-    if status != D1_ERR_OK { fail map_d1_error(status) }
+    let r = response_reader(data)?
     let count = read_u32_le(data, mut r)?.to_u64()
     if count != expected || count > (data.len() - r.pos) / 2u64 { fail .Internal }
     let results = Vec.with_capacity<ExecResult>(count)
@@ -223,11 +243,7 @@ fn decode_d1_batch(data: [u8], expected: u64) -> Vec<ExecResult> fails { sql.Err
 }
 
 pub fn decode_d1_response(kind: sql.BatchKind, data: [u8]) -> sql.BatchOut fails { sql.Error } {
-    let r = D1Reader { pos: 0u64 }
-    let status = read_u8(data, mut r)?
-    if status != D1_ERR_OK {
-        fail map_d1_error(status)
-    }
+    let r = response_reader(data)?
     match kind {
         .Exec => {
             let changes = read_u64_le(data, mut r)?.to_i64()
@@ -236,11 +252,13 @@ pub fn decode_d1_response(kind: sql.BatchKind, data: [u8]) -> sql.BatchOut fails
         }
         .Query | .Returning => {
             let col_count = read_u32_le(data, mut r)?.to_u64()
+            if col_count + 1u64 > (data.len() - r.pos) / 4u64 { fail .Decode }
             let columns: Vec<str> = Vec.with_capacity<str>(col_count)
             for _c in 0u64..col_count {
                 columns.push(read_str(data, mut r)?)
             }
             let row_count = read_u32_le(data, mut r)?.to_u64()
+            if row_count > 0u64 && (col_count == 0u64 || row_count > (data.len() - r.pos) / col_count) { fail .Decode }
             let items: Vec<sql.Record> = Vec.with_capacity<sql.Record>(row_count)
             for _row in 0u64..row_count {
                 let vals: Vec<sql.Val> = Vec.with_capacity<sql.Val>(col_count)

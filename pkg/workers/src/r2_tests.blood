@@ -15,27 +15,61 @@ test "R2Key enforces Cloudflare 1..=1024 byte bounds" {
     assert (try R2Key.parse(too_long)).is_err()
 }
 
+test "R2Key.from_path decodes once before applying UTF-8 length limits" {
+    assert R2Key.from_path("files%2Fa+b%20%252F")?.as_str() == "files/a+b %2F"
+    assert (try R2Key.from_path("bad%FF")).is_err()
+    let encoded = ""
+    for _i in 0..512 { encoded.push("%C3%A9") }
+    assert R2Key.from_path(encoded)?.as_str().len() == 1024u64
+    encoded.push("!")
+    assert (try R2Key.from_path(encoded)).is_err()
+}
+
+test "failed multipart completion consumes the upload without replacing the object" {
+    provide { R2.Memory } {
+        let key = R2Key.parse("saved")?
+        let initial = R2.put("BUCKET", key, [1u8], R2PutOptions.default())?
+        for case_id in 0..5 {
+            let mp = r2_begin_multipart("BUCKET", key, .None)?
+            let id = mp.upload_id.clone()
+            let (mp, first) = R2Multipart.upload_part(move mp, 1u16, [2u8])?
+            let (mp, last) = R2Multipart.upload_part(move mp, 2u16, [3u8])?
+            let parts: Vec<R2UploadedPart> = match case_id {
+                0 => [],
+                1 => [first.clone(), first],
+                2 => [last, first],
+                3 => [R2UploadedPart { part_number: 1u16, etag: "stale" }],
+                _ => [R2UploadedPart { part_number: 3u16, etag: "missing" }],
+            }
+            let result = try R2Multipart.complete(move mp, parts)
+            assert result.is_err()
+            assert R2.head("BUCKET", key)? == .Some(initial.clone())
+            assert (try R2.abort_multipart("BUCKET", key, id)) == .Err(.UploadNotFound { upload_id: id })
+        }
+    }
+}
+
 test "R2.Memory enforces ETag conditional get/put and multipart lifecycle" {
     provide { R2.Memory } {
         let key = R2Key.parse("notes/a.txt")?
-        let h1 = R2.put("BUCKET", key.clone(), std.bytes.of_str("v1"), R2PutOptions {
+        let h1 = R2.put("BUCKET", key, std.bytes.of_str("v1"), R2PutOptions {
             content_type: .Some("text/plain"),
             only_if: .None,
         })?
         assert h1.size == 2
 
         // Conditional get with matching ETag succeeds; mismatched ETag fails precondition.
-        let got = R2.get("BUCKET", key.clone(), .EtagMatches { etag: h1.etag.clone() })?
+        let got = R2.get("BUCKET", key, .EtagMatches { etag: h1.etag.clone() })?
         assert got.is_some()
-        assert (try R2.get("BUCKET", key.clone(), .EtagMatches { etag: "stale" })).is_err()
-        assert (try R2.get("BUCKET", key.clone(), .EtagDoesNotMatch { etag: h1.etag.clone() })).is_err()
+        assert (try R2.get("BUCKET", key, .EtagMatches { etag: "stale" })).is_err()
+        assert (try R2.get("BUCKET", key, .EtagDoesNotMatch { etag: h1.etag.clone() })).is_err()
 
         // Conditional put updates only when ETag matches.
-        assert (try R2.put("BUCKET", key.clone(), std.bytes.of_str("bad"), R2PutOptions {
+        assert (try R2.put("BUCKET", key, std.bytes.of_str("bad"), R2PutOptions {
             content_type: .None,
             only_if: .EtagMatches { etag: "stale" },
         })).is_err()
-        let h2 = R2.put("BUCKET", key.clone(), std.bytes.of_str("v2!"), R2PutOptions {
+        let h2 = R2.put("BUCKET", key, std.bytes.of_str("v2!"), R2PutOptions {
             content_type: .Some("text/plain"),
             only_if: .EtagMatches { etag: h1.etag.clone() },
         })?
@@ -44,12 +78,12 @@ test "R2.Memory enforces ETag conditional get/put and multipart lifecycle" {
 
         // Linear multipart upload: complete combines ordered parts.
         let mp_key = R2Key.parse("uploads/big.txt")?
-        let mp = r2_begin_multipart("BUCKET", mp_key.clone(), .Some("text/plain"))?
+        let mp = r2_begin_multipart("BUCKET", mp_key, .Some("text/plain"))?
         let (mp, p1) = R2Multipart.upload_part(move mp, 1u16, std.bytes.of_str("hello "))?
         let (mp, p2) = R2Multipart.upload_part(move mp, 2u16, std.bytes.of_str("world"))?
         let mp_head = R2Multipart.complete(move mp, [p1, p2])?
         assert mp_head.size == 11
-        let mp_obj = R2.get("BUCKET", mp_key.clone(), .None)?
+        let mp_obj = R2.get("BUCKET", mp_key, .None)?
         match mp_obj {
             .Some(o) => assert std.text.from_utf8(o.body)? == "hello world",
             .None => assert false,
@@ -57,13 +91,63 @@ test "R2.Memory enforces ETag conditional get/put and multipart lifecycle" {
 
         // Linear multipart abort leaves no object behind.
         let abort_key = R2Key.parse("uploads/cancelled.txt")?
-        let mp_cancel = r2_begin_multipart("BUCKET", abort_key.clone(), .None)?
+        let mp_cancel = r2_begin_multipart("BUCKET", abort_key, .None)?
         let (mp_cancel, _pc) = R2Multipart.upload_part(move mp_cancel, 1u16, std.bytes.of_str("discard"))?
         R2Multipart.abort(move mp_cancel)?
         assert R2.head("BUCKET", abort_key)?.is_none()
 
         let listed = R2.list_prefix("BUCKET", "uploads/")?
         assert listed == ["uploads/big.txt"]
+    }
+}
+
+test "WKR1 requires a complete response and a canonical optional content type" {
+    for status in [R2_RES_OK_EMPTY, R2_RES_NOT_FOUND, R2_RES_ERR_PRECONDITION_FAILED] {
+        let frame = std.bytes.Bytes.new()
+        frame.push_u32_le(R2_ABI_MAGIC)
+        frame.push_byte(status)
+        if status == R2_RES_ERR_PRECONDITION_FAILED { frame.push_u32_le(0u32) }
+        frame.push_byte(1u8)
+        let result = try decode_r2_response(frame.view_of())
+        assert result is .Err(.BadWire { .. })
+    }
+    let head = std.bytes.Bytes.new()
+    head.push_u32_le(R2_ABI_MAGIC)
+    head.push_byte(R2_RES_OK_HEAD)
+    head.push_u32_le(1u32)
+    head.push_str("a")
+    head.push_u64_le(0u64)
+    head.push_u32_le(1u32)
+    head.push_str("e")
+    head.push_byte(2u8)
+    assert (try decode_r2_response(head.view_of())).is_err()
+}
+
+test "WKR1 rejects mismatched object sizes and unusable multipart replies" {
+    let object = std.bytes.Bytes.new()
+    object.push_u32_le(R2_ABI_MAGIC)
+    object.push_byte(R2_RES_OK_OBJECT)
+    r2_write_str(mut object, "key")
+    object.push_u64_le(1u64)
+    r2_write_str(mut object, "etag")
+    object.push_byte(0u8)
+    object.push_u32_le(0u32)
+    assert (try decode_r2_response(object.view_of())) is .Err(.BadWire { .. })
+
+    let upload = std.bytes.Bytes.new()
+    upload.push_u32_le(R2_ABI_MAGIC)
+    upload.push_byte(R2_RES_OK_UPLOAD_ID)
+    r2_write_str(mut upload, "")
+    assert (try decode_r2_response(upload.view_of())) is .Err(.BadWire { .. })
+    for n in [0u16, 1u16, 10000u16, 10001u16] {
+        for etag in ["", "etag"] {
+            let part = std.bytes.Bytes.new()
+            part.push_u32_le(R2_ABI_MAGIC)
+            part.push_byte(R2_RES_OK_PART)
+            part.push_u16_le(n)
+            r2_write_str(mut part, etag)
+            assert (try decode_r2_response(part.view_of())).is_ok() == (n >= 1 && n <= 10000 && !etag.is_empty())
+        }
     }
 }
 
@@ -103,6 +187,7 @@ enum R2Action {
     Delete
 }
 
+@derive(Copy)
 struct R2Model {}
 
 impl verify.Model<R2ModelState, R2Action> for R2Model {

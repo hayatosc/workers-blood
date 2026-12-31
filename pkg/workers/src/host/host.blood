@@ -7,7 +7,7 @@
 ///   -2   : binding missing
 ///   -3   : deadline exceeded
 ///   < -3 : buffer too small; required byte length is `-(ret + 3)`.
-/// `call`, `d1_run`, `r2_call` and `http_fetch` retain oversized results for one `take_result`.
+/// `call`, `env_get`, `d1_run`, `r2_call` and `http_fetch` retain oversized results for one `take_result`.
 ///
 /// Passing `data: [u8]` to `write_response` avoids manual `blood_alloc`/`blood_free`
 /// across the return boundary so the core runtime stays free of `std.Unsafe`.

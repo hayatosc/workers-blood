@@ -15,6 +15,22 @@ test "QueueSendRequest frames mixed payloads and preserves explicit zero versus 
     assert std.text.from_utf8(bytes.slice(4, bytes.len()))? == r#"true{"id":7}"#
 }
 
+test "Queue batches reject zero or over 100 items without framing any bytes" {
+    for count in [0u64, 1u64, 100u64, 101u64] {
+        let messages = Vec.filled<QueueSendRequest>(count, QueueSendRequest.text("x"))
+        let body = std.bytes.Bytes.new()
+        let result = try encode_queue_requests("JOBS", messages, .None, mut body)
+        if count == 0 || count > 100 {
+            let .Err(err) = result else { assert false; return }
+            assert err == .InvalidBatchCount { count }
+            assert body.is_empty()
+        } else {
+            assert result.is_ok()
+            assert body.len() == count
+        }
+    }
+}
+
 test "Queue batch validation counts encoded bytes but not invocation handles" {
     let payload = QueueSendRequest.bytes(Vec.filled<u8>(128000, 0u8))
     let body = std.bytes.Bytes.new()
@@ -22,7 +38,9 @@ test "Queue batch validation counts encoded bytes but not invocation handles" {
     let _ = encode_queue_requests("JOBS", [payload.clone(), payload.clone(), reference], .None, mut body)?
     let oversized = std.bytes.Bytes.new()
     let result = try encode_queue_requests("JOBS", [payload.clone(), payload, QueueSendRequest.text("a")], .None, mut oversized)
-    assert result.is_err()
+    let .Err(err) = result else { assert false; return }
+    assert err == .BatchTooLarge { size: 256001u64 }
+    assert oversized.is_empty()
 }
 
 test "QueueSendRequest rejects oversized items before submitting a batch" {
@@ -32,6 +50,7 @@ test "QueueSendRequest rejects oversized items before submitting a batch" {
     ]
     let body = std.bytes.Bytes.new()
     assert (try encode_queue_requests("JOBS", messages, .None, mut body)).is_err()
+    assert body.is_empty()
 }
 
 @derive(Show)
@@ -111,6 +130,7 @@ fn queue_encoded_frames(samples: Vec<QueueSample>) -> Option<Vec<QueueFrame>> {
 /// Independent per-message representation: no concatenation, JSON encoder,
 /// shared metadata, or host builders in the oracle.
 fn queue_reference_frames(samples: Vec<QueueSample>) -> Option<Vec<QueueFrame>> {
+    if samples.is_empty() { return .None }
     let frames: Vec<QueueFrame> = []
     for sample in samples {
         let (kind, bytes) = match sample.payload {

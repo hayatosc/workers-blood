@@ -8,6 +8,7 @@ import worker from './worker.ts'
 import { upgradeWebSocket } from '../../js/websocket.ts'
 import { describe, expect, it, vi } from 'vitest'
 
+const head = (path: string) => new Request(`https://app${path}`, { method: 'HEAD' })
 const taskRequest = (body: string) => new Request('https://app/task', { method: 'POST', body })
 
 const call = (path: string, init?: RequestInit) =>
@@ -313,7 +314,7 @@ describe('http-api (@derive(http.Api)) Worker on workerd (Vitest)', () => {
       const request = new Request('https://app/service?body=payload', { method })
       const response = await worker.fetch(request, service)
       expect(response.status).toBe(400)
-      expect(await response.text()).toBe('invalid upstream request')
+      expect(await response.text()).toBe(method === 'HEAD' ? '' : 'invalid upstream request')
       expect(fetch).not.toHaveBeenCalled()
       const valid = new Request('https://app/service?body=', { method })
       expect((await worker.fetch(valid, service)).status).toBe(204)
@@ -374,6 +375,25 @@ describe('http-api (@derive(http.Api)) Worker on workerd (Vitest)', () => {
     expect(received).toBe('begin:')
     expect(response.status).toBe(500)
     expect(await response.text()).toContain('upstream error')
+  })
+
+  it('serves HEAD without a body for buffered, incremental and forwarded responses', async () => {
+    const buffered = await worker.fetch(head('/missing'), {})
+    expect(buffered.status).toBe(404)
+    expect(buffered.body).toBeNull()
+    const chunks = await worker.fetch(head('/chunks?length=11'), {})
+    expect(chunks.status).toBe(200)
+    expect(chunks.body).toBeNull()
+    expect(chunks.headers.get('content-type')).toContain('text/plain')
+    const cancel = vi.fn<() => void>()
+    const upstream = new ReadableStream<Uint8Array>({ cancel })
+    const response = await worker.fetch(head('/stream'), {
+      SERVICE: { fetch: () => new Response(upstream, { headers: { etag: 'test' } }) },
+    })
+    expect(response.status).toBe(200)
+    expect(response.headers.get('etag')).toBe('test')
+    expect(response.body).toBeNull()
+    expect(cancel).toHaveBeenCalledOnce()
   })
 
   it('forwards incoming and upstream streams and supports incremental writes', async () => {

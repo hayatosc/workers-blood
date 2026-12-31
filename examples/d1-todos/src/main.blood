@@ -1,5 +1,7 @@
 namespace d1_todos
 
+pub type TodoId = i64 where self > 0i64 && self <= 9_007_199_254_740_991i64
+
 @derive(sql.Row, std.Json, Eq, Show)
 pub struct Todo {
     pub id: i64
@@ -28,13 +30,13 @@ pub fn parse_title(req: workers.Request) -> str fails { workers.Response } {
         std.Malformed { .. } => fail workers.Response.bad_request("invalid utf-8 body"),
         std.json.Bad { .. } => fail workers.Response.bad_request("invalid json body"),
     }
-    if draft.title.is_empty() { fail workers.Response.bad_request("title must not be empty") }
+    if draft.title.trim().is_empty() { fail workers.Response.bad_request("title must not be empty") }
     draft.title
 }
 
 fn parse_todo_id(raw: str) -> i64 fails { std.Malformed } {
     let n = try { std.num.parse_i64(raw)? } catch { _ => fail std.Malformed { at: 0u64 } }
-    if n <= 0i64 { fail std.Malformed { at: 0u64 } }
+    if TodoId.check(n).is_none() { fail std.Malformed { at: 0u64 } }
     n
 }
 

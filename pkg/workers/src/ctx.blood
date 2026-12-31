@@ -55,9 +55,7 @@ pub fn MemCtxLog.pending_count(log: MemCtxLog) -> u64 {
 }
 
 pub fn MemCtxLog.drain(mut log: MemCtxLog) -> Vec<BackgroundTask> {
-    let out: Vec<BackgroundTask> = log.tasks.clone()
-    log.tasks = []
-    out
+    std.mem.take(mut log.tasks)
 }
 
 /// Pure in-memory `ExecutionContext` layer that validates and records tasks for test assertions.

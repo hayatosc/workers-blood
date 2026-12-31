@@ -104,9 +104,11 @@ pub fn decode_queue_results(data: [u8]) -> Vec<QueueDisposition> fails { AbiErro
         let tag = read_u8(data, mut r)?
         let delay_sec = read_u64_le(data, mut r)?
         if tag == QUEUE_DISP_ACK {
+            if delay_sec != 0u64 { fail .BadQueueDelay { delay_sec } }
             out.push(.Acked)
         } else if tag == QUEUE_DISP_RETRY {
-            out.push(.Retried { delay_sec })
+            let .Some(delay) = QueueDelay.check(delay_sec) else { fail .BadQueueDelay { delay_sec } }
+            out.push(.Retried { delay_sec: delay })
         } else {
             fail .BadKind { got: tag }
         }

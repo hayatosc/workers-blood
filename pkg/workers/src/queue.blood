@@ -10,12 +10,15 @@ pub const QUEUE_MAX_DELAY_SEC: u64 = 43200u64
 
 pub const QUEUE_MESSAGE_MAX_BYTES: u64 = 128000u64
 pub const QUEUE_BATCH_MAX_BYTES: u64 = 256000u64
+pub const QUEUE_BATCH_MAX_MESSAGES: u64 = 100u64
 
 pub type QueueDelay = u64 where self <= 43200u64
 
 @derive(Eq, Show)
 pub enum QueueError {
     MessageTooLarge { size: u64 }
+    BatchTooLarge { size: u64 }
+    InvalidBatchCount { count: u64 }
     InvalidDelay { delay_sec: u64 }
     BindingNotFound { binding: str }
     HostFailure { code: i32 }
@@ -30,7 +33,7 @@ pub fn validate_queue_message_len(size: u64) fails { QueueError } ensures { _ =>
 @derive(Copy, Eq, Show)
 pub enum QueueDisposition {
     Acked
-    Retried { delay_sec: u64 }
+    Retried { delay_sec: QueueDelay }
 }
 
 pub linear struct QueueMessage<T> {
@@ -59,7 +62,7 @@ pub fn QueueMessage.implicit<T>(move msg: QueueMessage<T>) -> Option<QueueDispos
     .None
 }
 
-pub fn QueueMessage.retry<T>(move msg: QueueMessage<T>, delay_sec: u64) -> QueueDisposition {
+pub fn QueueMessage.retry<T>(move msg: QueueMessage<T>, delay_sec: QueueDelay) -> QueueDisposition {
     let QueueMessage { id: _, timestamp_ms: _, attempts: _, body: _, _sealed: _ } = msg
     .Retried { delay_sec }
 }

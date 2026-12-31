@@ -180,16 +180,30 @@ function readResponse(bytes: Uint8Array) {
   return { body: nullBody ? null : body, init: { status, statusText, headers } }
 }
 
-export function decodeResponse(bytes: Uint8Array, stream?: ReadableStream<Uint8Array>): Response {
+export function decodeResponse(
+  bytes: Uint8Array,
+  stream?: ReadableStream<Uint8Array>,
+  headOnly = false,
+): Response {
   const { body, init } = readResponse(bytes)
+  if (headOnly) {
+    if (stream) void stream.cancel().catch(() => undefined)
+    return new Response(null, init)
+  }
   if (stream && body?.length !== 0) throw new Error('Unexpected response stream')
   return new Response(stream ?? body, init)
 }
 
 declare const FixedLengthStream: new (length: bigint) => TransformStream<Uint8Array, Uint8Array>
 
-export function startResponse(bytes: Uint8Array) {
+export function startResponse(bytes: Uint8Array, headOnly = false) {
   const { body, init } = readResponse(bytes)
+  if (headOnly) {
+    return {
+      response: new Response(null, init),
+      writer: new WritableStream<Uint8Array>().getWriter(),
+    }
+  }
   if (body?.length !== 0) throw new Error('Unexpected response stream')
   const raw = init.headers.get('content-length')
   const length = raw && /^\+?\d+$/u.test(raw) ? BigInt(raw) : 0n

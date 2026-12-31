@@ -56,6 +56,31 @@ test "workers.http dispatches @derive(http.Api) service via handle_app" {
     }
 }
 
+test "to_http_request preserves the URL authority unless a Host header was supplied" {
+    let req = make_req(.Get, "/hello", "?a=1")
+    req.url = "https://[::1]:8787/hello?a=1"
+    assert to_http_request(req)?.header("host") == .Some("[::1]:8787")
+    req.headers.set("Host", "override.example")
+    assert to_http_request(req)?.header("host") == .Some("override.example")
+    assert to_http_request(make_req(.Get, "/", ""))?.header("host") == .Some("example.com")
+}
+
+test "to_http_request frames the decoded body by its byte length" {
+    let req = make_req(.Post, "/", "")
+    req.body = std.bytes.of_str("a♥")
+    req.headers.set("Content-Length", "1")
+    let first = to_http_request(req)?
+    assert std.text.from_utf8_slice(first.body_bytes())? == "a♥"
+    assert first.header("content-length") == .Some("4")
+    req.headers.set("Transfer-Encoding", "chunked")
+    let second = to_http_request(req)?
+    assert second.header("transfer-encoding").is_none()
+    assert second.header("content-length") == .Some("4")
+    assert std.text.from_utf8_slice(second.body_bytes())? == "a♥"
+    req.body = []
+    assert to_http_request(req)?.header("content-length") == .Some("0")
+}
+
 test "to_http_request rejects CRLF injection in headers" {
     let headers = workers.Headers.new()
     headers.set("x-evil", "ok\r\nInjected: yes")

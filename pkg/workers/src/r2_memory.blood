@@ -186,6 +186,7 @@ pub fn MemR2Store.complete_multipart(mut st: MemR2Store, binding: str, key: R2Ke
         .Some(existing) => existing,
         .None => fail .UploadNotFound { upload_id: upload_id.clone() },
     }
+    validate_multipart_parts(parts.view_of())?
     let combined: Vec<u8> = []
     for part in parts {
         let stored = match u.parts.lookup(part.part_number) {

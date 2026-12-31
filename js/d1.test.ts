@@ -257,6 +257,22 @@ describe('WKD1 D1 wire contract', () => {
     )
   })
 
+  it.each([D1_KIND_EXEC, D1_KIND_EXEC_RESULT])(
+    'does not turn a resolved D1 write failure into a success for kind %i',
+    async (kind) => {
+      const failure = {
+        success: false,
+        error: 'UNIQUE constraint failed: todos.id',
+        meta: { changes: 1 },
+      }
+      const db = mockD1(failure)
+      const out = await runD1(db, buildD1Request(kind, 'INSERT INTO todos VALUES (1)'))
+      expect(out).toEqual(new Uint8Array([D1_ERR_UNIQUE]))
+      expect(db.stmt.run).toHaveBeenCalledOnce()
+      expect(db.stmt.raw).not.toHaveBeenCalled()
+    },
+  )
+
   it('reports a failed metadata execution without retrying', async () => {
     const db = mockD1()
     db.stmt.run.mockRejectedValue(new Error('UNIQUE constraint failed: t.id'))
@@ -358,6 +374,40 @@ describe('WKD1 D1 wire contract', () => {
         [0, 'x', null, bytes],
       ]),
     )
+  })
+
+  it('rejects malformed raw results instead of filling missing fields or coercing values', async () => {
+    const cases: unknown[][][] = [
+      [[], []],
+      [[1], ['value']],
+      [['a', 'b'], ['missing']],
+      [['a'], [1, 2]],
+      [['a'], [undefined]],
+      [['a'], [{}]],
+      [['a'], [[256]]],
+      [['a'], [[1.5]]],
+      [['a'], [2n ** 63n]],
+      [['a'], [Number.NaN]],
+    ]
+    const req = buildD1Request(D1_KIND_RETURNING, 'INSERT INTO t DEFAULT VALUES RETURNING a')
+    await Promise.all(
+      cases.map(async (rows) => {
+        const db = mockD1({}, rows)
+        expect(await runD1(db, req)).toEqual(new Uint8Array([D1_ERR_INTERNAL]))
+        expect(db.stmt.raw).toHaveBeenCalledOnce()
+        expect(db.stmt.run).not.toHaveBeenCalled()
+      }),
+    )
+  })
+
+  it('rejects non-finite parameters before preparing the statement', async () => {
+    const db = mockD1()
+    const param = new Uint8Array(9)
+    param[0] = 3
+    new DataView(param.buffer).setFloat64(1, Number.POSITIVE_INFINITY, true)
+    const out = await runD1(db, buildD1Request(D1_KIND_QUERY, 'SELECT ?', [param]))
+    expect(out).toEqual(new Uint8Array([D1_ERR_USAGE]))
+    expect(db.prepare).not.toHaveBeenCalled()
   })
 
   it('distinguishes empty raw output from column names with no rows', async () => {

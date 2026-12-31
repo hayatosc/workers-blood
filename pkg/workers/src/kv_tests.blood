@@ -17,11 +17,25 @@ test "KvKey validates Cloudflare constraints" {
     assert (try KvKey.parse(too_long)).is_err()
 }
 
-test "KvTtl enforces 60 second minimum" {
+test "KvKey.from_path decodes once and checks length in decoded UTF-8 bytes" {
+    assert KvKey.from_path("a+b%20%252F")?.as_str() == "a+b %2F"
+    for bad in ["%2e", ".%2E", "%FF", "%", "%xy"] {
+        assert (try KvKey.from_path(bad)).is_err()
+    }
+    let raw = ""
+    for _i in 0..256 { raw.push("%C3%A9") }
+    assert KvKey.from_path(raw)?.as_str().len() == 512u64
+    raw.push("a")
+    assert (try KvKey.from_path(raw)).is_err()
+}
+
+test "KvTtl enforces the minimum and JS safe integer ceiling" {
     assert KvTtl.check(0u64).is_none()
     assert KvTtl.check(59u64).is_none()
     assert KvTtl.check(60u64).is_some()
     assert KvTtl.check(3600u64).is_some()
+    assert KvTtl.check(9_007_199_254_740_991u64).is_some()
+    assert KvTtl.check(9_007_199_254_740_992u64).is_none()
 }
 
 test "validate_kv_value_len enforces 25 MiB Cloudflare limit" {
@@ -85,6 +99,7 @@ enum KvLaw {
     ClockTick
 }
 
+@derive(Copy)
 struct KvModel {
     // When true, Tick fails to expire TTL entries (planted bug for mutation gate).
     bug_skip_expiry: bool = false
@@ -313,6 +328,33 @@ test "KvNamespace shares memory state, expires absolute timestamps and pages sor
     }
 }
 
+test "Kv.Memory reads do not advance the simulated clock or expire a key early" {
+    provide { std.sys.Clock.Test, Kv.Memory } {
+        let key = KvKey.parse("deadline")?
+        std.sys.Clock.Test.set_step(std.time.seconds(60))
+        kv_put_text("KV", key, "value", KvTtl.check(60u64))?
+        assert kv_get_text("KV", key)? == .Some("value")
+        assert Kv.list_prefix("KV", "")? == ["deadline"]
+        assert std.sys.Clock.Test.reading() == 0u64
+        std.sys.Clock.Test.advance(std.time.seconds(60))
+        assert kv_get_text("KV", key)?.is_none()
+    }
+}
+
+test "KvNamespace validates cache TTL even on misses and rejects unsafe writes atomically" {
+    provide { std.sys.Clock.Test, Kv.Memory } {
+        let key = KvKey.parse("key")?
+        for ttl in [1u64, 29u64, 9_007_199_254_740_992u64, std.u64.MAX] {
+            assert (try KvNamespace.get_with_options("KV", key, .{ cache_ttl: ttl })) == .Err(.InvalidTtl { ttl })
+        }
+        kv_put_text("KV", key, "original", .None)?
+        assert (try kv_put_text_with_options("KV", key, "new", .{ expiration: std.u64.MAX })) == .Err(.InvalidTtl { ttl: std.u64.MAX })
+        for ttl in [0u64, 30u64, 9_007_199_254_740_991u64] {
+            assert kv_get_text_with_options("KV", key, .{ cache_ttl: ttl })? == .Some("original")
+        }
+    }
+}
+
 test "KvNamespace rejects short absolute expiration and malformed text" {
     provide { std.sys.Clock.Test, Kv.Memory } {
         let key = KvKey.parse("key")?
@@ -403,6 +445,16 @@ test "KV pagination matches independent ordered live-key slices for every page" 
         kv_store_pages,
         kv_reference_pages,
     )
+}
+
+test "long KV deadlines retain exact Unix seconds beyond the nanosecond counter" {
+    let store = MemKvStore.new()
+    let key = KvKey.parse("item")?
+    let deadline = 9_007_199_254_740_991u64
+    store.put_with_options("KV", key, [1u8], .{ expiration: deadline }, 0u64)?
+    assert store.list("KV", .{}, std.u64.MAX).keys == [KvListKey { name: "item", expiration: deadline }]
+    store.put("KV", key, [2u8], KvTtl.check(60u64), std.u64.MAX - 1u64)?
+    assert store.get("KV", key, std.u64.MAX) == .Some([2u8])
 }
 
 test "KV read and pagination order agree at the exact nanosecond TTL boundary" {

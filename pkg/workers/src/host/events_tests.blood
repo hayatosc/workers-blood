@@ -30,7 +30,7 @@ test "host result lengths separate inline data, retained data and errors" {
     assert (try result_size(-4100, 4096)) == .Ok(4097u64)
 }
 
-@derive(std.Json, Eq)
+@derive(std.Json, Copy, Eq)
 struct TaskHandles {
     value: JsValue
     stream: Option<BodyStream>

@@ -49,10 +49,24 @@ test "kv_bulk_args keeps repeated validated keys and cache TTL up to 100 keys" {
     assert false
 }
 
-test "kv_cache_ttl accepts the platform default or 30 through Number.MAX_SAFE_INTEGER" {
-    assert kv_cache_ttl(0u64)? == 0u64
-    assert (try kv_cache_ttl(29u64)).is_err()
-    assert kv_cache_ttl(30u64)? == 30u64
-    assert kv_cache_ttl(9_007_199_254_740_991u64)? == 9_007_199_254_740_991u64
-    assert (try kv_cache_ttl(9_007_199_254_740_992u64)).is_err()
+test "single and bulk KV reads enforce the same cache TTL range" {
+    let key = workers.KvKey.parse("key")?
+    let keys: Vec<workers.KvKey> = [key.clone()]
+    for ttl in [0u64, 30u64, 9_007_199_254_740_991u64] {
+        let opts = workers.KvGetOptions { cache_ttl: ttl }
+        assert kv_get_args("KV", key, opts)?.cache_ttl == ttl
+        assert kv_bulk_args("KV", keys, opts)?.cache_ttl == ttl
+    }
+    for ttl in [1u64, 29u64, 9_007_199_254_740_992u64] {
+        let opts = workers.KvGetOptions { cache_ttl: ttl }
+        assert (try kv_get_args("KV", key, opts)).is_err()
+        let rejected = try {
+            let _ = kv_bulk_args("KV", keys, opts)?
+            false
+        } catch {
+            workers.KvError.InvalidTtl { ttl: invalid } => invalid == ttl,
+            _ => { assert false; return },
+        }
+        assert rejected
+    }
 }

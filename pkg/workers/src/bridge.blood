@@ -160,14 +160,27 @@ function readResponse(bytes) {
   const nullBody = status === 204 || status === 205 || status === 304;
   return { body: nullBody ? null : body, init: { status, statusText, headers } };
 }
-function decodeResponse(bytes, stream) {
+function decodeResponse(bytes, stream, headOnly = false) {
   const { body, init } = readResponse(bytes);
+  if (headOnly) {
+    if (stream)
+      stream.cancel().catch(() => {
+        return;
+      });
+    return new Response(null, init);
+  }
   if (stream && body?.length !== 0)
     throw new Error("Unexpected response stream");
   return new Response(stream ?? body, init);
 }
-function startResponse(bytes) {
+function startResponse(bytes, headOnly = false) {
   const { body, init } = readResponse(bytes);
+  if (headOnly) {
+    return {
+      response: new Response(null, init),
+      writer: new WritableStream().getWriter()
+    };
+  }
   if (body?.length !== 0)
     throw new Error("Unexpected response stream");
   const raw = init.headers.get("content-length");
@@ -244,10 +257,10 @@ function isRecord(value) {
 class MissingBinding extends Error {
 }
 function binding(env, name) {
-  if (typeof name !== "string" || !Object.hasOwn(env, name) || env[name] === undefined) {
+  const value = typeof name === "string" && Object.hasOwn(env, name) ? env[name] : undefined;
+  if (value === undefined)
     throw new MissingBinding("Binding not found");
-  }
-  return env[name];
+  return value;
 }
 
 class Streams {
@@ -270,17 +283,24 @@ class Streams {
   take(id) {
     const source = this.get(id);
     this.sources.delete(id);
-    if (!source.reader && !source.ended)
+    if (source.ended)
+      return new ReadableStream({ start: (c) => c.close() });
+    const reader = source.reader;
+    if (!reader)
       return source.stream;
-    const reader = source.reader ?? source.stream.getReader();
     return new ReadableStream({
       async pull(controller) {
-        const chunk = await reader.read();
-        if (chunk.done) {
+        try {
+          const chunk = await reader.read();
+          if (chunk.done) {
+            reader.releaseLock();
+            controller.close();
+          } else
+            controller.enqueue(chunk.value);
+        } catch (error) {
           reader.releaseLock();
-          controller.close();
-        } else
-          controller.enqueue(chunk.value);
+          throw error;
+        }
       },
       async cancel(reason) {
         try {
@@ -307,14 +327,20 @@ class Streams {
         if (source.ended)
           return new Uint8Array;
         const reader = source.reader ??= source.stream.getReader();
-        const chunk = await reader.read();
-        if (chunk.done) {
+        try {
+          const chunk = await reader.read();
+          if (chunk.done) {
+            reader.releaseLock();
+            source.reader = undefined;
+            source.ended = true;
+            return new Uint8Array;
+          }
+          return chunk.value.length ? chunk.value : this.run(op, id);
+        } catch (error) {
+          this.sources.delete(id);
           reader.releaseLock();
-          source.reader = undefined;
-          source.ended = true;
-          return new Uint8Array;
+          throw error;
         }
-        return chunk.value.length ? chunk.value : this.run(op, id);
       }
       default:
         throw new Error("Unknown stream operation");
@@ -796,6 +822,9 @@ async function runKvCall(op, args, body, ctx) {
       const expirationTtl = numberOption(args.expiration_ttl, "expirationTtl");
       if (expirationTtl && expirationTtl < 60)
         throw new TypeError("Invalid KV expirationTtl");
+      if (expiration && !expirationTtl && expiration < Math.floor(Date.now() / 1000) + 60) {
+        return json(false);
+      }
       await ns.put(key, body, {
         ...metadataOptions(args.metadata_json),
         ...expiration && { expiration },
@@ -1409,8 +1438,13 @@ class WireWriter2 {
     this.pos += 4;
   }
   writeI64(v) {
+    if (typeof v === "number" && !Number.isSafeInteger(v))
+      throw new RangeError("Unsafe D1 integer");
+    const integer = BigInt(v);
+    if (BigInt.asIntN(64, integer) !== integer)
+      throw new RangeError("D1 integer outside i64 range");
     this.ensure(8);
-    this.view.setBigInt64(this.pos, BigInt(v), true);
+    this.view.setBigInt64(this.pos, integer, true);
     this.pos += 8;
   }
   writeF64(v) {
@@ -1526,7 +1560,10 @@ function readStatement(r) {
       }
       params.push(Number(bi));
     } else if (tag === 3) {
-      params.push(r.readF64());
+      const value = r.readF64();
+      if (!Number.isFinite(value))
+        throw new Error("WKD1 non-finite parameter");
+      params.push(value);
     } else if (tag === 4) {
       params.push(r.readStr());
     } else if (tag === 5) {
@@ -1569,7 +1606,7 @@ function encodeD1Error(code) {
 function encodeD1ExecOk(changes) {
   const w = new WireWriter2(16);
   w.writeU8(D1_ERR_OK);
-  w.writeI64(BigInt(changes ?? 0));
+  w.writeI64(changes ?? 0);
   return w.finish();
 }
 function writeExecResult(w, meta) {
@@ -1589,17 +1626,23 @@ function encodeD1ExecResult(meta) {
   return w.finish();
 }
 function encodeD1RowsOk(columns, rows) {
+  if (!Array.isArray(columns) || !columns.length && rows.length) {
+    throw new TypeError("Invalid D1 columns");
+  }
   const w = new WireWriter2(256);
   w.writeU8(D1_ERR_OK);
   w.writeU32(columns.length);
   for (const col of columns) {
-    w.writeStr(String(col));
+    if (typeof col !== "string")
+      throw new TypeError("Invalid D1 column name");
+    w.writeStr(col);
   }
   w.writeU32(rows.length);
   for (const row of rows) {
-    for (let c = 0;c < columns.length; c++) {
-      const val = row[c];
-      if (val === null || val === undefined) {
+    if (!Array.isArray(row) || row.length !== columns.length)
+      throw new TypeError("Invalid D1 row");
+    for (const val of row) {
+      if (val === null) {
         w.writeU8(0);
       } else if (typeof val === "boolean") {
         w.writeU8(1);
@@ -1608,7 +1651,9 @@ function encodeD1RowsOk(columns, rows) {
         w.writeU8(2);
         w.writeI64(val);
       } else if (typeof val === "number") {
-        if (Number.isInteger(val) && Number.isSafeInteger(val)) {
+        if (!Number.isFinite(val))
+          throw new TypeError("Non-finite D1 column");
+        if (Number.isSafeInteger(val)) {
           w.writeU8(2);
           w.writeI64(val);
         } else {
@@ -1625,15 +1670,26 @@ function encodeD1RowsOk(columns, rows) {
         w.writeU8(5);
         w.writeBytes(new Uint8Array(val));
       } else if (Array.isArray(val)) {
+        for (const byte of val) {
+          if (!Number.isInteger(byte) || byte < 0 || byte > 255)
+            throw new TypeError("Invalid D1 BLOB");
+        }
         w.writeU8(5);
         w.writeBytes(new Uint8Array(val));
       } else {
-        w.writeU8(4);
-        w.writeStr(JSON.stringify(val));
+        throw new TypeError("Unsupported D1 column type");
       }
     }
   }
   return w.finish();
+}
+function writeFailure(result, requireSuccess) {
+  if (!isRecord(result))
+    return D1_ERR_INTERNAL;
+  if (result.error || (requireSuccess || ("success" in result)) && result.success !== true) {
+    return classifyD1Error(result.error);
+  }
+  return;
 }
 function prepare(db, { sql, params }) {
   const stmt = db.prepare(sql);
@@ -1659,8 +1715,9 @@ async function runD1(db, reqBytes) {
       w.writeU8(D1_ERR_OK);
       w.writeU32(results.length);
       for (const result of results) {
-        if (!result?.success)
-          return encodeD1Error(classifyD1Error(result?.error));
+        const failure = writeFailure(result, true);
+        if (failure !== undefined)
+          return encodeD1Error(failure);
         writeExecResult(w, result.meta);
       }
       return w.finish();
@@ -1668,12 +1725,16 @@ async function runD1(db, reqBytes) {
     const stmt = prepare(db, decoded);
     if (decoded.kind === D1_KIND_EXEC || decoded.kind === D1_KIND_EXEC_RESULT) {
       const res = await stmt.run();
-      return decoded.kind === D1_KIND_EXEC_RESULT ? encodeD1ExecResult(res?.meta) : encodeD1ExecOk(res?.meta?.changes ?? 0);
+      const failure = writeFailure(res, false);
+      if (failure !== undefined)
+        return encodeD1Error(failure);
+      return decoded.kind === D1_KIND_EXEC_RESULT ? encodeD1ExecResult(res.meta) : encodeD1ExecOk(res.meta?.changes);
     }
     const raw = await stmt.raw({ columnNames: true });
-    if (!Array.isArray(raw) || raw.length === 0) {
+    if (!Array.isArray(raw))
+      return encodeD1Error(D1_ERR_INTERNAL);
+    if (raw.length === 0)
       return encodeD1RowsOk([], []);
-    }
     const columns = raw[0];
     const rows = raw.slice(1);
     return encodeD1RowsOk(columns, rows);
@@ -1827,9 +1888,11 @@ function decodeQueueResults(bytes) {
     const tag = r.readU8();
     const delaySec = r.readU64();
     if (tag === QUEUE_DISP_ACK) {
+      if (delaySec !== 0)
+        throw new Error("invalid queue delay on acknowledgement");
       out.push({ kind: "ack" });
     } else if (tag === QUEUE_DISP_RETRY) {
-      out.push({ kind: "retry", delaySeconds: delaySec });
+      out.push({ kind: "retry", delaySeconds: checkedDelay(delaySec) });
     } else {
       throw new Error(`WKQ1 bad disposition tag: ${tag}`);
     }
@@ -1843,6 +1906,10 @@ function applyQueueDispositions(batch, dispositions) {
   if (dispositions.length !== batch.messages.length) {
     throw new Error(`queue disposition count mismatch: got ${dispositions.length}, expected ${batch.messages.length}`);
   }
+  for (const disp of dispositions) {
+    if (disp.kind === "retry")
+      checkedDelay(disp.delaySeconds);
+  }
   for (let i = 0;i < batch.messages.length; i++) {
     const msg = batch.messages[i];
     const disp = dispositions[i];
@@ -1853,13 +1920,16 @@ function applyQueueDispositions(batch, dispositions) {
     }
   }
 }
-function delayOptions(seconds) {
-  if (seconds === null || seconds === undefined)
-    return {};
+function checkedDelay(seconds) {
   if (typeof seconds !== "number" || !Number.isInteger(seconds) || seconds < 0 || seconds > 43200) {
     throw new Error("invalid queue delay");
   }
-  return { delaySeconds: seconds };
+  return seconds;
+}
+function delayOptions(seconds) {
+  if (seconds === null || seconds === undefined)
+    return {};
+  return { delaySeconds: checkedDelay(seconds) };
 }
 function sendBody(contentType, bytes, ctx) {
   switch (contentType) {
@@ -2151,7 +2221,12 @@ class WireReader4 {
     return decodeWireText(this.readBytes());
   }
   readOptStr() {
-    return this.readU8() === 1 ? this.readStr() : null;
+    const tag = this.readU8();
+    if (tag === 0)
+      return null;
+    if (tag !== 1)
+      throw new Error("Invalid WKR1 optional string tag");
+    return this.readStr();
   }
   readCondition() {
     const tag = this.readU8();
@@ -2196,6 +2271,12 @@ function decodeR2Request(bytes) {
   const magic = r.readU32();
   if (magic !== R2_ABI_MAGIC)
     throw new Error(`WKR1 bad magic: 0x${magic.toString(16)}`);
+  const request = readR2Request(r);
+  if (r.pos !== bytes.byteLength)
+    throw new Error("Trailing WKR1 bytes");
+  return request;
+}
+function readR2Request(r) {
   const op = r.readU8();
   switch (op) {
     case R2_OP_GET:
@@ -2239,6 +2320,28 @@ function decodeR2Request(bytes) {
     default:
       throw new Error(`WKR1 unknown op: ${op}`);
   }
+}
+async function listKeys(list, prefix) {
+  const keys = [];
+  const seen = new Set;
+  const readPage = async (cursor) => {
+    const page = await list({ ...prefix && { prefix }, ...cursor && { cursor } });
+    if (!Array.isArray(page.objects) || typeof page.truncated !== "boolean") {
+      throw new TypeError("Invalid R2 list response");
+    }
+    for (const object of page.objects)
+      keys.push(objectKey(object.key));
+    if (!page.truncated)
+      return;
+    const next = page.cursor;
+    if (typeof next !== "string" || !next || seen.has(next)) {
+      throw new TypeError("Missing or repeated R2 list cursor");
+    }
+    seen.add(next);
+    return readPage(next);
+  };
+  await readPage();
+  return keys;
 }
 async function runR2(bucket, reqBytes) {
   let req;
@@ -2301,8 +2404,7 @@ async function runR2(bucket, reqBytes) {
       case R2_OP_LIST: {
         if (!bucket.list)
           return encodeR2Error(R2_RES_ERR_HOST, "bucket.list unavailable");
-        const listed = await bucket.list(req.prefix ? { prefix: req.prefix } : undefined);
-        const keys = (listed?.objects ?? []).map((o) => o.key);
+        const keys = await listKeys(bucket.list.bind(bucket), req.prefix);
         const w = responseHeader(R2_RES_OK_KEYS);
         w.writeU32(keys.length);
         for (const k of keys)
@@ -3041,7 +3143,7 @@ function createImports(wasmModule, invocation, ctx, background, producer, getExp
       case "response.start": {
         if (!invocation.publish || invocation.writer)
           throw new Error("Invalid stream start");
-        const { response, writer } = startResponse(body);
+        const { response, writer } = startResponse(body, invocation.request?.method === "HEAD");
         invocation.writer = writer;
         invocation.publish(response);
         break;
@@ -3113,7 +3215,7 @@ function createImports(wasmModule, invocation, ctx, background, producer, getExp
         const val = env ? env[key] : undefined;
         if (typeof val !== "string")
           return -1;
-        return writeOut(exports, outPtr, outLen, encoder10.encode(val));
+        return sendResult(outPtr, outLen, encoder10.encode(val));
       },
       wb_kv_get: suspending(async (nsPtr, nsLen, keyPtr, keyLen, outPtr, outLen) => {
         const exports = requireExports(getExports);
@@ -3310,7 +3412,9 @@ function createWorker(wasmModule) {
         reqBytes = await encodeRequest(request, streaming);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        return new Response(`failed to encode request: ${msg}`, { status: 400 });
+        return new Response(request.method === "HEAD" ? null : `failed to encode request: ${msg}`, {
+          status: 400
+        });
       }
       const invocation = new Invocation(env);
       invocation.request = request;
@@ -3327,10 +3431,14 @@ function createWorker(wasmModule) {
           } else if (invocation.writer)
             await invocation.writer.close();
           else if (capturedResponse)
-            result.resolve(decodeResponse(capturedResponse, invocation.responseBody));
+            result.resolve(decodeResponse(capturedResponse, invocation.responseBody, request.method === "HEAD"));
           else
             throw new Error("worker returned no response");
         } catch (err) {
+          if (invocation.responseBody)
+            invocation.responseBody.cancel(err).catch(() => {
+              return;
+            });
           if (invocation.writer)
             await invocation.writer.abort(err).catch(() => {
               return;
@@ -3339,7 +3447,7 @@ function createWorker(wasmModule) {
             result.reject(err);
           else {
             console.error(err);
-            result.resolve(new Response(err instanceof Error ? err.message : String(err), { status: 500 }));
+            result.resolve(new Response(request.method === "HEAD" ? null : err instanceof Error ? err.message : String(err), { status: 500 }));
           }
         }
       }

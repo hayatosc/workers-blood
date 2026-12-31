@@ -130,6 +130,39 @@ test "WKD1 empty rows preserve all supplied column names" {
     assert decode_d1_response(.Returning, raw.view_of())? == .Rows { rows: empty }
 }
 
+test "WKD1 requires rectangular rows and canonical boolean and error frames" {
+    let ragged = sql.Rows { columns: ["a"], items: [sql.Record { vals: [] }, sql.Record { vals: [.Null, .Null] }] }
+    assert (try encode_d1_rows_response(ragged)).err() == .Some(sql.Error.Usage)
+    let no_columns = sql.Rows { columns: [], items: [sql.Record { vals: [] }] }
+    assert (try encode_d1_rows_response(no_columns)).err() == .Some(sql.Error.Usage)
+    let bool_frame: [u8; 15] = [0u8, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 2]
+    assert (try decode_d1_response(.Query, bool_frame)).err() == .Some(sql.Error.Decode)
+    let invalid: [u8; 2] = [D1_ERR_UNIQUE, 0u8]
+    assert (try decode_d1_response(.Exec, invalid)).err() == .Some(sql.Error.Decode)
+    assert (try decode_d1_exec_result(invalid)).err() == .Some(sql.Error.Decode)
+    assert (try decode_d1_batch(invalid, 1u64)).err() == .Some(sql.Error.Decode)
+}
+
+test "WKD1 rejects impossible row dimensions before allocating records" {
+    let no_columns: [u8; 9] = [0u8, 0, 0, 0, 0, 1, 0, 0, 0]
+    assert (try decode_d1_response(.Returning, no_columns)).err() == .Some(sql.Error.Decode)
+    let short_columns: [u8; 9] = [0u8, 3, 0, 0, 0, 0, 0, 0, 0]
+    assert (try decode_d1_response(.Query, short_columns)).err() == .Some(sql.Error.Decode)
+    let short_rows: [u8; 14] = [0u8, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0]
+    assert (try decode_d1_response(.Query, short_rows)).err() == .Some(sql.Error.Decode)
+}
+
+test "WKD1 bind values stay inside D1 number precision" {
+    for n in [-9_007_199_254_740_991i64, 9_007_199_254_740_991i64] {
+        assert (try encode_d1_request(.Query, "SELECT ?", [.Int(n)])).is_ok()
+    }
+    for n in [std.i64.MIN, -9_007_199_254_740_992i64, 9_007_199_254_740_992i64, std.i64.MAX] {
+        assert (try encode_d1_request(.Query, "SELECT ?", [.Int(n)])).err() == .Some(sql.Error.Usage)
+    }
+    let infinity = std.f64.from_bits(0x7ff0_0000_0000_0000u64)
+    assert (try encode_d1_request(.Exec, "INSERT INTO t VALUES (?)", [.Real(infinity)])).err() == .Some(sql.Error.Usage)
+}
+
 test "WKD1 rejects malformed frames" {
     let empty: [u8; 0] = []
     assert (try decode_d1_response(.Exec, empty)).is_err()
@@ -160,6 +193,8 @@ test "WKD1 batch builds separate SQLite statements and rejects invalid arguments
 
     let ext = sql.ext(.Postgres, 1u32, false, [])
     assert (try encode_d1_batch([sql"DELETE FROM t", sql"INSERT INTO t VALUES($ext)"])).err() == .Some(sql.Error.Usage)
+    let unsafe_id = 9_007_199_254_740_992i64
+    assert (try encode_d1_batch([sql"DELETE FROM t", sql"INSERT INTO t VALUES($unsafe_id)"])).err() == .Some(sql.Error.Usage)
     assert (try encode_d1_batch([])).err() == .Some(sql.Error.Usage)
 }
 

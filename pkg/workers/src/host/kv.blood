@@ -31,16 +31,14 @@ fn kv_call<T: std.Json>(binding: str, op: str, args: str, body: Vec<u8>) -> T ne
 
 fn kv_ack(op: str, args: KvKeyArgs, body: Vec<u8>) needs { Host } fails { workers.KvError } {
     let ok = kv_call<bool>(args.binding, op, std.json.encode(args), body)?
-    if !ok { fail .HostFailure { code: -4 } }
-}
-
-fn kv_cache_ttl(ttl: u64) -> u64 fails { workers.KvError } {
-    if (ttl != 0u64 && ttl < 30u64) || ttl > 9_007_199_254_740_991u64 { fail .InvalidTtl { ttl } }
-    ttl
+    if !ok {
+        if args.expiration != 0u64 { fail .InvalidTtl { ttl: args.expiration } }
+        fail .HostFailure { code: -4 }
+    }
 }
 
 fn kv_get_args(binding: str, key: workers.KvKey, opts: workers.KvGetOptions) -> KvKeyArgs fails { workers.KvError } {
-    KvKeyArgs { binding: binding.clone(), key: key.as_str(), cache_ttl: kv_cache_ttl(opts.cache_ttl)? }
+    KvKeyArgs { binding: binding.clone(), key: key.as_str(), cache_ttl: opts.checked_cache_ttl()? }
 }
 
 pub fn kv_get_string(binding: str, key: workers.KvKey, opts: workers.KvGetOptions = workers.KvGetOptions {}) -> Option<str> needs { Host } fails { workers.KvError } {
@@ -70,16 +68,18 @@ fn kv_get_bytes(binding: str, key: workers.KvKey, opts: workers.KvGetOptions) ->
 
 fn kv_put_bytes(binding: str, key: workers.KvKey, value: Vec<u8>, opts: workers.KvPutOptions, metadata_json: Option<str> = .None) needs { Host } fails { workers.KvError } {
     workers.validate_kv_value_len(value.len())?
+    let expiration = opts.checked_expiration()?
     let ttl: u64 = match opts.expiration_ttl {
         .Some(t) => t,
         .None => 0u64,
     }
-    let args = KvKeyArgs { binding: binding.clone(), key: key.as_str(), expiration: opts.expiration, expiration_ttl: ttl, metadata_json: metadata_json.clone() }
+    let args = KvKeyArgs { binding: binding.clone(), key: key.as_str(), expiration, expiration_ttl: ttl, metadata_json: metadata_json.clone() }
     kv_ack("kv.put", args, value)?
 }
 
 /// KV requires a known content length. Buffer the reader up to the KV size limit.
 pub fn kv_put_reader(binding: str, key: workers.KvKey, stream: BodyStream, opts: workers.KvPutOptions) needs { Host } fails { workers.KvError } {
+    let _ = opts.checked_expiration()?
     kv_put_bytes(binding, key, kv_read_all(stream)?, opts)?
 }
 

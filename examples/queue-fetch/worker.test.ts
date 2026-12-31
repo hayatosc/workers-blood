@@ -187,14 +187,16 @@ describe('queue-fetch Worker on real workerd (Vitest)', () => {
 
   it('rejects oversized single and aggregate payloads before submitting to the platform', async () => {
     const single = new Request('https://app/enqueue', { method: 'POST', body: 'a'.repeat(128001) })
-    expect((await worker.fetch(single, {})).status).toBe(400)
+    const oversized = await worker.fetch(single, {})
+    expect(oversized.status).toBe(400)
+    expect(await oversized.text()).toBe('message too large: 128001 bytes (maximum 128000)')
     const request = new Request('https://app/enqueue/batch', {
       method: 'POST',
       body: 'a'.repeat(90000),
     })
     const response = await worker.fetch(request, env)
     expect(response.status).toBe(400)
-    expect(await response.text()).toContain('message too large')
+    expect(await response.text()).toBe('batch too large: 270011 bytes (maximum 256000)')
   })
 
   it('enqueues messages through the Queue producer binding', async () => {

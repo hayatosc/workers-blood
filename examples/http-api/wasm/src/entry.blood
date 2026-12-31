@@ -203,7 +203,7 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
     }
 }
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 struct Upload {
     source: Option<workers.host.BodyStream>
     fail_after_prefix: bool

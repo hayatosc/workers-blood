@@ -18,7 +18,10 @@ pub struct StoredResponse {
 }
 
 fn parse_ttl_param(req: workers.Request) -> Option<workers.KvTtl> fails { workers.KvError } {
-    match req.query_param("ttl") {
+    let input = req.query_param_decoded("ttl") catch {
+        std.Malformed { .. } => fail workers.KvError.InvalidTtl { ttl: 0u64 }
+    }
+    match input {
         .Some(raw) => {
             let n = try {
                 std.num.parse_u64(raw)?
@@ -34,40 +37,32 @@ fn parse_ttl_param(req: workers.Request) -> Option<workers.KvTtl> fails { worker
     }
 }
 
-fn handle_kv_item(req: workers.Request, raw_key: str) -> workers.Response needs { workers.Kv } {
-    let key = try {
-        workers.KvKey.parse(raw_key)?
-    } catch {
-        e => return workers.Response.bad_request("$e")
+fn kv_error_response(error: workers.KvError) -> workers.Response {
+    match error {
+        .InvalidKey { reason } => workers.Response.bad_request(reason),
+        .InvalidTtl { .. } => workers.Response.bad_request("ttl must be an integer from 60 to 9007199254740991 seconds"),
+        .ValueTooLarge { .. } => workers.Response.text(413u16, "KV value exceeds 25 MiB"),
+        .MalformedUtf8 => workers.Response.bad_request("not a text value"),
+        .BindingNotFound { .. } => workers.Response.internal_error("KV binding not found"),
+        .HostFailure { .. } => workers.Response.internal_error("KV operation failed"),
     }
+}
+
+fn handle_kv_item(req: workers.Request, raw_key: str) -> workers.Response needs { workers.Kv } fails { workers.KvError } {
+    let key = workers.KvKey.from_path(raw_key)?
     match req.method {
-        .Get => {
-            try {
-                match workers.Kv.get("KV", key)? {
-                    .Some(bytes) => workers.Response.bytes(workers.status_ok(), "application/octet-stream", bytes),
-                    .None => workers.Response.not_found("key not found"),
-                }
-            } catch {
-                e => workers.Response.internal_error("kv get failed: $e")
-            }
-        }
+        .Get => match workers.Kv.get("KV", key)? {
+            .Some(bytes) => workers.Response.bytes(workers.status_ok(), "application/octet-stream", bytes),
+            .None => workers.Response.not_found("key not found"),
+        },
         .Put => {
-            try {
-                let ttl = parse_ttl_param(req)?
-                workers.Kv.put("KV", key, req.body.clone(), ttl)?
-                workers.Response.json(workers.status_created(), StoredResponse { key: key.as_str(), status: "stored" })
-            } catch {
-                workers.KvError.InvalidTtl { ttl } => workers.Response.bad_request("invalid ttl: $ttl (minimum 60s)"),
-                e => workers.Response.internal_error("kv put failed: $e"),
-            }
+            let ttl = parse_ttl_param(req)?
+            workers.Kv.put("KV", key, req.body, ttl)?
+            workers.Response.json(workers.status_created(), StoredResponse { key: key.as_str(), status: "stored" })
         }
         .Delete => {
-            try {
-                workers.Kv.delete("KV", key)?
-                workers.Response.no_content()
-            } catch {
-                e => workers.Response.internal_error("kv delete failed: $e")
-            }
+            workers.Kv.delete("KV", key)?
+            workers.Response.no_content()
         }
         _ => workers.Response.method_not_allowed(),
     }
@@ -86,17 +81,15 @@ pub fn handle(req: workers.Request) -> workers.Response needs { workers.Env, wor
     }
     if req.path == "/kv" {
         if !(req.method is .Get) { return workers.Response.method_not_allowed() }
-        let prefix = req.query_param("prefix") ?? ""
-        return try {
-            let keys = workers.Kv.list_prefix("KV", prefix)?
-            workers.Response.json(workers.status_ok(), KeyListResponse { keys })
-        } catch {
-            e => workers.Response.internal_error("kv list failed: $e")
+        let prefix = req.query_param_decoded("prefix") catch {
+            std.Malformed { .. } => return workers.Response.bad_request("invalid URL encoding in query")
         }
+        let keys = workers.Kv.list_prefix("KV", prefix ?? "") catch { e => return kv_error_response(e) }
+        return workers.Response.json(workers.status_ok(), KeyListResponse { keys })
     }
     if req.path.starts_with("/kv/") {
         let raw_key = req.path[4..req.path.len()].clone()
-        return handle_kv_item(req, raw_key)
+        return handle_kv_item(req, raw_key) catch { e => kv_error_response(e) }
     }
     workers.Response.not_found("route not found")
 }

@@ -111,6 +111,7 @@ pub fn R2Bucket.delete(bucket: R2Bucket, key: workers.R2Key) needs { Host } fail
 
 pub const R2_DELETE_MAX_KEYS: u64 = 1000u64
 
+@derive(Copy)
 pub struct R2TooManyKeys {
     pub count: u64
 }
@@ -189,6 +190,7 @@ pub enum R2GetResult {
     Found { object: R2ObjectBody, range: Option<R2ReturnedRange> }
 }
 
+@derive(Copy)
 pub struct R2InvalidRange {}
 
 @derive(std.Json)

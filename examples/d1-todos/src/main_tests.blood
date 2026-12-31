@@ -18,6 +18,9 @@ test "d1-todos runs identically against pure sql.sqlite.Memory in blood test" {
 
         let bad = handle(make_req(.Post, "/todos", r#"{"title":""}"#))
         assert bad.status == 400u16
+        assert handle(make_req(.Post, "/todos", r#"{"title":"   "}"#)).status == 400u16
+        assert handle(make_req(.Delete, "/todos/9007199254740992", "")).status == 400u16
+        assert handle(make_req(.Delete, "/todos/9007199254740991", "")).status == 404u16
 
         let created = handle(make_req(.Post, "/todos", r#"{"title":"write blood"}"#))
         assert created.status == 201u16

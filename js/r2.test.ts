@@ -15,6 +15,7 @@ import {
   R2_OP_LIST,
   R2_OP_PUT,
   R2_OP_UPLOAD_PART,
+  R2_RES_ERR_HOST,
   R2_RES_ERR_PRECONDITION_FAILED,
   R2_RES_ERR_UPLOAD_NOT_FOUND,
   R2_RES_NOT_FOUND,
@@ -63,6 +64,23 @@ describe('WKR1 R2 wire protocol', () => {
     expect(R2_RES_OK_PART).toBe(parseDec('R2_RES_OK_PART'))
     expect(R2_RES_ERR_PRECONDITION_FAILED).toBe(parseDec('R2_RES_ERR_PRECONDITION_FAILED'))
     expect(R2_RES_ERR_UPLOAD_NOT_FOUND).toBe(parseDec('R2_RES_ERR_UPLOAD_NOT_FOUND'))
+  })
+
+  it('rejects extra bytes and unknown optional tags before mutating R2', async () => {
+    const frame = new Uint8Array(11)
+    const view = new DataView(frame.buffer)
+    view.setUint32(0, R2_ABI_MAGIC, true)
+    view.setUint32(5, 1, true)
+    frame[9] = 97
+    frame[10] = 2
+    const remove = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+    const create = vi.fn<() => Promise<never>>()
+    frame[4] = R2_OP_DELETE
+    expect((await runR2({ delete: remove }, frame))[4]).toBe(R2_RES_ERR_HOST)
+    frame[4] = R2_OP_CREATE_MULTIPART
+    expect((await runR2({ createMultipartUpload: create }, frame))[4]).toBe(R2_RES_ERR_HOST)
+    expect(remove).not.toHaveBeenCalled()
+    expect(create).not.toHaveBeenCalled()
   })
 
   it('maps precondition failures from bucket.put returning null', async () => {

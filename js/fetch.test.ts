@@ -1,11 +1,24 @@
 import { describe, expect, it, vi } from 'vitest'
 import { decodeRequest, decodeResponse, encodeRequest } from './abi.ts'
 import { runFetchCall } from './fetch.ts'
-import { Invocation, json, MissingBinding, Streams } from './invocation.ts'
+import { binding, Invocation, json, MissingBinding, Streams } from './invocation.ts'
 
 const empty = new Uint8Array()
 
 describe('invocation resources', () => {
+  it('uses the same binding value it checked', () => {
+    const read = vi.fn<() => string | undefined>().mockReturnValueOnce('first')
+    const env = {
+      get SERVICE() {
+        return read()
+      },
+    }
+    expect(binding(env, 'SERVICE')).toBe('first')
+    expect(read).toHaveBeenCalledOnce()
+    expect(() => binding(env, 'SERVICE')).toThrow(MissingBinding)
+    expect(() => binding(env, 'toString')).toThrow(MissingBinding)
+  })
+
   it('validates costs and never treats a broken limiter as a successful decision', async () => {
     const limit = vi
       .fn<(args: { key: string; delta: number }) => Promise<unknown>>()
@@ -112,6 +125,25 @@ describe('invocation resources', () => {
     await reader?.cancel()
     expect(cancel).toHaveBeenCalledOnce()
     expect(source.locked).toBe(false)
+  })
+
+  it.each(['direct', 'transferred'])('releases a failed %s reader', async (mode) => {
+    const streams = new Streams()
+    const source = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(Uint8Array.of(1))
+      },
+      pull(c) {
+        c.error(new Error('failed after first chunk'))
+      },
+    })
+    const { id } = streams.add(source)
+    expect(await streams.run('stream.read', id)).toEqual(Uint8Array.of(1))
+    const read =
+      mode === 'direct' ? streams.run('stream.read', id) : streams.take(id).getReader().read()
+    await expect(read).rejects.toThrow('failed after first chunk')
+    expect(source.locked).toBe(false)
+    await expect(streams.run('stream.read', id)).rejects.toThrow('Unknown stream')
   })
 
   it('refuses to vend an incoming body twice and propagates read failures', async () => {

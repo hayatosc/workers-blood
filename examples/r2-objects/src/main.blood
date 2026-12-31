@@ -35,12 +35,11 @@ pub fn handle(req: workers.Request) -> workers.Response needs { workers.R2 } {
     }
 
     if req.method == .Get && req.path == "/objects" {
-        let prefix = match req.query_param("prefix") {
-            .Some(p) => p,
-            .None => "",
+        let prefix = req.query_param_decoded("prefix") catch {
+            std.Malformed { .. } => return workers.Response.bad_request("invalid URL encoding in query")
         }
         return try {
-            let keys = workers.R2.list_prefix("BUCKET", prefix)?
+            let keys = workers.R2.list_prefix("BUCKET", prefix ?? "")?
             let joined = ""
             for i in 0..keys.len() {
                 if i > 0 { joined.push("\n") }
@@ -53,12 +52,7 @@ pub fn handle(req: workers.Request) -> workers.Response needs { workers.R2 } {
     }
 
     if req.path.starts_with("/objects/") {
-        let raw_key = req.path[9..req.path.len()].clone()
-        let key = try {
-            workers.R2Key.parse(raw_key)?
-        } catch {
-            e => return r2_err_response(e),
-        }
+        let key = workers.R2Key.from_path(req.path[9..req.path.len()].clone()) catch { e => return r2_err_response(e) }
         if req.method == .Get {
             let cond = parse_condition(req)
             return try {
@@ -83,8 +77,8 @@ pub fn handle(req: workers.Request) -> workers.Response needs { workers.R2 } {
                 only_if: parse_condition(req),
             }
             return try {
-                let head = workers.R2.put("BUCKET", key, req.body.clone(), opts)?
-                let resp = workers.Response.ok_text(head.etag.clone())
+                let head = workers.R2.put("BUCKET", key, req.body, opts)?
+                let resp = workers.Response.ok_text(head.etag)
                 workers.Response.with_header(move resp, "etag", head.etag)
             } catch {
                 e => r2_err_response(e),
@@ -102,23 +96,21 @@ pub fn handle(req: workers.Request) -> workers.Response needs { workers.R2 } {
     }
 
     if req.method == .Post && req.path.starts_with("/multipart/") {
-        let raw_key = req.path[11..req.path.len()].clone()
-        let key = try {
-            workers.R2Key.parse(raw_key)?
-        } catch {
-            e => return r2_err_response(e),
-        }
-        let body = req.body.clone()
-        let min_part: u64 = 5u64 * 1024u64 * 1024u64
-        let mid = if body.len() > min_part { min_part } else { body.len() / 2 }
-        let part1 = body[0..mid].to_vec()
-        let part2 = body[mid..body.len()].to_vec()
+        let key = workers.R2Key.from_path(req.path[11..req.path.len()].clone()) catch { e => return r2_err_response(e) }
+        let min_part = 5u64 * 1024u64 * 1024u64
+        let size = req.body.len()
+        let content_type = req.header("content-type")
         return try {
-            let mp = workers.r2_begin_multipart("BUCKET", key, req.header("content-type"))?
-            let (mp, p1) = workers.R2Multipart.upload_part(move mp, 1u16, part1)?
-            let (mp, p2) = workers.R2Multipart.upload_part(move mp, 2u16, part2)?
-            let head = workers.R2Multipart.complete(move mp, [p1, p2])?
-            let resp = workers.Response.ok_text(head.etag.clone())
+            let head = if size <= min_part {
+                workers.R2.put("BUCKET", key, req.body, workers.R2PutOptions { content_type, only_if: .None })?
+            } else {
+                let mid = std.num.max(min_part, (size + 1u64) / 2u64)
+                let mp = workers.r2_begin_multipart("BUCKET", key, content_type)?
+                let (mp, p1) = workers.R2Multipart.upload_part(move mp, 1u16, req.body[0..mid].to_vec())?
+                let (mp, p2) = workers.R2Multipart.upload_part(move mp, 2u16, req.body[mid..size].to_vec())?
+                workers.R2Multipart.complete(move mp, [p1, p2])?
+            }
+            let resp = workers.Response.ok_text(head.etag)
             workers.Response.with_header(move resp, "etag", head.etag)
         } catch {
             e => r2_err_response(e),
@@ -126,12 +118,7 @@ pub fn handle(req: workers.Request) -> workers.Response needs { workers.R2 } {
     }
 
     if req.method == .Post && req.path.starts_with("/multipart-abort/") {
-        let raw_key = req.path[17..req.path.len()].clone()
-        let key = try {
-            workers.R2Key.parse(raw_key)?
-        } catch {
-            e => return r2_err_response(e),
-        }
+        let key = workers.R2Key.from_path(req.path[17..req.path.len()].clone()) catch { e => return r2_err_response(e) }
         return try {
             let mp = workers.r2_begin_multipart("BUCKET", key, .None)?
             let (mp, _p1) = workers.R2Multipart.upload_part(move mp, 1u16, std.bytes.of_str("temp"))?

@@ -46,7 +46,10 @@ test "ExecutionContext.Memory validates, queues, and runs background tasks" {
 
         let pending = std.sync.Shared.with_mutex(log) { mut l =>
             assert l.pending_count() == 2
-            l.drain()
+            let tasks = l.drain()
+            assert l.pending_count() == 0
+            assert l.drain().is_empty()
+            tasks
         }
         assert pending.len() == 2
         assert (try kv_get_text("KV", k)) == .Ok(.None)

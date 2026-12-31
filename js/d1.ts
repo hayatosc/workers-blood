@@ -71,7 +71,7 @@ interface D1Meta {
 
 export interface D1StatementLike {
   bind(...values: unknown[]): D1StatementLike
-  run(): Promise<{ meta?: D1Meta }>
+  run(): Promise<{ success?: boolean; error?: string; meta?: D1Meta }>
   raw(opts: { columnNames: true }): Promise<unknown[][]>
 }
 
@@ -164,8 +164,11 @@ class WireWriter {
   }
 
   writeI64(v: number | bigint): void {
+    if (typeof v === 'number' && !Number.isSafeInteger(v)) throw new RangeError('Unsafe D1 integer')
+    const integer = BigInt(v)
+    if (BigInt.asIntN(64, integer) !== integer) throw new RangeError('D1 integer outside i64 range')
     this.ensure(8)
-    this.view.setBigInt64(this.pos, BigInt(v), true)
+    this.view.setBigInt64(this.pos, integer, true)
     this.pos += 8
   }
 
@@ -296,7 +299,9 @@ function readStatement(r: WireReader): D1Statement {
       }
       params.push(Number(bi))
     } else if (tag === 3) {
-      params.push(r.readF64())
+      const value = r.readF64()
+      if (!Number.isFinite(value)) throw new Error('WKD1 non-finite parameter')
+      params.push(value)
     } else if (tag === 4) {
       params.push(r.readStr())
     } else if (tag === 5) {
@@ -345,7 +350,7 @@ export function encodeD1Error(code: number): Uint8Array {
 export function encodeD1ExecOk(changes: number | bigint | undefined): Uint8Array {
   const w = new WireWriter(16)
   w.writeU8(D1_ERR_OK)
-  w.writeI64(BigInt(changes ?? 0))
+  w.writeI64(changes ?? 0)
   return w.finish()
 }
 
@@ -368,17 +373,21 @@ function encodeD1ExecResult(meta?: D1Meta): Uint8Array {
 }
 
 export function encodeD1RowsOk(columns: unknown[], rows: unknown[][]): Uint8Array {
+  if (!Array.isArray(columns) || (!columns.length && rows.length)) {
+    throw new TypeError('Invalid D1 columns')
+  }
   const w = new WireWriter(256)
   w.writeU8(D1_ERR_OK)
   w.writeU32(columns.length)
   for (const col of columns) {
-    w.writeStr(String(col))
+    if (typeof col !== 'string') throw new TypeError('Invalid D1 column name')
+    w.writeStr(col)
   }
   w.writeU32(rows.length)
   for (const row of rows) {
-    for (let c = 0; c < columns.length; c++) {
-      const val = row[c]
-      if (val === null || val === undefined) {
+    if (!Array.isArray(row) || row.length !== columns.length) throw new TypeError('Invalid D1 row')
+    for (const val of row) {
+      if (val === null) {
         w.writeU8(0)
       } else if (typeof val === 'boolean') {
         w.writeU8(1)
@@ -387,7 +396,8 @@ export function encodeD1RowsOk(columns: unknown[], rows: unknown[][]): Uint8Arra
         w.writeU8(2)
         w.writeI64(val)
       } else if (typeof val === 'number') {
-        if (Number.isInteger(val) && Number.isSafeInteger(val)) {
+        if (!Number.isFinite(val)) throw new TypeError('Non-finite D1 column')
+        if (Number.isSafeInteger(val)) {
           w.writeU8(2)
           w.writeI64(val)
         } else {
@@ -404,15 +414,26 @@ export function encodeD1RowsOk(columns: unknown[], rows: unknown[][]): Uint8Arra
         w.writeU8(5)
         w.writeBytes(new Uint8Array(val))
       } else if (Array.isArray(val)) {
+        for (const byte of val) {
+          if (!Number.isInteger(byte) || byte < 0 || byte > 255)
+            throw new TypeError('Invalid D1 BLOB')
+        }
         w.writeU8(5)
         w.writeBytes(new Uint8Array(val))
       } else {
-        w.writeU8(4)
-        w.writeStr(JSON.stringify(val))
+        throw new TypeError('Unsupported D1 column type')
       }
     }
   }
   return w.finish()
+}
+
+function writeFailure(result: unknown, requireSuccess: boolean): number | undefined {
+  if (!isRecord(result)) return D1_ERR_INTERNAL
+  if (result.error || ((requireSuccess || 'success' in result) && result.success !== true)) {
+    return classifyD1Error(result.error)
+  }
+  return undefined
 }
 
 function prepare(db: D1DatabaseLike, { sql, params }: D1Statement): D1StatementLike {
@@ -440,7 +461,8 @@ export async function runD1(db: D1DatabaseLike, reqBytes: Uint8Array): Promise<U
       w.writeU8(D1_ERR_OK)
       w.writeU32(results.length)
       for (const result of results) {
-        if (!result?.success) return encodeD1Error(classifyD1Error(result?.error))
+        const failure = writeFailure(result, true)
+        if (failure !== undefined) return encodeD1Error(failure)
         writeExecResult(w, result.meta)
       }
       return w.finish()
@@ -449,15 +471,16 @@ export async function runD1(db: D1DatabaseLike, reqBytes: Uint8Array): Promise<U
     const stmt = prepare(db, decoded)
     if (decoded.kind === D1_KIND_EXEC || decoded.kind === D1_KIND_EXEC_RESULT) {
       const res = await stmt.run()
+      const failure = writeFailure(res, false)
+      if (failure !== undefined) return encodeD1Error(failure)
       return decoded.kind === D1_KIND_EXEC_RESULT
-        ? encodeD1ExecResult(res?.meta)
-        : encodeD1ExecOk(res?.meta?.changes ?? 0)
+        ? encodeD1ExecResult(res.meta)
+        : encodeD1ExecOk(res.meta?.changes)
     }
 
     const raw = await stmt.raw({ columnNames: true })
-    if (!Array.isArray(raw) || raw.length === 0) {
-      return encodeD1RowsOk([], [])
-    }
+    if (!Array.isArray(raw)) return encodeD1Error(D1_ERR_INTERNAL)
+    if (raw.length === 0) return encodeD1RowsOk([], [])
     const columns = raw[0]
     const rows = raw.slice(1)
     return encodeD1RowsOk(columns, rows)

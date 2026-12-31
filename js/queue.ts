@@ -196,9 +196,10 @@ export function decodeQueueResults(bytes: Uint8Array): QueueDisposition[] {
     const tag = r.readU8()
     const delaySec = r.readU64()
     if (tag === QUEUE_DISP_ACK) {
+      if (delaySec !== 0) throw new Error('invalid queue delay on acknowledgement')
       out.push({ kind: 'ack' })
     } else if (tag === QUEUE_DISP_RETRY) {
-      out.push({ kind: 'retry', delaySeconds: delaySec })
+      out.push({ kind: 'retry', delaySeconds: checkedDelay(delaySec) })
     } else {
       throw new Error(`WKQ1 bad disposition tag: ${tag}`)
     }
@@ -217,6 +218,9 @@ export function applyQueueDispositions(
     throw new Error(
       `queue disposition count mismatch: got ${dispositions.length}, expected ${batch.messages.length}`,
     )
+  }
+  for (const disp of dispositions) {
+    if (disp.kind === 'retry') checkedDelay(disp.delaySeconds)
   }
   for (let i = 0; i < batch.messages.length; i++) {
     const msg = batch.messages[i]
@@ -260,12 +264,16 @@ export function decodeQueueBatchForTest(bytes: Uint8Array): DecodedQueueBatchFor
   return { queue, messages }
 }
 
-function delayOptions(seconds: unknown): { delaySeconds?: number } {
-  if (seconds === null || seconds === undefined) return {}
+function checkedDelay(seconds: unknown): number {
   if (typeof seconds !== 'number' || !Number.isInteger(seconds) || seconds < 0 || seconds > 43200) {
     throw new Error('invalid queue delay')
   }
-  return { delaySeconds: seconds }
+  return seconds
+}
+
+function delayOptions(seconds: unknown): { delaySeconds?: number } {
+  if (seconds === null || seconds === undefined) return {}
+  return { delaySeconds: checkedDelay(seconds) }
 }
 
 function sendBody(contentType: unknown, bytes: Uint8Array, ctx: Invocation): unknown {

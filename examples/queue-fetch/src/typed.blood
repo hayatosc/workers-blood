@@ -27,7 +27,7 @@ fn describe_job(req: workers.Request) -> workers.Response needs { workers.host.H
     workers.Response.json(workers.status_ok(), result)
 }
 
-pub fn handle_with_batch(req: workers.Request) -> workers.Response needs { workers.host.Host, workers.Kv, workers.Fetcher, workers.ExecutionContext, workers.Queue } {
+pub fn handle_with_batch(req: workers.Request) -> workers.Response needs { workers.host.Host, workers.Fetcher, workers.ExecutionContext, workers.Queue } {
     if req.method == .Get && req.path == "/job" {
         return describe_job(req) catch { e => workers.Response.internal_error("job unavailable: $e") }
     }
@@ -47,10 +47,7 @@ pub fn handle_with_batch(req: workers.Request) -> workers.Response needs { worke
             ], workers.QueueDelay.check(20u64))?
             workers.Response.ok_text("enqueued batch")
         } catch {
-            workers.QueueError.MessageTooLarge { size } => workers.Response.bad_request("message too large: $size"),
-            workers.QueueError.InvalidDelay { delay_sec } => workers.Response.bad_request("invalid delay: $delay_sec"),
-            workers.QueueError.BindingNotFound { binding } => workers.Response.internal_error("missing binding: $binding"),
-            workers.QueueError.HostFailure { code } => workers.Response.internal_error("queue error: $code"),
+            e => queue_error_response(e),
         }
     }
     handle_fetch(req)

@@ -3,10 +3,12 @@ namespace workers.host
 pub const KV_METADATA_MAX_BYTES: u64 = 1024u64
 pub const KV_BULK_MAX_KEYS: u64 = 100u64
 
+@derive(Copy)
 pub struct KvMetadataTooLarge {
     pub size: u64
 }
 
+@derive(Copy)
 pub struct KvTooManyKeys {
     pub count: u64
 }
@@ -43,7 +45,7 @@ fn kv_bulk_args(binding: str, keys: Vec<workers.KvKey>, opts: workers.KvGetOptio
     if keys.len() > KV_BULK_MAX_KEYS { fail KvTooManyKeys { count: keys.len() } }
     let names: Vec<str> = []
     for key in keys { names.push(key.as_str()) }
-    KvBulkArgs { binding: binding.clone(), keys: names, cache_ttl: kv_cache_ttl(opts.cache_ttl)? }
+    KvBulkArgs { binding: binding.clone(), keys: names, cache_ttl: opts.checked_cache_ttl()? }
 }
 
 pub fn kv_get_strings_with_metadata<T: std.Json>(binding: str, keys: Vec<workers.KvKey>, opts: workers.KvGetOptions = workers.KvGetOptions {}) -> Vec<KvStringWithMetadata<T>> needs { Host } fails { workers.KvError, KvTooManyKeys } {

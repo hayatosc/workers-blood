@@ -1,5 +1,6 @@
 import { env, exports } from 'cloudflare:workers'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import worker from './worker.ts'
 
 const call = (path: string, init?: RequestInit) =>
   exports.default.fetch(`http://example.com${path}`, init)
@@ -127,6 +128,39 @@ describe('d1-todos Worker on real Cloudflare D1 (Vitest workerd)', () => {
     expect(resumed.headers.get('x-d1-bookmark')).toBeTruthy()
     const todos = parseTodoList(await resumed.json()).todos.map(parseTodo)
     expect(todos.filter((row) => row.title === title)).toEqual([todo])
+  })
+
+  it('does not report a failed write as created or replay it through Wasm', async () => {
+    const run = vi.fn<() => Promise<unknown>>().mockResolvedValue({
+      success: false,
+      error: 'UNIQUE constraint failed: todos.id',
+      meta: { changes: 1, last_row_id: 42 },
+    })
+    const req = new Request('https://app/todos/exec', {
+      method: 'POST',
+      body: JSON.stringify({ title: 'one attempt' }),
+    })
+    const db = { prepare: () => ({ bind: () => ({ run }) }) }
+    const response = await worker.fetch(req, { DB: db })
+    expect(response.status).toBe(409)
+    expect(run).toHaveBeenCalledOnce()
+  })
+
+  it('validates all IDs and titles before submitting a batch', async () => {
+    const prepare = vi.fn<() => never>()
+    const batch = vi.fn<() => never>()
+    const submit = (body: string) =>
+      worker.fetch(new Request('https://app/todos/batch', { method: 'POST', body }), {
+        DB: { prepare, batch },
+      })
+    const bad = await submit('[{"id":1,"title":"first"},{"id":9007199254740992,"title":"unsafe"}]')
+    expect(bad.status).toBe(400)
+    expect(await bad.text()).toContain('id')
+    const blank = await submit(JSON.stringify([{ id: 2, title: '  \t ' }]))
+    expect(blank.status).toBe(400)
+    expect(prepare).not.toHaveBeenCalled()
+    expect(batch).not.toHaveBeenCalled()
+    expect((await call('/todos/9007199254740992/done', { method: 'POST' })).status).toBe(400)
   })
 
   it('accepts an empty batch as a no-op', async () => {

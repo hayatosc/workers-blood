@@ -14,7 +14,18 @@ fn status_bad_gateway() -> workers.StatusCode {
     }
 }
 
-pub fn handle_fetch(req: workers.Request) -> workers.Response needs { workers.Kv, workers.Fetcher, workers.ExecutionContext, workers.Queue } {
+fn queue_error_response(error: workers.QueueError) -> workers.Response {
+    match error {
+        .MessageTooLarge { size } => workers.Response.bad_request("message too large: $size bytes (maximum 128000)"),
+        .BatchTooLarge { size } => workers.Response.bad_request("batch too large: $size bytes (maximum 256000)"),
+        .InvalidBatchCount { count } => workers.Response.bad_request("expected 1 to 100 messages, got $count"),
+        .InvalidDelay { delay_sec } => workers.Response.bad_request("invalid delay: $delay_sec seconds (maximum 43200)"),
+        .BindingNotFound { .. } => workers.Response.internal_error("queue binding not found"),
+        .HostFailure { .. } => workers.Response.internal_error("queue operation failed"),
+    }
+}
+
+pub fn handle_fetch(req: workers.Request) -> workers.Response needs { workers.Fetcher, workers.ExecutionContext, workers.Queue } {
     if req.path == "/health" {
         return workers.Response.ok_text("ok")
     }
@@ -44,7 +55,7 @@ pub fn handle_fetch(req: workers.Request) -> workers.Response needs { workers.Kv
     if req.method == .Post && req.path.starts_with("/audit/") {
         let key_str = req.path[7..req.path.len()].clone()
         let key = try {
-            workers.KvKey.parse(key_str)?
+            workers.KvKey.from_path(key_str)?
         } catch {
             workers.KvError.InvalidKey { reason } => return workers.Response.bad_request(reason),
             workers.KvError.InvalidTtl { .. } | workers.KvError.ValueTooLarge { .. } | workers.KvError.BindingNotFound { .. } | workers.KvError.HostFailure { .. } | workers.KvError.MalformedUtf8 => return workers.Response.bad_request("invalid key"),
@@ -64,13 +75,10 @@ pub fn handle_fetch(req: workers.Request) -> workers.Response needs { workers.Kv
 
     if req.method == .Post && req.path == "/enqueue" {
         return try {
-            workers.Queue.send("JOBS", req.body.clone(), .None)?
+            workers.Queue.send("JOBS", req.body, .None)?
             workers.Response.text(status_accepted(), "enqueued")
         } catch {
-            workers.QueueError.MessageTooLarge { size } => workers.Response.bad_request("message too large: $size"),
-            workers.QueueError.InvalidDelay { delay_sec } => workers.Response.bad_request("invalid delay: $delay_sec"),
-            workers.QueueError.BindingNotFound { binding } => workers.Response.internal_error("missing binding: $binding"),
-            workers.QueueError.HostFailure { code } => workers.Response.internal_error("queue error: $code"),
+            e => queue_error_response(e),
         }
     }
 

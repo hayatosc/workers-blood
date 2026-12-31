@@ -289,6 +289,16 @@ pub fn Request.query_param(req: Request, key: str) -> Option<str> {
     .None
 }
 
+pub fn Request.query_param_decoded(req: Request, key: str) -> Option<str> fails { std.Malformed } {
+    let query = if req.query.starts_with("?") { req.query[1..req.query.len()].clone() } else { req.query.clone() }
+    try {
+        .Some(std.url.query_param(query, key)?)
+    } catch {
+        NotFound => .None,
+        std.Malformed { at } => fail std.Malformed { at },
+    }
+}
+
 pub struct Response {
     pub status: StatusCode
     pub headers: Headers

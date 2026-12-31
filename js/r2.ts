@@ -64,7 +64,11 @@ export interface R2BucketLike {
     opts?: { onlyIf?: Record<string, string>; httpMetadata?: { contentType: string } },
   ): Promise<R2HeadLike | null>
   delete?(key: string): Promise<void>
-  list?(opts?: { prefix?: string }): Promise<{ objects?: Array<{ key: string }> }>
+  list?(opts?: { prefix?: string; cursor?: string }): Promise<{
+    objects: Array<{ key: string }>
+    truncated: boolean
+    cursor?: string
+  }>
   createMultipartUpload?(
     key: string,
     opts?: { httpMetadata?: { contentType: string } },
@@ -238,7 +242,10 @@ class WireReader {
   }
 
   readOptStr(): string | null {
-    return this.readU8() === 1 ? this.readStr() : null
+    const tag = this.readU8()
+    if (tag === 0) return null
+    if (tag !== 1) throw new Error('Invalid WKR1 optional string tag')
+    return this.readStr()
   }
 
   readCondition(): R2Condition {
@@ -291,6 +298,12 @@ export function decodeR2Request(bytes: Uint8Array): R2Request {
   const r = new WireReader(bytes)
   const magic = r.readU32()
   if (magic !== R2_ABI_MAGIC) throw new Error(`WKR1 bad magic: 0x${magic.toString(16)}`)
+  const request = readR2Request(r)
+  if (r.pos !== bytes.byteLength) throw new Error('Trailing WKR1 bytes')
+  return request
+}
+
+function readR2Request(r: WireReader): R2Request {
   const op = r.readU8()
   switch (op) {
     case R2_OP_GET:
@@ -334,6 +347,30 @@ export function decodeR2Request(bytes: Uint8Array): R2Request {
     default:
       throw new Error(`WKR1 unknown op: ${op}`)
   }
+}
+
+async function listKeys(
+  list: NonNullable<R2BucketLike['list']>,
+  prefix: string,
+): Promise<string[]> {
+  const keys: string[] = []
+  const seen = new Set<string>()
+  const readPage = async (cursor?: string): Promise<void> => {
+    const page = await list({ ...(prefix && { prefix }), ...(cursor && { cursor }) })
+    if (!Array.isArray(page.objects) || typeof page.truncated !== 'boolean') {
+      throw new TypeError('Invalid R2 list response')
+    }
+    for (const object of page.objects) keys.push(objectKey(object.key))
+    if (!page.truncated) return
+    const next = page.cursor
+    if (typeof next !== 'string' || !next || seen.has(next)) {
+      throw new TypeError('Missing or repeated R2 list cursor')
+    }
+    seen.add(next)
+    return readPage(next)
+  }
+  await readPage()
+  return keys
 }
 
 export async function runR2(bucket: R2BucketLike, reqBytes: Uint8Array): Promise<Uint8Array> {
@@ -394,8 +431,7 @@ export async function runR2(bucket: R2BucketLike, reqBytes: Uint8Array): Promise
       }
       case R2_OP_LIST: {
         if (!bucket.list) return encodeR2Error(R2_RES_ERR_HOST, 'bucket.list unavailable')
-        const listed = await bucket.list(req.prefix ? { prefix: req.prefix } : undefined)
-        const keys = (listed?.objects ?? []).map((o) => o.key)
+        const keys = await listKeys(bucket.list.bind(bucket), req.prefix)
         const w = responseHeader(R2_RES_OK_KEYS)
         w.writeU32(keys.length)
         for (const k of keys) w.writeStr(k)

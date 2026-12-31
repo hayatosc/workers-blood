@@ -65,6 +65,39 @@ describe('r2-objects Worker on real Cloudflare R2 (Vitest workerd)', () => {
     expect(await (await call('/bucket/keep')).text()).toBe('keep')
   })
 
+  it('uses one decoded key for native R2, both APIs and bulk deletion', async () => {
+    const key = '雪+ tea/file%2F.txt'
+    const path = encodeURIComponent(key).replace('%2B', '+')
+    expect((await call(`/objects/${path}`, { method: 'PUT', body: 'hello' })).status).toBe(200)
+    expect(await (await env.BUCKET.get(key))?.text()).toBe('hello')
+    expect(await (await call(`/bucket/${path}`)).text()).toBe('hello')
+    const prefix = '%E9%9B%AA%2B+tea%2F'
+    expect(await (await call(`/objects?prefix=${prefix}`)).text()).toBe(key)
+    expect(await (await call(`/bucket?prefix=${prefix}&delimiter=%2F`)).json()).toMatchObject({
+      objects: [{ key }],
+    })
+    const removed = await call('/bucket', { method: 'DELETE', body: JSON.stringify([key]) })
+    expect(removed.status).toBe(204)
+    expect((await call(`/objects/${path}`)).status).toBe(404)
+  })
+
+  it('rejects invalid encoded paths and listing fields rather than using raw names', async () => {
+    expect((await call('/bucket/%FF', { method: 'PUT', body: 'text' })).status).toBe(400)
+    expect((await call('/objects/%zz', { method: 'DELETE' })).status).toBe(400)
+    expect((await call('/objects?prefix=%FF')).status).toBe(400)
+    expect((await call('/bucket?cursor=%GG')).status).toBe(400)
+  })
+
+  it('uploads small objects without creating undersized non-final parts', async () => {
+    const path = encodeURIComponent('small/緑茶')
+    const result = await call(`/multipart/${path}`, { method: 'POST', body: 'tea' })
+    expect(result.status).toBe(200)
+    expect(await (await env.BUCKET.get('small/緑茶'))?.text()).toBe('tea')
+    const empty = await call('/multipart/empty', { method: 'POST', body: '' })
+    expect(empty.status).toBe(200)
+    expect(await (await env.BUCKET.get('empty'))?.text()).toBe('')
+  })
+
   it('round-trips bucket metadata, MD5, streamed bytes and a delimited listing', async () => {
     const path = '/bucket/notes/a.txt'
     expect((await call(path)).status).toBe(404)
@@ -216,6 +249,55 @@ describe('r2-objects Worker on real Cloudflare R2 (Vitest workerd)', () => {
     expect(await aborted.text()).toBe('aborted')
     expect(await env.BUCKET.head('cancelled.txt')).toBeNull()
   })
+})
+
+it('collects all R2 prefix pages across empty pages and rejects missing or cyclic cursors', async () => {
+  const list = vi.fn<(options: unknown) => Promise<unknown>>()
+  const bucket = { get: () => Promise.resolve(null), list }
+  const request = () =>
+    worker.fetch(new Request('https://app/objects?prefix=notes%2F'), { BUCKET: bucket })
+  list
+    .mockResolvedValueOnce({ objects: [{ key: 'notes/a' }], truncated: true, cursor: 'a+/=' })
+    .mockResolvedValueOnce({ objects: [], truncated: true, cursor: 'next' })
+    .mockResolvedValueOnce({ objects: [{ key: 'notes/b' }], truncated: false })
+  expect(await (await request()).text()).toBe('notes/a\nnotes/b')
+  expect(list.mock.calls).toEqual([
+    [{ prefix: 'notes/' }],
+    [{ prefix: 'notes/', cursor: 'a+/=' }],
+    [{ prefix: 'notes/', cursor: 'next' }],
+  ])
+  list.mockResolvedValueOnce({ objects: [{ key: 'notes/a' }], truncated: true })
+  expect((await request()).status).toBe(500)
+  list.mockClear()
+  list
+    .mockResolvedValueOnce({ objects: [], truncated: true, cursor: 'a' })
+    .mockResolvedValueOnce({ objects: [], truncated: true, cursor: 'b' })
+    .mockResolvedValueOnce({ objects: [], truncated: true, cursor: 'a' })
+  expect((await request()).status).toBe(500)
+  expect(list).toHaveBeenCalledTimes(3)
+})
+
+it('aborts a failed multipart completion and reports the original failure', async () => {
+  const abort = vi.fn<() => Promise<void>>().mockRejectedValue(new Error('abort failed'))
+  const upload = {
+    uploadId: 'upload',
+    uploadPart: (partNumber: number) => Promise.resolve({ partNumber, etag: `part-${partNumber}` }),
+    complete: () => Promise.reject(new Error('precondition failed')),
+    abort,
+  }
+  const bucket = {
+    get: () => Promise.resolve(null),
+    createMultipartUpload: () => Promise.resolve(upload),
+    resumeMultipartUpload: () => upload,
+  }
+  const req = new Request('https://app/multipart/failure', {
+    method: 'POST',
+    body: new Uint8Array(5 * 1024 * 1024 + 1),
+  })
+  const response = await worker.fetch(req, { BUCKET: bucket })
+  expect(response.status).toBe(412)
+  expect(await response.text()).toBe('precondition failed')
+  expect(abort).toHaveBeenCalledOnce()
 })
 
 it('round-trips Vectorize V2 through Wasm with an invocation-local binding', async () => {

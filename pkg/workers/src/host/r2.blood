@@ -5,21 +5,12 @@ fn r2_rpc(binding: str, req: Vec<u8>) -> workers.R2WireResponse needs { Host } f
     let ns = std.bytes.of_str(binding)
     let buf: Vec<u8> = Vec.filled<u8>(4096, 0u8)
     let rc = Host.r2_call(ns.view_of(), req.view_of(), mut buf.items.slice_mut(0, buf.len()))
-    if rc >= 0 {
-        return workers.decode_r2_response(buf.view_of()[0..rc.to_u64()])?
+    let bytes = receive_result(rc, move buf) catch {
+        CallError.MissingBinding => fail .BindingNotFound { binding: binding.clone() },
+        CallError.BadWire => fail .BadWire { reason: "invalid R2 response length" },
+        CallError.Failed | CallError.Timeout => fail .HostFailure { code: rc },
     }
-    if rc < -2 {
-        let needed = (0 - (rc + 3)).to_u64()
-        let big: Vec<u8> = Vec.filled<u8>(needed, 0u8)
-        // Consume the cached reply rather than repeating a possibly mutating operation.
-        let rc2 = Host.take_result(mut big.items.slice_mut(0, big.len()))
-        if rc2 != needed.to_i32() { fail .BadWire { reason: "invalid cached R2 response length" } }
-        return workers.decode_r2_response(big.view_of())?
-    }
-    if rc == -2 {
-        fail .BindingNotFound { binding: binding.clone() }
-    }
-    fail .HostFailure { code: rc }
+    workers.decode_r2_response(bytes.view_of())?
 }
 
 pub layer R2Host: workers.R2 needs { Host } {
@@ -70,12 +61,13 @@ pub layer R2Host: workers.R2 needs { Host } {
     fn upload_part(binding: str, key: workers.R2Key, upload_id: str, part_number: u16, body: Vec<u8>) -> workers.R2UploadedPart fails { workers.R2Error } {
         workers.validate_part_number(part_number)?
         match r2_rpc(binding, workers.encode_r2_upload_part(key, upload_id, part_number, body.view_of()))? {
-            .OkPart { part } => part,
+            .OkPart { part } if part.part_number == part_number => part,
             _ => fail .BadWire { reason: "unexpected response for R2 upload_part" },
         }
     }
 
     fn complete_multipart(binding: str, key: workers.R2Key, upload_id: str, parts: Vec<workers.R2UploadedPart>) -> workers.R2Head fails { workers.R2Error } {
+        workers.validate_multipart_parts(parts.view_of())?
         match r2_rpc(binding, workers.encode_r2_complete_multipart(key, upload_id, parts.view_of()))? {
             .OkHead { head } => head,
             _ => fail .BadWire { reason: "unexpected response for R2 complete_multipart" },

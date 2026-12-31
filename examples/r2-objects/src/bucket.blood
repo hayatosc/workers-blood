@@ -4,6 +4,7 @@ pub fn handle_with_bucket(req: workers.Request) -> workers.Response needs { work
     if req.path.starts_with("/vectors/") { return vector_request(req) }
     if req.path != "/bucket" && !req.path.starts_with("/bucket/") { return handle(req) }
     bucket_request(req) catch {
+        std.Malformed { .. } => workers.Response.bad_request("invalid URL encoding in query"),
         workers.host.CallError.MissingBinding => workers.Response.internal_error("missing BUCKET binding"),
         workers.host.CallError.Failed => workers.Response.internal_error("R2 operation failed"),
         workers.host.CallError.Timeout => workers.Response.internal_error("R2 operation timed out"),
@@ -19,7 +20,7 @@ fn etag_value(header: Option<str>) -> Option<str> {
     .Some(value.clone())
 }
 
-fn bucket_request(req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError } {
+fn bucket_request(req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError, std.Malformed } {
     let bucket = workers.host.R2Bucket.open("BUCKET")?
     if req.path == "/bucket" {
         if req.method == .Delete {
@@ -39,13 +40,13 @@ fn bucket_request(req: workers.Request) -> workers.Response needs { workers.host
         }
         if req.method != .Get { return workers.Response.method_not_allowed() }
         let page = bucket.list(workers.host.R2ListOptions {
-            prefix: req.query_param("prefix"),
-            delimiter: req.query_param("delimiter"),
-            cursor: req.query_param("cursor"),
+            prefix: req.query_param_decoded("prefix")?,
+            delimiter: req.query_param_decoded("delimiter")?,
+            cursor: req.query_param_decoded("cursor")?,
         })?
         return workers.Response.json(workers.status_ok(), page)
     }
-    let key = workers.R2Key.parse(req.path[8..req.path.len()].clone()) catch { e => return r2_err_response(e) }
+    let key = workers.R2Key.from_path(req.path[8..req.path.len()].clone()) catch { e => return r2_err_response(e) }
     if req.method == .Put {
         let expiry: Option<i64> = match req.header("x-cache-expiry-ms") {
             .Some(text) => .Some(std.num.parse_i64(text) catch {

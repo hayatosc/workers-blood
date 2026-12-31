@@ -2,10 +2,10 @@ namespace workers
 
 test "generated messages retain metadata and consume exactly one disposition" {
     verify.property(seed: 514, trials: 160) { mut tape =>
+        let .Some(delay) = QueueDelay.check(tape.uint_span(0, QUEUE_MAX_DELAY_SEC)) else { return false }
         let msg = testing.message(mut tape)
         let valid = !msg.id.is_empty() && msg.timestamp_ms <= 9007199254740991 && msg.attempts >= 1 && msg.body.len() <= QUEUE_MESSAGE_MAX_BYTES
         let action = tape.pick(3)
-        let delay = tape.uint_span(0, QUEUE_MAX_DELAY_SEC)
         let disposition: Option<QueueDisposition> = match action {
             0 => msg.implicit(),
             1 => .Some(msg.ack()),
@@ -59,6 +59,7 @@ enum QueueLaw {
     DeliverProgress
 }
 
+@derive(Copy)
 struct QueueModel {
     max_retries: u8 = 2u8
     // Planted bug: allows unbounded retries instead of routing to DeadLettered.
@@ -189,6 +190,17 @@ test "Queue.Memory records sent messages with delay" {
     assert std.text.from_utf8(msgs[0].body)? == "job-1"
     assert msgs[1].delay_sec == 0u64
     assert std.text.from_utf8(msgs[1].body)? == "job-2"
+}
+
+test "WKQ1 rejects retries over twelve hours and nonzero acknowledgement delays" {
+    let wire = encode_queue_results([.Retried { delay_sec: 43200u64 }])
+    assert (try decode_queue_results(wire.view_of())).is_ok()
+    wire[10] += 1u8
+    assert (try decode_queue_results(wire.view_of())) == .Err(.BadQueueDelay { delay_sec: 43201u64 })
+    wire[9] = QUEUE_DISP_ACK
+    wire[10] = 1u8
+    wire[11] = 0u8
+    assert (try decode_queue_results(wire.view_of())) == .Err(.BadQueueDelay { delay_sec: 1u64 })
 }
 
 test "WKQ1 batch and results wire codecs round-trip and reject corruption" {

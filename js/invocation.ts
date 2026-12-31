@@ -17,10 +17,9 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 export class MissingBinding extends Error {}
 
 export function binding(env: Record<string, unknown>, name: unknown): unknown {
-  if (typeof name !== 'string' || !Object.hasOwn(env, name) || env[name] === undefined) {
-    throw new MissingBinding('Binding not found')
-  }
-  return env[name]
+  const value = typeof name === 'string' && Object.hasOwn(env, name) ? env[name] : undefined
+  if (value === undefined) throw new MissingBinding('Binding not found')
+  return value
 }
 
 interface Source {
@@ -53,16 +52,22 @@ export class Streams {
   take(id: number): ReadableStream<Uint8Array> {
     const source = this.get(id)
     this.sources.delete(id)
-    if (!source.reader && !source.ended) return source.stream
-    const reader = source.reader ?? source.stream.getReader()
+    if (source.ended) return new ReadableStream<Uint8Array>({ start: (c) => c.close() })
+    const reader = source.reader
+    if (!reader) return source.stream
     return new ReadableStream<Uint8Array>(
       {
         async pull(controller) {
-          const chunk = await reader.read()
-          if (chunk.done) {
+          try {
+            const chunk = await reader.read()
+            if (chunk.done) {
+              reader.releaseLock()
+              controller.close()
+            } else controller.enqueue(chunk.value)
+          } catch (error) {
             reader.releaseLock()
-            controller.close()
-          } else controller.enqueue(chunk.value)
+            throw error
+          }
         },
         async cancel(reason: unknown) {
           try {
@@ -90,14 +95,20 @@ export class Streams {
       case 'stream.read': {
         if (source.ended) return new Uint8Array()
         const reader = (source.reader ??= source.stream.getReader())
-        const chunk = await reader.read()
-        if (chunk.done) {
+        try {
+          const chunk = await reader.read()
+          if (chunk.done) {
+            reader.releaseLock()
+            source.reader = undefined
+            source.ended = true
+            return new Uint8Array()
+          }
+          return chunk.value.length ? chunk.value : this.run(op, id)
+        } catch (error) {
+          this.sources.delete(id)
           reader.releaseLock()
-          source.reader = undefined
-          source.ended = true
-          return new Uint8Array()
+          throw error
         }
-        return chunk.value.length ? chunk.value : this.run(op, id)
       }
       default:
         throw new Error('Unknown stream operation')

@@ -25,8 +25,15 @@ fn result_size(rc: i32, capacity: u64) -> u64 fails { CallError }
 pub fn call(op: str, args: str, body: Vec<u8>) -> Vec<u8> needs { Host } fails { CallError } {
     let buf = Vec.filled<u8>(4096, 0u8)
     let rc = Host.call(std.bytes.of_str(op), std.bytes.of_str(args), body.view_of(), mut buf.items.slice_mut(0, buf.len()))
+    receive_result(rc, move buf)?
+}
+
+pub fn receive_result(rc: i32, move buf: Vec<u8>) -> Vec<u8> needs { Host } fails { CallError } {
     let size = result_size(rc, buf.len())?
-    if size <= buf.len() { return buf.slice(0, size) }
+    if size <= buf.len() {
+        buf.truncate(size)
+        return buf
+    }
     let out = Vec.filled<u8>(size, 0u8)
     if Host.take_result(mut out.items.slice_mut(0, size)) != size.to_i32() { fail .BadWire }
     out
@@ -60,6 +67,7 @@ pub fn BodyStream.read(stream: BodyStream) -> Vec<u8> needs { Host } fails { Cal
     call("stream.read", std.json.encode(stream), [])?
 }
 
+@derive(Copy)
 pub struct BodyTooLarge {
     pub size: u64
 }

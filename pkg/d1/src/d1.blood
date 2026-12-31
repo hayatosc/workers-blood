@@ -5,26 +5,14 @@ fn call_d1_host(binding: str, req: [u8]) -> Vec<u8> needs { workers.host.Host } 
     let ns = std.bytes.of_str(binding)
     let buf: Vec<u8> = Vec.filled<u8>(4096, 0u8)
     let rc = workers.host.Host.d1_run(ns.view_of(), req, mut buf.items.slice_mut(0, buf.len()))
-    if rc >= 0 {
-        if rc.to_u64() > buf.len() { fail .Internal }
-        return buf.view_of()[0..rc.to_u64()].to_vec()
+    workers.host.receive_result(rc, move buf) catch {
+        workers.host.CallError.MissingBinding => fail .Connection,
+        _ => fail .Internal,
     }
-    if rc == -2 {
-        fail .Connection
-    }
-    if rc < -2 {
-        let needed = (0 - (rc + 3)).to_u64()
-        let big: Vec<u8> = Vec.filled<u8>(needed, 0u8)
-        // The statement has already run, including any INSERT/UPDATE ... RETURNING.
-        let written = workers.host.Host.take_result(mut big.items.slice_mut(0, needed))
-        if written != needed.to_i32() { fail .Internal }
-        return big
-    }
-    fail .Internal
 }
 
 /// Metadata from one D1 statement. Missing or imprecise values are None, not zero.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, Copy, Eq, Show)
 pub struct ExecResult {
     pub changes: Option<i64>
     pub last_insert_id: Option<i64>

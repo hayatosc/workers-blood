@@ -15,21 +15,11 @@ pub layer FetcherHost: workers.Fetcher needs { Host } {
         let encoded = workers.encode_request(req)
         let buf: Vec<u8> = Vec.filled<u8>(4096, 0u8)
         let rc = Host.http_fetch(encoded.view_of(), mut buf.items.slice_mut(0, buf.len()))
-        if rc >= 0 {
-            return decode_fetch_response_bytes(buf.view_of()[0..rc.to_u64()])?
+        let bytes = receive_result(rc, move buf) catch {
+            CallError.Failed => fail .NetworkError { message: "outbound fetch failed" },
+            CallError.BadWire => fail .BadWire { reason: "invalid fetch response length" },
+            CallError.MissingBinding | CallError.Timeout => fail .HostFailure { code: rc },
         }
-        if rc < -2 {
-            let needed = (0 - (rc + 3)).to_u64()
-            let big: Vec<u8> = Vec.filled<u8>(needed, 0u8)
-            let rc2 = Host.take_result(mut big.items.slice_mut(0, big.len()))
-            if rc2 >= 0 {
-                return decode_fetch_response_bytes(big.view_of()[0..rc2.to_u64()])?
-            }
-            fail .HostFailure { code: rc2 }
-        }
-        if rc == -1 {
-            fail .NetworkError { message: "outbound fetch failed" }
-        }
-        fail .HostFailure { code: rc }
+        decode_fetch_response_bytes(bytes.view_of())?
     }
 }

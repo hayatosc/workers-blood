@@ -79,6 +79,22 @@ test "abi rejects bad magic, bad status, and truncated frames" {
     assert r4.is_err()
 }
 
+test "decoded query parameters preserve raw access and distinguish empty, absent and malformed fields" {
+    let req = Request.new(.Get, "https://example.com/")?
+    for start in ["?", ""] {
+        req.query = "${start}name=a+b%2Bc%2520&name=second&%66lag&empty="
+        assert req.query_param("name") == .Some("a+b%2Bc%2520")
+        assert req.query_param_decoded("name")? == .Some("a b+c%20")
+        assert req.query_param_decoded("flag")? == .Some("")
+        assert req.query_param_decoded("empty")? == .Some("")
+        assert req.query_param_decoded("none")?.is_none()
+    }
+    for input in ["?name=%", "?name=%XY", "?name=%ff", "?%ff=a&name=b"] {
+        req.query = input.clone()
+        assert (try req.query_param_decoded("name")).is_err()
+    }
+}
+
 test "query_param parses leading question mark and bare flags" {
     let req = Request {
         method: .Get,

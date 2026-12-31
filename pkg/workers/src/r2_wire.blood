@@ -28,6 +28,7 @@ pub const R2_RES_ERR_PRECONDITION_FAILED: u8 = 10u8
 pub const R2_RES_ERR_UPLOAD_NOT_FOUND: u8 = 11u8
 pub const R2_RES_ERR_HOST: u8 = 12u8
 
+@derive(Copy)
 struct R2Reader {
     pos: u64
 }
@@ -81,8 +82,11 @@ fn r2_read_str(data: [u8], mut r: R2Reader) -> str fails { R2Error } {
 }
 
 fn r2_read_opt_str(data: [u8], mut r: R2Reader) -> Option<str> fails { R2Error } {
-    let flag = r2_read_u8(data, mut r)?
-    if flag == 1u8 { .Some(r2_read_str(data, mut r)?) } else { .None }
+    match r2_read_u8(data, mut r)? {
+        0u8 => .None,
+        1u8 => .Some(r2_read_str(data, mut r)?),
+        _ => fail .BadWire { reason: "invalid optional string tag" },
+    }
 }
 
 fn r2_read_head(data: [u8], mut r: R2Reader) -> R2Head fails { R2Error } {
@@ -221,6 +225,15 @@ pub enum R2WireResponse {
 
 pub fn decode_r2_response(data: [u8]) -> R2WireResponse fails { R2Error } {
     let r = R2Reader { pos: 0 }
+    let result = try r2_read_response(data, mut r)
+    if r.pos != data.len() { fail .BadWire { reason: "trailing WKR1 bytes" } }
+    match result {
+        .Ok(value) => value,
+        .Err(err) => fail err,
+    }
+}
+
+fn r2_read_response(data: [u8], mut r: R2Reader) -> R2WireResponse fails { R2Error } {
     let magic = r2_read_u32_le(data, mut r)?
     if magic != R2_ABI_MAGIC { fail .BadWire { reason: "bad WKR1 magic" } }
     let status = r2_read_u8(data, mut r)?
@@ -236,6 +249,7 @@ pub fn decode_r2_response(data: [u8]) -> R2WireResponse fails { R2Error } {
     if status == R2_RES_OK_OBJECT {
         let head = r2_read_head(data, mut r)?
         let body = r2_read_bytes(data, mut r)?
+        if body.len() != head.size { fail .BadWire { reason: "R2 object size mismatch" } }
         return .OkObject { object: R2Object { head, body } }
     }
     if status == R2_RES_OK_KEYS {
@@ -247,11 +261,16 @@ pub fn decode_r2_response(data: [u8]) -> R2WireResponse fails { R2Error } {
         return .OkKeys { keys }
     }
     if status == R2_RES_OK_UPLOAD_ID {
-        return .OkUploadId { upload_id: r2_read_str(data, mut r)? }
+        let upload_id = r2_read_str(data, mut r)?
+        if upload_id.is_empty() { fail .BadWire { reason: "missing R2 upload id" } }
+        return .OkUploadId { upload_id }
     }
     if status == R2_RES_OK_PART {
         let part_number = r2_read_u16_le(data, mut r)?
         let etag = r2_read_str(data, mut r)?
+        if (try validate_part_number(part_number)).is_err() || etag.is_empty() {
+            fail .BadWire { reason: "invalid R2 uploaded part" }
+        }
         return .OkPart { part: R2UploadedPart { part_number, etag } }
     }
     if status == R2_RES_ERR_PRECONDITION_FAILED {

@@ -1,46 +1,23 @@
 ---
 name: workers-blood
-description: Build and verify Cloudflare Workers in Blood using `workers` (all-in-one SDK: HTTP, Env, KV, R2, Fetcher, ExecutionContext, Queues, and `workers.host.*`), `workers.d1` (opt-in `sql.Db` adapter), and `workers.http` (opt-in `@derive(http.Api)` adapter).
+description: Build and test Cloudflare Workers in Blood with workers-blood. Use for Wasm entrypoints, JSPI, HTTP streaming, WebSockets, TCP, scheduled events, KV, R2, Cache, D1 sessions, Queues, Durable Objects, service RPC, Workflows, Workers AI, Vectorize, Analytics and the workers.http adapter.
 ---
+
 # workers-blood
 
-Use this guide when writing Cloudflare Workers in Blood with `github.com/hayatosc/workers-blood`.
+## Choose the package and effect
 
-## 3-Package Architecture
+Follow the [installation instructions](../../README.md#use-the-sdk-in-another-project). Keep the bridge and the Blood packages on the same revision.
 
-Packages are split only at external dependency / capability boundaries:
+- `workers` has `caps: []` and uses `wb_*` FFI. Request only the services a handler needs, such as `workers.Kv` and `workers.Cache`. Supply `workers.host.Host` and the matching host layers at the Wasm boundary.
+- Use `workers.host` directly for runtime-specific operations. The unqualified host APIs below live in this namespace and need `Host`. A JS handle is local to its invocation, not an identifier to put in KV or send to another Worker. When an operation returns `CallError`, distinguish `.MissingBinding`, `.Timeout`, `.BadWire` and `.Failed` from ordinary misses.
+- `workers.d1` adds `sql.Db` and needs `.Clock` and `--allow-ffi` for calls through `workers.host.Host`. `workers.http` adds `http.App` and `@derive(http.Api)` and needs `.Clock`, `.Fs`, `.Net`, `.Process`, `.Random` and `.Scheduler`. Review the transitive grants printed by `blood pkg add --dry-run` for the consuming project.
 
-1. **Main SDK** (`pkg/workers`, `caps: []`, `ffi: Ffi { symbols: ["wb_*"] }`, zero external deps):
-   - `blood pkg add github:hayatosc/workers-blood@v0.1.0 --path pkg/workers --allow-ffi`
-   - Provides `Request`/`Response`/`Headers`, `WKB1` ABI, `Env`, `Kv`, `R2` (`WKR1`, linear `R2Multipart`), `Fetcher`, `ExecutionContext`, `Queue`, `QueueMessage<T>`, `WKQ1` ABI, pure `*.Memory` layers, and JSPI host layers (`workers.host.{Host, EnvHost, KvHost, R2Host, FetcherHost, ExecutionContextHost, QueueHost, dispatch_fetch, dispatch_queue}`).
-2. **Opt-in Cloudflare D1 `sql.Db` adapter** (`pkg/d1`, `workers.d1`, wire protocol `WKD1`):
-   - `blood pkg add github:hayatosc/workers-blood@v0.1.0 --path pkg/d1 --allow-ffi`
-   - Depends on `sql` (`caps: [.Clock]`). Provides `workers.d1.Live(binding)` (interactive transactions fail closed with `.Usage`). Test locally with `sql.sqlite.Memory`.
-3. **Opt-in official `pkg/http` adapter** (`pkg/http`, `workers.http`, supports `http.App` & `@derive(http.Api)`):
-   - `blood pkg add github:hayatosc/workers-blood@v0.1.0 --path pkg/http --allow-ffi`
-   - Requires `http` package caps (`[.Clock, .Fs, .Net, .Process, .Random, .Scheduler]`) and transitive `Grant`s (`schedule`, `tls`, `tls.io`) in `workspace.blood`.
+For portable tests, replace host layers with `workers.Env.Memory`, `workers.Kv.Memory`, `workers.Cache.Memory`, `workers.R2.Memory`, `workers.Fetcher.Memory`, `workers.ExecutionContext.Memory` or `workers.Queue.Memory`. `Kv.Memory` also serves `KvNamespace`. Provide `std.sys.Clock.Test` alongside it, not `Clock.Live` or `Clock.Fixed`. It uses `Clock.TestControl` to read time without applying the per-read step. Advance time explicitly with `std.sys.Clock.Test.advance`. Use `sql.sqlite.Memory` for portable SQL logic, not for D1 session behavior. Test host-specific operations through the bridge on `workerd`.
 
-Keep business logic using `*.Memory` layers so native `blood test` runs without JS, `cf` CLI, or `--allow-undefined` linker flags (keep `ld_flags: ["--allow-undefined"]` only in `wasm/package.blood`).
+## Wire the Wasm entry
 
-## Fetch, `waitUntil`, and Queues
-
-- **Outbound HTTP**: declare `needs { workers.Fetcher }` and call `workers.fetch_get(url)` / `workers.fetch_post(url, body, content_type)` / `workers.Fetcher.fetch(req)`. Test with `workers.Fetcher.Memory(routes)`.
-- **Background work**: declare `needs { workers.ExecutionContext }` and call `workers.ExecutionContext.wait_until(.KvPut { .. } | .KvDelete { .. } | .Fetch { .. })`. Declarative tasks run as native `ctx.waitUntil(...)` promises without pinning the Wasm instance. Test with `workers.ExecutionContext.Memory(log)` and `workers.run_background_tasks(pending)`.
-- **Queue producer**: declare `needs { workers.Queue }` and call `workers.Queue.send(binding, body, delay)`. Enforces `QueueDelay` (`<= 43200s`) and `128,000 bytes` payload limit.
-- **Queue consumer**: write `fn handle_queue(queue: str, move msg: workers.QueueMessage<Vec<u8>>) -> workers.QueueDisposition`. Because `QueueMessage` is `linear`, forgetting `.ack(move msg)` or `.retry(move msg, delay_sec)` is a compile error. Export `@export("wb_handle_queue")` calling `workers.host.dispatch_queue(batch_bytes, handle_queue)`.
-
-## R2 & Linear Multipart Uploads
-
-```blood
-let mp = workers.r2_begin_multipart("BUCKET", key, .Some("text/plain"))?
-let (mp, p1) = workers.R2Multipart.upload_part(move mp, 1u16, part1)?
-let (mp, p2) = workers.R2Multipart.upload_part(move mp, 2u16, part2)?
-let head = workers.R2Multipart.complete(move mp, [p1, p2])?
-```
-
-`R2Multipart` is `linear`: every path must call `complete` or `abort` (and `upload_part` aborts automatically if uploading a part fails). Use `workers.R2Condition.{None, EtagMatches, EtagDoesNotMatch}` for optimistic concurrency. Provide `workers.R2.Memory` in tests and `workers.host.R2Host` in `wasm/`.
-
-## Thin Wasm Export Entry (`wasm/src/entry.blood`)
+Keep the Wasm entry separate from business logic. For a `my_worker.handle` that needs `workers.Env` and `workers.Kv`:
 
 ```blood
 namespace my_worker.wasm
@@ -53,31 +30,87 @@ pub fn wb_handle_fetch(req_bytes: [u8]) {
 }
 ```
 
-Set `ffi: Ffi { symbols: ["wb_*"], common: Link { ld_flags: ["--allow-undefined"] } }` in `wasm/package.blood` only, then build:
+Put `ffi: Ffi { symbols: ["wb_*"], common: Link { ld_flags: ["--allow-undefined"] } }` only in the [Wasm entry manifest](../../examples/hello-kv/wasm/package.blood). From the package that contains `wasm/`, build the entry and its other `@export` functions:
 
 ```sh
+mkdir -p dist
 blood build my_worker.wasm.wb_handle_fetch --target wasm32-unknown-unknown --emit cdylib -o dist/app.wasm
 ```
 
-Blood automatically exports all `@export(...)` functions (e.g., both `wb_handle_fetch` and `wb_handle_queue`) into the resulting `.wasm` module.
+Use `workers.worker_js("./app.wasm")` for the default ESM entry or `workers.bridge_js()` to compose `createWorker(wasmModule)` with additional JS exports. Configure the entry and bindings in `cloudflare.config.ts`. Exporting a Wasm function alone does not configure a queue consumer or cron trigger.
 
-## Embedded JSPI Bridge (No npm Package Required)
+| Wasm export | Dispatch and lifetime |
+| --- | --- |
+| `wb_handle_fetch` | Buffered HTTP. `dispatch_fetch` accepts a handler returning `workers.Response`. Use `dispatch_stream` instead if you need a linear `ResponseToken` with a buffered request. |
+| `wb_handle_stream` | Takes precedence over `wb_handle_fetch` for every request. The request contains headers but no buffered body. Use `dispatch_stream` and `request_body()` for the optional `BodyStream`. |
+| `wb_handle_body` | Producer for `BodyStream.generate<T>`. Decode its payload with `decode_task<T>` and emit bytes with `write_body_chunk`. |
+| `wb_handle_task` | Receives `wait_until` or `wait_until_json` payloads in a separate Wasm instance. Report failure with `fail_event`. |
+| `wb_handle_scheduled` | Call `dispatch_scheduled`. `ScheduledEvent` exposes `cron`, `scheduled_time_ms` and `no_retry()` for the active controller. |
+| `wb_handle_websocket` | Call `dispatch_websocket` for each event on an accepted connection. |
+| `wb_handle_queue` | `dispatch_queue` decodes the batch and collects explicit decisions before returning them to JS. |
+| `wb_handle_queue_v8` | Takes precedence over `wb_handle_queue`. Read bodies by message ID from the active batch, rather than assuming `msg.body` contains serialized V8 data. |
 
-`pkg/workers` embeds the bundled zero-dependency ESM JSPI runtime bridge while staying at `caps: []` (no `main()` inside the library):
+See the [bridge dispatch](../../js/worker.ts), [HTTP entry](../../examples/http-api/wasm/src/entry.blood) and [queue entry](../../examples/queue-fetch/wasm/src/entry.blood).
 
-- `workers.bridge_js() -> str`: returns the single-file ESM bridge exporting `createWorker(wasmModule)`.
-- `workers.worker_js(wasm_import_path: str) -> str`: returns a ready-to-run Cloudflare Workers entrypoint importing `wasm_import_path` and exporting `default createWorker(__wb_wasm)`.
+## HTTP, streams and connections
 
-Consumers can emit `dist/worker.mjs` from their own build/tooling `main()` (`std.sys.write_text("dist/worker.mjs", workers.worker_js("./app.wasm"))?`) and point `cloudflare.config.ts` `entrypoint` at `./dist/worker.mjs`. Unused `bridge_js()`/`worker_js()` calls are dead-code eliminated from the Worker `.wasm` binary.
+- `req.query_param(key)` returns the first raw value. `req.query_param_decoded(key)?` decodes form keys and values (`+` means space) and reports malformed encoding via `std.Malformed`. A missing field returns `.None`; a bare flag returns `.Some("")`. Split comma-separated raw values before decoding individual elements.
+- `workers.http.to_http_request` uses the URL host and port if `Host` is missing. It frames the decoded body by its byte length instead of reusing transport headers. For `HEAD`, the bridge omits the response body but still invokes the handler.
+- Consume each `ResponseToken` exactly once. Use `finish_fetch` for a buffered response, `finish_stream` or `StreamingResponse.finish` to transfer a body, `start_response` followed by `ResponseWriter.write` and `finish` for chunks, or `upgrade_websocket` for a WebSocket.
+- `BodyStream.read()` returns an empty vector at EOF. Use `collect(limit)` only when buffering is intentional. Cancel a stream you no longer need. Do not reuse a stream after a read failure, cancellation or transfer to another operation.
+- For portable outbound HTTP, use `workers.Fetcher.fetch`, `workers.fetch_get` or `workers.fetch_post`. For redirect policy, streaming or a bound destination, choose `FetchClient.global`, `.service` or `.durable_object`. `BoundFetcher` adapts a client to `workers.Fetcher`.
+- `workers.Cache` selects the default cache with `.None` and a named cache with `.Some(name)`. Only store GET responses, never status 206. Use `cache_match_stream` and `cache_put_stream` for streamed bodies. `Cache.Memory` models keys and method checks, not expiration or HTTP policy.
+- Use `workers.ExecutionContext.wait_until` for declarative `.KvPut`, `.KvDelete` or `.Fetch` tasks. Use `wait_until_json` and `wb_handle_task` for custom Blood work. `pass_through_on_exception` needs a fetch context.
+- `incoming_properties<T>()` reads `request.cf`; `context_props<T>()` reads the optional `ctx.props`. `rate_limit(binding, key, delta)` requires a positive `RateLimitDelta` and returns `false` on denial. A binding failure is an error, not a denial. `version_metadata(binding)` returns the deployment ID, tag and timestamp.
+- [TCP](../../pkg/workers/src/host/socket.blood): connect to `hostname:port` using `Socket.connect` and `workers.SocketOptions`. `start_tls()` replaces a `.StartTls` socket. Deadlines are absolute Unix milliseconds; zero clears them. A timed-out write may still reach the peer. Use `close_read`, `close_write` or `close` as appropriate.
+- [WebSockets](../../pkg/workers/src/host/websocket.blood): pass JSON initial state and an optional client-offered subprotocol to `upgrade_websocket`. Handle `.Text`, `.Binary`, `.Close` and `.Error` in `wb_handle_websocket`. Events run in order in fresh Wasm instances. Read and update connection state with `websocket_state<T>()` and `set_websocket_state`. Send via `websocket_send_text` or `websocket_send_bytes`. Validate outgoing codes with `WebSocketCloseCode.check`; close reasons are limited to 123 UTF-8 bytes. This is not Durable Object hibernation.
 
-## Safety Types
+## Storage
 
-- `workers.StatusCode`: `u16 where self >= 100u16 && self <= 599u16`
-- `workers.KvTtl`: `u64 where self >= 60u64` (Cloudflare minimum TTL)
-- `workers.KvKey`: `KvKey.parse(s)` enforces `1..=512` bytes and rejects `"."` / `".."`
-- `workers.QueueDelay`: `u64 where self <= 43200u64` (`validate_queue_message_len` enforces `<= 128,000 bytes`)
-- `workers.QueueMessage<T>`: `linear struct` requiring `.ack(move msg)`, `.retry(move msg, delay_sec)`, or `.implicit(move msg)` with `workers.host.dispatch_queue_optional`
-- `workers.R2Key`: `R2Key.parse(s)` enforces `1..=1024` bytes (`validate_part_number` enforces `1..=10000`)
-- `workers.R2Multipart`: `linear struct` requiring `.complete(move mp, parts)` or `.abort(move mp)`
-- `workers.Headers`: backed by `std.SecureMap` (SipHash-1-3); use `Headers.new_with_key(sip_key)` for CSPRNG-keyed maps on untrusted input
-- `workers.http.to_http_request`: rejects CR/LF/NUL injection before passing to `http.next_request`
+### KV
+
+Use `workers.KvKey.from_path` for a URL-encoded path suffix. It decodes once, preserving literal `+`, then checks the decoded key (1–512 UTF-8 bytes, excluding `.` and `..`). Use `workers.KvKey.parse` for an already decoded key. `workers.KvTtl` is at least 60 seconds. `KvHost` supplies both `workers.Kv` and `workers.KvNamespace`. Use `KvNamespace.list` with an opaque cursor for pagination. Use `workers.KvCacheTtl.check` for read TTLs: zero selects the platform default; an explicit TTL must be at least 30 seconds. TTLs and absolute expiration timestamps must fit a JavaScript safe integer. Use Unix seconds, not milliseconds, for `expiration`. Set it at least 60 seconds in the future; `expiration_ttl` takes precedence.
+
+Choose `workers.kv_get_text_with_options` for strict UTF-8, `kv_get_string` for native text decoding, or `kv_get_reader` / `kv_put_reader` for a stream. Use `kv_put_with_metadata`, `kv_get_string_with_metadata<T>` and `kv_get_strings_with_metadata<T>` for typed JSON metadata (at most 1,024 bytes). A bulk read accepts up to 100 keys, preserving duplicates and misses. Distinguish a missing value from an empty string or absent metadata. See [namespace routes](../../examples/hello-kv/src/namespace.blood).
+
+### R2
+
+Use `workers.R2Key.from_path` for URL-encoded path suffixes and `workers.R2Key.parse` for literal keys. Both enforce 1–1,024 bytes after decoding. Decode listing prefixes, delimiters and opaque cursors with `req.query_param_decoded`. `workers.R2.list_prefix` collects all pages into memory, including those after an empty page. A missing or repeated continuation cursor fails the call rather than returning partial results. For large listings, call `R2Bucket.list` one page at a time, following `truncated` and `cursor`. Use `workers.R2Condition.EtagMatches` or `.EtagDoesNotMatch` for optimistic concurrency. For metadata, lazy streams, ranges and conditions, use `R2Bucket.open` and `get_with_options`. Handle `.NotFound`, `.PreconditionFailed` (metadata only) and `.Found` separately from `R2InvalidRange`. `delete_many` accepts up to 1,000 validated keys per call. See [bucket routes](../../examples/r2-objects/src/bucket.blood).
+
+Use the portable `workers.R2` service for linear multipart uploads. Part numbers must be in `1..=10000`. Each successful `upload_part` returns a new handle. Consume the last handle with `complete` or `abort`. Pass a nonempty list of parts with nonempty ETags in strictly increasing part-number order. Both `upload_part` and `complete` attempt to abort on failure and return the original error. Non-final parts must be at least 5 MiB. The [upload example](../../examples/r2-objects/src/main.blood) uses a single PUT for smaller objects.
+
+```blood
+let mp = workers.r2_begin_multipart("BUCKET", key, .Some("text/plain"))?
+let (mp, p1) = workers.R2Multipart.upload_part(move mp, 1u16, part1)?
+let (mp, p2) = workers.R2Multipart.upload_part(move mp, 2u16, part2)?
+let head = workers.R2Multipart.complete(move mp, [p1, p2])?
+```
+
+### D1
+
+- D1 accepts integer parameters from −9,007,199,254,740,991 to 9,007,199,254,740,991 and finite real parameters. Blood rejects other numbers with `sql.Error.Usage` before submitting any statement in a batch. Store larger identifiers as text.
+- Provide `workers.d1.Live("DB")` for standard `sql.Db` queries. Interactive transactions return `sql.Error.Usage`. Use `workers.d1.batch` for atomic prepared writes, not a sequence of independent calls. `exec` and `batch` expose optional `changes` and `last_insert_id` without replaying writes.
+- For sequential consistency, call `workers.d1.with_session("DB", start)` with `.FirstPrimary`, `.FirstUnconstrained` or `.Bookmark(value)`. Provide `workers.d1.SessionLive(session)` for reads, and use `session.exec` or `session.batch` for writes. Pass the optional string from `session.get_bookmark()` to the next request, not the session handle. See [D1 handlers](../../examples/d1-todos/wasm/src/entry.blood).
+
+## Queues
+
+- `workers.Queue.send` sends bytes. `QueueProducer.open` supports `QueueSendRequest.text`, `.bytes`, `.json` and `.v8`, per-message delays and `send_batch`. Limits: 43,200 seconds of delay, 128,000 bytes per message, 1–100 messages and 256,000 bytes per batch. The platform determines serialized V8 sizes. Read backlog metrics via `QueueProducer.metrics()` or `queue_batch_metrics()`.
+- Handle `QueueError.InvalidBatchCount`, `.MessageTooLarge` and `.BatchTooLarge` separately. The producer validates count and known sizes before framing a batch; it does not split or partially submit an invalid batch.
+- Consume every linear `workers.QueueMessage<T>`. Return `ack` or `retry` for explicit delivery. `QueueMessage.retry` and `QueueDisposition.Retried.delay_sec` require `workers.QueueDelay`. Validate dynamic seconds using `QueueDelay.check` and choose an explicit fallback on `.None`. WKQ1 rejects an out-of-range retry or a nonzero acknowledgement delay. With `dispatch_queue_optional`, explicit decisions are applied immediately; `implicit` leaves the outcome to the handler and its `waitUntil` tasks. Do not mix per-message decisions with `queue_ack_all` or `queue_retry_all`.
+- For by-reference deliveries, use `queue_string_body`, `queue_bytes_body`, `queue_json_body<T>` or `queue_v8_body` with the message ID. Use `JsValue.field<T>` for a typed property without serializing the whole object. See the [typed consumer](../../examples/queue-fetch/src/typed.blood).
+
+## RPC and Workflows
+
+- [Durable Objects](../../pkg/workers/src/host/durable.blood): use `DurableObjectStub.get_by_name` or `DurableObjectId.from_name`, `.from_string` or `.new_unique` followed by `.get`. Select jurisdiction at ID creation and a location hint when opening the stub. Persist `id.as_str()` if necessary. Reuse the stub for fetch and JSON RPC within an invocation.
+- [Services](../../pkg/workers/src/host/rpc.blood): use `RpcService.open` for a configured binding, `loopback` for a local export or `with_props` to configure a local export. Use `client()` for HTTP. Both service and object stubs support `rpc<A, R>` with a vector of JSON positional arguments and a typed JSON result. Choose a known method name, not a property path.
+- [Workflows](../../pkg/workers/src/host/workflow.blood): create or get an instance by ID. Check both `created` and `errors` after `create_batch`; a batch can succeed partially. Decode `status<T>` for state, output, error and rollback details. Use `send_event`, `pause`, `resume`, `terminate` and `restart` for control. A Workflow client is not a workflow definition: export the `WorkflowEntrypoint` separately as in [http-api](../../examples/http-api/worker.ts).
+
+## Inference, search and analytics
+
+- [Workers AI](../../pkg/workers/src/host/ai.blood): `Ai.run<I, O>` handles JSON. Use `run_stream` for streaming inference and `run_binary` for binary results; both return a `BodyStream`. Configure an optional `AiGatewayOptions` through `AiRunOptions`. The [example](../../examples/hello-kv/wasm/src/entry.blood) uses test IDs.
+- [Vectorize V2](../../pkg/workers/src/host/vectorize.blood): use `vectorize_insert`, `vectorize_upsert`, `vectorize_get_by_ids`, `vectorize_delete_by_ids`, `vectorize_query` or `vectorize_query_by_id`. Match the index dimensions (at most 1,536). `VectorizeQuery<F>` carries a typed filter, namespace, `top_k`, value and metadata options. The maximum `top_k` is 100, or 50 when requesting vector values or `.All` metadata. Mutations return an ID, not the stored vectors.
+- [Analytics](../../pkg/workers/src/host/analytics.blood): `write_data_point` takes an `AnalyticsPoint` with one optional index, up to 20 blobs and 20 doubles. `analytics_query<Row, P>` uses a separate Analytics SQL binding. Pass positional or named parameters, not interpolated values. Read `data`, `rows` and `statistics`; `AnalyticsQueryError.retryable` indicates whether a retry may succeed. The SDK does not retry automatically.
+
+## Verify changes
+
+Use the [repository checks](../../README.md#development-and-verification). Regenerate the bridge after runtime changes, build the affected Wasm example before running its tests, and distinguish injected test doubles from local Cloudflare bindings. For public API changes, update this guide and the relevant README example or prerequisite in the same change.

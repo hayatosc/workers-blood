@@ -74,7 +74,7 @@ pub struct QueueProducer {
     priv binding: str
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, Copy, Eq, Show)
 pub struct QueueMetrics {
     pub backlog_count: u64
     pub backlog_bytes: u64
@@ -149,30 +149,33 @@ fn queue_delay_sec(delay: Option<workers.QueueDelay>) -> Option<u64> {
 }
 
 fn encode_queue_requests(binding: str, requests: Vec<QueueSendRequest>, delay: Option<workers.QueueDelay>, mut body: std.bytes.Bytes) -> QueueSendArgs fails { workers.QueueError } {
-    let messages: Vec<QueueItemArgs> = []
+    let count = requests.len()
+    if count == 0 || count > workers.QUEUE_BATCH_MAX_MESSAGES { fail .InvalidBatchCount { count } }
     let payload_bytes = 0u64
     for req in requests {
         let size = req.body.len()
         workers.validate_queue_message_len(size)?
         if req.content_type != "v8" {
             payload_bytes += size
-            if payload_bytes > workers.QUEUE_BATCH_MAX_BYTES {
-                fail .MessageTooLarge { size: payload_bytes }
-            }
         }
-        messages.push(QueueItemArgs { content_type: req.content_type.clone(), size, delay_sec: queue_delay_sec(req.delay) })
+    }
+    if payload_bytes > workers.QUEUE_BATCH_MAX_BYTES { fail .BatchTooLarge { size: payload_bytes } }
+    let messages = Vec.with_capacity<QueueItemArgs>(count)
+    for req in requests {
+        messages.push(QueueItemArgs { content_type: req.content_type.clone(), size: req.body.len(), delay_sec: queue_delay_sec(req.delay) })
         body.push_bytes(req.body.view_of())
     }
     QueueSendArgs { binding: binding.clone(), messages, delay_sec: queue_delay_sec(delay) }
 }
 
 fn queue_call(op: str, binding: str, args: str, body: Vec<u8>) needs { Host } fails { workers.QueueError } {
-    let _ = call_json<bool>(op, args, body) catch {
+    let ok = call_json<bool>(op, args, body) catch {
         CallError.MissingBinding => fail .BindingNotFound { binding: binding.clone() },
         CallError.Failed => fail .HostFailure { code: -1 },
         CallError.Timeout => fail .HostFailure { code: -3 },
         CallError.BadWire => fail .HostFailure { code: -4 },
     }
+    if !ok { fail .HostFailure { code: -4 } }
 }
 
 fn queue_send_requests(op: str, binding: str, requests: Vec<QueueSendRequest>, delay: Option<workers.QueueDelay>) needs { Host } fails { workers.QueueError } {

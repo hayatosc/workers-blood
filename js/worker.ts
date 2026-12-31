@@ -336,7 +336,7 @@ function createImports(
         break
       case 'response.start': {
         if (!invocation.publish || invocation.writer) throw new Error('Invalid stream start')
-        const { response, writer } = startResponse(body)
+        const { response, writer } = startResponse(body, invocation.request?.method === 'HEAD')
         invocation.writer = writer
         invocation.publish(response)
         break
@@ -418,7 +418,7 @@ function createImports(
         const key = readStr(exports, keyPtr, keyLen)
         const val = env ? env[key] : undefined
         if (typeof val !== 'string') return -1
-        return writeOut(exports, outPtr, outLen, encoder.encode(val))
+        return sendResult(outPtr, outLen, encoder.encode(val))
       },
 
       wb_kv_get: suspending(
@@ -726,7 +726,9 @@ export function createWorker(wasmModule: WebAssembly.Module): ScheduledWorkerHan
         reqBytes = await encodeRequest(request, streaming)
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
-        return new Response(`failed to encode request: ${msg}`, { status: 400 })
+        return new Response(request.method === 'HEAD' ? null : `failed to encode request: ${msg}`, {
+          status: 400,
+        })
       }
       const invocation = new Invocation(env)
       invocation.request = request
@@ -747,15 +749,22 @@ export function createWorker(wasmModule: WebAssembly.Module): ScheduledWorkerHan
             result.resolve(websocketResponse(wasmModule, env, invocation.upgrade))
           } else if (invocation.writer) await invocation.writer.close()
           else if (capturedResponse)
-            result.resolve(decodeResponse(capturedResponse, invocation.responseBody))
+            result.resolve(
+              decodeResponse(capturedResponse, invocation.responseBody, request.method === 'HEAD'),
+            )
           else throw new Error('worker returned no response')
         } catch (err) {
+          if (invocation.responseBody)
+            void invocation.responseBody.cancel(err).catch(() => undefined)
           if (invocation.writer) await invocation.writer.abort(err).catch(() => undefined)
           else if (invocation.passThrough) result.reject(err)
           else {
             console.error(err)
             result.resolve(
-              new Response(err instanceof Error ? err.message : String(err), { status: 500 }),
+              new Response(
+                request.method === 'HEAD' ? null : err instanceof Error ? err.message : String(err),
+                { status: 500 },
+              ),
             )
           }
         }

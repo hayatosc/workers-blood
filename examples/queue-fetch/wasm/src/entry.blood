@@ -4,7 +4,6 @@ namespace queue_fetch.wasm
 pub fn wb_handle_fetch(req_bytes: [u8]) {
     provide {
         workers.host.Host,
-        workers.host.KvHost,
         workers.host.FetcherHost,
         workers.host.ExecutionContextHost,
         workers.host.QueueHost,

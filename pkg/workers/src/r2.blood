@@ -31,6 +31,14 @@ pub fn R2Key.parse(s: str) -> R2Key fails { R2Error } ensures { k => k.raw.len()
     R2Key { raw: s.clone() }
 }
 
+pub fn R2Key.from_path(encoded: str) -> R2Key fails { R2Error } {
+    let key = ""
+    std.url.decode_segment(encoded, mut key) catch {
+        std.Malformed { .. } => fail .InvalidKey { reason: "invalid URL encoding in R2 key" }
+    }
+    R2Key.parse(key)?
+}
+
 pub fn R2Key.as_str(k: R2Key) -> str {
     k.raw.clone()
 }
@@ -98,13 +106,23 @@ pub fn validate_part_number(part_number: u16) fails { R2Error } ensures { _ => p
     }
 }
 
+pub fn validate_multipart_parts(parts: [R2UploadedPart]) fails { R2Error } {
+    if parts.is_empty() { fail .PreconditionFailed { reason: "expected at least one uploaded part" } }
+    let previous = 0u16
+    for part in parts {
+        validate_part_number(part.part_number)?
+        if part.part_number <= previous { fail .PreconditionFailed { reason: "part numbers must be strictly increasing" } }
+        if part.etag.is_empty() { fail .PreconditionFailed { reason: "missing part etag" } }
+        previous = part.part_number
+    }
+}
+
 pub fn r2_begin_multipart(binding: str, key: R2Key, content_type: Option<str>) -> R2Multipart needs { R2 } fails { R2Error } {
     let upload_id = R2.create_multipart(binding, key, content_type)?
     R2Multipart { binding: binding.clone(), key: key.clone(), upload_id, _sealed: 0u8 }
 }
 
 pub fn R2Multipart.upload_part(move upload: R2Multipart, part_number: u16, body: Vec<u8>) -> (R2Multipart, R2UploadedPart) needs { R2 } fails { R2Error } {
-    // If part upload fails or part_number is invalid, abort the handle so no upload leaks on error paths.
     let res: Result<R2UploadedPart, R2Error> = try {
         validate_part_number(part_number)?
         R2.upload_part(upload.binding, upload.key, upload.upload_id, part_number, body)?
@@ -112,7 +130,7 @@ pub fn R2Multipart.upload_part(move upload: R2Multipart, part_number: u16, body:
     match res {
         .Ok(part) => (upload, part),
         .Err(err) => {
-            let _ = try R2Multipart.abort(move upload)
+            R2Multipart.abort(move upload) catch { _ => fail err }
             fail err
         }
     }
@@ -120,7 +138,10 @@ pub fn R2Multipart.upload_part(move upload: R2Multipart, part_number: u16, body:
 
 pub fn R2Multipart.complete(move upload: R2Multipart, parts: Vec<R2UploadedPart>) -> R2Head needs { R2 } fails { R2Error } {
     let R2Multipart { binding, key, upload_id, _sealed: _ } = upload
-    R2.complete_multipart(binding, key, upload_id, parts)?
+    R2.complete_multipart(binding, key, upload_id, parts) catch { err => {
+        R2.abort_multipart(binding, key, upload_id) catch { _ => fail err }
+        fail err
+    } }
 }
 
 pub fn R2Multipart.abort(move upload: R2Multipart) needs { R2 } fails { R2Error } {

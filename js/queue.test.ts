@@ -86,6 +86,33 @@ describe('WKQ1 queue wire protocol', () => {
     expect(calls).toEqual(['ack-0', ['retry-1', { delaySeconds: 15 }]])
   })
 
+  it('rejects invalid acknowledgement and retry delays before applying any decision', () => {
+    const wire = new Uint8Array(18)
+    const view = new DataView(wire.buffer)
+    view.setUint32(0, QUEUE_ABI_MAGIC, true)
+    view.setUint8(4, QUEUE_ABI_KIND_RESULTS)
+    view.setUint32(5, 1, true)
+    view.setUint8(9, QUEUE_DISP_RETRY)
+    view.setBigUint64(10, 43200n, true)
+    expect(decodeQueueResults(wire)).toEqual([{ kind: 'retry', delaySeconds: 43200 }])
+    view.setBigUint64(10, 43201n, true)
+    expect(() => decodeQueueResults(wire)).toThrow('invalid queue delay')
+    view.setUint8(9, QUEUE_DISP_ACK)
+    view.setBigUint64(10, 1n, true)
+    expect(() => decodeQueueResults(wire)).toThrow('invalid queue delay')
+
+    const ack = vi.fn<() => void>()
+    const retry = vi.fn<() => void>()
+    const messages = ['a', 'b'].map((id) => ({ id, ack, retry }))
+    for (const delaySeconds of [-1, 0.5, 43201, Number.NaN]) {
+      expect(() =>
+        applyQueueDispositions({ messages }, [{ kind: 'ack' }, { kind: 'retry', delaySeconds }]),
+      ).toThrow('invalid queue delay')
+    }
+    expect(ack).not.toHaveBeenCalled()
+    expect(retry).not.toHaveBeenCalled()
+  })
+
   it('round-trips decodeRequest and encodeResponse for outbound fetch', async () => {
     const req = new Request('https://api.example.com/echo?x=1', {
       method: 'POST',

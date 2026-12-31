@@ -159,6 +159,9 @@ export async function runKvCall(
       const expiration = numberOption(args.expiration, 'expiration')
       const expirationTtl = numberOption(args.expiration_ttl, 'expirationTtl')
       if (expirationTtl && expirationTtl < 60) throw new TypeError('Invalid KV expirationTtl')
+      if (expiration && !expirationTtl && expiration < Math.floor(Date.now() / 1000) + 60) {
+        return json(false)
+      }
       await ns.put(key, body, {
         ...metadataOptions(args.metadata_json),
         ...(expiration && { expiration }),

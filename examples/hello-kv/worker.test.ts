@@ -9,6 +9,18 @@ function unavailable() {
   throw new Error('network failure')
 }
 
+it('reads a large UTF-8 environment value once even when it exceeds the inline buffer', async () => {
+  const greeting = 'こんにちは'.repeat(50)
+  const read = vi.fn<() => string>().mockReturnValue(greeting)
+  const response = await worker.fetch(new Request('https://app/'), {
+    get GREETING() {
+      return read()
+    },
+  })
+  expect(await response.json()).toMatchObject({ message: greeting })
+  expect(read).toHaveBeenCalledOnce()
+})
+
 describe('Workers AI with a local binding on workerd', () => {
   const prompt = 'こんにちは "Blood"'
   const request = (path = '/ai') =>
@@ -97,6 +109,55 @@ describe('hello-kv Worker on workerd (Vitest)', () => {
     const del = await call('/kv/user:1', { method: 'DELETE' })
     expect(del.status).toBe(204)
     expect((await call('/kv/user:1')).status).toBe(404)
+  })
+
+  it('uses the same decoded key in paths, prefixes, bulk reads and copies', async () => {
+    const name = '雪+ tea,%2F'
+    const encoded = encodeURIComponent(name)
+    const put = await call(`/kv/${encoded.replace('%2B', '+')}`, { method: 'PUT', body: 'green' })
+    expect(await put.json()).toEqual({ key: name, status: 'stored' })
+    expect(await env.KV.get(name)).toBe('green')
+    expect(await (await call('/kv?prefix=%E9%9B%AA%2B+')).json()).toEqual({ keys: [name] })
+    expect(await (await call(`/namespace/${encoded}`)).text()).toBe('green')
+    expect(await (await call(`/namespace?keys=${encoded}`)).json()).toEqual([
+      { value: 'green', metadata: null },
+    ])
+    expect((await call(`/namespace/copy?from=${encoded}`, { method: 'PUT' })).status).toBe(204)
+    expect(await env.KV.get('copy')).toBe('green')
+  })
+
+  it('rejects malformed encodings and unsafe time values without replacing data', async () => {
+    await env.KV.put('kept', 'original')
+    const paths = [
+      '/kv/%FF',
+      '/namespace/%zz',
+      '/kv/kept?ttl=9007199254740992',
+      '/namespace/kept?expiration=1000000000',
+      '/namespace/kept?expiration=18446744073709551615',
+      '/namespace/kept?from=%FF',
+    ]
+    const responses = await Promise.all(
+      paths.map((path) => call(path, { method: 'PUT', body: 'changed' })),
+    )
+    expect(responses.map((response) => response.status)).toEqual(paths.map(() => 400))
+    expect(await env.KV.get('kept')).toBe('original')
+    expect((await call('/kv?prefix=%ff')).status).toBe(400)
+    expect((await call('/namespace?prefix=%zz')).status).toBe(400)
+  })
+
+  it('explains the invalid time field and gives relative TTL precedence', async () => {
+    const past = await call('/namespace/expiry?expiration=1000000000', { method: 'PUT' })
+    expect(past.status).toBe(400)
+    expect(await past.text()).toContain('at least 60 seconds in the future')
+    const invalid = await call('/namespace/expiry?cache_ttl=10')
+    expect(invalid.status).toBe(400)
+    expect(await invalid.text()).toContain('cache_ttl')
+    const put = await call('/namespace/expiry?expiration=1000000000&ttl=120', {
+      method: 'PUT',
+      body: 'relative',
+    })
+    expect(put.status).toBe(204)
+    expect(await env.KV.get('expiry')).toBe('relative')
   })
 
   it('uses cache and expiration options and continues a paged list with its opaque cursor', async () => {

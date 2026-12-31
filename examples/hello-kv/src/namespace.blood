@@ -11,18 +11,23 @@ pub fn handle_with_namespace(req: workers.Request) -> workers.Response needs { w
         workers.host.KvMetadataTooLarge { .. } => workers.Response.bad_request("KV metadata exceeds 1024 bytes"),
         workers.host.KvTooManyKeys { .. } => workers.Response.bad_request("KV bulk reads accept at most 100 keys"),
         workers.KvError.InvalidKey { reason } => workers.Response.bad_request(reason),
-        workers.KvError.InvalidTtl { .. } => workers.Response.bad_request("invalid TTL"),
-        workers.KvError.ValueTooLarge { .. } => workers.Response.bad_request("KV value exceeds 25 MiB"),
+        std.Malformed { .. } => workers.Response.bad_request("invalid URL encoding in query"),
+        workers.KvError.InvalidTtl { .. } => workers.Response.bad_request("expiration must be a Unix timestamp at least 60 seconds in the future"),
+        workers.KvError.ValueTooLarge { .. } => workers.Response.text(413u16, "KV value exceeds 25 MiB"),
         workers.KvError.MalformedUtf8 => workers.Response.bad_request("not a text value"),
         workers.KvError.BindingNotFound { .. } => workers.Response.internal_error("KV binding not found"),
         workers.KvError.HostFailure { .. } => workers.Response.internal_error("KV operation failed"),
     }
 }
 
-fn namespace_request(req: workers.Request) -> workers.Response needs { workers.KvNamespace, workers.host.Host } fails { workers.KvError, workers.host.KvMetadataTooLarge, workers.host.KvTooManyKeys } {
+fn namespace_request(req: workers.Request) -> workers.Response needs { workers.KvNamespace, workers.host.Host } fails { workers.KvError, workers.host.KvMetadataTooLarge, workers.host.KvTooManyKeys, std.Malformed } {
     workers.KvNamespace.check_binding("KV")?
-    let cache_ttl = std.num.parse_u64(req.query_param("cache_ttl") ?? "0") catch {
+    let cache_input = req.query_param_decoded("cache_ttl")? ?? "0"
+    let cache_ttl = std.num.parse_u64(cache_input) catch {
         std.Malformed { .. } | std.Overflow { .. } => return workers.Response.bad_request("invalid cache TTL")
+    }
+    if workers.KvCacheTtl.check(cache_ttl).is_none() {
+        return workers.Response.bad_request("cache_ttl must be 0 or an integer from 30 to 9007199254740991 seconds")
     }
     let get = workers.KvGetOptions { cache_ttl }
     if req.path == "/namespace" {
@@ -39,29 +44,28 @@ fn namespace_request(req: workers.Request) -> workers.Response needs { workers.K
             let values = workers.host.kv_get_strings_with_metadata<LabelMetadata>("KV", keys, get)?
             return workers.Response.json(workers.status_ok(), values)
         }
-        let opts = workers.KvListOptions { prefix: req.query_param("prefix") ?? "" }
-        if req.query_param("limit") is .Some(raw) {
+        let opts = workers.KvListOptions {
+            prefix: req.query_param_decoded("prefix")? ?? "",
+            cursor: req.query_param_decoded("cursor")? ?? "",
+        }
+        if req.query_param_decoded("limit")? is .Some(raw) {
             let n = std.num.parse_u64(raw) catch {
                 std.Malformed { .. } | std.Overflow { .. } => return workers.Response.bad_request("invalid limit")
             }
             opts.limit = workers.KvListLimit.check(n)
             if opts.limit.is_none() { return workers.Response.bad_request("invalid limit") }
         }
-        if req.query_param("cursor") is .Some(raw) {
-            std.url.decode_component(raw, mut opts.cursor) catch {
-                std.Malformed { .. } => return workers.Response.bad_request("invalid cursor")
-            }
-        }
         let page = workers.KvNamespace.list("KV", opts)?
         return workers.Response.json(workers.status_ok(), page)
     }
-    let key = workers.KvKey.parse(req.path[11..req.path.len()].clone())?
+    let key = workers.KvKey.from_path(req.path[11..req.path.len()].clone())?
     if req.method == .Get {
-        if req.query_param("type") == .Some("metadata") {
+        let kind = req.query_param_decoded("type")?
+        if kind == .Some("metadata") {
             let entry = workers.host.kv_get_string_with_metadata<LabelMetadata>("KV", key, get)?
             return workers.Response.json(workers.status_ok(), entry)
         }
-        let value = if req.query_param("type") == .Some("text") {
+        let value = if kind == .Some("text") {
             workers.host.kv_get_string("KV", key, get)?
         } else {
             workers.kv_get_text_with_options("KV", key, get)?
@@ -72,19 +76,18 @@ fn namespace_request(req: workers.Request) -> workers.Response needs { workers.K
         }
     }
     if req.method != .Put { return workers.Response.method_not_allowed() }
-    let expiration = std.num.parse_u64(req.query_param("expiration") ?? "0") catch {
+    let expiration_input = req.query_param_decoded("expiration")? ?? "0"
+    let expiration = std.num.parse_u64(expiration_input) catch {
         std.Malformed { .. } | std.Overflow { .. } => return workers.Response.bad_request("invalid expiration")
     }
-    let put = workers.KvPutOptions { expiration, expiration_ttl: parse_ttl_param(req)? }
-    if req.query_param("from") is .Some(source) {
+    let expiration_ttl = parse_ttl_param(req) catch { e => return kv_error_response(e) }
+    let put = workers.KvPutOptions { expiration, expiration_ttl }
+    let _ = put.checked_expiration()?
+    if req.query_param_decoded("from")? is .Some(source) {
         let reader = workers.host.kv_get_reader("KV", workers.KvKey.parse(source)?, get)?
         let .Some(stream) = reader else { return workers.Response.not_found("source not found") }
         workers.host.kv_put_reader("KV", key, stream, put)?
-    } else if req.query_param("label") is .Some(raw) {
-        let label = ""
-        std.url.decode_component(raw, mut label) catch {
-            std.Malformed { .. } => return workers.Response.bad_request("invalid label")
-        }
+    } else if req.query_param_decoded("label")? is .Some(label) {
         workers.host.kv_put_with_metadata("KV", key, req.body, LabelMetadata { label }, put)?
     } else {
         workers.KvNamespace.put_with_options("KV", key, req.body, put)?
