@@ -109,6 +109,31 @@ pub fn R2Bucket.delete(bucket: R2Bucket, key: workers.R2Key) needs { Host } fail
     let _ = call("r2.delete", r2_key_args(bucket, key), [])?
 }
 
+pub const R2_DELETE_MAX_KEYS: u64 = 1000u64
+
+pub struct R2TooManyKeys {
+    pub count: u64
+}
+
+@derive(std.Json)
+struct R2DeleteArgs {
+    binding: str
+    keys: Vec<str>
+}
+
+fn r2_delete_args(binding: str, keys: [workers.R2Key]) -> R2DeleteArgs fails { R2TooManyKeys } {
+    if keys.len() > R2_DELETE_MAX_KEYS { fail R2TooManyKeys { count: keys.len() } }
+    let names: Vec<str> = []
+    for key in keys { names.push(key.as_str()) }
+    R2DeleteArgs { binding: binding.clone(), keys: names }
+}
+
+pub fn R2Bucket.delete_many(bucket: R2Bucket, keys: [workers.R2Key]) needs { Host } fails { CallError, R2TooManyKeys } {
+    if keys.len() == 0u64 { return }
+    let args = r2_delete_args(bucket.binding, keys)?
+    let _ = call("r2.deleteMany", std.json.encode(args), [])?
+}
+
 pub fn R2Bucket.list(bucket: R2Bucket, options: R2ListOptions = R2ListOptions {}) -> R2Objects needs { Host } fails { CallError } {
     let args = R2ListArgs { binding: bucket.binding.clone(), options: options.clone() }
     call_json<R2Objects>("r2.list", std.json.encode(args), [])?

@@ -2014,6 +2014,11 @@ function listOptions(options) {
     ...limit && { limit }
   };
 }
+function objectKey(key) {
+  if (typeof key !== "string" || !key || encoder6.encode(key).length > 1024)
+    throw new TypeError("Invalid R2 key");
+  return key;
+}
 async function runR2Call(op, args, body, ctx) {
   const bucket = binding(ctx.env, args.binding);
   if (!isRecord(bucket))
@@ -2040,9 +2045,17 @@ async function runR2Call(op, args, body, ctx) {
       delimited_prefixes: page.delimitedPrefixes
     });
   }
-  const { key } = args;
-  if (typeof key !== "string" || !key || encoder6.encode(key).length > 1024)
-    throw new TypeError("Invalid R2 key");
+  if (op === "r2.deleteMany") {
+    if (!Array.isArray(args.keys) || args.keys.length > 1000)
+      throw new TypeError("Invalid R2 delete batch");
+    if (!isBucketMethod(bucket.delete))
+      throw new TypeError("Invalid R2 bucket");
+    const keys = args.keys.map(objectKey);
+    if (keys.length)
+      await bucket.delete(keys);
+    return json(true);
+  }
+  const key = objectKey(args.key);
   switch (op) {
     case "r2.head": {
       if (!isBucketMethod(bucket.head))

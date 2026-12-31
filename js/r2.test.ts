@@ -101,6 +101,20 @@ describe('WKR1 R2 wire protocol', () => {
 })
 
 describe('R2Bucket host calls', () => {
+  it('validates every key before issuing a single native multi-delete', async () => {
+    const remove = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+    const ctx = new Invocation({ BUCKET: { delete: remove } })
+    const batch = (keys: unknown) =>
+      runR2Call('r2.deleteMany', { binding: 'BUCKET', keys }, new Uint8Array(), ctx)
+    const keys = Array.from({ length: 1000 }, (_, i) => `item/${i}`)
+    await batch([])
+    await expect(batch([...keys, 'x'])).rejects.toThrow('Invalid R2 delete batch')
+    await expect(batch(['valid', 'é'.repeat(513)])).rejects.toThrow('Invalid R2 key')
+    expect(remove).not.toHaveBeenCalled()
+    await batch(keys)
+    expect(remove).toHaveBeenCalledExactlyOnceWith(keys)
+  })
+
   const httpMetadata = {
     contentType: 'text/plain',
     contentLanguage: 'en',

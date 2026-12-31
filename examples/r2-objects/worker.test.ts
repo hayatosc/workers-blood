@@ -48,6 +48,22 @@ describe('r2-objects Worker on real Cloudflare R2 (Vitest workerd)', () => {
     expect((await call('/objects/doc.txt')).status).toBe(404)
   })
 
+  it('deletes only named keys after validating the entire batch', async () => {
+    const remove = (keys: string[]) =>
+      call('/bucket', { method: 'DELETE', body: JSON.stringify(keys) })
+    const uploads = await Promise.all(
+      ['one', 'two', 'keep'].map((key) => call(`/bucket/${key}`, { method: 'PUT', body: key })),
+    )
+    expect(uploads.map((res) => res.status)).toEqual([200, 200, 200])
+    expect((await remove(['one', ''])).status).toBe(400)
+    expect((await remove(Array.from({ length: 1001 }, () => 'one'))).status).toBe(400)
+    expect((await call('/bucket/one')).status).toBe(200)
+    expect((await remove(['one', 'missing', 'two'])).status).toBe(204)
+    expect((await call('/bucket/one')).status).toBe(404)
+    expect((await call('/bucket/two')).status).toBe(404)
+    expect(await (await call('/bucket/keep')).text()).toBe('keep')
+  })
+
   it('round-trips bucket metadata, MD5, streamed bytes and a delimited listing', async () => {
     const path = '/bucket/notes/a.txt'
     expect((await call(path)).status).toBe(404)

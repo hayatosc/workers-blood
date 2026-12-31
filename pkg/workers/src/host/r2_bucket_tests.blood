@@ -1,5 +1,16 @@
 namespace workers.host
 
+test "R2Bucket.delete_many preserves validated keys and enforces the 1000-key boundary" {
+    let keys: Vec<workers.R2Key> = []
+    for i in 0..1000 { keys.push(workers.R2Key.parse("objects/$i")?) }
+    let args = r2_delete_args("BUCKET", keys.view_of())?
+    assert args.keys.len() == 1000u64
+    assert args.keys[0] == "objects/0" && args.keys[999] == "objects/999"
+    keys.push(workers.R2Key.parse("objects/0")?)
+    let .Err(err) = (try r2_delete_args("BUCKET", keys.view_of())) else { assert false; return }
+    assert err.count == 1001u64
+}
+
 test "R2Bucket.put encodes HTTP and custom metadata with the digest" {
     let options = R2BucketPutOptions {
         http_metadata: R2HttpMetadata { content_type: .Some("text/plain"), cache_expiry_ms: .Some(1700000000123i64) },

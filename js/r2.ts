@@ -641,6 +641,12 @@ function listOptions(options: unknown) {
   }
 }
 
+function objectKey(key: unknown): string {
+  if (typeof key !== 'string' || !key || encoder.encode(key).length > 1024)
+    throw new TypeError('Invalid R2 key')
+  return key
+}
+
 export async function runR2Call(
   op: string,
   args: Record<string, unknown>,
@@ -674,9 +680,15 @@ export async function runR2Call(
       delimited_prefixes: page.delimitedPrefixes,
     })
   }
-  const { key } = args
-  if (typeof key !== 'string' || !key || encoder.encode(key).length > 1024)
-    throw new TypeError('Invalid R2 key')
+  if (op === 'r2.deleteMany') {
+    if (!Array.isArray(args.keys) || args.keys.length > 1000)
+      throw new TypeError('Invalid R2 delete batch')
+    if (!isBucketMethod(bucket.delete)) throw new TypeError('Invalid R2 bucket')
+    const keys = args.keys.map(objectKey)
+    if (keys.length) await bucket.delete(keys)
+    return json(true)
+  }
+  const key = objectKey(args.key)
   switch (op) {
     case 'r2.head': {
       if (!isBucketMethod(bucket.head)) throw new TypeError('Invalid R2 bucket')
