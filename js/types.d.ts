@@ -37,6 +37,17 @@ declare module 'cloudflare:workers' {
   }
   export interface DurableObjectState {
     readonly storage: {
+      readonly sql: {
+        exec(
+          query: string,
+          ...bindings: unknown[]
+        ): {
+          columnNames: string[]
+          readonly rowsWritten: number
+          raw(): IterableIterator<(string | number | ArrayBuffer | null)[]>
+          close(): void
+        }
+      }
       getAlarm(): Promise<number | null>
       setAlarm(time: number | Date): Promise<void>
       deleteAlarm(): Promise<void>
@@ -97,6 +108,7 @@ declare module 'cloudflare:workers' {
   export const env: TestEnv
   export const exports: {
     GreetingWorkflow: unknown
+    TodoObject: { getByName(name: string): DurableObjectStub }
     JobObject: {
       idFromName(name: string): { toString(): string }
       getByName(name: string): DurableObjectStub
@@ -109,7 +121,11 @@ declare module 'cloudflare:workers' {
 }
 
 declare module 'cloudflare:test' {
-  import type { DurableObjectStub } from 'cloudflare:workers'
+  import type { DurableObjectState, DurableObjectStub } from 'cloudflare:workers'
+  export function runInDurableObject<T>(
+    stub: DurableObjectStub,
+    callback: (instance: unknown, state: DurableObjectState) => T,
+  ): Promise<Awaited<T>>
   export function runDurableObjectAlarm(stub: DurableObjectStub): Promise<boolean>
   export interface TestExecutionContext {
     waitUntil(promise: Promise<unknown>): void

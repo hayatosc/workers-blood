@@ -53,6 +53,15 @@ fn session_todos(req: workers.Request) -> workers.Response needs { workers.host.
 }
 
 fn handle(req: workers.Request) -> workers.Response needs { workers.host.Host, sql.Db } {
+    let .Ok(names) = (try req.query_params_decoded("list")) else { return workers.Response.bad_request("invalid query") }
+    if !names.is_empty() {
+        if names.len() != 1 || names[0].trim().is_empty() { return workers.Response.bad_request("expected one list name") }
+        return try {
+            workers.host.DurableObjectStub.get_by_name("TODO_OBJECT", names[0])?.fetch(req)?
+        } catch {
+            e => workers.Response.internal_error("todo object unavailable: $e"),
+        }
+    }
     if req.path == "/todos/session" {
         return session_todos(req) catch {
             sql.Error.Usage => workers.Response.bad_request("invalid session"),
@@ -76,5 +85,12 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.host.Host, s
 pub fn wb_handle_fetch(req_bytes: [u8]) {
     provide { workers.host.Host, workers.d1.Live("DB") } {
         workers.host.dispatch_fetch(req_bytes, handle)
+    }
+}
+
+@export("wb_handle_durable")
+pub fn wb_handle_durable(req_bytes: [u8]) {
+    provide { workers.host.Host, workers.d1.DurableLive } {
+        workers.host.dispatch_fetch(req_bytes, d1_todos.handle)
     }
 }
