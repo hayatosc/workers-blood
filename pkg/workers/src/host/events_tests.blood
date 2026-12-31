@@ -76,9 +76,9 @@ test "typed request construction uses canonical URL parts and validated headers"
     verify.property(seed: 513, trials: 160) { mut t =>
         let id = t.pick(1000000)
         let data = t.bytes(128)
-        let req = try {
-            workers.Request.new(.Post, "https://EXAMPLE.com:443/a/../b/$id?q=$id")?.with_header("X-ID", "$id")?.with_body(data.clone())
-        } catch { _ => return false }
+        let .Ok(base) = (try workers.Request.new(.Post, "https://EXAMPLE.com:443/a/../b/$id?q=$id")) else { return false }
+        let .Ok(tagged) = (try base.with_header("X-ID", "$id")) else { return false }
+        let req = tagged.with_body(data.clone())
         req.url == "https://example.com/b/$id?q=$id" && req.path == "/b/$id" && req.query_param("q") == .Some("$id") && req.header("x-id") == .Some("$id") && req.body == data
     }
     for url in ["not a url", "file:///tmp/x", "https://user:pw@example.com/"] {

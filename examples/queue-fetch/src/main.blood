@@ -78,7 +78,10 @@ pub fn handle_fetch(req: workers.Request) -> workers.Response needs { workers.Kv
 }
 
 pub fn handle_queue(_queue: str, move msg: workers.QueueMessage<Vec<u8>>) -> workers.QueueDisposition needs { workers.Kv } {
-    process_message(move msg) catch { _ => .Retried { delay_sec: 10u64 } }
+    match (try process_message(move msg)) {
+        .Ok(disposition) => disposition,
+        .Err(_) => .Retried { delay_sec: 10u64 },
+    }
 }
 
 pub fn process_message(move msg: workers.QueueMessage<Vec<u8>>) -> workers.QueueDisposition needs { workers.Kv } fails { workers.KvError } {

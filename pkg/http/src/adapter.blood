@@ -90,15 +90,11 @@ pub fn from_http_response(move resp: http.Response) -> workers.Response {
         for raw_line in resp.headers.lines() {
             let line = raw_line.trim()
             if line.is_empty() { continue }
-            try {
-                let colon = line.find(":")?
-                let name = line[0..colon].trim().clone()
-                let value = line[(colon + 1)..line.len()].trim().clone()
-                if !name.is_empty() {
-                    headers.append(name, value)
-                }
-            } catch {
-                NotFound => (),
+            let .Ok(colon) = (try line.find(":")) else { continue }
+            let name = line[0..colon].trim()
+            let value = line[(colon + 1)..line.len()].trim()
+            if !name.is_empty() {
+                headers.append(name, value)
             }
         }
     }

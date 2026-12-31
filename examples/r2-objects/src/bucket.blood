@@ -23,7 +23,9 @@ fn bucket_request(req: workers.Request) -> workers.Response needs { workers.host
     let bucket = workers.host.R2Bucket.open("BUCKET")?
     if req.path == "/bucket" {
         if req.method == .Delete {
-            let names = req.json<Vec<str>>() catch { _ => return workers.Response.bad_request("expected an array of keys") }
+            let names = req.json<Vec<str>>() catch {
+                std.Malformed { .. } | std.json.Bad { .. } => return workers.Response.bad_request("expected an array of keys"),
+            }
             let keys: Vec<workers.R2Key> = []
             for name in names {
                 let key = workers.R2Key.parse(name) catch { e => return r2_err_response(e) }

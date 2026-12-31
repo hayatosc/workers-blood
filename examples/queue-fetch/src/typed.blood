@@ -32,10 +32,9 @@ pub fn handle_with_batch(req: workers.Request) -> workers.Response needs { worke
         return describe_job(req) catch { e => workers.Response.internal_error("job unavailable: $e") }
     }
     if req.method == .Get && req.path == "/metrics" {
-        return try {
-            let jobs = workers.host.QueueProducer.open("JOBS")?
-            workers.Response.json(workers.status_ok(), jobs.metrics()?)
-        } catch { _ => workers.Response.internal_error("queue metrics unavailable") }
+        let jobs = workers.host.QueueProducer.open("JOBS") catch { e => return workers.Response.internal_error("queue unavailable: $e") }
+        let metrics = jobs.metrics() catch { e => return workers.Response.internal_error("queue metrics unavailable: $e") }
+        return workers.Response.json(workers.status_ok(), metrics)
     }
     if req.method == .Post && req.path == "/enqueue/batch" {
         let .Ok(task) = (try std.text.from_utf8(req.body)) else { return workers.Response.bad_request("expected text") }

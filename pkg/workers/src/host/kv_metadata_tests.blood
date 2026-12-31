@@ -19,9 +19,9 @@ test "kv_encode_metadata measures serialized JSON bytes including quotes, escape
 test "KvStringWithMetadata decodes typed metadata and rejects mismatched schemas" {
     verify.property(seed: 842, trials: 160) { mut t =>
         let metadata = KvTestMetadata { label: t.utf8(120), enabled: t.pick(2) == 1 }
-        let encoded = kv_encode_metadata(metadata) catch { _ => return false }
+        let .Ok(encoded) = (try kv_encode_metadata(metadata)) else { return false }
         let wire = "{\"value\":\"\",\"metadata\":$encoded}"
-        let entry = std.json.decode<KvStringWithMetadata<KvTestMetadata>>(wire) catch { _ => return false }
+        let .Ok(entry) = (try std.json.decode<KvStringWithMetadata<KvTestMetadata>>(wire)) else { return false }
         entry.value == .Some("") && entry.metadata == .Some(metadata)
     }
     let raw = r#"[{"value":null,"metadata":null},{"value":"","metadata":null}]"#

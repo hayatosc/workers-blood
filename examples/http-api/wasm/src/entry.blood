@@ -186,7 +186,10 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
         "/service" => {
             let client = workers.host.FetchClient.service("SERVICE")?
             if req.query_param("body") is .Some(text) {
-                return client.fetch(req.clone().with_body(std.bytes.of_str(text))) catch { _ => workers.Response.bad_request("invalid upstream request") }
+                return client.fetch(req.clone().with_body(std.bytes.of_str(text))) catch {
+                    workers.host.CallError.Failed => workers.Response.bad_request("invalid upstream request"),
+                    e => fail e,
+                }
             }
             provide { workers.host.BoundFetcher(client) } {
                 workers.fetch_get("https://internal/health") catch { _ => fail .Failed }
@@ -348,10 +351,16 @@ pub fn wb_handle_task(bytes: [u8]) {
             return
         } }
         if task is .Some(stream) {
-            let payload = stream.collect(65536) catch { _ => {
-                workers.host.fail_event("task body failed")
-                return
-            } }
+            let payload = stream.collect(65536) catch {
+                workers.host.BodyTooLarge { size } => {
+                    workers.host.fail_event("task body failed: $size bytes exceeds limit")
+                    return
+                },
+                e => {
+                    workers.host.fail_event("task body failed: $e")
+                    return
+                },
+            }
             record("last-task", payload)
         } else {
             record("last-task", std.bytes.of_str("complete"))

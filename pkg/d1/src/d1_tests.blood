@@ -52,8 +52,8 @@ test "WKD1 rows response round-trips under property testing" {
             items.push(sql.Record { vals })
         }
         let rows = sql.Rows { columns: cols.clone(), items: items.clone() }
-        let encoded = try { encode_d1_rows_response(rows)? } catch { _ => return false }
-        let decoded = try { decode_d1_response(.Query, encoded.view_of())? } catch { _ => return false }
+        let .Ok(encoded) = (try encode_d1_rows_response(rows)) else { return false }
+        let .Ok(decoded) = (try decode_d1_response(.Query, encoded.view_of())) else { return false }
         match decoded {
             .Rows { rows: got } => got == rows,
             .Exec { .. } => false,
@@ -104,7 +104,7 @@ test "WKD1 ExecResult preserves optional signed metadata and rejects every trunc
         let changes = draw_exec_field(mut t, mut frame)
         let last_insert_id = draw_exec_field(mut t, mut frame)
         let data = std.bytes.Bytes.into_vec(move frame)
-        let decoded = decode_d1_exec_result(data.view_of()) catch { _ => return false }
+        let .Ok(decoded) = (try decode_d1_exec_result(data.view_of())) else { return false }
         if decoded != (ExecResult { changes, last_insert_id }) { return false }
         for n in 0u64..data.len() {
             if !(try decode_d1_exec_result(data.view_of()[0..n])).is_err() { return false }
@@ -176,7 +176,7 @@ test "WKD1 batch decodes ordered metadata and rejects malformed results" {
             expected.push(ExecResult { changes, last_insert_id })
         }
         let data = std.bytes.Bytes.into_vec(move frame)
-        let results = decode_d1_batch(data.view_of(), count) catch { _ => return false }
+        let .Ok(results) = (try decode_d1_batch(data.view_of(), count)) else { return false }
         if results != expected { return false }
         if !(try decode_d1_batch(data.view_of(), count + 1u64)).is_err() { return false }
         for n in 0u64..data.len() {

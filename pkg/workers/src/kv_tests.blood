@@ -188,7 +188,7 @@ fn real_kv_sut(bug_ignore_clock: bool) -> RealKvSut {
 }
 
 fn observe_real_slot(mut sut: RealKvSut, key_str: str, ttl_flag_if_present: bool) -> KvSlot {
-    let key = try { KvKey.parse(key_str)? } catch { _ => return empty_slot() }
+    let .Ok(key) = (try KvKey.parse(key_str)) else { assert false; return empty_slot() }
     let read_now = if sut.bug_ignore_clock { 0u64 } else { sut.now_ns }
     match sut.store.get("KV", key, read_now) {
         .Some(bytes) => {

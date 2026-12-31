@@ -8,7 +8,9 @@ struct ImportTodo {
 
 fn import_todos(req: workers.Request) -> workers.Response needs { workers.host.Host } {
     if !(req.method is .Post) { return workers.Response.method_not_allowed() }
-    let todos = req.json<Vec<ImportTodo>>() catch { _ => return workers.Response.bad_request("invalid todos") }
+    let todos = req.json<Vec<ImportTodo>>() catch {
+        std.Malformed { .. } | std.json.Bad { .. } => return workers.Response.bad_request("invalid todos"),
+    }
     let queries: Vec<sql.Query> = []
     for todo in todos {
         if todo.id <= 0i64 || todo.title.is_empty() { return workers.Response.bad_request("invalid todo") }

@@ -259,7 +259,10 @@ impl verify.Sut<R2ModelState, R2Action> for RealR2Sut {
     }
 
     fn observe(sut: RealR2Sut) -> R2ModelState {
-        let key = try { R2Key.parse("k")? } catch { _ => return R2ModelState { present: false, val: 0u8, version: 0u8, last_known_version: 0u8, last_op_ok: false } }
+        let .Ok(key) = (try R2Key.parse("k")) else {
+            assert false
+            return R2ModelState { present: false, val: 0u8, version: 0u8, last_known_version: 0u8, last_op_ok: false }
+        }
         match (try sut.store.get("B", key, .None)) {
             .Ok(.Some(obj)) => {
                 let v = if obj.body.len() > 0 { obj.body[0] } else { 0u8 }

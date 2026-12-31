@@ -80,7 +80,7 @@ pub fn handle(req: workers.Request) -> workers.Response needs { sql.Db } {
         if rest.ends_with("/done") {
             if !(req.method is .Post) { return workers.Response.method_not_allowed() }
             let id_str = rest[0..(rest.len() - 5u64)].clone()
-            let id = try { parse_todo_id(id_str)? } catch { _ => return workers.Response.bad_request("invalid id") }
+            let id = parse_todo_id(id_str) catch { std.Malformed { .. } => return workers.Response.bad_request("invalid id") }
             return try {
                 let changed = sql"UPDATE todos SET done = 1 WHERE id = $id".exec()?
                 if changed == 0i64 {
@@ -94,7 +94,7 @@ pub fn handle(req: workers.Request) -> workers.Response needs { sql.Db } {
         }
         match req.method {
             .Delete => {
-                let id = try { parse_todo_id(rest)? } catch { _ => return workers.Response.bad_request("invalid id") }
+                let id = parse_todo_id(rest) catch { std.Malformed { .. } => return workers.Response.bad_request("invalid id") }
                 return try {
                     let changed = sql"DELETE FROM todos WHERE id = $id".exec()?
                     if changed == 0i64 {

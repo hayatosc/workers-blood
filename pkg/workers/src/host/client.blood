@@ -14,7 +14,7 @@ pub struct FetchClient {
 }
 
 pub fn FetchClient.global(redirect: Redirect) -> FetchClient {
-    FetchClient { target: 0, redirect: redirect.clone() }
+    FetchClient { target: 0, redirect }
 }
 
 pub fn FetchClient.service(name: str, redirect: Redirect = .Manual) -> FetchClient needs { Host } fails { CallError } {
@@ -22,7 +22,7 @@ pub fn FetchClient.service(name: str, redirect: Redirect = .Manual) -> FetchClie
 }
 
 pub fn FetchClient.with_binding(value: JsValue, redirect: Redirect) -> FetchClient {
-    FetchClient { target: value.id, redirect: redirect.clone() }
+    FetchClient { target: value.id, redirect }
 }
 
 pub fn FetchClient.durable_object(binding: str, name: str, redirect: Redirect = .Manual) -> FetchClient needs { Host } fails { CallError } {

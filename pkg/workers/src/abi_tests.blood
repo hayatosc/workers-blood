@@ -18,7 +18,7 @@ test "abi request round-trips under property testing" {
         let body = t.bytes(64)
         let req = Request { method, url: url.clone(), path: path.clone(), query: query.clone(), headers, body: body.clone() }
         let encoded = encode_request(req)
-        let decoded = try { decode_request(encoded.view_of())? } catch { _ => return false }
+        let .Ok(decoded) = (try decode_request(encoded.view_of())) else { return false }
         let ok_method = Method.as_str(decoded.method) == Method.as_str(req.method)
         let ok_fields = decoded.url == url && decoded.path == path && decoded.query == query
         let ok_body = decoded.body == body
@@ -49,7 +49,7 @@ test "abi response round-trips under property testing" {
         if encoded[4] != kind { return false }
         let cut = t.pick(encoded.len())
         if (try decode_response(encoded.view_of()[0..cut])).is_ok() { return false }
-        let decoded = try { decode_response(encoded.view_of())? } catch { _ => return false }
+        let .Ok(decoded) = (try decode_response(encoded.view_of())) else { return false }
         decoded.status == status && decoded.status_text == text && decoded.body == body && decoded.headers.len() == hcount
     }
 }
@@ -132,16 +132,14 @@ test "abi property test achieves non-vacuous ReachTracker coverage" {
             body: body.clone(),
         }
         let encoded = encode_request(req)
-        let ok = try {
-            let decoded = decode_request(encoded.view_of())?
-            Method.as_str(decoded.method) == Method.as_str(req.method)
+        let ok = match (try decode_request(encoded.view_of())) {
+            .Ok(decoded) => Method.as_str(decoded.method) == Method.as_str(req.method)
                 && decoded.url == url
                 && decoded.path == path
                 && decoded.query == query
                 && decoded.body == body
-                && decoded.headers.len() == hcount
-        } catch {
-            _ => false
+                && decoded.headers.len() == hcount,
+            .Err(_) => false,
         }
         let _ = rt.always("request_round_trip", ok)
         let _ = rt.sometimes("empty_body", body.is_empty())

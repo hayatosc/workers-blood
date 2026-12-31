@@ -143,7 +143,8 @@ test "R2Bucket.get_with_options separates bodyless preconditions from lazy range
             body: if ok { .Some(body) } else { .None },
             range: if ok { .Some(range) } else { .None },
         }
-        let result = decode_r2_get(std.bytes.of_str(std.json.encode(reply))) catch { _ => return false }
+        let result: Option<R2GetResult> = try decode_r2_get(std.bytes.of_str(std.json.encode(reply)))
+        let .Some(result) = result else { return false }
         match result {
             .NotFound => false,
             .PreconditionFailed { metadata: head } => !ok && head == metadata,
