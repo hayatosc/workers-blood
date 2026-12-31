@@ -107,6 +107,28 @@ describe('d1-todos Worker on real Cloudflare D1 (Vitest workerd)', () => {
     expect(result).toEqual({ changes: 1, last_insert_id: row?.id })
   })
 
+  it('reads a bound session write and resumes from the D1 bookmark on another request', async () => {
+    expect((await call('/init', { method: 'POST' })).status).toBe(200)
+    const initial = await call('/todos/session')
+    expect(initial.status).toBe(200)
+    expect(initial.headers.get('x-d1-bookmark')).toBeTruthy()
+    const title = "session's ♥".repeat(512)
+    const created = await call('/todos/session', {
+      method: 'POST',
+      body: JSON.stringify({ title }),
+    })
+    expect(created.status).toBe(201)
+    const todo = parseTodo(await created.json())
+    expect(todo.title).toBe(title)
+    const bookmark = created.headers.get('x-d1-bookmark')
+    if (!bookmark) throw new Error('Missing D1 bookmark')
+    const resumed = await call('/todos/session', { headers: { 'x-d1-bookmark': bookmark } })
+    expect(resumed.status).toBe(200)
+    expect(resumed.headers.get('x-d1-bookmark')).toBeTruthy()
+    const todos = parseTodoList(await resumed.json()).todos.map(parseTodo)
+    expect(todos.filter((row) => row.title === title)).toEqual([todo])
+  })
+
   it('accepts an empty batch as a no-op', async () => {
     const response = await call('/todos/batch', { method: 'POST', body: '[]' })
     expect(response.status).toBe(201)

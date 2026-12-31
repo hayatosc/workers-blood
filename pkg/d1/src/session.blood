@@ -1,0 +1,94 @@
+namespace workers.d1
+
+pub enum SessionConstraint {
+    FirstPrimary,
+    FirstUnconstrained,
+    Bookmark(str),
+}
+
+@derive(Copy)
+pub struct Session {
+    priv handle: workers.host.JsValue
+}
+
+@derive(std.Json)
+struct SessionArgs {
+    binding: str
+    constraint: str
+}
+
+fn session_args(binding: str, start: SessionConstraint) -> str fails { sql.Error } {
+    let constraint = match start {
+        .FirstPrimary => "first-primary",
+        .FirstUnconstrained => "first-unconstrained",
+        .Bookmark(value) => {
+            if value.trim().is_empty() || value == "first-primary" || value == "first-unconstrained" { fail .Usage }
+            value.clone()
+        }
+    }
+    std.json.encode(SessionArgs { binding: binding.clone(), constraint })
+}
+
+fn session_error(e: workers.host.CallError) -> sql.Error {
+    match e {
+        .MissingBinding => .Connection,
+        .Timeout => .Timeout,
+        .BadWire => .Decode,
+        .Failed => .Internal,
+    }
+}
+
+pub fn with_session(binding: str, start: SessionConstraint) -> Session needs { workers.host.Host } fails { sql.Error } {
+    let args = session_args(binding, start)?
+    let handle = workers.host.call_json<workers.host.JsValue>("d1.withSession", args, []) catch { e => fail session_error(e) }
+    Session { handle }
+}
+
+pub fn Session.get_bookmark(session: Session) -> Option<str> needs { workers.host.Host } fails { sql.Error } {
+    workers.host.call_json<Option<str>>("d1.getBookmark", std.json.encode(session.handle), []) catch { e => fail session_error(e) }
+}
+
+fn run_session(session: Session, req: Vec<u8>) -> Vec<u8> needs { workers.host.Host } fails { sql.Error } {
+    workers.host.call("d1.run", std.json.encode(session.handle), req) catch { e => fail session_error(e) }
+}
+
+pub fn Session.exec(session: Session, query: sql.Query) -> ExecResult needs { workers.host.Host } fails { sql.Error } {
+    let (s, params) = query.build(.Sqlite)?
+    let req = encode_d1_kind(D1_KIND_EXEC_RESULT, s, params.view_of())?
+    let resp = run_session(session, req)?
+    decode_d1_exec_result(resp.view_of())?
+}
+
+pub fn Session.batch(session: Session, queries: [sql.Query]) -> Vec<ExecResult> needs { workers.host.Host } fails { sql.Error } {
+    if queries.len() == 0u64 { return [] }
+    let resp = run_session(session, encode_d1_batch(queries)?)?
+    decode_d1_batch(resp.view_of(), queries.len())?
+}
+
+pub layer SessionLive(session: Session): sql.Db needs { workers.host.Host } {
+    fn dialect() -> sql.Dialect {
+        .Sqlite
+    }
+
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], _stmt_id: u64) -> sql.BatchOut fails { sql.Error } {
+        if !(tx is .Auto) { fail .Usage }
+        let resp = run_session(session, encode_d1_request(kind, s, params)?)?
+        decode_d1_response(kind, resp.view_of())?
+    }
+
+    fn exec_script(_s: str) fails { sql.Error } {
+        fail .Usage
+    }
+
+    fn begin(_mode: sql.TxMode) -> u64 fails { sql.Error } {
+        fail .Usage
+    }
+
+    fn commit(_tx_id: u64) fails { sql.Error } {
+        fail .Usage
+    }
+
+    fn rollback(_tx_id: u64) fails { sql.Error } {
+        fail .Usage
+    }
+}

@@ -17,7 +17,7 @@ import { runFetchCall } from './fetch.ts'
 import { runKvCall } from './kv.ts'
 import { runCacheCall } from './cache.ts'
 import { Sockets } from './sockets.ts'
-import { classifyD1Error, runD1, type D1DatabaseLike } from './d1.ts'
+import { classifyD1Error, runD1, runD1Call, type D1DatabaseLike } from './d1.ts'
 import {
   applyQueueDispositions,
   runQueueCall,
@@ -225,6 +225,8 @@ function createImports(
     if (background && (op.startsWith('response.') || op === 'context.pass'))
       throw new Error('Not a foreground fetch')
     switch (op.split('.')[0]) {
+      case 'd1':
+        return runD1Call(op, args, body, invocation)
       case 'kv':
         return runKvCall(op, args, body, invocation)
       case 'r2':

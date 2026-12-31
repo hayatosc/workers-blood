@@ -1,5 +1,29 @@
 namespace workers.d1
 
+test "D1 sessions preserve explicit constraints and opaque bookmarks" {
+    let primary = std.json.decode<SessionArgs>(session_args("DB", .FirstPrimary)?)?
+    assert primary.constraint == "first-primary"
+    let any = std.json.decode<SessionArgs>(session_args("DB", .FirstUnconstrained)?)?
+    assert any.constraint == "first-unconstrained"
+    for invalid in ["", "  ", "first-primary", "first-unconstrained"] {
+        assert (try session_args("DB", .Bookmark(invalid.clone()))).err() == .Some(sql.Error.Usage)
+    }
+    verify.property(seed: 508, trials: 100) { mut t =>
+        let binding = t.ascii(24)
+        let value = "bookmark:${t.ascii(96)}"
+        let .Ok(args) = (try session_args(binding, .Bookmark(value.clone()))) else { return false }
+        let .Ok(out) = (try std.json.decode<SessionArgs>(args)) else { return false }
+        out.binding == binding && out.constraint == value
+    }
+}
+
+test "D1 session host failures retain their SQL error category" {
+    assert session_error(.MissingBinding) == .Connection
+    assert session_error(.Timeout) == .Timeout
+    assert session_error(.BadWire) == .Decode
+    assert session_error(.Failed) == .Internal
+}
+
 fn draw_sql_val(mut t: std.Tape) -> sql.Val {
     match t.pick(6) {
         0 => .Null,

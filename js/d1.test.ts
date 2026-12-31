@@ -24,7 +24,9 @@ import {
   encodeD1ExecOk,
   encodeD1RowsOk,
   runD1,
+  runD1Call,
 } from './d1.ts'
+import { Invocation, json, MissingBinding } from './invocation.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
@@ -76,6 +78,86 @@ function mockD1(result: Awaited<ReturnType<D1StatementLike['run']>> = {}, rows: 
   }
   return { prepare: vi.fn<(sql: string) => D1StatementLike>(() => stmt), stmt }
 }
+
+describe('D1 sessions', () => {
+  it.each(['first-primary', 'first-unconstrained', 'opaque:♥/+='])(
+    'forwards %s and reads the live bookmark',
+    async (constraint) => {
+      const getBookmark = vi
+        .fn<() => string | null>()
+        .mockReturnValueOnce(null)
+        .mockReturnValue('next')
+      const session = { ...mockD1({ meta: { changes: 1 } }, [['id'], [1]]), getBookmark }
+      const db = {
+        ...mockD1(),
+        withSession: vi.fn<NonNullable<D1DatabaseLike['withSession']>>(() => session),
+      }
+      const invocation = new Invocation({ DB: db })
+      const empty = new Uint8Array()
+      const handle = { id: 1 }
+      expect(
+        await runD1Call('d1.withSession', { binding: 'DB', constraint }, empty, invocation),
+      ).toEqual(json(handle))
+      expect(db.withSession).toHaveBeenCalledExactlyOnceWith(constraint)
+      expect(await runD1Call('d1.getBookmark', handle, empty, invocation)).toEqual(json(null))
+      const insert = buildD1Request(D1_KIND_EXEC, 'INSERT INTO t VALUES (?)', [
+        new Uint8Array([1, 1]),
+      ])
+      expect(await runD1Call('d1.run', handle, insert, invocation)).toEqual(encodeD1ExecOk(1))
+      expect(session.stmt.bind).toHaveBeenCalledExactlyOnceWith(1)
+      const select = buildD1Request(D1_KIND_QUERY, 'SELECT id FROM t')
+      expect(await runD1Call('d1.run', handle, select, invocation)).toEqual(
+        encodeD1RowsOk(['id'], [[1]]),
+      )
+      expect(await runD1Call('d1.getBookmark', handle, empty, invocation)).toEqual(json('next'))
+      expect(session.prepare).toHaveBeenCalledTimes(2)
+      expect(db.prepare).not.toHaveBeenCalled()
+      expect(db.withSession).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it('uses the selected session for batch and propagates WKD1 failures without fallback', async () => {
+    const batch = vi
+      .fn<NonNullable<D1DatabaseLike['batch']>>()
+      .mockRejectedValue(new Error('UNIQUE constraint failed'))
+    const session = { ...mockD1(), batch, getBookmark: () => null }
+    const db = { ...mockD1(), withSession: () => session }
+    const invocation = new Invocation({ DB: db })
+    const args = { binding: 'DB', constraint: 'first-primary' }
+    await runD1Call('d1.withSession', args, new Uint8Array(), invocation)
+    const stmt = buildD1Request(D1_KIND_EXEC, 'INSERT INTO t VALUES (1)')
+    const result = await runD1Call('d1.run', { id: 1 }, buildBatch(stmt, stmt), invocation)
+    expect(result).toEqual(new Uint8Array([D1_ERR_UNIQUE]))
+    expect(batch).toHaveBeenCalledExactlyOnceWith([session.stmt, session.stmt])
+    expect(db.prepare).not.toHaveBeenCalled()
+  })
+
+  it('rejects unsupported bindings, malformed arguments and handles outside the invocation', async () => {
+    const db = {
+      ...mockD1(),
+      withSession: vi.fn<NonNullable<D1DatabaseLike['withSession']>>(() => ({
+        ...mockD1(),
+        getBookmark: () => null,
+      })),
+    }
+    const invocation = new Invocation({ DB: db, LEGACY: mockD1() })
+    const empty = new Uint8Array()
+    const args = { binding: 'DB', constraint: 'first-primary' }
+    await expect(
+      runD1Call('d1.withSession', { ...args, binding: 'LEGACY' }, empty, invocation),
+    ).rejects.toThrow(MissingBinding)
+    await expect(
+      runD1Call('d1.withSession', { ...args, constraint: '' }, empty, invocation),
+    ).rejects.toThrow(TypeError)
+    expect(db.withSession).not.toHaveBeenCalled()
+    await runD1Call('d1.withSession', args, empty, invocation)
+    await expect(
+      runD1Call('d1.getBookmark', { id: 1 }, empty, new Invocation({ DB: db })),
+    ).rejects.toThrow('Unknown value')
+    const unrelated = invocation.save(db)
+    await expect(runD1Call('d1.run', unrelated, empty, invocation)).rejects.toThrow(TypeError)
+  })
+})
 
 describe('WKD1 D1 wire contract', () => {
   it('stays in sync with pkg/d1/src/wire.blood constants', async () => {

@@ -30,6 +30,7 @@
 //     rows:      row_count * col_count * (tag: u8, payload)
 
 import { decodeWireText } from './abi.ts'
+import { binding, isRecord, json, MissingBinding, type Invocation } from './invocation.ts'
 
 export const WKD1_MAGIC = 0x31444b57
 export const D1_KIND_EXEC = 0
@@ -80,6 +81,50 @@ export interface D1DatabaseLike {
     statements: D1StatementLike[],
   ): Promise<{ success: boolean; meta?: D1Meta; error?: string }[]>
   exec?(script: string): Promise<unknown>
+  withSession?(constraint: string): D1SessionLike
+}
+
+interface D1SessionLike extends D1DatabaseLike {
+  getBookmark(): string | null
+}
+
+function supportsSessions(value: unknown): value is Required<Pick<D1DatabaseLike, 'withSession'>> {
+  return isRecord(value) && typeof value.withSession === 'function'
+}
+
+function isD1Session(value: unknown): value is D1SessionLike {
+  return (
+    isRecord(value) &&
+    typeof value.prepare === 'function' &&
+    typeof value.getBookmark === 'function'
+  )
+}
+
+export async function runD1Call(
+  op: string,
+  args: Record<string, unknown>,
+  body: Uint8Array,
+  invocation: Invocation,
+): Promise<Uint8Array> {
+  if (op === 'd1.withSession') {
+    const db = binding(invocation.env, args.binding)
+    if (!supportsSessions(db)) throw new MissingBinding('Missing D1 session binding')
+    if (typeof args.constraint !== 'string' || !args.constraint.trim())
+      throw new TypeError('Invalid D1 session constraint')
+    const session = db.withSession(args.constraint)
+    if (!isD1Session(session)) throw new TypeError('Invalid D1 session')
+    return json(invocation.save(session))
+  }
+  const session = invocation.value(args.id)
+  if (!isD1Session(session)) throw new TypeError('Invalid D1 session handle')
+  switch (op) {
+    case 'd1.getBookmark':
+      return json(session.getBookmark())
+    case 'd1.run':
+      return runD1(session, body)
+    default:
+      throw new Error('Unknown D1 operation')
+  }
 }
 
 const encoder = new TextEncoder()

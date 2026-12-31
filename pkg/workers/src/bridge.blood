@@ -872,6 +872,36 @@ var D1_ERR_SYNTAX = 4;
 var D1_ERR_BUSY = 5;
 var D1_ERR_USAGE = 6;
 var D1_ERR_INTERNAL = 7;
+function supportsSessions(value) {
+  return isRecord(value) && typeof value.withSession === "function";
+}
+function isD1Session(value) {
+  return isRecord(value) && typeof value.prepare === "function" && typeof value.getBookmark === "function";
+}
+async function runD1Call(op, args, body, invocation) {
+  if (op === "d1.withSession") {
+    const db = binding(invocation.env, args.binding);
+    if (!supportsSessions(db))
+      throw new MissingBinding("Missing D1 session binding");
+    if (typeof args.constraint !== "string" || !args.constraint.trim())
+      throw new TypeError("Invalid D1 session constraint");
+    const session = db.withSession(args.constraint);
+    if (!isD1Session(session))
+      throw new TypeError("Invalid D1 session");
+    return json(invocation.save(session));
+  }
+  const session = invocation.value(args.id);
+  if (!isD1Session(session))
+    throw new TypeError("Invalid D1 session handle");
+  switch (op) {
+    case "d1.getBookmark":
+      return json(session.getBookmark());
+    case "d1.run":
+      return runD1(session, body);
+    default:
+      throw new Error("Unknown D1 operation");
+  }
+}
 var encoder4 = new TextEncoder;
 
 class WireWriter2 {
@@ -2369,6 +2399,8 @@ function createImports(wasmModule, invocation, ctx, background, producer, getExp
     if (background && (op.startsWith("response.") || op === "context.pass"))
       throw new Error("Not a foreground fetch");
     switch (op.split(".")[0]) {
+      case "d1":
+        return runD1Call(op, args, body, invocation);
       case "kv":
         return runKvCall(op, args, body, invocation);
       case "r2":
