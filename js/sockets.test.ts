@@ -1,0 +1,273 @@
+import type { Socket, connect as cloudflareConnect } from 'cloudflare:sockets'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { json } from './invocation.ts'
+import { Sockets } from './sockets.ts'
+
+const connect = vi.hoisted(() => vi.fn<typeof cloudflareConnect>())
+vi.mock('cloudflare:sockets', () => ({ connect }))
+
+const empty = new Uint8Array()
+const data = new Uint8Array([0, 128, 255])
+const handle = { id: 1 }
+const address = 'mail.example:143'
+
+class Peer implements Socket {
+  opened: Socket['opened'] = Promise.resolve({ remoteAddress: '192.0.2.1:143' })
+  closed = new Promise<void>(() => {})
+  close = vi.fn<Socket['close']>().mockResolvedValue(undefined)
+  startTls = vi.fn<() => Socket>(() => {
+    throw new Error('TLS not available')
+  })
+  cancel = vi.fn<() => void>()
+  finish = vi.fn<() => void>()
+  write = vi.fn<(bytes: Uint8Array) => Promise<void>>().mockResolvedValue(undefined)
+  incoming!: ReadableStreamDefaultController<Uint8Array>
+  readable = new ReadableStream<Uint8Array>({
+    start: (controller) => {
+      this.incoming = controller
+    },
+    cancel: this.cancel,
+  })
+  writable = new WritableStream<Uint8Array>({ write: this.write, close: this.finish })
+}
+
+async function dial(peer: Peer, options: Record<string, unknown> = {}) {
+  const sockets = new Sockets()
+  connect.mockReturnValueOnce(peer)
+  expect(await sockets.run('socket.connect', { address, ...options }, empty)).toEqual(json(handle))
+  return sockets
+}
+
+afterEach(() => {
+  vi.useRealTimers()
+  connect.mockReset()
+})
+
+describe('Sockets', () => {
+  it('passes transport options, exposes optional addresses and transfers binary chunks including EOF', async () => {
+    const peer = new Peer()
+    const sockets = await dial(peer, { secure_transport: 'on', allow_half_open: true })
+    expect(connect).toHaveBeenCalledWith(address, { secureTransport: 'on', allowHalfOpen: true })
+    expect(await sockets.run('socket.local_addr', handle, empty)).toEqual(json(null))
+    expect(await sockets.run('socket.remote_addr', handle, empty)).toEqual(json('192.0.2.1:143'))
+    expect(await sockets.run('socket.write', handle, data)).toEqual(json(data.length))
+    expect(peer.write.mock.calls[0][0]).toEqual(data)
+    const large = new Uint8Array(8192).fill(42)
+    peer.incoming.enqueue(empty)
+    peer.incoming.enqueue(large)
+    peer.incoming.enqueue(data)
+    peer.incoming.close()
+    expect(
+      await Promise.all([
+        sockets.run('socket.read', handle, empty),
+        sockets.run('socket.read', handle, empty),
+      ]),
+    ).toEqual([large, data])
+    expect(await sockets.run('socket.read', handle, empty)).toEqual(empty)
+    await sockets.run('socket.close', handle, empty)
+    expect(peer.close).toHaveBeenCalledOnce()
+    expect(peer.readable.locked || peer.writable.locked).toBe(false)
+  })
+
+  it('isolates handles, validates arguments and rejects stale or unknown operations', async () => {
+    const peer = new Peer()
+    const sockets = await dial(peer)
+    expect(connect).toHaveBeenCalledWith(address, { secureTransport: 'off', allowHalfOpen: false })
+    await expect(new Sockets().run('socket.read', handle, empty)).rejects.toThrow('Unknown socket')
+    await expect(
+      sockets.run('socket.connect', { address, secure_transport: 'ssl' }, empty),
+    ).rejects.toThrow(TypeError)
+    await expect(
+      sockets.run('socket.connect', { address, allow_half_open: 1 }, empty),
+    ).rejects.toThrow(TypeError)
+    await expect(sockets.run('socket.connect', {}, empty)).rejects.toThrow(TypeError)
+    await expect(sockets.run('socket.read', { id: '1' }, empty)).rejects.toThrow(TypeError)
+    await expect(
+      sockets.run('socket.set_deadline', { ...handle, deadline: -1 }, empty),
+    ).rejects.toThrow(TypeError)
+    await expect(sockets.run('socket.unknown', handle, empty)).rejects.toThrow(
+      'Unknown socket operation',
+    )
+    expect(connect).toHaveBeenCalledOnce()
+    peer.close.mockRejectedValueOnce(new Error('close failed'))
+    await expect(sockets.run('socket.close', handle, empty)).rejects.toThrow('close failed')
+    await expect(sockets.run('socket.close', handle, empty)).rejects.toThrow('Unknown socket')
+  })
+
+  it('propagates synchronous dial errors and cleans up failed opens without allocating a handle', async () => {
+    const sockets = new Sockets()
+    const peer = new Peer()
+    connect.mockImplementationOnce(() => {
+      throw new Error('invalid address')
+    })
+    await expect(sockets.run('socket.connect', { address }, empty)).rejects.toThrow(
+      'invalid address',
+    )
+    connect.mockImplementationOnce(() => {
+      peer.opened = Promise.reject(new Error('refused'))
+      peer.closed = Promise.reject(new Error('refused'))
+      peer.close.mockRejectedValueOnce(new Error('already closed'))
+      return peer
+    })
+    await expect(sockets.run('socket.connect', { address }, empty)).rejects.toThrow('refused')
+    expect(peer.close).toHaveBeenCalledOnce()
+    await expect(sockets.run('socket.read', handle, empty)).rejects.toThrow('Unknown socket')
+  })
+
+  it('propagates stream failures', async () => {
+    const peer = new Peer()
+    const sockets = await dial(peer)
+    peer.incoming.error(new Error('read failed'))
+    peer.write.mockRejectedValueOnce(new Error('write failed'))
+    await expect(sockets.run('socket.read', handle, empty)).rejects.toThrow('read failed')
+    await expect(sockets.run('socket.write', handle, data)).rejects.toThrow('write failed')
+    await sockets.run('socket.close', handle, empty)
+  })
+
+  it('cancels only the read side, interrupting a pending read while writes still work', async () => {
+    const peer = new Peer()
+    const sockets = await dial(peer, { allow_half_open: true })
+    const pending = sockets.run('socket.read', handle, empty)
+    await Promise.resolve()
+    await sockets.run('socket.close_read', handle, empty)
+    await expect(pending).rejects.toThrow('closed')
+    expect(peer.cancel).toHaveBeenCalledOnce()
+    await expect(sockets.run('socket.read', handle, empty)).rejects.toThrow('closed')
+    expect(await sockets.run('socket.write', handle, data)).toEqual(json(data.length))
+    await sockets.run('socket.close', handle, empty)
+  })
+
+  it('finishes only the write side while reads still work', async () => {
+    const peer = new Peer()
+    const sockets = await dial(peer, { allow_half_open: true })
+    await sockets.run('socket.close_write', handle, empty)
+    expect(peer.finish).toHaveBeenCalledOnce()
+    await expect(sockets.run('socket.write', handle, data)).rejects.toThrow('closed')
+    peer.incoming.enqueue(data)
+    expect(await sockets.run('socket.read', handle, empty)).toEqual(data)
+    await sockets.run('socket.close', handle, empty)
+  })
+
+  it('closes both directions, rejecting blocked reads and writes and clearing timers', async () => {
+    const peer = new Peer()
+    const sockets = await dial(peer)
+    vi.useFakeTimers()
+    const blocked = Promise.withResolvers<void>()
+    peer.write.mockReturnValueOnce(blocked.promise)
+    await sockets.run('socket.set_deadline', { ...handle, deadline: Date.now() + 100 }, empty)
+    const read = sockets.run('socket.read', handle, empty)
+    const write = sockets.run('socket.write', handle, data)
+    await vi.advanceTimersByTimeAsync(1)
+    await sockets.run('socket.close', handle, empty)
+    await expect(read).rejects.toThrow('closed')
+    await expect(write).rejects.toThrow('closed')
+    expect(vi.getTimerCount()).toBe(0)
+    blocked.resolve()
+  })
+
+  it('updates a pending read deadline, times out future reads and preserves late data on refresh', async () => {
+    const peer = new Peer()
+    const sockets = await dial(peer)
+    vi.useFakeTimers()
+    const now = Date.now()
+    const read = sockets.run('socket.read', handle, empty).catch((error: unknown) => error)
+    await vi.advanceTimersByTimeAsync(1)
+    await sockets.run('socket.set_read_deadline', { ...handle, deadline: now + 10 }, empty)
+    await vi.advanceTimersByTimeAsync(5)
+    await sockets.run('socket.set_read_deadline', { ...handle, deadline: now + 30 }, empty)
+    await vi.advanceTimersByTimeAsync(5)
+    expect(vi.getTimerCount()).toBe(1)
+    await vi.advanceTimersByTimeAsync(19)
+    expect(await read).toMatchObject({ name: 'TimeoutError' })
+    await expect(sockets.run('socket.read', handle, empty)).rejects.toMatchObject({
+      name: 'TimeoutError',
+    })
+    expect(await sockets.run('socket.write', handle, data)).toEqual(json(data.length))
+    peer.incoming.enqueue(data)
+    await expect(sockets.run('socket.start_tls', handle, empty)).rejects.toThrow('pending read')
+    expect(peer.startTls).not.toHaveBeenCalled()
+    await sockets.run('socket.set_read_deadline', { ...handle, deadline: now + 50 }, empty)
+    expect(await sockets.run('socket.read', handle, empty)).toEqual(data)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('honors write-only deadlines and zero clears both timers, including far future deadlines', async () => {
+    const peer = new Peer()
+    const sockets = await dial(peer)
+    vi.useFakeTimers()
+    const blocked = Promise.withResolvers<void>()
+    peer.write.mockReturnValueOnce(blocked.promise)
+    await sockets.run(
+      'socket.set_deadline',
+      { ...handle, deadline: Date.now() + 3_000_000_000 },
+      empty,
+    )
+    const read = sockets.run('socket.read', handle, empty)
+    const write = sockets.run('socket.write', handle, data).catch((error: unknown) => error)
+    await vi.advanceTimersByTimeAsync(2)
+    await sockets.run('socket.set_write_deadline', { ...handle, deadline: Date.now() + 10 }, empty)
+    await vi.advanceTimersByTimeAsync(10)
+    expect(await write).toMatchObject({ name: 'TimeoutError' })
+    await expect(sockets.run('socket.write', handle, data)).rejects.toMatchObject({
+      name: 'TimeoutError',
+    })
+    await sockets.run('socket.set_deadline', { ...handle, deadline: 0 }, empty)
+    expect(vi.getTimerCount()).toBe(0)
+    blocked.resolve()
+    peer.incoming.enqueue(data)
+    expect(await read).toEqual(data)
+    expect(await sockets.run('socket.write', handle, data)).toEqual(json(data.length))
+    expect(peer.write).toHaveBeenCalledTimes(2)
+  })
+
+  it('upgrades with StartTLS, invalidating the old handle and inheriting both deadlines', async () => {
+    const peer = new Peer()
+    const upgraded = new Peer()
+    const sockets = await dial(peer, { secure_transport: 'starttls' })
+    expect(connect).toHaveBeenCalledWith(address, {
+      secureTransport: 'starttls',
+      allowHalfOpen: false,
+    })
+    peer.incoming.enqueue(data)
+    await sockets.run('socket.write', handle, data)
+    await sockets.run('socket.read', handle, empty)
+    peer.startTls.mockImplementationOnce(() => {
+      expect(peer.readable.locked || peer.writable.locked).toBe(false)
+      return upgraded
+    })
+    await sockets.run('socket.set_deadline', { ...handle, deadline: 1 }, empty)
+    const tls = { id: 2 }
+    expect(await sockets.run('socket.start_tls', handle, empty)).toEqual(json(tls))
+    expect(peer.readable.locked || peer.writable.locked).toBe(false)
+    await expect(sockets.run('socket.read', handle, empty)).rejects.toThrow('Unknown socket')
+    await expect(sockets.run('socket.read', tls, empty)).rejects.toMatchObject({
+      name: 'TimeoutError',
+    })
+    await expect(sockets.run('socket.write', tls, data)).rejects.toMatchObject({
+      name: 'TimeoutError',
+    })
+    await sockets.run('socket.set_deadline', { ...tls, deadline: 0 }, empty)
+    upgraded.incoming.enqueue(data)
+    expect(await sockets.run('socket.read', tls, empty)).toEqual(data)
+    expect(await sockets.run('socket.write', tls, data)).toEqual(json(data.length))
+    expect(upgraded.write).toHaveBeenCalledOnce()
+    await sockets.run('socket.close', tls, empty)
+    expect(upgraded.close).toHaveBeenCalledOnce()
+    expect(peer.close).not.toHaveBeenCalled()
+  })
+
+  it('distinguishes a refused upgrade from a failed handshake that consumed the original socket', async () => {
+    const peer = new Peer()
+    const sockets = await dial(peer, { secure_transport: 'starttls' })
+    await expect(sockets.run('socket.start_tls', handle, empty)).rejects.toThrow(
+      'TLS not available',
+    )
+    expect(await sockets.run('socket.write', handle, data)).toEqual(json(data.length))
+    const upgraded = new Peer()
+    upgraded.opened = Promise.reject(new Error('handshake failed'))
+    peer.startTls.mockReturnValueOnce(upgraded)
+    await expect(sockets.run('socket.start_tls', handle, empty)).rejects.toThrow('handshake failed')
+    expect(upgraded.close).toHaveBeenCalledOnce()
+    await expect(sockets.run('socket.close', handle, empty)).rejects.toThrow('Unknown socket')
+  })
+})

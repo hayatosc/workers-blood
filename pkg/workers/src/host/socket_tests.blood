@@ -1,0 +1,23 @@
+namespace workers.host
+
+test "Socket.connect encodes the TCP options for the host" {
+    let opts = workers.SocketOptions.default()
+    assert !opts.allow_half_open
+    assert opts.secure_transport.as_str() == "off"
+    assert workers.SecureTransport.as_str(.On) == "on"
+    let args = SocketConnect {
+        address: "mail.example:143",
+        secure_transport: workers.SecureTransport.as_str(.StartTls),
+        allow_half_open: true,
+    }
+    assert std.json.encode(args) == r#"{"address":"mail.example:143","secure_transport":"starttls","allow_half_open":true}"#
+}
+
+test "Socket handles, deadlines and optional addresses use the host JSON shape" {
+    let socket = std.json.decode<Socket>(r#"{"id":7}"#)?
+    assert std.json.encode(socket) == r#"{"id":7}"#
+    let args = SocketDeadline { id: socket.id, deadline: 1700000000123u64 }
+    assert std.json.encode(args) == r#"{"id":7,"deadline":1700000000123}"#
+    assert std.json.decode<Option<str>>("null")?.is_none()
+    assert std.json.decode<Option<str>>(r#""[::1]:80""#)? == .Some("[::1]:80")
+}

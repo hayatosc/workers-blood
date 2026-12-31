@@ -1,0 +1,26 @@
+namespace workers
+
+@derive(Copy, Eq, Show)
+pub enum SecureTransport {
+    Off
+    On
+    StartTls
+}
+
+pub fn SecureTransport.as_str(transport: SecureTransport) -> str {
+    match transport {
+        .Off => "off",
+        .On => "on",
+        .StartTls => "starttls",
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct SocketOptions {
+    pub secure_transport: SecureTransport
+    pub allow_half_open: bool
+}
+
+pub fn SocketOptions.default() -> SocketOptions {
+    SocketOptions { secure_transport: .Off, allow_half_open: false }
+}
