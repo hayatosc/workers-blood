@@ -5,6 +5,49 @@ struct WorkflowTestPayload {
     label: str
 }
 
+test "Workflow events keep typed payloads and distinguish creation time from the trigger" (seed: u64) {
+    verify.property(seed: seed ^ 965u64, trials: 120) { mut t =>
+        let triggered = t.uint_span(0u64, 9_007_199_254_740_991u64)
+        let schedule: Option<WorkflowSchedule> = if t.bool() {
+            .Some(WorkflowSchedule { cron: "0 * * * *", scheduled_time_ms: triggered })
+        } else { .None }
+        let event = WorkflowEvent {
+            instance_id: "run-${t.pick(1000)}",
+            workflow_name: "messages",
+            timestamp_ms: t.uint_span(0u64, 8_640_000_000_000_000u64),
+            schedule,
+            payload: WorkflowTestPayload { label: t.utf8(120) },
+        }
+        (try decode_workflow<WorkflowTestPayload>(std.json.encode(event))) == .Ok(event)
+    }
+    for invalid in [
+        r#"{"instance_id":"","workflow_name":"x","timestamp_ms":1,"payload":true}"#,
+        r#"{"instance_id":"1","workflow_name":"","timestamp_ms":1,"payload":true}"#,
+        r#"{"instance_id":"1","workflow_name":"x","timestamp_ms":8640000000000001,"payload":true}"#,
+        r#"{"instance_id":"1","workflow_name":"x","timestamp_ms":1,"schedule":{"cron":"* * * * *","scheduled_time_ms":9007199254740992},"payload":true}"#,
+    ] {
+        assert (try decode_workflow<bool>(invalid)) == .Err(.BadWire)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+fn can_run_step(name: str) -> bool {
+    (try validate_step_name(name)).is_ok()
+}
+
+test "Workflow step names use UTF-16 code units and exclude C0 controls" (seed: u64) {
+    verify.property(seed: seed ^ 966u64, trials: 100) { mut t =>
+        let pairs = t.pick(130)
+        let single = t.pick(5)
+        let name = std.text.repeat("🍵", pairs)
+        name.push(std.text.repeat("茶", single))
+        can_run_step(name) == (pairs * 2u64 + single <= 256u64)
+    }
+    for i in 0u32..32u32 {
+        assert !can_run_step("prepare${std.text.from_scalar(i)}report")
+    }
+}
+
 @derive(Eq, Show)
 struct StepCase {
     name: str

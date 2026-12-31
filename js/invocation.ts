@@ -3,6 +3,7 @@ import type { Sockets } from './sockets.ts'
 import type { QueueBatchLike } from './queue.ts'
 import type { DurableObjectStateLike } from './worker.ts'
 import type { EmailDelivery } from './email.ts'
+import type { WorkflowRun } from './workflow.ts'
 
 const encoder = new TextEncoder()
 
@@ -134,6 +135,7 @@ export class Invocation {
   batch?: QueueBatchLike
   email?: EmailDelivery
   durable?: DurableObjectStateLike
+  workflow?: WorkflowRun
   analyticsWrites = 0
   queueHandled = false
   readonly disposed = new Set<string>()

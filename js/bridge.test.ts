@@ -13,7 +13,9 @@ import type {
   createDurableObjectFetch,
   createPagesFunction,
   createRpcHandler,
+  createWorkflow,
   createWorkflowStep,
+  WorkflowStepLike,
   createWorker,
 } from './worker.ts'
 
@@ -23,6 +25,7 @@ interface BridgeModule {
   createDurableObjectAlarm: typeof createDurableObjectAlarm
   createPagesFunction: typeof createPagesFunction
   createRpcHandler: typeof createRpcHandler
+  createWorkflow: typeof createWorkflow
   createWorkflowStep: typeof createWorkflowStep
 }
 
@@ -40,6 +43,8 @@ function isBridgeModule(value: unknown): value is BridgeModule {
     typeof value.createPagesFunction === 'function' &&
     'createRpcHandler' in value &&
     typeof value.createRpcHandler === 'function' &&
+    'createWorkflow' in value &&
+    typeof value.createWorkflow === 'function' &&
     'createWorkflowStep' in value &&
     typeof value.createWorkflowStep === 'function'
   )
@@ -83,8 +88,37 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
 
   it('requires an explicit Workflow step export', async () => {
     const { loaded, wasmMod } = await loadBridge()
+    expect(() => loaded.createWorkflow(wasmMod)).toThrow('Missing wb_handle_workflow export')
     expect(() => loaded.createWorkflowStep(wasmMod)).toThrow(
       'Missing wb_handle_workflow_step export',
+    )
+  })
+
+  it('lets the Workflow engine replay a saved result without recomputing a step', async () => {
+    const { loaded, wasmMod } = await loadBridge('http-api')
+    const run = loaded.createWorkflow(wasmMod)
+    const perform = vi
+      .fn<WorkflowStepLike['do']>()
+      .mockImplementationOnce((name, callback) =>
+        callback({ step: { name, count: 1 }, attempt: 1 }),
+      )
+      .mockResolvedValueOnce({ message: 'from history' })
+      .mockResolvedValueOnce({ message: 42 })
+    const event = {
+      instanceId: 'run-1',
+      workflowName: 'welcome',
+      timestamp: new Date(42),
+      schedule: { cron: '0 10 * * *', scheduledTime: 123 },
+      payload: { name: 'Blood' },
+    }
+    const step = { do: perform }
+    await expect(run({ ...event, payload: {} }, step, {})).rejects.toThrow('invalid workflow event')
+    expect(perform).not.toHaveBeenCalled()
+    await expect(run(event, step, {})).resolves.toEqual({ message: 'Hello, Blood!' })
+    await expect(run(event, step, {})).resolves.toEqual({ message: 'from history' })
+    await expect(run(event, step, {})).rejects.toThrow('greeting step failed: CallError.BadWire')
+    expect(perform.mock.calls.map(([name]) => name)).toEqual(
+      Array.from({ length: 3 }, () => 'Build greeting'),
     )
   })
 

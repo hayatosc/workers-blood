@@ -26,7 +26,13 @@ import { runImagesCall } from './images.ts'
 import { runFetchCall } from './fetch.ts'
 import { runKvCall } from './kv.ts'
 import { runCacheCall } from './cache.ts'
-import { runWorkflowCall } from './workflow.ts'
+import {
+  runWorkflowCall,
+  workflowEvent,
+  type WorkflowEventLike,
+  type WorkflowStepLike,
+  type WorkflowStepContextLike,
+} from './workflow.ts'
 import { runVectorizeCall } from './vectorize.ts'
 import { Sockets } from './sockets.ts'
 import { classifyD1Error, runD1, runD1Call, type D1DatabaseLike } from './d1.ts'
@@ -760,6 +766,7 @@ async function runWithBytes(
     ctx,
     exportName === 'wb_handle_task' ||
       exportName === 'wb_handle_rpc' ||
+      exportName === 'wb_handle_workflow' ||
       exportName === 'wb_handle_workflow_step' ||
       producer !== undefined,
     producer,
@@ -898,7 +905,7 @@ async function runJsonEntry(
   wasmModule: WebAssembly.Module,
   invocation: Invocation,
   ctx: ExecutionContextLike | undefined,
-  name: 'wb_handle_rpc' | 'wb_handle_workflow_step',
+  name: 'wb_handle_rpc' | 'wb_handle_workflow' | 'wb_handle_workflow_step',
   input: unknown,
 ): Promise<JsonValue> {
   const { capturedResponse } = await runWithBytes(
@@ -912,10 +919,7 @@ async function runJsonEntry(
   return decodeRpcJson(capturedResponse)
 }
 
-export interface WorkflowStepContextLike {
-  readonly step: { readonly name: string; readonly count: number }
-  readonly attempt: number
-}
+export type { WorkflowEventLike, WorkflowStepLike, WorkflowStepContextLike } from './workflow.ts'
 
 export function createWorkflowStep(wasmModule: WebAssembly.Module) {
   if (!workerExports(wasmModule).has('wb_handle_workflow_step'))
@@ -933,6 +937,25 @@ export function createWorkflowStep(wasmModule: WebAssembly.Module) {
       attempt: context.attempt,
       input,
     })
+  }
+}
+
+export function createWorkflow(wasmModule: WebAssembly.Module) {
+  if (!workerExports(wasmModule).has('wb_handle_workflow'))
+    throw new Error('Missing wb_handle_workflow export')
+  const execute = createWorkflowStep(wasmModule)
+  return async (
+    event: WorkflowEventLike,
+    step: WorkflowStepLike,
+    env: WorkerEnv,
+    ctx?: ExecutionContextLike,
+  ): Promise<JsonValue> => {
+    const invocation = new Invocation(env)
+    invocation.workflow = {
+      step,
+      execute: (input, context) => execute(input, context, env, ctx),
+    }
+    return runJsonEntry(wasmModule, invocation, ctx, 'wb_handle_workflow', workflowEvent(event))
   }
 }
 

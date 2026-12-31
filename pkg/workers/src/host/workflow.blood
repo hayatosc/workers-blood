@@ -1,5 +1,62 @@
 namespace workers.host
 
+@derive(std.Json, Eq, Show)
+pub struct WorkflowSchedule {
+    pub cron: str
+    pub scheduled_time_ms: u64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct WorkflowEvent<T> {
+    pub instance_id: str
+    pub workflow_name: str
+    pub timestamp_ms: u64
+    pub schedule: Option<WorkflowSchedule> = .None
+    pub payload: T
+}
+
+pub fn decode_workflow<T: std.Json>(bytes: [u8]) -> WorkflowEvent<T> fails { CallError } {
+    let event = decode_host_json<WorkflowEvent<T>>(bytes)?
+    if event.instance_id.is_empty() || event.workflow_name.is_empty() || event.timestamp_ms > 8_640_000_000_000_000u64 {
+        fail .BadWire
+    }
+    if event.schedule is .Some(schedule) {
+        if schedule.cron.is_empty() || schedule.scheduled_time_ms > 9_007_199_254_740_991u64 { fail .BadWire }
+    }
+    event
+}
+
+pub fn dispatch_workflow<I: std.Json, O: std.Json>(bytes: [u8], handler: WorkflowEvent<I> -> Result<O, str> from { handler }) needs { Host } {
+    let .Ok(event) = (try decode_workflow<I>(bytes)) else {
+        fail_event("invalid workflow event")
+        return
+    }
+    finish_workflow<O>(handler(event))
+}
+
+pub service WorkflowSteps {
+    fn execute(name: str, input: Vec<u8>) -> Vec<u8> fails { CallError }
+}
+
+fn validate_step_name(name: str) fails { CallError } {
+    if std.text.utf16_count(name, .Some(257u64)) > 256u64 { fail .Failed }
+    for i in 0..name.len() {
+        if name.byte(i) < 32u8 { fail .Failed }
+    }
+}
+
+pub fn WorkflowSteps.run<I: std.Json, O: std.Json>(name: str, input: I) -> O needs { WorkflowSteps } fails { CallError } {
+    validate_step_name(name)?
+    let result = WorkflowSteps.execute(name, encode_host_json(input))?
+    decode_host_json<O>(result.view_of())?
+}
+
+pub layer WorkflowSteps.Live: WorkflowSteps needs { Host } {
+    fn execute(name: str, input: Vec<u8>) -> Vec<u8> fails { CallError } {
+        call("workflow.step", std.json.encode(BindingName { name: name.clone() }), input)?
+    }
+}
+
 pub struct WorkflowStep<T> {
     pub name: str
     pub count: std.NonZeroU32

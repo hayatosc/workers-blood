@@ -83,6 +83,16 @@ struct GreetingResult {
     message: str
 }
 
+@export("wb_handle_workflow")
+pub fn wb_handle_workflow(bytes: [u8]) {
+    provide { workers.host.Host, workers.host.WorkflowSteps.Live } {
+        workers.host.dispatch_workflow<Greeting, GreetingResult>(bytes) { event =>
+            let result = workers.host.WorkflowSteps.run<Greeting, GreetingResult>("Build greeting", event.payload) catch { e => return .Err("greeting step failed: $e") }
+            .Ok(result)
+        }
+    }
+}
+
 @export("wb_handle_workflow_step")
 pub fn wb_handle_workflow_step(bytes: [u8]) {
     provide { workers.host.Host } {

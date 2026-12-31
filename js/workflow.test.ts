@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
 import { Invocation, json, MissingBinding } from './invocation.ts'
-import { runWorkflowCall } from './workflow.ts'
+import {
+  runWorkflowCall,
+  workflowEvent,
+  type WorkflowRun,
+  type WorkflowStepLike,
+} from './workflow.ts'
 
 const binding = { binding: 'FLOW' }
 const empty = new Uint8Array()
@@ -28,6 +33,50 @@ function setup() {
 }
 
 describe('runWorkflowCall', () => {
+  it('preserves event identity, creation time, optional schedule and JSON payload', () => {
+    const event = {
+      instanceId: 'daily-1',
+      workflowName: 'daily',
+      timestamp: new Date(42),
+      payload: false,
+    }
+    expect(workflowEvent(event)).toEqual({
+      instance_id: 'daily-1',
+      workflow_name: 'daily',
+      timestamp_ms: 42,
+      payload: false,
+      schedule: null,
+    })
+    expect(
+      workflowEvent({ ...event, schedule: { cron: '0 0 * * *', scheduledTime: 30 } }).schedule,
+    ).toEqual({ cron: '0 0 * * *', scheduled_time_ms: 30 })
+  })
+
+  it('sends only valid step names and inputs to the active Workflow engine', async () => {
+    const ctx = new Invocation({})
+    const start = (name: unknown, input = json({ n: 42 })) =>
+      runWorkflowCall('workflow.step', { name }, input, ctx)
+    await expect(start('step')).rejects.toThrow(MissingBinding)
+    const perform = vi
+      .fn<WorkflowStepLike['do']>()
+      .mockImplementation((name, callback) => callback({ step: { name, count: 3 }, attempt: 2 }))
+    const execute = vi.fn<WorkflowRun['execute']>().mockResolvedValue('result')
+    ctx.workflow = { step: { do: perform }, execute }
+    const longest = '🍵'.repeat(128)
+    await Promise.all(
+      [false, 'tab\t', 'bad\0name', longest + 'a'].map(async (name) =>
+        expect(start(name)).rejects.toThrow(TypeError),
+      ),
+    )
+    await expect(start('ok', text('9007199254740993'))).rejects.toThrow(TypeError)
+    expect(perform).not.toHaveBeenCalled()
+    expect(await start(longest)).toEqual(json('result'))
+    expect(execute).toHaveBeenCalledExactlyOnceWith(
+      { n: 42 },
+      { step: { name: longest, count: 3 }, attempt: 2 },
+    )
+  })
+
   it('saves invocation-local instances, forwards JSON events and awaits controls', async () => {
     const { instance, flow, run } = setup()
     const params = { label: '東京', nested: [true, null, 42] }

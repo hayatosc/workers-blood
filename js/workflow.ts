@@ -1,5 +1,42 @@
 import { decodeWireText } from './abi.ts'
-import { binding, isRecord, json, type Invocation } from './invocation.ts'
+import { binding, isRecord, json, MissingBinding, type Invocation } from './invocation.ts'
+import { decodeRpcJson, encodeRpcJson, type JsonValue } from './rpc.ts'
+
+export interface WorkflowEventLike {
+  readonly instanceId: string
+  readonly workflowName: string
+  readonly timestamp: Date
+  readonly schedule?: { readonly cron: string; readonly scheduledTime: number }
+  readonly payload: unknown
+}
+
+export interface WorkflowStepContextLike {
+  readonly step: { readonly name: string; readonly count: number }
+  readonly attempt: number
+}
+
+export interface WorkflowStepLike {
+  do(
+    name: string,
+    callback: (context: WorkflowStepContextLike) => Promise<JsonValue>,
+  ): Promise<unknown>
+}
+
+export interface WorkflowRun {
+  readonly step: WorkflowStepLike
+  execute(input: JsonValue, context: WorkflowStepContextLike): Promise<JsonValue>
+}
+
+export function workflowEvent(event: WorkflowEventLike) {
+  const schedule = event.schedule
+  return {
+    instance_id: event.instanceId,
+    workflow_name: event.workflowName,
+    timestamp_ms: event.timestamp.getTime(),
+    schedule: schedule ? { cron: schedule.cron, scheduled_time_ms: schedule.scheduledTime } : null,
+    payload: event.payload ?? null,
+  }
+}
 
 function hasMethod<K extends string>(
   value: unknown,
@@ -63,6 +100,18 @@ export async function runWorkflowCall(
   body: Uint8Array,
   ctx: Invocation,
 ): Promise<Uint8Array> {
+  if (op === 'workflow.step') {
+    const { workflow } = ctx
+    if (!workflow) throw new MissingBinding('No active Workflow run')
+    const { name } = args
+    if (typeof name !== 'string' || name.length > 256)
+      throw new TypeError('Invalid Workflow step name')
+    for (const char of name)
+      if (char.charCodeAt(0) < 32) throw new TypeError('Invalid Workflow step name')
+    const input = decodeRpcJson(body)
+    const result = await workflow.step.do(name, (context) => workflow.execute(input, context))
+    return encodeRpcJson(result)
+  }
   if (op === 'workflow.create' || op === 'workflow.createBatch' || op === 'workflow.get') {
     const workflow = binding(ctx.env, args.binding)
     if (!isRecord(workflow) || !hasMethod(workflow, 'create') || !hasMethod(workflow, 'get'))

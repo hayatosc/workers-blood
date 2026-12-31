@@ -7,7 +7,8 @@ import {
 } from 'cloudflare:workers'
 import {
   createRpcHandler,
-  createWorkflowStep,
+  createWorkflow,
+  type WorkflowEventLike,
   createWorker,
   type ExecutionContextLike,
   type WorkerEnv,
@@ -32,13 +33,11 @@ export class Greeter extends WorkerEntrypoint<WorkerEnv> {
   }
 }
 
-const greetingStep = createWorkflowStep(mod)
+const runWorkflow = createWorkflow(mod)
 
 export class GreetingWorkflow extends WorkflowEntrypoint<WorkerEnv> {
-  override run(event: { payload: { name: string } }, step: WorkflowStep) {
-    return step.do('Build greeting', (context) =>
-      greetingStep(event.payload, context, this.env, this.ctx),
-    )
+  override run(event: WorkflowEventLike, step: WorkflowStep) {
+    return runWorkflow(event, step, this.env, this.ctx)
   }
 }
 
