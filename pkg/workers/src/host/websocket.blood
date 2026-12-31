@@ -1,5 +1,10 @@
 namespace workers.host
 
+pub const WEBSOCKET_MAX_CLOSE_REASON_BYTES: u64 = 123
+pub const WEBSOCKET_ATTACHMENT_MAX_JSON_BYTES: u64 = 16_373
+pub const WEBSOCKET_MAX_TAGS: u64 = 10
+pub const WEBSOCKET_MAX_TAG_BYTES: u64 = 256
+
 pub type WebSocketCloseCode = u16 where self >= 1000u16 && self <= 4999u16 && self != 1004u16 && self != 1005u16 && self != 1006u16 && self != 1015u16
 
 @derive(std.Json, Eq)
@@ -15,6 +20,35 @@ pub enum WebSocketEvent {
     Binary { data: Vec<u8> }
     Close { info: WebSocketClose }
     Error
+}
+
+pub struct WebSocketState {
+    priv bytes: Vec<u8>
+}
+
+pub fn WebSocketState.new<T: std.Json>(value: T) -> WebSocketState {
+    WebSocketState { bytes: encode_host_json(value) }
+}
+
+pub fn WebSocketState.decode<T: std.Json>(state: WebSocketState) -> T fails { CallError } {
+    decode_host_json<T>(state.bytes.view_of())?
+}
+
+pub service WebSocket {
+    fn load() -> WebSocketState fails { CallError }
+    fn save(value: WebSocketState) fails { CallError }
+    fn tags() -> Vec<str> fails { CallError }
+    fn send_text(text: str) fails { CallError }
+    fn send_bytes(data: Vec<u8>) fails { CallError }
+    fn close(code: WebSocketCloseCode, reason: str) fails { CallError }
+}
+
+pub fn WebSocket.state<T: std.Json>() -> T needs { WebSocket } fails { CallError } {
+    WebSocket.load()?.decode<T>()?
+}
+
+pub fn WebSocket.set_state<T: std.Json>(value: T) needs { WebSocket } fails { CallError } {
+    WebSocket.save(WebSocketState.new(value))?
 }
 
 pub fn WebSocketEvent.decode(bytes: [u8]) -> WebSocketEvent fails { CallError } {
@@ -35,9 +69,6 @@ struct WebSocketOptions {
     @std.Json(omit_empty)
     tags: Option<Vec<str>> = .None
 }
-
-pub const WEBSOCKET_MAX_TAGS: u64 = 10
-pub const WEBSOCKET_MAX_TAG_BYTES: u64 = 256
 
 fn hibernation_tags(tags: [str]) -> Vec<str> fails { CallError }
     ensures { out => out.len() <= WEBSOCKET_MAX_TAGS && out.len() <= tags.len() } {
@@ -125,6 +156,115 @@ struct WebSocketCloseArgs {
 }
 
 pub fn websocket_close(code: WebSocketCloseCode, reason: str = "") needs { Host } fails { CallError } {
-    if reason.len() > 123u64 { fail .Failed }
+    if reason.len() > WEBSOCKET_MAX_CLOSE_REASON_BYTES { fail .Failed }
     let _ = call("websocket.close", std.json.encode(WebSocketCloseArgs { code }), std.bytes.of_str(reason))?
+}
+
+@derive(Eq, Show)
+pub enum WebSocketOutput {
+    Text(str)
+    Binary(Vec<u8>)
+    Close { code: u16, reason: str }
+}
+
+pub struct MemWebSocket {
+    priv state: WebSocketState
+    priv tags: Option<Vec<str>>
+    priv sent: Vec<WebSocketOutput> = []
+    priv closed: bool = false
+}
+
+pub fn MemWebSocket.new<T: std.Json>(initial: T, tags: Option<Vec<str>> = .None) -> MemWebSocket fails { CallError } {
+    let state = WebSocketState.new(initial)
+    let distinct: Option<Vec<str>> = match tags {
+        .Some(values) => {
+            if state.bytes.len() > WEBSOCKET_ATTACHMENT_MAX_JSON_BYTES { fail .Failed }
+            .Some(hibernation_tags(values.view_of())?)
+        }
+        .None => .None,
+    }
+    MemWebSocket { state, tags: distinct }
+}
+
+pub fn MemWebSocket.drain(mut socket: MemWebSocket) -> Vec<WebSocketOutput> {
+    std.mem.take(mut socket.sent)
+}
+
+pub fn MemWebSocket.is_closed(socket: MemWebSocket) -> bool {
+    socket.closed
+}
+
+pub fn MemWebSocket.disconnect(mut socket: MemWebSocket) {
+    socket.closed = true
+}
+
+fn record_frame(socket: std.sync.Shared<std.sync.Mutex<MemWebSocket>>, build: () -> WebSocketOutput) fails { CallError } {
+    let sent = std.sync.Shared.with_mutex(socket) { mut s =>
+        if s.closed { return false }
+        let frame = build()
+        if frame is .Close { .. } { s.closed = true }
+        s.sent.push(frame)
+        true
+    }
+    if !sent { fail .Failed }
+}
+
+pub layer WebSocket.Memory(socket: std.sync.Shared<std.sync.Mutex<MemWebSocket>>): WebSocket {
+    fn load() -> WebSocketState fails { CallError } {
+        std.sync.Shared.with_mutex(socket) { s => s.state.clone() }
+    }
+
+    fn save(value: WebSocketState) fails { CallError } {
+        let saved = std.sync.Shared.with_mutex(socket) { mut s =>
+            if s.tags.is_some() && value.bytes.len() > WEBSOCKET_ATTACHMENT_MAX_JSON_BYTES { return false }
+            s.state = value.clone()
+            true
+        }
+        if !saved { fail .Failed }
+    }
+
+    fn tags() -> Vec<str> fails { CallError } {
+        let tags = std.sync.Shared.with_mutex(socket) { s => s.tags.clone() }
+        let .Some(names) = tags else { fail .MissingBinding }
+        names
+    }
+
+    fn send_text(text: str) fails { CallError } {
+        record_frame(socket) { => .Text(text.clone()) }?
+    }
+
+    fn send_bytes(data: Vec<u8>) fails { CallError } {
+        record_frame(socket) { => .Binary(data.clone()) }?
+    }
+
+    fn close(code: WebSocketCloseCode, reason: str) fails { CallError } {
+        if reason.len() > WEBSOCKET_MAX_CLOSE_REASON_BYTES { fail .Failed }
+        record_frame(socket) { => .Close { code, reason: reason.clone() } }?
+    }
+}
+
+pub layer WebSocket.Live: WebSocket needs { Host } {
+    fn load() -> WebSocketState fails { CallError } {
+        WebSocketState { bytes: call("websocket.state", "{}", [])? }
+    }
+
+    fn save(value: WebSocketState) fails { CallError } {
+        let _ = call("websocket.setState", "{}", value.bytes)?
+    }
+
+    fn tags() -> Vec<str> fails { CallError } {
+        websocket_tags()?
+    }
+
+    fn send_text(text: str) fails { CallError } {
+        websocket_send_text(text)?
+    }
+
+    fn send_bytes(data: Vec<u8>) fails { CallError } {
+        websocket_send_bytes(data)?
+    }
+
+    fn close(code: WebSocketCloseCode, reason: str) fails { CallError } {
+        websocket_close(code, reason)?
+    }
 }

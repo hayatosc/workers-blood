@@ -118,3 +118,60 @@ test "hibernating WebSocket tags detect character counting and raw count limits"
         verify.breaks("count_duplicate_tags", duplicates, kind: .Some(.DiffDiverge)),
     ])
 }
+
+@budget(max_heap_allocs: 0)
+fn send_after_close(data: Vec<u8>) -> bool needs { WebSocket } {
+    (try WebSocket.send_bytes(data)).err() == .Some(CallError.Failed)
+}
+
+test "WebSocket.Memory records independent frame snapshots and never sends after close" {
+    let .Some(code) = WebSocketCloseCode.check(4000u16) else { fail CallError.BadWire }
+    let socket = std.sync.Shared.new_mutex<MemWebSocket>(MemWebSocket.new(0u64)?)
+    defer std.sync.Shared.release_mutex(move socket)
+    let data: Vec<u8> = [0, 1, 255]
+    provide { WebSocket.Memory(socket) } {
+        assert WebSocket.state<u64>()? == 0u64
+        assert (try WebSocket.tags()).err() == .Some(CallError.MissingBinding)
+        WebSocket.set_state(std.u64.MAX)?
+        assert WebSocket.state<u64>()? == std.u64.MAX
+        assert (try WebSocket.state<str>()).err() == .Some(CallError.BadWire)
+        WebSocket.send_text("a\0b")?
+        WebSocket.send_bytes(data)?
+        data[1] = 9u8
+        let reason = std.text.repeat("茶", 41u64)
+        assert (try WebSocket.close(code, "${reason}x")).err() == .Some(CallError.Failed)
+        WebSocket.send_text("")?
+        WebSocket.close(code, reason)?
+    }
+    let frames = std.sync.Shared.with_mutex(socket) { mut s => s.drain() }
+    assert frames == [.Text("a\0b"), .Binary([0, 1, 255]), .Text(""), .Close { code: 4000u16, reason: std.text.repeat("茶", 41u64) }]
+    provide { WebSocket.Memory(socket) } {
+        assert send_after_close(Vec.filled<u8>(65_536u64, 0u8))
+        assert (try WebSocket.send_text("discard")).is_err()
+        assert (try WebSocket.close(code, "")).is_err()
+    }
+    assert std.sync.Shared.with_mutex(socket) { mut s => s.is_closed() && s.drain().is_empty() }
+}
+
+test "WebSocket.Memory preserves attachment bytes and tags across event scopes" {
+    let fits = std.text.repeat("x", 16_371u64)
+    let large = "${fits}y"
+    assert (try MemWebSocket.new(large, .Some([]))).err() == .Some(CallError.Failed)
+    assert (try MemWebSocket.new(large)).is_ok()
+    assert (try MemWebSocket.new(0u64, .Some([std.text.repeat("é", 129u64)]))).is_err()
+    let socket = std.sync.Shared.new_mutex<MemWebSocket>(MemWebSocket.new(42u64, .Some(["tea", "茶", "tea"]))?)
+    defer std.sync.Shared.release_mutex(move socket)
+    provide { WebSocket.Memory(socket) } {
+        assert WebSocket.tags()? == ["tea", "茶"]
+        WebSocket.set_state(fits)?
+        assert (try WebSocket.set_state(large)).err() == .Some(CallError.Failed)
+    }
+    provide { WebSocket.Memory(socket) } {
+        assert WebSocket.state<str>()? == fits
+        assert WebSocket.tags()? == ["tea", "茶"]
+    }
+    std.sync.Shared.with_mutex(socket) { mut s => s.disconnect() }
+    provide { WebSocket.Memory(socket) } {
+        assert (try WebSocket.send_bytes([])).is_err()
+    }
+}
