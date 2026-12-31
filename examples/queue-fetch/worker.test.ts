@@ -10,6 +10,8 @@ import {
 import { env, exports } from 'cloudflare:workers'
 import { describe, expect, it, vi } from 'vitest'
 import * as queueWire from '../../js/queue.ts'
+import { runDurableCall } from '../../js/durable.ts'
+import { Invocation, json } from '../../js/invocation.ts'
 import { WebSocketConnection } from '../../js/websocket.ts'
 import { createWorker } from '../../js/worker.ts'
 import mod from './dist/app.wasm'
@@ -853,6 +855,7 @@ async function exchange(
   try {
     socket.send(data)
     const raw = await reply.promise
+    if (raw === 'pong') return raw
     return typeof raw === 'string' ? JSON.parse(raw) : raw
   } finally {
     socket.removeEventListener('message', message)
@@ -861,6 +864,65 @@ async function exchange(
 }
 
 describe('hibernating JobObject WebSockets', () => {
+  it('enforces separate byte limits when replacing the object-wide heartbeat', async () => {
+    await runInDurableObject(
+      exports.JobObject.getByName('heart-limit'),
+      async (_instance, state) => {
+        const invocation = new Invocation({})
+        invocation.durable = state
+        const set = (request: string, response: string) =>
+          runDurableCall(
+            'durable.autoResponse.set',
+            { request, response },
+            new Uint8Array(),
+            invocation,
+          )
+        const full = 'é'.repeat(1024)
+        await set(full, full)
+        await expect(set(full + 'x', 'short')).rejects.toThrow(/2048/)
+        await expect(set('short', full + 'x')).rejects.toThrow(/2048/)
+        expect(state.getWebSocketAutoResponse()?.request).toBe(full)
+        expect(state.getWebSocketAutoResponse()?.response).toBe(full)
+      },
+    )
+  })
+
+  it('answers ping while hibernating and records a timestamp on the matching socket only', async () => {
+    const name = 'heartbeat'
+    const stub = exports.JobObject.getByName(name)
+    const a = await openJobSocket(name, 'tag=first')
+    const b = await openJobSocket(name, 'tag=second')
+    try {
+      await evictDurableObject(stub)
+      expect(await exchange(a.socket, 'ping')).toBe('pong')
+      expect(await exchange(a.socket, 'ping')).toBe('pong')
+      const first = await exchange(a.socket, 'next')
+      expect(first).toMatchObject({ sequence: 1, text: 'next' })
+      const second = await exchange(b.socket, 'next')
+      expect(second).not.toHaveProperty('last_ping_ms')
+      const timestamp = await runInDurableObject(stub, async (_instance, state) => {
+        const invocation = new Invocation({})
+        invocation.durable = state
+        const read = () =>
+          runDurableCall('durable.autoResponse.get', {}, new Uint8Array(), invocation)
+        expect(await read()).toEqual(json({ request: 'ping', response: 'pong' }))
+        await runDurableCall('durable.autoResponse.clear', {}, new Uint8Array(), invocation)
+        expect(await read()).toEqual(json(null))
+        return state.getWebSocketAutoResponseTimestamp(state.getWebSockets('first')[0])?.getTime()
+      })
+      expect(timestamp).toBeGreaterThan(0)
+      expect(first).toHaveProperty('last_ping_ms', timestamp)
+      expect(await exchange(a.socket, 'ping')).toMatchObject({
+        text: 'ping',
+        sequence: 2,
+        last_ping_ms: timestamp,
+      })
+    } finally {
+      a.socket.close()
+      b.socket.close()
+    }
+  })
+
   it('keeps the last valid attachment if an oversized replacement fails', async () => {
     const name = 'attachment'
     const { socket } = await openJobSocket(name, '')

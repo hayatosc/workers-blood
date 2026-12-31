@@ -34,6 +34,12 @@ fn forward_job_socket(req: workers.Request, move token: workers.host.ResponseTok
     stub.forward_websocket(move token)
 }
 
+fn configure_heartbeat() needs { workers.host.Host } fails { workers.host.CallError } {
+    if workers.host.WebSocketAutoResponse.get()?.is_none() {
+        workers.host.WebSocketAutoResponse { request: "ping", response: "pong" }.set()?
+    }
+}
+
 fn open_job_socket(req: workers.Request, move token: workers.host.ResponseToken) needs { workers.host.Host } {
     let .Ok(tags) = (try req.query_params_decoded("tag")) else {
         workers.host.finish_fetch(move token, workers.Response.bad_request("invalid tag"))
@@ -43,6 +49,10 @@ fn open_job_socket(req: workers.Request, move token: workers.host.ResponseToken)
         workers.host.finish_fetch(move token, workers.Response.bad_request("invalid protocol"))
         return
     }
+    configure_heartbeat() catch { e => {
+        workers.host.finish_fetch(move token, workers.Response.internal_error("heartbeat unavailable: $e"))
+        return
+    } }
     workers.host.upgrade_hibernating_websocket<u64>(move token, 0u64, tags, protocol)
 }
 
@@ -52,6 +62,8 @@ struct JobMessage {
     object_id: str
     tags: Vec<str>
     text: str
+    @std.Json(omit_empty)
+    last_ping_ms: Option<u64>
 }
 
 fn handle_job_socket(event: workers.host.WebSocketEvent) needs { workers.host.Host } fails { workers.host.CallError } {
@@ -61,12 +73,15 @@ fn handle_job_socket(event: workers.host.WebSocketEvent) needs { workers.host.Ho
             workers.host.websocket_close(code, "done")?
         }
         .Text { text } => {
-            let sequence = workers.host.websocket_state<u64>()? + 1u64
+            let current = workers.host.websocket_state<u64>()?
+            if current == std.u64.MAX { fail .Failed }
+            let sequence = current + 1u64
             let reply = JobMessage {
                 sequence,
                 object_id: workers.host.durable_object_id()?,
                 tags: workers.host.websocket_tags()?,
                 text: text.clone(),
+                last_ping_ms: workers.host.WebSocketAutoResponse.last_sent_ms()?,
             }
             workers.host.set_websocket_state(sequence)?
             workers.host.websocket_send_text(std.json.encode(reply))?
