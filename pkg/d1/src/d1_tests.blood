@@ -170,6 +170,75 @@ test "WKD1 enforces D1 statement limits in UTF-8 bytes and per-query bind counts
     assert (try encode_d1_batch([valid, extra])).err() == .Some(sql.Error.Usage)
 }
 
+@derive(Copy, Eq, Show)
+struct D1StatementCase {
+    accents: u64
+    spaces: u64
+    parameters: u64
+}
+
+fn draw_d1_statement(mut t: std.Tape) -> D1StatementCase {
+    let parameters = match t.pick(5) {
+        0 => 0u64,
+        1 => 99u64,
+        2 => 100u64,
+        3 => 101u64,
+        _ => t.pick(110),
+    }
+    let edge = (100_000u64 - 9u64 - 2u64 * parameters) / 2u64
+    let accents = match t.pick(4) {
+        0 => 0u64,
+        1 => edge,
+        2 => edge + 1u64,
+        _ => t.uint_span(0, 55_000),
+    }
+    D1StatementCase { accents, spaces: t.pick(3), parameters }
+}
+
+fn d1_statement_fits(s: D1StatementCase) -> bool {
+    let bytes = 9u64 + s.spaces + 2u64 * (s.accents + s.parameters)
+    bytes <= 100_000u64 && s.parameters <= 100u64
+}
+
+fn encode_d1_statement_case(s: D1StatementCase) -> bool {
+    let text = std.text.repeat("é", s.accents)
+    let statement = "SELECT '$text'"
+    statement.push(std.text.repeat(",?", s.parameters))
+    statement.push(std.text.repeat(" ", s.spaces))
+    let params = Vec.filled<sql.Val>(s.parameters, .Null)
+    match (try encode_d1_request(.Query, statement, params.view_of())) {
+        .Ok(_) => true,
+        .Err(.Usage) => false,
+        .Err(_) => { assert false; false },
+    }
+}
+
+test "WKD1 statement encoding agrees with independent byte and placeholder counts" (seed: u64) {
+    verify.compare<D1StatementCase, bool>(
+        .{ name: "d1_statement_size", seed: seed ^ 509u64, trials: 64 },
+        draw_d1_statement, encode_d1_statement_case, d1_statement_fits,
+    )
+}
+
+test "D1 limits detect character counting and per-statement parameter overflow" {
+    let chars = verify.check_compare<D1StatementCase, bool>(
+        .{ name: "d1_character_count", seed: 509, trials: 64 },
+        draw_d1_statement,
+        { s => (try validate_d1_statement(9 + s.accents + s.spaces + 2 * s.parameters, s.parameters)).is_ok() },
+        d1_statement_fits,
+    )
+    let ignored = verify.check_compare<D1StatementCase, bool>(
+        .{ name: "d1_ignore_params", seed: 509, trials: 64 },
+        draw_d1_statement,
+        { s => (try validate_d1_statement(9 + 2 * s.accents + s.spaces + 2 * s.parameters, 0)).is_ok() },
+        d1_statement_fits,
+    )
+    verify.assert_all_break([
+        verify.breaks("count_characters", chars, kind: .Some(.DiffDiverge)),
+        verify.breaks("ignore_parameter_limit", ignored, kind: .Some(.DiffDiverge)),
+    ])
+}
+
 test "WKD1 bind values stay inside D1 number precision" {
     for n in [-9_007_199_254_740_991i64, 9_007_199_254_740_991i64] {
         assert (try encode_d1_request(.Query, "SELECT ?", [.Int(n)])).is_ok()
