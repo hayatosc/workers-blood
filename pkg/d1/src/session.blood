@@ -82,6 +82,13 @@ pub layer SessionLive(session: Session): sql.Db needs { workers.host.Host } {
         decode_d1_response(kind, resp.view_of())?
     }
 
+    fn run_batch(tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } {
+        let req = encode_d1_ops(tx, ops)?
+        if req.is_empty() { return [] }
+        let resp = run_session(session, req)?
+        decode_d1_ops(resp.view_of(), ops)?
+    }
+
     fn exec_script(_s: str) fails { sql.Error } {
         fail .Usage
     }

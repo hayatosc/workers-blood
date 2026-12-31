@@ -442,3 +442,95 @@ test "WKD1 batch results reject truncation, trailing data and impossible row sha
     assert (try decode_d1_batch_results(frame.view_of(), 2u64)).is_err()
     assert (try decode_d1_batch_results([D1_ERR_UNIQUE], 2u64)).err() == .Some(sql.Error.UniqueViolation)
 }
+
+@derive(Eq, Show)
+struct D1OpsCase {
+    ops: Vec<sql.BatchOp>
+    changes: Vec<i64>
+    rows: Vec<sql.Rows>
+    frame: Vec<u8>
+}
+
+fn draw_d1_ops(mut t: std.Tape) -> D1OpsCase {
+    let n = t.pick(7) + 1u64
+    let ops: Vec<sql.BatchOp> = []
+    let changes: Vec<i64> = []
+    let rows: Vec<sql.Rows> = []
+    let include_rows = false
+    for i in 0u64..n {
+        let kind: sql.BatchKind = match t.pick(3) {
+            0 => .Exec,
+            1 => .Query,
+            _ => .Returning,
+        }
+        if kind != .Exec { include_rows = true }
+        let s: str = match kind {
+            .Exec => "UPDATE t SET a = ?",
+            .Query => "SELECT ? AS a",
+            .Returning => "INSERT INTO t(a) VALUES(?) RETURNING a",
+        }
+        let value = draw_sql_val(mut t)
+        ops.push(sql.BatchOp { kind, sql: s, params: [value.clone()], stmt_id: i })
+        changes.push(t.int_span(0, 100))
+        let items: Vec<sql.Record> = if t.bool() { [] } else { [sql.Record { vals: [value] }] }
+        rows.push(sql.Rows { columns: ["a"], items })
+    }
+    let frame = std.bytes.Bytes.new()
+    frame.push_byte(D1_ERR_OK)
+    frame.push_u32_le(n.to_u32())
+    for i in 0u64..n {
+        frame.push_byte(1u8)
+        frame.push_u64_le(changes[i].to_u64())
+        frame.push_byte(0u8)
+        if !include_rows { continue }
+        if ops[i].kind == .Exec {
+            frame.push_byte(0u8)
+        } else {
+            let .Ok(bytes) = (try encode_d1_rows_response(rows[i])) else { assert false; continue }
+            frame.push_byte(1u8)
+            frame.push_bytes(bytes.view_of()[1..bytes.len()])
+        }
+    }
+    D1OpsCase { ops, changes, rows, frame: std.bytes.Bytes.into_vec(move frame) }
+}
+
+fn recorded_sql_outputs(input: D1OpsCase) -> Result<Vec<sql.BatchOut>, sql.Error> {
+    provide { sql.Recorder(.Sqlite) } {
+        for i in 0u64..input.ops.len() {
+            match input.ops[i].kind {
+                .Exec => sql.RecorderCtrl.push_exec(input.changes[i]),
+                .Query | .Returning => sql.RecorderCtrl.push_rows(input.rows[i]),
+            }
+        }
+        try sql.Db.run_batch(.Auto, input.ops.view_of())
+    }
+}
+
+fn d1_sql_outputs(input: D1OpsCase) -> Result<Vec<sql.BatchOut>, sql.Error> {
+    try decode_d1_ops(input.frame.view_of(), input.ops.view_of())
+}
+
+test "D1 typed batch results agree with sql.Db for mixed operations" (seed: u64) {
+    verify.compare<D1OpsCase, Result<Vec<sql.BatchOut>, sql.Error>>(
+        .{ name: "d1_sql_batch", seed: seed ^ 511u64, trials: 100 },
+        draw_d1_ops, d1_sql_outputs, recorded_sql_outputs,
+    )
+}
+
+test "D1 typed batches validate every operation and reject interactive transactions" {
+    let update = sql.BatchOp { kind: .Exec, sql: "UPDATE t SET a = ?", params: [sql.int(3i64)] }
+    let read = sql.BatchOp { kind: .Query, sql: "SELECT a FROM t", params: [] }
+    let invalid = sql.BatchOp { kind: .Returning, sql: "INSERT INTO t(a) VALUES(?) RETURNING a", params: [sql.int(std.i64.MAX)] }
+    assert encode_d1_ops(.Auto, [])?.is_empty()
+    assert (try encode_d1_ops(.In(1u64), [])).err() == .Some(sql.Error.Usage)
+    assert (try encode_d1_ops(.In(1u64), [update.clone()])).err() == .Some(sql.Error.Usage)
+    assert (try encode_d1_ops(.Auto, [update.clone(), invalid])).err() == .Some(sql.Error.Usage)
+    assert encode_d1_ops(.Auto, [update.clone()])?[4] == D1_KIND_BATCH
+    let mixed = encode_d1_ops(.Auto, [update.clone(), read.clone()])?
+    let expected = encode_d1_batch([sql"UPDATE t SET a = ${3i64}", sql"SELECT a FROM t"], .Rows)?
+    assert mixed == expected
+    let no_changes: [u8; 7] = [0, 1, 0, 0, 0, 0, 0]
+    let no_rows: [u8; 8] = [0, 1, 0, 0, 0, 0, 0, 0]
+    assert (try decode_d1_ops(no_changes, [update])).err() == .Some(sql.Error.Internal)
+    assert (try decode_d1_ops(no_rows, [read])).err() == .Some(sql.Error.Decode)
+}
