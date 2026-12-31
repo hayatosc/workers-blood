@@ -1,4 +1,4 @@
-// Binary R2 wire protocol and Cloudflare R2 binding adapter matching `pkg/r2/src/wire.blood`.
+// Binary R2 wire protocol and Cloudflare R2 binding adapter matching `pkg/workers/src/r2_wire.blood`.
 //
 // Magic: 0x31524B57 ("WKR1") little-endian u32.
 

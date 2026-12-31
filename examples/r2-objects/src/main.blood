@@ -7,19 +7,19 @@ fn status_precondition_failed() -> workers.StatusCode {
     }
 }
 
-fn r2_err_response(err: workers.r2.R2Error) -> workers.Response {
+fn r2_err_response(err: workers.R2Error) -> workers.Response {
     match err {
-        workers.r2.R2Error.InvalidKey { reason } => workers.Response.bad_request(reason),
-        workers.r2.R2Error.InvalidPartNumber { part_number } => workers.Response.bad_request("invalid part number: $part_number"),
-        workers.r2.R2Error.PreconditionFailed { reason } => workers.Response.text(status_precondition_failed(), reason),
-        workers.r2.R2Error.UploadNotFound { upload_id } => workers.Response.not_found("upload not found: $upload_id"),
-        workers.r2.R2Error.BindingNotFound { binding } => workers.Response.internal_error("missing binding: $binding"),
-        workers.r2.R2Error.HostFailure { code } => workers.Response.internal_error("r2 host error: $code"),
-        workers.r2.R2Error.BadWire { reason } => workers.Response.internal_error("r2 wire error: $reason"),
+        workers.R2Error.InvalidKey { reason } => workers.Response.bad_request(reason),
+        workers.R2Error.InvalidPartNumber { part_number } => workers.Response.bad_request("invalid part number: $part_number"),
+        workers.R2Error.PreconditionFailed { reason } => workers.Response.text(status_precondition_failed(), reason),
+        workers.R2Error.UploadNotFound { upload_id } => workers.Response.not_found("upload not found: $upload_id"),
+        workers.R2Error.BindingNotFound { binding } => workers.Response.internal_error("missing binding: $binding"),
+        workers.R2Error.HostFailure { code } => workers.Response.internal_error("r2 host error: $code"),
+        workers.R2Error.BadWire { reason } => workers.Response.internal_error("r2 wire error: $reason"),
     }
 }
 
-fn parse_condition(req: workers.Request) -> workers.r2.R2Condition {
+fn parse_condition(req: workers.Request) -> workers.R2Condition {
     match req.header("if-match") {
         .Some(etag) => .EtagMatches { etag },
         .None => match req.header("if-none-match") {
@@ -29,7 +29,7 @@ fn parse_condition(req: workers.Request) -> workers.r2.R2Condition {
     }
 }
 
-pub fn handle(req: workers.Request) -> workers.Response needs { workers.r2.R2 } {
+pub fn handle(req: workers.Request) -> workers.Response needs { workers.R2 } {
     if req.path == "/health" {
         return workers.Response.ok_text("ok")
     }
@@ -40,7 +40,7 @@ pub fn handle(req: workers.Request) -> workers.Response needs { workers.r2.R2 } 
             .None => "",
         }
         return try {
-            let keys = workers.r2.R2.list_prefix("BUCKET", prefix)?
+            let keys = workers.R2.list_prefix("BUCKET", prefix)?
             let joined = ""
             for i in 0..keys.len() {
                 if i > 0 { joined.push("\n") }
@@ -55,14 +55,14 @@ pub fn handle(req: workers.Request) -> workers.Response needs { workers.r2.R2 } 
     if req.path.starts_with("/objects/") {
         let raw_key = req.path[9..req.path.len()].clone()
         let key = try {
-            workers.r2.R2Key.parse(raw_key)?
+            workers.R2Key.parse(raw_key)?
         } catch {
             e => return r2_err_response(e),
         }
         if req.method == .Get {
             let cond = parse_condition(req)
             return try {
-                match workers.r2.R2.get("BUCKET", key, cond)? {
+                match workers.R2.get("BUCKET", key, cond)? {
                     .Some(obj) => {
                         let ct = match obj.head.content_type {
                             .Some(c) => c,
@@ -78,12 +78,12 @@ pub fn handle(req: workers.Request) -> workers.Response needs { workers.r2.R2 } 
             }
         }
         if req.method == .Put {
-            let opts = workers.r2.R2PutOptions {
+            let opts = workers.R2PutOptions {
                 content_type: req.header("content-type"),
                 only_if: parse_condition(req),
             }
             return try {
-                let head = workers.r2.R2.put("BUCKET", key, req.body.clone(), opts)?
+                let head = workers.R2.put("BUCKET", key, req.body.clone(), opts)?
                 let resp = workers.Response.ok_text(head.etag.clone())
                 workers.Response.with_header(move resp, "etag", head.etag)
             } catch {
@@ -92,7 +92,7 @@ pub fn handle(req: workers.Request) -> workers.Response needs { workers.r2.R2 } 
         }
         if req.method == .Delete {
             return try {
-                workers.r2.R2.delete("BUCKET", key)?
+                workers.R2.delete("BUCKET", key)?
                 workers.Response.no_content()
             } catch {
                 e => r2_err_response(e),
@@ -104,7 +104,7 @@ pub fn handle(req: workers.Request) -> workers.Response needs { workers.r2.R2 } 
     if req.method == .Post && req.path.starts_with("/multipart/") {
         let raw_key = req.path[11..req.path.len()].clone()
         let key = try {
-            workers.r2.R2Key.parse(raw_key)?
+            workers.R2Key.parse(raw_key)?
         } catch {
             e => return r2_err_response(e),
         }
@@ -114,10 +114,10 @@ pub fn handle(req: workers.Request) -> workers.Response needs { workers.r2.R2 } 
         let part1 = body[0..mid].to_vec()
         let part2 = body[mid..body.len()].to_vec()
         return try {
-            let mp = workers.r2.r2_begin_multipart("BUCKET", key, req.header("content-type"))?
-            let (mp, p1) = workers.r2.R2Multipart.upload_part(move mp, 1u16, part1)?
-            let (mp, p2) = workers.r2.R2Multipart.upload_part(move mp, 2u16, part2)?
-            let head = workers.r2.R2Multipart.complete(move mp, [p1, p2])?
+            let mp = workers.r2_begin_multipart("BUCKET", key, req.header("content-type"))?
+            let (mp, p1) = workers.R2Multipart.upload_part(move mp, 1u16, part1)?
+            let (mp, p2) = workers.R2Multipart.upload_part(move mp, 2u16, part2)?
+            let head = workers.R2Multipart.complete(move mp, [p1, p2])?
             let resp = workers.Response.ok_text(head.etag.clone())
             workers.Response.with_header(move resp, "etag", head.etag)
         } catch {
@@ -128,14 +128,14 @@ pub fn handle(req: workers.Request) -> workers.Response needs { workers.r2.R2 } 
     if req.method == .Post && req.path.starts_with("/multipart-abort/") {
         let raw_key = req.path[17..req.path.len()].clone()
         let key = try {
-            workers.r2.R2Key.parse(raw_key)?
+            workers.R2Key.parse(raw_key)?
         } catch {
             e => return r2_err_response(e),
         }
         return try {
-            let mp = workers.r2.r2_begin_multipart("BUCKET", key, .None)?
-            let (mp, _p1) = workers.r2.R2Multipart.upload_part(move mp, 1u16, std.bytes.of_str("temp"))?
-            workers.r2.R2Multipart.abort(move mp)?
+            let mp = workers.r2_begin_multipart("BUCKET", key, .None)?
+            let (mp, _p1) = workers.R2Multipart.upload_part(move mp, 1u16, std.bytes.of_str("temp"))?
+            workers.R2Multipart.abort(move mp)?
             workers.Response.ok_text("aborted")
         } catch {
             e => r2_err_response(e),

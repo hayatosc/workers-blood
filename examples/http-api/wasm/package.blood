@@ -6,8 +6,7 @@ Package {
     caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
     deps: [
         Dep { name: "http_api", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-        Dep { name: "workers", caps: [] }
-        Dep { name: "workers.host", allow_ffi: true, caps: [] }
+        Dep { name: "workers", allow_ffi: true, caps: [] }
     ]
     ffi: Ffi {
         symbols: ["wb_*"]

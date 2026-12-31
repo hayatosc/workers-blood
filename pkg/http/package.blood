@@ -7,7 +7,7 @@ Package {
     caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
     test_caps: [.Clock, .Env, .Stdio]
     deps: [
-        Dep { name: "workers", caps: [] }
+        Dep { name: "workers", allow_ffi: true, caps: [] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
 }

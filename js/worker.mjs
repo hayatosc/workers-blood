@@ -26,7 +26,7 @@ function readStr(exports, ptr, len) {
 function writeOut(exports, outPtr, outLen, data) {
   const cap = outLen >>> 0
   if (data.byteLength > cap) {
-    // Signal required buffer length using the negative encoding expected by `pkg/host/src/host.blood`.
+    // Signal required buffer length using the negative encoding expected by `pkg/workers/src/host/host.blood`.
     return -(data.byteLength + 3)
   }
   new Uint8Array(exports.memory.buffer, outPtr >>> 0, data.byteLength).set(data)

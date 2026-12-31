@@ -1,5 +1,8 @@
-/// Pure-Blood Cloudflare Workers interfaces, HTTP/ABI primitives, refinement types,
-/// linear queue messages, and in-memory test layers (`namespace workers`).
+/// Cloudflare Workers SDK for Blood (`namespace workers` and `namespace workers.host`).
+///
+/// Includes HTTP/ABI (`WKB1`), `Env`, `Kv`, `R2` (`WKR1`, linear `R2Multipart`), `Fetcher`,
+/// `ExecutionContext`, `Queue` (`WKQ1`, linear `QueueMessage<T>`), pure in-memory test layers,
+/// and JSPI WebAssembly host bindings (`workers.host.*`).
 Package {
     name: "workers"
     version: "0.1.0"
@@ -9,4 +12,7 @@ Package {
     test_deps: [
         Dep { name: "verify", source: .Blood, caps: [] }
     ]
+    ffi: Ffi {
+        symbols: ["wb_*"]
+    }
 }

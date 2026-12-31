@@ -14,7 +14,7 @@ fn req_with(method: workers.Method, path: str, body: str, headers: workers.Heade
 }
 
 test "r2_objects CRUD, ETag preconditions, and linear multipart on R2.Memory" {
-    provide { workers.r2.R2.Memory } {
+    provide { workers.R2.Memory } {
         let h = workers.Headers.new()
         let put1 = handle(req_with(.Put, "/objects/hello.txt", "first", h))
         assert put1.status == 200u16

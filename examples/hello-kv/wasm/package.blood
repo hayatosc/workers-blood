@@ -6,8 +6,7 @@ Package {
     caps: []
     deps: [
         Dep { name: "hello_kv", caps: [] }
-        Dep { name: "workers", caps: [] }
-        Dep { name: "workers.host", allow_ffi: true, caps: [] }
+        Dep { name: "workers", allow_ffi: true, caps: [] }
     ]
     ffi: Ffi {
         symbols: ["wb_*"]

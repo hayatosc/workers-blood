@@ -6,6 +6,6 @@ Package {
     caps: []
     test_caps: [.Clock, .Stdio]
     deps: [
-        Dep { name: "workers", caps: [] }
+        Dep { name: "workers", allow_ffi: true, caps: [] }
     ]
 }

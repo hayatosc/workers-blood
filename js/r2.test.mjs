@@ -27,8 +27,8 @@ import {
 } from './r2.mjs'
 
 describe('WKR1 R2 wire protocol', () => {
-  it('stays in sync with constants in pkg/r2/src/wire.blood', () => {
-    const src = readFileSync(new URL('../pkg/r2/src/wire.blood', import.meta.url), 'utf8')
+  it('stays in sync with constants in pkg/workers/src/r2_wire.blood', () => {
+    const src = readFileSync(new URL('../pkg/workers/src/r2_wire.blood', import.meta.url), 'utf8')
     const parseHex = (name) => {
       const m = src.match(new RegExp(`pub const ${name}:\\s*u\\d+\\s*=\\s*0x([0-9A-Fa-f_]+)u\\d+`))
       expect(m, `missing ${name}`).not.toBeNull()

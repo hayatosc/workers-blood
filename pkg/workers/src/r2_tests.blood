@@ -1,4 +1,4 @@
-namespace workers.r2
+namespace workers
 
 test "R2Key enforces Cloudflare 1..=1024 byte bounds" {
     assert (try R2Key.parse("dir/file.bin")).is_ok()

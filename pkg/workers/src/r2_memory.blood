@@ -1,5 +1,5 @@
 /// Pure in-memory R2 store implementing ETag preconditions and multipart uploads.
-namespace workers.r2
+namespace workers
 
 struct MemR2Entry {
     head: R2Head

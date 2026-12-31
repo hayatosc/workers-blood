@@ -6,7 +6,7 @@ Package {
     caps: [.Clock]
     test_caps: [.Clock, .Env, .Fs, .Random, .Stdio]
     deps: [
-        Dep { name: "workers", caps: [] }
+        Dep { name: "workers", allow_ffi: true, caps: [] }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
     ]
     test_deps: [

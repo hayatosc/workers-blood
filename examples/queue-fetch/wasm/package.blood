@@ -6,8 +6,7 @@ Package {
     caps: []
     deps: [
         Dep { name: "queue_fetch", caps: [] }
-        Dep { name: "workers", caps: [] }
-        Dep { name: "workers.host", allow_ffi: true, caps: [] }
+        Dep { name: "workers", allow_ffi: true, caps: [] }
     ]
     ffi: Ffi {
         symbols: ["wb_*"]
