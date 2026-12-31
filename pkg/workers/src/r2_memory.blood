@@ -163,7 +163,7 @@ pub fn MemR2Store.create_multipart(mut st: MemR2Store, binding: str, key: R2Key,
 pub fn MemR2Store.upload_part(mut st: MemR2Store, binding: str, key: R2Key, upload_id: str, part_number: u16, body: Vec<u8>) -> R2UploadedPart fails { R2Error } {
     validate_part_number(part_number)?
     let mk = upload_map_key(binding, key.as_str(), upload_id)
-    let u = match st.uploads.lookup(mk) {
+    let u = match st.uploads.remove(mk) {
         .Some(existing) => existing,
         .None => fail .UploadNotFound { upload_id: upload_id.clone() },
     }
@@ -175,29 +175,40 @@ pub fn MemR2Store.upload_part(mut st: MemR2Store, binding: str, key: R2Key, uplo
     R2UploadedPart { part_number, etag }
 }
 
+fn validate_nonfinal_part(size: u64, first_size: u64) fails { R2Error }
+    ensures { _ => size >= R2_MIN_PART_BYTES && size == first_size } {
+    if size < R2_MIN_PART_BYTES {
+        fail .PreconditionFailed { reason: "non-final parts must be at least 5 MiB" }
+    }
+    if size != first_size {
+        fail .PreconditionFailed { reason: "non-final parts must be the same size" }
+    }
+}
+
 pub fn MemR2Store.complete_multipart(mut st: MemR2Store, binding: str, key: R2Key, upload_id: str, parts: Vec<R2UploadedPart>) -> R2Head fails { R2Error } {
     let mk = upload_map_key(binding, key.as_str(), upload_id)
-    let u = match st.uploads.lookup(mk) {
-        .Some(existing) => existing,
-        .None => fail .UploadNotFound { upload_id: upload_id.clone() },
+    let .Some(u) = st.uploads.get_view(mk) else {
+        fail .UploadNotFound { upload_id: upload_id.clone() }
     }
     validate_multipart_parts(parts.view_of())?
     let combined: Vec<u8> = []
-    for part in parts {
-        let stored = match u.parts.lookup(part.part_number) {
-            .Some(pair) => pair,
-            .None => fail .PreconditionFailed { reason: "missing uploaded part" },
+    let first_size = 0u64
+    for i in 0..parts.len() {
+        let part = parts[i]
+        let .Some(stored) = u.parts.get_view(part.part_number) else {
+            fail .PreconditionFailed { reason: "missing uploaded part" }
         }
         if stored.1 != part.etag {
             fail .PreconditionFailed { reason: "part etag mismatch" }
         }
-        for b in stored.0 {
-            combined.push(b)
-        }
+        if i == 0 { first_size = stored.0.len() }
+        if i + 1 < parts.len() { validate_nonfinal_part(stored.0.len(), first_size)? }
+        combined.append_copy(stored.0)
     }
-    let _ = st.uploads.remove(mk)
     let opts = R2PutOptions { content_type: u.content_type.clone(), only_if: .None }
-    st.put(binding, key, combined, opts)?
+    let head = st.put(binding, key, combined, opts)?
+    let _ = st.uploads.remove(mk)
+    head
 }
 
 pub fn MemR2Store.abort_multipart(mut st: MemR2Store, binding: str, key: R2Key, upload_id: str) fails { R2Error } {

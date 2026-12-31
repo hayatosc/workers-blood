@@ -3,6 +3,7 @@ namespace workers
 
 pub const R2_KEY_MAX_BYTES: u64 = 1024u64
 pub const R2_MAX_PART_NUMBER: u16 = 10000u16
+pub const R2_MIN_PART_BYTES: u64 = 5u64 * 1024u64 * 1024u64
 
 @derive(Eq, Show)
 pub enum R2Error {

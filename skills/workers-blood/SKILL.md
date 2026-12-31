@@ -81,7 +81,7 @@ Use `workers.R2Key.from_path` for URL-encoded path suffixes and `workers.R2Key.p
 
 Use `bucket.put_if(key, bytes, condition, options)` for a single conditional write with HTTP and custom metadata. Supply at least one ETag or upload time in `R2Conditional`. A successful write returns `.Some(metadata)`. A failed condition returns `.None` and leaves the object unchanged. Binding and transport failures raise `CallError`.
 
-Use the portable `workers.R2` service for linear multipart uploads. Part numbers must be in `1..=10000`. Each successful `upload_part` returns a new handle. Consume the last handle with `complete` or `abort`. Pass a nonempty list of parts with nonempty ETags in strictly increasing part-number order. Both `upload_part` and `complete` attempt to abort on failure and return the original error. Non-final parts must be at least 5 MiB. The [upload example](../../examples/r2-objects/src/main.blood) uses a single PUT for smaller objects.
+Use the portable `workers.R2` service for linear multipart uploads. Part numbers must be in `1..=10000`. Each successful `upload_part` returns a new handle. Consume the last handle with `complete` or `abort`. Pass a nonempty list of parts with nonempty ETags in strictly increasing part-number order. Both `upload_part` and `complete` attempt to abort on failure and return the original error. All non-final parts must have the same size of at least 5 MiB. `R2.Memory` checks this at completion. The [upload example](../../examples/r2-objects/src/main.blood) uses a single PUT for smaller objects.
 
 ```blood
 let mp = workers.r2_begin_multipart("BUCKET", key, .Some("text/plain"))?

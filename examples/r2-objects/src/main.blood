@@ -97,7 +97,7 @@ pub fn handle(req: workers.Request) -> workers.Response needs { workers.R2 } {
 
     if req.method == .Post && req.path.starts_with("/multipart/") {
         let key = workers.R2Key.from_path(req.path[11..req.path.len()].clone()) catch { e => return r2_err_response(e) }
-        let min_part = 5u64 * 1024u64 * 1024u64
+        let min_part = workers.R2_MIN_PART_BYTES
         let size = req.body.len()
         let content_type = req.header("content-type")
         return try {

@@ -29,7 +29,7 @@ test "failed multipart completion consumes the upload without replacing the obje
     provide { R2.Memory } {
         let key = R2Key.parse("saved")?
         let initial = R2.put("BUCKET", key, [1u8], R2PutOptions.default())?
-        for case_id in 0..5 {
+        for case_id in 0..6 {
             let mp = r2_begin_multipart("BUCKET", key, .None)?
             let id = mp.upload_id.clone()
             let (mp, first) = R2Multipart.upload_part(move mp, 1u16, [2u8])?
@@ -39,7 +39,8 @@ test "failed multipart completion consumes the upload without replacing the obje
                 1 => [first.clone(), first],
                 2 => [last, first],
                 3 => [R2UploadedPart { part_number: 1u16, etag: "stale" }],
-                _ => [R2UploadedPart { part_number: 3u16, etag: "missing" }],
+                4 => [R2UploadedPart { part_number: 3u16, etag: "missing" }],
+                _ => [first, last],
             }
             let result = try R2Multipart.complete(move mp, parts)
             assert result.is_err()
@@ -47,6 +48,33 @@ test "failed multipart completion consumes the upload without replacing the obje
             assert (try R2.abort_multipart("BUCKET", key, id)) == .Err(.UploadNotFound { upload_id: id })
         }
     }
+}
+
+test "R2 non-final parts share one size of at least five MiB" (seed: u64) {
+    verify.property(seed: seed ^ 606u64, trials: 180) { mut t =>
+        let first = match t.pick(4) {
+            0 => 5_242_879u64,
+            1 => 5_242_880u64,
+            _ => t.uint_span(0, 20_971_520u64),
+        }
+        let next = if t.bool() { first } else { t.uint_span(0, 20_971_520u64) }
+        (try validate_nonfinal_part(next, first)).is_ok() == (first >= 5_242_880u64 && next == first)
+    }
+}
+
+test "R2 completion uses the selected parts and allows a small last part after replacement" {
+    let store = MemR2Store.new()
+    let key = R2Key.parse("replace")?
+    let upload = store.create_multipart("BUCKET", key, .Some("text/plain"))
+    let stale = store.upload_part("BUCKET", key, upload, 1u16, [1u8])?
+    let replacement = store.upload_part("BUCKET", key, upload, 1u16, [2u8])?
+    assert (try store.complete_multipart("BUCKET", key, upload, [stale])) is .Err(.PreconditionFailed { .. })
+    assert store.active_uploads() == 1 && store.head("BUCKET", key).is_none()
+    let head = store.complete_multipart("BUCKET", key, upload, [replacement])?
+    assert store.active_uploads() == 0 && head.size == 1
+    assert head.content_type == .Some("text/plain")
+    let .Some(obj) = store.get("BUCKET", key, .None)? else { assert false; return }
+    assert obj.body == [2u8]
 }
 
 test "R2.Memory enforces ETag conditional get/put and multipart lifecycle" {
@@ -79,13 +107,17 @@ test "R2.Memory enforces ETag conditional get/put and multipart lifecycle" {
         // Linear multipart upload: complete combines ordered parts.
         let mp_key = R2Key.parse("uploads/big.txt")?
         let mp = r2_begin_multipart("BUCKET", mp_key, .Some("text/plain"))?
-        let (mp, p1) = R2Multipart.upload_part(move mp, 1u16, std.bytes.of_str("hello "))?
+        let (mp, p1) = R2Multipart.upload_part(move mp, 1u16, Vec.filled<u8>(R2_MIN_PART_BYTES, 65u8))?
         let (mp, p2) = R2Multipart.upload_part(move mp, 2u16, std.bytes.of_str("world"))?
         let mp_head = R2Multipart.complete(move mp, [p1, p2])?
-        assert mp_head.size == 11
+        assert mp_head.size == R2_MIN_PART_BYTES + 5u64
         let mp_obj = R2.get("BUCKET", mp_key, .None)?
         match mp_obj {
-            .Some(o) => assert std.text.from_utf8(o.body)? == "hello world",
+            .Some(o) => {
+                assert o.body.len() == mp_head.size
+                assert o.body[0] == 65u8
+                assert std.text.from_utf8(o.body.slice(R2_MIN_PART_BYTES - 1, o.body.len()))? == "Aworld"
+            }
             .None => assert false,
         }
 
