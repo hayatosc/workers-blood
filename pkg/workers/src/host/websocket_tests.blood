@@ -10,8 +10,8 @@ test "WebSocket close codes exclude reserved wire values" {
     }
 }
 
-test "WebSocket events preserve binary bytes, text including NUL and peer close metadata" {
-    verify.property(seed: 811, trials: 150) { mut t =>
+test "WebSocket events preserve binary bytes, text including NUL and peer close metadata" (seed: u64) {
+    verify.property(seed: seed ^ 811u64, trials: 150) { mut t =>
         let text = t.utf8(256)
         let raw = std.bytes.Bytes.new()
         raw.push_byte(0u8)

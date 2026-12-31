@@ -152,13 +152,16 @@ fn queue_drop_zero_override(samples: Vec<QueueSample>) -> Option<Vec<QueueFrame>
     queue_encoded_frames(mutant)
 }
 
-test "QueueSendRequest mixed batch framing agrees with independent per-item oracle" {
+test "QueueSendRequest mixed batch framing agrees with independent per-item oracle" (seed: u64) {
     verify.compare<Vec<QueueSample>, Option<Vec<QueueFrame>>>(
-        .{ name: "queue_typed_diff", seed: 834, trials: 200, shrink_replays: 512 },
+        .{ name: "queue_typed_diff", seed: seed ^ 834u64, trials: 200, shrink_replays: 512 },
         draw_queue_samples,
         queue_encoded_frames,
         queue_reference_frames,
     )
+}
+
+test "queue batch framing detects omission of a zero override" {
     let mutant = verify.check_compare<Vec<QueueSample>, Option<Vec<QueueFrame>>>(
         .{ name: "queue_drop_zero", seed: 834, trials: 200, shrink_replays: 512 },
         draw_queue_samples,
@@ -168,8 +171,8 @@ test "QueueSendRequest mixed batch framing agrees with independent per-item orac
     verify.breaks("queue_drop_zero_override", mutant, kind: .Some(.DiffDiverge)).assert_caught()
 }
 
-test "QueueSendRequest.delayed validates before framing, preserving overrides and JSON escapes" {
-    verify.property(seed: 835, trials: 160) { mut t =>
+test "QueueSendRequest.delayed validates before framing, preserving overrides and JSON escapes" (seed: u64) {
+    verify.property(seed: seed ^ 835u64, trials: 160) { mut t =>
         let seconds = t.uint_span(0, 2 * workers.QUEUE_MAX_DELAY_SEC)
         let text = t.utf8(48)
         let request = match (try QueueSendRequest.json<str>(text).delayed(seconds)) {

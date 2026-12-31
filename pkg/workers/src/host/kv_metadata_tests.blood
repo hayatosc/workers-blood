@@ -16,8 +16,8 @@ test "kv_encode_metadata measures serialized JSON bytes including quotes, escape
     assert err.size == 1025u64
 }
 
-test "KvStringWithMetadata decodes typed metadata and rejects mismatched schemas" {
-    verify.property(seed: 842, trials: 160) { mut t =>
+test "KvStringWithMetadata decodes typed metadata and rejects mismatched schemas" (seed: u64) {
+    verify.property(seed: seed ^ 842u64, trials: 160) { mut t =>
         let metadata = KvTestMetadata { label: t.utf8(120), enabled: t.pick(2) == 1 }
         let .Ok(encoded) = (try kv_encode_metadata(metadata)) else { return false }
         let wire = "{\"value\":\"\",\"metadata\":$encoded}"
@@ -44,8 +44,8 @@ test "KV readers preserve stream identity and optional typed metadata" (seed: u6
     }
 }
 
-test "typed KV listings preserve optional metadata, expirations and opaque tokens" {
-    verify.property(seed: 843, trials: 160) { mut t =>
+test "typed KV listings preserve optional metadata, expirations and opaque tokens" (seed: u64) {
+    verify.property(seed: seed ^ 843u64, trials: 160) { mut t =>
         let metadata = KvTestMetadata { label: t.utf8(96), enabled: t.pick(2) == 1 }
         let expiration = t.uint_span(60, 9_007_199_254_740_991u64)
         let cursor = "x+/=${t.utf8(80)}"

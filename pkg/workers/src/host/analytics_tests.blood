@@ -13,8 +13,8 @@ test "AnalyticsPoint checks total encoded bytes and preserves null column positi
     assert !AnalyticsPoint { index: .Some(key) }.valid()
 }
 
-test "AnalyticsPoint accepts at most twenty columns of each kind independently" {
-    verify.property(seed: 670, trials: 180) { mut t =>
+test "AnalyticsPoint accepts at most twenty columns of each kind independently" (seed: u64) {
+    verify.property(seed: seed ^ 670u64, trials: 180) { mut t =>
         let columns = t.pick(25)
         let numbers = t.pick(25)
         let point = AnalyticsPoint { blobs: Vec.filled<Option<str>>(columns, .None), doubles: Vec.filled<f64>(numbers, 1.0) }

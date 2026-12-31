@@ -22,8 +22,8 @@ test "vectorize_query_args encodes V2 options" {
     assert (try vectorize_query_args("INDEX", query)).is_err()
 }
 
-test "vectorize_id and vectorize_namespace enforce UTF-8 byte limits" {
-    verify.property(seed: 1043, trials: 160) { mut t =>
+test "vectorize_id and vectorize_namespace enforce UTF-8 byte limits" (seed: u64) {
+    verify.property(seed: seed ^ 1043u64, trials: 160) { mut t =>
         let name = t.utf8(90)
         let id = (try vectorize_id(name)).is_ok()
         let ns = (try vectorize_namespace(.Some(name.clone()))).is_ok()

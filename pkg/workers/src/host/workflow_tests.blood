@@ -5,8 +5,8 @@ struct WorkflowTestPayload {
     label: str
 }
 
-test "WorkflowCreate omits generated IDs and preserves typed parameters" {
-    verify.property(seed: 963, trials: 100) { mut t =>
+test "WorkflowCreate omits generated IDs and preserves typed parameters" (seed: u64) {
+    verify.property(seed: seed ^ 963u64, trials: 100) { mut t =>
         let params = WorkflowTestPayload { label: t.utf8(64) }
         let options = WorkflowCreate { params: params.clone() }
         let wire = std.json.encode(options)

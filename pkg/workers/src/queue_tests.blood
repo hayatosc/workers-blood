@@ -1,7 +1,7 @@
 namespace workers
 
-test "generated messages retain metadata and consume exactly one disposition" {
-    verify.property(seed: 514, trials: 160) { mut tape =>
+test "generated messages retain metadata and consume exactly one disposition" (seed: u64) {
+    verify.property(seed: seed ^ 514u64, trials: 160) { mut tape =>
         let .Some(delay) = QueueDelay.check(tape.uint_span(0, QUEUE_MAX_DELAY_SEC)) else { return false }
         let msg = testing.message(mut tape)
         let valid = !msg.id.is_empty() && msg.timestamp_ms <= 9007199254740991 && msg.attempts >= 1 && msg.body.len() <= QUEUE_MESSAGE_MAX_BYTES

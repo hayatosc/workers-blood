@@ -1,6 +1,6 @@
 namespace workers.d1
 
-test "D1 sessions preserve explicit constraints and opaque bookmarks" {
+test "D1 sessions preserve explicit constraints and opaque bookmarks" (seed: u64) {
     let primary = std.json.decode<SessionArgs>(session_args("DB", .FirstPrimary)?)?
     assert primary.constraint == "first-primary"
     let any = std.json.decode<SessionArgs>(session_args("DB", .FirstUnconstrained)?)?
@@ -8,7 +8,7 @@ test "D1 sessions preserve explicit constraints and opaque bookmarks" {
     for invalid in ["", "  ", "first-primary", "first-unconstrained"] {
         assert (try session_args("DB", .Bookmark(invalid.clone()))).err() == .Some(sql.Error.Usage)
     }
-    verify.property(seed: 508, trials: 100) { mut t =>
+    verify.property(seed: seed ^ 508u64, trials: 100) { mut t =>
         let binding = t.ascii(24)
         let value = "bookmark:${t.ascii(96)}"
         let .Ok(args) = (try session_args(binding, .Bookmark(value.clone()))) else { return false }
@@ -35,8 +35,8 @@ fn draw_sql_val(mut t: std.Tape) -> sql.Val {
     }
 }
 
-test "WKD1 rows response round-trips under property testing" {
-    verify.property(seed: 505, trials: 100) { mut t =>
+test "WKD1 rows response round-trips under property testing" (seed: u64) {
+    verify.property(seed: seed ^ 505u64, trials: 100) { mut t =>
         let ncols = t.pick(4) + 1u64
         let cols: Vec<str> = []
         for c in 0u64..ncols {
@@ -97,8 +97,8 @@ fn draw_exec_field(mut t: std.Tape, mut frame: std.bytes.Bytes) -> Option<i64> {
     .Some(value)
 }
 
-test "WKD1 ExecResult preserves optional signed metadata and rejects every truncated prefix" {
-    verify.property(seed: 506, trials: 200) { mut t =>
+test "WKD1 ExecResult preserves optional signed metadata and rejects every truncated prefix" (seed: u64) {
+    verify.property(seed: seed ^ 506u64, trials: 200) { mut t =>
         let frame = std.bytes.Bytes.new()
         frame.push_byte(D1_ERR_OK)
         let changes = draw_exec_field(mut t, mut frame)
@@ -198,8 +198,8 @@ test "WKD1 batch builds separate SQLite statements and rejects invalid arguments
     assert (try encode_d1_batch([])).err() == .Some(sql.Error.Usage)
 }
 
-test "WKD1 batch decodes ordered metadata and rejects malformed results" {
-    verify.property(seed: 507, trials: 100) { mut t =>
+test "WKD1 batch decodes ordered metadata and rejects malformed results" (seed: u64) {
+    verify.property(seed: seed ^ 507u64, trials: 100) { mut t =>
         let count = t.pick(6) + 1u64
         let frame = std.bytes.Bytes.new()
         frame.push_byte(D1_ERR_OK)

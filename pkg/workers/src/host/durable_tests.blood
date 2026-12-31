@@ -1,7 +1,7 @@
 namespace workers.host
 
-test "DurableObjectId accepts exactly 64 ASCII hex digits before native namespace validation" {
-    verify.property(seed: 721, trials: 150) { mut t =>
+test "DurableObjectId accepts exactly 64 ASCII hex digits before native namespace validation" (seed: u64) {
+    verify.property(seed: seed ^ 721u64, trials: 150) { mut t =>
         let raw = t.bytes(96)
         let hex = std.enc.hex_str(raw)
         valid_durable_id(hex) == (raw.len() == 32)

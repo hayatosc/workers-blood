@@ -1,8 +1,8 @@
 namespace workers.host
 
-test "rate limit costs are positive and preserve the key across the host boundary" {
+test "rate limit costs are positive and preserve the key across the host boundary" (seed: u64) {
     assert RateLimitDelta.check(0u32).is_none()
-    verify.property(seed: 517, trials: 150) { mut t =>
+    verify.property(seed: seed ^ 517u64, trials: 150) { mut t =>
         let raw = t.uint_span(1, 4294967295).to_u32()
         let .Some(delta) = RateLimitDelta.check(raw) else { return false }
         let key = t.ascii(96)
@@ -12,8 +12,8 @@ test "rate limit costs are positive and preserve the key across the host boundar
     }
 }
 
-test "host result lengths separate inline data, retained data and errors" {
-    verify.property(seed: 510, trials: 512) { mut t =>
+test "host result lengths separate inline data, retained data and errors" (seed: u64) {
+    verify.property(seed: seed ^ 510u64, trials: 512) { mut t =>
         let cap = t.pick(8193)
         let n = t.uint_span(0, 2147483645)
         let size = n.to_i32()
@@ -36,8 +36,8 @@ struct TaskHandles {
     stream: Option<BodyStream>
 }
 
-test "deferred tasks round-trip host handles and reject incomplete payloads" {
-    verify.property(seed: 515, trials: 200) { mut t =>
+test "deferred tasks round-trip host handles and reject incomplete payloads" (seed: u64) {
+    verify.property(seed: seed ^ 515u64, trials: 200) { mut t =>
         let value = JsValue { id: t.uint_span(1, 4294967295).to_u32() }
         let stream = BodyStream { id: t.uint_span(1, 4294967295).to_u32() }
         let job = TaskHandles { value, stream: if t.pick(2) == 0 { .None } else { .Some(stream) } }
@@ -47,8 +47,8 @@ test "deferred tasks round-trip host handles and reject incomplete payloads" {
     }
 }
 
-test "scheduled events preserve millisecond precision and reject truncated JSON" {
-    verify.property(seed: 511, trials: 200) { mut t =>
+test "scheduled events preserve millisecond precision and reject truncated JSON" (seed: u64) {
+    verify.property(seed: seed ^ 511u64, trials: 200) { mut t =>
         let event = ScheduledEvent { cron: t.ascii(32), scheduled_time_ms: t.uint_span(0, 9007199254740991) }
         let bytes = std.bytes.of_str(std.json.encode(event))
         let end = t.pick(bytes.len())
@@ -56,8 +56,8 @@ test "scheduled events preserve millisecond precision and reject truncated JSON"
     }
 }
 
-test "streaming response separates handle and HTTP payload for every status" {
-    verify.property(seed: 512, trials: 300) { mut t =>
+test "streaming response separates handle and HTTP payload for every status" (seed: u64) {
+    verify.property(seed: seed ^ 512u64, trials: 300) { mut t =>
         let .Some(status) = workers.StatusCode.check(t.uint_span(100, 599).to_u16()) else { return false }
         let id = if t.pick(2) == 0 { 0u32 } else { t.uint_span(1, 4294967295).to_u32() }
         let response = workers.Response.text(status, "$id")
@@ -72,8 +72,8 @@ test "streaming response separates handle and HTTP payload for every status" {
     }
 }
 
-test "typed request construction uses canonical URL parts and validated headers" {
-    verify.property(seed: 513, trials: 160) { mut t =>
+test "typed request construction uses canonical URL parts and validated headers" (seed: u64) {
+    verify.property(seed: seed ^ 513u64, trials: 160) { mut t =>
         let id = t.pick(1000000)
         let data = t.bytes(128)
         let .Ok(base) = (try workers.Request.new(.Post, "https://EXAMPLE.com:443/a/../b/$id?q=$id")) else { return false }

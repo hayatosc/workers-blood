@@ -56,8 +56,8 @@ test "hello-kv handles routes, env greeting, KV CRUD, and TTL expiry without JS"
     }
 }
 
-test "health accepts only GET across generated wire requests" {
-    verify.property(seed: 702, trials: 128) { mut tape =>
+test "health accepts only GET across generated wire requests" (seed: u64) {
+    verify.property(seed: seed ^ 702u64, trials: 128) { mut tape =>
         let .Ok(req) = (try workers.testing.request(mut tape, "https://example.com/health")) else { return false }
         provide { std.sys.Clock.Test, workers.Env.Memory(Map.new<str, str>()), workers.Kv.Memory } {
             let .Ok(resp) = (try workers.testing.dispatch(req, handle)) else { return false }

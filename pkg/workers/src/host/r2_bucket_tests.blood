@@ -127,8 +127,8 @@ fn draw_r2_metadata(mut t: std.Tape) -> R2Metadata {
     }
 }
 
-test "R2Objects JSON preserves every metadata field and rejects truncated pages" {
-    verify.property(seed: 602, trials: 160) { mut t =>
+test "R2Objects JSON preserves every metadata field and rejects truncated pages" (seed: u64) {
+    verify.property(seed: seed ^ 602u64, trials: 160) { mut t =>
         let objects: Vec<R2Metadata> = []
         for _i in 0u64..t.pick(5) { objects.push(draw_r2_metadata(mut t)) }
         let truncated = t.bool()
@@ -146,8 +146,8 @@ test "R2Objects JSON preserves every metadata field and rejects truncated pages"
     }
 }
 
-test "R2Bucket.get_with_options preserves typed ranges and conditional timestamps" {
-    verify.property(seed: 603, trials: 120) { mut t =>
+test "R2Bucket.get_with_options preserves typed ranges and conditional timestamps" (seed: u64) {
+    verify.property(seed: seed ^ 603u64, trials: 120) { mut t =>
         let offset = t.uint_span(0, 5_000_000_000_000)
         let length = t.uint_span(1, 5_000_000_000_000)
         let range = match t.pick(5) {
@@ -173,8 +173,8 @@ test "R2Bucket.get_with_options preserves typed ranges and conditional timestamp
     }
 }
 
-test "R2Bucket.get_with_options separates bodyless preconditions from lazy ranged bodies" {
-    verify.property(seed: 604, trials: 100) { mut t =>
+test "R2Bucket.get_with_options separates bodyless preconditions from lazy ranged bodies" (seed: u64) {
+    verify.property(seed: seed ^ 604u64, trials: 100) { mut t =>
         let metadata = draw_r2_metadata(mut t)
         let offset = t.uint_span(0, metadata.size)
         let range = R2ReturnedRange { offset, length: metadata.size - offset }
