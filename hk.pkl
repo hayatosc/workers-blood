@@ -35,18 +35,15 @@ steps {
     exclude = List("js/**/*.test.ts")
     check = "bun run scripts/gen-bridge.ts --check"
     fix = "bun run scripts/gen-bridge.ts"
-    batch = true
   }
   ["blood-check"] {
     glob = List("**/*.blood")
     check = "blood check"
-    batch = true
     workspace_indicator = "workspace.blood"
   }
   ["blood-test"] {
     glob = List("**/*.blood")
     check = "blood test"
-    batch = true
     workspace_indicator = "workspace.blood"
     depends = List("blood-check")
   }
