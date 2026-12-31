@@ -102,7 +102,7 @@ fn read_headers(mut r: std.bytes.Reader) -> Headers fails { AbiError } {
     for _i in 0..count {
         let name = read_str(mut r)?
         let value = read_str(mut r)?
-        headers.append(name, value)
+        headers.append_owned(name, move value)
     }
     headers
 }

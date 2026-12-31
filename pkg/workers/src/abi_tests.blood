@@ -29,6 +29,28 @@ fn encode_headers_into_reserved_buffer(mut buf: std.bytes.Bytes, headers: Header
     write_headers(mut buf, headers)
 }
 
+fn header_decode_allocs(value: str) -> u64 fails { AbiError } {
+    let frame = std.bytes.Bytes.new()
+    frame.push_u32_le(32u32)
+    for _i in 0..32 {
+        write_str(mut frame, "Set-Cookie")
+        write_str(mut frame, value)
+    }
+    let reader = std.bytes.Reader.new(frame.view_of())
+    let before = std.perf.heap_allocs()
+    let headers = read_headers(mut reader)?
+    let allocated = std.perf.heap_allocs() - before
+    assert headers.len() == 32
+    headers.for_each { name, text => assert name == "set-cookie" && text == value }
+    allocated
+}
+
+test "WKB1 adds at most one allocation per long header value" {
+    let short = header_decode_allocs("a=b")?
+    let long = header_decode_allocs("session=abc; Expires=Wed, 21 Oct 2037 07:28:00 GMT")?
+    assert long <= short + 32
+}
+
 test "WKB1 writes repeated headers directly into the reserved output buffer" {
     let headers = Headers.new()
     let buf = std.bytes.Bytes.new()

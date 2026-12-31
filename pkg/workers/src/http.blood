@@ -149,13 +149,17 @@ pub fn Headers.set_validated(mut h: Headers, name: HeaderName, value: HeaderValu
     h.items.insert(name.as_str(), [value.as_str()])
 }
 
-fn Headers.append_lowercase(mut h: Headers, key: str, value: str) {
+fn Headers.append_lowercase(mut h: Headers, key: str, move value: str) {
     let i = h.items.ensure_str(key, [])
-    h.items.push_at(i, value.clone())
+    h.items.push_at(i, move value)
+}
+
+fn Headers.append_owned(mut h: Headers, name: str, move value: str) {
+    h.append_lowercase(std.text.ascii_lower_str(name), move value)
 }
 
 pub fn Headers.append_validated(mut h: Headers, name: HeaderName, value: HeaderValue) {
-    h.append_lowercase(name.raw, value.raw)
+    h.append_lowercase(name.raw, value.raw.clone())
 }
 
 pub fn Headers.try_set(mut h: Headers, name: str, value: str) fails { HeaderError } {
@@ -176,7 +180,7 @@ pub fn Headers.set(mut h: Headers, name: str, value: str) {
 }
 
 pub fn Headers.append(mut h: Headers, name: str, value: str) {
-    h.append_lowercase(std.text.ascii_lower_str(name), value)
+    h.append_owned(name, value.clone())
 }
 
 pub fn Headers.has(h: Headers, name: str) -> bool {
