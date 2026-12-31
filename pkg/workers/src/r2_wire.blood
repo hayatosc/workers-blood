@@ -183,14 +183,15 @@ pub enum R2WireResponse {
     OkPart { part: R2UploadedPart }
 }
 
+fn r2_expect_end(r: std.bytes.Reader) fails { R2Error } {
+    if !r.is_empty() { fail .BadWire { reason: "trailing WKR1 bytes" } }
+}
+
 pub fn decode_r2_response(data: [u8]) -> R2WireResponse fails { R2Error } {
     let r = std.bytes.Reader.new(data)
-    let result = try r2_read_response(mut r)
-    if !r.is_empty() { fail .BadWire { reason: "trailing WKR1 bytes" } }
-    match result {
-        .Ok(value) => value,
-        .Err(err) => fail err,
-    }
+    let value = r2_read_response(mut r)?
+    r2_expect_end(r)?
+    value
 }
 
 fn r2_read_response(mut r: std.bytes.Reader) -> R2WireResponse fails { R2Error } {
@@ -209,7 +210,8 @@ fn r2_read_response(mut r: std.bytes.Reader) -> R2WireResponse fails { R2Error }
     if status == R2_RES_OK_OBJECT {
         let head = r2_read_head(mut r)?
         let body = r2_read_bytes(mut r)?
-        if body.len() != head.size || !r.is_empty() { fail .BadWire { reason: "R2 object size mismatch" } }
+        if body.len() != head.size { fail .BadWire { reason: "R2 object size mismatch" } }
+        r2_expect_end(r)?
         return .OkObject { object: R2Object { head, body: body.to_vec() } }
     }
     if status == R2_RES_OK_KEYS {
@@ -233,17 +235,12 @@ fn r2_read_response(mut r: std.bytes.Reader) -> R2WireResponse fails { R2Error }
         }
         return .OkPart { part: R2UploadedPart { part_number, etag } }
     }
-    if status == R2_RES_ERR_PRECONDITION_FAILED {
-        let reason = r2_read_str(mut r)?
-        fail .PreconditionFailed { reason }
-    }
-    if status == R2_RES_ERR_UPLOAD_NOT_FOUND {
-        let upload_id = r2_read_str(mut r)?
-        fail .UploadNotFound { upload_id }
-    }
-    if status == R2_RES_ERR_HOST {
-        let reason = r2_read_str(mut r)?
-        fail .BadWire { reason }
+    if status == R2_RES_ERR_PRECONDITION_FAILED || status == R2_RES_ERR_UPLOAD_NOT_FOUND || status == R2_RES_ERR_HOST {
+        let detail = r2_read_str(mut r)?
+        r2_expect_end(r)?
+        if status == R2_RES_ERR_PRECONDITION_FAILED { fail .PreconditionFailed { reason: detail } }
+        if status == R2_RES_ERR_UPLOAD_NOT_FOUND { fail .UploadNotFound { upload_id: detail } }
+        fail .BadWire { reason: detail }
     }
     fail .BadWire { reason: "unknown WKR1 response status" }
 }
