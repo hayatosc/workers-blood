@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { Invocation, MissingBinding, json } from './invocation.ts'
 import {
   R2_ABI_MAGIC,
   R2_COND_ETAG_DOES_NOT_MATCH,
@@ -24,6 +25,7 @@ import {
   R2_RES_OK_PART,
   R2_RES_OK_UPLOAD_ID,
   runR2,
+  runR2Call,
 } from './r2.ts'
 
 describe('WKR1 R2 wire protocol', () => {
@@ -95,5 +97,149 @@ describe('WKR1 R2 wire protocol', () => {
     const outView = new DataView(out.buffer, out.byteOffset, out.byteLength)
     expect(outView.getUint32(0, true)).toBe(R2_ABI_MAGIC)
     expect(outView.getUint8(4)).toBe(R2_RES_ERR_PRECONDITION_FAILED)
+  })
+})
+
+describe('R2Bucket host calls', () => {
+  const httpMetadata = {
+    contentType: 'text/plain',
+    contentLanguage: 'en',
+    contentDisposition: 'inline',
+    contentEncoding: 'identity',
+    cacheControl: 'public, max-age=3600',
+    cacheExpiry: new Date(1800000000123),
+  }
+  const customMetadata = { author: 'Ada', revision: '2' }
+  const object = {
+    key: 'notes/doc',
+    version: 'v1',
+    size: 5,
+    etag: 'abc',
+    httpEtag: '"abc"',
+    uploaded: new Date(1700000000456),
+    httpMetadata,
+    customMetadata,
+  }
+  const metadata = {
+    key: 'notes/doc',
+    version: 'v1',
+    size: 5,
+    etag: 'abc',
+    http_etag: '"abc"',
+    uploaded_ms: 1700000000456,
+    http_metadata: {
+      content_type: 'text/plain',
+      content_language: 'en',
+      content_disposition: 'inline',
+      content_encoding: 'identity',
+      cache_control: 'public, max-age=3600',
+      cache_expiry_ms: 1800000000123,
+    },
+    custom_metadata: customMetadata,
+  }
+
+  function fixture() {
+    const bucket = {
+      head: vi.fn<(key: string) => Promise<typeof object | null>>(),
+      get: vi.fn<
+        (key: string) => Promise<(typeof object & { body: ReadableStream<Uint8Array> }) | null>
+      >(),
+      put: vi.fn<(key: string, body: Uint8Array, options: unknown) => Promise<typeof object>>(),
+      list: vi.fn<(options: unknown) => Promise<unknown>>(),
+      delete: vi.fn<(key: string) => Promise<void>>(),
+    }
+    const ctx = new Invocation({ BUCKET: bucket })
+    const call = (op: string, options?: unknown, body = new Uint8Array()) =>
+      runR2Call(op, { binding: 'BUCKET', key: object.key, options }, body, ctx)
+    return { bucket, ctx, call }
+  }
+
+  it('opens a binding, round-trips metadata and forwards raw put bytes with MD5', async () => {
+    const { bucket, call } = fixture()
+    expect(await call('r2.open')).toEqual(json(true))
+    const body = new TextEncoder().encode('hello')
+    const md5 = '5d41402abc4b2a76b9719d911017c592'
+    bucket.put.mockResolvedValue(object)
+    expect(
+      await call(
+        'r2.put',
+        { http_metadata: metadata.http_metadata, custom_metadata: customMetadata, md5 },
+        body,
+      ),
+    ).toEqual(json(metadata))
+    expect(bucket.put).toHaveBeenCalledWith(object.key, body, { httpMetadata, customMetadata, md5 })
+    bucket.head.mockResolvedValue(object)
+    expect(await call('r2.head')).toEqual(json(metadata))
+    expect(bucket.head).toHaveBeenCalledWith(object.key)
+    expect(await call('r2.delete')).toEqual(json(true))
+    expect(bucket.delete).toHaveBeenCalledWith(object.key)
+    bucket.head.mockResolvedValue(null)
+    bucket.get.mockResolvedValue(null)
+    expect(await call('r2.head')).toEqual(json(null))
+    expect(await call('r2.get')).toEqual(json(null))
+  })
+
+  it('exposes a lazily consumed body, including used state through EOF', async () => {
+    const { bucket, call, ctx } = fixture()
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array([255, 0]))
+        controller.enqueue(new Uint8Array([3, 4, 5]))
+        controller.close()
+      },
+    })
+    bucket.get.mockResolvedValue({ ...object, body })
+    expect(await call('r2.get')).toEqual(json({ metadata, body: { id: 1 } }))
+    expect(body.locked).toBe(false)
+    expect(await ctx.streams.run('stream.used', 1)).toEqual(json(false))
+    expect(await ctx.streams.run('stream.read', 1)).toEqual(new Uint8Array([255, 0]))
+    expect(await ctx.streams.run('stream.used', 1)).toEqual(json(true))
+    expect(await ctx.streams.run('stream.read', 1)).toEqual(new Uint8Array([3, 4, 5]))
+    expect(await ctx.streams.run('stream.read', 1)).toHaveLength(0)
+    expect(await ctx.streams.run('stream.used', 1)).toEqual(json(true))
+  })
+
+  it('requests metadata in listings and preserves prefixes and opaque cursors', async () => {
+    const { bucket, call } = fixture()
+    const options = { prefix: 'notes/', delimiter: '/', cursor: 'abc+=', limit: 2 }
+    bucket.list.mockResolvedValueOnce({
+      objects: [object],
+      truncated: true,
+      cursor: 'def+=',
+      delimitedPrefixes: ['notes/sub/'],
+    })
+    expect(await call('r2.list', options)).toEqual(
+      json({
+        objects: [metadata],
+        truncated: true,
+        cursor: 'def+=',
+        delimited_prefixes: ['notes/sub/'],
+      }),
+    )
+    expect(bucket.list).toHaveBeenCalledWith({
+      ...options,
+      include: ['httpMetadata', 'customMetadata'],
+    })
+    bucket.list.mockResolvedValueOnce({ objects: [], truncated: false, delimitedPrefixes: [] })
+    expect(await call('r2.list', {})).toEqual(
+      json({ objects: [], truncated: false, cursor: null, delimited_prefixes: [] }),
+    )
+  })
+
+  it('propagates missing bindings, malformed metadata and bucket failures', async () => {
+    const { bucket, call } = fixture()
+    await expect(
+      runR2Call('r2.open', { binding: 'missing' }, new Uint8Array(), new Invocation({})),
+    ).rejects.toBeInstanceOf(MissingBinding)
+    bucket.head.mockResolvedValue({ ...object, uploaded: new Date(NaN) })
+    await expect(call('r2.head')).rejects.toThrow('Invalid R2 date')
+    await expect(
+      call('r2.put', { http_metadata: {}, custom_metadata: { author: 42 } }),
+    ).rejects.toThrow('Invalid R2 custom metadata')
+    expect(bucket.put).not.toHaveBeenCalled()
+    bucket.put.mockRejectedValue(new Error('digest mismatch'))
+    await expect(call('r2.put', { http_metadata: {}, md5: 'wrong' })).rejects.toThrow(
+      'digest mismatch',
+    )
   })
 })

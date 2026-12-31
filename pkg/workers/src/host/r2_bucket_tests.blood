@@ -1,0 +1,94 @@
+namespace workers.host
+
+test "R2Bucket.put encodes HTTP and custom metadata with the digest" {
+    let options = R2BucketPutOptions {
+        http_metadata: R2HttpMetadata { content_type: .Some("text/plain"), cache_expiry_ms: .Some(1700000000123i64) },
+        md5: .Some("5d41402abc4b2a76b9719d911017c592"),
+    }
+    options.custom_metadata.insert("author", "Ada")
+    let encoded = std.json.encode(options)
+    assert encoded.contains("\"custom_metadata\":{\"author\":\"Ada\"}")
+    assert encoded.contains("\"cache_expiry_ms\":1700000000123")
+    assert encoded.contains("\"md5\":\"5d41402abc4b2a76b9719d911017c592\"")
+    let decoded = std.json.decode<R2BucketPutOptions>(encoded)?
+    assert decoded.http_metadata.content_type == .Some("text/plain")
+    assert decoded.http_metadata.content_language == .None
+    assert decoded.custom_metadata.lookup("author") == .Some("Ada")
+}
+
+test "R2Bucket decodes a streamed object, null miss and a listing" {
+    let metadata = r#"{
+        "key":"a", "version":"v1", "size":4294967297, "etag":"a1", "http_etag":"\"a1\"",
+        "uploaded_ms":1700000000123, "custom_metadata":{},
+        "http_metadata":{
+            "content_type":null, "content_language":null, "content_disposition":null,
+            "content_encoding":null, "cache_control":null, "cache_expiry_ms":null
+        }
+    }"#
+    let obj = std.json.decode<R2ObjectBody>("{\"metadata\":$metadata,\"body\":{\"id\":42}}")?
+    assert obj.body.id == 42u32
+    assert obj.metadata.size == 4294967297u64
+    assert obj.metadata.http_etag == "\"a1\""
+    assert std.json.decode<Option<R2ObjectBody>>("null")?.is_none()
+    let listed = std.json.decode<R2Objects>("{\"objects\":[$metadata],\"truncated\":true,\"cursor\":\"next\",\"delimited_prefixes\":[\"nested/\"]}")?
+    assert listed.objects[0].version == "v1"
+    assert listed.objects[0].uploaded_ms == 1700000000123i64
+    assert listed.truncated
+    assert listed.cursor == .Some("next")
+    assert listed.delimited_prefixes == ["nested/"]
+}
+
+fn draw_r2_field(mut t: std.Tape) -> Option<str> {
+    if t.bool() { .Some(t.ascii(24)) } else { .None }
+}
+
+fn draw_r2_metadata(mut t: std.Tape) -> R2Metadata {
+    let suffix = t.utf8(24)
+    let etag = t.ascii(32)
+    let custom = Map.new<str, str>()
+    for i in 0u64..t.pick(5) {
+        let name = t.ascii(12)
+        custom.insert("$i-$name", t.utf8(32))
+    }
+    let expiry: Option<i64> = match t.pick(4) {
+        0 => .None,
+        1 => .Some(0i64),
+        _ => .Some(t.int_span(-8_640_000_000_000_000i64, 8_640_000_000_000_000i64)),
+    }
+    R2Metadata {
+        key: "docs/$suffix",
+        version: t.ascii(32),
+        size: t.uint_span(0, 5_000_000_000_000),
+        etag: etag.clone(),
+        http_etag: "\"$etag\"",
+        uploaded_ms: t.int_span(0, 4_102_444_800_000),
+        http_metadata: R2HttpMetadata {
+            content_type: draw_r2_field(mut t),
+            content_language: draw_r2_field(mut t),
+            content_disposition: draw_r2_field(mut t),
+            content_encoding: draw_r2_field(mut t),
+            cache_control: draw_r2_field(mut t),
+            cache_expiry_ms: expiry,
+        },
+        custom_metadata: custom,
+    }
+}
+
+test "R2Objects JSON preserves every metadata field and rejects truncated pages" {
+    verify.property(seed: 602, trials: 160) { mut t =>
+        let objects: Vec<R2Metadata> = []
+        for _i in 0u64..t.pick(5) { objects.push(draw_r2_metadata(mut t)) }
+        let truncated = t.bool()
+        let token = t.ascii(32)
+        let cursor: Option<str> = if truncated { .Some("cursor-$token") } else { .None }
+        let page = R2Objects { objects, truncated, cursor, delimited_prefixes: [t.utf8(20)] }
+        let encoded = std.json.encode(page)
+        match (try std.json.decode<R2Objects>(encoded)) {
+            .Ok(decoded) => if decoded != page { return false },
+            .Err(_) => return false,
+        }
+        // Remove only the closing brace so the prefix always ends on a UTF-8 boundary.
+        let broken = encoded[0..encoded.len() - 1].clone()
+        (try std.json.decode<R2Objects>(broken)).is_err()
+    }
+}

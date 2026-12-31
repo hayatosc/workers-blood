@@ -3,6 +3,6 @@ namespace r2_objects.wasm
 @export("wb_handle_fetch")
 pub fn wb_handle_fetch(req_bytes: [u8]) {
     provide { workers.host.Host, workers.host.R2Host } {
-        workers.host.dispatch_fetch(req_bytes, r2_objects.handle)
+        workers.host.dispatch_fetch(req_bytes, r2_objects.handle_with_bucket)
     }
 }

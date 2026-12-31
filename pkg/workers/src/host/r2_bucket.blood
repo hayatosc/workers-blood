@@ -1,0 +1,115 @@
+namespace workers.host
+
+@derive(std.Json, Eq)
+pub struct R2HttpMetadata {
+    pub content_type: Option<str> = .None
+    pub content_language: Option<str> = .None
+    pub content_disposition: Option<str> = .None
+    pub content_encoding: Option<str> = .None
+    pub cache_control: Option<str> = .None
+    pub cache_expiry_ms: Option<i64> = .None
+}
+
+@derive(std.Json, Eq)
+pub struct R2BucketPutOptions {
+    pub http_metadata: R2HttpMetadata = R2HttpMetadata {}
+    pub custom_metadata: Map<str, str> = Map.new<str, str>()
+    /// Hexadecimal digest checked by R2 before committing the upload.
+    pub md5: Option<str> = .None
+}
+
+/// Bodyless result of put, head and list. Dates are Unix milliseconds.
+@derive(std.Json, Eq)
+pub struct R2Metadata {
+    pub key: str
+    pub version: str
+    pub size: u64
+    pub etag: str
+    pub http_etag: str
+    pub uploaded_ms: i64
+    pub http_metadata: R2HttpMetadata
+    pub custom_metadata: Map<str, str>
+}
+
+/// Only get returns a body. Read chunks until empty, or cancel, within this invocation.
+@derive(std.Json)
+pub struct R2ObjectBody {
+    pub metadata: R2Metadata
+    pub body: BodyStream
+}
+
+pub fn R2ObjectBody.body_used(obj: R2ObjectBody) -> bool needs { Host } fails { CallError } {
+    obj.body.used()?
+}
+
+@derive(std.Json, Eq)
+pub struct R2ListOptions {
+    pub prefix: Option<str> = .None
+    pub delimiter: Option<str> = .None
+    pub cursor: Option<str> = .None
+    pub limit: Option<u32> = .None
+}
+
+@derive(std.Json, Eq)
+pub struct R2Objects {
+    pub objects: Vec<R2Metadata>
+    pub truncated: bool
+    pub cursor: Option<str>
+    pub delimited_prefixes: Vec<str>
+}
+
+@derive(std.Json)
+pub struct R2Bucket {
+    priv binding: str
+}
+
+@derive(std.Json)
+struct R2KeyArgs {
+    binding: str
+    key: str
+}
+
+@derive(std.Json)
+struct R2PutArgs {
+    binding: str
+    key: str
+    options: R2BucketPutOptions
+}
+
+@derive(std.Json)
+struct R2ListArgs {
+    binding: str
+    options: R2ListOptions
+}
+
+pub fn R2Bucket.open(binding: str) -> R2Bucket needs { Host } fails { CallError } {
+    let bucket = R2Bucket { binding: binding.clone() }
+    let _ = call("r2.open", std.json.encode(bucket), [])?
+    bucket
+}
+
+fn r2_key_args(bucket: R2Bucket, key: workers.R2Key) -> str {
+    std.json.encode(R2KeyArgs { binding: bucket.binding.clone(), key: key.as_str() })
+}
+
+pub fn R2Bucket.head(bucket: R2Bucket, key: workers.R2Key) -> Option<R2Metadata> needs { Host } fails { CallError } {
+    call_json<Option<R2Metadata>>("r2.head", r2_key_args(bucket, key), [])?
+}
+
+pub fn R2Bucket.get(bucket: R2Bucket, key: workers.R2Key) -> Option<R2ObjectBody> needs { Host } fails { CallError } {
+    call_json<Option<R2ObjectBody>>("r2.get", r2_key_args(bucket, key), [])?
+}
+
+pub fn R2Bucket.put(bucket: R2Bucket, key: workers.R2Key, body: Vec<u8>, options: R2BucketPutOptions = R2BucketPutOptions {}) -> R2Metadata needs { Host } fails { CallError } {
+    let args = R2PutArgs { binding: bucket.binding.clone(), key: key.as_str(), options: options.clone() }
+    call_json<R2Metadata>("r2.put", std.json.encode(args), body)?
+}
+
+pub fn R2Bucket.delete(bucket: R2Bucket, key: workers.R2Key) needs { Host } fails { CallError } {
+    let _ = call("r2.delete", r2_key_args(bucket, key), [])?
+}
+
+pub fn R2Bucket.list(bucket: R2Bucket, options: R2ListOptions = R2ListOptions {}) -> R2Objects needs { Host } fails { CallError } {
+    let args = R2ListArgs { binding: bucket.binding.clone(), options: options.clone() }
+    call_json<R2Objects>("r2.list", std.json.encode(args), [])?
+}
