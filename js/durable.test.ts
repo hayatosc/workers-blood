@@ -1,0 +1,142 @@
+import { describe, expect, it, vi } from 'vitest'
+import { decodeResponse, encodeRequest } from './abi.ts'
+import { runDurableCall } from './durable.ts'
+import { runFetchCall } from './fetch.ts'
+import { Invocation, json, MissingBinding } from './invocation.ts'
+
+const empty = new Uint8Array()
+const text = 'abcdef01'.repeat(8)
+const binding = 'OBJECT'
+
+function fixture() {
+  const id = { toString: () => text }
+  const stub = {
+    count: 0,
+    add(a: number, b: number) {
+      this.count += a + b
+      return Promise.resolve({ count: this.count })
+    },
+    fetch() {
+      return new Response(String(this.count))
+    },
+  }
+  const ns = {
+    idFromName: vi.fn<(name: string) => typeof id>(() => id),
+    idFromString: vi.fn<(value: string) => typeof id>((value) => {
+      if (value !== text) throw new Error('wrong namespace')
+      return id
+    }),
+    newUniqueId: vi.fn<() => typeof id>(() => id),
+    get: vi.fn<(id: unknown, opts?: unknown) => typeof stub>(() => stub),
+  }
+  const jurisdiction = vi.fn<(scope: string) => typeof ns>(() => ns)
+  const ctx = new Invocation({ OBJECT: { ...ns, jurisdiction } })
+  const call = (op: string, args: Record<string, unknown>, body: Uint8Array = empty) =>
+    runDurableCall(`durable.${op}`, { binding, ...args }, body, ctx)
+  return { ctx, call, id, ns, stub, jurisdiction }
+}
+
+describe('Durable Object handles', () => {
+  it('keeps the native named ID and scoped namespace until get, then reuses one stub for RPC and fetch', async () => {
+    const { ctx, call, id, ns, jurisdiction } = fixture()
+    expect(await call('idFromName', { value: 'orders', jurisdiction: 'eu' })).toEqual(
+      json({ id: 1, text }),
+    )
+    expect(jurisdiction).toHaveBeenCalledWith('eu')
+    expect(ns.idFromName).toHaveBeenCalledWith('orders')
+    expect(ns.get).not.toHaveBeenCalled()
+    expect(await call('stub', { id: 1, location_hint: 'weur' })).toEqual(json({ id: 2 }))
+    expect(ns.get).toHaveBeenCalledExactlyOnceWith(id, { locationHint: 'weur' })
+    expect(ns.get.mock.calls[0][0]).toBe(id)
+    const args = { id: 2, method: 'add' }
+    expect(await call('rpc', args, json([4, 5]))).toEqual(json({ count: 9 }))
+    expect(await call('rpc', args, json([2, 1]))).toEqual(json({ count: 12 }))
+    const request = await encodeRequest(new Request('https://object/'))
+    const result = await runFetchCall('fetch.send', { target: 2, redirect: 'manual' }, request, ctx)
+    expect(await decodeResponse(result).text()).toBe('12')
+    expect(ns.get).toHaveBeenCalledOnce()
+  })
+
+  it('checks the format and delegates ID ownership to the namespace', async () => {
+    const { call, ns } = fixture()
+    await Promise.all(
+      [null, text.slice(1), `${text}0`, 'z'.repeat(64)].map((value) =>
+        expect(call('idFromString', { value })).rejects.toThrow('Invalid Durable Object ID'),
+      ),
+    )
+    expect(ns.idFromString).not.toHaveBeenCalled()
+    await expect(call('idFromString', { value: '0'.repeat(64) })).rejects.toThrow('wrong namespace')
+    expect(await call('idFromString', { value: text })).toEqual(json({ id: 1, text }))
+    expect(await call('newUniqueId', { jurisdiction: 'us' })).toEqual(json({ id: 2, text }))
+    ns.newUniqueId.mockReturnValueOnce({ toString: () => 'invalid' })
+    await expect(call('newUniqueId', {})).rejects.toThrow('Invalid Durable Object ID')
+    await expect(call('stub', { id: 2, location_hint: 'unknown' })).rejects.toThrow('location hint')
+    await expect(call('newUniqueId', { jurisdiction: 'unknown' })).rejects.toThrow('jurisdiction')
+    expect(ns.get).not.toHaveBeenCalled()
+  })
+
+  it('does not promote arbitrary JS handles, ID handles or another invocation to RPC targets', async () => {
+    const { ctx, call, stub } = fixture()
+    const args = { id: 1, method: 'add' }
+    await call('get', { name: 'legacy' })
+    await expect(
+      runDurableCall('durable.rpc', args, json([1, 2]), new Invocation(ctx.env)),
+    ).rejects.toThrow('Unknown value')
+    await expect(call('rpc', { ...args, ...ctx.save(stub) }, json([1, 2]))).rejects.toThrow('stub')
+    await call('newUniqueId', {})
+    await expect(call('rpc', { ...args, id: 3 }, json([1, 2]))).rejects.toThrow('stub')
+    await expect(call('stub', { id: 1 })).rejects.toThrow('ID handle')
+    expect(stub.count).toBe(0)
+    await expect(call('get', { binding: 'constructor', name: 'obj' })).rejects.toThrow(
+      MissingBinding,
+    )
+    await expect(
+      runDurableCall(
+        'durable.get',
+        { binding, name: 'obj' },
+        empty,
+        new Invocation({ OBJECT: {} }),
+      ),
+    ).rejects.toThrow('namespace')
+  })
+
+  it('rejects paths, prototype and reserved names before lookup, and malformed positional arguments', async () => {
+    const { call, stub } = fixture()
+    await call('get', { name: 'orders' })
+    const read = vi.fn<() => void>()
+    Object.defineProperty(stub, 'constructor', { get: read })
+    Object.setPrototypeOf(stub, { inherited: read })
+    const denied = [
+      'constructor',
+      'inherited',
+      '__proto__',
+      'prototype',
+      'toString',
+      'valueOf',
+      'bind',
+      'call',
+      'then',
+      'dup',
+      'fetch',
+      'connect',
+      'alarm',
+      'a.b',
+      'a[0]',
+      '',
+    ]
+    await Promise.all(
+      denied.map((method) =>
+        expect(call('rpc', { id: 1, method }, json([]))).rejects.toThrow(
+          'Invalid Durable Object method',
+        ),
+      ),
+    )
+    expect(read).not.toHaveBeenCalled()
+    await expect(call('rpc', { id: 1, method: 'add' }, json({}))).rejects.toThrow('RPC arguments')
+    await expect(call('rpc', { id: 1, method: 'add' }, Uint8Array.of(255))).rejects.toThrow(
+      TypeError,
+    )
+    await expect(call('rpc', { id: 1, method: 'count' }, json([]))).rejects.toThrow('Missing')
+    expect(stub.count).toBe(0)
+  })
+})

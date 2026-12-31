@@ -4,13 +4,30 @@ import {
   getQueueResult,
   waitOnExecutionContext,
 } from 'cloudflare:test'
-import { env } from 'cloudflare:workers'
+import { env, exports } from 'cloudflare:workers'
 import { describe, expect, it, vi } from 'vitest'
 import { createWorker } from '../../js/worker.ts'
 import mod from './dist/app.wasm'
 import worker from './worker.ts'
 
 describe('queue-fetch Worker on real workerd (Vitest)', () => {
+  it('routes typed RPC and fetch to named, restored and unique Durable Objects', async () => {
+    const url = 'https://app/job?'
+    const call = (query: string) => exports.default.fetch(url + query)
+    const named = exports.JobObject.idFromName('abc').toString()
+    expect(await (await call('name=abc&task=publish')).json()).toEqual({
+      id: named,
+      task: 'publish',
+    })
+    expect(await (await call(`id=${named}&fetch`)).text()).toBe(named)
+    const unique = await (await call('fetch')).text()
+    expect(unique).toMatch(/^[0-9a-f]{64}$/)
+    expect(unique).not.toBe(named)
+    expect(await (await call(`id=${unique}`)).json()).toEqual({ id: unique, task: 'inspect' })
+    expect((await call('id=invalid')).status).toBe(500)
+    expect((await call(`id=${'0'.repeat(64)}`)).status).toBe(500)
+  })
+
   it('reads native queue backlog counts, bytes and the oldest timestamp', async () => {
     await env.JOBS.send('metrics', { contentType: 'text' })
     const req = new Request('https://app/metrics')

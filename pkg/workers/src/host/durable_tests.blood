@@ -1,0 +1,23 @@
+namespace workers.host
+
+test "DurableObjectId accepts exactly 64 ASCII hex digits before native namespace validation" {
+    verify.property(seed: 721, trials: 150) { mut t =>
+        let raw = t.bytes(96)
+        let hex = std.enc.hex_str(raw)
+        valid_durable_id(hex) == (raw.len() == 32)
+    }
+    let text = "0123456789abcdef0123456789abcdef0123456789ABCDEF0123456789ABCDEF"
+    assert valid_durable_id(text)
+    assert !valid_durable_id(text.replace("f", "g"))
+    assert !valid_durable_id(text.replace("ab", "é"))
+    assert !valid_durable_id("$text\n")
+}
+
+test "DurableObjectStub retains the same target for RPC and fetch" {
+    assert (try durable_stub(JsValue { id: 0 })).is_err()
+    let stub = durable_stub(std.json.decode<JsValue>(r#"{"id":17}"#)?)?
+    assert fetch_args(stub.client(), .None) == r#"{"target":17,"redirect":"manual","stream":0}"#
+    assert std.json.encode(DurableRpcArgs { id: stub.id, method: "describe" }) == r#"{"id":17,"method":"describe"}"#
+    assert DurableLocation.hint(.Default).is_none()
+    assert DurableLocation.hint(.ApacNe) == .Some("apac-ne")
+}

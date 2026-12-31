@@ -5,7 +5,32 @@ struct Job {
     task: str
 }
 
+@derive(std.Json)
+struct JobDescription {
+    id: str
+    task: str
+}
+
+fn describe_job(req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError } {
+    let id = if req.query_param("id") is .Some(text) {
+        workers.host.DurableObjectId.from_string("JOB_OBJECT", text)?
+    } else if req.query_param("name") is .Some(name) {
+        workers.host.DurableObjectId.from_name("JOB_OBJECT", name)?
+    } else {
+        workers.host.DurableObjectId.new_unique("JOB_OBJECT")?
+    }
+    let stub = id.get()?
+    if req.query_param("fetch").is_some() { return stub.fetch(req)? }
+    let task = req.query_param("task") ?? "inspect"
+    let result = workers.host.DurableObjectStub.rpc<Job, JobDescription>(stub, "describe", [Job { task }])?
+    if result.id != id.as_str() { fail .BadWire }
+    workers.Response.json(workers.status_ok(), result)
+}
+
 pub fn handle_with_batch(req: workers.Request) -> workers.Response needs { workers.host.Host, workers.Kv, workers.Fetcher, workers.ExecutionContext, workers.Queue } {
+    if req.method == .Get && req.path == "/job" {
+        return describe_job(req) catch { e => workers.Response.internal_error("job unavailable: $e") }
+    }
     if req.method == .Get && req.path == "/metrics" {
         return try {
             let jobs = workers.host.QueueProducer.open("JOBS")?

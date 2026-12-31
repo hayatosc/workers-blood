@@ -44,9 +44,6 @@ describe('invocation resources', () => {
     await expect(
       runFetchCall('binding.get', { name: 'constructor' }, empty, other),
     ).rejects.toThrow(MissingBinding)
-    await expect(
-      runFetchCall('durable.get', { binding: 'CONFIG', name: 'obj' }, empty, ctx),
-    ).rejects.toThrow('namespace')
   })
 
   it('checks every read, cancel, transfer and used trace up to four operations against a two-chunk model', async () => {

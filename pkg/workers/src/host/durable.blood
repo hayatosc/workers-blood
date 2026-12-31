@@ -1,0 +1,149 @@
+namespace workers.host
+
+@derive(Copy, Eq, Show)
+pub enum DurableJurisdiction {
+    Default,
+    Eu,
+    Us,
+    Fedramp,
+}
+
+@derive(Copy, Eq, Show)
+pub enum DurableLocation {
+    Default,
+    Wnam,
+    Enam,
+    Sam,
+    Weur,
+    Eeur,
+    Apac,
+    ApacNe,
+    ApacSe,
+    Oc,
+    Afr,
+    Me,
+}
+
+fn DurableLocation.hint(location: DurableLocation) -> Option<str> {
+    match location {
+        .Default => .None,
+        .Wnam => .Some("wnam"),
+        .Enam => .Some("enam"),
+        .Sam => .Some("sam"),
+        .Weur => .Some("weur"),
+        .Eeur => .Some("eeur"),
+        .Apac => .Some("apac"),
+        .ApacNe => .Some("apac-ne"),
+        .ApacSe => .Some("apac-se"),
+        .Oc => .Some("oc"),
+        .Afr => .Some("afr"),
+        .Me => .Some("me"),
+    }
+}
+
+pub struct DurableObjectId {
+    priv handle: u32
+    priv text: str
+}
+
+@derive(std.Json)
+struct DurableIdArgs {
+    binding: str
+    jurisdiction: Option<str>
+    value: str
+}
+
+@derive(std.Json)
+struct DurableIdReply {
+    id: u32
+    text: str
+}
+
+fn valid_durable_id(text: str) -> bool {
+    if text.len() != 64 { return false }
+    for i in 0..64 {
+        if !std.text.is_ascii_hexdigit(text.byte(i)) { return false }
+    }
+    true
+}
+
+fn durable_id(op: str, binding: str, value: str, jurisdiction: DurableJurisdiction) -> DurableObjectId needs { Host } fails { CallError } {
+    let scope: Option<str> = match jurisdiction {
+        .Default => .None,
+        .Eu => .Some("eu"),
+        .Us => .Some("us"),
+        .Fedramp => .Some("fedramp"),
+    }
+    let args = DurableIdArgs { binding: binding.clone(), jurisdiction: scope, value: value.clone() }
+    let reply = call_json<DurableIdReply>(op, std.json.encode(args), [])?
+    if reply.id == 0 || !valid_durable_id(reply.text) { fail .BadWire }
+    DurableObjectId { handle: reply.id, text: reply.text }
+}
+
+pub fn DurableObjectId.from_name(binding: str, name: str, jurisdiction: DurableJurisdiction = .Default) -> DurableObjectId needs { Host } fails { CallError } {
+    durable_id("durable.idFromName", binding, name, jurisdiction)?
+}
+
+pub fn DurableObjectId.from_string(binding: str, text: str, jurisdiction: DurableJurisdiction = .Default) -> DurableObjectId needs { Host } fails { CallError } {
+    if !valid_durable_id(text) { fail .Failed }
+    durable_id("durable.idFromString", binding, text, jurisdiction)?
+}
+
+pub fn DurableObjectId.new_unique(binding: str, jurisdiction: DurableJurisdiction = .Default) -> DurableObjectId needs { Host } fails { CallError } {
+    durable_id("durable.newUniqueId", binding, "", jurisdiction)?
+}
+
+pub fn DurableObjectId.as_str(id: DurableObjectId) -> str {
+    id.text.clone()
+}
+
+@derive(Copy)
+pub struct DurableObjectStub {
+    priv id: u32
+}
+
+fn durable_stub(value: JsValue) -> DurableObjectStub fails { CallError } {
+    if value.id == 0 { fail .BadWire }
+    DurableObjectStub { id: value.id }
+}
+
+@derive(std.Json)
+struct DurableGetArgs {
+    id: u32
+    location_hint: Option<str>
+}
+
+pub fn DurableObjectId.get(id: DurableObjectId, location: DurableLocation = .Default) -> DurableObjectStub needs { Host } fails { CallError } {
+    let args = DurableGetArgs { id: id.handle, location_hint: location.hint() }
+    durable_stub(call_json<JsValue>("durable.stub", std.json.encode(args), [])?)?
+}
+
+@derive(std.Json)
+struct DurableName {
+    binding: str
+    name: str
+}
+
+pub fn DurableObjectStub.get_by_name(binding: str, name: str) -> DurableObjectStub needs { Host } fails { CallError } {
+    let args = DurableName { binding: binding.clone(), name: name.clone() }
+    durable_stub(call_json<JsValue>("durable.get", std.json.encode(args), [])?)?
+}
+
+pub fn DurableObjectStub.client(stub: DurableObjectStub, redirect: Redirect = .Manual) -> FetchClient {
+    FetchClient.with_binding(JsValue { id: stub.id }, redirect)
+}
+
+pub fn DurableObjectStub.fetch(stub: DurableObjectStub, req: workers.Request) -> workers.Response needs { Host } fails { CallError } {
+    stub.client().fetch(req)?
+}
+
+@derive(std.Json)
+struct DurableRpcArgs {
+    id: u32
+    method: str
+}
+
+pub fn DurableObjectStub.rpc<A: std.Json, R: std.Json>(stub: DurableObjectStub, method: str, args: Vec<A>) -> R needs { Host } fails { CallError } {
+    let target = DurableRpcArgs { id: stub.id, method: method.clone() }
+    call_json<R>("durable.rpc", std.json.encode(target), std.bytes.of_str(std.json.encode(args)))?
+}

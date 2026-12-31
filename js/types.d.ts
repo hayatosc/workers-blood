@@ -59,6 +59,7 @@ declare module 'cloudflare:workers' {
   }
   export const env: TestEnv
   export const exports: {
+    JobObject: { idFromName(name: string): { toString(): string } }
     Echo: { idFromName(name: string): { toString(): string } }
     default: {
       fetch(input: string | Request, init?: RequestInit): Promise<Response>

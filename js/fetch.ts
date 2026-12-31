@@ -1,18 +1,6 @@
 import { decodeRequest, decodeWireText, encodeResponse } from './abi.ts'
 import { binding, isRecord, json, type Invocation } from './invocation.ts'
 
-function isNamespace(
-  value: unknown,
-): value is { idFromName(name: string): unknown; get(id: unknown): unknown } {
-  return (
-    (isRecord(value) || typeof value === 'function') &&
-    'idFromName' in value &&
-    'get' in value &&
-    typeof value.idFromName === 'function' &&
-    typeof value.get === 'function'
-  )
-}
-
 function isRateLimiter(
   value: unknown,
 ): value is { limit(args: { key: string; delta: number }): Promise<unknown> } {
@@ -76,16 +64,6 @@ export async function runFetchCall(
       if (ctx.request?.bodyUsed || ctx.requestStream) throw new Error('Body already consumed')
       ctx.requestStream = ctx.streams.add(stream)
       return json(ctx.requestStream)
-    }
-    case 'durable.get': {
-      const ns = binding(ctx.env, args.binding)
-      if (!isNamespace(ns) || typeof args.name !== 'string') {
-        throw new TypeError('Invalid Durable Object namespace')
-      }
-      const id: unknown = ns.idFromName(args.name)
-      const stub: unknown = ns.get(id)
-      if (!isFetcher(stub)) throw new TypeError('Invalid Durable Object stub')
-      return json(ctx.save(stub))
     }
     case 'fetch.send':
     case 'fetch.stream': {

@@ -13,12 +13,6 @@ pub struct FetchClient {
     pub redirect: Redirect
 }
 
-@derive(std.Json)
-struct DurableName {
-    binding: str
-    name: str
-}
-
 pub fn FetchClient.global(redirect: Redirect) -> FetchClient {
     FetchClient { target: 0, redirect: redirect.clone() }
 }
@@ -32,9 +26,7 @@ pub fn FetchClient.with_binding(value: JsValue, redirect: Redirect) -> FetchClie
 }
 
 pub fn FetchClient.durable_object(binding: str, name: str, redirect: Redirect = .Manual) -> FetchClient needs { Host } fails { CallError } {
-    let args = DurableName { binding: binding.clone(), name: name.clone() }
-    let stub = call_json<JsValue>("durable.get", std.json.encode(args), [])?
-    FetchClient.with_binding(stub, redirect)
+    DurableObjectStub.get_by_name(binding, name)?.client(redirect)
 }
 
 @derive(std.Json)

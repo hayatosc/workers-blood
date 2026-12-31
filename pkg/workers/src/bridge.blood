@@ -354,10 +354,144 @@ class Invocation {
   }
 }
 
-// js/fetch.ts
+// js/durable.ts
 function isNamespace(value) {
-  return (isRecord(value) || typeof value === "function") && "idFromName" in value && "get" in value && typeof value.idFromName === "function" && typeof value.get === "function";
+  return (isRecord(value) || typeof value === "function") && "idFromName" in value && typeof value.idFromName === "function" && "get" in value && typeof value.get === "function";
 }
+function scopedNamespace(ctx, args) {
+  const ns = binding(ctx.env, args.binding);
+  if (!isNamespace(ns))
+    throw new TypeError("Invalid Durable Object namespace");
+  const scope = args.jurisdiction;
+  if (scope === undefined || scope === null)
+    return ns;
+  if (scope !== "eu" && scope !== "us" && scope !== "fedramp")
+    throw new TypeError("Invalid Durable Object jurisdiction");
+  const scoped = ns.jurisdiction(scope);
+  if (!isNamespace(scoped))
+    throw new TypeError("Invalid Durable Object namespace");
+  return scoped;
+}
+var hints = new Set([
+  "wnam",
+  "enam",
+  "sam",
+  "weur",
+  "eeur",
+  "apac",
+  "apac-ne",
+  "apac-se",
+  "oc",
+  "afr",
+  "me"
+]);
+var reserved = new Set([
+  "prototype",
+  "then",
+  "dup",
+  "id",
+  "name",
+  "fetch",
+  "connect",
+  "alarm",
+  "webSocketMessage",
+  "webSocketClose",
+  "webSocketError"
+]);
+
+class DurableId {
+  #ns;
+  #id;
+  constructor(ns, id) {
+    this.#ns = ns;
+    this.#id = id;
+  }
+  get(hint) {
+    if (hint === undefined || hint === null)
+      return new DurableStub(this.#ns.get(this.#id));
+    if (typeof hint !== "string" || !hints.has(hint))
+      throw new TypeError("Invalid location hint");
+    return new DurableStub(this.#ns.get(this.#id, { locationHint: hint }));
+  }
+}
+function isStub(value) {
+  return (isRecord(value) || typeof value === "function") && "fetch" in value && typeof value.fetch === "function";
+}
+
+class DurableStub {
+  #stub;
+  constructor(stub) {
+    if (!isStub(stub))
+      throw new TypeError("Invalid Durable Object stub");
+    this.#stub = stub;
+  }
+  fetch(request) {
+    return this.#stub.fetch(request);
+  }
+  rpc(method, body) {
+    const proto = Object.getPrototypeOf(this.#stub);
+    if (typeof method !== "string" || !/^[a-zA-Z_$][\w$]*$/.test(method) || method in Function.prototype || reserved.has(method) || isRecord(proto) && method in proto)
+      throw new TypeError("Invalid Durable Object method");
+    const args = JSON.parse(decodeWireText(body));
+    if (!Array.isArray(args))
+      throw new TypeError("Invalid RPC arguments");
+    const fn = this.#stub[method];
+    if (typeof fn !== "function")
+      throw new TypeError("Missing Durable Object method");
+    return Reflect.apply(fn, this.#stub, args);
+  }
+}
+function isNativeId(value) {
+  return isRecord(value) && typeof value.toString === "function";
+}
+function validId(text) {
+  return typeof text === "string" && /^[0-9a-fA-F]{64}$/.test(text);
+}
+async function runDurableCall(op, args, body, ctx) {
+  if (op === "durable.rpc") {
+    const stub = ctx.value(args.id);
+    if (!(stub instanceof DurableStub))
+      throw new TypeError("Invalid Durable Object stub");
+    return json(await stub.rpc(args.method, body));
+  }
+  if (op === "durable.stub") {
+    const ref = ctx.value(args.id);
+    if (!(ref instanceof DurableId))
+      throw new TypeError("Invalid Durable Object ID handle");
+    return json(ctx.save(ref.get(args.location_hint)));
+  }
+  const ns = scopedNamespace(ctx, args);
+  let id;
+  switch (op) {
+    case "durable.get":
+      if (typeof args.name !== "string")
+        throw new TypeError("Invalid Durable Object name");
+      return json(ctx.save(new DurableId(ns, ns.idFromName(args.name)).get(args.location_hint)));
+    case "durable.idFromName":
+      if (typeof args.value !== "string")
+        throw new TypeError("Invalid Durable Object name");
+      id = ns.idFromName(args.value);
+      break;
+    case "durable.idFromString":
+      if (!validId(args.value))
+        throw new TypeError("Invalid Durable Object ID");
+      id = ns.idFromString(args.value);
+      break;
+    case "durable.newUniqueId":
+      id = ns.newUniqueId();
+      break;
+    default:
+      throw new Error("Unknown Durable Object operation");
+  }
+  if (!isNativeId(id))
+    throw new TypeError("Invalid Durable Object ID");
+  const text = id.toString();
+  if (!validId(text))
+    throw new TypeError("Invalid Durable Object ID");
+  return json({ ...ctx.save(new DurableId(ns, id)), text });
+}
+
+// js/fetch.ts
 function isRateLimiter(value) {
   return isRecord(value) && typeof value.limit === "function";
 }
@@ -407,17 +541,6 @@ async function runFetchCall(op, args, body, ctx) {
         throw new Error("Body already consumed");
       ctx.requestStream = ctx.streams.add(stream);
       return json(ctx.requestStream);
-    }
-    case "durable.get": {
-      const ns = binding(ctx.env, args.binding);
-      if (!isNamespace(ns) || typeof args.name !== "string") {
-        throw new TypeError("Invalid Durable Object namespace");
-      }
-      const id = ns.idFromName(args.name);
-      const stub = ns.get(id);
-      if (!isFetcher(stub))
-        throw new TypeError("Invalid Durable Object stub");
-      return json(ctx.save(stub));
     }
     case "fetch.send":
     case "fetch.stream": {
@@ -2407,6 +2530,8 @@ function createImports(wasmModule, invocation, ctx, background, producer, getExp
         return runR2Call(op, args, body, invocation);
       case "queue":
         return runQueueCall(op, args, body, invocation);
+      case "durable":
+        return runDurableCall(op, args, body, invocation);
       case "cache":
         return runCacheCall(op, args, body, invocation);
       case "socket":

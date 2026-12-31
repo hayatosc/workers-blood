@@ -13,6 +13,7 @@ import {
   startResponse,
 } from './abi.ts'
 import { Invocation, isRecord, json, MissingBinding } from './invocation.ts'
+import { runDurableCall } from './durable.ts'
 import { runFetchCall } from './fetch.ts'
 import { runKvCall } from './kv.ts'
 import { runCacheCall } from './cache.ts'
@@ -233,6 +234,8 @@ function createImports(
         return runR2Call(op, args, body, invocation)
       case 'queue':
         return runQueueCall(op, args, body, invocation)
+      case 'durable':
+        return runDurableCall(op, args, body, invocation)
       case 'cache':
         return runCacheCall(op, args, body, invocation)
       case 'socket':
