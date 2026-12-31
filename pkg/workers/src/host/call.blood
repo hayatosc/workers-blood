@@ -39,10 +39,14 @@ pub fn receive_result(rc: i32, move buf: Vec<u8>) -> Vec<u8> needs { Host } fail
     out
 }
 
+fn decode_host_json<T: std.Json>(bytes: [u8]) -> T fails { CallError } {
+    if !std.bytes.is_valid_utf8(bytes) { fail .BadWire }
+    std.json.decode_bytes<T>(bytes) catch { _ => fail .BadWire }
+}
+
 pub fn call_json<T: std.Json>(op: str, args: str, body: Vec<u8>) -> T needs { Host } fails { CallError } {
     let bytes = call(op, args, body)?
-    let text = std.text.from_utf8(bytes) catch { _ => fail .BadWire }
-    std.json.decode<T>(text) catch { _ => fail .BadWire }
+    decode_host_json<T>(bytes.view_of())?
 }
 
 @derive(std.Json, Copy, Eq)

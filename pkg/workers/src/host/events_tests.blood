@@ -36,6 +36,23 @@ struct TaskHandles {
     stream: Option<BodyStream>
 }
 
+@budget(max_heap_allocs: 0)
+fn read_task_id(payload: [u8]) -> u32 fails { CallError } {
+    decode_task<u32>(payload)?
+}
+
+test "host JSON reads scalars in place and rejects invalid UTF-8 in ignored fields" {
+    let input = std.text.repeat(" ", 65536u64)
+    input.push("42\r\n")
+    assert read_task_id(input)? == 42u32
+    assert (try read_task_id("42 17")) == .Err(.BadWire)
+    let payload = std.bytes.Bytes.new()
+    payload.push_str("{\"id\":42,\"extra\":\"")
+    payload.push_byte(255u8)
+    payload.push_str("\"}")
+    assert (try decode_task<JsValue>(payload.view_of())) == .Err(.BadWire)
+}
+
 test "deferred tasks round-trip host handles and reject incomplete payloads" (seed: u64) {
     verify.property(seed: seed ^ 515u64, trials: 200) { mut t =>
         let value = JsValue { id: t.uint_span(1, 4294967295).to_u32() }

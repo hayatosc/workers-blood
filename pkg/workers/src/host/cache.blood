@@ -18,7 +18,7 @@ fn cache_error(err: CallError) -> workers.CacheError {
 
 /// A miss is JSON false; all hits, including HTTP 404s, are WKB1 responses.
 fn decode_cache_match(result: Vec<u8>) -> workers.Response fails { workers.CacheError } {
-    if result == std.bytes.of_str("false") { fail .NotFound }
+    if std.bytes.eq(result, "false") { fail .NotFound }
     workers.decode_response(result.view_of()) catch { _ => fail .BadWire }
 }
 
@@ -40,7 +40,7 @@ pub fn cache_put_stream(name: Option<str>, req: workers.Request, resp: Streaming
 pub fn cache_match_stream(name: Option<str>, req: workers.Request, opts: workers.CacheQueryOptions = workers.CacheQueryOptions {}) -> StreamingResponse needs { Host } fails { workers.CacheError } {
     let args = CacheArgs { name: name.clone(), ignore_method: opts.ignore_method }
     let result = call("cache.stream", std.json.encode(args), workers.encode_request(req)) catch { e => fail cache_error(e) }
-    if result == std.bytes.of_str("false") { fail .NotFound }
+    if std.bytes.eq(result, "false") { fail .NotFound }
     decode_streaming_response(result) catch { _ => fail .BadWire }
 }
 

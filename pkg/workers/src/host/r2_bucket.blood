@@ -243,9 +243,8 @@ struct R2GetReply {
 }
 
 fn decode_r2_get(bytes: Vec<u8>) -> R2GetResult fails { CallError, R2InvalidRange } {
-    let text = std.text.from_utf8(bytes) catch { _ => fail .BadWire }
-    if text == "\"invalid_range\"" { fail R2InvalidRange {} }
-    let reply = std.json.decode<Option<R2GetReply>>(text) catch { _ => fail .BadWire }
+    if std.bytes.eq(bytes, "\"invalid_range\"") { fail R2InvalidRange {} }
+    let reply = decode_host_json<Option<R2GetReply>>(bytes.view_of())?
     let .Some(hit) = reply else { return .NotFound }
     let .Some(body) = hit.body else { return .PreconditionFailed { metadata: hit.metadata } }
     .Found { object: R2ObjectBody { metadata: hit.metadata, body }, range: hit.range }

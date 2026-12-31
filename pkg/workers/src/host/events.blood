@@ -35,8 +35,7 @@ pub fn wait_until_json<T: std.Json>(task: T) needs { Host } fails { CallError } 
 }
 
 pub fn decode_task<T: std.Json>(payload: [u8]) -> T fails { CallError } {
-    let text = std.text.from_utf8_slice(payload) catch { _ => fail .BadWire }
-    std.json.decode<T>(text) catch { _ => fail .BadWire }
+    decode_host_json<T>(payload)?
 }
 
 pub fn pass_through_on_exception() needs { Host } fails { CallError } {
