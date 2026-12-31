@@ -73,7 +73,7 @@ pub fn decode_queue_batch(data: [u8]) -> RawQueueBatch fails { AbiError } {
 }
 
 pub fn encode_queue_results(results: [QueueDisposition]) -> Vec<u8> {
-    let buf = std.bytes.Bytes.new()
+    let buf = std.bytes.Bytes.with_capacity(9u64 + results.len() * 9u64)
     buf.push_u32_le(QUEUE_ABI_MAGIC)
     buf.push_byte(QUEUE_ABI_KIND_RESULTS)
     buf.push_u32_le(results.len().to_u32())

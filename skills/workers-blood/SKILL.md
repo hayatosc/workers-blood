@@ -100,6 +100,7 @@ let head = workers.R2Multipart.complete(move mp, [p1, p2])?
 
 ## Queues
 
+- Use `RawQueueBatch.consume` in native tests to move each binary message into a linear handler and collect dispositions in delivery order. `dispatch_queue` uses this path for WKQ1 batches. The first delivery has `attempts == 1`.
 - `workers.Queue.send` sends bytes. `QueueProducer.open` supports `QueueSendRequest.text`, `.bytes`, `.json` and `.v8`, per-message delays and `send_batch`. Delivery and retry delays range from 0 to 86,400 seconds. The SDK checks up to 128,000 bytes per message, 1–100 messages and 256,000 bytes per batch. Cloudflare counts internal metadata and determines serialized V8 sizes. Read backlog metrics via `QueueProducer.metrics()` or `queue_batch_metrics()`.
 - For `Queue.send`, pass `.None` to inherit the queue delay or `.Some(0)` to override it. Check `SentQueueMessage.inherits_delay` in memory tests. An explicit `msg.retry(0)` also overrides the queue's retry delay.
 - Handle `QueueError.InvalidBatchCount`, `.MessageTooLarge` and `.BatchTooLarge` separately. The producer validates count and known sizes before framing a batch without splitting or partially submitting it.

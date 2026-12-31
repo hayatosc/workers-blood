@@ -1,5 +1,35 @@
 namespace workers
 
+@budget(max_heap_allocs: 2)
+fn consume_and_encode(move batch: RawQueueBatch) -> Vec<u8> {
+    let results = batch.consume { _name, move msg =>
+        if msg.attempts > 1u32 { msg.ack() } else { msg.retry(0u64) }
+    }
+    encode_queue_results(results.view_of())
+}
+
+test "consuming a full queue batch allocates only the results and their WKQ1 frame" {
+    let messages: Vec<RawQueueMessage> = []
+    for i in 0u64..100u64 {
+        messages.push(RawQueueMessage {
+            id: "message-with-a-long-identifier-$i",
+            timestamp_ms: i,
+            attempts: 1u32 + (i % 2u64).to_u32(),
+            body: Vec.filled(1024u64, i.to_u8()),
+        })
+    }
+    let frame = consume_and_encode(RawQueueBatch { queue: "events", messages })
+    let results = decode_queue_results(frame.view_of())?
+    assert results.len() == 100u64
+    for i in 0u64..results.len() {
+        if i % 2u64 == 0u64 {
+            assert results[i] == .Retried { delay_sec: 0u64 }
+        } else {
+            assert results[i] == .Acked
+        }
+    }
+}
+
 test "generated messages retain metadata and consume exactly one disposition" (seed: u64) {
     verify.property(seed: seed ^ 514u64, trials: 160) { mut tape =>
         let .Some(delay) = QueueDelay.check(tape.uint_span(0, QUEUE_MAX_DELAY_SEC)) else { return false }
@@ -309,6 +339,22 @@ test "WKQ1 preserves delivery metadata, message order and binary payloads only i
         let wire = encode_queue_batch(batch)
         let .Ok(decoded) = (try decode_queue_batch(wire.view_of())) else { return false }
         if decoded != batch { return false }
+        let next = 0u64
+        let same = true
+        let results = decoded.consume { queue, move msg =>
+            let raw = batch.messages[next]
+            same = same && queue == batch.queue && msg.id == raw.id && msg.timestamp_ms == raw.timestamp_ms &&
+                msg.attempts == raw.attempts && msg.body == raw.body
+            next += 1u64
+            if msg.attempts == 1u32 { msg.retry(30u64) } else { msg.ack() }
+        }
+        if !same || next != batch.messages.len() || results.len() != next { return false }
+        for i in 0..next {
+            let expected: QueueDisposition = if batch.messages[i].attempts == 1u32 {
+                .Retried { delay_sec: 30u64 }
+            } else { .Acked }
+            if results[i] != expected { return false }
+        }
         let cut = t.pick(wire.len())
         if (try decode_queue_batch(wire.view_of()[0..cut])).is_ok() { return false }
         wire.push(0u8)

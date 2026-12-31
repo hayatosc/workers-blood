@@ -18,7 +18,8 @@ pub fn dispatch_queue(
         fail_event("invalid queue batch: $err")
         return
     } }
-    dispatch_queue_batch(batch, handler)
+    let results = batch.consume(handler)
+    Host.write_queue_result(workers.encode_queue_results(results.view_of()))
 }
 
 /// Use after inspecting the batch metadata to choose between whole-batch and
@@ -27,7 +28,7 @@ pub fn dispatch_queue_batch(
     batch: workers.RawQueueBatch,
     handler: (str, move workers.QueueMessage<Vec<u8>>) -> workers.QueueDisposition from { handler }
 ) needs { Host } {
-    let results: Vec<workers.QueueDisposition> = []
+    let results = Vec.with_capacity<workers.QueueDisposition>(batch.messages.len())
     for raw in batch.messages {
         let msg = workers.QueueMessage.with_meta<Vec<u8>>(raw.id, raw.timestamp_ms, raw.attempts, raw.body.clone())
         results.push(handler(batch.queue, move msg))
