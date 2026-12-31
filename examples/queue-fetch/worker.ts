@@ -2,6 +2,7 @@ import { DurableObject, exports } from 'cloudflare:workers'
 import {
   createDurableObjectAlarm,
   createDurableObjectFetch,
+  createDurableObjectWebSocket,
   type DurableAlarmInfoLike,
   createWorker,
   type ExecutionContextLike,
@@ -10,11 +11,29 @@ import {
 import mod from './dist/app.wasm'
 
 const fetchJob = createDurableObjectFetch(mod)
+const jobSockets = createDurableObjectWebSocket(mod)
 const alarmJob = createDurableObjectAlarm(mod)
 
 export class JobObject extends DurableObject<WorkerEnv> {
   describe(job: { task: string }) {
     return { id: this.ctx.id.toString(), task: job.task }
+  }
+
+  webSocketMessage(socket: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    return jobSockets.message(socket, message, this.env, this.ctx)
+  }
+
+  webSocketClose(
+    socket: WebSocket,
+    code: number,
+    reason: string,
+    wasClean: boolean,
+  ): Promise<void> {
+    return jobSockets.close(socket, code, reason, wasClean, this.env, this.ctx)
+  }
+
+  webSocketError(socket: WebSocket): Promise<void> {
+    return jobSockets.error(socket, this.env, this.ctx)
   }
 
   alarm(info?: DurableAlarmInfoLike): Promise<void> {

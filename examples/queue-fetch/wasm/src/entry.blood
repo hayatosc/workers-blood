@@ -8,14 +8,93 @@ pub fn wb_handle_fetch(req_bytes: [u8]) {
         workers.host.ExecutionContextHost,
         workers.host.QueueHost,
     } {
-        workers.host.dispatch_fetch(req_bytes, queue_fetch.handle_with_batch)
+        workers.host.dispatch_stream(req_bytes) { req, move token =>
+            if req.path == "/job/ws" {
+                forward_job_socket(req, move token)
+                return
+            }
+            workers.host.finish_fetch(move token, queue_fetch.handle_with_batch(req))
+        }
+    }
+}
+
+fn forward_job_socket(req: workers.Request, move token: workers.host.ResponseToken) needs { workers.host.Host } {
+    let .Ok(names) = (try req.query_params_decoded("name")) else {
+        workers.host.finish_fetch(move token, workers.Response.bad_request("invalid job name"))
+        return
+    }
+    if names.len() != 1 || names[0].is_empty() {
+        workers.host.finish_fetch(move token, workers.Response.bad_request("expected one job name"))
+        return
+    }
+    let stub = workers.host.DurableObjectStub.get_by_name("JOB_OBJECT", names[0]) catch { e => {
+        workers.host.finish_fetch(move token, workers.Response.text(502u16, "job unavailable: $e"))
+        return
+    } }
+    stub.forward_websocket(move token)
+}
+
+fn open_job_socket(req: workers.Request, move token: workers.host.ResponseToken) needs { workers.host.Host } {
+    let .Ok(tags) = (try req.query_params_decoded("tag")) else {
+        workers.host.finish_fetch(move token, workers.Response.bad_request("invalid tag"))
+        return
+    }
+    let .Ok(protocol) = (try req.query_param_decoded("protocol")) else {
+        workers.host.finish_fetch(move token, workers.Response.bad_request("invalid protocol"))
+        return
+    }
+    workers.host.upgrade_hibernating_websocket<u64>(move token, 0u64, tags, protocol)
+}
+
+@derive(std.Json)
+struct JobMessage {
+    sequence: u64
+    object_id: str
+    tags: Vec<str>
+    text: str
+}
+
+fn handle_job_socket(event: workers.host.WebSocketEvent) needs { workers.host.Host } fails { workers.host.CallError } {
+    match event {
+        .Text { text } if text == "bye" => {
+            let .Some(code) = workers.host.WebSocketCloseCode.check(4000u16) else { fail .Failed }
+            workers.host.websocket_close(code, "done")?
+        }
+        .Text { text } => {
+            let sequence = workers.host.websocket_state<u64>()? + 1u64
+            let reply = JobMessage {
+                sequence,
+                object_id: workers.host.durable_object_id()?,
+                tags: workers.host.websocket_tags()?,
+                text: text.clone(),
+            }
+            workers.host.set_websocket_state(sequence)?
+            workers.host.websocket_send_text(std.json.encode(reply))?
+        }
+        .Binary { data } => workers.host.websocket_send_bytes(data)?,
+        .Close { .. } | .Error => (),
+    }
+}
+
+@export("wb_handle_websocket")
+pub fn wb_handle_websocket(bytes: [u8]) {
+    provide { workers.host.Host } {
+        workers.host.dispatch_websocket(bytes) { event =>
+            handle_job_socket(event) catch { e => workers.host.fail_event("job socket failed: $e") }
+        }
     }
 }
 
 @export("wb_handle_durable")
 pub fn wb_handle_durable(req_bytes: [u8]) {
     provide { workers.host.Host, workers.host.DurableStorageHost, workers.host.DurableAlarmHost } {
-        workers.host.dispatch_fetch(req_bytes, queue_fetch.handle_job_object)
+        workers.host.dispatch_stream(req_bytes) { req, move token =>
+            if req.path == "/job/ws" {
+                open_job_socket(req, move token)
+                return
+            }
+            workers.host.finish_fetch(move token, queue_fetch.handle_job_object(req))
+        }
     }
 }
 

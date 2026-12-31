@@ -2,6 +2,7 @@ import {
   createExecutionContext,
   createMessageBatch,
   getQueueResult,
+  evictDurableObject,
   runDurableObjectAlarm,
   waitOnExecutionContext,
 } from 'cloudflare:test'
@@ -820,5 +821,140 @@ describe('typed queue calls through JSPI', () => {
     expect(retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 15 })
     expect(result.retryBatch.retry).toBe(true)
     expect(result.retryMessages).toEqual([])
+  })
+})
+
+async function openJobSocket(name: string, query: string) {
+  const response = await exports.default.fetch(
+    'https://app/job/ws?name=' + encodeURIComponent(name) + '&' + query,
+    {
+      headers: { upgrade: 'websocket', 'sec-websocket-protocol': 'jobs.v1, echo' },
+    },
+  )
+  const socket = response.webSocket
+  if (!socket) throw new Error(`No WebSocket (${response.status}): ${await response.text()}`)
+  socket.binaryType = 'arraybuffer'
+  socket.accept()
+  return { socket, protocol: response.headers.get('sec-websocket-protocol') }
+}
+
+async function exchange(
+  socket: WebSocket,
+  data: string | Uint8Array<ArrayBuffer>,
+): Promise<unknown> {
+  const reply = Promise.withResolvers<unknown>()
+  const message = (event: MessageEvent<unknown>) => reply.resolve(event.data)
+  const closed = (event: CloseEvent) =>
+    reply.reject(new Error(`Closed: ${event.code} ${event.reason}`))
+  socket.addEventListener('message', message)
+  socket.addEventListener('close', closed)
+  try {
+    socket.send(data)
+    const raw = await reply.promise
+    return typeof raw === 'string' ? JSON.parse(raw) : raw
+  } finally {
+    socket.removeEventListener('message', message)
+    socket.removeEventListener('close', closed)
+  }
+}
+
+describe('hibernating JobObject WebSockets', () => {
+  it('requires exactly one job name and a WebSocket upgrade on the public route', async () => {
+    const url = 'https://app/job/ws?'
+    const headers = { upgrade: 'websocket' }
+    const responses = await Promise.all([
+      exports.default.fetch(url + 'name=a'),
+      exports.default.fetch(url, { headers }),
+      exports.default.fetch(url + 'name=a&name=b', { headers }),
+      exports.default.fetch(url + 'name=%ZZ', { headers }),
+      exports.default.fetch(url + 'name=a&protocol=other', { headers }),
+    ])
+    expect(responses.map((r) => r.status)).toEqual([400, 400, 400, 400, 400])
+    expect(await responses[4].text()).toBe('invalid WebSocket upgrade')
+  })
+
+  it('restores per-connection counters and tags after an actual object eviction', async () => {
+    const name = 'room'
+    const id = exports.JobObject.idFromName(name).toString()
+    const stub = exports.JobObject.getByName(name)
+    const a = await openJobSocket(name, 'protocol=jobs.v1&tag=%E8%8C%B6&tag=%E8%8C%B6')
+    const b = await openJobSocket(name, '')
+    try {
+      expect(a.protocol).toBe('jobs.v1')
+      expect(b.protocol).toBeNull()
+      const left = { object_id: id, tags: ['茶'] }
+      const right = { object_id: id, tags: [] }
+      expect(await exchange(a.socket, 'first')).toEqual({ ...left, sequence: 1, text: 'first' })
+      expect(await exchange(b.socket, 'other')).toEqual({ ...right, sequence: 1, text: 'other' })
+      expect(await exchange(a.socket, '次')).toEqual({ ...left, sequence: 2, text: '次' })
+      await evictDurableObject(stub)
+      expect(await exchange(b.socket, '')).toEqual({ ...right, sequence: 2, text: '' })
+      const binary = new Uint8Array(8192).fill(255)
+      expect(await exchange(a.socket, binary)).toEqual(binary.buffer)
+      expect(await exchange(a.socket, '\uFEFFok')).toEqual({
+        ...left,
+        sequence: 3,
+        text: '\uFEFFok',
+      })
+      const closed = Promise.withResolvers<CloseEvent>()
+      a.socket.addEventListener('close', (event) => closed.resolve(event), { once: true })
+      a.socket.send('bye')
+      await expect(closed.promise).resolves.toMatchObject({ code: 4000, reason: 'done' })
+    } finally {
+      a.socket.close()
+      b.socket.close()
+    }
+  })
+
+  it('preserves the order of consecutive messages through the Worker and object', async () => {
+    const { socket } = await openJobSocket('burst', 'tag=news')
+    const id = exports.JobObject.idFromName('burst').toString()
+    const closed = Promise.withResolvers<CloseEvent>()
+    const received: unknown[] = []
+    socket.addEventListener('message', (event: MessageEvent<unknown>) => {
+      if (typeof event.data === 'string') received.push(JSON.parse(event.data))
+    })
+    socket.addEventListener('close', (event) => closed.resolve(event), { once: true })
+    const messages = Array.from({ length: 32 }, (_, i) => String(i))
+    try {
+      for (const text of messages) socket.send(text)
+      socket.send('bye')
+      await expect(closed.promise).resolves.toMatchObject({ code: 4000, reason: 'done' })
+      expect(received).toEqual(
+        messages.map((text, i) => ({ text, tags: ['news'], object_id: id, sequence: i + 1 })),
+      )
+    } finally {
+      socket.close()
+    }
+  })
+
+  it('accepts ten distinct tags and 256 UTF-8 bytes per tag', async () => {
+    const tags = Array.from({ length: 9 }, (_, i) => 'room-' + String(i))
+    tags.push('é'.repeat(128))
+    const { socket } = await openJobSocket(
+      'limits',
+      [...tags, tags[0]].map((tag) => 'tag=' + encodeURIComponent(tag)).join('&'),
+    )
+    try {
+      const reply = await exchange(socket, 'limits')
+      expect(reply).toHaveProperty('tags.length', 10)
+      expect(reply).toHaveProperty('tags', expect.arrayContaining(tags))
+    } finally {
+      socket.close()
+    }
+  })
+
+  it.each([
+    'tag=%zz',
+    'protocol=unsupported',
+    'tag=' + 'é'.repeat(128) + '!',
+    Array.from({ length: 11 }, (_, i) => 'tag=' + String(i)).join('&'),
+  ])('rejects an invalid upgrade %s', async (query) => {
+    const response = await exports.JobObject.getByName('invalid').fetch(
+      'https://job/job/ws?' + query,
+      { headers: { upgrade: 'websocket' } },
+    )
+    expect(response.status).toBe(400)
+    expect(response.webSocket).toBeFalsy()
   })
 })
