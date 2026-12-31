@@ -142,7 +142,12 @@ describe('R2Bucket host calls', () => {
     const bucket = {
       head: vi.fn<(key: string) => Promise<typeof object | null>>(),
       get: vi.fn<
-        (key: string) => Promise<(typeof object & { body: ReadableStream<Uint8Array> }) | null>
+        (
+          key: string,
+          options?: unknown,
+        ) => Promise<
+          (typeof object & { body?: ReadableStream<Uint8Array>; range?: unknown }) | null
+        >
       >(),
       put: vi.fn<(key: string, body: Uint8Array, options: unknown) => Promise<typeof object>>(),
       list: vi.fn<(options: unknown) => Promise<unknown>>(),
@@ -197,6 +202,79 @@ describe('R2Bucket host calls', () => {
     expect(await ctx.streams.run('stream.read', 1)).toEqual(new Uint8Array([3, 4, 5]))
     expect(await ctx.streams.run('stream.read', 1)).toHaveLength(0)
     expect(await ctx.streams.run('stream.used', 1)).toEqual(json(true))
+  })
+
+  it('forwards typed ranges and dates, preserving returned offsets separately from object size', async () => {
+    const { bucket, call, ctx } = fixture()
+    const body = new ReadableStream<Uint8Array>()
+    const range = { offset: 3, length: 2 }
+    bucket.get.mockResolvedValueOnce({ ...object, range, body })
+    const onlyIf = {
+      etagMatches: 'abc',
+      uploadedBefore: new Date(1700000001000),
+      uploadedAfter: new Date(0),
+    }
+    const options = {
+      range: { suffix: 2 },
+      only_if: { etag_matches: 'abc', uploaded_before_ms: 1700000001000, uploaded_after_ms: 0 },
+    }
+    expect(await call('r2.get', options)).toEqual(json({ metadata, body: { id: 1 }, range }))
+    expect(bucket.get).toHaveBeenCalledWith(object.key, { range: options.range, onlyIf })
+    expect(ctx.streams.take(1)).toBe(body)
+    expect(body.locked).toBe(false)
+    bucket.get.mockResolvedValue(null)
+    await Promise.all(
+      [{ offset: 0 }, { offset: 4294967297, length: 2 }, { length: 3 }].map(async (request) => {
+        expect(await call('r2.get', { range: request })).toEqual(json(null))
+        expect(bucket.get).toHaveBeenCalledWith(object.key, { range: request })
+      }),
+    )
+  })
+
+  it('only registers streams for bodyful conditional hits', async () => {
+    const { bucket, call, ctx } = fixture()
+    const options = { only_if: { etag_does_not_match: 'abc' } }
+    bucket.get
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(object)
+      .mockResolvedValueOnce(object)
+    expect(await call('r2.get', options)).toEqual(json(null))
+    expect(await call('r2.get', options)).toEqual(json({ metadata, body: null, range: null }))
+    expect(bucket.get).toHaveBeenCalledWith(object.key, { onlyIf: { etagDoesNotMatch: 'abc' } })
+    await expect(call('r2.get', {})).rejects.toThrow('Invalid R2 body')
+    expect(() => ctx.streams.take(1)).toThrow('Unknown stream')
+  })
+
+  it('rejects unsafe ranges before calling R2 and only maps the documented range error', async () => {
+    const { bucket, call } = fixture()
+    await Promise.all(
+      [
+        {},
+        { suffix: 0 },
+        { offset: 0, suffix: 2 },
+        { length: -1 },
+        { offset: 1.5 },
+        { offset: 2 ** 53 },
+      ].map(async (range) => {
+        expect(await call('r2.get', { range })).toEqual(json('invalid_range'))
+      }),
+    )
+    await expect(call('r2.get', { only_if: { uploaded_after_ms: 8.65e15 } })).rejects.toThrow(
+      'Invalid R2 date',
+    )
+    expect(bucket.get).not.toHaveBeenCalled()
+    bucket.get
+      .mockRejectedValueOnce(new Error('out of bounds (10039)'))
+      .mockRejectedValueOnce(new Error('other (10039) error'))
+    const options = { range: { offset: 6 } }
+    expect(await call('r2.get', options)).toEqual(json('invalid_range'))
+    await expect(call('r2.get', options)).rejects.toThrow('other (10039) error')
+    bucket.get.mockResolvedValueOnce({
+      ...object,
+      body: new ReadableStream(),
+      range: { offset: 3, length: 3 },
+    })
+    await expect(call('r2.get', options)).rejects.toThrow('Invalid R2 returned range')
   })
 
   it('requests metadata in listings and preserves prefixes and opaque cursors', async () => {

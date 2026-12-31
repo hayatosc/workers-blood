@@ -461,7 +461,9 @@ function isBucketMethod(value: unknown): value is (...args: unknown[]) => Promis
   return typeof value === 'function'
 }
 
-function isObjectBody(value: unknown): value is { body: ReadableStream<Uint8Array> } {
+function isObjectBody(
+  value: unknown,
+): value is { body: ReadableStream<Uint8Array>; range?: unknown } {
   return isRecord(value) && value.body instanceof ReadableStream
 }
 
@@ -527,6 +529,69 @@ function objectMetadata(value: unknown) {
   }
 }
 
+function r2Date(value: unknown) {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || Math.abs(value) > 8.64e15) {
+    throw new TypeError('Invalid R2 date')
+  }
+  return new Date(value)
+}
+
+function conditional(value: unknown) {
+  if (!isRecord(value)) throw new TypeError('Invalid R2 condition')
+  const etagMatches = optionalString(value.etag_matches)
+  const etagDoesNotMatch = optionalString(value.etag_does_not_match)
+  const before = value.uploaded_before_ms
+  const after = value.uploaded_after_ms
+  return {
+    ...(etagMatches !== null && { etagMatches }),
+    ...(etagDoesNotMatch !== null && { etagDoesNotMatch }),
+    ...(before !== null && before !== undefined && { uploadedBefore: r2Date(before) }),
+    ...(after !== null && after !== undefined && { uploadedAfter: r2Date(after) }),
+  }
+}
+
+function byteCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+function requestedRange(value: unknown) {
+  if (!isRecord(value)) return null
+  const { offset = null, length = null, suffix = null, header = null } = value
+  if (header !== null) {
+    if (typeof header !== 'string' || offset !== null || length !== null || suffix !== null)
+      return null
+    return new Headers({ range: header })
+  }
+  if (suffix !== null) {
+    if (offset !== null || length !== null || !byteCount(suffix) || !suffix) return null
+    return { suffix }
+  }
+  if (offset !== null && !byteCount(offset)) return null
+  if (length !== null && (!byteCount(length) || !length)) return null
+  if (length === null && offset === null) return null
+  return { ...(offset !== null && { offset }), ...(length !== null && { length }) }
+}
+
+function unsatisfiedRangeHeader(headers: Headers, size: number) {
+  const match = /^bytes=(\d+)-(\d*)$/i.exec(headers.get('range') ?? '')
+  if (!match) return false
+  const start = Number(match[1])
+  return start >= size && (!match[2] || start <= Number(match[2]))
+}
+
+function returnedRange(value: unknown, size: number) {
+  if (value === undefined || value === null) return null
+  if (
+    !isRecord(value) ||
+    !byteCount(value.offset) ||
+    !byteCount(value.length) ||
+    value.length > size - value.offset
+  ) {
+    throw new TypeError('Invalid R2 returned range')
+  }
+  return { offset: value.offset, length: value.length }
+}
+
 function putOptions(options: unknown) {
   if (!isRecord(options) || !isRecord(options.http_metadata))
     throw new TypeError('Invalid R2 put options')
@@ -544,10 +609,7 @@ function putOptions(options: unknown) {
   }
   const expiry = http.cache_expiry_ms
   if (expiry !== null && expiry !== undefined) {
-    if (typeof expiry !== 'number' || !Number.isSafeInteger(expiry) || Math.abs(expiry) > 8.64e15) {
-      throw new TypeError('Invalid R2 cache expiry')
-    }
-    httpMetadata.cacheExpiry = new Date(expiry)
+    httpMetadata.cacheExpiry = r2Date(expiry)
   }
   const md5 = optionalString(options.md5)
   return {
@@ -623,10 +685,39 @@ export async function runR2Call(
     }
     case 'r2.get': {
       if (!isBucketMethod(bucket.get)) throw new TypeError('Invalid R2 bucket')
-      const obj = await bucket.get(key)
+      const options = args.options
+      if (options !== undefined && !isRecord(options)) throw new TypeError('Invalid R2 get options')
+      const onlyIf =
+        options?.only_if === undefined || options.only_if === null
+          ? undefined
+          : conditional(options.only_if)
+      const range =
+        options?.range === undefined || options.range === null
+          ? undefined
+          : requestedRange(options.range)
+      if (range === null) return json('invalid_range')
+      let obj: unknown
+      try {
+        obj =
+          options === undefined
+            ? await bucket.get(key)
+            : await bucket.get(key, { ...(onlyIf && { onlyIf }), ...(range && { range }) })
+      } catch (error) {
+        if (range && error instanceof Error && error.message.endsWith('(10039)'))
+          return json('invalid_range')
+        throw error
+      }
       if (obj === null) return json(null)
+      const metadata = objectMetadata(obj)
+      if (onlyIf && isRecord(obj) && obj.body === undefined)
+        return json({ metadata, body: null, range: null })
       if (!isObjectBody(obj)) throw new TypeError('Invalid R2 body')
-      return json({ metadata: objectMetadata(obj), body: ctx.streams.add(obj.body) })
+      const actual = returnedRange(obj.range, metadata.size)
+      if (range instanceof Headers && unsatisfiedRangeHeader(range, metadata.size)) {
+        await obj.body.cancel()
+        return json('invalid_range')
+      }
+      return json({ metadata, body: ctx.streams.add(obj.body), ...(options && { range: actual }) })
     }
     case 'r2.put': {
       if (!isBucketMethod(bucket.put)) throw new TypeError('Invalid R2 bucket')

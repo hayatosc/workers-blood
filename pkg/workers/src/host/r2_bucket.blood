@@ -113,3 +113,83 @@ pub fn R2Bucket.list(bucket: R2Bucket, options: R2ListOptions = R2ListOptions {}
     let args = R2ListArgs { binding: bucket.binding.clone(), options: options.clone() }
     call_json<R2Objects>("r2.list", std.json.encode(args), [])?
 }
+
+@derive(std.Json, Eq)
+pub struct R2Range {
+    priv offset: Option<u64> = .None
+    priv length: Option<u64> = .None
+    priv suffix: Option<u64> = .None
+    priv header: Option<str> = .None
+}
+
+pub fn R2Range.from_offset(offset: u64, length: Option<u64> = .None) -> R2Range {
+    R2Range { offset: .Some(offset), length }
+}
+
+pub fn R2Range.prefix(length: u64) -> R2Range {
+    R2Range { length: .Some(length) }
+}
+
+pub fn R2Range.suffix(length: u64) -> R2Range {
+    R2Range { suffix: .Some(length) }
+}
+
+pub fn R2Range.from_header(value: str) -> R2Range {
+    R2Range { header: .Some(value.clone()) }
+}
+
+@derive(std.Json, Eq)
+pub struct R2Conditional {
+    pub etag_matches: Option<str> = .None
+    pub etag_does_not_match: Option<str> = .None
+    pub uploaded_before_ms: Option<i64> = .None
+    pub uploaded_after_ms: Option<i64> = .None
+}
+
+@derive(std.Json, Eq)
+pub struct R2GetOptions {
+    pub range: Option<R2Range> = .None
+    pub only_if: Option<R2Conditional> = .None
+}
+
+@derive(std.Json, Eq, Copy)
+pub struct R2ReturnedRange {
+    pub offset: u64
+    pub length: u64
+}
+
+pub enum R2GetResult {
+    NotFound
+    PreconditionFailed { metadata: R2Metadata }
+    Found { object: R2ObjectBody, range: Option<R2ReturnedRange> }
+}
+
+pub struct R2InvalidRange {}
+
+@derive(std.Json)
+struct R2GetArgs {
+    binding: str
+    key: str
+    options: R2GetOptions
+}
+
+@derive(std.Json)
+struct R2GetReply {
+    metadata: R2Metadata
+    body: Option<BodyStream>
+    range: Option<R2ReturnedRange>
+}
+
+fn decode_r2_get(bytes: Vec<u8>) -> R2GetResult fails { CallError, R2InvalidRange } {
+    let text = std.text.from_utf8(bytes) catch { _ => fail .BadWire }
+    if text == "\"invalid_range\"" { fail R2InvalidRange {} }
+    let reply = std.json.decode<Option<R2GetReply>>(text) catch { _ => fail .BadWire }
+    let .Some(hit) = reply else { return .NotFound }
+    let .Some(body) = hit.body else { return .PreconditionFailed { metadata: hit.metadata } }
+    .Found { object: R2ObjectBody { metadata: hit.metadata, body }, range: hit.range }
+}
+
+pub fn R2Bucket.get_with_options(bucket: R2Bucket, key: workers.R2Key, options: R2GetOptions) -> R2GetResult needs { Host } fails { CallError, R2InvalidRange } {
+    let args = R2GetArgs { binding: bucket.binding.clone(), key: key.as_str(), options: options.clone() }
+    decode_r2_get(call("r2.get", std.json.encode(args), [])?)?
+}

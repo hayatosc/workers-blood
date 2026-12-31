@@ -92,3 +92,68 @@ test "R2Objects JSON preserves every metadata field and rejects truncated pages"
         (try std.json.decode<R2Objects>(broken)).is_err()
     }
 }
+
+test "R2Bucket.get_with_options preserves typed ranges and conditional timestamps" {
+    verify.property(seed: 603, trials: 120) { mut t =>
+        let offset = t.uint_span(0, 5_000_000_000_000)
+        let length = t.uint_span(1, 5_000_000_000_000)
+        let range = match t.pick(5) {
+            0 => R2Range.from_offset(offset),
+            1 => R2Range.from_offset(offset, .Some(length)),
+            2 => R2Range.prefix(length),
+            3 => R2Range.suffix(length),
+            _ => R2Range.from_header("bytes=$offset-"),
+        }
+        let options = R2GetOptions {
+            range: .Some(range),
+            only_if: .Some(R2Conditional {
+                etag_matches: draw_r2_field(mut t),
+                etag_does_not_match: draw_r2_field(mut t),
+                uploaded_before_ms: .Some(t.int_span(0, 4_102_444_800_000)),
+                uploaded_after_ms: .Some(t.int_span(-4_102_444_800_000, 0)),
+            }),
+        }
+        match (try std.json.decode<R2GetOptions>(std.json.encode(options))) {
+            .Ok(decoded) => decoded == options,
+            .Err(_) => false,
+        }
+    }
+}
+
+test "R2Bucket.get_with_options separates bodyless preconditions from lazy ranged bodies" {
+    verify.property(seed: 604, trials: 100) { mut t =>
+        let metadata = draw_r2_metadata(mut t)
+        let offset = t.uint_span(0, metadata.size)
+        let range = R2ReturnedRange { offset, length: metadata.size - offset }
+        let body = BodyStream { id: 12u32 }
+        let ok = t.bool()
+        let reply = R2GetReply {
+            metadata: metadata.clone(),
+            body: if ok { .Some(body) } else { .None },
+            range: if ok { .Some(range) } else { .None },
+        }
+        let result = decode_r2_get(std.bytes.of_str(std.json.encode(reply))) catch { _ => return false }
+        match result {
+            .NotFound => false,
+            .PreconditionFailed { metadata: head } => !ok && head == metadata,
+            .Found { object, range: returned } => ok && object.metadata == metadata && object.body == body && returned == .Some(range),
+        }
+    }
+}
+
+test "R2Bucket.get_with_options distinguishes misses and invalid range" {
+    let .NotFound = decode_r2_get(std.bytes.of_str("null"))? else { assert false }
+    let _ = decode_r2_get(std.bytes.of_str("\"invalid_range\"")) catch {
+        R2InvalidRange {} => return,
+        e => fail e,
+    }
+    assert false
+}
+
+test "R2Bucket.get_with_options rejects malformed metadata" {
+    let _ = decode_r2_get(std.bytes.of_str(r#"{"metadata":{},"body":null,"range":null}"#)) catch {
+        CallError.BadWire => return,
+        e => fail e,
+    }
+    assert false
+}

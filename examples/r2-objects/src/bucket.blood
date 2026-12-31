@@ -10,6 +10,14 @@ pub fn handle_with_bucket(req: workers.Request) -> workers.Response needs { work
     }
 }
 
+fn etag_value(header: Option<str>) -> Option<str> {
+    let .Some(value) = header else { return .None }
+    if value.len() >= 2 && value.starts_with("\"") && value.ends_with("\"") {
+        return .Some(value[1..value.len() - 1].clone())
+    }
+    .Some(value.clone())
+}
+
 fn bucket_request(req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError } {
     let bucket = workers.host.R2Bucket.open("BUCKET")?
     if req.path == "/bucket" {
@@ -55,9 +63,36 @@ fn bucket_request(req: workers.Request) -> workers.Response needs { workers.host
                 .None => workers.Response.not_found("object not found"),
             }
         }
-        let obj = match bucket.get(key)? {
-            .Some(value) => value,
-            .None => return workers.Response.not_found("object not found"),
+        let range: Option<workers.host.R2Range> = match req.header("range") {
+            .Some(value) => if req.header("if-range").is_some() { .None } else { .Some(workers.host.R2Range.from_header(value)) },
+            .None => .None,
+        }
+        let matched = etag_value(req.header("if-match"))
+        let excluded = etag_value(req.header("if-none-match"))
+        let options = workers.host.R2GetOptions {
+            range,
+            only_if: if matched.is_some() || excluded.is_some() {
+                .Some(workers.host.R2Conditional { etag_matches: matched, etag_does_not_match: excluded })
+            } else { .None },
+        }
+        let result = bucket.get_with_options(key, options) catch {
+            workers.host.R2InvalidRange {} => {
+                let .Some(head) = bucket.head(key)? else { return workers.Response.not_found("object not found") }
+                let size = head.size
+                let resp = workers.Response.text(416, "range not satisfiable")
+                return workers.Response.with_header(move resp, "content-range", "bytes */$size")
+            }
+            e => fail e,
+        }
+        let (obj, returned) = match result {
+            .NotFound => return workers.Response.not_found("object not found"),
+            .PreconditionFailed { metadata } => {
+                let headers = workers.Headers.new()
+                headers.set("etag", metadata.http_etag)
+                if req.header("if-none-match").is_some() { return workers.Response.new(304, headers, []) }
+                return workers.Response.new(412, headers, [])
+            }
+            .Found { object, range } => (object, range),
         }
         let before = obj.body_used()?
         let bytes = obj.body.collect(1024u64 * 1024u64) catch {
@@ -69,6 +104,19 @@ fn bucket_request(req: workers.Request) -> workers.Response needs { workers.host
         headers.set("etag", obj.metadata.http_etag)
         headers.set("x-body-used", "$before,$after")
         headers.set("content-type", obj.metadata.http_metadata.content_type.unwrap_or("application/octet-stream"))
+        headers.set("accept-ranges", "bytes")
+        match returned {
+            .Some(slice) => {
+                let size = obj.metadata.size
+                if slice.length > 0 && slice.length < size {
+                    let start = slice.offset
+                    let end = start + slice.length - 1
+                    headers.set("content-range", "bytes $start-$end/$size")
+                    return workers.Response.new(206, headers, move bytes)
+                }
+            }
+            .None => (),
+        }
         return workers.Response.new(workers.status_ok(), headers, move bytes)
     }
     if req.method == .Delete {

@@ -104,6 +104,10 @@ describe('r2-objects Worker on real Cloudflare R2 (Vitest workerd)', () => {
     const large = new Uint8Array(1024 * 1024 + 1)
     expect((await call(nested, { method: 'PUT', body: large })).status).toBe(200)
     expect((await call(nested)).status).toBe(413)
+    const preview = await call(nested, { headers: { range: 'bytes=-4' } })
+    expect(preview.status).toBe(206)
+    expect(preview.headers.get('content-range')).toBe('bytes 1048573-1048576/1048577')
+    expect(new Uint8Array(await preview.arrayBuffer())).toEqual(large.slice(-4))
     const page = await call('/bucket?prefix=notes/&delimiter=/')
     expect(await page.json()).toEqual({
       objects: [metadata],
@@ -114,6 +118,56 @@ describe('r2-objects Worker on real Cloudflare R2 (Vitest workerd)', () => {
     expect((await call(path, { method: 'DELETE' })).status).toBe(204)
     expect(await env.BUCKET.head('notes/a.txt')).toBeNull()
     expect((await call(nested, { method: 'DELETE' })).status).toBe(204)
+  })
+
+  it('streams the returned byte range and distinguishes conditional misses from failed conditions', async () => {
+    const path = '/bucket/ranges.txt'
+    const get = (headers: Record<string, string>) => call(path, { headers })
+    expect((await get({ 'if-match': '"old"' })).status).toBe(404)
+    const stored = await call(path, {
+      method: 'PUT',
+      body: '0123456789',
+      headers: { 'content-type': 'text/plain' },
+    })
+    expect(stored.status).toBe(200)
+    const etag = (await get({})).headers.get('etag')
+    if (!etag) throw new Error('missing etag')
+    const partial = await get({ range: 'bytes=2-5', 'if-match': etag })
+    expect(partial.status).toBe(206)
+    expect(partial.headers.get('etag')).toBe(etag)
+    expect(partial.headers.get('accept-ranges')).toBe('bytes')
+    expect(partial.headers.get('content-range')).toBe('bytes 2-5/10')
+    expect(partial.headers.get('x-body-used')).toBe('false,true')
+    expect(await partial.text()).toBe('2345')
+    await Promise.all(
+      ['bytes=7-', 'bytes=-3', 'bytes=7-99'].map(async (range) => {
+        const suffix = await get({ range })
+        expect(suffix.status).toBe(206)
+        expect(suffix.headers.get('content-range')).toBe('bytes 7-9/10')
+        expect(await suffix.text()).toBe('789')
+      }),
+    )
+    await Promise.all(
+      ['bytes=0-99', 'garbage', 'bytes=0-1,3-4'].map(async (range) => {
+        const full = await get({ range })
+        expect(full.status).toBe(200)
+        expect(full.headers.has('content-range')).toBe(false)
+        expect(await full.text()).toBe('0123456789')
+      }),
+    )
+    expect((await get({ range: 'bytes=2-4', 'if-range': etag })).status).toBe(200)
+    const invalid = await get({ range: 'bytes=10-' })
+    expect(invalid.status).toBe(416)
+    expect(invalid.headers.get('content-range')).toBe('bytes */10')
+    expect((await get({ range: 'bytes=10-15' })).status).toBe(416)
+    const stale = await get({ 'if-match': '"old"' })
+    expect(stale.status).toBe(412)
+    expect(stale.headers.get('etag')).toBe(etag)
+    const cached = await get({ 'if-none-match': etag })
+    expect(cached.status).toBe(304)
+    expect(cached.headers.get('etag')).toBe(etag)
+    expect(cached.headers.has('x-body-used')).toBe(false)
+    expect(await cached.text()).toBe('')
   })
 
   it('completes and aborts linear R2Multipart uploads on real R2', async () => {
