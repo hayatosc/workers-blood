@@ -133,6 +133,20 @@ describe('WKB1 ABI contract', () => {
     expect(decodeResponse(buildResponseBytes(304, [], new Uint8Array([1]))).body).toBeNull()
   })
 
+  it('preserves individual Set-Cookie fields including commas in expiry dates', async () => {
+    const values = ['a=1; Expires=Wed, 21 Oct 2037 07:28:00 GMT', 'b=2; Path=/']
+    const headers = new Headers()
+    for (const value of values) headers.append('Set-Cookie', value)
+    const frame = await encodeResponse(new Response(null, { headers }))
+    expect(frame).toEqual(
+      buildResponseBytes(
+        200,
+        values.map((value) => ['set-cookie', value]),
+      ),
+    )
+    expect(decodeResponse(frame).headers.getSetCookie()).toEqual(values)
+  })
+
   it.each([undefined, 7])('preserves status text with stream id %s', async (id) => {
     const bytes = await encodeResponse(created('Added'), id)
     expect(bytes[4]).toBe(ABI_KIND_RESPONSE_TEXT)

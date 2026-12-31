@@ -111,16 +111,15 @@ fn write_bytes(mut buf: std.bytes.Bytes, bytes: [u8]) {
 }
 
 fn write_str(mut buf: std.bytes.Bytes, s: str) {
-    let b = std.bytes.of_str(s)
-    write_bytes(mut buf, b.view_of())
+    buf.push_u32_le(s.len().to_u32())
+    buf.push_str(s)
 }
 
 fn write_headers(mut buf: std.bytes.Bytes, headers: Headers) {
-    let list = headers.entries()
-    buf.push_u32_le(list.len().to_u32())
-    for pair in list {
-        write_str(mut buf, pair.0)
-        write_str(mut buf, pair.1)
+    buf.push_u32_le(headers.len().to_u32())
+    headers.for_each { name, value =>
+        write_str(mut buf, name)
+        write_str(mut buf, value)
     }
 }
 

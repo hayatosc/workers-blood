@@ -205,13 +205,19 @@ pub fn Headers.get_all(h: Headers, name: str) -> Vec<str> {
     }
 }
 
-pub fn Headers.entries(h: Headers) -> Vec<(str, str)> {
-    let out: Vec<(str, str)> = []
-    h.items.for_each { k, vals =>
-        for v in vals {
-            out.push((k.clone(), v.clone()))
+pub fn Headers.for_each(h: Headers, f: |str, str| -> () fails E) fails E {
+    let keys = h.items.keys_view()
+    let values = h.items.values_view()
+    for i in 0..keys.len() {
+        for value in values[i] {
+            f(keys[i], value)?
         }
     }
+}
+
+pub fn Headers.entries(h: Headers) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    h.for_each { k, v => out.push((k.clone(), v.clone())) }
     out
 }
 

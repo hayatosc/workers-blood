@@ -1,7 +1,38 @@
 namespace workers
 
-test "abi request round-trips under property testing" {
-    verify.property(seed: 101, trials: 120) { mut t =>
+@budget(max_heap_allocs: 0)
+fn encode_headers_into_reserved_buffer(mut buf: std.bytes.Bytes, headers: Headers) {
+    write_headers(mut buf, headers)
+}
+
+test "WKB1 writes repeated headers directly into the reserved output buffer" {
+    let headers = Headers.new()
+    let buf = std.bytes.Bytes.new()
+    let value = "session=abc; Expires=Wed, 21 Oct 2037 07:28:00 GMT"
+    for _i in 0..16 { headers.append("Set-Cookie", value) }
+    let size = 4u64 + 16u64 * (8u64 + "set-cookie".len() + value.len())
+    buf.reserve(size)
+    encode_headers_into_reserved_buffer(mut buf, headers)
+    assert buf.len() == size
+}
+
+fn draw_abi_headers(mut t: std.Tape) -> Headers {
+    let headers = Headers.new()
+    let n = t.pick(12)
+    for _i in 0..n {
+        let name = match t.pick(4) {
+            0 => "X-Test",
+            1 => "x-test",
+            2 => "Set-Cookie",
+            _ => "x-other",
+        }
+        headers.append(name, t.ascii(48))
+    }
+    headers
+}
+
+test "abi request round-trips under property testing" (seed: u64) {
+    verify.property(seed: seed ^ 101u64, trials: 120) { mut t =>
         let method = testing.method(mut t)
         let path_suffix = t.ascii(24)
         let path = "/$path_suffix"
@@ -9,37 +40,28 @@ test "abi request round-trips under property testing" {
         let qv = t.ascii(8)
         let query = if qk.is_empty() { "" } else { "?$qk=$qv" }
         let url = "https://example.com$path$query"
-        let headers = Headers.new()
-        let hcount = t.pick(4)
-        for i in 0..hcount {
-            let v = t.ascii(16)
-            headers.append("X-Test-$i", v)
-        }
+        let headers = draw_abi_headers(mut t)
         let body = t.bytes(64)
         let req = Request { method, url: url.clone(), path: path.clone(), query: query.clone(), headers, body: body.clone() }
         let encoded = encode_request(req)
+        let cut = t.pick(encoded.len())
+        if (try decode_request(encoded.view_of()[0..cut])).is_ok() { return false }
         let .Ok(decoded) = (try decode_request(encoded.view_of())) else { return false }
         let ok_method = Method.as_str(decoded.method) == Method.as_str(req.method)
         let ok_fields = decoded.url == url && decoded.path == path && decoded.query == query
         let ok_body = decoded.body == body
-        let ok_hcount = decoded.headers.len() == hcount
-        ok_method && ok_fields && ok_body && ok_hcount
+        ok_method && ok_fields && ok_body && decoded.headers.entries() == req.headers.entries()
     }
 }
 
-test "abi response round-trips under property testing" {
-    verify.property(seed: 202, trials: 120) { mut t =>
+test "abi response round-trips under property testing" (seed: u64) {
+    verify.property(seed: seed ^ 202u64, trials: 120) { mut t =>
         let raw_status = t.uint_span(100, 599).to_u16()
         let status = match StatusCode.check(raw_status) {
             .Some(s) => s,
             .None => return false,
         }
-        let headers = Headers.new()
-        let hcount = t.pick(4)
-        for i in 0..hcount {
-            let v = t.ascii(16)
-            headers.append("X-Resp-$i", v)
-        }
+        let headers = draw_abi_headers(mut t)
         let body = t.bytes(64)
         let resp = Response.new(status, headers, body.clone())
         let text = if t.bool() { t.ascii(40) } else { "" }
@@ -50,7 +72,8 @@ test "abi response round-trips under property testing" {
         let cut = t.pick(encoded.len())
         if (try decode_response(encoded.view_of()[0..cut])).is_ok() { return false }
         let .Ok(decoded) = (try decode_response(encoded.view_of())) else { return false }
-        decoded.status == status && decoded.status_text == text && decoded.body == body && decoded.headers.len() == hcount
+        decoded.status == status && decoded.status_text == text && decoded.body == body
+            && decoded.headers.entries() == headers.entries()
     }
 }
 
