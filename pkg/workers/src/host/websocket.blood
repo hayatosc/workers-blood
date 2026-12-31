@@ -229,6 +229,59 @@ pub fn MemWebSocket.disconnect(mut socket: MemWebSocket) {
     socket.closed = true
 }
 
+@derive(std.Json, Copy, Eq, Show)
+pub struct WebSocketBroadcast {
+    pub sent: u64
+    pub skipped: u64
+    pub failed: u64
+}
+
+pub service WebSocketGroup {
+    fn broadcast_text(text: str, tag: Option<str>) -> WebSocketBroadcast fails { CallError }
+    fn broadcast_bytes(data: Vec<u8>, tag: Option<str>) -> WebSocketBroadcast fails { CallError }
+}
+
+fn validate_broadcast_tag(tag: Option<str>) fails { CallError } {
+    if tag is .Some(name) {
+        if name.len() > WEBSOCKET_MAX_TAG_BYTES { fail .Failed }
+    }
+}
+
+fn broadcast_frames(mut sockets: Vec<MemWebSocket>, tag: Option<str>, build: () -> WebSocketOutput) -> WebSocketBroadcast
+    ensures { out => out.skipped <= sockets.len() && out.sent <= sockets.len() - out.skipped && out.failed == 0u64 } {
+    let sent = 0u64
+    let skipped = 0u64
+    for i in 0..sockets.len() {
+        let .Some(tags) = sockets[i].tags else { continue }
+        if tag is .Some(name) {
+            if !tags.contains(name) { continue }
+        }
+        if sockets[i].closed {
+            skipped = skipped + 1u64
+            continue
+        }
+        sockets[i].sent.push(build())
+        sent = sent + 1u64
+    }
+    WebSocketBroadcast { sent, skipped, failed: 0u64 }
+}
+
+pub layer WebSocketGroup.Memory(sockets: std.sync.Shared<std.sync.Mutex<Vec<MemWebSocket>>>): WebSocketGroup {
+    fn broadcast_text(text: str, tag: Option<str>) -> WebSocketBroadcast fails { CallError } {
+        validate_broadcast_tag(tag)?
+        std.sync.Shared.with_mutex(sockets) { mut peers =>
+            broadcast_frames(mut peers, tag) { => .Text(text.clone()) }
+        }
+    }
+
+    fn broadcast_bytes(data: Vec<u8>, tag: Option<str>) -> WebSocketBroadcast fails { CallError } {
+        validate_broadcast_tag(tag)?
+        std.sync.Shared.with_mutex(sockets) { mut peers =>
+            broadcast_frames(mut peers, tag) { => .Binary(data.clone()) }
+        }
+    }
+}
+
 fn record_frame(socket: std.sync.Shared<std.sync.Mutex<MemWebSocket>>, build: () -> WebSocketOutput) fails { CallError } {
     let sent = std.sync.Shared.with_mutex(socket) { mut s =>
         if s.closed { return false }

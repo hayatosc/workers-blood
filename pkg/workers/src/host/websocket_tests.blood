@@ -119,6 +119,150 @@ test "hibernating WebSocket tags detect character counting and raw count limits"
     ])
 }
 
+@derive(Eq, Show)
+struct BroadcastPeer {
+    tags: Option<Vec<str>>
+    closed: bool
+}
+
+@derive(Eq, Show)
+struct BroadcastPlan {
+    peers: Vec<BroadcastPeer>
+    tag: Option<str>
+    text: str
+    data: Vec<u8>
+}
+
+@derive(Eq, Show)
+struct BroadcastTrace {
+    text: WebSocketBroadcast
+    binary: WebSocketBroadcast
+    frames: Vec<Vec<WebSocketOutput>>
+}
+
+fn draw_broadcast(mut t: std.Tape) -> BroadcastPlan {
+    let names = ["", "tea", "Tea", "茶", "a\0b"]
+    let tag: Option<str> = if t.bool() { .Some(names[t.pick(names.len())].clone()) } else { .None }
+    let peers: Vec<BroadcastPeer> = []
+    for _i in 0..t.pick(12) {
+        let tags: Vec<str> = []
+        for _j in 0..t.pick(7) { tags.push(names[t.pick(names.len())].clone()) }
+        let attached: Option<Vec<str>> = if t.pick(5) == 0 { .None } else { .Some(tags) }
+        peers.push(BroadcastPeer { tags: attached, closed: t.bool() })
+    }
+    BroadcastPlan { peers, tag, text: t.utf8(64), data: t.bytes(64) }
+}
+
+fn actual_broadcast(plan: BroadcastPlan) -> Option<BroadcastTrace> {
+    let sockets: Vec<MemWebSocket> = []
+    for peer in plan.peers {
+        let .Ok(socket) = (try MemWebSocket.new(0u64, peer.tags)) else { return .None }
+        if peer.closed { socket.disconnect() }
+        sockets.push(socket)
+    }
+    let group = std.sync.Shared.new_mutex<Vec<MemWebSocket>>(move sockets)
+    defer std.sync.Shared.release_mutex(move group)
+    provide { WebSocketGroup.Memory(group) } {
+        let .Ok(text) = (try WebSocketGroup.broadcast_text(plan.text, plan.tag)) else { return .None }
+        let .Ok(binary) = (try WebSocketGroup.broadcast_bytes(plan.data, plan.tag)) else { return .None }
+        let frames = std.sync.Shared.with_mutex(group) { mut members =>
+            let queues: Vec<Vec<WebSocketOutput>> = []
+            for i in 0..members.len() { queues.push(members[i].drain()) }
+            queues
+        }
+        .Some(BroadcastTrace { text, binary, frames })
+    }
+}
+
+fn expected_broadcast(plan: BroadcastPlan) -> Option<BroadcastTrace> {
+    let frames: Vec<Vec<WebSocketOutput>> = []
+    let selected = 0u64
+    let sent = 0u64
+    for peer in plan.peers {
+        let matches = false
+        if peer.tags is .Some(tags) {
+            matches = plan.tag.is_none()
+            for name in tags {
+                if plan.tag == .Some(name.clone()) { matches = true }
+            }
+        }
+        if matches { selected = selected + 1u64 }
+        if matches && !peer.closed {
+            sent = sent + 1u64
+            frames.push([.Text(plan.text.clone()), .Binary(plan.data.clone())])
+        } else {
+            frames.push([])
+        }
+    }
+    let report = WebSocketBroadcast { sent, skipped: selected - sent, failed: 0u64 }
+    .Some(BroadcastTrace { text: report, binary: report, frames })
+}
+
+test "WebSocket broadcasts reach each selected open peer once in frame order" (seed: u64) {
+    verify.compare<BroadcastPlan, Option<BroadcastTrace>>(
+        .{ name: "broadcast", seed: seed ^ 815u64, trials: 120 },
+        draw_broadcast, actual_broadcast, expected_broadcast,
+    )
+}
+
+test "WebSocket broadcast checks detect tag, lifecycle and membership mutations" {
+    let unfiltered = verify.check_compare<BroadcastPlan, Option<BroadcastTrace>>(
+        .{ name: "broadcast_all", seed: 815, trials: 120 }, draw_broadcast,
+        { plan =>
+            let changed = plan.clone()
+            changed.tag = .None
+            actual_broadcast(changed)
+        }, expected_broadcast,
+    )
+    let reopened = verify.check_compare<BroadcastPlan, Option<BroadcastTrace>>(
+        .{ name: "broadcast_closed", seed: 815, trials: 120 }, draw_broadcast,
+        { plan =>
+            let changed = plan.clone()
+            for i in 0..changed.peers.len() { changed.peers[i].closed = false }
+            actual_broadcast(changed)
+        }, expected_broadcast,
+    )
+    let unattached = verify.check_compare<BroadcastPlan, Option<BroadcastTrace>>(
+        .{ name: "broadcast_unattached", seed: 815, trials: 120 }, draw_broadcast,
+        { plan =>
+            let changed = plan.clone()
+            for i in 0..changed.peers.len() {
+                if changed.peers[i].tags.is_none() { changed.peers[i].tags = .Some([]) }
+            }
+            actual_broadcast(changed)
+        }, expected_broadcast,
+    )
+    verify.assert_all_break([
+        verify.breaks("ignore_tag", unfiltered, kind: .Some(.DiffDiverge)),
+        verify.breaks("reopen_closed", reopened, kind: .Some(.DiffDiverge)),
+        verify.breaks("include_unattached", unattached, kind: .Some(.DiffDiverge)),
+    ])
+}
+
+@budget(max_heap_allocs: 0)
+fn send_to_inactive_group(data: Vec<u8>, tag: Option<str>) -> WebSocketBroadcast needs { WebSocketGroup } fails { CallError } {
+    WebSocketGroup.broadcast_bytes(data, tag)?
+}
+
+test "WebSocket broadcast filters before copying and rejects oversized tags before sending" {
+    let name = std.text.repeat("é", 128u64)
+    let closed = MemWebSocket.new(false, .Some([name.clone()]))?
+    closed.disconnect()
+    let open = MemWebSocket.new(false, .Some(["news"]))?
+    let group = std.sync.Shared.new_mutex<Vec<MemWebSocket>>([closed, open])
+    defer std.sync.Shared.release_mutex(move group)
+    provide { WebSocketGroup.Memory(group) } {
+        let data = Vec.filled<u8>(65_536u64, 255u8)
+        assert send_to_inactive_group(data, .Some(name.clone()))? == WebSocketBroadcast { sent: 0u64, skipped: 1u64, failed: 0u64 }
+        assert (try WebSocketGroup.broadcast_text("no", .Some("${name}a"))) == .Err(.Failed)
+        assert (try WebSocketGroup.broadcast_bytes(data, .Some("${name}a"))) == .Err(.Failed)
+    }
+    std.sync.Shared.with_mutex(group) { mut members =>
+        assert members[0].drain().is_empty()
+        assert members[1].drain().is_empty()
+    }
+}
+
 @budget(max_heap_allocs: 0)
 fn send_after_close(data: Vec<u8>) -> bool needs { WebSocket } {
     (try WebSocket.send_bytes(data)).err() == .Some(CallError.Failed)
