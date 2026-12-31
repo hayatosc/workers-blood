@@ -17,8 +17,48 @@ pub fn FetchClient.global(redirect: Redirect) -> FetchClient {
     FetchClient { target: 0, redirect }
 }
 
+fn bound_client(value: JsValue, redirect: Redirect) -> FetchClient fails { CallError }
+    ensures { client => client.target != 0u32 && client.target == value.id } {
+    if value.id == 0u32 { fail .BadWire }
+    FetchClient.with_binding(value, redirect)
+}
+
 pub fn FetchClient.service(name: str, redirect: Redirect = .Manual) -> FetchClient needs { Host } fails { CallError } {
-    FetchClient.with_binding(get_binding(name)?, redirect)
+    bound_client(get_binding(name)?, redirect)?
+}
+
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct DispatchLimits {
+    @std.Json(omit_empty)
+    pub cpu_ms: Option<u32> = .None
+    @std.Json(omit_empty)
+    pub sub_requests: Option<u32> = .None
+}
+
+@derive(std.Json)
+pub struct DispatchOptions {
+    @std.Json(omit_empty)
+    pub limits: Option<DispatchLimits> = .None
+    @std.Json(omit_empty)
+    pub outbound: Option<Map<str, std.json.Value>> = .None
+}
+
+@derive(std.Json)
+struct DispatchArgs {
+    binding: str
+    script: str
+    options: DispatchOptions
+}
+
+fn dispatch_args(binding: str, script: str, options: DispatchOptions) -> str fails { CallError } {
+    if script.trim_view().is_empty() { fail .Failed }
+    std.json.encode(DispatchArgs { binding: binding.clone(), script: script.clone(), options: options.clone() })
+}
+
+pub fn FetchClient.dispatch(binding: str, script: str, options: DispatchOptions = DispatchOptions {}, redirect: Redirect = .Manual) -> FetchClient needs { Host } fails { CallError } {
+    let args = dispatch_args(binding, script, options)?
+    bound_client(call_json<JsValue>("binding.dispatch", args, [])?, redirect)?
 }
 
 pub fn FetchClient.with_binding(value: JsValue, redirect: Redirect) -> FetchClient {

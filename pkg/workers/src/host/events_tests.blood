@@ -1,5 +1,69 @@
 namespace workers.host
 
+test "dispatch keeps outbound arguments separate and refuses global fetch handles" {
+    let empty = DispatchOptions {}
+    assert (try dispatch_args("POOL", " \t", empty)) == .Err(.Failed)
+    assert dispatch_args("POOL", "shop", empty)? == r#"{"binding":"POOL","script":"shop","options":{}}"#
+    let outbound = Map.new<str, std.json.Value>()
+    outbound.insert("account", std.json.decode<std.json.Value>(r#"{"key":"雪","enabled":false}"#)?)
+    let options = DispatchOptions { outbound: .Some(outbound) }
+    assert dispatch_args("POOL", "shop", options)? == r#"{"binding":"POOL","script":"shop","options":{"outbound":{"account":{"key":"雪","enabled":false}}}}"#
+    let .Err(err) = (try bound_client(JsValue { id: 0 }, .Manual)) else { assert false; return }
+    assert err == .BadWire
+    let client = bound_client(JsValue { id: 17 }, .Error)?
+    assert fetch_args(client, .None) == r#"{"target":17,"redirect":"error","stream":0}"#
+}
+
+fn draw_dispatch_limit(mut t: std.Tape) -> Option<u32> {
+    match t.pick(4) {
+        0 => .None,
+        1 => .Some(0u32),
+        2 => .Some(std.u32.MAX),
+        _ => .Some(t.uint_span(1, 4294967295).to_u32()),
+    }
+}
+
+fn draw_dispatch_limits(mut t: std.Tape) -> DispatchLimits {
+    let cpu_ms = draw_dispatch_limit(mut t)
+    DispatchLimits { cpu_ms, sub_requests: draw_dispatch_limit(mut t) }
+}
+
+fn expected_dispatch_limits(limits: DispatchLimits) -> str {
+    match (limits.cpu_ms, limits.sub_requests) {
+        (.Some(cpu), .Some(requests)) => "{\"cpuMs\":$cpu,\"subRequests\":$requests}",
+        (.Some(cpu), .None) => "{\"cpuMs\":$cpu}",
+        (.None, .Some(requests)) => "{\"subRequests\":$requests}",
+        (.None, .None) => "{}",
+    }
+}
+
+test "dispatch limits preserve explicit zero and distinguish CPU time from request count" (seed: u64) {
+    verify.compare<DispatchLimits, str>(
+        .{ name: "dispatch_limits", seed: seed ^ 518u64, trials: 100 },
+        draw_dispatch_limits, { limits => std.json.encode(limits) }, expected_dispatch_limits,
+    )
+}
+
+test "dispatch limits detect swapped fields and dropped zero budgets" {
+    for swap in [true, false] {
+        let name = if swap { "swap_dispatch_limits" } else { "drop_zero_request_limit" }
+        let verdict = verify.check_compare<DispatchLimits, str>(
+            .{ name: name.clone(), seed: 518, trials: 80 },
+            draw_dispatch_limits,
+            { limits =>
+                let changed = if swap {
+                    DispatchLimits { cpu_ms: limits.sub_requests, sub_requests: limits.cpu_ms }
+                } else if limits.sub_requests == .Some(0u32) {
+                    DispatchLimits { cpu_ms: limits.cpu_ms }
+                } else { limits }
+                std.json.encode(changed)
+            },
+            expected_dispatch_limits,
+        )
+        verify.breaks(name, verdict, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
 test "rate limit costs are positive and preserve the key across the host boundary" (seed: u64) {
     assert RateLimitDelta.check(0u32).is_none()
     verify.property(seed: seed ^ 517u64, trials: 150) { mut t =>

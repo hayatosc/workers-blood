@@ -1,6 +1,48 @@
 import { decodeRequest, decodeWireText, encodeResponse } from './abi.ts'
 import { binding, isRecord, json, type Invocation } from './invocation.ts'
 
+function dispatchLimit(value: unknown): value is number | undefined {
+  return (
+    value === undefined ||
+    (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 0xffffffff)
+  )
+}
+
+function dispatchOptions(value: unknown) {
+  if (
+    !isRecord(value) ||
+    Array.isArray(value) ||
+    Object.keys(value).some((key) => key !== 'limits' && key !== 'outbound')
+  )
+    throw new TypeError('Invalid dispatch options')
+  const { limits, outbound } = value
+  if (outbound !== undefined && (!isRecord(outbound) || Array.isArray(outbound)))
+    throw new TypeError('Invalid outbound parameters')
+  if (
+    limits !== undefined &&
+    (!isRecord(limits) ||
+      Array.isArray(limits) ||
+      !dispatchLimit(limits.cpuMs) ||
+      !dispatchLimit(limits.subRequests) ||
+      Object.keys(limits).some((key) => key !== 'cpuMs' && key !== 'subRequests'))
+  )
+    throw new TypeError('Invalid dispatch limits')
+  return {
+    ...(limits !== undefined && { limits }),
+    ...(outbound !== undefined && { outbound }),
+  }
+}
+
+function isDispatchNamespace(value: unknown): value is {
+  get(
+    script: string,
+    args: Record<string, never>,
+    options: ReturnType<typeof dispatchOptions>,
+  ): unknown
+} {
+  return isRecord(value) && typeof value.get === 'function'
+}
+
 function isRateLimiter(
   value: unknown,
 ): value is { limit(args: { key: string; delta: number }): Promise<unknown> } {
@@ -37,6 +79,15 @@ export async function runFetchCall(
       if (!isRecord(result) || typeof result.success !== 'boolean')
         throw new TypeError('Invalid rate limit result')
       return json(result.success)
+    }
+    case 'binding.dispatch': {
+      const namespace = binding(ctx.env, args.binding)
+      if (!isDispatchNamespace(namespace)) throw new TypeError('Invalid dispatch namespace')
+      if (typeof args.script !== 'string' || !args.script.trim())
+        throw new TypeError('Invalid script name')
+      const target = namespace.get(args.script, {}, dispatchOptions(args.options))
+      if (!isFetcher(target)) throw new TypeError('Invalid dispatched Worker')
+      return json(ctx.save(target))
     }
     case 'binding.get':
       return json(ctx.save(binding(ctx.env, args.name)))

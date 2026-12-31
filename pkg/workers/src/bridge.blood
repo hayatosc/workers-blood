@@ -724,6 +724,25 @@ async function runImagesCall(op, args, ctx) {
 }
 
 // js/fetch.ts
+function dispatchLimit(value) {
+  return value === undefined || typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 4294967295;
+}
+function dispatchOptions(value) {
+  if (!isRecord(value) || Array.isArray(value) || Object.keys(value).some((key) => key !== "limits" && key !== "outbound"))
+    throw new TypeError("Invalid dispatch options");
+  const { limits, outbound } = value;
+  if (outbound !== undefined && (!isRecord(outbound) || Array.isArray(outbound)))
+    throw new TypeError("Invalid outbound parameters");
+  if (limits !== undefined && (!isRecord(limits) || Array.isArray(limits) || !dispatchLimit(limits.cpuMs) || !dispatchLimit(limits.subRequests) || Object.keys(limits).some((key) => key !== "cpuMs" && key !== "subRequests")))
+    throw new TypeError("Invalid dispatch limits");
+  return {
+    ...limits !== undefined && { limits },
+    ...outbound !== undefined && { outbound }
+  };
+}
+function isDispatchNamespace(value) {
+  return isRecord(value) && typeof value.get === "function";
+}
 function isRateLimiter(value) {
   return isRecord(value) && typeof value.limit === "function";
 }
@@ -743,6 +762,17 @@ async function runFetchCall(op, args, body, ctx) {
       if (!isRecord(result) || typeof result.success !== "boolean")
         throw new TypeError("Invalid rate limit result");
       return json(result.success);
+    }
+    case "binding.dispatch": {
+      const namespace = binding(ctx.env, args.binding);
+      if (!isDispatchNamespace(namespace))
+        throw new TypeError("Invalid dispatch namespace");
+      if (typeof args.script !== "string" || !args.script.trim())
+        throw new TypeError("Invalid script name");
+      const target = namespace.get(args.script, {}, dispatchOptions(args.options));
+      if (!isFetcher(target))
+        throw new TypeError("Invalid dispatched Worker");
+      return json(ctx.save(target));
     }
     case "binding.get":
       return json(ctx.save(binding(ctx.env, args.name)));

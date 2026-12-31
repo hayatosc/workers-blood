@@ -19,6 +19,67 @@ describe('invocation resources', () => {
     expect(() => binding(env, 'toString')).toThrow(MissingBinding)
   })
 
+  it('dispatches by name with independent limits and invocation-local fetch handles', async () => {
+    const fetch = vi.fn<(req: Request) => Response>(() => new Response('shop'))
+    const get = vi.fn<(...args: unknown[]) => unknown>().mockReturnValue({ fetch })
+    const ctx = new Invocation({ POOL: { get } })
+    const options = {
+      limits: { cpuMs: 10, subRequests: 0 },
+      outbound: { account: { name: '雪', enabled: false } },
+    }
+    const args = { binding: 'POOL', script: 'shop', options }
+    expect(await runFetchCall('binding.dispatch', args, empty, ctx)).toEqual(json({ id: 1 }))
+    expect(get).toHaveBeenCalledWith('shop', {}, options)
+    const req = await encodeRequest(new Request('https://tenant.example/cart'))
+    const send = { target: 1, redirect: 'manual' }
+    await expect(runFetchCall('fetch.send', send, req, new Invocation({}))).rejects.toThrow(
+      'Unknown value',
+    )
+    expect(await decodeResponse(await runFetchCall('fetch.send', send, req, ctx)).text()).toBe(
+      'shop',
+    )
+    expect(fetch).toHaveBeenCalledOnce()
+    expect(fetch.mock.calls[0]?.[0].redirect).toBe('manual')
+  })
+
+  it.each([
+    null,
+    [],
+    { limit: { cpuMs: 10 } },
+    { limits: null },
+    { limits: { cpuMs: -1 } },
+    { limits: { cpuMs: 0.5 } },
+    { limits: { subRequests: 2 ** 32 } },
+    { limits: { sub_requests: 0 } },
+    { outbound: [] },
+    { outbound: 'tenant' },
+  ])('rejects invalid dispatch options %j before calling the namespace', async (options) => {
+    const get = vi.fn<() => unknown>()
+    const ctx = new Invocation({ POOL: { get } })
+    const args = { binding: 'POOL', script: 'shop', options }
+    await expect(runFetchCall('binding.dispatch', args, empty, ctx)).rejects.toThrow(TypeError)
+    expect(get).not.toHaveBeenCalled()
+  })
+
+  it('never publishes a fetch handle for an invalid or missing Worker', async () => {
+    const get = vi
+      .fn<() => unknown>()
+      .mockReturnValueOnce({})
+      .mockImplementationOnce(() => {
+        throw new Error('Worker not found')
+      })
+    const ctx = new Invocation({ POOL: { get }, BAD: {} })
+    const dispatch = (bindingName: string, script: string) =>
+      runFetchCall('binding.dispatch', { binding: bindingName, script, options: {} }, empty, ctx)
+    await expect(dispatch('OTHER', 'shop')).rejects.toThrow(MissingBinding)
+    await expect(dispatch('BAD', 'shop')).rejects.toThrow('Invalid dispatch namespace')
+    await expect(dispatch('POOL', '  ')).rejects.toThrow('Invalid script name')
+    await expect(dispatch('POOL', 'shop')).rejects.toThrow('Invalid dispatched Worker')
+    await expect(dispatch('POOL', 'absent')).rejects.toThrow('Worker not found')
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(ctx.save('after')).toEqual({ id: 1 })
+  })
+
   it('validates costs and never treats a broken limiter as a successful decision', async () => {
     const limit = vi
       .fn<(args: { key: string; delta: number }) => Promise<unknown>>()
