@@ -436,6 +436,9 @@ function decodeRpcJson(bytes) {
     return value;
   });
 }
+function isDisposable(value) {
+  return (isRecord(value) || typeof value === "function") && Symbol.dispose in value && typeof value[Symbol.dispose] === "function";
+}
 function checkJson(value, parents) {
   if (value === null || typeof value === "string" || typeof value === "boolean")
     return;
@@ -450,7 +453,7 @@ function checkJson(value, parents) {
   if (array ? proto !== Array.prototype : proto !== Object.prototype && proto !== null)
     throw new TypeError("Invalid RPC object");
   parents.add(value);
-  const keys = Reflect.ownKeys(value);
+  const keys = Reflect.ownKeys(value).filter((key) => key !== Symbol.dispose || !isDisposable(value));
   if (array && keys.length !== value.length + 1)
     throw new TypeError("Invalid RPC array");
   for (const [index, key] of keys.entries()) {
@@ -509,7 +512,12 @@ class RpcStub {
     if (typeof fn !== "function")
       throw new TypeError(`Missing ${this.kind} method`);
     const result = await Reflect.apply(fn, this.#stub, args);
-    return encodeRpcJson(result ?? null);
+    try {
+      return encodeRpcJson(result ?? null);
+    } finally {
+      if (isDisposable(result))
+        result[Symbol.dispose]();
+    }
   }
 }
 function openService(invocation, name, loopback) {

@@ -13,6 +13,14 @@ export function decodeRpcJson(bytes: Uint8Array): unknown {
   })
 }
 
+function isDisposable(value: unknown): value is Disposable {
+  return (
+    (isRecord(value) || typeof value === 'function') &&
+    Symbol.dispose in value &&
+    typeof value[Symbol.dispose] === 'function'
+  )
+}
+
 function checkJson(value: unknown, parents: Set<object>): void {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') return
   if (typeof value === 'number') {
@@ -25,7 +33,9 @@ function checkJson(value: unknown, parents: Set<object>): void {
   if (array ? proto !== Array.prototype : proto !== Object.prototype && proto !== null)
     throw new TypeError('Invalid RPC object')
   parents.add(value)
-  const keys = Reflect.ownKeys(value)
+  const keys = Reflect.ownKeys(value).filter(
+    (key) => key !== Symbol.dispose || !isDisposable(value),
+  )
   if (array && keys.length !== value.length + 1) throw new TypeError('Invalid RPC array')
   for (const [index, key] of keys.entries()) {
     if (array && key === 'length') continue
@@ -96,7 +106,11 @@ export class RpcStub {
     const fn = this.#stub[method]
     if (typeof fn !== 'function') throw new TypeError(`Missing ${this.kind} method`)
     const result: unknown = await Reflect.apply(fn, this.#stub, args)
-    return encodeRpcJson(result ?? null)
+    try {
+      return encodeRpcJson(result ?? null)
+    } finally {
+      if (isDisposable(result)) result[Symbol.dispose]()
+    }
   }
 }
 

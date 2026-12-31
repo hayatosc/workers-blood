@@ -58,6 +58,22 @@ describe('service bindings', () => {
     expect(await stub.rpc('list', json([values]))).toEqual(json({ items: values }))
   })
 
+  it('disposes RPC results after encoding plain objects and arrays, including failed encodes', async () => {
+    const release = vi.fn<() => void>()
+    const read = (value: object) => Object.defineProperty(value, Symbol.dispose, { value: release })
+    const stub = new RpcStub({ fetch: globalThis.fetch, read }, 'Durable Object')
+    expect(await stub.rpc('read', json([{ id: 'abc' }]))).toEqual(json({ id: 'abc' }))
+    expect(release).toHaveBeenCalledTimes(1)
+    expect(await stub.rpc('read', json([[1, 2]]))).toEqual(json([1, 2]))
+    expect(release).toHaveBeenCalledTimes(2)
+    const invalid = new RpcStub(
+      { fetch: globalThis.fetch, read: () => read({ id: 2n }) },
+      'Service',
+    )
+    await expect(invalid.rpc('read', json([]))).rejects.toThrow(TypeError)
+    expect(release).toHaveBeenCalledTimes(3)
+  })
+
   it('rejects values which would silently change in a JSON result', async () => {
     const circular: unknown[] = []
     circular.push(circular)
