@@ -178,6 +178,30 @@ describe('Workflows through Blood on workerd', () => {
       .toMatchObject({ status: 'complete', output: { message: 'Hello, Cloudflare!' } })
   })
 
+  it('resumes the local Workflow with a typed event sent to its own instance', async () => {
+    const created = await call('/workflow?action=create&wait=1&name=initial', { method: 'POST' })
+    expect(created.status).toBe(200)
+    const id = await created.text()
+    const path = `/workflow?id=${id}`
+    const status = async (): Promise<unknown> => (await call(path)).json()
+    await expect
+      .poll(async () => {
+        const current = await status()
+        return current && typeof current === 'object' && 'status' in current
+          ? current.status
+          : undefined
+      })
+      .toMatch(/^(running|waiting)$/u)
+    const name = '東京 + お茶'
+    const response = await call(`${path}&action=event&name=${encodeURIComponent(name)}`, {
+      method: 'POST',
+    })
+    expect(response.status).toBe(204)
+    await expect
+      .poll(status)
+      .toMatchObject({ status: 'complete', output: { message: `Hello, ${name}!` } })
+  })
+
   it('preserves typed parameters, outcomes, batch errors and lifecycle calls', async () => {
     const instance = {
       id: 'job',

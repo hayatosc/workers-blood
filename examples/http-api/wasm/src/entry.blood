@@ -90,9 +90,11 @@ pub fn wb_handle_workflow_step(bytes: [u8]) {
 fn workflow(req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError } {
     let flow = workers.host.Workflow { binding: "GREETINGS" }
     let id = req.query_param("id")
-    let params = http_api.GreetingInput { name: req.query_param("name") ?? "Blood" }
     let action = req.query_param("action") ?? "status"
+    let .Ok(name) = (try req.query_param_decoded("name")) else { return workers.Response.bad_request("invalid name") }
+    let params = http_api.GreetingInput { name: name ?? "Blood" }
     if req.method == .Post && action == "create" {
+        if req.query_param("wait") == .Some("1") { params.wait_for_name = .Some(true) }
         let instance = flow.create(workers.host.WorkflowCreate { id, params })?
         return workers.Response.ok_text(instance.id)
     }

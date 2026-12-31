@@ -35,6 +35,42 @@ test "greeting Workflow replays the recorded result or failure for generated Uni
     }
 }
 
+test "a timed out greeting wait consumes no subsequent greeting step" {
+    let event = workers.host.WorkflowEvent {
+        instance_id: "run-1",
+        workflow_name: "greetings",
+        timestamp_ms: 1u64,
+        payload: GreetingInput { name: "initial", wait_for_name: .Some(true) },
+    }
+    let signal = workers.host.WorkflowSignal {
+        event_type: "greet",
+        timestamp_ms: 2u64,
+        payload: GreetingInput { name: "late" },
+    }
+    let output = GreetingResult { message: "Hello, late!" }
+    for timeout in [false, true] {
+        let first = if timeout {
+            workers.host.WorkflowReplayStep.wait_failure("Wait for name", "greet", .Timeout, .Some(60_000u64))
+        } else {
+            workers.host.WorkflowReplayStep.signal("Wait for name", signal, .Some(60_000u64))
+        }
+        let replay = workers.host.WorkflowReplay.new([
+            first,
+            workers.host.WorkflowReplayStep.success("Build greeting", signal.payload, output),
+        ])
+        let history = std.sync.Shared.new_mutex<workers.host.WorkflowReplay>(move replay)
+        defer std.sync.Shared.release_mutex(move history)
+        let result = provide { workers.host.WorkflowSteps.Replay(history) } { run_greeting(event) }
+        if timeout {
+            assert result == .Err("greeting event timed out")
+            assert std.sync.Shared.with_mutex(history) { state => state.remaining() == 1u64 }
+        } else {
+            assert result == .Ok(output.clone())
+            assert std.sync.Shared.with_mutex(history) { state => state.is_complete() }
+        }
+    }
+}
+
 fn make_req(method: workers.Method, path: str) -> workers.Request {
     workers.Request {
         method: method.clone(),

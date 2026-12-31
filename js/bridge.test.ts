@@ -122,6 +122,30 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
     )
   })
 
+  it('stops before the greeting step on a timeout or a malformed event payload', async () => {
+    const { loaded, wasmMod } = await loadBridge('http-api')
+    const run = loaded.createWorkflow(wasmMod)
+    const perform = vi.fn<WorkflowStepLike['do']>()
+    const waitForEvent = vi
+      .fn<NonNullable<WorkflowStepLike['waitForEvent']>>()
+      .mockRejectedValueOnce(Object.assign(new Error('expired'), { name: 'WorkflowTimeoutError' }))
+      .mockResolvedValueOnce({ type: 'greet', timestamp: new Date(10), payload: { name: 1 } })
+    const event = {
+      instanceId: 'run-2',
+      workflowName: 'welcome',
+      timestamp: new Date(1),
+      payload: { name: 'initial', wait_for_name: true },
+    }
+    const step = { do: perform, waitForEvent }
+    await expect(run(event, step, {})).rejects.toThrow('greeting event timed out')
+    expect(waitForEvent).toHaveBeenCalledExactlyOnceWith('Wait for name', {
+      type: 'greet',
+      timeout: 60_000,
+    })
+    await expect(run(event, step, {})).rejects.toThrow('greeting event failed: CallError.BadWire')
+    expect(perform).not.toHaveBeenCalled()
+  })
+
   it('preserves step input across retries and rejects malformed contexts before handling', async () => {
     const { loaded, wasmMod } = await loadBridge('http-api')
     const greet = loaded.createWorkflowStep(wasmMod)

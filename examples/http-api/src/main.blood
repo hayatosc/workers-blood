@@ -9,6 +9,8 @@ pub struct Greeting {
 @derive(std.Json, Eq)
 pub struct GreetingInput {
     pub name: str
+    @std.Json(omit_empty)
+    pub wait_for_name: Option<bool> = .None
 }
 
 @derive(std.Json, Eq)
@@ -19,7 +21,18 @@ pub struct GreetingResult {
 const GREETING_STEP: str = "Build greeting"
 
 pub fn run_greeting(event: workers.host.WorkflowEvent<GreetingInput>) -> Result<GreetingResult, str> needs { workers.host.WorkflowSteps } {
-    let result = workers.host.WorkflowSteps.run<GreetingInput, GreetingResult>(GREETING_STEP, event.payload) catch { e => return .Err("greeting step failed: $e") }
+    if event.payload.wait_for_name == .Some(true) {
+        let signal = workers.host.WorkflowSteps.wait_for_event<GreetingInput>("Wait for name", "greet", .Some(60_000u64)) catch {
+            workers.host.CallError.Timeout => return .Err("greeting event timed out"),
+            e => return .Err("greeting event failed: $e"),
+        }
+        return greeting_from_input(signal.payload)
+    }
+    greeting_from_input(event.payload)
+}
+
+fn greeting_from_input(input: GreetingInput) -> Result<GreetingResult, str> needs { workers.host.WorkflowSteps } {
+    let result = workers.host.WorkflowSteps.run<GreetingInput, GreetingResult>(GREETING_STEP, input) catch { e => return .Err("greeting step failed: $e") }
     .Ok(result)
 }
 
