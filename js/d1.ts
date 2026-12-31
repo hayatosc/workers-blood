@@ -2,7 +2,8 @@
 //
 // Request:
 //   magic:       u32 LE (`0x31444B57` = "WKD1")
-//   kind:        u8     (0 = Exec, 1 = Query, 2 = Returning, 3 = ExecResult)
+//   kind:        u8     (0 = Exec, 1 = Query, 2 = Returning, 3 = ExecResult, 4 = Batch)
+//   Batch: u32 LE statement count followed by that many statement bodies. Otherwise one body:
 //   sql:         len_str (u32 LE len + UTF-8 bytes)
 //   param_count: u32 LE
 //   params:      param_count * (tag: u8, payload)
@@ -20,6 +21,8 @@
 //     changes: i64 LE
 //   When status == 0 and kind == ExecResult:
 //     changes, last_row_id: each u8 (0 = absent, 1 = followed by i64 LE)
+//   When status == 0 and kind == Batch:
+//     count: u32 LE, followed by count ExecResult bodies in request order
 //   When status == 0 and kind == Query | Returning:
 //     col_count: u32 LE
 //     columns:   col_count * len_str
@@ -33,6 +36,7 @@ export const D1_KIND_EXEC = 0
 export const D1_KIND_QUERY = 1
 export const D1_KIND_RETURNING = 2
 export const D1_KIND_EXEC_RESULT = 3
+export const D1_KIND_BATCH = 4
 
 export const D1_ERR_OK = 0
 export const D1_ERR_UNIQUE = 1
@@ -45,10 +49,18 @@ export const D1_ERR_INTERNAL = 7
 
 export type D1Param = null | number | string | Uint8Array
 
-export interface DecodedD1Request {
-  kind: number
+interface D1Statement {
   sql: string
   params: D1Param[]
+}
+
+export interface DecodedD1Request extends D1Statement {
+  kind: number
+}
+
+interface D1BatchRequest {
+  kind: typeof D1_KIND_BATCH
+  statements: D1Statement[]
 }
 
 interface D1Meta {
@@ -64,6 +76,9 @@ export interface D1StatementLike {
 
 export interface D1DatabaseLike {
   prepare(sql: string): D1StatementLike
+  batch?(
+    statements: D1StatementLike[],
+  ): Promise<{ success: boolean; meta?: D1Meta; error?: string }[]>
   exec?(script: string): Promise<unknown>
 }
 
@@ -217,14 +232,7 @@ export function classifyD1Error(err: unknown): number {
   return D1_ERR_INTERNAL
 }
 
-export function decodeD1Request(bytes: Uint8Array): DecodedD1Request {
-  const r = new WireReader(bytes)
-  const magic = r.readU32()
-  if (magic !== WKD1_MAGIC) {
-    throw new Error(`WKD1 bad magic: 0x${magic.toString(16)}`)
-  }
-  const kind = r.readU8()
-  if (kind > D1_KIND_EXEC_RESULT) throw new Error(`WKD1 unknown kind: ${kind}`)
+function readStatement(r: WireReader): D1Statement {
   const sql = r.readStr()
   const paramCount = r.readU32()
   const params: D1Param[] = []
@@ -233,7 +241,9 @@ export function decodeD1Request(bytes: Uint8Array): DecodedD1Request {
     if (tag === 0) {
       params.push(null)
     } else if (tag === 1) {
-      params.push(r.readU8() !== 0 ? 1 : 0)
+      const value = r.readU8()
+      if (value > 1) throw new Error(`WKD1 invalid bool: ${value}`)
+      params.push(value)
     } else if (tag === 2) {
       const bi = r.readI64()
       if (bi > BigInt(Number.MAX_SAFE_INTEGER) || bi < BigInt(Number.MIN_SAFE_INTEGER)) {
@@ -250,10 +260,37 @@ export function decodeD1Request(bytes: Uint8Array): DecodedD1Request {
       throw new Error(`WKD1 unknown param tag: ${tag}`)
     }
   }
+  return { sql, params }
+}
+
+function decodeD1Frame(bytes: Uint8Array): DecodedD1Request | D1BatchRequest {
+  const r = new WireReader(bytes)
+  const magic = r.readU32()
+  if (magic !== WKD1_MAGIC) {
+    throw new Error(`WKD1 bad magic: 0x${magic.toString(16)}`)
+  }
+  const kind = r.readU8()
+  let request: DecodedD1Request | D1BatchRequest
+  if (kind === D1_KIND_BATCH) {
+    const count = r.readU32()
+    if (count === 0) throw new Error('WKD1 empty batch')
+    const statements: D1Statement[] = []
+    for (let i = 0; i < count; i++) statements.push(readStatement(r))
+    request = { kind, statements }
+  } else {
+    if (kind > D1_KIND_EXEC_RESULT) throw new Error(`WKD1 unknown kind: ${kind}`)
+    request = { kind, ...readStatement(r) }
+  }
   if (r.pos !== bytes.byteLength) {
     throw new Error(`WKD1 trailing bytes: ${bytes.byteLength - r.pos}`)
   }
-  return { kind, sql, params }
+  return request
+}
+
+export function decodeD1Request(bytes: Uint8Array): DecodedD1Request {
+  const request = decodeD1Frame(bytes)
+  if ('statements' in request) throw new Error('WKD1 expected a single statement')
+  return request
 }
 
 export function encodeD1Error(code: number): Uint8Array {
@@ -267,9 +304,7 @@ export function encodeD1ExecOk(changes: number | bigint | undefined): Uint8Array
   return w.finish()
 }
 
-function encodeD1ExecResult(meta?: D1Meta): Uint8Array {
-  const w = new WireWriter(19)
-  w.writeU8(D1_ERR_OK)
+function writeExecResult(w: WireWriter, meta?: D1Meta): void {
   for (const value of [meta?.changes, meta?.last_row_id]) {
     if (typeof value === 'number' && Number.isSafeInteger(value)) {
       w.writeU8(1)
@@ -278,6 +313,12 @@ function encodeD1ExecResult(meta?: D1Meta): Uint8Array {
       w.writeU8(0)
     }
   }
+}
+
+function encodeD1ExecResult(meta?: D1Meta): Uint8Array {
+  const w = new WireWriter(19)
+  w.writeU8(D1_ERR_OK)
+  writeExecResult(w, meta)
   return w.finish()
 }
 
@@ -329,20 +370,38 @@ export function encodeD1RowsOk(columns: unknown[], rows: unknown[][]): Uint8Arra
   return w.finish()
 }
 
+function prepare(db: D1DatabaseLike, { sql, params }: D1Statement): D1StatementLike {
+  const stmt = db.prepare(sql)
+  return params.length > 0 ? stmt.bind(...params) : stmt
+}
+
 export async function runD1(db: D1DatabaseLike, reqBytes: Uint8Array): Promise<Uint8Array> {
-  let decoded: DecodedD1Request
+  let decoded: DecodedD1Request | D1BatchRequest
   try {
-    decoded = decodeD1Request(reqBytes)
+    decoded = decodeD1Frame(reqBytes)
   } catch {
     return encodeD1Error(D1_ERR_USAGE)
   }
 
   try {
-    const stmt =
-      decoded.params.length > 0
-        ? db.prepare(decoded.sql).bind(...decoded.params)
-        : db.prepare(decoded.sql)
+    if ('statements' in decoded) {
+      if (typeof db.batch !== 'function') return encodeD1Error(D1_ERR_USAGE)
+      const statements = decoded.statements.map((statement) => prepare(db, statement))
+      const results = await db.batch(statements)
+      if (!Array.isArray(results) || results.length !== statements.length) {
+        return encodeD1Error(D1_ERR_INTERNAL)
+      }
+      const w = new WireWriter()
+      w.writeU8(D1_ERR_OK)
+      w.writeU32(results.length)
+      for (const result of results) {
+        if (!result?.success) return encodeD1Error(classifyD1Error(result?.error))
+        writeExecResult(w, result.meta)
+      }
+      return w.finish()
+    }
 
+    const stmt = prepare(db, decoded)
     if (decoded.kind === D1_KIND_EXEC || decoded.kind === D1_KIND_EXEC_RESULT) {
       const res = await stmt.run()
       return decoded.kind === D1_KIND_EXEC_RESULT

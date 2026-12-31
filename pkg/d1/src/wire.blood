@@ -7,6 +7,7 @@ pub const D1_KIND_EXEC: u8 = 0u8
 pub const D1_KIND_QUERY: u8 = 1u8
 pub const D1_KIND_RETURNING: u8 = 2u8
 pub const D1_KIND_EXEC_RESULT: u8 = 3u8
+pub const D1_KIND_BATCH: u8 = 4u8
 
 pub const D1_ERR_OK: u8 = 0u8
 pub const D1_ERR_UNIQUE: u8 = 1u8
@@ -75,14 +76,31 @@ pub fn encode_d1_request(kind: sql.BatchKind, query_sql: str, params: [sql.Val])
     encode_d1_kind(kbyte, query_sql, params)?
 }
 
-fn encode_d1_kind(kind: u8, query_sql: str, params: [sql.Val]) -> Vec<u8> fails { sql.Error } {
-    let buf = std.bytes.Bytes.new()
-    buf.push_u32_le(WKD1_MAGIC)
-    buf.push_byte(kind)
+fn push_statement(mut buf: std.bytes.Bytes, query_sql: str, params: [sql.Val]) fails { sql.Error } {
     push_str(mut buf, query_sql)
     buf.push_u32_le(params.len().to_u32())
     for i in 0u64..params.len() {
         push_val(mut buf, params[i])?
+    }
+}
+
+fn encode_d1_kind(kind: u8, query_sql: str, params: [sql.Val]) -> Vec<u8> fails { sql.Error } {
+    let buf = std.bytes.Bytes.new()
+    buf.push_u32_le(WKD1_MAGIC)
+    buf.push_byte(kind)
+    push_statement(mut buf, query_sql, params)?
+    std.bytes.Bytes.into_vec(move buf)
+}
+
+fn encode_d1_batch(queries: [sql.Query]) -> Vec<u8> fails { sql.Error } {
+    if queries.len() == 0u64 || queries.len() > std.u32.MAX.to_u64() { fail .Usage }
+    let buf = std.bytes.Bytes.new()
+    buf.push_u32_le(WKD1_MAGIC)
+    buf.push_byte(D1_KIND_BATCH)
+    buf.push_u32_le(queries.len().to_u32())
+    for i in 0u64..queries.len() {
+        let (s, params) = queries[i].build(.Sqlite)?
+        push_statement(mut buf, s, params.view_of())?
     }
     std.bytes.Bytes.into_vec(move buf)
 }
@@ -175,14 +193,33 @@ fn read_optional_i64(data: [u8], mut r: D1Reader) -> Option<i64> fails { sql.Err
     }
 }
 
+fn read_exec_result(data: [u8], mut r: D1Reader) -> ExecResult fails { sql.Error } requires r.pos <= data.len() ensures { _ => r.pos <= data.len() } {
+    let changes = read_optional_i64(data, mut r)?
+    let last_insert_id = read_optional_i64(data, mut r)?
+    ExecResult { changes, last_insert_id }
+}
+
 fn decode_d1_exec_result(data: [u8]) -> ExecResult fails { sql.Error } {
     let r = D1Reader { pos: 0u64 }
     let status = read_u8(data, mut r)?
     if status != D1_ERR_OK { fail map_d1_error(status) }
-    let changes = read_optional_i64(data, mut r)?
-    let last_insert_id = read_optional_i64(data, mut r)?
+    let result = read_exec_result(data, mut r)?
     if r.pos != data.len() { fail .Internal }
-    ExecResult { changes, last_insert_id }
+    result
+}
+
+fn decode_d1_batch(data: [u8], expected: u64) -> Vec<ExecResult> fails { sql.Error } {
+    let r = D1Reader { pos: 0u64 }
+    let status = read_u8(data, mut r)?
+    if status != D1_ERR_OK { fail map_d1_error(status) }
+    let count = read_u32_le(data, mut r)?.to_u64()
+    if count != expected || count > (data.len() - r.pos) / 2u64 { fail .Internal }
+    let results = Vec.with_capacity<ExecResult>(count)
+    for _i in 0u64..count {
+        results.push(read_exec_result(data, mut r)?)
+    }
+    if r.pos != data.len() { fail .Internal }
+    results
 }
 
 pub fn decode_d1_response(kind: sql.BatchKind, data: [u8]) -> sql.BatchOut fails { sql.Error } {

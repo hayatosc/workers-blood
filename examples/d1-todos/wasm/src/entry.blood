@@ -1,6 +1,28 @@
 namespace d1_todos.wasm
 
+@derive(std.Json)
+struct ImportTodo {
+    id: i64
+    title: str
+}
+
+fn import_todos(req: workers.Request) -> workers.Response needs { workers.host.Host } {
+    if !(req.method is .Post) { return workers.Response.method_not_allowed() }
+    let todos = req.json<Vec<ImportTodo>>() catch { _ => return workers.Response.bad_request("invalid todos") }
+    let queries: Vec<sql.Query> = []
+    for todo in todos {
+        if todo.id <= 0i64 || todo.title.is_empty() { return workers.Response.bad_request("invalid todo") }
+        queries.push(sql"INSERT INTO todos(id, title) VALUES(${todo.id}, ${todo.title})")
+    }
+    let results = workers.d1.batch("DB", queries.view_of()) catch {
+        sql.Error.UniqueViolation => return workers.Response.bad_request("duplicate todo id"),
+        e => return workers.Response.internal_error("import failed: $e"),
+    }
+    workers.Response.json(workers.status_created(), results)
+}
+
 fn handle(req: workers.Request) -> workers.Response needs { workers.host.Host, sql.Db } {
+    if req.path == "/todos/batch" { return import_todos(req) }
     if req.path != "/todos/exec" { return d1_todos.handle(req) }
     if !(req.method is .Post) { return workers.Response.method_not_allowed() }
     let title = d1_todos.parse_title(req) catch { resp => return resp }

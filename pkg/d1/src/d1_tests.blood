@@ -116,3 +116,51 @@ test "WKD1 rejects malformed frames" {
     let trailing: [u8; 10] = [0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 99u8]
     assert (try decode_d1_response(.Exec, trailing)).is_err()
 }
+
+test "WKD1 batch builds separate SQLite statements and rejects invalid arguments" {
+    let title = "don't inline"
+    let id = 42i64
+    let frame = encode_d1_batch([sql"INSERT INTO t VALUES($title)", sql"DELETE FROM t WHERE id = $id"])?
+    let data = frame.view_of()
+    let r = D1Reader { pos: 0u64 }
+    assert read_u32_le(data, mut r)? == WKD1_MAGIC
+    assert read_u8(data, mut r)? == D1_KIND_BATCH
+    assert read_u32_le(data, mut r)? == 2u32
+    assert read_str(data, mut r)? == "INSERT INTO t VALUES(?)"
+    assert read_u32_le(data, mut r)? == 1u32
+    assert read_val(data, mut r)? == sql.text(title)
+    assert read_str(data, mut r)? == "DELETE FROM t WHERE id = ?"
+    assert read_u32_le(data, mut r)? == 1u32
+    assert read_val(data, mut r)? == sql.int(id)
+    assert r.pos == data.len()
+
+    let ext = sql.ext(.Postgres, 1u32, false, [])
+    assert (try encode_d1_batch([sql"DELETE FROM t", sql"INSERT INTO t VALUES($ext)"])).err() == .Some(sql.Error.Usage)
+    assert (try encode_d1_batch([])).err() == .Some(sql.Error.Usage)
+}
+
+test "WKD1 batch decodes ordered metadata and rejects malformed results" {
+    verify.property(seed: 507, trials: 100) { mut t =>
+        let count = t.pick(6) + 1u64
+        let frame = std.bytes.Bytes.new()
+        frame.push_byte(D1_ERR_OK)
+        frame.push_u32_le(count.to_u32())
+        let expected: Vec<ExecResult> = []
+        for _i in 0u64..count {
+            let changes = draw_exec_field(mut t, mut frame)
+            let last_insert_id = draw_exec_field(mut t, mut frame)
+            expected.push(ExecResult { changes, last_insert_id })
+        }
+        let data = std.bytes.Bytes.into_vec(move frame)
+        let results = decode_d1_batch(data.view_of(), count) catch { _ => return false }
+        if results != expected { return false }
+        if !(try decode_d1_batch(data.view_of(), count + 1u64)).is_err() { return false }
+        for n in 0u64..data.len() {
+            if !(try decode_d1_batch(data.view_of()[0..n], count)).is_err() { return false }
+        }
+        data.push(0u8)
+        (try decode_d1_batch(data.view_of(), count)).is_err()
+    }
+    assert (try decode_d1_batch([0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 2u8], 1u64)).err() == .Some(sql.Error.Decode)
+    assert (try decode_d1_batch([D1_ERR_UNIQUE], 2u64)).err() == .Some(sql.Error.UniqueViolation)
+}

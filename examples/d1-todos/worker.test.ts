@@ -107,6 +107,42 @@ describe('d1-todos Worker on real Cloudflare D1 (Vitest workerd)', () => {
     expect(result).toEqual({ changes: 1, last_insert_id: row?.id })
   })
 
+  it('accepts an empty batch as a no-op', async () => {
+    const response = await call('/todos/batch', { method: 'POST', body: '[]' })
+    expect(response.status).toBe(201)
+    expect(await response.json()).toEqual([])
+  })
+
+  it('imports bound titles atomically and returns ordered metadata across the 4096-byte host buffer', async () => {
+    expect((await call('/init', { method: 'POST' })).status).toBe(200)
+    const todos = Array.from({ length: 230 }, (_, index) => ({
+      id: 5000 - index,
+      title: `todo '${index}'; ♥`,
+    }))
+    const response = await call('/todos/batch', { method: 'POST', body: JSON.stringify(todos) })
+    expect(response.status).toBe(201)
+    expect(await response.json()).toEqual(
+      todos.map(({ id }) => ({ changes: 1, last_insert_id: id })),
+    )
+    const rows = parseTodoList(await (await call('/todos')).json()).todos.map(parseTodo)
+    const imported = new Set(todos.map(({ id }) => id))
+    expect(rows.filter(({ id }) => imported.has(id))).toEqual(
+      todos.toReversed().map(({ id, title }) => ({ id, title, done: 0 })),
+    )
+  })
+
+  it('rolls back earlier writes when a later prepared insert violates a unique constraint', async () => {
+    expect((await call('/init', { method: 'POST' })).status).toBe(200)
+    const todos = [
+      { id: 7001, title: 'first' },
+      { id: 7001, title: 'duplicate' },
+    ]
+    const response = await call('/todos/batch', { method: 'POST', body: JSON.stringify(todos) })
+    expect(response.status).toBe(400)
+    expect(await response.text()).toBe('duplicate todo id')
+    expect(await env.DB.prepare('SELECT id FROM todos WHERE id = 7001').first()).toBeNull()
+  })
+
   it('does not re-execute INSERT RETURNING when the WKD1 result exceeds 4096 bytes', async () => {
     expect((await call('/init', { method: 'POST' })).status).toBe(200)
     const title = 'large'.repeat(1024)

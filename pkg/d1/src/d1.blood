@@ -37,6 +37,13 @@ pub fn exec(binding: str, query: sql.Query) -> ExecResult needs { workers.host.H
     decode_d1_exec_result(resp.view_of())?
 }
 
+pub fn batch(binding: str, queries: [sql.Query]) -> Vec<ExecResult> needs { workers.host.Host } fails { sql.Error } {
+    if queries.len() == 0u64 { return [] }
+    let req = encode_d1_batch(queries)?
+    let resp = call_d1_host(binding, req.view_of())?
+    decode_d1_batch(resp.view_of(), queries.len())?
+}
+
 /// Cloudflare D1 layer implementing Blood's standard `sql.Db` service.
 ///
 /// D1 does not support interactive multi-statement transactions across async round trips,

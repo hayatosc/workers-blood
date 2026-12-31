@@ -11,10 +11,12 @@ import {
   D1_ERR_SYNTAX,
   D1_ERR_UNIQUE,
   D1_ERR_USAGE,
+  D1_KIND_BATCH,
   D1_KIND_EXEC,
   D1_KIND_EXEC_RESULT,
   D1_KIND_QUERY,
   D1_KIND_RETURNING,
+  type D1DatabaseLike,
   type D1StatementLike,
   WKD1_MAGIC,
   classifyD1Error,
@@ -57,6 +59,15 @@ function buildD1Request(kind: number, sql: string, params: Uint8Array[] = []): U
   return out
 }
 
+function buildBatch(...statements: Uint8Array[]): Uint8Array {
+  const header = new Uint8Array(9)
+  const view = new DataView(header.buffer)
+  view.setUint32(0, WKD1_MAGIC, true)
+  view.setUint8(4, D1_KIND_BATCH)
+  view.setUint32(5, statements.length, true)
+  return new Uint8Array([...header, ...statements.flatMap((stmt) => Array.from(stmt.subarray(5)))])
+}
+
 function mockD1(result: Awaited<ReturnType<D1StatementLike['run']>> = {}, rows: unknown[][] = []) {
   const stmt = {
     bind: vi.fn<D1StatementLike['bind']>().mockReturnThis(),
@@ -70,6 +81,7 @@ describe('WKD1 D1 wire contract', () => {
   it('stays in sync with pkg/d1/src/wire.blood constants', async () => {
     const src = await readFile(resolve(here, '../pkg/d1/src/wire.blood'), 'utf8')
     expect(WKD1_MAGIC).toBe(parseBloodConst(src, 'WKD1_MAGIC'))
+    expect(D1_KIND_BATCH).toBe(parseBloodConst(src, 'D1_KIND_BATCH'))
     expect(D1_KIND_EXEC).toBe(parseBloodConst(src, 'D1_KIND_EXEC'))
     expect(D1_KIND_EXEC_RESULT).toBe(parseBloodConst(src, 'D1_KIND_EXEC_RESULT'))
     expect(D1_KIND_QUERY).toBe(parseBloodConst(src, 'D1_KIND_QUERY'))
@@ -169,6 +181,86 @@ describe('WKD1 D1 wire contract', () => {
     const out = await runD1(db, buildD1Request(D1_KIND_EXEC_RESULT, 'INSERT INTO t VALUES (1)'))
     expect(out).toEqual(new Uint8Array([D1_ERR_UNIQUE]))
     expect(db.stmt.run).toHaveBeenCalledTimes(1)
+  })
+
+  it('prepares ordered statements once and sends bound handles in one D1 batch', async () => {
+    const first = mockD1().stmt
+    const bound = mockD1().stmt
+    const second = mockD1().stmt
+    first.bind.mockReturnValue(bound)
+    const prepare = vi
+      .fn<D1DatabaseLike['prepare']>()
+      .mockReturnValueOnce(first)
+      .mockReturnValueOnce(second)
+    const batch = vi.fn<NonNullable<D1DatabaseLike['batch']>>().mockResolvedValue([
+      { success: true, meta: { changes: 1, last_row_id: 2 ** 40 } },
+      { success: true, meta: { changes: 0, last_row_id: 2 ** 53 } },
+    ])
+    const sql = 'INSERT INTO t VALUES(?, ?, ?)'
+    const req = buildBatch(
+      buildD1Request(D1_KIND_EXEC, sql, [
+        new Uint8Array([1, 1]),
+        new Uint8Array([0]),
+        new Uint8Array([5, 2, 0, 0, 0, 0, 255]),
+      ]),
+      buildD1Request(D1_KIND_EXEC, 'DELETE FROM t WHERE 0'),
+    )
+    const out = await runD1({ prepare, batch }, req)
+    expect(prepare.mock.calls).toEqual([[sql], ['DELETE FROM t WHERE 0']])
+    expect(first.bind).toHaveBeenCalledExactlyOnceWith(1, null, new Uint8Array([0, 255]))
+    expect(second.bind).not.toHaveBeenCalled()
+    expect(batch).toHaveBeenCalledExactlyOnceWith([bound, second])
+    for (const stmt of [first, bound, second]) {
+      expect(stmt.run).not.toHaveBeenCalled()
+      expect(stmt.raw).not.toHaveBeenCalled()
+    }
+    const view = new DataView(out.buffer, out.byteOffset, out.byteLength)
+    expect(out.byteLength).toBe(33)
+    expect(view.getUint32(1, true)).toBe(2)
+    expect([out[0], out[5], out[14], out[23], out[32]]).toEqual([D1_ERR_OK, 1, 1, 1, 0])
+    expect(view.getBigInt64(6, true)).toBe(1n)
+    expect(view.getBigInt64(15, true)).toBe(2n ** 40n)
+    expect(view.getBigInt64(24, true)).toBe(0n)
+  })
+
+  it('rejects invalid batches before preparing even the first statement', async () => {
+    const db = { ...mockD1(), batch: vi.fn<NonNullable<D1DatabaseLike['batch']>>() }
+    const first = buildD1Request(D1_KIND_EXEC, 'DELETE FROM t')
+    const req = buildBatch(first, first)
+    const unsafe = new Uint8Array(9)
+    unsafe[0] = 2
+    new DataView(unsafe.buffer).setBigInt64(1, 2n ** 53n, true)
+    const invalid = [buildBatch(), new Uint8Array([...req, 0])]
+    for (let i = 0; i < req.length; i++) invalid.push(req.subarray(0, i))
+    for (const param of [unsafe, new Uint8Array([6]), new Uint8Array([1, 2])]) {
+      invalid.push(buildBatch(first, buildD1Request(D1_KIND_EXEC, 'UPDATE t SET x=?', [param])))
+    }
+    const responses = await Promise.all(invalid.map((frame) => runD1(db, frame)))
+    for (const response of responses) expect(response).toEqual(new Uint8Array([D1_ERR_USAGE]))
+    expect(db.prepare).not.toHaveBeenCalled()
+    expect(db.batch).not.toHaveBeenCalled()
+    const unsupported = mockD1()
+    expect(await runD1(unsupported, req)).toEqual(new Uint8Array([D1_ERR_USAGE]))
+    expect(unsupported.prepare).not.toHaveBeenCalled()
+  })
+
+  it('never retries a failed batch or returns partial metadata', async () => {
+    const stmt = buildD1Request(D1_KIND_EXEC, 'INSERT INTO t VALUES (1)')
+    const req = buildBatch(stmt, stmt)
+    const batch = vi
+      .fn<NonNullable<D1DatabaseLike['batch']>>()
+      .mockRejectedValueOnce(new Error('UNIQUE constraint failed: t.id'))
+      .mockResolvedValueOnce([{ success: true }])
+      .mockResolvedValueOnce([
+        { success: true },
+        { success: false, error: 'CHECK constraint failed' },
+      ])
+    const db = { ...mockD1(), batch }
+    expect(await runD1(db, req)).toEqual(new Uint8Array([D1_ERR_UNIQUE]))
+    expect(await runD1(db, req)).toEqual(new Uint8Array([D1_ERR_INTERNAL]))
+    expect(await runD1(db, req)).toEqual(new Uint8Array([D1_ERR_CONSTRAINT]))
+    expect(batch).toHaveBeenCalledTimes(3)
+    expect(db.stmt.run).not.toHaveBeenCalled()
   })
 
   it('preserves column order, duplicate names and positional BLOB values', async () => {

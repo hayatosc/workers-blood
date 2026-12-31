@@ -845,6 +845,7 @@ class Sockets {
 var WKD1_MAGIC = 826559319;
 var D1_KIND_EXEC = 0;
 var D1_KIND_EXEC_RESULT = 3;
+var D1_KIND_BATCH = 4;
 var D1_ERR_OK = 0;
 var D1_ERR_UNIQUE = 1;
 var D1_ERR_FOREIGN_KEY = 2;
@@ -984,15 +985,7 @@ function classifyD1Error(err) {
     return D1_ERR_BUSY;
   return D1_ERR_INTERNAL;
 }
-function decodeD1Request(bytes) {
-  const r = new WireReader2(bytes);
-  const magic = r.readU32();
-  if (magic !== WKD1_MAGIC) {
-    throw new Error(`WKD1 bad magic: 0x${magic.toString(16)}`);
-  }
-  const kind = r.readU8();
-  if (kind > D1_KIND_EXEC_RESULT)
-    throw new Error(`WKD1 unknown kind: ${kind}`);
+function readStatement(r) {
   const sql = r.readStr();
   const paramCount = r.readU32();
   const params = [];
@@ -1001,7 +994,10 @@ function decodeD1Request(bytes) {
     if (tag === 0) {
       params.push(null);
     } else if (tag === 1) {
-      params.push(r.readU8() !== 0 ? 1 : 0);
+      const value = r.readU8();
+      if (value > 1)
+        throw new Error(`WKD1 invalid bool: ${value}`);
+      params.push(value);
     } else if (tag === 2) {
       const bi = r.readI64();
       if (bi > BigInt(Number.MAX_SAFE_INTEGER) || bi < BigInt(Number.MIN_SAFE_INTEGER)) {
@@ -1018,10 +1014,33 @@ function decodeD1Request(bytes) {
       throw new Error(`WKD1 unknown param tag: ${tag}`);
     }
   }
+  return { sql, params };
+}
+function decodeD1Frame(bytes) {
+  const r = new WireReader2(bytes);
+  const magic = r.readU32();
+  if (magic !== WKD1_MAGIC) {
+    throw new Error(`WKD1 bad magic: 0x${magic.toString(16)}`);
+  }
+  const kind = r.readU8();
+  let request;
+  if (kind === D1_KIND_BATCH) {
+    const count = r.readU32();
+    if (count === 0)
+      throw new Error("WKD1 empty batch");
+    const statements = [];
+    for (let i = 0;i < count; i++)
+      statements.push(readStatement(r));
+    request = { kind, statements };
+  } else {
+    if (kind > D1_KIND_EXEC_RESULT)
+      throw new Error(`WKD1 unknown kind: ${kind}`);
+    request = { kind, ...readStatement(r) };
+  }
   if (r.pos !== bytes.byteLength) {
     throw new Error(`WKD1 trailing bytes: ${bytes.byteLength - r.pos}`);
   }
-  return { kind, sql, params };
+  return request;
 }
 function encodeD1Error(code) {
   return new Uint8Array([code & 255]);
@@ -1032,9 +1051,7 @@ function encodeD1ExecOk(changes) {
   w.writeI64(BigInt(changes ?? 0));
   return w.finish();
 }
-function encodeD1ExecResult(meta) {
-  const w = new WireWriter2(19);
-  w.writeU8(D1_ERR_OK);
+function writeExecResult(w, meta) {
   for (const value of [meta?.changes, meta?.last_row_id]) {
     if (typeof value === "number" && Number.isSafeInteger(value)) {
       w.writeU8(1);
@@ -1043,6 +1060,11 @@ function encodeD1ExecResult(meta) {
       w.writeU8(0);
     }
   }
+}
+function encodeD1ExecResult(meta) {
+  const w = new WireWriter2(19);
+  w.writeU8(D1_ERR_OK);
+  writeExecResult(w, meta);
   return w.finish();
 }
 function encodeD1RowsOk(columns, rows) {
@@ -1092,15 +1114,37 @@ function encodeD1RowsOk(columns, rows) {
   }
   return w.finish();
 }
+function prepare(db, { sql, params }) {
+  const stmt = db.prepare(sql);
+  return params.length > 0 ? stmt.bind(...params) : stmt;
+}
 async function runD1(db, reqBytes) {
   let decoded;
   try {
-    decoded = decodeD1Request(reqBytes);
+    decoded = decodeD1Frame(reqBytes);
   } catch {
     return encodeD1Error(D1_ERR_USAGE);
   }
   try {
-    const stmt = decoded.params.length > 0 ? db.prepare(decoded.sql).bind(...decoded.params) : db.prepare(decoded.sql);
+    if ("statements" in decoded) {
+      if (typeof db.batch !== "function")
+        return encodeD1Error(D1_ERR_USAGE);
+      const statements = decoded.statements.map((statement) => prepare(db, statement));
+      const results = await db.batch(statements);
+      if (!Array.isArray(results) || results.length !== statements.length) {
+        return encodeD1Error(D1_ERR_INTERNAL);
+      }
+      const w = new WireWriter2;
+      w.writeU8(D1_ERR_OK);
+      w.writeU32(results.length);
+      for (const result of results) {
+        if (!result?.success)
+          return encodeD1Error(classifyD1Error(result?.error));
+        writeExecResult(w, result.meta);
+      }
+      return w.finish();
+    }
+    const stmt = prepare(db, decoded);
     if (decoded.kind === D1_KIND_EXEC || decoded.kind === D1_KIND_EXEC_RESULT) {
       const res = await stmt.run();
       return decoded.kind === D1_KIND_EXEC_RESULT ? encodeD1ExecResult(res?.meta) : encodeD1ExecOk(res?.meta?.changes ?? 0);
