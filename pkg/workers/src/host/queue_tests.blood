@@ -45,6 +45,25 @@ test "Queue batches reject zero or over 100 items without framing any bytes" {
     }
 }
 
+@budget(max_heap_allocs: 2)
+fn frame_full_batch(messages: Vec<QueueSendRequest>, mut body: std.bytes.Bytes) -> QueueSendArgs fails { workers.QueueError } {
+    encode_queue_requests("JOBS", messages, .None, mut body)?
+}
+
+test "a full queue send batch allocates only its argument table and payload buffer" {
+    let messages = Vec.filled<QueueSendRequest>(98u64, QueueSendRequest.bytes(Vec.filled<u8>(2600u64, 42u8)))
+    messages.push(QueueSendRequest.bytes(Vec.filled<u8>(1200u64, 1u8)))
+    let reference = QueueSendRequest.v8(JsValue { id: std.u32.MAX })
+    let handle_size = reference.body.len()
+    messages.push(reference)
+    let body = std.bytes.Bytes.new()
+    let args = frame_full_batch(messages, mut body)?
+    assert args.messages.len() == workers.QUEUE_BATCH_MAX_MESSAGES
+    assert args.messages[99].content_type == "v8"
+    assert args.messages[99].size == handle_size
+    assert body.len() == workers.QUEUE_BATCH_MAX_BYTES + handle_size
+}
+
 test "Queue batch validation counts encoded bytes but not invocation handles" {
     let payload = QueueSendRequest.bytes(Vec.filled<u8>(128000, 0u8))
     let body = std.bytes.Bytes.new()

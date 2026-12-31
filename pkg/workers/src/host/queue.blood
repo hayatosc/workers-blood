@@ -139,14 +139,17 @@ fn encode_queue_requests(binding: str, requests: Vec<QueueSendRequest>, delay: O
     let count = requests.len()
     if count == 0 || count > workers.QUEUE_BATCH_MAX_MESSAGES { fail .InvalidBatchCount { count } }
     let payload_bytes = 0u64
+    let wire_bytes = 0u64
     for req in requests {
         let size = req.body.len()
         workers.validate_queue_message_len(size)?
+        wire_bytes += size
         if req.content_type != "v8" {
             payload_bytes += size
         }
     }
     if payload_bytes > workers.QUEUE_BATCH_MAX_BYTES { fail .BatchTooLarge { size: payload_bytes } }
+    body.reserve(wire_bytes)
     let messages = Vec.with_capacity<QueueItemArgs>(count)
     for req in requests {
         messages.push(QueueItemArgs { content_type: req.content_type.clone(), size: req.body.len(), delay_sec: queue_delay_sec(req.delay) })
