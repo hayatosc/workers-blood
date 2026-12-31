@@ -175,3 +175,252 @@ test "WebSocket.Memory preserves attachment bytes and tags across event scopes" 
         assert (try WebSocket.send_bytes([])).is_err()
     }
 }
+
+@derive(Copy, Eq, Hash, Show)
+enum FrameKind {
+    Text
+    Binary
+    Close
+}
+
+@derive(Copy, Eq, Hash, Show)
+struct SocketState {
+    pending: [Option<FrameKind>; 2] = [.None, .None]
+    closed: bool = false
+    flag: bool = false
+}
+
+@derive(Copy, Eq, Show)
+enum SocketAction {
+    Send(FrameKind)
+    Save(bool)
+    InvalidClose
+    Disconnect
+    Drain
+}
+
+@derive(Copy)
+struct SocketModel {
+    starved: bool = false
+}
+
+impl verify.Model<SocketState, SocketAction> for SocketModel {
+    fn init(_model: SocketModel, mut out: Vec<SocketState>) {
+        out.push(SocketState {})
+    }
+
+    fn actions(_model: SocketModel, state: SocketState, mut out: Vec<SocketAction>) {
+        if state.closed || state.pending[1].is_none() {
+            for kind in [FrameKind.Text, .Binary, .Close] { out.push(.Send(kind)) }
+        }
+        if !state.closed {
+            out.push(.Save(false))
+            out.push(.Save(true))
+        }
+        out.push(.InvalidClose)
+        out.push(.Disconnect)
+        out.push(.Drain)
+    }
+
+    fn step(model: SocketModel, state: SocketState, action: SocketAction) -> Option<SocketState> {
+        let next = state
+        match action {
+            .Send(kind) if !state.closed => {
+                let i = if state.pending[0].is_some() { 1u64 } else { 0u64 }
+                next.pending[i] = .Some(kind)
+                if kind == .Close { next.closed = true }
+            }
+            .Save(flag) => next.flag = flag,
+            .Disconnect => next.closed = true,
+            .Drain if !model.starved || !state.closed => next.pending = [.None, .None],
+            _ => (),
+        }
+        .Some(next)
+    }
+
+    fn check(_model: SocketModel, state: SocketState, mut broken: Vec<verify.FailureId>) {
+        if state.pending[1].is_some() && state.pending[0].is_none() {
+            broken.push(verify.FailureId.invariant("contiguous_frames", .Custom("contiguous_frames")))
+        }
+        if state.pending[0] == .Some(.Close) && state.pending[1].is_some() {
+            broken.push(verify.FailureId.invariant("close_is_last", .Custom("close_is_last")))
+        }
+        if !state.closed && (state.pending[0] == .Some(.Close) || state.pending[1] == .Some(.Close)) {
+            broken.push(verify.FailureId.invariant("closed_after_close", .Custom("closed_after_close")))
+        }
+    }
+}
+
+impl verify.Named<SocketAction> for SocketModel {
+    fn action_name(_model: SocketModel, action: SocketAction) -> str { std.text.show(action) }
+}
+
+@derive(Copy, Eq, Show)
+enum SocketPredicate {
+    Pending
+    Empty
+}
+
+@derive(Copy, Eq, Show)
+enum SocketLaw {
+    Drain
+}
+
+impl verify.Temporal<SocketState, SocketAction, SocketPredicate, SocketLaw> for SocketModel {
+    fn holds(_model: SocketModel, predicate: SocketPredicate, state: SocketState) -> bool {
+        match predicate {
+            .Pending => state.pending[0].is_some(),
+            .Empty => state.pending[0].is_none(),
+        }
+    }
+
+    fn law(_model: SocketModel, action: SocketAction) -> Option<SocketLaw> {
+        if action == .Drain { .Some(.Drain) } else { .None }
+    }
+
+    fn properties(_model: SocketModel, mut props: Vec<verify.Property<SocketPredicate>>, mut fair: Vec<verify.Fairness<SocketLaw>>) {
+        props.push(.LeadsTo { trigger: .Pending, response: .Empty })
+        fair.push(.Weak { law: .Drain })
+    }
+}
+
+fn pending_frames(state: SocketState) -> Vec<WebSocketOutput> {
+    let frames: Vec<WebSocketOutput> = []
+    for item in state.pending {
+        match item {
+            .Some(.Text) => frames.push(.Text("茶")),
+            .Some(.Binary) => frames.push(.Binary([0, 255])),
+            .Some(.Close) => frames.push(.Close { code: 4000, reason: "done" }),
+            .None => (),
+        }
+    }
+    frames
+}
+
+@derive(Copy, Eq)
+enum SocketFault {
+    None
+    LosePending
+    Reopen
+    ForgetState
+    Reverse
+    ClaimDelivery
+}
+
+struct SocketSut {
+    observed: SocketState = SocketState {}
+    reply: Option<Result<Vec<WebSocketOutput>, CallError>> = .None
+    fault: SocketFault = .None
+}
+
+impl verify.Snapshot<SocketState> for SocketSut {
+    fn save(sut: SocketSut) -> SocketState { sut.observed }
+
+    fn restore(mut sut: SocketSut, move snapshot: SocketState) {
+        sut.observed = snapshot
+        sut.reply = .None
+    }
+}
+
+fn run_socket_action(log: std.sync.Shared<std.sync.Mutex<MemWebSocket>>, action: SocketAction, fault: SocketFault) -> Vec<WebSocketOutput> needs { WebSocket } fails { CallError } {
+    let .Some(code) = WebSocketCloseCode.check(4000u16) else { fail .BadWire }
+    match action {
+        .Send(.Text) => WebSocket.send_text("茶")?,
+        .Send(.Binary) => WebSocket.send_bytes([0, 255])?,
+        .Send(.Close) => WebSocket.close(code, "done")?,
+        .Save(flag) => WebSocket.set_state(flag)?,
+        .InvalidClose => WebSocket.close(code, std.text.repeat("é", 62u64))?,
+        .Disconnect => {
+            std.sync.Shared.with_mutex(log) { mut s =>
+                s.disconnect()
+                if fault == .LosePending { let _ = s.drain() }
+            }
+        }
+        .Drain => {
+            let frames = std.sync.Shared.with_mutex(log) { mut s => s.drain() }
+            if fault == .Reverse { frames.reverse() }
+            if fault == .ForgetState { WebSocket.set_state(false)? }
+            return frames
+        }
+    }
+    []
+}
+
+impl verify.Sut<SocketState, SocketAction> for SocketSut {
+    fn reset(mut sut: SocketSut) {
+        sut.observed = SocketState {}
+        sut.reply = .None
+    }
+
+    fn apply(mut sut: SocketSut, action: SocketAction) fails { verify.Refused } {
+        let before = sut.observed
+        let .Ok(s) = (try MemWebSocket.new(before.flag)) else { fail verify.Refused {} }
+        s.sent = pending_frames(before)
+        s.closed = before.closed && sut.fault != .Reopen
+        let log = std.sync.Shared.new_mutex<MemWebSocket>(move s)
+        defer std.sync.Shared.release_mutex(move log)
+        let next = SocketState {}
+        provide { WebSocket.Memory(log) } {
+            let result = try run_socket_action(log, action, sut.fault)
+            sut.reply = if sut.fault == .ClaimDelivery && before.closed && action is .Send(_) {
+                .Some(.Ok([]))
+            } else {
+                .Some(result)
+            }
+            next.flag = WebSocket.state<bool>() catch { _ => fail verify.Refused {} }
+        }
+        let (closed, frames) = std.sync.Shared.with_mutex(log) { mut s => (s.is_closed(), s.drain()) }
+        next.closed = closed
+        if frames.len() > 2u64 { fail verify.Refused {} }
+        for i in 0u64..frames.len() {
+            next.pending[i] = match frames[i] {
+                .Text(_) => .Some(.Text),
+                .Binary(_) => .Some(.Binary),
+                .Close { .. } => .Some(.Close),
+            }
+        }
+        if pending_frames(next) != frames { fail verify.Refused {} }
+        sut.observed = next
+    }
+
+    fn observe(sut: SocketSut) -> SocketState { sut.observed }
+}
+
+fn socket_reply_matches(state: SocketState, action: SocketAction, sut: SocketSut) -> bool {
+    let expected: Result<Vec<WebSocketOutput>, CallError> = match action {
+        .Send(_) if state.closed => .Err(.Failed),
+        .InvalidClose => .Err(.Failed),
+        .Drain => .Ok(pending_frames(state)),
+        _ => .Ok([]),
+    }
+    sut.reply == .Some(expected)
+}
+
+test "WebSocket.Memory refines ordered sends, local and peer closure and fair drains" {
+    let spec = verify.spec<SocketModel, SocketState, SocketAction>(SocketModel {})
+    let space = spec.explore(.{ name: "socket_lifecycle", max_states: .Some(34u64), deadlock: true })
+    assert space.states_len() == 34u64
+    assert space.generated_edges() == 208u64
+    spec.liveness(space, .{ name: "socket_eventual_drain" })
+    let sut = SocketSut {}
+    spec.refine_out(space, mut sut, .{ name: "socket_memory" }, { state => state }, socket_reply_matches)
+    let mutants: Vec<(str, SocketFault, verify.FailureKind)> = [
+        ("lose_frames_on_peer_close", .LosePending, .ConformDrift),
+        ("reopen_on_dispatch", .Reopen, .ConformDrift),
+        ("forget_state_on_drain", .ForgetState, .ConformDrift),
+        ("reverse_socket_frames", .Reverse, .ConformOutput),
+        ("report_post_close_delivery", .ClaimDelivery, .ConformOutput),
+    ]
+    for (name, fault, kind) in mutants {
+        sut.fault = fault
+        let proof = spec.try_refine_out(space, mut sut, .{ name: name.clone() }, { state => state }, socket_reply_matches)
+        verify.breaks(name, proof, kind: .Some(kind.clone())).assert_caught()
+    }
+}
+
+test "WebSocket liveness detects a stalled drain after connection shutdown" {
+    let spec = verify.spec<SocketModel, SocketState, SocketAction>(SocketModel { starved: true })
+    let space = spec.explore(.{ name: "stalled_socket", deadlock: true })
+    let proof = spec.try_liveness(space, .{ name: "starved_socket_drain" })
+    verify.breaks("ignore_socket_drain", proof, kind: .Some(.Liveness)).assert_caught()
+}
