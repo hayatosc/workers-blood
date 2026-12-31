@@ -74,8 +74,23 @@ pub fn handle_fetch(req: workers.Request) -> workers.Response needs { workers.Fe
     }
 
     if req.method == .Post && req.path == "/enqueue" {
+        let input = req.query_param_decoded("delay") catch {
+            std.Malformed { .. } => return workers.Response.bad_request("invalid delay")
+        }
+        let delay: Option<workers.QueueDelay> = match input {
+            .None => .None,
+            .Some(raw) => {
+                let seconds = std.num.parse_u64(raw) catch {
+                    std.Malformed { .. } | std.Overflow { .. } => return workers.Response.bad_request("invalid delay")
+                }
+                let .Some(d) = workers.QueueDelay.check(seconds) else {
+                    return queue_error_response(.InvalidDelay { delay_sec: seconds })
+                }
+                .Some(d)
+            }
+        }
         return try {
-            workers.Queue.send("JOBS", req.body, .None)?
+            workers.Queue.send("JOBS", req.body, delay)?
             workers.Response.text(status_accepted(), "enqueued")
         } catch {
             e => queue_error_response(e),

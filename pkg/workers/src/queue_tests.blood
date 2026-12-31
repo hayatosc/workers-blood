@@ -181,14 +181,17 @@ test "Queue.Memory records sent messages with delay" {
     provide { Queue.Memory(log) } {
         assert (try Queue.send("JOBS", std.bytes.of_str("job-1"), .Some(delay))).is_ok()
         assert (try Queue.send("JOBS", std.bytes.of_str("job-2"), .None)).is_ok()
+        assert (try Queue.send("JOBS", std.bytes.of_str("job-3"), .Some(0u64))).is_ok()
     }
     let msgs = std.sync.Shared.with_mutex(log) { l => l.messages() }
     std.sync.Shared.release_mutex(move log)
-    assert msgs.len() == 2
+    assert msgs.len() == 3
     assert msgs[0].binding == "JOBS"
     assert msgs[0].delay_sec == 30u64
     assert std.text.from_utf8(msgs[0].body)? == "job-1"
-    assert msgs[1].delay_sec == 0u64
+    assert !msgs[0].inherits_delay
+    assert msgs[1].delay_sec == 0u64 && msgs[1].inherits_delay
+    assert msgs[2].delay_sec == 0u64 && !msgs[2].inherits_delay
     assert std.text.from_utf8(msgs[1].body)? == "job-2"
 }
 

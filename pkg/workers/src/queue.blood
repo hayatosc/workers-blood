@@ -75,6 +75,7 @@ pub struct SentQueueMessage {
     pub binding: str
     pub body: Vec<u8>
     pub delay_sec: u64
+    pub inherits_delay: bool = false
 }
 
 pub struct MemQueueLog {
@@ -97,7 +98,7 @@ pub layer Queue.Memory(state: std.sync.Shared<std.sync.Mutex<MemQueueLog>>): Que
             .None => 0u64,
         }
         std.sync.Shared.with_mutex(state) { mut log =>
-            log.sent.push(SentQueueMessage { binding: binding.clone(), body: body.clone(), delay_sec })
+            log.sent.push(SentQueueMessage { binding: binding.clone(), body: body.clone(), delay_sec, inherits_delay: delay.is_none() })
         }
     }
 }

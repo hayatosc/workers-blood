@@ -229,7 +229,7 @@ export function applyQueueDispositions(
     if (disp.kind === 'ack') {
       msg.ack()
     } else {
-      msg.retry(disp.delaySeconds > 0 ? { delaySeconds: disp.delaySeconds } : undefined)
+      msg.retry({ delaySeconds: disp.delaySeconds })
     }
   }
 }

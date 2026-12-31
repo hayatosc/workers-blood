@@ -3,19 +3,7 @@ namespace workers.host
 
 pub layer QueueHost: workers.Queue needs { Host } {
     fn send(binding: str, body: Vec<u8>, delay: Option<workers.QueueDelay>) fails { workers.QueueError } {
-        workers.validate_queue_message_len(body.len())?
-        let ns = std.bytes.of_str(binding)
-        let delay_sec: u64 = match delay {
-            .Some(d) => d,
-            .None => 0u64,
-        }
-        let rc = Host.queue_send(ns.view_of(), body.view_of(), delay_sec)
-        if rc == -2 {
-            fail .BindingNotFound { binding: binding.clone() }
-        }
-        if rc < 0 {
-            fail .HostFailure { code: rc }
-        }
+        queue_send_one(binding, "bytes", body, delay)?
     }
 }
 
@@ -178,18 +166,21 @@ fn queue_call(op: str, binding: str, args: str, body: Vec<u8>) needs { Host } fa
     if !ok { fail .HostFailure { code: -4 } }
 }
 
-fn queue_send_requests(op: str, binding: str, requests: Vec<QueueSendRequest>, delay: Option<workers.QueueDelay>) needs { Host } fails { workers.QueueError } {
-    let body = std.bytes.Bytes.new()
-    let args = encode_queue_requests(binding, requests, delay, mut body)?
-    queue_call(op, binding, std.json.encode(args), std.bytes.Bytes.into_vec(move body))?
+fn queue_send_one(binding: str, content_type: str, body: Vec<u8>, delay: Option<workers.QueueDelay>) needs { Host } fails { workers.QueueError } {
+    workers.validate_queue_message_len(body.len())?
+    let item = QueueItemArgs { content_type: content_type.clone(), size: body.len(), delay_sec: queue_delay_sec(delay) }
+    let args = QueueSendArgs { binding: binding.clone(), messages: [item], delay_sec: .None }
+    queue_call("queue.send", binding, std.json.encode(args), body)?
 }
 
 pub fn QueueProducer.send(producer: QueueProducer, message: QueueSendRequest) needs { Host } fails { workers.QueueError } {
-    queue_send_requests("queue.send", producer.binding, [message.clone()], .None)?
+    queue_send_one(producer.binding, message.content_type, message.body, message.delay)?
 }
 
 pub fn QueueProducer.send_batch(producer: QueueProducer, messages: Vec<QueueSendRequest>, delay: Option<workers.QueueDelay> = .None) needs { Host } fails { workers.QueueError } {
-    queue_send_requests("queue.sendBatch", producer.binding, messages, delay)?
+    let body = std.bytes.Bytes.new()
+    let args = encode_queue_requests(producer.binding, messages, delay, mut body)?
+    queue_call("queue.sendBatch", producer.binding, std.json.encode(args), std.bytes.Bytes.into_vec(move body))?
 }
 
 @derive(std.Json)

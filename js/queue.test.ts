@@ -92,6 +92,16 @@ describe('WKQ1 queue wire protocol', () => {
     expect(calls).toEqual(['ack-0', ['retry-1', { delaySeconds: 15 }]])
   })
 
+  it('overrides the queue retry delay even when the requested delay is zero', () => {
+    const retry = vi.fn<(options?: { delaySeconds?: number }) => void>()
+    const ack = vi.fn<() => void>()
+    applyQueueDispositions({ messages: [{ id: 'a', retry, ack }] }, [
+      { kind: 'retry', delaySeconds: 0 },
+    ])
+    expect(ack).not.toHaveBeenCalled()
+    expect(retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 0 })
+  })
+
   it('rejects invalid acknowledgement and retry delays before applying any decision', () => {
     const wire = new Uint8Array(18)
     const view = new DataView(wire.buffer)

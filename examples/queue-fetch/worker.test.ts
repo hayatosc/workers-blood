@@ -199,6 +199,26 @@ describe('queue-fetch Worker on real workerd (Vitest)', () => {
     expect(await response.text()).toBe('batch too large: 270011 bytes (maximum 256000)')
   })
 
+  it('preserves queue defaults, immediate delivery and a full-day delay through Wasm', async () => {
+    const send = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+    const enqueue = (query: string) =>
+      worker.fetch(new Request(`https://app/enqueue${query}`, { method: 'POST', body: 'x' }), {
+        JOBS: { send },
+      })
+    expect((await enqueue('')).status).toBe(202)
+    expect((await enqueue('?delay=0')).status).toBe(202)
+    expect((await enqueue('?delay=86400')).status).toBe(202)
+    expect((await enqueue('?delay=86401')).status).toBe(400)
+    expect((await enqueue('?delay=-1')).status).toBe(400)
+    expect((await enqueue('?delay=%FF')).status).toBe(400)
+    const body = Uint8Array.of(120)
+    expect(send.mock.calls).toEqual([
+      [body, { contentType: 'bytes' }],
+      [body, { contentType: 'bytes', delaySeconds: 0 }],
+      [body, { contentType: 'bytes', delaySeconds: 86400 }],
+    ])
+  })
+
   it('enqueues messages through the Queue producer binding', async () => {
     const captured: Array<{
       body: Uint8Array
