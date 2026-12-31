@@ -431,6 +431,24 @@ describe('http-api (@derive(http.Api)) Worker on workerd (Vitest)', () => {
     ).rejects.toThrow('delegate to origin')
   })
 
+  it('does not execute a Blood task after the context rejected its registration', async () => {
+    const put = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+    const unused = vi.fn<() => void>()
+    const KV = { get: unused, list: unused, put, delete: unused }
+    const waitUntil = vi.fn<(promise: Promise<unknown>) => void>(() => {
+      throw new Error('context closed')
+    })
+    const cancel = vi.fn<() => void>()
+    const body = new ReadableStream<Uint8Array>({ cancel })
+    const request = new Request('https://app/task', { method: 'POST', body })
+    const response = await worker.fetch(request, { KV }, { waitUntil })
+    expect(response.status).toBe(500)
+    expect(waitUntil).toHaveBeenCalledOnce()
+    await waitUntil.mock.calls[0]?.[0]
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(put).not.toHaveBeenCalled()
+  })
+
   it('reads the original request stream in waitUntil and propagates a failed collection', async () => {
     const ctx = createExecutionContext()
     const payload = 'a'.repeat(8193)

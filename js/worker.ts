@@ -347,9 +347,10 @@ function createImports(
         if (body.length) await producer.write(body)
         break
       case 'context.task':
-        if (!ctx?.waitUntil || !isEntryFn(requireExports(getExports).rawExports.wb_handle_task))
+        if (!isEntryFn(requireExports(getExports).rawExports.wb_handle_task))
           throw new Error('Missing task handler')
-        ctx.waitUntil(runWithBytes(wasmModule, invocation, ctx, 'wb_handle_task', body))
+        if (defer(() => runWithBytes(wasmModule, invocation, ctx, 'wb_handle_task', body)) !== 0)
+          throw new Error('Failed to register task')
         break
       case 'response.body':
         if (!invocation.request || invocation.responseBody || typeof args.id !== 'number')

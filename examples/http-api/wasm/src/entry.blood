@@ -173,7 +173,11 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
             if allowed { workers.Response.ok_text("allowed") } else { workers.Response.text(429u16, "rate limited") }
         },
         "/task" => {
-            workers.host.wait_until_json<Option<workers.host.BodyStream>>(workers.host.request_body()?)?
+            let body = workers.host.request_body()?
+            workers.host.wait_until_json<Option<workers.host.BodyStream>>(body) catch { err => {
+                if body is .Some(stream) { stream.cancel() catch { _ => fail err } }
+                fail err
+            } }
             workers.Response.ok_text("queued")
         },
         "/pass" => {
