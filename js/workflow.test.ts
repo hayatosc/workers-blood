@@ -68,6 +68,37 @@ describe('runWorkflowCall', () => {
     await expect(run('createBatch', binding, json(instances))).rejects.toThrow('batch result')
   })
 
+  it('registers no handles for an invalid instance, mismatched ID or malformed batch', async () => {
+    const { instance, flow, run } = setup()
+    await expect(run('get', binding, text('other'))).rejects.toThrow(
+      'Unexpected workflow instance ID',
+    )
+    await expect(run('create', binding, json({ id: 'other' }))).rejects.toThrow(
+      'Unexpected workflow instance ID',
+    )
+    const request = json([{}, {}])
+    flow.createBatch.mockResolvedValueOnce({ created: [instance, { id: 'another' }], errors: [] })
+    await expect(run('createBatch', binding, request)).rejects.toThrow('Invalid workflow instance')
+    await expect(run('pause', { handle: 1 })).rejects.toThrow('Unknown value')
+    expect(instance.pause).not.toHaveBeenCalled()
+    expect(await run('get', binding, text('task_1'))).toEqual(json({ id: 'task_1', handle: 1 }))
+  })
+
+  it.each([-1, 2 ** 32, 1.5])(
+    'rejects batch error code %s before saving any instances',
+    async (code) => {
+      const { instance, flow, run } = setup()
+      flow.createBatch.mockResolvedValueOnce({
+        created: [instance],
+        errors: [{ index: 1, code, message: 'oops' }],
+      })
+      await expect(run('createBatch', binding, json([{}, {}]))).rejects.toThrow(
+        'Invalid workflow batch error',
+      )
+      expect(await run('get', binding, text('task_1'))).toEqual(json({ id: 'task_1', handle: 1 }))
+    },
+  )
+
   it('rejects invalid arguments before invoking the binding', async () => {
     const { flow, instance, run } = setup()
     await expect(run('get', { binding: 'MISSING' }, text('id'))).rejects.toThrow(MissingBinding)

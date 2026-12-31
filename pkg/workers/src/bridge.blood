@@ -1415,13 +1415,19 @@ function createOptions(value) {
     ...value.params !== undefined && { params: value.params }
   };
 }
-function saveInstance(ctx, instance) {
+function checkedInstance(instance, expectedId) {
   if (!isRecord(instance) || !hasMethod(instance, "status"))
     throw new TypeError("Invalid workflow instance");
-  return { id: workflowName(instance.id), handle: ctx.save(instance).id };
+  const id = workflowName(instance.id);
+  if (expectedId !== undefined && id !== expectedId)
+    throw new TypeError("Unexpected workflow instance ID");
+  return { id, instance };
+}
+function saveInstance(ctx, { id, instance }) {
+  return { id, handle: ctx.save(instance).id };
 }
 function batchError(error, count) {
-  if (!isRecord(error) || typeof error.index !== "number" || !Number.isInteger(error.index) || error.index < 0 || error.index >= count || !Number.isSafeInteger(error.code) || typeof error.message !== "string")
+  if (!isRecord(error) || typeof error.index !== "number" || !Number.isInteger(error.index) || error.index < 0 || error.index >= count || typeof error.code !== "number" || !Number.isInteger(error.code) || error.code < 0 || error.code > 4294967295 || typeof error.message !== "string")
     throw new TypeError("Invalid workflow batch error");
   return {
     index: error.index,
@@ -1435,11 +1441,15 @@ async function runWorkflowCall(op, args, body, ctx) {
     const workflow = binding(ctx.env, args.binding);
     if (!isRecord(workflow) || !hasMethod(workflow, "create") || !hasMethod(workflow, "get"))
       throw new TypeError("Invalid workflow binding");
-    if (op === "workflow.get")
-      return json(saveInstance(ctx, await workflow.get(workflowName(decodeWireText(body)))));
+    if (op === "workflow.get") {
+      const id = workflowName(decodeWireText(body));
+      return json(saveInstance(ctx, checkedInstance(await workflow.get(id), id)));
+    }
     const options = JSON.parse(decodeWireText(body));
-    if (op === "workflow.create")
-      return json(saveInstance(ctx, await workflow.create(createOptions(options))));
+    if (op === "workflow.create") {
+      const request = createOptions(options);
+      return json(saveInstance(ctx, checkedInstance(await workflow.create(request), request.id)));
+    }
     if (!hasMethod(workflow, "createBatch") || !Array.isArray(options) || options.length < 1 || options.length > 100)
       throw new TypeError("Invalid workflow batch");
     const instances = options.map(createOptions);
@@ -1449,7 +1459,8 @@ async function runWorkflowCall(op, args, body, ctx) {
     const errors = result.errors.map((error) => batchError(error, instances.length));
     if (new Set(errors.map((error) => error.index)).size !== errors.length)
       throw new TypeError("Duplicate workflow batch error index");
-    return json({ created: result.created.map((item) => saveInstance(ctx, item)), errors });
+    const created = result.created.map((item) => checkedInstance(item));
+    return json({ created: created.map((item) => saveInstance(ctx, item)), errors });
   }
   const instance = ctx.value(args.handle);
   if (!isRecord(instance) || !hasMethod(instance, "status"))
