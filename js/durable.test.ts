@@ -42,6 +42,23 @@ function fixture() {
 }
 
 describe('Durable Object handles', () => {
+  it('leaves the configured auto-response intact on malformed requests', async () => {
+    const { call, ctx, id } = fixture()
+    await expect(call('autoResponse.get', {})).rejects.toThrow(MissingBinding)
+    const setWebSocketAutoResponse = vi.fn<(pair?: WebSocketRequestResponsePair) => void>()
+    const pair = { request: 'ping', response: 'pong' }
+    ctx.durable = { id, setWebSocketAutoResponse, getWebSocketAutoResponse: () => pair }
+    expect(await call('autoResponse.get', {})).toEqual(json(pair))
+    await expect(call('autoResponse.set', { request: 'ping' })).rejects.toThrow(TypeError)
+    await expect(call('autoResponse.set', { request: false, response: 'pong' })).rejects.toThrow(
+      TypeError,
+    )
+    await expect(call('autoResponse.clear', {}, Uint8Array.of(1))).rejects.toThrow(TypeError)
+    expect(setWebSocketAutoResponse).not.toHaveBeenCalled()
+    await call('autoResponse.clear', {})
+    expect(setWebSocketAutoResponse).toHaveBeenCalledExactlyOnceWith()
+  })
+
   it.each(['Service', 'Durable Object'] as const)(
     'passes a %s upgrade and rejection through unchanged',
     async (kind) => {

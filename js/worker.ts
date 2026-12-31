@@ -874,6 +874,9 @@ export interface DurableObjectStateLike extends ExecutionContextLike {
   readonly storage?: DurableStorageLike
   acceptWebSocket?(socket: WebSocket, tags?: string[]): void
   getTags?(socket: WebSocket): string[]
+  setWebSocketAutoResponse?(pair?: WebSocketRequestResponsePair): void
+  getWebSocketAutoResponse?(): WebSocketRequestResponsePair | null
+  getWebSocketAutoResponseTimestamp?(socket: WebSocket): Date | null
   readonly id: { toString(): string }
 }
 

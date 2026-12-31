@@ -669,6 +669,26 @@ async function runDurableCall(op, args, body, ctx) {
     return runAlarmCall(op, args, body, ctx.durable?.storage);
   if (op.startsWith("durable.storage."))
     return runStorageCall(op, args, body, ctx.durable?.storage);
+  if (op.startsWith("durable.autoResponse.")) {
+    const state = ctx.durable;
+    if (body.length)
+      throw new TypeError("Unexpected WebSocket auto-response payload");
+    if (op === "durable.autoResponse.get") {
+      if (!state?.getWebSocketAutoResponse)
+        throw new MissingBinding("No WebSocket auto-response API");
+      const pair = state.getWebSocketAutoResponse();
+      return json(pair === null ? null : { request: pair.request, response: pair.response });
+    }
+    if (!state?.setWebSocketAutoResponse)
+      throw new MissingBinding("No WebSocket auto-response API");
+    if (op === "durable.autoResponse.clear")
+      state.setWebSocketAutoResponse();
+    else if (op === "durable.autoResponse.set" && typeof args.request === "string" && typeof args.response === "string")
+      state.setWebSocketAutoResponse(new WebSocketRequestResponsePair(args.request, args.response));
+    else
+      throw new TypeError("Invalid WebSocket auto-response");
+    return new Uint8Array;
+  }
   if (op === "durable.id") {
     if (!ctx.durable)
       throw new Error("No active Durable Object");
@@ -3339,6 +3359,17 @@ class WebSocketConnection {
       if (this.state instanceof Uint8Array || !this.state.getTags)
         throw new MissingBinding("No hibernating WebSocket");
       return json(this.state.getTags(this.socket));
+    }
+    if (op === "websocket.autoResponseTimestamp") {
+      if (this.state instanceof Uint8Array || !this.state.getWebSocketAutoResponseTimestamp)
+        throw new MissingBinding("No hibernating WebSocket");
+      const last = this.state.getWebSocketAutoResponseTimestamp(this.socket);
+      if (last === null)
+        return json(null);
+      const ms = last.getTime();
+      if (!Number.isSafeInteger(ms) || ms < 0)
+        throw new TypeError("Invalid auto-response timestamp");
+      return json(ms);
     }
     if (op === "websocket.setState") {
       if (this.state instanceof Uint8Array)

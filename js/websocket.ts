@@ -145,6 +145,16 @@ export class WebSocketConnection {
         throw new MissingBinding('No hibernating WebSocket')
       return json(this.state.getTags(this.socket))
     }
+    if (op === 'websocket.autoResponseTimestamp') {
+      if (this.state instanceof Uint8Array || !this.state.getWebSocketAutoResponseTimestamp)
+        throw new MissingBinding('No hibernating WebSocket')
+      const last = this.state.getWebSocketAutoResponseTimestamp(this.socket)
+      if (last === null) return json(null)
+      const ms = last.getTime()
+      if (!Number.isSafeInteger(ms) || ms < 0)
+        throw new TypeError('Invalid auto-response timestamp')
+      return json(ms)
+    }
     if (op === 'websocket.setState') {
       if (this.state instanceof Uint8Array) this.state = body
       else this.socket.serializeAttachment(body)

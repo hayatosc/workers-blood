@@ -424,3 +424,60 @@ test "WebSocket liveness detects a stalled drain after connection shutdown" {
     let proof = spec.try_liveness(space, .{ name: "starved_socket_drain" })
     verify.breaks("ignore_socket_drain", proof, kind: .Some(.Liveness)).assert_caught()
 }
+
+@derive(Copy, Show)
+struct HeartbeatLengths {
+    request: u64
+    response: u64
+}
+
+fn heartbeat_size(mut t: std.Tape) -> u64 {
+    match t.pick(5) {
+        0 => 0u64,
+        1 => 2_047u64,
+        2 => 2_048u64,
+        3 => 2_049u64,
+        _ => t.pick(4_096),
+    }
+}
+
+fn draw_heartbeat_lengths(mut t: std.Tape) -> HeartbeatLengths {
+    HeartbeatLengths { request: heartbeat_size(mut t), response: heartbeat_size(mut t) }
+}
+
+fn heartbeat_text(bytes: u64) -> str {
+    let text = std.text.repeat("茶", bytes / 3u64)
+    text.push(std.text.repeat("x", bytes % 3u64))
+    text
+}
+
+fn heartbeat_fits(input: HeartbeatLengths) -> bool {
+    input.request <= 2048u64 && input.response <= 2048u64
+}
+
+test "WebSocket auto-responses enforce two independent UTF-8 budgets" (seed: u64) {
+    verify.compare<HeartbeatLengths, bool>(
+        .{ name: "websocket_auto_response", seed: seed ^ 814u64, trials: 96 },
+        draw_heartbeat_lengths,
+        { input =>
+            let pair = WebSocketAutoResponse { request: heartbeat_text(input.request), response: heartbeat_text(input.response) }
+            (try pair.validate()).is_ok()
+        },
+        heartbeat_fits,
+    )
+}
+
+test "WebSocket auto-responses detect shared limits and ignored response sizes" {
+    let combined = verify.check_compare<HeartbeatLengths, bool>(
+        .{ name: "heartbeat_shared_budget", seed: 814, trials: 96 },
+        draw_heartbeat_lengths, { input => input.request + input.response <= 2048u64 }, heartbeat_fits,
+    )
+    let unchecked = verify.check_compare<HeartbeatLengths, bool>(
+        .{ name: "heartbeat_unchecked_response", seed: 814, trials: 96 },
+        draw_heartbeat_lengths, { input => input.request <= 2048u64 }, heartbeat_fits,
+    )
+    verify.assert_all_break([
+        verify.breaks("combine_auto_response_limits", combined, kind: .Some(.DiffDiverge)),
+        verify.breaks("ignore_response_size", unchecked, kind: .Some(.DiffDiverge)),
+    ])
+}

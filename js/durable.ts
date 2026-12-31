@@ -241,6 +241,26 @@ export async function runDurableCall(
 ): Promise<Uint8Array> {
   if (op.startsWith('durable.alarm.')) return runAlarmCall(op, args, body, ctx.durable?.storage)
   if (op.startsWith('durable.storage.')) return runStorageCall(op, args, body, ctx.durable?.storage)
+  if (op.startsWith('durable.autoResponse.')) {
+    const state = ctx.durable
+    if (body.length) throw new TypeError('Unexpected WebSocket auto-response payload')
+    if (op === 'durable.autoResponse.get') {
+      if (!state?.getWebSocketAutoResponse)
+        throw new MissingBinding('No WebSocket auto-response API')
+      const pair = state.getWebSocketAutoResponse()
+      return json(pair === null ? null : { request: pair.request, response: pair.response })
+    }
+    if (!state?.setWebSocketAutoResponse) throw new MissingBinding('No WebSocket auto-response API')
+    if (op === 'durable.autoResponse.clear') state.setWebSocketAutoResponse()
+    else if (
+      op === 'durable.autoResponse.set' &&
+      typeof args.request === 'string' &&
+      typeof args.response === 'string'
+    )
+      state.setWebSocketAutoResponse(new WebSocketRequestResponsePair(args.request, args.response))
+    else throw new TypeError('Invalid WebSocket auto-response')
+    return new Uint8Array()
+  }
   if (op === 'durable.id') {
     if (!ctx.durable) throw new Error('No active Durable Object')
     return json(idText(ctx.durable.id))

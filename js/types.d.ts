@@ -9,6 +9,12 @@ interface WebSocket {
   deserializeAttachment(): unknown
 }
 
+declare class WebSocketRequestResponsePair {
+  constructor(request: string, response: string)
+  readonly request: string
+  readonly response: string
+}
+
 interface Response {
   readonly webSocket?: WebSocket | null
 }
@@ -40,6 +46,9 @@ declare module 'cloudflare:workers' {
   export interface DurableObjectState {
     acceptWebSocket(socket: WebSocket, tags?: string[]): void
     getWebSockets(tag?: string): WebSocket[]
+    setWebSocketAutoResponse(pair?: WebSocketRequestResponsePair): void
+    getWebSocketAutoResponse(): WebSocketRequestResponsePair | null
+    getWebSocketAutoResponseTimestamp(socket: WebSocket): Date | null
     getTags(socket: WebSocket): string[]
     readonly storage: {
       readonly sql: {
