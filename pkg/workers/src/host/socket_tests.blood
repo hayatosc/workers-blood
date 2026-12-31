@@ -1,5 +1,33 @@
 namespace workers.host
 
+test "Hyperdrive parameters keep credentials redacted and reject invalid ports" (seed: u64) {
+    for port in 0u64..65536u64 {
+        assert HyperdrivePort.check(port.to_u16()).is_some() == (port != 0u64)
+    }
+    verify.property(seed: seed ^ 523u64, trials: 120) { mut t =>
+        let value = "secret-${t.utf8(64)}"
+        let port = match t.pick(6) {
+            0 => 0u64,
+            1 => 1u64,
+            2 => 65535u64,
+            3 => 65536u64,
+            _ => t.pick(100000),
+        }
+        let wire = "{\"host\":\"db.example\",\"port\":$port,\"database\":\"tasks\",\"user\":\"demo\",\"password\":${std.json.encode(value)}}"
+        let result = try decode_hyperdrive_parameters(wire)
+        if port == 0u64 || port > 65535u64 { return result.err() == .Some(CallError.BadWire) }
+        let .Ok(params) = result else { return false }
+        params.host == "db.example" && params.ip.is_none() && params.port.to_u64() == port &&
+            params.user == "demo" && params.database == "tasks" && params.password.expose() == value &&
+            std.text.show(params.password) == "<REDACTED>" && std.json.encode(params.password) == r#""<REDACTED>""#
+    }
+    let params = decode_hyperdrive_parameters(r#"{"host":"db.example","ip":"240.0.0.3","port":3306,"user":"demo","password":"test-value","database":"tasks"}"#)?
+    assert params.ip == .Some("240.0.0.3")
+    let dsn = decode_host_json<std.Redacted<str>>(r#""mysql://demo:test-value@db.example/tasks""#)?
+    assert dsn.expose() == "mysql://demo:test-value@db.example/tasks"
+    assert std.text.show(dsn) == "<REDACTED>"
+}
+
 test "Socket.connect encodes the TCP options for the host" {
     let opts = workers.SocketOptions.default()
     assert !opts.allow_half_open

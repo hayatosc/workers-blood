@@ -6,6 +6,53 @@ pub struct Socket {
     priv id: u32
 }
 
+pub struct Hyperdrive {
+    pub binding: str
+}
+
+pub type HyperdrivePort = u16 where self > 0u16
+
+pub struct HyperdriveParameters {
+    pub host: str
+    pub ip: Option<str>
+    pub port: HyperdrivePort
+    pub user: str
+    pub password: std.Redacted<str>
+    pub database: str
+}
+
+@derive(std.Json)
+struct HyperdriveReply {
+    host: str
+    ip: Option<str> = .None
+    port: u16
+    user: str
+    password: std.Redacted<str>
+    database: str
+}
+
+fn decode_hyperdrive_parameters(bytes: [u8]) -> HyperdriveParameters fails { CallError }
+    ensures { params => params.port > 0u16 } {
+    let reply = decode_host_json<HyperdriveReply>(bytes)?
+    let .Some(port) = HyperdrivePort.check(reply.port) else { fail .BadWire }
+    if reply.host.trim().is_empty() { fail .BadWire }
+    let HyperdriveReply { host, ip, port: _, user, password, database } = move reply
+    HyperdriveParameters { host, ip, port, user, password, database }
+}
+
+pub fn Hyperdrive.parameters(drive: Hyperdrive) -> HyperdriveParameters needs { Host } fails { CallError } {
+    let bytes = call("hyperdrive.parameters", binding_name(drive.binding), [])?
+    decode_hyperdrive_parameters(bytes.view_of())?
+}
+
+pub fn Hyperdrive.connection_string(drive: Hyperdrive) -> std.Redacted<str> needs { Host } fails { CallError } {
+    call_json<std.Redacted<str>>("hyperdrive.connection_string", binding_name(drive.binding), [])?
+}
+
+pub fn Hyperdrive.connect(drive: Hyperdrive) -> Socket needs { Host } fails { CallError } {
+    call_json<Socket>("hyperdrive.connect", binding_name(drive.binding), [])?
+}
+
 @derive(std.Json)
 struct SocketConnect {
     address: str

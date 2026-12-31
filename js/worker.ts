@@ -308,6 +308,8 @@ function createImports(
         return runVectorizeCall(op, args, body, invocation)
       case 'socket':
         return (invocation.sockets ??= new Sockets()).run(op, args, body)
+      case 'hyperdrive':
+        return (invocation.sockets ??= new Sockets()).hyperdrive(op, args, env)
       case 'websocket':
         if (op === 'websocket.upgrade') {
           if (

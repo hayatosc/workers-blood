@@ -1415,6 +1415,9 @@ async function runVectorizeCall(op, args, body, ctx) {
 }
 
 // js/sockets.ts
+function isHyperdrive(value) {
+  return isRecord(value) && typeof value.connect === "function";
+}
 function timeout() {
   return new DOMException("Socket deadline exceeded", "TimeoutError");
 }
@@ -1563,6 +1566,29 @@ class Connection {
 class Sockets {
   connections = new Map;
   nextId = 1;
+  async hyperdrive(op, args, env) {
+    const drive = binding(env, args.name);
+    if (!isHyperdrive(drive))
+      throw new TypeError("Invalid Hyperdrive binding");
+    switch (op) {
+      case "hyperdrive.connect":
+        return this.add(drive.connect());
+      case "hyperdrive.connection_string": {
+        const value = drive.connectionString;
+        if (typeof value !== "string" || !value.trim() || !value.isWellFormed())
+          throw new TypeError("Invalid Hyperdrive connection string");
+        return json(value);
+      }
+      case "hyperdrive.parameters": {
+        const { host, ip, port, user, password, database } = drive;
+        if (typeof host !== "string" || !host.trim() || ip !== undefined && typeof ip !== "string" || typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535 || typeof user !== "string" || typeof password !== "string" || typeof database !== "string")
+          throw new TypeError("Invalid Hyperdrive parameters");
+        return json({ host, ip, port, user, password, database });
+      }
+      default:
+        throw new Error("Unknown Hyperdrive operation");
+    }
+  }
   async add(socket, previous) {
     socket.closed.catch(() => {});
     try {
@@ -3445,6 +3471,8 @@ function createImports(wasmModule, invocation, ctx, background, producer, getExp
         return runVectorizeCall(op, args, body, invocation);
       case "socket":
         return (invocation.sockets ??= new Sockets).run(op, args, body);
+      case "hyperdrive":
+        return (invocation.sockets ??= new Sockets).hyperdrive(op, args, env);
       case "websocket":
         if (op === "websocket.upgrade") {
           if (background || !invocation.request || invocation.writer || invocation.responseBody || invocation.upgrade || !isEntryFn(requireExports(getExports).rawExports.wb_handle_websocket))

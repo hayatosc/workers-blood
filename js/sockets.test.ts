@@ -1,6 +1,6 @@
 import type { Socket, connect as cloudflareConnect } from 'cloudflare:sockets'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { json } from './invocation.ts'
+import { json, MissingBinding } from './invocation.ts'
 import { Sockets } from './sockets.ts'
 
 const connect = vi.hoisted(() => vi.fn<typeof cloudflareConnect>())
@@ -41,6 +41,118 @@ async function dial(peer: Peer, options: Record<string, unknown> = {}) {
 afterEach(() => {
   vi.useRealTimers()
   connect.mockReset()
+})
+
+describe('Hyperdrive', () => {
+  const args = { name: 'STORE' }
+  const params = {
+    host: 'db.example',
+    ip: '240.0.0.3',
+    port: 5432,
+    user: 'demo',
+    password: 'test-value',
+    database: 'tasks',
+  }
+
+  it('opens a bound socket without materializing credentials or dialing a global address', async () => {
+    const sockets = new Sockets()
+    const peer = new Peer()
+    const open = vi.fn<() => Socket>(() => peer)
+    const STORE = {
+      connect: open,
+      get connectionString(): never {
+        throw new Error('unexpected DSN read')
+      },
+      get password(): never {
+        throw new Error('unexpected password read')
+      },
+    }
+    expect(await sockets.hyperdrive('hyperdrive.connect', args, { STORE })).toEqual(json(handle))
+    expect(open).toHaveBeenCalledExactlyOnceWith()
+    expect(connect).not.toHaveBeenCalled()
+    expect(await sockets.run('socket.write', handle, data)).toEqual(json(data.length))
+    expect(peer.write).toHaveBeenCalledOnce()
+    peer.incoming.enqueue(data)
+    expect(await sockets.run('socket.read', handle, empty)).toEqual(data)
+    await sockets.run('socket.close', handle, empty)
+    expect(peer.close).toHaveBeenCalledOnce()
+    await expect(sockets.run('socket.read', handle, empty)).rejects.toThrow('Unknown socket')
+  })
+
+  it('reads only the requested fields and never calls connect for configuration', async () => {
+    const sockets = new Sockets()
+    const open = vi.fn<() => never>()
+    const dsn = 'postgres://demo:test-value@db.example:5432/tasks'
+    const parameterOnly = {
+      connect: open,
+      ...params,
+      extra: 'ignore',
+      get connectionString(): never {
+        throw new Error('unexpected DSN read')
+      },
+    }
+    const dsnOnly = {
+      connect: open,
+      connectionString: dsn,
+      get password(): never {
+        throw new Error('unexpected password read')
+      },
+    }
+    expect(
+      await sockets.hyperdrive('hyperdrive.parameters', args, { STORE: parameterOnly }),
+    ).toEqual(json(params))
+    expect(
+      await sockets.hyperdrive('hyperdrive.connection_string', args, { STORE: dsnOnly }),
+    ).toEqual(json(dsn))
+    expect(open).not.toHaveBeenCalled()
+  })
+
+  it('rejects missing bindings and invalid parameters before opening a socket', async () => {
+    const sockets = new Sockets()
+    const open = vi.fn<() => never>()
+    await expect(sockets.hyperdrive('hyperdrive.connect', args, {})).rejects.toThrow(MissingBinding)
+    await expect(sockets.hyperdrive('hyperdrive.connect', args, { STORE: {} })).rejects.toThrow(
+      'Invalid Hyperdrive binding',
+    )
+    const bad = [
+      { port: 0 },
+      { port: 65536 },
+      { port: 1.5 },
+      { port: '5432' },
+      { host: ' ' },
+      { ip: 42 },
+      { user: null },
+      { password: {} },
+      { database: false },
+    ]
+    await Promise.all(
+      bad.map(async (fields) => {
+        const STORE = { connect: open, ...params, ...fields }
+        await expect(sockets.hyperdrive('hyperdrive.parameters', args, { STORE })).rejects.toThrow(
+          'Invalid Hyperdrive parameters',
+        )
+      }),
+    )
+    await expect(
+      sockets.hyperdrive('hyperdrive.connection_string', args, {
+        STORE: { connect: open, connectionString: '' },
+      }),
+    ).rejects.toThrow('Invalid Hyperdrive connection string')
+    expect(open).not.toHaveBeenCalled()
+    expect(connect).not.toHaveBeenCalled()
+  })
+
+  it('closes a failed dial without publishing a socket handle', async () => {
+    const sockets = new Sockets()
+    const peer = new Peer()
+    peer.opened = Promise.reject(new Error('unavailable'))
+    const STORE = { connect: () => peer }
+    await expect(sockets.hyperdrive('hyperdrive.connect', args, { STORE })).rejects.toThrow(
+      'unavailable',
+    )
+    expect(peer.close).toHaveBeenCalledOnce()
+    await expect(sockets.run('socket.read', handle, empty)).rejects.toThrow('Unknown socket')
+  })
 })
 
 describe('Sockets', () => {

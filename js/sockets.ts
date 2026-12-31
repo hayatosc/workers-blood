@@ -1,5 +1,9 @@
 import type { Socket } from 'cloudflare:sockets'
-import { json } from './invocation.ts'
+import { binding, isRecord, json } from './invocation.ts'
+
+function isHyperdrive(value: unknown): value is Record<string, unknown> & { connect(): Socket } {
+  return isRecord(value) && typeof value.connect === 'function'
+}
 
 function timeout(): DOMException {
   return new DOMException('Socket deadline exceeded', 'TimeoutError')
@@ -154,6 +158,44 @@ class Connection {
 export class Sockets {
   private connections = new Map<number, Connection>()
   private nextId = 1
+
+  async hyperdrive(
+    op: string,
+    args: Record<string, unknown>,
+    env: Record<string, unknown>,
+  ): Promise<Uint8Array> {
+    const drive = binding(env, args.name)
+    if (!isHyperdrive(drive)) throw new TypeError('Invalid Hyperdrive binding')
+    switch (op) {
+      case 'hyperdrive.connect':
+        return this.add(drive.connect())
+      case 'hyperdrive.connection_string': {
+        const value = drive.connectionString
+        if (typeof value !== 'string' || !value.trim() || !value.isWellFormed())
+          throw new TypeError('Invalid Hyperdrive connection string')
+        return json(value)
+      }
+      case 'hyperdrive.parameters': {
+        const { host, ip, port, user, password, database } = drive
+        if (
+          typeof host !== 'string' ||
+          !host.trim() ||
+          (ip !== undefined && typeof ip !== 'string') ||
+          typeof port !== 'number' ||
+          !Number.isInteger(port) ||
+          port < 1 ||
+          port > 65535 ||
+          typeof user !== 'string' ||
+          typeof password !== 'string' ||
+          typeof database !== 'string'
+        )
+          throw new TypeError('Invalid Hyperdrive parameters')
+        return json({ host, ip, port, user, password, database })
+      }
+      default:
+        throw new Error('Unknown Hyperdrive operation')
+    }
+  }
 
   private async add(socket: Socket, previous?: Connection): Promise<Uint8Array> {
     // A failed dial can reject both promises. Stream errors remain visible to I/O.
