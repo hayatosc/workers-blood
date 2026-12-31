@@ -1,0 +1,64 @@
+namespace hello_kv
+
+pub fn handle_with_namespace(req: workers.Request) -> workers.Response needs { workers.Env, workers.Kv, workers.KvNamespace, workers.host.Host } {
+    if req.path != "/namespace" && !req.path.starts_with("/namespace/") { return handle(req) }
+    namespace_request(req) catch {
+        workers.KvError.InvalidKey { reason } => workers.Response.bad_request(reason),
+        workers.KvError.InvalidTtl { .. } => workers.Response.bad_request("invalid TTL"),
+        workers.KvError.ValueTooLarge { .. } => workers.Response.bad_request("KV value exceeds 25 MiB"),
+        workers.KvError.MalformedUtf8 => workers.Response.bad_request("not a text value"),
+        workers.KvError.BindingNotFound { .. } => workers.Response.internal_error("KV binding not found"),
+        workers.KvError.HostFailure { .. } => workers.Response.internal_error("KV operation failed"),
+    }
+}
+
+fn namespace_request(req: workers.Request) -> workers.Response needs { workers.KvNamespace, workers.host.Host } fails { workers.KvError } {
+    workers.KvNamespace.check_binding("KV")?
+    if req.path == "/namespace" {
+        if req.method != .Get { return workers.Response.method_not_allowed() }
+        let opts = workers.KvListOptions { prefix: req.query_param("prefix") ?? "" }
+        if req.query_param("limit") is .Some(raw) {
+            let n = std.num.parse_u64(raw) catch {
+                std.Malformed { .. } | std.Overflow { .. } => return workers.Response.bad_request("invalid limit")
+            }
+            opts.limit = workers.KvListLimit.check(n)
+            if opts.limit.is_none() { return workers.Response.bad_request("invalid limit") }
+        }
+        if req.query_param("cursor") is .Some(raw) {
+            std.url.decode_component(raw, mut opts.cursor) catch {
+                std.Malformed { .. } => return workers.Response.bad_request("invalid cursor")
+            }
+        }
+        let page = workers.KvNamespace.list("KV", opts)?
+        return workers.Response.json(workers.status_ok(), page)
+    }
+    let key = workers.KvKey.parse(req.path[11..req.path.len()].clone())?
+    let cache_ttl = std.num.parse_u64(req.query_param("cache_ttl") ?? "0") catch {
+        std.Malformed { .. } | std.Overflow { .. } => return workers.Response.bad_request("invalid cache TTL")
+    }
+    let get = workers.KvGetOptions { cache_ttl }
+    if req.method == .Get {
+        let value = if req.query_param("type") == .Some("text") {
+            workers.host.kv_get_string("KV", key, get)?
+        } else {
+            workers.kv_get_text_with_options("KV", key, get)?
+        }
+        return match value {
+            .Some(text) => workers.Response.ok_text(text),
+            .None => workers.Response.not_found("key not found"),
+        }
+    }
+    if req.method != .Put { return workers.Response.method_not_allowed() }
+    let expiration = std.num.parse_u64(req.query_param("expiration") ?? "0") catch {
+        std.Malformed { .. } | std.Overflow { .. } => return workers.Response.bad_request("invalid expiration")
+    }
+    let put = workers.KvPutOptions { expiration, expiration_ttl: parse_ttl_param(req)? }
+    if req.query_param("from") is .Some(source) {
+        let reader = workers.host.kv_get_reader("KV", workers.KvKey.parse(source)?, get)?
+        let .Some(stream) = reader else { return workers.Response.not_found("source not found") }
+        workers.host.kv_put_reader("KV", key, stream, put)?
+    } else {
+        workers.KvNamespace.put_with_options("KV", key, req.body, put)?
+    }
+    workers.Response.no_content()
+}

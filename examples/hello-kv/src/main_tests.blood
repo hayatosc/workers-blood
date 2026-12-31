@@ -56,6 +56,16 @@ test "hello-kv handles routes, env greeting, KV CRUD, and TTL expiry without JS"
     }
 }
 
+test "health accepts only GET across generated wire requests" {
+    verify.property(seed: 702, trials: 128) { mut tape =>
+        let req = workers.testing.request(mut tape, "https://example.com/health") catch { _ => return false }
+        provide { std.sys.Clock.Test, workers.Env.Memory(Map.new<str, str>()), workers.Kv.Memory } {
+            let resp = workers.testing.dispatch(req, handle) catch { _ => return false }
+            if req.method == .Get { resp.status == 200 && resp.body == std.bytes.of_str("ok") } else { resp.status == 405 }
+        }
+    }
+}
+
 test "hello-kv rejects invalid KV keys and wrong methods" {
     provide { std.sys.Clock.Test, workers.Env.Memory(Map.new<str, str>()), workers.Kv.Memory } {
         assert handle(make_req(.Put, "/kv/..", "", "x")).status == 400u16

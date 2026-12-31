@@ -49,6 +49,42 @@ pub fn KvKey.as_str(k: KvKey) -> str {
     k.raw.clone()
 }
 
+/// Edge-cache lifetime in seconds; zero leaves the platform default unchanged.
+@derive(Copy, Eq, Show)
+pub struct KvGetOptions {
+    pub cache_ttl: u64 = 0u64
+}
+
+/// `expiration` is Unix time in seconds (zero means unset). Relative TTL takes precedence.
+@derive(Copy)
+pub struct KvPutOptions {
+    pub expiration: u64 = 0u64
+    pub expiration_ttl: Option<KvTtl> = .None
+}
+
+pub type KvListLimit = u64 where self >= 1u64 && self <= 1000u64
+
+pub struct KvListOptions {
+    pub prefix: str = ""
+    pub limit: Option<KvListLimit> = .None
+    pub cursor: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct KvListKey {
+    pub name: str
+    /// Unix seconds, or zero for a persistent key.
+    pub expiration: u64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct KvListResult {
+    pub keys: Vec<KvListKey>
+    pub list_complete: bool
+    /// Opaque continuation token. Check `list_complete` even on empty pages.
+    pub cursor: str
+}
+
 pub service Kv {
     fn get(binding: str, key: KvKey) -> Option<Vec<u8>> fails { KvError }
     fn put(binding: str, key: KvKey, value: Vec<u8>, ttl: Option<KvTtl>) fails { KvError }
@@ -56,8 +92,27 @@ pub service Kv {
     fn list_prefix(binding: str, prefix: str) -> Vec<str> fails { KvError }
 }
 
+/// Additional namespace operations, provided alongside `Kv` by both built-in layers.
+/// `provide { std.sys.Clock.Test, Kv.Memory }` shares one store for both services.
+/// Pass `.{}` for platform defaults. To continue listing, reuse the same prefix and
+/// set `opts.cursor` to the previous page's cursor until `list_complete` is true.
+pub service KvNamespace {
+    fn check_binding(binding: str) fails { KvError }
+    fn get_with_options(binding: str, key: KvKey, opts: KvGetOptions) -> Option<Vec<u8>> fails { KvError }
+    fn put_with_options(binding: str, key: KvKey, value: Vec<u8>, opts: KvPutOptions) fails { KvError }
+    fn list(binding: str, opts: KvListOptions) -> KvListResult fails { KvError }
+}
+
 pub fn kv_get_text(binding: str, key: KvKey) -> Option<str> needs { Kv } fails { KvError } {
-    match Kv.get(binding, key)? {
+    kv_decode_text(Kv.get(binding, key)?)?
+}
+
+pub fn kv_get_text_with_options(binding: str, key: KvKey, opts: KvGetOptions) -> Option<str> needs { KvNamespace } fails { KvError } {
+    kv_decode_text(KvNamespace.get_with_options(binding, key, opts)?)?
+}
+
+fn kv_decode_text(value: Option<Vec<u8>>) -> Option<str> fails { KvError } {
+    match value {
         .Some(bytes) => {
             try {
                 .Some(std.text.from_utf8(bytes)?)
@@ -71,6 +126,10 @@ pub fn kv_get_text(binding: str, key: KvKey) -> Option<str> needs { Kv } fails {
 
 pub fn kv_put_text(binding: str, key: KvKey, value: str, ttl: Option<KvTtl>) needs { Kv } fails { KvError } {
     Kv.put(binding, key, std.bytes.of_str(value), ttl)?
+}
+
+pub fn kv_put_text_with_options(binding: str, key: KvKey, value: str, opts: KvPutOptions) needs { KvNamespace } fails { KvError } {
+    KvNamespace.put_with_options(binding, key, std.bytes.of_str(value), opts)?
 }
 
 pub fn kv_get_json<T: std.Json>(binding: str, key: KvKey) -> Option<T> needs { Kv } fails { KvError, std.json.Bad } {
@@ -127,10 +186,22 @@ pub fn MemKvStore.get(mut st: MemKvStore, binding: str, key: KvKey, now_ns: u64)
 }
 
 pub fn MemKvStore.put(mut st: MemKvStore, binding: str, key: KvKey, value: Vec<u8>, ttl: Option<KvTtl>, now_ns: u64) fails { KvError } {
+    st.put_with_options(binding, key, value, KvPutOptions { expiration_ttl: ttl }, now_ns)?
+}
+
+pub fn MemKvStore.put_with_options(mut st: MemKvStore, binding: str, key: KvKey, value: Vec<u8>, opts: KvPutOptions, now_ns: u64) fails { KvError } {
     validate_kv_value_len(value.len())?
-    let expires_at_ns: Option<u64> = match ttl {
-        .Some(secs) => .Some(now_ns + secs * 1_000_000_000u64),
-        .None => .None,
+    let expires_at_ns: Option<u64> = match opts.expiration_ttl {
+        .Some(secs) => .Some(now_ns.saturating_add(std.u64.saturating_mul(secs, 1_000_000_000u64))),
+        .None => {
+            if opts.expiration == 0u64 {
+                .None
+            } else {
+                let remaining = opts.expiration.saturating_sub(now_ns / 1_000_000_000u64)
+                if remaining < 60u64 { fail .InvalidTtl { ttl: remaining } }
+                .Some(opts.expiration.saturating_mul(1_000_000_000u64))
+            }
+        }
     }
     let k = key.as_str()
     let ns = match st.namespaces.lookup(binding) {
@@ -177,18 +248,67 @@ pub fn MemKvStore.list_prefix(mut st: MemKvStore, binding: str, prefix: str, now
     found
 }
 
+pub fn MemKvStore.list(mut st: MemKvStore, binding: str, opts: KvListOptions, now_ns: u64) -> KvListResult {
+    let names = st.list_prefix(binding, opts.prefix, now_ns)
+    let limit: u64 = match opts.limit {
+        .Some(n) => n,
+        .None => 1000u64,
+    }
+    let keys: Vec<KvListKey> = []
+    if st.namespaces.get_view(binding) is .Some(ns) {
+        for name in names {
+            if !(std.text.cmp(name, opts.cursor) is .Greater) { continue }
+            if keys.len() == limit {
+                let cursor = keys[limit - 1].name.clone()
+                return KvListResult { keys, list_complete: false, cursor }
+            }
+            if ns.get_view(name) is .Some(entry) {
+                let expiration = (entry.expires_at_ns ?? 0u64) / 1_000_000_000u64
+                keys.push(KvListKey { name: name.clone(), expiration })
+            }
+        }
+    }
+    KvListResult { keys, list_complete: true, cursor: "" }
+}
+
 fn mem_kv_now_ns() -> u64 needs { std.sys.Clock } {
-    std.sys.Clock.now()
+    let ns = std.sys.Clock.wall().ns
+    if ns < 0 { 0u64 } else { ns.to_u64() }
 }
 
 /// Pure-Blood in-memory KV layer delegating to `MemKvStore` with `std.sys.Clock` timestamps.
-pub layer Kv.Memory: Kv needs { std.sys.Clock } {
+pub layer Kv.Memory: Kv, KvNamespace needs { std.sys.Clock } {
     let state: std.sync.Shared<std.sync.Mutex<MemKvStore>> = std.sync.Shared.new_mutex<MemKvStore>(MemKvStore.new())
 
     fn get(binding: str, key: KvKey) -> Option<Vec<u8>> fails { KvError } {
         let now = mem_kv_now_ns()
         std.sync.Shared.with_mutex(state) { mut st =>
             st.get(binding, key, now)
+        }
+    }
+
+    // The in-memory layer creates a namespace on the first write to any binding.
+    fn check_binding(_binding: str) fails { KvError } {}
+
+    // There is no distributed edge cache in the in-memory layer.
+    fn get_with_options(binding: str, key: KvKey, _opts: KvGetOptions) -> Option<Vec<u8>> fails { KvError } {
+        let now = mem_kv_now_ns()
+        std.sync.Shared.with_mutex(state) { mut st =>
+            st.get(binding, key, now)
+        }
+    }
+
+    fn put_with_options(binding: str, key: KvKey, value: Vec<u8>, opts: KvPutOptions) fails { KvError } {
+        let now = mem_kv_now_ns()
+        std.sync.Shared.with_mutex(state) { mut st =>
+            st.put_with_options(binding, key, value, opts, now)?
+        }
+    }
+
+    fn list(binding: str, opts: KvListOptions) -> KvListResult fails { KvError } {
+        let now = mem_kv_now_ns()
+        std.sync.Shared.with_mutex(state) { mut st =>
+            st.list(binding, opts, now)
         }
     }
 

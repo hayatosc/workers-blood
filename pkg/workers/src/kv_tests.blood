@@ -279,3 +279,156 @@ test "KV mutation gates catch broken TTL expiry in both model and MemKvStore" {
         verify.breaks("ignore_clock_sut", bad_conform, kind: .Some(.ConformDrift)),
     ])
 }
+
+test "KvNamespace shares memory state, expires absolute timestamps and pages sorted keys" {
+    assert KvListLimit.check(0u64).is_none()
+    assert KvListLimit.check(1000u64).is_some()
+    assert KvListLimit.check(1001u64).is_none()
+    provide { std.sys.Clock.Test, Kv.Memory } {
+        std.sys.Clock.Test.advance(std.time.seconds(10))
+        KvNamespace.check_binding("KV")?
+        let a = KvKey.parse("user:a")?
+        let b = KvKey.parse("user:b")?
+        let c = KvKey.parse("user:c")?
+        kv_put_text("KV", c, "persistent", .None)?
+        kv_put_text_with_options("KV", b, "ttl", .{ expiration_ttl: KvTtl.check(100u64) })?
+        kv_put_text_with_options("KV", a, "absolute", .{ expiration: 80u64 })?
+        kv_put_text("KV", KvKey.parse("other")?, "ignored", .None)?
+        kv_put_text("ALT", a, "other namespace", .None)?
+        assert kv_get_text_with_options("KV", a, .{ cache_ttl: 120u64 })? == .Some("absolute")
+        assert kv_get_text("KV", b)? == .Some("ttl")
+        let first = KvNamespace.list("KV", .{ prefix: "user:", limit: KvListLimit.check(2u64) })?
+        assert !first.list_complete
+        assert !first.cursor.is_empty()
+        assert first.keys == [KvListKey { name: "user:a", expiration: 80u64 }, KvListKey { name: "user:b", expiration: 110u64 }]
+        Kv.delete("KV", b)?
+        let second = KvNamespace.list("KV", .{ prefix: "user:", cursor: first.cursor.clone() })?
+        assert second.list_complete
+        assert second.cursor.is_empty()
+        assert second.keys == [KvListKey { name: "user:c", expiration: 0u64 }]
+        std.sys.Clock.Test.advance(std.time.seconds(70))
+        assert kv_get_text("KV", a)? == .None
+        assert kv_get_text_with_options("ALT", a, .{})? == .Some("other namespace")
+        assert Kv.list_prefix("KV", "user:")? == ["user:c"]
+    }
+}
+
+test "KvNamespace rejects short absolute expiration and malformed text" {
+    provide { std.sys.Clock.Test, Kv.Memory } {
+        let key = KvKey.parse("key")?
+        Kv.put("KV", key, [255u8], .None)?
+        assert (try kv_put_text_with_options("KV", key, "invalid", .{ expiration: 59u64 })) == .Err(.InvalidTtl { ttl: 59u64 })
+        assert (try kv_get_text_with_options("KV", key, .{})) == .Err(.MalformedUtf8)
+    }
+}
+
+// The reference is a fixed, already UTF-8 ordered table. The store is populated
+// backwards and traversed only through its opaque continuation tokens.
+@derive(Show)
+struct KvPageCase {
+    names: Vec<str>
+    lifetimes: Vec<u64>
+    limit: u64
+    prefix: str
+    now: u64
+}
+
+fn draw_kv_page_case(mut t: std.Tape) -> KvPageCase {
+    let names: Vec<str> = ["a", "a\nb", "a:1", "a:10", "a:2", "a:é", "ab", "b", "é", "雪"]
+    let lifetimes: Vec<u64> = []
+    for _i in 0..names.len() {
+        // Zero = persistent, one = missing, otherwise absolute expiry in seconds.
+        let lifetime = match t.pick(5) {
+            0 => 0u64,
+            1 => 1u64,
+            _ => t.uint_span(60, 64),
+        }
+        lifetimes.push(lifetime)
+    }
+    let prefix = match t.pick(4) {
+        0 => "a:",
+        1 => "a",
+        _ => "",
+    }
+    KvPageCase { names, lifetimes, limit: t.uint_span(1, 5), prefix, now: t.uint_span(59, 65) }
+}
+
+fn kv_store_pages(c: KvPageCase) -> Vec<Vec<KvListKey>> {
+    let store = MemKvStore.new()
+    for i in 0..c.names.len() {
+        let j = c.names.len() - i - 1
+        if c.lifetimes[j] == 1u64 { continue }
+        let .Ok(key) = try KvKey.parse(c.names[j]) else { return [] }
+        let put = KvPutOptions { expiration: c.lifetimes[j] }
+        if (try store.put_with_options("KV", key, [], put, 0u64)).is_err() { return [] }
+    }
+    let pages: Vec<Vec<KvListKey>> = []
+    let opts = KvListOptions { prefix: c.prefix.clone(), limit: KvListLimit.check(c.limit) }
+    for _i in 0..=c.names.len() {
+        let page = store.list("KV", opts, c.now * 1_000_000_000u64)
+        pages.push(page.keys.clone())
+        if page.list_complete {
+            if !page.cursor.is_empty() { return [] }
+            return pages
+        }
+        if page.cursor.is_empty() || page.cursor == opts.cursor { return [] }
+        opts.cursor = page.cursor.clone()
+    }
+    []
+}
+
+fn kv_reference_pages(c: KvPageCase) -> Vec<Vec<KvListKey>> {
+    let live: Vec<KvListKey> = []
+    for i in 0..c.names.len() {
+        let expiration = c.lifetimes[i]
+        if c.names[i].starts_with(c.prefix) && (expiration == 0u64 || expiration > c.now) {
+            live.push(KvListKey { name: c.names[i].clone(), expiration })
+        }
+    }
+    let pages: Vec<Vec<KvListKey>> = []
+    let start = 0u64
+    loop {
+        let end = std.num.min(start + c.limit, live.len())
+        pages.push(live.slice(start, end))
+        if end == live.len() { break }
+        start = end
+    }
+    pages
+}
+
+test "KV pagination matches independent ordered live-key slices for every page" {
+    verify.compare<KvPageCase, Vec<Vec<KvListKey>>>(
+        .{ name: "kv_page_diff", seed: 704, trials: 160, shrink_replays: 512 },
+        draw_kv_page_case,
+        kv_store_pages,
+        kv_reference_pages,
+    )
+}
+
+test "KV read and pagination order agree at the exact nanosecond TTL boundary" {
+    verify.property(seed: 705, trials: 120) { mut t =>
+        let store = MemKvStore.new()
+        let .Ok(key) = try KvKey.parse("item") else { return false }
+        let now = t.uint_span(0, 2_000_000_000u64)
+        let ttl = t.uint_span(60, 86400)
+        let expires = now + ttl * 1_000_000_000u64
+        let put = KvPutOptions { expiration_ttl: KvTtl.check(ttl) }
+        if (try store.put_with_options("KV", key, [42u8], put, now)).is_err() { return false }
+        // Persistent keys bracket the expiring item. The same cursor should
+        // skip it exactly at expiry without losing its live successor.
+        for name in ["z", "a"] {
+            let .Ok(permanent) = try KvKey.parse(name) else { return false }
+            if (try store.put("KV", permanent, [], .None, now)).is_err() { return false }
+        }
+        if store.get("KV", key, expires - 1) != .Some([42u8]) { return false }
+        let opts = KvListOptions { limit: KvListLimit.check(1u64) }
+        let first = store.list("KV", opts, expires - 1)
+        if first.list_complete || first.keys != [KvListKey { name: "a", expiration: 0u64 }] { return false }
+        opts.cursor = first.cursor.clone()
+        let before = store.list("KV", opts, expires - 1)
+        if before.list_complete || before.keys != [KvListKey { name: "item", expiration: expires / 1_000_000_000u64 }] { return false }
+        let snapshot = store.clone()
+        let at = store.list("KV", opts, expires)
+        at.list_complete && at.keys == [KvListKey { name: "z", expiration: 0u64 }] && snapshot.get("KV", key, expires).is_none()
+    }
+}

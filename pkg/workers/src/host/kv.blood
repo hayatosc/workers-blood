@@ -1,87 +1,127 @@
-/// JSPI host layer implementing `workers.Kv`.
+/// JSPI host layer implementing `workers.Kv` and invocation-scoped KV readers.
 namespace workers.host
 
-fn decode_host_buffer(rc: i32, binding: str) -> Vec<u8> fails { workers.KvError } {
-    if rc == -2 { fail .BindingNotFound { binding: binding.clone() } }
-    fail .HostFailure { code: rc }
+@derive(std.Json)
+struct KvKeyArgs {
+    binding: str
+    key: str
+    cache_ttl: u64 = 0u64
+    expiration: u64 = 0u64
+    expiration_ttl: u64 = 0u64
 }
 
-fn decode_key_list(data: [u8]) -> Vec<str> fails { workers.KvError } {
-    let out: Vec<str> = []
-    if data.len() == 0 { return out }
-    let s = try { std.text.from_utf8_slice(data)? } catch { Malformed { .. } => fail .MalformedUtf8 }
-    for line in s.lines() {
-        if !line.is_empty() {
-            out.push(line.clone())
-        }
+@derive(std.Json)
+struct KvListArgs {
+    binding: str
+    prefix: str
+    cursor: str
+    limit: u64
+}
+
+fn kv_call<T: std.Json>(binding: str, op: str, args: str, body: Vec<u8>) -> T needs { Host } fails { workers.KvError } {
+    call_json<T>(op, args, body) catch {
+        CallError.MissingBinding => fail .BindingNotFound { binding: binding.clone() },
+        CallError.Failed => fail .HostFailure { code: -1 },
+        CallError.Timeout => fail .HostFailure { code: -3 },
+        CallError.BadWire => fail .HostFailure { code: -4 },
     }
-    out
 }
 
-pub layer KvHost: workers.Kv needs { Host } {
+fn kv_ack(op: str, args: KvKeyArgs, body: Vec<u8>) needs { Host } fails { workers.KvError } {
+    let ok = kv_call<bool>(args.binding, op, std.json.encode(args), body)?
+    if !ok { fail .HostFailure { code: -4 } }
+}
+
+pub fn kv_get_string(binding: str, key: workers.KvKey, opts: workers.KvGetOptions = workers.KvGetOptions {}) -> Option<str> needs { Host } fails { workers.KvError } {
+    let args = KvKeyArgs { binding: binding.clone(), key: key.as_str(), cache_ttl: opts.cache_ttl }
+    kv_call<Option<str>>(binding, "kv.text", std.json.encode(args), [])?
+}
+
+/// Read chunks until EOF, or cancel the stream if done early. Misses have no stream.
+pub fn kv_get_reader(binding: str, key: workers.KvKey, opts: workers.KvGetOptions) -> Option<BodyStream> needs { Host } fails { workers.KvError } {
+    let args = KvKeyArgs { binding: binding.clone(), key: key.as_str(), cache_ttl: opts.cache_ttl }
+    kv_call<Option<BodyStream>>(binding, "kv.get", std.json.encode(args), [])?
+}
+
+fn kv_read_all(stream: BodyStream) -> Vec<u8> needs { Host } fails { workers.KvError } {
+    stream.collect(workers.KV_VALUE_MAX_BYTES) catch {
+        BodyTooLarge { size } => fail .ValueTooLarge { size },
+        _ => fail .HostFailure { code: -1 },
+    }
+}
+
+fn kv_get_bytes(binding: str, key: workers.KvKey, opts: workers.KvGetOptions) -> Option<Vec<u8>> needs { Host } fails { workers.KvError } {
+    match kv_get_reader(binding, key, opts)? {
+        .None => .None,
+        .Some(stream) => .Some(kv_read_all(stream)?),
+    }
+}
+
+fn kv_put_bytes(binding: str, key: workers.KvKey, value: Vec<u8>, opts: workers.KvPutOptions) needs { Host } fails { workers.KvError } {
+    workers.validate_kv_value_len(value.len())?
+    let ttl: u64 = match opts.expiration_ttl {
+        .Some(t) => t,
+        .None => 0u64,
+    }
+    let args = KvKeyArgs { binding: binding.clone(), key: key.as_str(), expiration: opts.expiration, expiration_ttl: ttl }
+    kv_ack("kv.put", args, value)?
+}
+
+/// KV requires a known content length. Buffer the reader up to the KV size limit.
+pub fn kv_put_reader(binding: str, key: workers.KvKey, stream: BodyStream, opts: workers.KvPutOptions) needs { Host } fails { workers.KvError } {
+    kv_put_bytes(binding, key, kv_read_all(stream)?, opts)?
+}
+
+fn kv_list_page(binding: str, opts: workers.KvListOptions) -> workers.KvListResult needs { Host } fails { workers.KvError } {
+    let limit: u64 = match opts.limit {
+        .Some(n) => n,
+        .None => 0u64,
+    }
+    let args = KvListArgs { binding: binding.clone(), prefix: opts.prefix.clone(), cursor: opts.cursor.clone(), limit }
+    kv_call<workers.KvListResult>(binding, "kv.list", std.json.encode(args), [])?
+}
+
+pub layer KvHost: workers.Kv, workers.KvNamespace needs { Host } {
+    fn check_binding(binding: str) fails { workers.KvError } {
+        let args = KvKeyArgs { binding: binding.clone(), key: "" }
+        kv_ack("kv.check", args, [])?
+    }
+
     fn get(binding: str, key: workers.KvKey) -> Option<Vec<u8>> fails { workers.KvError } {
-        let ns = std.bytes.of_str(binding)
-        let k = std.bytes.of_str(key.as_str())
-        let buf: Vec<u8> = Vec.filled<u8>(1024, 0u8)
-        let rc = Host.kv_get(ns.view_of(), k.view_of(), mut buf.items.slice_mut(0, buf.len()))
-        if rc == -1 { return .None }
-        if rc >= 0 {
-            return .Some(buf.view_of()[0..rc.to_u64()].to_vec())
-        }
-        if rc < -2 {
-            let needed = (0 - (rc + 3)).to_u64()
-            let big: Vec<u8> = Vec.filled<u8>(needed, 0u8)
-            let rc2 = Host.kv_get(ns.view_of(), k.view_of(), mut big.items.slice_mut(0, big.len()))
-            if rc2 == -1 { return .None }
-            if rc2 >= 0 {
-                return .Some(big.view_of()[0..rc2.to_u64()].to_vec())
-            }
-            let _ = decode_host_buffer(rc2, binding)?
-        }
-        let _ = decode_host_buffer(rc, binding)?
-        .None
+        kv_get_bytes(binding, key, workers.KvGetOptions {})?
+    }
+
+    fn get_with_options(binding: str, key: workers.KvKey, opts: workers.KvGetOptions) -> Option<Vec<u8>> fails { workers.KvError } {
+        kv_get_bytes(binding, key, opts)?
     }
 
     fn put(binding: str, key: workers.KvKey, value: Vec<u8>, ttl: Option<workers.KvTtl>) fails { workers.KvError } {
-        let ns = std.bytes.of_str(binding)
-        let k = std.bytes.of_str(key.as_str())
-        let ttl_sec: u64 = match ttl {
-            .Some(t) => t,
-            .None => 0u64,
-        }
-        let rc = Host.kv_put(ns.view_of(), k.view_of(), value.view_of(), ttl_sec)
-        if rc < 0 {
-            let _ = decode_host_buffer(rc, binding)?
-        }
+        kv_put_bytes(binding, key, value, workers.KvPutOptions { expiration_ttl: ttl })?
+    }
+
+    fn put_with_options(binding: str, key: workers.KvKey, value: Vec<u8>, opts: workers.KvPutOptions) fails { workers.KvError } {
+        kv_put_bytes(binding, key, value, opts)?
     }
 
     fn delete(binding: str, key: workers.KvKey) fails { workers.KvError } {
-        let ns = std.bytes.of_str(binding)
-        let k = std.bytes.of_str(key.as_str())
-        let rc = Host.kv_delete(ns.view_of(), k.view_of())
-        if rc < 0 {
-            let _ = decode_host_buffer(rc, binding)?
-        }
+        let args = KvKeyArgs { binding: binding.clone(), key: key.as_str() }
+        kv_ack("kv.delete", args, [])?
+    }
+
+    fn list(binding: str, opts: workers.KvListOptions) -> workers.KvListResult fails { workers.KvError } {
+        kv_list_page(binding, opts)?
     }
 
     fn list_prefix(binding: str, prefix: str) -> Vec<str> fails { workers.KvError } {
-        let ns = std.bytes.of_str(binding)
-        let p = std.bytes.of_str(prefix)
-        let buf: Vec<u8> = Vec.filled<u8>(1024, 0u8)
-        let rc = Host.kv_list(ns.view_of(), p.view_of(), mut buf.items.slice_mut(0, buf.len()))
-        if rc >= 0 {
-            return decode_key_list(buf.view_of()[0..rc.to_u64()])?
+        let opts = workers.KvListOptions { prefix: prefix.clone() }
+        let names: Vec<str> = []
+        loop {
+            let page = kv_list_page(binding, opts)?
+            for key in page.keys { names.push(key.name.clone()) }
+            if page.list_complete { break }
+            if page.cursor.is_empty() || page.cursor == opts.cursor { fail .HostFailure { code: -4 } }
+            opts.cursor = page.cursor.clone()
         }
-        if rc < -2 {
-            let needed = (0 - (rc + 3)).to_u64()
-            let big: Vec<u8> = Vec.filled<u8>(needed, 0u8)
-            let rc2 = Host.kv_list(ns.view_of(), p.view_of(), mut big.items.slice_mut(0, big.len()))
-            if rc2 >= 0 {
-                return decode_key_list(big.view_of()[0..rc2.to_u64()])?
-            }
-            let _ = decode_host_buffer(rc2, binding)?
-        }
-        let _ = decode_host_buffer(rc, binding)?
-        []
+        names
     }
 }

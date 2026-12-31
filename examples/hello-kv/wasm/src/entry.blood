@@ -4,6 +4,6 @@ namespace hello_kv.wasm
 @export("wb_handle_fetch")
 pub fn wb_handle_fetch(req_bytes: [u8]) {
     provide { workers.host.Host, workers.host.EnvHost, workers.host.KvHost } {
-        workers.host.dispatch_fetch(req_bytes, hello_kv.handle)
+        workers.host.dispatch_fetch(req_bytes, hello_kv.handle_with_namespace)
     }
 }

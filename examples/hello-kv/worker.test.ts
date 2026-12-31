@@ -1,8 +1,13 @@
 import { env, exports } from 'cloudflare:workers'
 import { describe, expect, it } from 'vitest'
+import worker from './worker.ts'
 
 const call = (path: string, init?: RequestInit) =>
   exports.default.fetch(`http://example.com${path}`, init)
+
+function unavailable() {
+  throw new Error('network failure')
+}
 
 describe('hello-kv Worker on workerd (Vitest)', () => {
   it('serves greeting from env vars and health check', async () => {
@@ -29,7 +34,7 @@ describe('hello-kv Worker on workerd (Vitest)', () => {
 
     const get = await call('/kv/foo')
     expect(get.status).toBe(200)
-    expect(await get.text()).toBe('bar')
+    expect(new Uint8Array(await get.arrayBuffer())).toEqual(new TextEncoder().encode('bar'))
 
     await call('/kv/user:1', { method: 'PUT', body: 'alice' })
     const list = await call('/kv?prefix=user:')
@@ -39,6 +44,85 @@ describe('hello-kv Worker on workerd (Vitest)', () => {
     const del = await call('/kv/user:1', { method: 'DELETE' })
     expect(del.status).toBe(204)
     expect((await call('/kv/user:1')).status).toBe(404)
+  })
+
+  it('uses cache and expiration options and continues a paged list with its opaque cursor', async () => {
+    const expiration = Math.floor(Date.now() / 1000) + 3600
+    const put = await call(`/namespace/page:a?expiration=${expiration}`, {
+      method: 'PUT',
+      body: 'alpha',
+    })
+    expect(put.status).toBe(204)
+    expect((await call('/namespace/page:b', { method: 'PUT', body: 'beta' })).status).toBe(204)
+    const get = await call('/namespace/page:a?cache_ttl=120')
+    expect(await get.text()).toBe('alpha')
+    expect((await call('/namespace?limit=1001')).status).toBe(400)
+    const first = await call('/namespace?prefix=page:&limit=1')
+    const page: unknown = await first.json()
+    if (
+      !page ||
+      typeof page !== 'object' ||
+      !('cursor' in page) ||
+      typeof page.cursor !== 'string'
+    ) {
+      throw new Error('Missing KV cursor')
+    }
+    expect(page).toEqual({
+      keys: [{ name: 'page:a', expiration }],
+      list_complete: false,
+      cursor: page.cursor,
+    })
+    expect(page.cursor.length).toBeGreaterThan(0)
+    const next = await call(`/namespace?prefix=page:&cursor=${encodeURIComponent(page.cursor)}`)
+    expect(await next.json()).toEqual({
+      keys: [{ name: 'page:b', expiration: 0 }],
+      list_complete: true,
+      cursor: '',
+    })
+  })
+
+  it('matches native KV text decoding on malformed UTF-8 while strict reads still fail', async () => {
+    const bytes = Uint8Array.of(65, 255, 66, 0xe2, 0x82)
+    await env.KV.put('malformed', bytes)
+    const native = await env.KV.get('malformed', { type: 'text', cacheTtl: 120 })
+    expect(native).toBe('A\uFFFDB\uFFFD')
+    const text = await call('/namespace/malformed?type=text&cache_ttl=120')
+    expect(text.status).toBe(200)
+    expect(await text.text()).toBe(native)
+    const strict = await call('/namespace/malformed')
+    expect(strict.status).toBe(400)
+    expect(await strict.text()).toBe('not a text value')
+    expect(new Uint8Array(await (await call('/kv/malformed')).arrayBuffer())).toEqual(bytes)
+    await env.KV.put('empty-text', '')
+    const empty = await call('/namespace/empty-text?type=text')
+    expect(empty.status).toBe(200)
+    expect(await empty.text()).toBe('')
+    expect((await call('/namespace/not-present?type=text')).status).toBe(404)
+  })
+
+  it('copies a binary KV stream through Wasm and distinguishes misses from empty values', async () => {
+    const bytes = new Uint8Array(9000).fill(255)
+    bytes[8192] = 0
+    await env.KV.put('source', bytes)
+    const copy = await call('/namespace/copy?from=source&ttl=120&cache_ttl=60', { method: 'PUT' })
+    expect(copy.status).toBe(204)
+    const result = await call('/kv/copy')
+    expect(new Uint8Array(await result.arrayBuffer())).toEqual(bytes)
+    await env.KV.put('empty', '')
+    expect((await call('/namespace/empty')).status).toBe(200)
+    expect((await call('/namespace/copy?from=missing', { method: 'PUT' })).status).toBe(404)
+  })
+
+  it('maps missing bindings and host failures to errors rather than KV misses', async () => {
+    const request = new Request('https://example.com/namespace/key')
+    const missing = await worker.fetch(request.clone(), {})
+    expect(missing.status).toBe(500)
+    expect(await missing.text()).toBe('KV binding not found')
+    const failed = await worker.fetch(request, {
+      KV: { get: unavailable, put: unavailable, delete: unavailable, list: unavailable },
+    })
+    expect(failed.status).toBe(500)
+    expect(await failed.text()).toBe('KV operation failed')
   })
 
   it('returns 405 for unsupported methods and 404 for unknown routes', async () => {
