@@ -19,32 +19,35 @@ pub fn to_http_request(req: workers.Request) -> http.Request fails { workers.Abi
     if method.is_empty() || has_crlf_or_nul(method) {
         fail .BadMagic { got: 0u32 }
     }
-    let target = req.path.clone()
-    if !req.query.is_empty() {
-        if !req.query.starts_with("?") {
-            target.push("?")
-        }
-        target.push(req.query)
-    }
-    if target.is_empty() || has_crlf_or_nul(target) || target.contains(" ") {
+    if (req.path.is_empty() && req.query.is_empty()) ||
+        has_crlf_or_nul(req.path) || has_crlf_or_nul(req.query) ||
+        req.path.contains(" ") || req.query.contains(" ") {
         fail .BadMagic { got: 1u32 }
     }
 
-    let entries = req.headers.entries()
     let has_host = false
     let frame_body = !req.body.is_empty()
-    for pair in entries {
-        if has_crlf_or_nul(pair.0) || has_crlf_or_nul(pair.1) {
-            fail .BadMagic { got: 2u32 }
+    let capacity = method.len() + req.path.len() + req.query.len() + req.body.len() + 128u64
+    req.headers.for_each { name, value =>
+        if has_crlf_or_nul(name) || has_crlf_or_nul(value) {
+            fail workers.AbiError.BadMagic { got: 2u32 }
         }
-        if pair.0 == "host" { has_host = true }
-        if pair.0 == "content-length" || pair.0 == "transfer-encoding" { frame_body = true }
-    }
+        if name == "host" { has_host = true }
+        if name == "content-length" || name == "transfer-encoding" {
+            frame_body = true
+        } else {
+            capacity += name.len() + value.len() + 4u64
+        }
+    }?
 
-    let rx = std.bytes.Bytes.with_capacity(req.body.len() + target.len() + 128u64)
+    let rx = std.bytes.Bytes.with_capacity(capacity)
     rx.push_str(method)
     rx.push_byte(' ')
-    rx.push_str(target)
+    rx.push_str(req.path)
+    if !req.query.is_empty() {
+        if !req.query.starts_with("?") { rx.push_byte('?') }
+        rx.push_str(req.query)
+    }
     rx.push_str(" HTTP/1.1\r\n")
     if !has_host {
         let url = std.url.parse(req.url) catch { _ => fail .BadMagic { got: 1u32 } }
@@ -57,11 +60,11 @@ pub fn to_http_request(req: workers.Request) -> http.Request fails { workers.Abi
         }
         rx.push_str("\r\n")
     }
-    for pair in entries {
-        if pair.0 == "content-length" || pair.0 == "transfer-encoding" { continue }
-        rx.push_str(pair.0)
+    req.headers.for_each { name, value =>
+        if name == "content-length" || name == "transfer-encoding" { return }
+        rx.push_str(name)
         rx.push_str(": ")
-        rx.push_str(pair.1)
+        rx.push_str(value)
         rx.push_str("\r\n")
     }
     if frame_body {

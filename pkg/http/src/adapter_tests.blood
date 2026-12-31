@@ -56,6 +56,27 @@ test "workers.http dispatches @derive(http.Api) service via handle_app" {
     }
 }
 
+@budget(max_heap_allocs: 1)
+fn adapt_with_host(req: workers.Request) -> http.Request fails { workers.AbiError } {
+    to_http_request(req)?
+}
+
+test "to_http_request allocates just the HTTP buffer when Host is present" {
+    let req = make_req(.Post, "/long/path/for/upload", "part=1&part=2&project=test")
+    req.headers.set("Host", "example.com:8787")
+    let value = std.text.repeat("x", 512u64)
+    for _ in 0..8 {
+        req.headers.append("X-Trace", value)
+    }
+    req.body = Vec.filled(8192u64, 0xffu8)
+    let parsed = adapt_with_host(req)?
+    assert parsed.header("host") == .Some("example.com:8787")
+    assert parsed.header("x-trace") == .Some(value)
+    assert parsed.head().header_count == 10u32
+    assert std.text.from_utf8_slice(parsed.query())? == req.query
+    assert parsed.body_bytes().to_vec() == req.body
+}
+
 test "to_http_request preserves the URL authority unless a Host header was supplied" {
     let req = make_req(.Get, "/hello", "?a=1")
     req.url = "https://[::1]:8787/hello?a=1"
