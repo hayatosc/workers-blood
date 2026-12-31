@@ -23,7 +23,12 @@ fn decode_cache_match(result: Vec<u8>) -> workers.Response fails { workers.Cache
 }
 
 pub fn cache_put_stream(name: Option<str>, req: workers.Request, resp: StreamingResponse) needs { Host } fails { workers.CacheError } {
-    workers.validate_cache_put(req, resp.head)?
+    workers.validate_cache_put(req, resp.head) catch { err => {
+        if resp.body is .Some(stream) {
+            stream.cancel() catch { _ => fail err }
+        }
+        fail err
+    } }
     let body = workers.encode_request(req)
     let stream = match resp.body { .Some(s) => s.id, .None => 0u32 }
     let args = CacheArgs { name: name.clone(), request_len: body.len(), stream }

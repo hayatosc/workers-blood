@@ -45,20 +45,46 @@ test "Cache.Memory only ignores the method when requested for match and delete" 
     }
 }
 
-test "Cache.Memory rejects non-GET and partial content without overwriting existing data" {
+test "Cache.Memory rejects invalid puts without overwriting existing data" {
     provide { Cache.Memory } {
         let get = cache_request(.Get)
         Cache.put(.None, get, Response.ok_text("original"))?
         assert (try Cache.put(.None, cache_request(.Post), Response.ok_text("bad"))).err() == .Some(.InvalidMethod)
         assert (try Cache.put(.None, get, Response.text(206u16, "part"))).err() == .Some(.PartialContent)
+        let varied = Response.ok_text("invalid")
+        varied.headers.append("Vary", "Accept")
+        varied.headers.append("vARy", "Origin,\t* , Accept-Encoding")
+        assert (try Cache.put(.None, get, varied)).err() == .Some(.VaryStar)
         let hit = Cache.match_request(.None, get, CacheQueryOptions {})?
         assert std.text.from_utf8(hit.body)? == "original"
     }
 }
 
-// One URL in the default cache and two named caches. A zero slot means absent;
-// values 1 and 2 make replacements observable. Include the result of the last
-// operation so even a read-only hit/miss disagreement is a conformance drift.
+test "Cache validates Vary field values across repeated lines and comma lists" (seed: u64) {
+    verify.property(seed: seed ^ 827u64, trials: 160) { mut t =>
+        let resp = Response.ok_text("value")
+        let wildcard = false
+        for _line in 0..t.pick(5) {
+            let fields: Vec<str> = []
+            for _field in 0..t.pick(6) {
+                let choice = t.pick(5)
+                if choice == 0 { wildcard = true }
+                fields.push(match choice {
+                    0 => " \t*\t ",
+                    1 => "X-*",
+                    2 => "Origin",
+                    3 => "Accept-Encoding",
+                    _ => "X-*-Variant",
+                })
+            }
+            resp.headers.append(if t.bool() { "VARY" } else { "vary" }, std.text.join(fields, ","))
+        }
+        resp.headers.set("X-Other", "*")
+        let expected: Option<CacheError> = if wildcard { .Some(.VaryStar) } else { .None }
+        (try validate_cache_put(cache_request(.Get), resp)).err() == expected
+    }
+}
+
 @derive(Copy, Eq, Hash, Show)
 enum CacheOutcome {
     Ok

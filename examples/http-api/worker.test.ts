@@ -443,6 +443,23 @@ describe('http-api (@derive(http.Api)) Worker on workerd (Vitest)', () => {
     ).toBe(500)
   })
 
+  it.each([
+    ['POST', 200, 'Origin'],
+    ['GET', 206, 'Accept'],
+    ['GET', 200, 'Origin, *'],
+  ] as const)('cancels a rejected cache stream for %s %i Vary %s', async (method, status, vary) => {
+    const cancel = vi.fn<() => void>()
+    const upstream = new ReadableStream<Uint8Array>({ cancel })
+    const response = await worker.fetch(
+      new Request('https://example.com/stream?cache=1', { method }),
+      {
+        SERVICE: { fetch: () => new Response(upstream, { status, headers: { vary } }) },
+      },
+    )
+    expect(response.status).toBe(500)
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
   it.each(['/cache', '/cache?name=photos'])('uses the Workers cache at %s', async (path) => {
     expect(await (await call(path)).text()).toBe('cached')
     expect(await (await call(path, { method: 'POST' })).text()).toBe('cached')
