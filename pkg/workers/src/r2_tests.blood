@@ -176,6 +176,56 @@ test "R2.Memory enforces ETag conditional get/put and multipart lifecycle" {
     }
 }
 
+@budget(max_heap_allocs: 1)
+fn decode_r2_payload(frame: [u8]) -> R2WireResponse fails { R2Error } {
+    decode_r2_response(frame)?
+}
+
+@budget(max_heap_allocs: 0)
+fn rejects_inconsistent_r2_size(frame: [u8]) -> bool {
+    (try decode_r2_response(frame)) is .Err(.BadWire { .. })
+}
+
+test "WKR1 materializes a binary object only once" {
+    let frame = std.bytes.Bytes.new()
+    frame.push_str("WKR1")
+    frame.push_byte(R2_RES_OK_OBJECT)
+    write_str(mut frame, "key")
+    let size_offset = frame.len()
+    frame.push_u64_le(65_536u64)
+    write_str(mut frame, "tag")
+    frame.push_byte(0u8)
+    write_bytes(mut frame, Vec.filled<u8>(65_536u64, 0xffu8).view_of())
+    let .OkObject { object } = decode_r2_payload(frame.view_of())? else { assert false; return }
+    assert object.body.len() == 65_536u64 && object.body[65_535] == 0xffu8
+    frame.put_u64_le(size_offset, 65_535u64)
+    assert rejects_inconsistent_r2_size(frame.view_of())
+}
+
+test "WKR1 object frames preserve UTF-8 metadata and arbitrary bytes" (seed: u64) {
+    verify.property(seed: seed ^ 609u64, trials: 120) { mut t =>
+        let body = t.bytes(256)
+        let head = R2Head {
+            key: "key/${t.utf8(80)}", size: body.len(), etag: "etag-${t.ascii(40)}",
+            content_type: if t.bool() { .Some(t.utf8(64)) } else { .None },
+        }
+        let frame = std.bytes.Bytes.new()
+        frame.push_str("WKR1")
+        frame.push_byte(R2_RES_OK_OBJECT)
+        write_str(mut frame, head.key)
+        frame.push_u64_le(head.size)
+        write_str(mut frame, head.etag)
+        r2_write_opt_str(mut frame, head.content_type)
+        write_bytes(mut frame, body.view_of())
+        let cut = t.pick(frame.len())
+        if (try decode_r2_response(frame.view_of()[0..cut])).is_ok() { return false }
+        let .Ok(.OkObject { object }) = (try decode_r2_response(frame.view_of())) else { return false }
+        if object.head != head || object.body != body { return false }
+        frame.push_byte(0u8)
+        (try decode_r2_response(frame.view_of())) is .Err(.BadWire { .. })
+    }
+}
+
 test "WKR1 requires a complete response and a canonical optional content type" {
     for status in [R2_RES_OK_EMPTY, R2_RES_NOT_FOUND, R2_RES_ERR_PRECONDITION_FAILED] {
         let frame = std.bytes.Bytes.new()
@@ -202,9 +252,9 @@ test "WKR1 rejects mismatched object sizes and unusable multipart replies" {
     let object = std.bytes.Bytes.new()
     object.push_u32_le(R2_ABI_MAGIC)
     object.push_byte(R2_RES_OK_OBJECT)
-    r2_write_str(mut object, "key")
+    write_str(mut object, "key")
     object.push_u64_le(1u64)
-    r2_write_str(mut object, "etag")
+    write_str(mut object, "etag")
     object.push_byte(0u8)
     object.push_u32_le(0u32)
     assert (try decode_r2_response(object.view_of())) is .Err(.BadWire { .. })
@@ -212,7 +262,7 @@ test "WKR1 rejects mismatched object sizes and unusable multipart replies" {
     let upload = std.bytes.Bytes.new()
     upload.push_u32_le(R2_ABI_MAGIC)
     upload.push_byte(R2_RES_OK_UPLOAD_ID)
-    r2_write_str(mut upload, "")
+    write_str(mut upload, "")
     assert (try decode_r2_response(upload.view_of())) is .Err(.BadWire { .. })
     for n in [0u16, 1u16, 10000u16, 10001u16] {
         for etag in ["", "etag"] {
@@ -220,7 +270,7 @@ test "WKR1 rejects mismatched object sizes and unusable multipart replies" {
             part.push_u32_le(R2_ABI_MAGIC)
             part.push_byte(R2_RES_OK_PART)
             part.push_u16_le(n)
-            r2_write_str(mut part, etag)
+            write_str(mut part, etag)
             assert (try decode_r2_response(part.view_of())).is_ok() == (n >= 1 && n <= 10000 && !etag.is_empty())
         }
     }
