@@ -11,6 +11,16 @@ import { createWorker } from '../../js/worker.ts'
 import mod from './dist/app.wasm'
 import worker from './worker.ts'
 
+const auditRequest = () =>
+  new Request('https://app/audit/rejected', { method: 'POST', body: 'ignore' })
+
+const auditBinding = (put: () => Promise<void>) => ({
+  put,
+  get: vi.fn<() => Promise<null>>(),
+  delete: vi.fn<() => Promise<void>>(),
+  list: vi.fn<() => Promise<unknown>>(),
+})
+
 describe('queue-fetch Worker on real workerd (Vitest)', () => {
   it('routes typed RPC and fetch to named, restored and unique Durable Objects', async () => {
     const url = 'https://app/job?'
@@ -62,6 +72,58 @@ describe('queue-fetch Worker on real workerd (Vitest)', () => {
     expect(res.status).toBe(202)
     await waitOnExecutionContext(ctx)
     expect(await env.KV.get('bg-key-1')).toBe('audit-value')
+  })
+
+  it('does not accept a background write without its binding or a working execution context', async () => {
+    const waitUntil = vi.fn<(work: Promise<unknown>) => void>()
+    const missing = await worker.fetch(auditRequest(), {}, { waitUntil })
+    expect(missing.status).toBe(500)
+    expect(await missing.text()).toBe('background binding unavailable')
+    expect(waitUntil).not.toHaveBeenCalled()
+    const put = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+    const KV = auditBinding(put)
+    const noContext = await worker.fetch(auditRequest(), { KV })
+    expect(noContext.status).toBe(500)
+    expect(await noContext.text()).toBe('background registration failed')
+    waitUntil.mockImplementation(() => {
+      throw new Error('context closed')
+    })
+    const closed = await worker.fetch(auditRequest(), { KV }, { waitUntil })
+    expect(closed.status).toBe(500)
+    expect(waitUntil).toHaveBeenCalledOnce()
+    expect(put).not.toHaveBeenCalled()
+  })
+
+  it('does not start a background fetch if waitUntil is unavailable', async () => {
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null))
+    try {
+      const request = new Request(
+        'https://app/proxy?url=https://upstream.example.test/check&background=1',
+      )
+      expect((await worker.fetch(request, env)).status).toBe(500)
+      expect(fetch).not.toHaveBeenCalled()
+    } finally {
+      fetch.mockRestore()
+    }
+  })
+
+  it('keeps an asynchronous binding failure on the registered task', async () => {
+    const put = vi.fn<() => Promise<void>>().mockRejectedValue(new Error('quota exceeded'))
+    const KV = auditBinding(put)
+    const settled: Promise<string>[] = []
+    const waitUntil = (work: Promise<unknown>) => {
+      settled.push(
+        work.then(
+          () => 'ok',
+          (error: unknown) => (error instanceof Error ? error.message : 'failed'),
+        ),
+      )
+    }
+    const req = new Request('https://app/audit/async', { method: 'POST', body: 'sample' })
+    const response = await worker.fetch(req, { KV }, { waitUntil })
+    expect(response.status).toBe(202)
+    expect(await Promise.all(settled)).toEqual(['quota exceeded'])
+    expect(put).toHaveBeenCalledOnce()
   })
 
   it('performs outbound fetch via JSPI bridge', async () => {

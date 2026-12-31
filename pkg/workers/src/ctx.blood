@@ -8,6 +8,8 @@ namespace workers
 @derive(Eq, Show)
 pub enum CtxError {
     InvalidTask { reason: str }
+    BindingNotFound { binding: str }
+    RegistrationFailed
 }
 
 pub enum BackgroundTask {

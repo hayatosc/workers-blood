@@ -289,6 +289,7 @@ fn run_context_step(step: ContextStep, key: KvKey, log: std.sync.Shared<std.sync
             }
             return .Rejected
         }
+        _ => fail verify.Refused {},
     }
     .Ok
 }

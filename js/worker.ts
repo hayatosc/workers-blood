@@ -384,10 +384,17 @@ function createImports(
         return -1
       }
     })
-  const defer = (promise: Promise<unknown>): void => {
-    if (ctx && typeof ctx.waitUntil === 'function') {
-      ctx.waitUntil(promise)
+  const defer = (start: () => Promise<unknown>): number => {
+    if (typeof ctx?.waitUntil !== 'function') return -1
+    const task = Promise.withResolvers<unknown>()
+    try {
+      ctx.waitUntil(task.promise)
+    } catch {
+      task.resolve(undefined)
+      return -1
     }
+    task.resolve(Promise.resolve().then(start))
+    return 0
   }
 
   return {
@@ -560,8 +567,12 @@ function createImports(
       wb_ctx_wait_until_fetch(reqPtr: number, reqLen: number) {
         const exports = requireExports(getExports)
         const reqBytes = readBytes(exports, reqPtr, reqLen).slice()
-        const req = decodeRequest(reqBytes)
-        defer(globalThis.fetch(req).then(() => undefined))
+        try {
+          const req = decodeRequest(reqBytes)
+          return defer(() => globalThis.fetch(req))
+        } catch {
+          return -1
+        }
       },
 
       wb_ctx_wait_until_kv_put(
@@ -578,10 +589,10 @@ function createImports(
         const key = readStr(exports, keyPtr, keyLen)
         const value = readBytes(exports, valPtr, valLen).slice()
         const ns = getKvNamespace(env, nsName)
-        if (!ns) return
+        if (!ns) return -2
         const ttl = Number(ttlSec)
         const opts = ttl > 0 ? { expirationTtl: ttl } : undefined
-        defer(ns.put(key, value, opts))
+        return defer(() => ns.put(key, value, opts))
       },
 
       wb_ctx_wait_until_kv_delete(nsPtr: number, nsLen: number, keyPtr: number, keyLen: number) {
@@ -589,8 +600,8 @@ function createImports(
         const nsName = readStr(exports, nsPtr, nsLen)
         const key = readStr(exports, keyPtr, keyLen)
         const ns = getKvNamespace(env, nsName)
-        if (!ns) return
-        defer(ns.delete(key))
+        if (!ns) return -2
+        return defer(() => ns.delete(key))
       },
 
       wb_queue_send: suspending(

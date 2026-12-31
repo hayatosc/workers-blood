@@ -3391,10 +3391,18 @@ function createImports(wasmModule, invocation, ctx, background, producer, getExp
       return -1;
     }
   });
-  const defer = (promise) => {
-    if (ctx && typeof ctx.waitUntil === "function") {
-      ctx.waitUntil(promise);
+  const defer = (start) => {
+    if (typeof ctx?.waitUntil !== "function")
+      return -1;
+    const task = Promise.withResolvers();
+    try {
+      ctx.waitUntil(task.promise);
+    } catch {
+      task.resolve(undefined);
+      return -1;
     }
+    task.resolve(Promise.resolve().then(start));
+    return 0;
   };
   return {
     env: {
@@ -3516,10 +3524,12 @@ function createImports(wasmModule, invocation, ctx, background, producer, getExp
       wb_ctx_wait_until_fetch(reqPtr, reqLen) {
         const exports = requireExports(getExports);
         const reqBytes = readBytes(exports, reqPtr, reqLen).slice();
-        const req = decodeRequest(reqBytes);
-        defer(globalThis.fetch(req).then(() => {
-          return;
-        }));
+        try {
+          const req = decodeRequest(reqBytes);
+          return defer(() => globalThis.fetch(req));
+        } catch {
+          return -1;
+        }
       },
       wb_ctx_wait_until_kv_put(nsPtr, nsLen, keyPtr, keyLen, valPtr, valLen, ttlSec) {
         const exports = requireExports(getExports);
@@ -3528,10 +3538,10 @@ function createImports(wasmModule, invocation, ctx, background, producer, getExp
         const value = readBytes(exports, valPtr, valLen).slice();
         const ns = getKvNamespace(env, nsName);
         if (!ns)
-          return;
+          return -2;
         const ttl = Number(ttlSec);
         const opts = ttl > 0 ? { expirationTtl: ttl } : undefined;
-        defer(ns.put(key, value, opts));
+        return defer(() => ns.put(key, value, opts));
       },
       wb_ctx_wait_until_kv_delete(nsPtr, nsLen, keyPtr, keyLen) {
         const exports = requireExports(getExports);
@@ -3539,8 +3549,8 @@ function createImports(wasmModule, invocation, ctx, background, producer, getExp
         const key = readStr(exports, keyPtr, keyLen);
         const ns = getKvNamespace(env, nsName);
         if (!ns)
-          return;
-        defer(ns.delete(key));
+          return -2;
+        return defer(() => ns.delete(key));
       },
       wb_queue_send: suspending(async (nsPtr, nsLen, bodyPtr, bodyLen, delaySec) => {
         const exports = requireExports(getExports);

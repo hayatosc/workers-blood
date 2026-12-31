@@ -1,23 +1,29 @@
 /// JSPI host layer implementing `workers.ExecutionContext` by delegating to native `ctx.waitUntil`.
 namespace workers.host
 
+fn check_registration(code: i32, binding: str) fails { workers.CtxError }
+    ensures { _ => code == 0 } {
+    if code == -2 { fail .BindingNotFound { binding: binding.clone() } }
+    if code != 0 { fail .RegistrationFailed }
+}
+
 pub layer ExecutionContextHost: workers.ExecutionContext needs { Host } {
     fn wait_until(task: workers.BackgroundTask) fails { workers.CtxError } {
         workers.validate_background_task(task)?
         match task {
             .Fetch { request } => {
                 let encoded = workers.encode_request(request)
-                Host.ctx_wait_until_fetch(encoded.view_of())
+                check_registration(Host.ctx_wait_until_fetch(encoded.view_of()), "")?
             }
             .KvPut { binding, key, value, ttl } => {
                 let ttl_sec: u64 = match ttl {
                     .Some(t) => t,
                     .None => 0u64,
                 }
-                Host.ctx_wait_until_kv_put(binding, key.as_str(), value.view_of(), ttl_sec)
+                check_registration(Host.ctx_wait_until_kv_put(binding, key.as_str(), value.view_of(), ttl_sec), binding)?
             }
             .KvDelete { binding, key } => {
-                Host.ctx_wait_until_kv_delete(binding, key.as_str())
+                check_registration(Host.ctx_wait_until_kv_delete(binding, key.as_str()), binding)?
             }
         }
     }

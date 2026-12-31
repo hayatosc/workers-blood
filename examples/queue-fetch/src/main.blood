@@ -25,6 +25,15 @@ fn queue_error_response(error: workers.QueueError) -> workers.Response {
     }
 }
 
+fn schedule(task: workers.BackgroundTask) -> workers.Response needs { workers.ExecutionContext } {
+    workers.ExecutionContext.wait_until(task) catch {
+        workers.CtxError.InvalidTask { reason } => return workers.Response.bad_request(reason),
+        workers.CtxError.BindingNotFound { .. } => return workers.Response.internal_error("background binding unavailable"),
+        workers.CtxError.RegistrationFailed => return workers.Response.internal_error("background registration failed"),
+    }
+    workers.Response.text(status_accepted(), "queued")
+}
+
 pub fn handle_fetch(req: workers.Request) -> workers.Response needs { workers.Fetcher, workers.ExecutionContext, workers.Queue } {
     if req.path == "/health" {
         return workers.Response.ok_text("ok")
@@ -38,13 +47,11 @@ pub fn handle_fetch(req: workers.Request) -> workers.Response needs { workers.Fe
         return try {
             let upstream = workers.Request.new(req.method, url)?.with_body(std.bytes.of_str(req.query_param("body").unwrap_or("")))
             if req.query_param("background") == .Some("1") {
-                workers.ExecutionContext.wait_until(.Fetch { request: upstream })?
-                workers.Response.text(status_accepted(), "queued")
+                schedule(.Fetch { request: upstream })
             } else {
                 workers.Fetcher.fetch(upstream)?
             }
         } catch {
-            workers.CtxError.InvalidTask { reason } => workers.Response.bad_request(reason),
             workers.FetchError.InvalidUrl { url: bad } => workers.Response.bad_request("invalid url: $bad"),
             workers.FetchError.NetworkError { message } => workers.Response.text(status_bad_gateway(), "upstream error: $message"),
             workers.FetchError.BadWire { reason } => workers.Response.text(status_bad_gateway(), "bad upstream wire: $reason"),
@@ -60,17 +67,7 @@ pub fn handle_fetch(req: workers.Request) -> workers.Response needs { workers.Fe
             workers.KvError.InvalidKey { reason } => return workers.Response.bad_request(reason),
             workers.KvError.InvalidTtl { .. } | workers.KvError.ValueTooLarge { .. } | workers.KvError.BindingNotFound { .. } | workers.KvError.HostFailure { .. } | workers.KvError.MalformedUtf8 => return workers.Response.bad_request("invalid key"),
         }
-        return try {
-            workers.ExecutionContext.wait_until(.KvPut {
-                binding: "KV",
-                key,
-                value: req.body.clone(),
-                ttl: .None,
-            })?
-            workers.Response.text(status_accepted(), "queued")
-        } catch {
-            workers.CtxError.InvalidTask { reason } => workers.Response.bad_request(reason),
-        }
+        return schedule(.KvPut { binding: "KV", key, value: req.body.clone(), ttl: .None })
     }
 
     if req.method == .Post && req.path == "/enqueue" {
