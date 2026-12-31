@@ -182,7 +182,11 @@ describe('R2Bucket host calls', () => {
         >
       >(),
       put: vi.fn<
-        (key: string, body: Uint8Array, options: unknown) => Promise<typeof object | null>
+        (
+          key: string,
+          body: Uint8Array | ReadableStream<Uint8Array>,
+          options: unknown,
+        ) => Promise<typeof object | null>
       >(),
       list: vi.fn<(options: unknown) => Promise<unknown>>(),
       delete: vi.fn<(key: string) => Promise<void>>(),
@@ -342,6 +346,65 @@ describe('R2Bucket host calls', () => {
       range: { offset: 3, length: 3 },
     })
     await expect(call('r2.get', options)).rejects.toThrow('Invalid R2 returned range')
+  })
+
+  it('passes a stream to R2 exactly once without reading it in the bridge', async () => {
+    const { bucket, ctx } = fixture()
+    const pull = vi.fn<() => void>()
+    const source = new ReadableStream<Uint8Array>({ pull }, { highWaterMark: 0 })
+    const { id: stream } = ctx.streams.add(source)
+    const args = {
+      binding: 'BUCKET',
+      key: object.key,
+      stream,
+      options: { http_metadata: {}, custom_metadata: customMetadata },
+    }
+    bucket.put.mockResolvedValueOnce(object)
+    expect(await runR2Call('r2.putStream', args, new Uint8Array(), ctx)).toEqual(json(metadata))
+    expect(bucket.put).toHaveBeenCalledWith(object.key, source, { customMetadata })
+    expect(bucket.put.mock.calls[0][1]).toBe(source)
+    expect(pull).not.toHaveBeenCalled()
+    await expect(runR2Call('r2.putStream', args, new Uint8Array(), ctx)).rejects.toThrow(
+      'Unknown stream',
+    )
+    expect(bucket.put).toHaveBeenCalledOnce()
+  })
+
+  it('cancels unused upload streams on failed conditions, invalid options and storage errors', async () => {
+    const { bucket, ctx } = fixture()
+    const cancel = vi.fn<() => void>()
+    const put = (only_if: unknown) => {
+      const { id: stream } = ctx.streams.add(new ReadableStream<Uint8Array>({ cancel }))
+      const args = {
+        binding: 'BUCKET',
+        key: object.key,
+        stream,
+        only_if,
+        options: { http_metadata: {} },
+      }
+      return runR2Call('r2.putStreamIf', args, new Uint8Array(), ctx)
+    }
+    await expect(put({})).rejects.toThrow('Empty R2 condition')
+    expect(bucket.put).not.toHaveBeenCalled()
+    bucket.put.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('write failed'))
+    expect(await put({ etag_matches: 'stale' })).toEqual(json(null))
+    expect(bucket.put).toHaveBeenCalledWith(object.key, expect.any(ReadableStream), {
+      onlyIf: { etagMatches: 'stale' },
+      customMetadata: {},
+    })
+    await expect(put({ etag_matches: 'tag' })).rejects.toThrow('write failed')
+    expect(cancel).toHaveBeenCalledTimes(3)
+  })
+
+  it('rejects missing or conflicting streaming put inputs before writing', async () => {
+    const { bucket, ctx } = fixture()
+    const args = { binding: 'BUCKET', key: object.key, options: { http_metadata: {} } }
+    await expect(runR2Call('r2.putStream', args, new Uint8Array(), ctx)).rejects.toThrow(/stream/u)
+    const { id: stream } = ctx.streams.add(new ReadableStream<Uint8Array>())
+    await expect(
+      runR2Call('r2.putStream', { ...args, stream }, Uint8Array.of(1), ctx),
+    ).rejects.toThrow(/stream/u)
+    expect(bucket.put).not.toHaveBeenCalled()
   })
 
   it('requests metadata in listings and preserves prefixes and opaque cursors', async () => {

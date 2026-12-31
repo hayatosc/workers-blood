@@ -78,6 +78,8 @@ struct R2PutArgs {
     options: R2BucketPutOptions
     @std.Json(omit_empty)
     only_if: Option<R2Conditional> = .None
+    @std.Json(omit_empty)
+    stream: Option<u32> = .None
 }
 
 @derive(std.Json)
@@ -104,14 +106,31 @@ pub fn R2Bucket.get(bucket: R2Bucket, key: workers.R2Key) -> Option<R2ObjectBody
     call_json<Option<R2ObjectBody>>("r2.get", r2_key_args(bucket, key), [])?
 }
 
+fn R2Bucket.put_args(bucket: R2Bucket, key: workers.R2Key, options: R2BucketPutOptions) -> R2PutArgs {
+    R2PutArgs { binding: bucket.binding.clone(), key: key.as_str(), options: options.clone() }
+}
+
 pub fn R2Bucket.put(bucket: R2Bucket, key: workers.R2Key, body: Vec<u8>, options: R2BucketPutOptions = R2BucketPutOptions {}) -> R2Metadata needs { Host } fails { CallError } {
-    let args = R2PutArgs { binding: bucket.binding.clone(), key: key.as_str(), options: options.clone() }
-    call_json<R2Metadata>("r2.put", std.json.encode(args), body)?
+    call_json<R2Metadata>("r2.put", std.json.encode(bucket.put_args(key, options)), body)?
 }
 
 pub fn R2Bucket.put_if(bucket: R2Bucket, key: workers.R2Key, body: Vec<u8>, condition: R2Conditional, options: R2BucketPutOptions = R2BucketPutOptions {}) -> Option<R2Metadata> needs { Host } fails { CallError } {
-    let args = R2PutArgs { binding: bucket.binding.clone(), key: key.as_str(), options: options.clone(), only_if: .Some(condition.clone()) }
+    let args = bucket.put_args(key, options)
+    args.only_if = .Some(condition.clone())
     call_json<Option<R2Metadata>>("r2.putIf", std.json.encode(args), body)?
+}
+
+pub fn R2Bucket.put_stream(bucket: R2Bucket, key: workers.R2Key, body: BodyStream, options: R2BucketPutOptions = R2BucketPutOptions {}) -> R2Metadata needs { Host } fails { CallError } {
+    let args = bucket.put_args(key, options)
+    args.stream = .Some(body.id)
+    call_json<R2Metadata>("r2.putStream", std.json.encode(args), [])?
+}
+
+pub fn R2Bucket.put_stream_if(bucket: R2Bucket, key: workers.R2Key, body: BodyStream, condition: R2Conditional, options: R2BucketPutOptions = R2BucketPutOptions {}) -> Option<R2Metadata> needs { Host } fails { CallError } {
+    let args = bucket.put_args(key, options)
+    args.only_if = .Some(condition.clone())
+    args.stream = .Some(body.id)
+    call_json<Option<R2Metadata>>("r2.putStreamIf", std.json.encode(args), [])?
 }
 
 pub fn R2Bucket.delete(bucket: R2Bucket, key: workers.R2Key) needs { Host } fails { CallError } {

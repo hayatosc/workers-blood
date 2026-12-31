@@ -683,12 +683,47 @@ function objectKey(key: unknown): string {
   return key
 }
 
+async function putObject(
+  ctx: Invocation,
+  args: Record<string, unknown>,
+  value: Uint8Array | ReadableStream<Uint8Array>,
+  guarded: boolean,
+) {
+  let stored = false
+  try {
+    const bucket = binding(ctx.env, args.binding)
+    if (!isRecord(bucket) || !isBucketMethod(bucket.put)) throw new TypeError('Invalid R2 bucket')
+    const key = objectKey(args.key)
+    const options = putOptions(args.options)
+    const onlyIf = guarded ? conditional(args.only_if) : undefined
+    if (onlyIf && !Object.keys(onlyIf).length) throw new TypeError('Empty R2 condition')
+    const head = await bucket.put(key, value, onlyIf ? { ...options, onlyIf } : options)
+    if (onlyIf && head === null) return json(null)
+    const result = json(objectMetadata(head))
+    stored = true
+    return result
+  } finally {
+    if (!stored && value instanceof ReadableStream && !value.locked) {
+      await value.cancel().catch(() => undefined)
+    }
+  }
+}
+
 export async function runR2Call(
   op: string,
   args: Record<string, unknown>,
   body: Uint8Array,
   ctx: Invocation,
 ): Promise<Uint8Array> {
+  if (op === 'r2.putStream' || op === 'r2.putStreamIf') {
+    if (!byteCount(args.stream) || !args.stream || body.byteLength !== 0) {
+      throw new TypeError('Invalid R2 upload stream')
+    }
+    return putObject(ctx, args, ctx.streams.take(args.stream), op === 'r2.putStreamIf')
+  }
+  if (op === 'r2.put' || op === 'r2.putIf') {
+    return putObject(ctx, args, body, op === 'r2.putIf')
+  }
   const bucket = binding(ctx.env, args.binding)
   if (!isRecord(bucket)) throw new TypeError('Invalid R2 bucket')
   if (op === 'r2.open') {
@@ -769,16 +804,6 @@ export async function runR2Call(
         return json('invalid_range')
       }
       return json({ metadata, body: ctx.streams.add(obj.body), ...(options && { range: actual }) })
-    }
-    case 'r2.putIf':
-    case 'r2.put': {
-      if (!isBucketMethod(bucket.put)) throw new TypeError('Invalid R2 bucket')
-      const options = putOptions(args.options)
-      const onlyIf = op === 'r2.putIf' ? conditional(args.only_if) : undefined
-      if (onlyIf && !Object.keys(onlyIf).length) throw new TypeError('Empty R2 condition')
-      const head = await bucket.put(key, body, onlyIf ? { ...options, onlyIf } : options)
-      if (onlyIf && head === null) return json(null)
-      return json(objectMetadata(head))
     }
     case 'r2.delete':
       if (!isBucketMethod(bucket.delete)) throw new TypeError('Invalid R2 bucket')

@@ -56,9 +56,16 @@ test "conditional R2 writes carry metadata and exact timestamps together" (seed:
             http_metadata: metadata.http_metadata.clone(),
             custom_metadata: metadata.custom_metadata.clone(),
         }
-        let args = R2PutArgs { binding: "BUCKET", key: metadata.key.clone(), options: options.clone(), only_if: .Some(condition.clone()) }
+        let .Ok(key) = (try workers.R2Key.parse(metadata.key)) else { return false }
+        let bucket = R2Bucket { binding: "BUCKET" }
+        let args = bucket.put_args(key, options)
+        if args.stream.is_some() || args.only_if.is_some() { return false }
+        let stream: Option<u32> = if t.bool() { .Some(t.uint_span(1, 4_294_967_295).to_u32()) } else { .None }
+        args.stream = stream
+        args.only_if = .Some(condition.clone())
         let .Ok(decoded) = (try std.json.decode<R2PutArgs>(std.json.encode(args))) else { return false }
         decoded.only_if == .Some(condition) && decoded.options == options && decoded.key == metadata.key
+            && decoded.stream == stream
     }
 }
 
