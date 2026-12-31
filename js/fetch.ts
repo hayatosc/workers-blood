@@ -13,6 +13,12 @@ function isNamespace(
   )
 }
 
+function isRateLimiter(
+  value: unknown,
+): value is { limit(args: { key: string; delta: number }): Promise<unknown> } {
+  return isRecord(value) && typeof value.limit === 'function'
+}
+
 function isFetcher(value: unknown): value is Pick<typeof globalThis, 'fetch'> {
   return (
     (isRecord(value) || typeof value === 'function') &&
@@ -28,6 +34,22 @@ export async function runFetchCall(
   ctx: Invocation,
 ): Promise<Uint8Array> {
   switch (op) {
+    case 'binding.limit': {
+      const limiter = binding(ctx.env, args.binding)
+      const { key, delta } = args
+      if (!isRateLimiter(limiter)) throw new TypeError('Invalid rate limiter')
+      if (
+        typeof key !== 'string' ||
+        typeof delta !== 'number' ||
+        !Number.isSafeInteger(delta) ||
+        delta < 1
+      )
+        throw new TypeError('Invalid rate limit arguments')
+      const result = await limiter.limit({ key, delta })
+      if (!isRecord(result) || typeof result.success !== 'boolean')
+        throw new TypeError('Invalid rate limit result')
+      return json(result.success)
+    }
     case 'binding.get':
       return json(ctx.save(binding(ctx.env, args.name)))
     case 'value.get': {

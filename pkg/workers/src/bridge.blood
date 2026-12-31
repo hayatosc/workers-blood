@@ -356,11 +356,26 @@ class Invocation {
 function isNamespace(value) {
   return (isRecord(value) || typeof value === "function") && "idFromName" in value && "get" in value && typeof value.idFromName === "function" && typeof value.get === "function";
 }
+function isRateLimiter(value) {
+  return isRecord(value) && typeof value.limit === "function";
+}
 function isFetcher(value) {
   return (isRecord(value) || typeof value === "function") && "fetch" in value && typeof value.fetch === "function";
 }
 async function runFetchCall(op, args, body, ctx) {
   switch (op) {
+    case "binding.limit": {
+      const limiter = binding(ctx.env, args.binding);
+      const { key, delta } = args;
+      if (!isRateLimiter(limiter))
+        throw new TypeError("Invalid rate limiter");
+      if (typeof key !== "string" || typeof delta !== "number" || !Number.isSafeInteger(delta) || delta < 1)
+        throw new TypeError("Invalid rate limit arguments");
+      const result = await limiter.limit({ key, delta });
+      if (!isRecord(result) || typeof result.success !== "boolean")
+        throw new TypeError("Invalid rate limit result");
+      return json(result.success);
+    }
     case "binding.get":
       return json(ctx.save(binding(ctx.env, args.name)));
     case "value.get": {

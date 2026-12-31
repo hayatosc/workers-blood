@@ -13,6 +13,22 @@ const call = (path: string, init?: RequestInit) =>
   exports.default.fetch(`http://example.com${path}`, init)
 
 describe('http-api (@derive(http.Api)) Worker on workerd (Vitest)', () => {
+  it('checks weighted native rate limits by key and distinguishes denial from binding errors', async () => {
+    expect((await call('/limited?key=account-a', { method: 'POST' })).status).toBe(200)
+    expect((await call('/limited?key=account-a')).status).toBe(429)
+    expect((await call('/limited?key=account-b')).status).toBe(200)
+    const missing = await worker.fetch(new Request('https://app/limited'), {})
+    expect(missing.status).toBe(500)
+  })
+
+  it('returns the bound Worker version and rejects malformed metadata', async () => {
+    const response = await call('/version')
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual(env.VERSION)
+    const invalid = await worker.fetch(new Request('https://app/version'), { VERSION: { id: 1 } })
+    expect(invalid.status).toBe(500)
+  })
+
   it('reports invalid TCP addresses as host failures', async () => {
     const req = new Request('https://app/socket')
     expect((await worker.fetch(req, { ECHO_ADDRESS: 'invalid' })).status).toBe(500)

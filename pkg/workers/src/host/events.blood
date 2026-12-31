@@ -43,6 +43,31 @@ pub fn pass_through_on_exception() needs { Host } fails { CallError } {
     let _ = call("context.pass", "{}", [])?
 }
 
+pub type RateLimitDelta = u32 where self > 0u32
+
+@derive(std.Json)
+struct RateLimitArgs {
+    binding: str
+    key: str
+    delta: u32
+}
+
+pub fn rate_limit(binding: str, key: str, delta: RateLimitDelta = 1u32) -> bool needs { Host } fails { CallError } {
+    let args = RateLimitArgs { binding: binding.clone(), key: key.clone(), delta }
+    call_json<bool>("binding.limit", std.json.encode(args), [])?
+}
+
+@derive(std.Json, Eq, Show)
+pub struct VersionMetadata {
+    pub id: str
+    pub tag: str
+    pub timestamp: str
+}
+
+pub fn version_metadata(binding: str) -> VersionMetadata needs { Host } fails { CallError } {
+    JsValue.json<VersionMetadata>(get_binding(binding)?)?
+}
+
 @derive(std.Json)
 struct BindingName {
     name: str

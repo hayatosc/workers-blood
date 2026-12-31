@@ -1,5 +1,17 @@
 namespace workers.host
 
+test "rate limit costs are positive and preserve the key across the host boundary" {
+    assert RateLimitDelta.check(0u32).is_none()
+    verify.property(seed: 517, trials: 150) { mut t =>
+        let raw = t.uint_span(1, 4294967295).to_u32()
+        let .Some(delta) = RateLimitDelta.check(raw) else { return false }
+        let key = t.ascii(96)
+        let args = RateLimitArgs { binding: "LIMIT", key: key.clone(), delta }
+        let .Ok(out) = (try std.json.decode<RateLimitArgs>(std.json.encode(args))) else { return false }
+        out.key == key && out.delta == raw
+    }
+}
+
 test "host result lengths separate inline data, retained data and errors" {
     verify.property(seed: 510, trials: 512) { mut t =>
         let cap = t.pick(8193)

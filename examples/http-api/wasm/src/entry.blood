@@ -80,6 +80,16 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
             e => workers.Response.internal_error("cache failure: $e"),
         },
         "/country" => workers.Response.ok_text(workers.host.incoming_properties<Incoming>()?.country),
+        "/version" => workers.Response.json(workers.status_ok(), workers.host.version_metadata("VERSION")?),
+        "/limited" => {
+            let key = req.query_param("key") ?? "guest"
+            let allowed = if req.method == .Post {
+                workers.host.rate_limit("LIMIT", key, 3u32)?
+            } else {
+                workers.host.rate_limit("LIMIT", key)?
+            }
+            if allowed { workers.Response.ok_text("allowed") } else { workers.Response.text(429u16, "rate limited") }
+        },
         "/task" => {
             workers.host.wait_until_json<Option<workers.host.BodyStream>>(workers.host.request_body()?)?
             workers.Response.ok_text("queued")

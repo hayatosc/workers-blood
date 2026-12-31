@@ -6,6 +6,22 @@ import { Invocation, json, MissingBinding, Streams } from './invocation.ts'
 const empty = new Uint8Array()
 
 describe('invocation resources', () => {
+  it('validates costs and never treats a broken limiter as a successful decision', async () => {
+    const limit = vi
+      .fn<(args: { key: string; delta: number }) => Promise<unknown>>()
+      .mockResolvedValueOnce({ success: false })
+      .mockResolvedValueOnce({ success: 'true' })
+    const ctx = new Invocation({ LIMIT: { limit } })
+    const check = (delta: number) =>
+      runFetchCall('binding.limit', { binding: 'LIMIT', key: 'account', delta }, empty, ctx)
+    await expect(check(0)).rejects.toThrow('Invalid rate limit arguments')
+    await expect(check(0.5)).rejects.toThrow('Invalid rate limit arguments')
+    expect(limit).not.toHaveBeenCalled()
+    expect(await check(3)).toEqual(json(false))
+    expect(limit).toHaveBeenCalledWith({ key: 'account', delta: 3 })
+    await expect(check(1)).rejects.toThrow('Invalid rate limit result')
+  })
+
   it('keeps typed bindings, arbitrary JSON and nested incoming properties local to the invocation', async () => {
     const value = {
       botManagement: { jsDetection: { passed: true } },
