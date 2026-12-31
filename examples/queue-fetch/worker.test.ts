@@ -39,6 +39,25 @@ describe('queue-fetch Worker on real workerd (Vitest)', () => {
     expect((await call(`id=${'0'.repeat(64)}`)).status).toBe(500)
   })
 
+  it('dispatches object HTTP requests to Blood with isolated identities', async () => {
+    const names = ['blue', 'green', 'blue', 'orange']
+    const replies = await Promise.all(
+      names.map(async (name) => {
+        const stub = exports.JobObject.getByName(name)
+        const response = await stub.fetch('https://object/job?id=spoofed')
+        expect(response.status).toBe(200)
+        return response.text()
+      }),
+    )
+    expect(replies).toEqual(names.map((name) => exports.JobObject.idFromName(name).toString()))
+    const stub = exports.JobObject.getByName('blue')
+    const head = await stub.fetch('https://object/job', { method: 'HEAD' })
+    expect(head.status).toBe(200)
+    expect(head.body).toBeNull()
+    expect((await stub.fetch('https://object/audit/key')).status).toBe(404)
+    expect((await stub.fetch('https://object/job', { method: 'POST' })).status).toBe(405)
+  })
+
   it('reads native queue backlog counts, bytes and the oldest timestamp', async () => {
     await env.JOBS.send('metrics', { contentType: 'text' })
     const req = new Request('https://app/metrics')

@@ -8,10 +8,11 @@ import {
   renderBridgeBlood,
   repoRoot,
 } from '../scripts/gen-bridge.ts'
-import type { createPagesFunction, createWorker } from './worker.ts'
+import type { createDurableObjectFetch, createPagesFunction, createWorker } from './worker.ts'
 
 interface BridgeModule {
   createWorker: typeof createWorker
+  createDurableObjectFetch: typeof createDurableObjectFetch
   createPagesFunction: typeof createPagesFunction
 }
 
@@ -21,21 +22,23 @@ function isBridgeModule(value: unknown): value is BridgeModule {
     value !== null &&
     'createWorker' in value &&
     typeof value.createWorker === 'function' &&
+    'createDurableObjectFetch' in value &&
+    typeof value.createDurableObjectFetch === 'function' &&
     'createPagesFunction' in value &&
     typeof value.createPagesFunction === 'function'
   )
 }
 
-async function loadBridge() {
+async function loadBridge(example = 'hello-kv') {
   const bloodSource = readFileSync(bridgeBloodPath, 'utf8')
   const embeddedJs = extractEmbeddedJs(bloodSource)
   const dataUrl = `data:text/javascript;base64,${Buffer.from(embeddedJs, 'utf8').toString('base64')}`
   const loaded: unknown = await import(dataUrl)
   if (!isBridgeModule(loaded)) {
-    throw new Error('Missing Worker or Pages bridge export')
+    throw new Error('Missing bridge export')
   }
 
-  const wasmBytes = readFileSync(resolve(repoRoot, 'examples/hello-kv/dist/app.wasm'))
+  const wasmBytes = readFileSync(resolve(repoRoot, 'examples', example, 'dist/app.wasm'))
   const wasmMod = await WebAssembly.compile(wasmBytes)
   return { loaded, wasmMod }
 }
@@ -54,6 +57,31 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
     const res = await worker.fetch(new Request('http://example.com/health'), {})
     expect(res.status).toBe(200)
     expect(await res.text()).toBe('ok')
+  })
+
+  it('requires a dedicated Durable Object entry instead of dispatching the public Worker', async () => {
+    const { loaded, wasmMod } = await loadBridge()
+    expect(() => loaded.createDurableObjectFetch(wasmMod)).toThrow('Missing wb_handle_durable')
+  })
+
+  it('dispatches concurrent requests to the object export with distinct state', async () => {
+    const { loaded, wasmMod } = await loadBridge('queue-fetch')
+    const fetchObject = loaded.createDurableObjectFetch(wasmMod)
+    const ids = ['a'.repeat(64), 'b'.repeat(64)]
+    const replies = await Promise.all(
+      ids.map(async (text) => {
+        const response = await fetchObject(
+          new Request('https://object/job'),
+          {},
+          {
+            id: { toString: () => text },
+          },
+        )
+        expect(response.status).toBe(200)
+        return response.text()
+      }),
+    )
+    expect(replies).toEqual(ids)
   })
 
   it('keeps concurrent Pages requests and their environment bindings separate', async () => {

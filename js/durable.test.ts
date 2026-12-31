@@ -40,6 +40,18 @@ function fixture() {
 }
 
 describe('Durable Object handles', () => {
+  it('reads the current ID only from an active object and ignores caller-supplied identifiers', async () => {
+    const { ctx, call, id } = fixture()
+    const other = '4'.repeat(64)
+    ctx.env.id = other
+    await expect(call('id', { id: other })).rejects.toThrow('No active Durable Object')
+    ctx.durable = { id }
+    expect(await call('id', { id: other })).toEqual(json(text))
+    expect(ctx.values.size).toBe(0)
+    ctx.durable = { id: { toString: () => 'invalid' } }
+    await expect(call('id', {})).rejects.toThrow('Invalid Durable Object ID')
+  })
+
   it('keeps the native named ID and scoped namespace until get, then reuses one stub for RPC and fetch', async () => {
     const { ctx, call, id, ns, jurisdiction } = fixture()
     expect(await call('idFromName', { value: 'orders', jurisdiction: 'eu' })).toEqual(

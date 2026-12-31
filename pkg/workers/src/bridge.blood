@@ -399,6 +399,7 @@ class Invocation {
   upgrade;
   batch;
   email;
+  durable;
   analyticsWrites = 0;
   queueHandled = false;
   disposed = new Set;
@@ -540,7 +541,20 @@ function isNativeId(value) {
 function validId(text) {
   return typeof text === "string" && /^[0-9a-fA-F]{64}$/.test(text);
 }
+function idText(id) {
+  if (!isNativeId(id))
+    throw new TypeError("Invalid Durable Object ID");
+  const text = id.toString();
+  if (!validId(text))
+    throw new TypeError("Invalid Durable Object ID");
+  return text;
+}
 async function runDurableCall(op, args, body, ctx) {
+  if (op === "durable.id") {
+    if (!ctx.durable)
+      throw new Error("No active Durable Object");
+    return json(idText(ctx.durable.id));
+  }
   if (op === "durable.rpc") {
     const stub = ctx.value(args.id);
     if (!(stub instanceof DurableStub))
@@ -576,11 +590,7 @@ async function runDurableCall(op, args, body, ctx) {
     default:
       throw new Error("Unknown Durable Object operation");
   }
-  if (!isNativeId(id))
-    throw new TypeError("Invalid Durable Object ID");
-  const text = id.toString();
-  if (!validId(text))
-    throw new TypeError("Invalid Durable Object ID");
+  const text = idText(id);
   return json({ ...ctx.save(new DurableId(ns, id)), text });
 }
 
@@ -3638,11 +3648,70 @@ function createPagesFunction(wasmModule) {
     return worker.fetch(request, env, context);
   };
 }
-function createWorker(wasmModule) {
+async function dispatchFetch(wasmModule, request, invocation, ctx, entry) {
+  let reqBytes;
+  try {
+    reqBytes = await encodeRequest(request, entry === "wb_handle_stream");
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return new Response(request.method === "HEAD" ? null : `failed to encode request: ${msg}`, {
+      status: 400
+    });
+  }
+  invocation.request = request;
+  const result = Promise.withResolvers();
+  invocation.publish = result.resolve;
+  const run = runWithBytes(wasmModule, invocation, ctx, entry, reqBytes);
+  async function finish() {
+    try {
+      const { capturedResponse } = await run;
+      if (invocation.upgrade) {
+        if (capturedResponse)
+          throw new Error("Conflicting upgrade response");
+        result.resolve(websocketResponse(wasmModule, invocation.env, invocation.upgrade));
+      } else if (invocation.writer)
+        await invocation.writer.close();
+      else if (capturedResponse)
+        result.resolve(decodeResponse(capturedResponse, invocation.responseBody, request.method === "HEAD"));
+      else
+        throw new Error("worker returned no response");
+    } catch (err) {
+      if (invocation.responseBody)
+        invocation.responseBody.cancel(err).catch(() => {
+          return;
+        });
+      if (invocation.writer)
+        await invocation.writer.abort(err).catch(() => {
+          return;
+        });
+      else if (invocation.passThrough)
+        result.reject(err);
+      else {
+        console.error(err);
+        result.resolve(new Response(request.method === "HEAD" ? null : err instanceof Error ? err.message : String(err), { status: 500 }));
+      }
+    }
+  }
+  finish();
+  return result.promise;
+}
+function createDurableObjectFetch(wasmModule) {
+  if (!workerExports(wasmModule).has("wb_handle_durable"))
+    throw new Error("Missing wb_handle_durable export");
+  return (request, env, state) => {
+    const invocation = new Invocation(env);
+    invocation.durable = state;
+    return dispatchFetch(wasmModule, request, invocation, state, "wb_handle_durable");
+  };
+}
+function workerExports(wasmModule) {
   if (typeof WebAssembly.Suspending !== "function" || typeof WebAssembly.promising !== "function") {
     throw new Error("JSPI (WebAssembly.Suspending / WebAssembly.promising) is required. Use Cloudflare Workers (workerd) or Node.js 24+.");
   }
-  const names = new Set(WebAssembly.Module.exports(wasmModule).map(({ name }) => name));
+  return new Set(WebAssembly.Module.exports(wasmModule).filter((item) => item.kind === "function").map(({ name }) => name));
+}
+function createWorker(wasmModule) {
+  const names = workerExports(wasmModule);
   const streaming = names.has("wb_handle_stream");
   const byReference = names.has("wb_handle_queue_v8");
   return {
@@ -3667,53 +3736,8 @@ function createWorker(wasmModule) {
       invocation.noRetry = event.noRetry?.bind(event);
       await runWithBytes(wasmModule, invocation, ctx, "wb_handle_scheduled", json({ cron: event.cron, scheduled_time_ms: event.scheduledTime }));
     },
-    async fetch(request, env, ctx) {
-      let reqBytes;
-      try {
-        reqBytes = await encodeRequest(request, streaming);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        return new Response(request.method === "HEAD" ? null : `failed to encode request: ${msg}`, {
-          status: 400
-        });
-      }
-      const invocation = new Invocation(env);
-      invocation.request = request;
-      const result = Promise.withResolvers();
-      invocation.publish = result.resolve;
-      const run = runWithBytes(wasmModule, invocation, ctx, streaming ? "wb_handle_stream" : "wb_handle_fetch", reqBytes);
-      async function finish() {
-        try {
-          const { capturedResponse } = await run;
-          if (invocation.upgrade) {
-            if (capturedResponse)
-              throw new Error("Conflicting upgrade response");
-            result.resolve(websocketResponse(wasmModule, env, invocation.upgrade));
-          } else if (invocation.writer)
-            await invocation.writer.close();
-          else if (capturedResponse)
-            result.resolve(decodeResponse(capturedResponse, invocation.responseBody, request.method === "HEAD"));
-          else
-            throw new Error("worker returned no response");
-        } catch (err) {
-          if (invocation.responseBody)
-            invocation.responseBody.cancel(err).catch(() => {
-              return;
-            });
-          if (invocation.writer)
-            await invocation.writer.abort(err).catch(() => {
-              return;
-            });
-          else if (invocation.passThrough)
-            result.reject(err);
-          else {
-            console.error(err);
-            result.resolve(new Response(request.method === "HEAD" ? null : err instanceof Error ? err.message : String(err), { status: 500 }));
-          }
-        }
-      }
-      finish();
-      return result.promise;
+    fetch(request, env, ctx) {
+      return dispatchFetch(wasmModule, request, new Invocation(env), ctx, streaming ? "wb_handle_stream" : "wb_handle_fetch");
     },
     async queue(batch, env, ctx) {
       const batchBytes = encodeQueueBatch(batch, byReference);
@@ -3738,6 +3762,7 @@ function createWorker(wasmModule) {
   };
 }
 export {
+  createDurableObjectFetch,
   createPagesFunction,
   createWorker
 };

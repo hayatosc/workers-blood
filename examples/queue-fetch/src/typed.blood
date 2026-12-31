@@ -11,6 +11,13 @@ struct JobDescription {
     task: str
 }
 
+pub fn handle_job_object(req: workers.Request) -> workers.Response needs { workers.host.Host } {
+    if req.path != "/job" { return workers.Response.not_found("unknown job route") }
+    if req.method != .Get && req.method != .Head { return workers.Response.method_not_allowed() }
+    let id = workers.host.durable_object_id() catch { e => return workers.Response.internal_error("object ID unavailable: $e") }
+    workers.Response.ok_text(id)
+}
+
 fn describe_job(req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError } {
     let id = if req.query_param("id") is .Some(text) {
         workers.host.DurableObjectId.from_string("JOB_OBJECT", text)?

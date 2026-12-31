@@ -32,8 +32,14 @@ declare module 'cloudflare:workers' {
   export abstract class WorkflowEntrypoint {
     abstract run(event: { payload: unknown }): Promise<unknown>
   }
-  export class DurableObject {
-    protected ctx: { id: { toString(): string } }
+  export interface DurableObjectState {
+    readonly id: { toString(): string }
+    waitUntil(promise: Promise<unknown>): void
+  }
+  export class DurableObject<Env = TestEnv> {
+    constructor(ctx: DurableObjectState, env: Env)
+    protected ctx: DurableObjectState
+    protected env: Env
   }
   export interface KvNamespaceTest {
     get(key: string, options?: { type: 'text'; cacheTtl?: number }): Promise<string | null>
@@ -77,7 +83,12 @@ declare module 'cloudflare:workers' {
   export const env: TestEnv
   export const exports: {
     GreetingWorkflow: unknown
-    JobObject: { idFromName(name: string): { toString(): string } }
+    JobObject: {
+      idFromName(name: string): { toString(): string }
+      getByName(name: string): {
+        fetch(input: Request | string, init?: RequestInit): Promise<Response>
+      }
+    }
     Echo: { idFromName(name: string): { toString(): string } }
     default: {
       fetch(input: string | Request, init?: RequestInit): Promise<Response>

@@ -793,14 +793,87 @@ export function createPagesFunction(wasmModule: WebAssembly.Module) {
   }
 }
 
-export function createWorker(wasmModule: WebAssembly.Module): EmailWorkerHandler {
+async function dispatchFetch(
+  wasmModule: WebAssembly.Module,
+  request: Request,
+  invocation: Invocation,
+  ctx: ExecutionContextLike | undefined,
+  entry: 'wb_handle_fetch' | 'wb_handle_stream' | 'wb_handle_durable',
+): Promise<Response> {
+  let reqBytes: Uint8Array
+  try {
+    reqBytes = await encodeRequest(request, entry === 'wb_handle_stream')
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    return new Response(request.method === 'HEAD' ? null : `failed to encode request: ${msg}`, {
+      status: 400,
+    })
+  }
+  invocation.request = request
+  const result = Promise.withResolvers<Response>()
+  invocation.publish = result.resolve
+  const run = runWithBytes(wasmModule, invocation, ctx, entry, reqBytes)
+  async function finish(): Promise<void> {
+    try {
+      const { capturedResponse } = await run
+      if (invocation.upgrade) {
+        if (capturedResponse) throw new Error('Conflicting upgrade response')
+        result.resolve(websocketResponse(wasmModule, invocation.env, invocation.upgrade))
+      } else if (invocation.writer) await invocation.writer.close()
+      else if (capturedResponse)
+        result.resolve(
+          decodeResponse(capturedResponse, invocation.responseBody, request.method === 'HEAD'),
+        )
+      else throw new Error('worker returned no response')
+    } catch (err) {
+      if (invocation.responseBody) void invocation.responseBody.cancel(err).catch(() => undefined)
+      if (invocation.writer) await invocation.writer.abort(err).catch(() => undefined)
+      else if (invocation.passThrough) result.reject(err)
+      else {
+        console.error(err)
+        result.resolve(
+          new Response(
+            request.method === 'HEAD' ? null : err instanceof Error ? err.message : String(err),
+            { status: 500 },
+          ),
+        )
+      }
+    }
+  }
+  void finish()
+  return result.promise
+}
+
+export interface DurableObjectStateLike extends ExecutionContextLike {
+  readonly id: { toString(): string }
+}
+
+export function createDurableObjectFetch(wasmModule: WebAssembly.Module) {
+  if (!workerExports(wasmModule).has('wb_handle_durable'))
+    throw new Error('Missing wb_handle_durable export')
+  return (request: Request, env: WorkerEnv, state: DurableObjectStateLike): Promise<Response> => {
+    const invocation = new Invocation(env)
+    invocation.durable = state
+    return dispatchFetch(wasmModule, request, invocation, state, 'wb_handle_durable')
+  }
+}
+
+function workerExports(wasmModule: WebAssembly.Module) {
   if (typeof WebAssembly.Suspending !== 'function' || typeof WebAssembly.promising !== 'function') {
     throw new Error(
       'JSPI (WebAssembly.Suspending / WebAssembly.promising) is required. Use Cloudflare Workers (workerd) or Node.js 24+.',
     )
   }
 
-  const names = new Set(WebAssembly.Module.exports(wasmModule).map(({ name }) => name))
+  return new Set(
+    WebAssembly.Module.exports(wasmModule)
+      .filter((item) => item.kind === 'function')
+      .map(({ name }) => name),
+  )
+}
+
+export function createWorker(wasmModule: WebAssembly.Module): EmailWorkerHandler {
+  const names = workerExports(wasmModule)
   const streaming = names.has('wb_handle_stream')
   const byReference = names.has('wb_handle_queue_v8')
   return {
@@ -838,57 +911,14 @@ export function createWorker(wasmModule: WebAssembly.Module): EmailWorkerHandler
         json({ cron: event.cron, scheduled_time_ms: event.scheduledTime }),
       )
     },
-    async fetch(request, env, ctx) {
-      let reqBytes: Uint8Array
-      try {
-        reqBytes = await encodeRequest(request, streaming)
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err)
-        return new Response(request.method === 'HEAD' ? null : `failed to encode request: ${msg}`, {
-          status: 400,
-        })
-      }
-      const invocation = new Invocation(env)
-      invocation.request = request
-      const result = Promise.withResolvers<Response>()
-      invocation.publish = result.resolve
-      const run = runWithBytes(
+    fetch(request, env, ctx) {
+      return dispatchFetch(
         wasmModule,
-        invocation,
+        request,
+        new Invocation(env),
         ctx,
         streaming ? 'wb_handle_stream' : 'wb_handle_fetch',
-        reqBytes,
       )
-      async function finish(): Promise<void> {
-        try {
-          const { capturedResponse } = await run
-          if (invocation.upgrade) {
-            if (capturedResponse) throw new Error('Conflicting upgrade response')
-            result.resolve(websocketResponse(wasmModule, env, invocation.upgrade))
-          } else if (invocation.writer) await invocation.writer.close()
-          else if (capturedResponse)
-            result.resolve(
-              decodeResponse(capturedResponse, invocation.responseBody, request.method === 'HEAD'),
-            )
-          else throw new Error('worker returned no response')
-        } catch (err) {
-          if (invocation.responseBody)
-            void invocation.responseBody.cancel(err).catch(() => undefined)
-          if (invocation.writer) await invocation.writer.abort(err).catch(() => undefined)
-          else if (invocation.passThrough) result.reject(err)
-          else {
-            console.error(err)
-            result.resolve(
-              new Response(
-                request.method === 'HEAD' ? null : err instanceof Error ? err.message : String(err),
-                { status: 500 },
-              ),
-            )
-          }
-        }
-      }
-      void finish()
-      return result.promise
     },
 
     async queue(batch, env, ctx) {

@@ -67,6 +67,12 @@ fn valid_durable_id(text: str) -> bool {
     true
 }
 
+pub fn durable_object_id() -> str needs { Host } fails { CallError } {
+    let text = call_json<str>("durable.id", "{}", [])?
+    if !valid_durable_id(text) { fail .BadWire }
+    text
+}
+
 fn durable_id(op: str, binding: str, value: str, jurisdiction: DurableJurisdiction) -> DurableObjectId needs { Host } fails { CallError } {
     let scope: Option<str> = match jurisdiction {
         .Default => .None,

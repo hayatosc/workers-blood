@@ -75,12 +75,23 @@ function validId(text: unknown): text is string {
   return typeof text === 'string' && /^[0-9a-fA-F]{64}$/.test(text)
 }
 
+function idText(id: unknown): string {
+  if (!isNativeId(id)) throw new TypeError('Invalid Durable Object ID')
+  const text = id.toString()
+  if (!validId(text)) throw new TypeError('Invalid Durable Object ID')
+  return text
+}
+
 export async function runDurableCall(
   op: string,
   args: Record<string, unknown>,
   body: Uint8Array,
   ctx: Invocation,
 ): Promise<Uint8Array> {
+  if (op === 'durable.id') {
+    if (!ctx.durable) throw new Error('No active Durable Object')
+    return json(idText(ctx.durable.id))
+  }
   if (op === 'durable.rpc') {
     const stub = ctx.value(args.id)
     if (!(stub instanceof DurableStub)) throw new TypeError('Invalid Durable Object stub')
@@ -111,8 +122,6 @@ export async function runDurableCall(
     default:
       throw new Error('Unknown Durable Object operation')
   }
-  if (!isNativeId(id)) throw new TypeError('Invalid Durable Object ID')
-  const text = id.toString()
-  if (!validId(text)) throw new TypeError('Invalid Durable Object ID')
+  const text = idText(id)
   return json({ ...ctx.save(new DurableId(ns, id)), text })
 }

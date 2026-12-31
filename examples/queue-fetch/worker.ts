@@ -1,14 +1,21 @@
 import { DurableObject, exports } from 'cloudflare:workers'
-import { createWorker, type ExecutionContextLike, type WorkerEnv } from '../../js/worker.ts'
+import {
+  createDurableObjectFetch,
+  createWorker,
+  type ExecutionContextLike,
+  type WorkerEnv,
+} from '../../js/worker.ts'
 import mod from './dist/app.wasm'
 
-export class JobObject extends DurableObject {
+const fetchJob = createDurableObjectFetch(mod)
+
+export class JobObject extends DurableObject<WorkerEnv> {
   describe(job: { task: string }) {
     return { id: this.ctx.id.toString(), task: job.task }
   }
 
-  fetch(): Response {
-    return new Response(this.ctx.id.toString())
+  fetch(request: Request): Promise<Response> {
+    return fetchJob(request, this.env, this.ctx)
   }
 }
 
