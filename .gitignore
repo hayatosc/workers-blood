@@ -3,4 +3,6 @@ node_modules/
 .wrangler/
 .cloudflare/
 .blood/
+/.pi/goals/
+/.pi/.goals-pool-snapshot.json
 *.wasm
