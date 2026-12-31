@@ -26,6 +26,61 @@ pub fn dispatch_scheduled(bytes: [u8], handler: ScheduledEvent -> () from { hand
     handler(event)
 }
 
+@derive(std.Json, Eq)
+pub struct TailLog {
+    @std.Json(rename: "timestamp")
+    pub timestamp_ms: u64
+    pub level: str
+    pub message: std.json.Value
+}
+
+@derive(std.Json, Eq)
+pub struct TailException {
+    @std.Json(rename: "timestamp")
+    pub timestamp_ms: u64
+    pub name: str
+    pub message: str
+    pub stack: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct TailItem<E> {
+    @std.Json(rename: "scriptName")
+    pub script_name: Option<str>
+    @std.Json(rename: "eventTimestamp")
+    pub event_timestamp_ms: Option<u64>
+    pub event: Option<E>
+    pub outcome: str
+    pub logs: Vec<TailLog>
+    pub exceptions: Vec<TailException>
+    pub truncated: Option<bool> = .None
+}
+
+pub fn decode_tail<E: std.Json>(bytes: [u8]) -> Vec<TailItem<E>> fails { CallError } {
+    let items = decode_task<Vec<TailItem<E>>>(bytes)?
+    for item in items {
+        if item.outcome.trim_view().is_empty() { fail .BadWire }
+        if item.event_timestamp_ms is .Some(time) {
+            if time > 9_007_199_254_740_991u64 { fail .BadWire }
+        }
+        for log in item.logs {
+            if log.timestamp_ms > 9_007_199_254_740_991u64 { fail .BadWire }
+        }
+        for exception in item.exceptions {
+            if exception.timestamp_ms > 9_007_199_254_740_991u64 { fail .BadWire }
+        }
+    }
+    items
+}
+
+pub fn dispatch_tail<E: std.Json>(bytes: [u8], handler: Vec<TailItem<E>> -> () from { handler }) needs { Host } {
+    let items = decode_tail<E>(bytes) catch { e => {
+        fail_event("invalid tail events: $e")
+        return
+    } }
+    handler(items)
+}
+
 pub fn wait_until(payload: Vec<u8>) needs { Host } fails { CallError } {
     let _ = call("context.task", "{}", payload)?
 }

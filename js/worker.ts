@@ -60,6 +60,25 @@ export interface ScheduledWorkerHandler extends WorkerHandler {
   scheduled(event: ScheduledEventLike, env: WorkerEnv, ctx?: ExecutionContextLike): Promise<void>
 }
 
+export interface TailItemLike {
+  readonly scriptName: string | null
+  readonly eventTimestamp: number | null
+  readonly event: unknown
+  readonly outcome: string
+  readonly logs: readonly { timestamp: number; level: string; message: unknown }[]
+  readonly exceptions: readonly {
+    timestamp: number
+    name: string
+    message: string
+    stack?: string
+  }[]
+  readonly truncated?: boolean
+}
+
+export interface TailWorkerHandler extends ScheduledWorkerHandler {
+  tail(events: readonly TailItemLike[], env: WorkerEnv, ctx?: ExecutionContextLike): Promise<void>
+}
+
 interface BloodWasmExports extends BloodTrapExports {
   memory: WebAssembly.Memory
   blood_alloc(size: number, align: number): number
@@ -695,7 +714,7 @@ function websocketResponse(
   })
 }
 
-export function createWorker(wasmModule: WebAssembly.Module): ScheduledWorkerHandler {
+export function createWorker(wasmModule: WebAssembly.Module): TailWorkerHandler {
   if (typeof WebAssembly.Suspending !== 'function' || typeof WebAssembly.promising !== 'function') {
     throw new Error(
       'JSPI (WebAssembly.Suspending / WebAssembly.promising) is required. Use Cloudflare Workers (workerd) or Node.js 24+.',
@@ -706,6 +725,16 @@ export function createWorker(wasmModule: WebAssembly.Module): ScheduledWorkerHan
   const streaming = names.has('wb_handle_stream')
   const byReference = names.has('wb_handle_queue_v8')
   return {
+    async tail(events, env, ctx) {
+      for (const { eventTimestamp } of events) {
+        if (
+          eventTimestamp !== null &&
+          (!Number.isSafeInteger(eventTimestamp) || eventTimestamp < 0)
+        )
+          throw new TypeError('Invalid tail event timestamp')
+      }
+      await runWithBytes(wasmModule, new Invocation(env), ctx, 'wb_handle_tail', json(events))
+    },
     async scheduled(event, env, ctx) {
       if (
         !Number.isSafeInteger(event.scheduledTime) ||

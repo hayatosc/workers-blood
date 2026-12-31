@@ -3621,6 +3621,13 @@ function createWorker(wasmModule) {
   const streaming = names.has("wb_handle_stream");
   const byReference = names.has("wb_handle_queue_v8");
   return {
+    async tail(events, env, ctx) {
+      for (const { eventTimestamp } of events) {
+        if (eventTimestamp !== null && (!Number.isSafeInteger(eventTimestamp) || eventTimestamp < 0))
+          throw new TypeError("Invalid tail event timestamp");
+      }
+      await runWithBytes(wasmModule, new Invocation(env), ctx, "wb_handle_tail", json(events));
+    },
     async scheduled(event, env, ctx) {
       if (!Number.isSafeInteger(event.scheduledTime) || event.scheduledTime < 0 || typeof event.cron !== "string")
         throw new TypeError("Invalid scheduled event");

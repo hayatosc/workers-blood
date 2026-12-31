@@ -166,3 +166,74 @@ test "typed request construction uses canonical URL parts and validated headers"
         assert (try workers.Request.new(.Get, url)).is_err()
     }
 }
+
+@derive(std.Json, Eq)
+struct TailReply {
+    status: u16
+}
+
+@derive(std.Json, Eq)
+struct TailTrigger {
+    response: Option<TailReply>
+}
+
+test "Tail decodes a typed projection and preserves mixed console arguments" {
+    let bytes = r#"[
+        {"scriptName":"dispatcher","eventTimestamp":1700000000123,"event":{"request":{"url":"https://example/"},"response":{"status":503}},"outcome":"ok","logs":[{"timestamp":17,"level":"warn","message":["hello",null,{"n":2}]}],"exceptions":[]},
+        {"scriptName":null,"eventTimestamp":null,"event":null,"outcome":"exception","logs":[],"exceptions":[{"timestamp":18,"name":"Error","message":"failure"}],"truncated":false}
+    ]"#
+    let events = decode_tail<TailTrigger>(bytes)?
+    assert events.len() == 2
+    assert events[0].script_name == .Some("dispatcher")
+    assert events[0].event_timestamp_ms == .Some(1700000000123u64)
+    assert events[0].outcome == "ok" && events[0].event == .Some(TailTrigger { response: .Some(TailReply { status: 503 }) })
+    assert events[0].logs[0].timestamp_ms == 17u64
+    assert std.json.encode(events[0].logs[0].message) == r#"["hello",null,{"n":2}]"#
+    assert events[1].script_name.is_none() && events[1].event_timestamp_ms.is_none() && events[1].event.is_none()
+    assert events[1].exceptions == [TailException { timestamp_ms: 18, name: "Error", message: "failure" }]
+    assert events[1].truncated == .Some(false)
+    let raw = decode_tail<std.json.Value>(bytes)?
+    assert raw[0].event.is_some() && raw[1].event.is_none()
+    assert decode_tail<TailTrigger>("[]")?.is_empty()
+}
+
+test "Tail preserves producer order and keeps HTTP status independent of outcome" (seed: u64) {
+    verify.property(seed: seed ^ 519u64, trials: 100) { mut t =>
+        let input = t.vec<TailItem<TailTrigger>>(8) { mut sample =>
+            let status = sample.uint_span(100, 599).to_u16()
+            let response: Option<TailReply> = if sample.bool() { .Some(TailReply { status }) } else { .None }
+            let event: Option<TailTrigger> = if sample.bool() { .Some(TailTrigger { response }) } else { .None }
+            let time = sample.uint_span(0, 9_007_199_254_740_991)
+            let message = sample.utf8(32)
+            TailItem {
+                script_name: .Some(sample.utf8(24)), event_timestamp_ms: .Some(time), event,
+                outcome: if sample.bool() { "ok" } else { "exceededCpu" },
+                logs: [TailLog { timestamp_ms: time, level: "log", message: .Str { value: message } }],
+                exceptions: [], truncated: .Some(sample.bool()),
+            }
+        }
+        let bytes = encode_host_json(input)
+        let .Ok(items) = (try decode_tail<TailTrigger>(bytes.view_of())) else { return false }
+        if items.len() != input.len() { return false }
+        for i in 0..input.len() {
+            if items[i].outcome != input[i].outcome || items[i].event != input[i].event || items[i].logs != input[i].logs { return false }
+            if items[i].script_name != input[i].script_name || items[i].event_timestamp_ms != input[i].event_timestamp_ms { return false }
+            if items[i].truncated != input[i].truncated { return false }
+        }
+        (try decode_tail<TailTrigger>(bytes.view_of()[0..t.pick(bytes.len())])).is_err()
+    }
+}
+
+test "Tail rejects a malformed later item before dispatch" {
+    let first = r#"{"outcome":"ok","logs":[],"exceptions":[]}"#
+    for bad in [
+        r#"{"outcome":" ","logs":[],"exceptions":[]}"#,
+        r#"{"outcome":"ok","logs":[],"exceptions":[],"eventTimestamp":9007199254740992}"#,
+        r#"{"outcome":"ok","logs":[{"level":"log","timestamp":9007199254740992,"message":[]}],"exceptions":[]}"#,
+        r#"{"outcome":"ok","logs":[],"exceptions":[{"timestamp":9007199254740992,"message":"err","name":"Error"}]}"#,
+        r#"{"outcome":"ok","logs":[],"exceptions":[],"event":{"response":{"status":"200"}}}"#,
+    ] {
+        let bytes = "[$first,$bad]"
+        assert (try decode_tail<TailTrigger>(bytes)) is .Err(.BadWire)
+    }
+}
