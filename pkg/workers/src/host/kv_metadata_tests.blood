@@ -1,0 +1,58 @@
+namespace workers.host
+
+@derive(std.Json, Eq)
+struct KvTestMetadata {
+    label: str
+    enabled: bool
+}
+
+test "kv_encode_metadata measures serialized JSON bytes including quotes, escapes and UTF-8" {
+    let label = ""
+    for _i in 0..510 { label.push("é") }
+    label.push("\n")
+    assert kv_encode_metadata<str>(label)?.len() == KV_METADATA_MAX_BYTES
+    label.push("a")
+    let .Err(err) = (try kv_encode_metadata<str>(label)) else { assert false; return }
+    assert err.size == 1025u64
+}
+
+test "KvStringWithMetadata decodes typed metadata and rejects mismatched schemas" {
+    verify.property(seed: 842, trials: 160) { mut t =>
+        let metadata = KvTestMetadata { label: t.utf8(120), enabled: t.pick(2) == 1 }
+        let encoded = kv_encode_metadata(metadata) catch { _ => return false }
+        let wire = "{\"value\":\"\",\"metadata\":$encoded}"
+        let entry = std.json.decode<KvStringWithMetadata<KvTestMetadata>>(wire) catch { _ => return false }
+        entry.value == .Some("") && entry.metadata == .Some(metadata)
+    }
+    let raw = r#"[{"value":null,"metadata":null},{"value":"","metadata":null}]"#
+    let entries = std.json.decode<Vec<KvStringWithMetadata<KvTestMetadata>>>(raw)?
+    assert entries[0].value.is_none() && entries[0].metadata.is_none()
+    assert entries[1].value == .Some("") && entries[1].metadata.is_none()
+    let bad = r#"{"value":"text","metadata":{"label":false,"enabled":true}}"#
+    assert (try std.json.decode<KvStringWithMetadata<KvTestMetadata>>(bad)).is_err()
+}
+
+test "kv_bulk_args keeps repeated validated keys and cache TTL up to 100 keys" {
+    let keys: Vec<workers.KvKey> = []
+    let opts = workers.KvGetOptions { cache_ttl: 30u64 }
+    assert kv_bulk_args("KV", keys, opts)?.keys.is_empty()
+    for i in 0..100 { keys.push(workers.KvKey.parse("key:$i")?) }
+    let args = kv_bulk_args("KV", keys, opts)?
+    assert args.keys.len() == KV_BULK_MAX_KEYS
+    assert args.keys[0] == "key:0" && args.keys[99] == "key:99"
+    assert args.cache_ttl == 30u64
+    keys.push(workers.KvKey.parse("key:0")?)
+    let _ = kv_bulk_args("KV", keys, opts) catch {
+        KvTooManyKeys { count } => { assert count == 101u64; return },
+        _ => { assert false; return },
+    }
+    assert false
+}
+
+test "kv_cache_ttl accepts the platform default or 30 through Number.MAX_SAFE_INTEGER" {
+    assert kv_cache_ttl(0u64)? == 0u64
+    assert (try kv_cache_ttl(29u64)).is_err()
+    assert kv_cache_ttl(30u64)? == 30u64
+    assert kv_cache_ttl(9_007_199_254_740_991u64)? == 9_007_199_254_740_991u64
+    assert (try kv_cache_ttl(9_007_199_254_740_992u64)).is_err()
+}

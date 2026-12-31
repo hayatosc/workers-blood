@@ -100,6 +100,39 @@ describe('hello-kv Worker on workerd (Vitest)', () => {
     expect((await call('/namespace/not-present?type=text')).status).toBe(404)
   })
 
+  it('writes typed metadata with expiration and reads single and bulk text entries', async () => {
+    const label = 'cafe & "tea"'
+    const put = await call(`/namespace/tagged?label=${encodeURIComponent(label)}&ttl=120`, {
+      method: 'PUT',
+      body: 'menu',
+    })
+    expect(put.status).toBe(204)
+    const tagged = { value: 'menu', metadata: { label } }
+    const missing = { value: null, metadata: null }
+    const empty = { value: '', metadata: null }
+    await env.KV.put('plain', '')
+    expect(await (await call('/namespace/tagged?type=metadata&cache_ttl=60')).json()).toEqual(
+      tagged,
+    )
+    expect(await (await call('/namespace/absent?type=metadata')).json()).toEqual(missing)
+    expect(await (await call('/namespace/plain?type=metadata')).json()).toEqual(empty)
+    const bulk = await call('/namespace?keys=plain,tagged,absent,tagged&cache_ttl=60')
+    expect(bulk.status).toBe(200)
+    expect(await bulk.json()).toEqual([empty, tagged, missing, tagged])
+    const list = await call('/namespace?prefix=tagged')
+    expect(await list.text()).toMatch(/"expiration":[1-9]\d+/)
+  })
+
+  it('rejects oversized metadata, invalid keys and overlong batches before KV operations', async () => {
+    const put = await call(`/namespace/large?label=${'é'.repeat(507)}`, { method: 'PUT' })
+    expect(put.status).toBe(400)
+    expect(await env.KV.get('large')).toBeNull()
+    expect((await call('/namespace?keys=valid,..')).status).toBe(400)
+    expect((await call('/namespace?keys=valid&cache_ttl=29')).status).toBe(400)
+    expect((await call('/namespace/valid?type=metadata&cache_ttl=29')).status).toBe(400)
+    expect((await call(`/namespace?keys=${Array(101).fill('key').join(',')}`)).status).toBe(400)
+  })
+
   it('copies a binary KV stream through Wasm and distinguishes misses from empty values', async () => {
     const bytes = new Uint8Array(9000).fill(255)
     bytes[8192] = 0

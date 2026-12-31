@@ -8,6 +8,8 @@ struct KvKeyArgs {
     cache_ttl: u64 = 0u64
     expiration: u64 = 0u64
     expiration_ttl: u64 = 0u64
+    @std.Json(omit_empty)
+    metadata_json: Option<str> = .None
 }
 
 @derive(std.Json)
@@ -32,14 +34,23 @@ fn kv_ack(op: str, args: KvKeyArgs, body: Vec<u8>) needs { Host } fails { worker
     if !ok { fail .HostFailure { code: -4 } }
 }
 
+fn kv_cache_ttl(ttl: u64) -> u64 fails { workers.KvError } {
+    if (ttl != 0u64 && ttl < 30u64) || ttl > 9_007_199_254_740_991u64 { fail .InvalidTtl { ttl } }
+    ttl
+}
+
+fn kv_get_args(binding: str, key: workers.KvKey, opts: workers.KvGetOptions) -> KvKeyArgs fails { workers.KvError } {
+    KvKeyArgs { binding: binding.clone(), key: key.as_str(), cache_ttl: kv_cache_ttl(opts.cache_ttl)? }
+}
+
 pub fn kv_get_string(binding: str, key: workers.KvKey, opts: workers.KvGetOptions = workers.KvGetOptions {}) -> Option<str> needs { Host } fails { workers.KvError } {
-    let args = KvKeyArgs { binding: binding.clone(), key: key.as_str(), cache_ttl: opts.cache_ttl }
+    let args = kv_get_args(binding, key, opts)?
     kv_call<Option<str>>(binding, "kv.text", std.json.encode(args), [])?
 }
 
 /// Read chunks until EOF, or cancel the stream if done early. Misses have no stream.
 pub fn kv_get_reader(binding: str, key: workers.KvKey, opts: workers.KvGetOptions) -> Option<BodyStream> needs { Host } fails { workers.KvError } {
-    let args = KvKeyArgs { binding: binding.clone(), key: key.as_str(), cache_ttl: opts.cache_ttl }
+    let args = kv_get_args(binding, key, opts)?
     kv_call<Option<BodyStream>>(binding, "kv.get", std.json.encode(args), [])?
 }
 
@@ -57,13 +68,13 @@ fn kv_get_bytes(binding: str, key: workers.KvKey, opts: workers.KvGetOptions) ->
     }
 }
 
-fn kv_put_bytes(binding: str, key: workers.KvKey, value: Vec<u8>, opts: workers.KvPutOptions) needs { Host } fails { workers.KvError } {
+fn kv_put_bytes(binding: str, key: workers.KvKey, value: Vec<u8>, opts: workers.KvPutOptions, metadata_json: Option<str> = .None) needs { Host } fails { workers.KvError } {
     workers.validate_kv_value_len(value.len())?
     let ttl: u64 = match opts.expiration_ttl {
         .Some(t) => t,
         .None => 0u64,
     }
-    let args = KvKeyArgs { binding: binding.clone(), key: key.as_str(), expiration: opts.expiration, expiration_ttl: ttl }
+    let args = KvKeyArgs { binding: binding.clone(), key: key.as_str(), expiration: opts.expiration, expiration_ttl: ttl, metadata_json: metadata_json.clone() }
     kv_ack("kv.put", args, value)?
 }
 

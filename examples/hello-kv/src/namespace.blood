@@ -1,8 +1,15 @@
 namespace hello_kv
 
+@derive(std.Json)
+struct LabelMetadata {
+    label: str
+}
+
 pub fn handle_with_namespace(req: workers.Request) -> workers.Response needs { workers.Env, workers.Kv, workers.KvNamespace, workers.host.Host } {
     if req.path != "/namespace" && !req.path.starts_with("/namespace/") { return handle(req) }
     namespace_request(req) catch {
+        workers.host.KvMetadataTooLarge { .. } => workers.Response.bad_request("KV metadata exceeds 1024 bytes"),
+        workers.host.KvTooManyKeys { .. } => workers.Response.bad_request("KV bulk reads accept at most 100 keys"),
         workers.KvError.InvalidKey { reason } => workers.Response.bad_request(reason),
         workers.KvError.InvalidTtl { .. } => workers.Response.bad_request("invalid TTL"),
         workers.KvError.ValueTooLarge { .. } => workers.Response.bad_request("KV value exceeds 25 MiB"),
@@ -12,10 +19,26 @@ pub fn handle_with_namespace(req: workers.Request) -> workers.Response needs { w
     }
 }
 
-fn namespace_request(req: workers.Request) -> workers.Response needs { workers.KvNamespace, workers.host.Host } fails { workers.KvError } {
+fn namespace_request(req: workers.Request) -> workers.Response needs { workers.KvNamespace, workers.host.Host } fails { workers.KvError, workers.host.KvMetadataTooLarge, workers.host.KvTooManyKeys } {
     workers.KvNamespace.check_binding("KV")?
+    let cache_ttl = std.num.parse_u64(req.query_param("cache_ttl") ?? "0") catch {
+        std.Malformed { .. } | std.Overflow { .. } => return workers.Response.bad_request("invalid cache TTL")
+    }
+    let get = workers.KvGetOptions { cache_ttl }
     if req.path == "/namespace" {
         if req.method != .Get { return workers.Response.method_not_allowed() }
+        if req.query_param("keys") is .Some(raw) {
+            let keys: Vec<workers.KvKey> = []
+            for part in raw.split(",") {
+                let name = ""
+                std.url.decode_component(part, mut name) catch {
+                    std.Malformed { .. } => return workers.Response.bad_request("invalid key")
+                }
+                keys.push(workers.KvKey.parse(name)?)
+            }
+            let values = workers.host.kv_get_strings_with_metadata<LabelMetadata>("KV", keys, get)?
+            return workers.Response.json(workers.status_ok(), values)
+        }
         let opts = workers.KvListOptions { prefix: req.query_param("prefix") ?? "" }
         if req.query_param("limit") is .Some(raw) {
             let n = std.num.parse_u64(raw) catch {
@@ -33,11 +56,11 @@ fn namespace_request(req: workers.Request) -> workers.Response needs { workers.K
         return workers.Response.json(workers.status_ok(), page)
     }
     let key = workers.KvKey.parse(req.path[11..req.path.len()].clone())?
-    let cache_ttl = std.num.parse_u64(req.query_param("cache_ttl") ?? "0") catch {
-        std.Malformed { .. } | std.Overflow { .. } => return workers.Response.bad_request("invalid cache TTL")
-    }
-    let get = workers.KvGetOptions { cache_ttl }
     if req.method == .Get {
+        if req.query_param("type") == .Some("metadata") {
+            let entry = workers.host.kv_get_string_with_metadata<LabelMetadata>("KV", key, get)?
+            return workers.Response.json(workers.status_ok(), entry)
+        }
         let value = if req.query_param("type") == .Some("text") {
             workers.host.kv_get_string("KV", key, get)?
         } else {
@@ -57,6 +80,12 @@ fn namespace_request(req: workers.Request) -> workers.Response needs { workers.K
         let reader = workers.host.kv_get_reader("KV", workers.KvKey.parse(source)?, get)?
         let .Some(stream) = reader else { return workers.Response.not_found("source not found") }
         workers.host.kv_put_reader("KV", key, stream, put)?
+    } else if req.query_param("label") is .Some(raw) {
+        let label = ""
+        std.url.decode_component(raw, mut label) catch {
+            std.Malformed { .. } => return workers.Response.bad_request("invalid label")
+        }
+        workers.host.kv_put_with_metadata("KV", key, req.body, LabelMetadata { label }, put)?
     } else {
         workers.KvNamespace.put_with_options("KV", key, req.body, put)?
     }

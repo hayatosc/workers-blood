@@ -1,0 +1,55 @@
+namespace workers.host
+
+pub const KV_METADATA_MAX_BYTES: u64 = 1024u64
+pub const KV_BULK_MAX_KEYS: u64 = 100u64
+
+pub struct KvMetadataTooLarge {
+    pub size: u64
+}
+
+pub struct KvTooManyKeys {
+    pub count: u64
+}
+
+@derive(std.Json)
+pub struct KvStringWithMetadata<T> {
+    pub value: Option<str>
+    pub metadata: Option<T>
+}
+
+@derive(std.Json)
+struct KvBulkArgs {
+    binding: str
+    keys: Vec<str>
+    cache_ttl: u64
+}
+
+fn kv_encode_metadata<T: std.Json>(metadata: T) -> str fails { KvMetadataTooLarge } {
+    let encoded = std.json.encode<T>(metadata)
+    if encoded.len() > KV_METADATA_MAX_BYTES { fail KvMetadataTooLarge { size: encoded.len() } }
+    encoded
+}
+
+pub fn kv_put_with_metadata<T: std.Json>(binding: str, key: workers.KvKey, value: Vec<u8>, metadata: T, opts: workers.KvPutOptions = workers.KvPutOptions {}) needs { Host } fails { workers.KvError, KvMetadataTooLarge } {
+    kv_put_bytes(binding, key, value, opts, .Some(kv_encode_metadata<T>(metadata)?))?
+}
+
+pub fn kv_get_string_with_metadata<T: std.Json>(binding: str, key: workers.KvKey, opts: workers.KvGetOptions = workers.KvGetOptions {}) -> KvStringWithMetadata<T> needs { Host } fails { workers.KvError } {
+    let args = kv_get_args(binding, key, opts)?
+    kv_call<KvStringWithMetadata<T>>(binding, "kv.metadata", std.json.encode(args), [])?
+}
+
+fn kv_bulk_args(binding: str, keys: Vec<workers.KvKey>, opts: workers.KvGetOptions) -> KvBulkArgs fails { workers.KvError, KvTooManyKeys } {
+    if keys.len() > KV_BULK_MAX_KEYS { fail KvTooManyKeys { count: keys.len() } }
+    let names: Vec<str> = []
+    for key in keys { names.push(key.as_str()) }
+    KvBulkArgs { binding: binding.clone(), keys: names, cache_ttl: kv_cache_ttl(opts.cache_ttl)? }
+}
+
+pub fn kv_get_strings_with_metadata<T: std.Json>(binding: str, keys: Vec<workers.KvKey>, opts: workers.KvGetOptions = workers.KvGetOptions {}) -> Vec<KvStringWithMetadata<T>> needs { Host } fails { workers.KvError, KvTooManyKeys } {
+    let args = kv_bulk_args(binding, keys, opts)?
+    if keys.is_empty() { return [] }
+    let entries = kv_call<Vec<KvStringWithMetadata<T>>>(binding, "kv.bulk_metadata", std.json.encode(args), [])?
+    if entries.len() != keys.len() { fail workers.KvError.HostFailure { code: -4 } }
+    entries
+}

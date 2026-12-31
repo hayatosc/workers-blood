@@ -1,6 +1,14 @@
 import { binding, isRecord, json, type Invocation } from './invocation.ts'
 
+const KV_BULK_MAX_KEYS = 100
+const KV_METADATA_MAX_BYTES = 1024
+const encoder = new TextEncoder()
+
 interface KvNamespace {
+  getWithMetadata?(
+    key: string | string[],
+    options: { type: 'text'; cacheTtl?: number },
+  ): Promise<unknown>
   get(key: string, options: { type: 'text'; cacheTtl?: number }): Promise<string | null>
   get(
     key: string,
@@ -9,7 +17,7 @@ interface KvNamespace {
   put(
     key: string,
     value: Uint8Array,
-    options: { expiration?: number; expirationTtl?: number },
+    options: { expiration?: number; expirationTtl?: number; metadata?: unknown },
   ): Promise<void>
   list(options: { prefix?: string; limit?: number; cursor?: string }): Promise<unknown>
   delete(key: string): Promise<void>
@@ -29,6 +37,45 @@ function numberOption(value: unknown, name: string): number | undefined {
     throw new TypeError(`Invalid KV ${name}`)
   }
   return value
+}
+
+function cacheOptions(args: Record<string, unknown>) {
+  const cacheTtl = numberOption(args.cache_ttl, 'cacheTtl')
+  if (cacheTtl && cacheTtl < 30) throw new TypeError('Invalid KV cacheTtl')
+  return cacheTtl ? { cacheTtl } : {}
+}
+
+function kvKey(key: unknown): string {
+  if (
+    typeof key !== 'string' ||
+    !key ||
+    key === '.' ||
+    key === '..' ||
+    encoder.encode(key).length > 512
+  ) {
+    throw new TypeError('Invalid KV key')
+  }
+  return key
+}
+
+function metadataOptions(encoded: unknown) {
+  if (encoded === undefined) return {}
+  if (typeof encoded !== 'string') throw new TypeError('Invalid KV metadata')
+  const metadata: unknown = JSON.parse(encoded)
+  if (json(metadata).length > KV_METADATA_MAX_BYTES) throw new TypeError('KV metadata too large')
+  return { metadata }
+}
+
+function metadataResult(entry: unknown) {
+  if (
+    !isRecord(entry) ||
+    (entry.value !== null && typeof entry.value !== 'string') ||
+    entry.metadata === undefined ||
+    (entry.value === null && entry.metadata !== null)
+  ) {
+    throw new TypeError('Invalid KV metadata result')
+  }
+  return { value: entry.value, metadata: entry.metadata }
 }
 
 function listKey(key: unknown) {
@@ -72,13 +119,32 @@ export async function runKvCall(
     })
   }
 
-  const { key } = args
-  if (typeof key !== 'string') throw new TypeError('Invalid KV key')
+  if (op === 'kv.metadata' || op === 'kv.bulk_metadata') {
+    if (typeof ns.getWithMetadata !== 'function') throw new TypeError('Invalid KV namespace')
+    const options = { type: 'text' as const, ...cacheOptions(args) }
+    if (op === 'kv.metadata') {
+      return json(metadataResult(await ns.getWithMetadata(kvKey(args.key), options)))
+    }
+    if (!Array.isArray(args.keys) || args.keys.length > KV_BULK_MAX_KEYS) {
+      throw new TypeError('Invalid KV bulk keys')
+    }
+    const keys = args.keys.map(kvKey)
+    if (!keys.length) return json([])
+    const entries = await ns.getWithMetadata(keys, options)
+    if (!(entries instanceof Map)) throw new TypeError('Invalid KV bulk result')
+    return json(
+      keys.map((key) => {
+        const entry: unknown = entries.get(key)
+        return entry === null ? { value: null, metadata: null } : metadataResult(entry)
+      }),
+    )
+  }
+
+  const key = kvKey(args.key)
   switch (op) {
     case 'kv.text':
     case 'kv.get': {
-      const cacheTtl = numberOption(args.cache_ttl, 'cacheTtl')
-      const options = cacheTtl ? { cacheTtl } : {}
+      const options = cacheOptions(args)
       if (op === 'kv.text') {
         const text = await ns.get(key, { type: 'text', ...options })
         if (text !== null && typeof text !== 'string') throw new TypeError('Invalid KV text')
@@ -92,7 +158,9 @@ export async function runKvCall(
     case 'kv.put': {
       const expiration = numberOption(args.expiration, 'expiration')
       const expirationTtl = numberOption(args.expiration_ttl, 'expirationTtl')
+      if (expirationTtl && expirationTtl < 60) throw new TypeError('Invalid KV expirationTtl')
       await ns.put(key, body, {
+        ...metadataOptions(args.metadata_json),
         ...(expiration && { expiration }),
         ...(expirationTtl && { expirationTtl }),
       })

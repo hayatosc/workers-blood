@@ -5,6 +5,7 @@ import { runKvCall } from './kv.ts'
 function namespace() {
   const kv = {
     get: vi.fn<() => Promise<ReadableStream<Uint8Array> | string | null>>(),
+    getWithMetadata: vi.fn<() => Promise<unknown>>(),
     put: vi.fn<() => Promise<void>>(),
     delete: vi.fn<() => Promise<void>>(),
     list: vi.fn<() => Promise<unknown>>(),
@@ -69,6 +70,104 @@ describe('KV namespace calls', () => {
     expect(kv.put).toHaveBeenCalledWith('b', bytes, {})
     await call('kv.delete', { key: 'a' })
     expect(kv.delete).toHaveBeenCalledWith('a')
+  })
+
+  it('puts JSON metadata with raw bytes, TTLs and a 1024-byte UTF-8 boundary', async () => {
+    const { call, kv } = namespace()
+    const bytes = Uint8Array.of(0, 255)
+    const metadata = { label: 'é'.repeat(506) }
+    const args = { key: 'key', expiration_ttl: 60, metadata_json: JSON.stringify(metadata) }
+    expect(json(metadata)).toHaveLength(1024)
+    await call('kv.put', args, bytes)
+    expect(kv.put).toHaveBeenCalledWith('key', bytes, { metadata, expirationTtl: 60 })
+    await call('kv.put', { key: 'key', expiration: 2100000000, metadata_json: 'false' }, bytes)
+    expect(kv.put).toHaveBeenCalledWith('key', bytes, { metadata: false, expiration: 2100000000 })
+    const oversized = JSON.stringify({ label: `${metadata.label}a` })
+    await expect(call('kv.put', { ...args, metadata_json: oversized })).rejects.toThrow(
+      'KV metadata too large',
+    )
+    await expect(call('kv.put', { ...args, metadata_json: '{' })).rejects.toThrow(SyntaxError)
+    await expect(call('kv.put', { ...args, metadata_json: 5 })).rejects.toThrow(
+      'Invalid KV metadata',
+    )
+    await expect(call('kv.put', { ...args, expiration_ttl: 59 }, bytes)).rejects.toThrow(
+      'expirationTtl',
+    )
+    expect(kv.put).toHaveBeenCalledTimes(2)
+  })
+
+  it('distinguishes misses, false metadata and empty text in one ordered bulk read', async () => {
+    const { call, kv } = namespace()
+    const empty = { value: '', metadata: null }
+    const tagged = { value: 'hello', metadata: false }
+    const miss = { value: null, metadata: null }
+    kv.getWithMetadata
+      .mockResolvedValueOnce({ ...tagged, cacheStatus: 'HIT' })
+      .mockResolvedValueOnce(
+        new Map<string, unknown>([
+          ['a', tagged],
+          ['b', empty],
+          ['missing', null],
+        ]),
+      )
+    expect(await call('kv.metadata', { key: 'a', cache_ttl: 0 })).toEqual(json(tagged))
+    expect(kv.getWithMetadata).toHaveBeenCalledWith('a', { type: 'text' })
+    const keys = ['missing', 'b', 'a', 'b']
+    expect(await call('kv.bulk_metadata', { keys, cache_ttl: 30 })).toEqual(
+      json([miss, empty, tagged, empty]),
+    )
+    expect(kv.getWithMetadata).toHaveBeenCalledWith(keys, { type: 'text', cacheTtl: 30 })
+    expect(kv.getWithMetadata).toHaveBeenCalledTimes(2)
+  })
+
+  it('validates batch size, keys and cache TTL before reading', async () => {
+    const { call, kv } = namespace()
+    const keys = Array.from({ length: 100 }, (_, i) => `key:${i}`)
+    const miss = { value: null, metadata: null }
+    kv.getWithMetadata.mockResolvedValueOnce(new Map(keys.map((key) => [key, miss])))
+    expect(await call('kv.bulk_metadata', { keys })).toEqual(json(keys.map(() => miss)))
+    expect(await call('kv.bulk_metadata', { keys: [] })).toEqual(json([]))
+    await expect(call('kv.bulk_metadata', { keys: [...keys, 'extra'] })).rejects.toThrow(
+      'Invalid KV bulk keys',
+    )
+    expect(kv.getWithMetadata).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['', '..', 'é'.repeat(257), 1])('rejects invalid key %# in a batch', async (key) => {
+    const { call, kv } = namespace()
+    await expect(call('kv.bulk_metadata', { keys: ['ok', key] })).rejects.toThrow('Invalid KV key')
+    expect(kv.getWithMetadata).not.toHaveBeenCalled()
+  })
+
+  it.each([29, 30.1, Number.MAX_SAFE_INTEGER + 1])(
+    'rejects cache TTL %i before reading',
+    async (cache_ttl) => {
+      const { call, kv } = namespace()
+      await expect(call('kv.metadata', { key: 'a', cache_ttl })).rejects.toThrow('cacheTtl')
+      expect(kv.getWithMetadata).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([null, { value: 1, metadata: null }, { value: null, metadata: {} }, { value: '' }])(
+    'rejects malformed metadata result %#',
+    async (entry) => {
+      const { call, kv } = namespace()
+      kv.getWithMetadata.mockResolvedValueOnce(entry)
+      await expect(call('kv.metadata', { key: 'a' })).rejects.toThrow('Invalid KV metadata result')
+    },
+  )
+
+  it('does not turn missing map entries or failures into KV misses', async () => {
+    const { call, kv } = namespace()
+    kv.getWithMetadata.mockResolvedValueOnce(new Map()).mockResolvedValueOnce({})
+    await expect(call('kv.bulk_metadata', { keys: ['a'] })).rejects.toThrow(
+      'Invalid KV metadata result',
+    )
+    await expect(call('kv.bulk_metadata', { keys: ['a'] })).rejects.toThrow(
+      'Invalid KV bulk result',
+    )
+    kv.getWithMetadata.mockRejectedValueOnce(new Error('network failure'))
+    await expect(call('kv.bulk_metadata', { keys: ['a'] })).rejects.toThrow('network failure')
   })
 
   it('preserves opaque cursors, names and expirations even across empty pages', async () => {
