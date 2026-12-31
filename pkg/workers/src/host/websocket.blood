@@ -36,16 +36,17 @@ struct WebSocketOptions {
 
 pub fn upgrade_websocket<T: std.Json>(move token: ResponseToken, initial: T, protocol: Option<str> = .None) needs { Host } {
     let args = WebSocketOptions { protocol: protocol.clone() }
-    let _ = call("websocket.upgrade", std.json.encode(args), std.bytes.of_str(std.json.encode(initial))) catch { _ => {
+    let result = try call("websocket.upgrade", std.json.encode(args), std.bytes.of_str(std.json.encode(initial)))
+    if result.is_err() {
         finish_fetch(move token, workers.Response.bad_request("invalid WebSocket upgrade"))
         return
-    } }
+    }
     let ResponseToken { _sealed: _ } = token
 }
 
 pub fn dispatch_websocket(bytes: [u8], handler: WebSocketEvent -> () from { handler }) needs { Host } {
-    let event = WebSocketEvent.decode(bytes) catch { _ => {
-        fail_event("invalid WebSocket event")
+    let event = WebSocketEvent.decode(bytes) catch { e => {
+        fail_event("invalid WebSocket event: $e")
         return
     } }
     handler(event)
@@ -67,7 +68,7 @@ pub fn websocket_send_bytes(data: Vec<u8>) needs { Host } fails { CallError } {
     let _ = call("websocket.binary", "{}", data)?
 }
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 struct WebSocketCloseArgs {
     code: u16
 }

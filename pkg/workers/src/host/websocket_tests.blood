@@ -16,11 +16,11 @@ test "WebSocket events preserve binary bytes, text including NUL and peer close 
         let raw = std.bytes.Bytes.new()
         raw.push_byte(0u8)
         raw.push_str(text)
-        let parsed = WebSocketEvent.decode(raw.view_of()) catch { _ => return false }
+        let .Ok(parsed) = (try WebSocketEvent.decode(raw.view_of())) else { return false }
         let binary = std.bytes.Bytes.new()
         binary.push_byte(1u8)
         binary.push_bytes(raw.view_of())
-        let data = WebSocketEvent.decode(binary.view_of()) catch { _ => return false }
+        let .Ok(data) = (try WebSocketEvent.decode(binary.view_of())) else { return false }
         parsed == .Text { text } && data == .Binary { data: raw.view_of().to_vec() }
     }
     let close = std.bytes.Bytes.new()

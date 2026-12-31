@@ -121,7 +121,7 @@ struct GreeterProps {
     prefix: str
 }
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 struct MetricCount {
     requests: u64
 }

@@ -10,7 +10,7 @@ test "WorkflowCreate omits generated IDs and preserves typed parameters" {
         let params = WorkflowTestPayload { label: t.utf8(64) }
         let options = WorkflowCreate { params: params.clone() }
         let wire = std.json.encode(options)
-        let decoded = std.json.decode<WorkflowCreate<WorkflowTestPayload>>(wire) catch { _ => return false }
+        let .Ok(decoded) = (try std.json.decode<WorkflowCreate<WorkflowTestPayload>>(wire)) else { return false }
         !wire.contains("\"id\":") && decoded.id.is_none() && decoded.params == params
     }
 }

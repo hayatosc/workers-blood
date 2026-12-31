@@ -34,7 +34,7 @@ pub fn write_data_point(binding: str, point: AnalyticsPoint) needs { Host } fail
     let _ = call("analytics.write", std.json.encode(args), [])?
 }
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 pub struct AnalyticsStatistics {
     pub elapsed_ms: f64
     pub rows_read: u64
@@ -61,6 +61,7 @@ struct AnalyticsReply<Row> {
     retryable: bool
 }
 
+@derive(Copy)
 pub struct AnalyticsQueryError {
     pub retryable: bool
 }
