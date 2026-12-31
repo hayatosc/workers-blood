@@ -83,12 +83,47 @@ function idText(id: unknown): string {
 }
 
 export interface DurableStorageLike {
-  readonly kv: {
+  getAlarm?(): Promise<number | null>
+  setAlarm?(time: number): Promise<void>
+  deleteAlarm?(): Promise<void>
+  readonly kv?: {
     get(key: string): unknown
     put(key: string, value: Uint8Array): void
     delete(key: string): boolean
   }
-  transactionSync<T>(callback: () => T): T
+  transactionSync?<T>(callback: () => T): T
+}
+
+export function alarmTime(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0)
+    throw new TypeError('Invalid Durable Object alarm time')
+  return value
+}
+
+async function runAlarmCall(
+  op: string,
+  args: Record<string, unknown>,
+  body: Uint8Array,
+  storage: DurableStorageLike | undefined,
+): Promise<Uint8Array> {
+  if (body.length) throw new TypeError('Unexpected Durable Object alarm payload')
+  switch (op) {
+    case 'durable.alarm.get': {
+      if (!storage?.getAlarm) throw new MissingBinding('No Durable Object alarm storage')
+      const time = await storage.getAlarm()
+      return json(time === null ? null : alarmTime(time))
+    }
+    case 'durable.alarm.set':
+      if (!storage?.setAlarm) throw new MissingBinding('No Durable Object alarm storage')
+      await storage.setAlarm(alarmTime(args.time_ms))
+      return json(true)
+    case 'durable.alarm.delete':
+      if (!storage?.deleteAlarm) throw new MissingBinding('No Durable Object alarm storage')
+      await storage.deleteAlarm()
+      return json(true)
+    default:
+      throw new Error('Unknown Durable Object alarm operation')
+  }
 }
 
 function storedBytes(value: unknown): Uint8Array | undefined {
@@ -135,6 +170,8 @@ function runStorageCall(
       const replacement = valueSize(args.replacement_len)
       if (expected + replacement !== body.length)
         throw new TypeError('Invalid Durable Object exchange payload')
+      if (!storage.transactionSync)
+        throw new MissingBinding('No Durable Object transaction support')
       const matched = storage.transactionSync(() => {
         const current = storedBytes(kv.get(key))
         if (current === undefined) {
@@ -165,6 +202,7 @@ export async function runDurableCall(
   body: Uint8Array,
   ctx: Invocation,
 ): Promise<Uint8Array> {
+  if (op.startsWith('durable.alarm.')) return runAlarmCall(op, args, body, ctx.durable?.storage)
   if (op.startsWith('durable.storage.')) return runStorageCall(op, args, body, ctx.durable?.storage)
   if (op === 'durable.id') {
     if (!ctx.durable) throw new Error('No active Durable Object')

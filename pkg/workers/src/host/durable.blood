@@ -189,6 +189,33 @@ fn encode_exchange(key: str, expected: Option<Vec<u8>>, replacement: Option<Vec<
     (ExchangeArgs { key: key.clone(), expected_len, replacement_len }, body)
 }
 
+@derive(std.Json, Copy)
+struct AlarmArgs {
+    time_ms: u64
+}
+
+fn durable_write(op: str, args: str, body: Vec<u8>) needs { Host } fails { workers.DurableStorageError } {
+    let ok = call_json<bool>(op, args, body) catch { e => fail durable_storage_error(e) }
+    if !ok { fail .BadWire }
+}
+
+pub layer DurableAlarmHost: workers.DurableAlarm needs { Host } {
+    fn get() -> Option<workers.DurableAlarmTime> fails { workers.DurableStorageError } {
+        let raw = call_json<Option<u64>>("durable.alarm.get", "{}", []) catch { e => fail durable_storage_error(e) }
+        let .Some(ms) = raw else { return .None }
+        let .Some(time) = workers.DurableAlarmTime.check(ms) else { fail .BadWire }
+        .Some(time)
+    }
+
+    fn set(time_ms: workers.DurableAlarmTime) fails { workers.DurableStorageError } {
+        durable_write("durable.alarm.set", std.json.encode(AlarmArgs { time_ms }), [])?
+    }
+
+    fn delete() fails { workers.DurableStorageError } {
+        durable_write("durable.alarm.delete", "{}", [])?
+    }
+}
+
 pub layer DurableStorageHost: workers.DurableStorage needs { Host } {
     fn get(key: str) -> Option<Vec<u8>> fails { workers.DurableStorageError } {
         let args = std.json.encode(StorageKey { key: key.clone() })
@@ -198,8 +225,7 @@ pub layer DurableStorageHost: workers.DurableStorage needs { Host } {
 
     fn put(key: str, value: Vec<u8>) fails { workers.DurableStorageError } {
         let args = std.json.encode(StorageKey { key: key.clone() })
-        let stored = call_json<bool>("durable.storage.put", args, value) catch { e => fail durable_storage_error(e) }
-        if !stored { fail .BadWire }
+        durable_write("durable.storage.put", args, value)?
     }
 
     fn delete(key: str) -> bool fails { workers.DurableStorageError } {

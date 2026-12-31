@@ -279,3 +279,64 @@ describe('SQLite-backed Durable Object storage', () => {
     )
   })
 })
+
+describe('Durable Object alarm storage', () => {
+  it('preserves milliseconds and replaces or deletes a single pending alarm', async () => {
+    const ctx = new Invocation({})
+    let time: number | null = null
+    ctx.durable = {
+      id: { toString: () => text },
+      storage: {
+        getAlarm: () => Promise.resolve(time),
+        setAlarm(value) {
+          time = value
+          return Promise.resolve()
+        },
+        deleteAlarm() {
+          time = null
+          return Promise.resolve()
+        },
+      },
+    }
+    const get = () => runDurableCall('durable.alarm.get', {}, empty, ctx)
+    const set = (time_ms: number) => runDurableCall('durable.alarm.set', { time_ms }, empty, ctx)
+    expect(await get()).toEqual(json(null))
+    expect(await set(0)).toEqual(json(true))
+    expect(await get()).toEqual(json(0))
+    expect(await set(4_102_444_800_123)).toEqual(json(true))
+    expect(await get()).toEqual(json(4_102_444_800_123))
+    expect(await runDurableCall('durable.alarm.delete', {}, empty, ctx)).toEqual(json(true))
+    expect(await get()).toEqual(json(null))
+  })
+
+  it.each([-1, 0.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53])(
+    'rejects an unrepresentable time of %s in both directions',
+    async (time_ms) => {
+      const ctx = new Invocation({})
+      const setAlarm = vi.fn<() => Promise<void>>()
+      ctx.durable = {
+        id: { toString: () => text },
+        storage: { setAlarm, getAlarm: () => Promise.resolve(time_ms) },
+      }
+      await expect(runDurableCall('durable.alarm.set', { time_ms }, empty, ctx)).rejects.toThrow(
+        TypeError,
+      )
+      await expect(runDurableCall('durable.alarm.get', {}, empty, ctx)).rejects.toThrow(TypeError)
+      expect(setAlarm).not.toHaveBeenCalled()
+    },
+  )
+
+  it('propagates storage errors and rejects unavailable or malformed alarm calls', async () => {
+    const ctx = new Invocation({})
+    const cancel = () => runDurableCall('durable.alarm.delete', {}, empty, ctx)
+    await expect(cancel()).rejects.toThrow(MissingBinding)
+    const deleteAlarm = vi.fn<() => Promise<void>>().mockRejectedValue(new Error('offline'))
+    ctx.durable = { id: { toString: () => text }, storage: { deleteAlarm } }
+    await expect(runDurableCall('durable.alarm.delete', {}, Uint8Array.of(1), ctx)).rejects.toThrow(
+      TypeError,
+    )
+    expect(deleteAlarm).not.toHaveBeenCalled()
+    await expect(cancel()).rejects.toThrow('offline')
+    expect(deleteAlarm).toHaveBeenCalledOnce()
+  })
+})

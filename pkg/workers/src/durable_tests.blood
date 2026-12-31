@@ -297,3 +297,108 @@ test "DurableStorage refines two keys with missing, empty and competing binary v
         verify.breaks(name, proof, kind: .Some(kind.clone())).assert_caught()
     }
 }
+
+@derive(Copy, Eq, Show)
+enum AlarmAction {
+    Read
+    Set(u64)
+    Delete
+}
+
+fn draw_alarm_actions(mut t: std.Tape) -> Vec<AlarmAction> {
+    t.vec<AlarmAction>(24) { mut t =>
+        match t.pick(8) {
+            0 => .Read,
+            1 => .Delete,
+            2 => .Set(0),
+            3 => .Set(9_007_199_254_740_991),
+            4 => .Set(9_007_199_254_740_992),
+            5 => .Set(std.u64.MAX),
+            _ => .Set(t.uint_span(1, 4_102_444_800_000)),
+        }
+    }
+}
+
+fn latest_valid_alarm(actions: [AlarmAction]) -> Option<u64> {
+    let i = actions.len()
+    while i > 0 {
+        i -= 1
+        match actions[i] {
+            .Set(ms) if ms < 9_007_199_254_740_992u64 => return .Some(ms),
+            .Delete => return .None,
+            _ => (),
+        }
+    }
+    .None
+}
+
+fn expected_alarm_trace(actions: Vec<AlarmAction>) -> Result<Vec<Option<u64>>, DurableStorageError> {
+    let trace: Vec<Option<u64>> = []
+    for i in 0u64..actions.len() {
+        trace.push(latest_valid_alarm(actions.view_of()[0..(i + 1)]))
+    }
+    .Ok(trace)
+}
+
+@derive(Copy, Eq)
+enum AlarmFault {
+    None
+    IgnoreReplacement
+    IgnoreDeletion
+    ForgetEpoch
+}
+
+fn apply_alarm_trace(actions: Vec<AlarmAction>, fault: AlarmFault) -> Vec<Option<u64>> needs { DurableAlarm } fails { DurableStorageError } {
+    let trace: Vec<Option<u64>> = []
+    for action in actions {
+        match action {
+            .Set(ms) => {
+                if DurableAlarmTime.check(ms) is .Some(time) {
+                    if fault != .IgnoreReplacement || DurableAlarm.get()?.is_none() {
+                        DurableAlarm.set(time)?
+                    }
+                }
+            }
+            .Delete if fault != .IgnoreDeletion => DurableAlarm.delete()?,
+            _ => (),
+        }
+        let observed: Option<u64> = match DurableAlarm.get()? {
+            .Some(time) if fault == .ForgetEpoch && time == 0u64 => .None,
+            .Some(time) => .Some(time),
+            .None => .None,
+        }
+        trace.push(observed)
+    }
+    trace
+}
+
+fn run_alarm_trace(actions: Vec<AlarmAction>, fault: AlarmFault) -> Result<Vec<Option<u64>>, DurableStorageError> {
+    provide { DurableAlarm.Memory } {
+        try apply_alarm_trace(actions, fault)
+    }
+}
+
+test "DurableAlarm follows the last valid scheduling or cancellation at every step" (seed: u64) {
+    verify.compare<Vec<AlarmAction>, Result<Vec<Option<u64>>, DurableStorageError>>(
+        .{ name: "durable_alarm_trace", seed: seed ^ 724u64, trials: 128 },
+        draw_alarm_actions,
+        { actions => run_alarm_trace(actions, .None) },
+        expected_alarm_trace,
+    )
+}
+
+test "DurableAlarm traces catch discarded replacements, lost deletions and zero timestamps" {
+    for (fault, name) in [
+        (AlarmFault.IgnoreReplacement, "ignore_alarm_replacement"),
+        (.IgnoreDeletion, "ignore_alarm_deletion"),
+        (.ForgetEpoch, "forget_alarm_epoch"),
+    ] {
+        let proof = verify.check_compare<Vec<AlarmAction>, Result<Vec<Option<u64>>, DurableStorageError>>(
+            .{ name: name.clone(), seed: 724, trials: 128 },
+            draw_alarm_actions,
+            { actions => run_alarm_trace(actions, fault) },
+            expected_alarm_trace,
+        )
+        verify.breaks(name, proof, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}

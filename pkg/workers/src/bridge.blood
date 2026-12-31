@@ -549,6 +549,35 @@ function idText(id) {
     throw new TypeError("Invalid Durable Object ID");
   return text;
 }
+function alarmTime(value) {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0)
+    throw new TypeError("Invalid Durable Object alarm time");
+  return value;
+}
+async function runAlarmCall(op, args, body, storage) {
+  if (body.length)
+    throw new TypeError("Unexpected Durable Object alarm payload");
+  switch (op) {
+    case "durable.alarm.get": {
+      if (!storage?.getAlarm)
+        throw new MissingBinding("No Durable Object alarm storage");
+      const time = await storage.getAlarm();
+      return json(time === null ? null : alarmTime(time));
+    }
+    case "durable.alarm.set":
+      if (!storage?.setAlarm)
+        throw new MissingBinding("No Durable Object alarm storage");
+      await storage.setAlarm(alarmTime(args.time_ms));
+      return json(true);
+    case "durable.alarm.delete":
+      if (!storage?.deleteAlarm)
+        throw new MissingBinding("No Durable Object alarm storage");
+      await storage.deleteAlarm();
+      return json(true);
+    default:
+      throw new Error("Unknown Durable Object alarm operation");
+  }
+}
 function storedBytes(value) {
   if (value === undefined || value instanceof Uint8Array)
     return value;
@@ -594,6 +623,8 @@ function runStorageCall(op, args, body, storage) {
       const replacement = valueSize(args.replacement_len);
       if (expected + replacement !== body.length)
         throw new TypeError("Invalid Durable Object exchange payload");
+      if (!storage.transactionSync)
+        throw new MissingBinding("No Durable Object transaction support");
       const matched = storage.transactionSync(() => {
         const current = storedBytes(kv.get(key));
         if (current === undefined) {
@@ -622,6 +653,8 @@ function runStorageCall(op, args, body, storage) {
   }
 }
 async function runDurableCall(op, args, body, ctx) {
+  if (op.startsWith("durable.alarm."))
+    return runAlarmCall(op, args, body, ctx.durable?.storage);
   if (op.startsWith("durable.storage."))
     return runStorageCall(op, args, body, ctx.durable?.storage);
   if (op === "durable.id") {

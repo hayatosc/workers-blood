@@ -7,6 +7,30 @@ pub enum DurableStorageError {
     BadWire
 }
 
+pub type DurableAlarmTime = u64 where self <= 9_007_199_254_740_991u64
+
+pub service DurableAlarm {
+    fn get() -> Option<DurableAlarmTime> fails { DurableStorageError }
+    fn set(time_ms: DurableAlarmTime) fails { DurableStorageError }
+    fn delete() fails { DurableStorageError }
+}
+
+pub layer DurableAlarm.Memory: DurableAlarm {
+    let alarm: std.sync.Shared<std.sync.Mutex<Option<DurableAlarmTime>>> = std.sync.Shared.new_mutex<Option<DurableAlarmTime>>(.None)
+
+    fn get() -> Option<DurableAlarmTime> fails { DurableStorageError } {
+        std.sync.Shared.with_mutex(alarm) { mut slot => slot }
+    }
+
+    fn set(time_ms: DurableAlarmTime) fails { DurableStorageError } {
+        std.sync.Shared.with_mutex(alarm) { mut slot => slot = .Some(time_ms) }
+    }
+
+    fn delete() fails { DurableStorageError } {
+        std.sync.Shared.with_mutex(alarm) { mut slot => slot = .None }
+    }
+}
+
 pub service DurableStorage {
     fn get(key: str) -> Option<Vec<u8>> fails { DurableStorageError }
     fn put(key: str, value: Vec<u8>) fails { DurableStorageError }

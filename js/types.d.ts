@@ -34,6 +34,9 @@ declare module 'cloudflare:workers' {
   }
   export interface DurableObjectState {
     readonly storage: {
+      getAlarm(): Promise<number | null>
+      setAlarm(time: number | Date): Promise<void>
+      deleteAlarm(): Promise<void>
       readonly kv: {
         get(key: string): unknown
         put(key: string, value: unknown): void
