@@ -83,6 +83,16 @@ struct GreetingResult {
     message: str
 }
 
+@export("wb_handle_workflow_step")
+pub fn wb_handle_workflow_step(bytes: [u8]) {
+    provide { workers.host.Host } {
+        workers.host.dispatch_workflow_step<Greeting, GreetingResult>(bytes) { step =>
+            if step.name != "Build greeting" { return .Err("unknown greeting step") }
+            .Ok(GreetingResult { message: "Hello, ${step.input.name}!" })
+        }
+    }
+}
+
 fn workflow(req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError } {
     let flow = workers.host.Workflow { binding: "GREETINGS" }
     let id = req.query_param("id")

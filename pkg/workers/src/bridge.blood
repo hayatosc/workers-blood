@@ -430,11 +430,9 @@ function checkNumber(value) {
     throw new TypeError("Invalid RPC number");
 }
 function decodeRpcJson(bytes) {
-  return JSON.parse(decodeWireText(bytes), (_, value) => {
-    if (typeof value === "number")
-      checkNumber(value);
-    return value;
-  });
+  const value = JSON.parse(decodeWireText(bytes));
+  checkJson(value, new Set);
+  return value;
 }
 function isDisposable(value) {
   return (isRecord(value) || typeof value === "function") && Symbol.dispose in value && typeof value[Symbol.dispose] === "function";
@@ -3989,7 +3987,7 @@ async function runWithBytes(wasmModule, invocation, ctx, exportName, inputBytes,
   let instanceExports = null;
   let capturedResponse = null;
   let capturedQueueResult = null;
-  const imports = createImports(wasmModule, invocation, ctx, exportName === "wb_handle_task" || exportName === "wb_handle_rpc" || producer !== undefined, producer, () => instanceExports, (bytes) => {
+  const imports = createImports(wasmModule, invocation, ctx, exportName === "wb_handle_task" || exportName === "wb_handle_rpc" || exportName === "wb_handle_workflow_step" || producer !== undefined, producer, () => instanceExports, (bytes) => {
     if (capturedResponse !== null)
       throw new Error("Multiple responses");
     capturedResponse = bytes;
@@ -4088,6 +4086,25 @@ async function dispatchFetch(wasmModule, request, invocation, ctx, entry) {
   finish();
   return result.promise;
 }
+async function runJsonEntry(wasmModule, invocation, ctx, name, input) {
+  const { capturedResponse } = await runWithBytes(wasmModule, invocation, ctx, name, encodeRpcJson(input));
+  if (!capturedResponse)
+    throw new Error(`Missing ${name} result`);
+  return decodeRpcJson(capturedResponse);
+}
+function createWorkflowStep(wasmModule) {
+  if (!workerExports(wasmModule).has("wb_handle_workflow_step"))
+    throw new Error("Missing wb_handle_workflow_step export");
+  return (input, context, env, ctx) => {
+    const { name, count } = context.step;
+    return runJsonEntry(wasmModule, new Invocation(env), ctx, "wb_handle_workflow_step", {
+      name,
+      count,
+      attempt: context.attempt,
+      input
+    });
+  };
+}
 function createRpcHandler(wasmModule) {
   if (!workerExports(wasmModule).has("wb_handle_rpc"))
     throw new Error("Missing wb_handle_rpc export");
@@ -4095,10 +4112,7 @@ function createRpcHandler(wasmModule) {
     const invocation = new Invocation(env);
     if ("storage" in ctx && "id" in ctx)
       invocation.durable = ctx;
-    const { capturedResponse } = await runWithBytes(wasmModule, invocation, ctx, "wb_handle_rpc", encodeRpcJson(input));
-    if (!capturedResponse)
-      throw new Error("Missing RPC result");
-    return decodeRpcJson(capturedResponse);
+    return runJsonEntry(wasmModule, invocation, ctx, "wb_handle_rpc", input);
   };
 }
 function createDurableObjectWebSocket(wasmModule) {
@@ -4204,7 +4218,8 @@ export {
   createDurableObjectWebSocket,
   createPagesFunction,
   createRpcHandler,
-  createWorker
+  createWorker,
+  createWorkflowStep
 };
 "#
 }

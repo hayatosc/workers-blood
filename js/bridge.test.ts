@@ -13,6 +13,7 @@ import type {
   createDurableObjectFetch,
   createPagesFunction,
   createRpcHandler,
+  createWorkflowStep,
   createWorker,
 } from './worker.ts'
 
@@ -22,6 +23,7 @@ interface BridgeModule {
   createDurableObjectAlarm: typeof createDurableObjectAlarm
   createPagesFunction: typeof createPagesFunction
   createRpcHandler: typeof createRpcHandler
+  createWorkflowStep: typeof createWorkflowStep
 }
 
 function isBridgeModule(value: unknown): value is BridgeModule {
@@ -37,7 +39,9 @@ function isBridgeModule(value: unknown): value is BridgeModule {
     'createPagesFunction' in value &&
     typeof value.createPagesFunction === 'function' &&
     'createRpcHandler' in value &&
-    typeof value.createRpcHandler === 'function'
+    typeof value.createRpcHandler === 'function' &&
+    'createWorkflowStep' in value &&
+    typeof value.createWorkflowStep === 'function'
   )
 }
 
@@ -75,6 +79,29 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
     await expect(greet({ name: 'A' }, {}, {})).rejects.toThrow('Missing prefix')
     await expect(greet({ name: null }, {}, ctx)).rejects.toThrow('invalid RPC input')
     await expect(greet({ name: 'B' }, {}, ctx)).resolves.toBe('Hello, B!')
+  })
+
+  it('requires an explicit Workflow step export', async () => {
+    const { loaded, wasmMod } = await loadBridge()
+    expect(() => loaded.createWorkflowStep(wasmMod)).toThrow(
+      'Missing wb_handle_workflow_step export',
+    )
+  })
+
+  it('preserves step input across retries and rejects malformed contexts before handling', async () => {
+    const { loaded, wasmMod } = await loadBridge('http-api')
+    const greet = loaded.createWorkflowStep(wasmMod)
+    const input = { name: '雪'.repeat(2048) }
+    const step = { name: 'Build greeting', count: 3 }
+    const context = { step, attempt: 1 }
+    await expect(greet(input, { step, attempt: 0 }, {})).rejects.toThrow('invalid workflow step')
+    await expect(greet({ name: [] }, context, {})).rejects.toThrow('invalid workflow step')
+    await expect(
+      greet(input, { ...context, step: { name: 'Unknown', count: 1 } }, {}),
+    ).rejects.toThrow('unknown greeting step')
+    const output = { message: `Hello, ${input.name}!` }
+    await expect(greet(input, context, {})).resolves.toEqual(output)
+    await expect(greet(input, { step, attempt: 2 }, {})).resolves.toEqual(output)
   })
 
   it('executes real hello-kv Wasm directly from the embedded ESM source', async () => {

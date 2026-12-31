@@ -39,8 +39,17 @@ declare module 'cloudflare:workers' {
     protected ctx: { readonly props: unknown }
     protected env: Env
   }
-  export abstract class WorkflowEntrypoint {
-    abstract run(event: { payload: unknown }): Promise<unknown>
+  export interface WorkflowStep {
+    do<T>(
+      name: string,
+      callback: (ctx: { step: { name: string; count: number }; attempt: number }) => Promise<T>,
+    ): Promise<T>
+  }
+  export abstract class WorkflowEntrypoint<Env = TestEnv> {
+    constructor(ctx: { readonly props: unknown }, env: Env)
+    protected ctx: { readonly props: unknown }
+    protected env: Env
+    abstract run(event: { payload: unknown }, step: WorkflowStep): Promise<unknown>
   }
   export interface DurableObjectStub {
     fetch(input: Request | string, init?: RequestInit): Promise<Response>

@@ -1,6 +1,13 @@
-import { DurableObject, WorkerEntrypoint, WorkflowEntrypoint, exports } from 'cloudflare:workers'
+import {
+  DurableObject,
+  WorkerEntrypoint,
+  WorkflowEntrypoint,
+  exports,
+  type WorkflowStep,
+} from 'cloudflare:workers'
 import {
   createRpcHandler,
+  createWorkflowStep,
   createWorker,
   type ExecutionContextLike,
   type WorkerEnv,
@@ -25,9 +32,13 @@ export class Greeter extends WorkerEntrypoint<WorkerEnv> {
   }
 }
 
-export class GreetingWorkflow extends WorkflowEntrypoint {
-  override run(event: { payload: { name: string } }) {
-    return Promise.resolve({ message: `Hello, ${event.payload.name}!` })
+const greetingStep = createWorkflowStep(mod)
+
+export class GreetingWorkflow extends WorkflowEntrypoint<WorkerEnv> {
+  override run(event: { payload: { name: string } }, step: WorkflowStep) {
+    return step.do('Build greeting', (context) =>
+      greetingStep(event.payload, context, this.env, this.ctx),
+    )
   }
 }
 

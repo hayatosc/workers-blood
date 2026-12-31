@@ -5,6 +5,88 @@ struct WorkflowTestPayload {
     label: str
 }
 
+@derive(Eq, Show)
+struct StepCase {
+    name: str
+    label: str
+    count: u32
+    attempt: u32
+}
+
+fn draw_step_number(mut t: std.Tape) -> u32 {
+    match t.pick(5) {
+        0 => 0u32,
+        1 => 1u32,
+        2 => std.u32.MAX,
+        _ => t.uint_span(2u64, 10_001u64).to_u32(),
+    }
+}
+
+fn draw_step_case(mut t: std.Tape) -> StepCase {
+    StepCase {
+        name: t.utf8(48),
+        label: t.utf8(80),
+        count: draw_step_number(mut t),
+        attempt: draw_step_number(mut t),
+    }
+}
+
+fn read_step(c: StepCase) -> Option<StepCase> {
+    let json = "{\"stepExtra\":0,\"input\":{\"label\":${std.json.encode(c.label)}},\"name\":${std.json.encode(c.name)},\"attempt\":${c.attempt},\"count\":${c.count}}"
+    let .Ok(step) = (try decode_workflow_step<WorkflowTestPayload>(json)) else { return .None }
+    .Some(StepCase { name: step.name, label: step.input.label, count: step.count, attempt: step.attempt })
+}
+
+fn expected_step(c: StepCase) -> Option<StepCase> {
+    if c.count == 0u32 || c.attempt == 0u32 { .None } else { .Some(c.clone()) }
+}
+
+test "Workflow steps distinguish the occurrence of a name from its retry attempt" (seed: u64) {
+    verify.compare<StepCase, Option<StepCase>>(
+        .{ name: "step_context", seed: seed ^ 964u64, trials: 140 },
+        draw_step_case, read_step, expected_step,
+    )
+    for invalid in [
+        r#"{"name":"load","count":1,"attempt":1,"input":{}}"#,
+        r#"{"name":"load","count":1,"input":{"label":"x"}}"#,
+        r#"{"name":"load","count":1,"attempt":-1,"input":{"label":"x"}}"#,
+        r#"{"name":"load","count":4294967296,"attempt":1,"input":{"label":"x"}}"#,
+    ] {
+        let .Err(err) = (try decode_workflow_step<WorkflowTestPayload>(invalid)) else { assert false; return }
+        assert err == .BadWire
+    }
+}
+
+test "Workflow step checks reject swapped counters and fabricated first attempts" {
+    let swapped = verify.check_compare<StepCase, Option<StepCase>>(
+        .{ name: "swap_step_numbers", seed: 964, trials: 140 }, draw_step_case,
+        { c =>
+            let .Some(step) = read_step(c) else { return .None }
+            step.count = c.attempt
+            step.attempt = c.count
+            .Some(step)
+        }, expected_step,
+    )
+    let zero_count = verify.check_compare<StepCase, Option<StepCase>>(
+        .{ name: "allow_zero_count", seed: 964, trials: 140 }, draw_step_case,
+        { c => if c.count == 0u32 && c.attempt != 0u32 { .Some(c.clone()) } else { read_step(c) } },
+        expected_step,
+    )
+    let retry = verify.check_compare<StepCase, Option<StepCase>>(
+        .{ name: "default_first_attempt", seed: 964, trials: 140 }, draw_step_case,
+        { c =>
+            let changed = c.clone()
+            if changed.attempt == 0u32 { changed.attempt = 1u32 }
+            read_step(changed)
+        }, expected_step,
+    )
+    verify.assert_all_break([
+        verify.breaks("swap_step_numbers", swapped, kind: .Some(.DiffDiverge)),
+        verify.breaks("allow_zero_count", zero_count, kind: .Some(.DiffDiverge)),
+        verify.breaks("default_first_attempt", retry, kind: .Some(.DiffDiverge)),
+    ])
+}
+
 test "WorkflowCreate omits generated IDs and preserves typed parameters" (seed: u64) {
     verify.property(seed: seed ^ 963u64, trials: 100) { mut t =>
         let params = WorkflowTestPayload { label: t.utf8(64) }

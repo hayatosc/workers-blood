@@ -1,5 +1,42 @@
 namespace workers.host
 
+pub struct WorkflowStep<T> {
+    pub name: str
+    pub count: std.NonZeroU32
+    pub attempt: std.NonZeroU32
+    pub input: T
+}
+
+@derive(std.Json)
+struct StepWire<T> {
+    name: str
+    count: u32
+    attempt: u32
+    input: T
+}
+
+pub fn decode_workflow_step<T: std.Json>(bytes: [u8]) -> WorkflowStep<T> fails { CallError } {
+    let StepWire { name, count, attempt, input } = decode_host_json<StepWire<T>>(bytes)?
+    let .Some(index) = std.NonZeroU32.new(count) else { fail .BadWire }
+    let .Some(number) = std.NonZeroU32.new(attempt) else { fail .BadWire }
+    WorkflowStep { name, count: index, attempt: number, input }
+}
+
+fn finish_workflow<T: std.Json>(result: Result<T, str>) needs { Host } {
+    match result {
+        .Ok(output) => Host.write_response(std.json.encode(output)),
+        .Err(reason) => fail_event(reason),
+    }
+}
+
+pub fn dispatch_workflow_step<I: std.Json, O: std.Json>(bytes: [u8], handler: WorkflowStep<I> -> Result<O, str> from { handler }) needs { Host } {
+    let .Ok(step) = (try decode_workflow_step<I>(bytes)) else {
+        fail_event("invalid workflow step")
+        return
+    }
+    finish_workflow<O>(handler(step))
+}
+
 @derive(std.Json)
 pub struct Workflow {
     pub binding: str

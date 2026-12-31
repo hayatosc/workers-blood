@@ -6,11 +6,13 @@ function checkNumber(value: number) {
     throw new TypeError('Invalid RPC number')
 }
 
-export function decodeRpcJson(bytes: Uint8Array): unknown {
-  return JSON.parse(decodeWireText(bytes), (_, value: unknown) => {
-    if (typeof value === 'number') checkNumber(value)
-    return value
-  })
+export type JsonValue =
+  null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }
+
+export function decodeRpcJson(bytes: Uint8Array): JsonValue {
+  const value: unknown = JSON.parse(decodeWireText(bytes))
+  checkJson(value, new Set())
+  return value
 }
 
 function isDisposable(value: unknown): value is Disposable {
@@ -21,7 +23,7 @@ function isDisposable(value: unknown): value is Disposable {
   )
 }
 
-function checkJson(value: unknown, parents: Set<object>): void {
+function checkJson(value: unknown, parents: Set<object>): asserts value is JsonValue {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') return
   if (typeof value === 'number') {
     checkNumber(value)

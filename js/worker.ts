@@ -13,7 +13,7 @@ import {
   startResponse,
 } from './abi.ts'
 import { Invocation, isRecord, json, MissingBinding } from './invocation.ts'
-import { RpcStub, decodeRpcJson, encodeRpcJson, openService } from './rpc.ts'
+import { RpcStub, decodeRpcJson, encodeRpcJson, openService, type JsonValue } from './rpc.ts'
 import {
   encodeDurableAlarm,
   runDurableCall,
@@ -758,7 +758,10 @@ async function runWithBytes(
     wasmModule,
     invocation,
     ctx,
-    exportName === 'wb_handle_task' || exportName === 'wb_handle_rpc' || producer !== undefined,
+    exportName === 'wb_handle_task' ||
+      exportName === 'wb_handle_rpc' ||
+      exportName === 'wb_handle_workflow_step' ||
+      producer !== undefined,
     producer,
     () => instanceExports,
     (bytes) => {
@@ -891,6 +894,48 @@ export interface DurableObjectStateLike extends ExecutionContextLike {
 
 export type { DurableAlarmInfoLike } from './durable.ts'
 
+async function runJsonEntry(
+  wasmModule: WebAssembly.Module,
+  invocation: Invocation,
+  ctx: ExecutionContextLike | undefined,
+  name: 'wb_handle_rpc' | 'wb_handle_workflow_step',
+  input: unknown,
+): Promise<JsonValue> {
+  const { capturedResponse } = await runWithBytes(
+    wasmModule,
+    invocation,
+    ctx,
+    name,
+    encodeRpcJson(input),
+  )
+  if (!capturedResponse) throw new Error(`Missing ${name} result`)
+  return decodeRpcJson(capturedResponse)
+}
+
+export interface WorkflowStepContextLike {
+  readonly step: { readonly name: string; readonly count: number }
+  readonly attempt: number
+}
+
+export function createWorkflowStep(wasmModule: WebAssembly.Module) {
+  if (!workerExports(wasmModule).has('wb_handle_workflow_step'))
+    throw new Error('Missing wb_handle_workflow_step export')
+  return (
+    input: unknown,
+    context: WorkflowStepContextLike,
+    env: WorkerEnv,
+    ctx?: ExecutionContextLike,
+  ): Promise<JsonValue> => {
+    const { name, count } = context.step
+    return runJsonEntry(wasmModule, new Invocation(env), ctx, 'wb_handle_workflow_step', {
+      name,
+      count,
+      attempt: context.attempt,
+      input,
+    })
+  }
+}
+
 export function createRpcHandler(wasmModule: WebAssembly.Module) {
   if (!workerExports(wasmModule).has('wb_handle_rpc'))
     throw new Error('Missing wb_handle_rpc export')
@@ -901,15 +946,7 @@ export function createRpcHandler(wasmModule: WebAssembly.Module) {
   ): Promise<unknown> => {
     const invocation = new Invocation(env)
     if ('storage' in ctx && 'id' in ctx) invocation.durable = ctx
-    const { capturedResponse } = await runWithBytes(
-      wasmModule,
-      invocation,
-      ctx,
-      'wb_handle_rpc',
-      encodeRpcJson(input),
-    )
-    if (!capturedResponse) throw new Error('Missing RPC result')
-    return decodeRpcJson(capturedResponse)
+    return runJsonEntry(wasmModule, invocation, ctx, 'wb_handle_rpc', input)
   }
 }
 
