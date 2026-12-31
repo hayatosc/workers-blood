@@ -186,24 +186,11 @@ pub fn MemKvStore.new() -> MemKvStore {
 }
 
 pub fn MemKvStore.get(mut st: MemKvStore, binding: str, key: KvKey, now_ns: u64) -> Option<Vec<u8>> {
-    let k = key.as_str()
-    match st.namespaces.lookup(binding) {
-        .Some(ns) => {
-            match ns.lookup(k) {
-                .Some(entry) => {
-                    if is_expired(entry, now_ns) {
-                        let _ = ns.remove(k)
-                        st.namespaces.insert(binding.clone(), ns)
-                        .None
-                    } else {
-                        .Some(entry.value.clone())
-                    }
-                }
-                .None => .None,
-            }
-        }
-        .None => .None,
-    }
+    let .Some(ns) = st.namespaces.get_view(binding) else { return .None }
+    let .Some(entry) = ns.get_view(key.raw) else { return .None }
+    if !is_expired(entry, now_ns) { return .Some(entry.value.clone()) }
+    st.delete(binding, key)
+    .None
 }
 
 pub fn MemKvStore.put(mut st: MemKvStore, binding: str, key: KvKey, value: Vec<u8>, ttl: Option<KvTtl>, now_ns: u64) fails { KvError } {
@@ -222,46 +209,30 @@ pub fn MemKvStore.put_with_options(mut st: MemKvStore, binding: str, key: KvKey,
             (deadline, 0u64)
         }
     }
-    let k = key.as_str()
-    let ns = match st.namespaces.lookup(binding) {
-        .Some(existing) => existing,
-        .None => Map.new<str, MemKvEntry>(),
+    let i = st.namespaces.ensure_str(binding, Map.new<str, MemKvEntry>())
+    st.namespaces.with_value_mut(i) { mut ns =>
+        ns.insert_str_view(key.raw, MemKvEntry { value: value.clone(), expiration, subsecond_ns })
     }
-    ns.insert(k, MemKvEntry { value: value.clone(), expiration, subsecond_ns })
-    st.namespaces.insert(binding.clone(), ns)
 }
 
 pub fn MemKvStore.delete(mut st: MemKvStore, binding: str, key: KvKey) {
-    let k = key.as_str()
-    match st.namespaces.lookup(binding) {
-        .Some(ns) => {
-            let _ = ns.remove(k)
-            st.namespaces.insert(binding.clone(), ns)
-        }
-        .None => (),
+    let _ = st.namespaces.modify(binding) { mut ns =>
+        let _ = ns.remove(key.raw)
     }
 }
 
 pub fn MemKvStore.list_prefix(mut st: MemKvStore, binding: str, prefix: str, now_ns: u64) -> Vec<str> {
     let found: Vec<str> = []
-    match st.namespaces.lookup(binding) {
-        .Some(ns) => {
-            let stale: Vec<str> = []
-            ns.for_each { k, entry =>
-                if is_expired(entry, now_ns) {
-                    stale.push(k.clone())
-                } else if k.starts_with(prefix) {
-                    found.push(k.clone())
-                }
-            }
-            for s in stale {
-                let _ = ns.remove(s)
-            }
-            if !stale.is_empty() {
-                st.namespaces.insert(binding.clone(), ns)
+    let _ = st.namespaces.modify(binding) { mut ns =>
+        let stale: Vec<str> = []
+        ns.for_each { k, entry =>
+            if is_expired(entry, now_ns) {
+                stale.push(k.clone())
+            } else if k.starts_with(prefix) {
+                found.push(k.clone())
             }
         }
-        .None => (),
+        for s in stale { let _ = ns.remove(s) }
     }
     found.sort()
     found

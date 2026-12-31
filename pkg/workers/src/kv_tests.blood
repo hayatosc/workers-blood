@@ -44,6 +44,23 @@ test "validate_kv_value_len enforces 25 MiB Cloudflare limit" {
     assert (try validate_kv_value_len(KV_VALUE_MAX_BYTES + 1u64)).is_err()
 }
 
+@budget(max_heap_allocs: 0)
+fn kv_miss_without_allocations(mut store: MemKvStore, key: KvKey) -> bool {
+    store.get("KV", key, 0u64).is_none() && store.list_prefix("KV", "unused", 0u64).is_empty()
+}
+
+test "KV misses and empty prefix results do not copy unrelated values" {
+    let store = MemKvStore.new()
+    let saved = KvKey.parse("saved")?
+    let missing = KvKey.parse("missing")?
+    let data = Vec.filled<u8>(65536, 42u8)
+    store.put("KV", saved, data, .None, 0u64)?
+    assert kv_miss_without_allocations(mut store, missing)
+    let .Some(copy) = store.get("KV", saved, 0u64) else { assert false; return }
+    copy[0] = 0u8
+    assert store.get("KV", saved, 0u64) == .Some(data)
+}
+
 test "Kv.Memory expires keys deterministically with TestClock" {
     provide { std.sys.Clock.Test, Kv.Memory } {
         let key = KvKey.parse("session:1")?
