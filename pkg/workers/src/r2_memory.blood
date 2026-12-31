@@ -7,6 +7,7 @@ struct MemR2Entry {
 }
 
 struct MemR2Upload {
+    binding: str
     key: str
     content_type: Option<str>
     parts: Map<u16, (Vec<u8>, str)>
@@ -102,21 +103,20 @@ pub fn MemR2Store.list_prefix(st: MemR2Store, binding: str, prefix: str) -> Vec<
     out
 }
 
-fn upload_map_key(binding: str, key: str, upload_id: str) -> str {
-    let s = binding.clone()
-    s.push("\u{0000}")
-    s.push(key)
-    s.push("\u{0000}")
-    s.push(upload_id)
-    s
+fn MemR2Store.upload_index(st: MemR2Store, binding: str, key: R2Key, upload_id: str) -> u64 fails { R2Error } {
+    if st.uploads.index_of_str_opt(upload_id) is .Some(i) {
+        let uploads = st.uploads.values_view()
+        if uploads[i].binding == binding && uploads[i].key == key.raw { return i }
+    }
+    fail .UploadNotFound { upload_id: upload_id.clone() }
 }
 
 pub fn MemR2Store.create_multipart(mut st: MemR2Store, binding: str, key: R2Key, content_type: Option<str>) -> str {
     let id = st.next_upload_id
     st.next_upload_id += 1u64
     let upload_id = "mp-$id"
-    let mk = upload_map_key(binding, key.as_str(), upload_id)
-    st.uploads.insert(mk, MemR2Upload {
+    st.uploads.insert(upload_id.clone(), MemR2Upload {
+        binding: binding.clone(),
         key: key.as_str(),
         content_type: content_type.clone(),
         parts: Map.new<u16, (Vec<u8>, str)>(),
@@ -126,16 +126,13 @@ pub fn MemR2Store.create_multipart(mut st: MemR2Store, binding: str, key: R2Key,
 
 pub fn MemR2Store.upload_part(mut st: MemR2Store, binding: str, key: R2Key, upload_id: str, part_number: u16, body: Vec<u8>) -> R2UploadedPart fails { R2Error } {
     validate_part_number(part_number)?
-    let mk = upload_map_key(binding, key.as_str(), upload_id)
-    let u = match st.uploads.remove(mk) {
-        .Some(existing) => existing,
-        .None => fail .UploadNotFound { upload_id: upload_id.clone() },
-    }
+    let i = st.upload_index(binding, key, upload_id)?
     let ver = st.next_version
     st.next_version += 1u64
     let etag = format_etag(ver, body.len())
-    u.parts.insert(part_number, (body.clone(), etag.clone()))
-    st.uploads.insert(mk, u)
+    st.uploads.with_value_mut(i) { mut u =>
+        u.parts.insert(part_number, (body.clone(), etag.clone()))
+    }
     R2UploadedPart { part_number, etag }
 }
 
@@ -150,10 +147,8 @@ fn validate_nonfinal_part(size: u64, first_size: u64) fails { R2Error }
 }
 
 pub fn MemR2Store.complete_multipart(mut st: MemR2Store, binding: str, key: R2Key, upload_id: str, parts: Vec<R2UploadedPart>) -> R2Head fails { R2Error } {
-    let mk = upload_map_key(binding, key.as_str(), upload_id)
-    let .Some(u) = st.uploads.get_view(mk) else {
-        fail .UploadNotFound { upload_id: upload_id.clone() }
-    }
+    let index = st.upload_index(binding, key, upload_id)?
+    let u: view MemR2Upload = st.uploads.values_view()[index]
     validate_multipart_parts(parts.view_of())?
     let combined: Vec<u8> = []
     let first_size = 0u64
@@ -171,16 +166,13 @@ pub fn MemR2Store.complete_multipart(mut st: MemR2Store, binding: str, key: R2Ke
     }
     let opts = R2PutOptions { content_type: u.content_type.clone(), only_if: .None }
     let head = st.put(binding, key, combined, opts)?
-    let _ = st.uploads.remove(mk)
+    let _ = st.uploads.remove(upload_id)
     head
 }
 
 pub fn MemR2Store.abort_multipart(mut st: MemR2Store, binding: str, key: R2Key, upload_id: str) fails { R2Error } {
-    let mk = upload_map_key(binding, key.as_str(), upload_id)
-    match st.uploads.remove(mk) {
-        .Some(_) => (),
-        .None => fail .UploadNotFound { upload_id: upload_id.clone() },
-    }
+    let _ = st.upload_index(binding, key, upload_id)?
+    let _ = st.uploads.remove(upload_id)
 }
 
 pub fn MemR2Store.active_uploads(st: MemR2Store) -> u64 {

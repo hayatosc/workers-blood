@@ -81,6 +81,30 @@ test "R2 non-final parts share one size of at least five MiB" (seed: u64) {
     }
 }
 
+test "multipart identity keeps binding, key and opaque upload ID distinct" {
+    let store = MemR2Store.new()
+    let key = R2Key.parse("a\0b")?
+    let shorter = R2Key.parse("a")?
+    let id = store.create_multipart("B", key, .None)
+    let part = store.upload_part("B", key, id, 1u16, [1u8])?
+    let wrong: Vec<(str, R2Key, str)> = [
+        ("other", key.clone(), id.clone()),
+        ("B", shorter.clone(), id.clone()),
+        ("B", shorter, "b\0$id"),
+        ("B\0a", R2Key.parse("b")?, id.clone()),
+    ]
+    for (binding, other_key, other_id) in wrong {
+        let err = R2Error.UploadNotFound { upload_id: other_id.clone() }
+        assert (try store.upload_part(binding, other_key, other_id, 1u16, [2u8])) == .Err(err.clone())
+        assert (try store.complete_multipart(binding, other_key, other_id, [part.clone()])) == .Err(err.clone())
+        assert (try store.abort_multipart(binding, other_key, other_id)) == .Err(err)
+        assert store.active_uploads() == 1
+    }
+    let head = store.complete_multipart("B", key, id, [part])?
+    assert head.key == key.as_str()
+    assert store.active_uploads() == 0
+}
+
 test "R2 completion uses the selected parts and allows a small last part after replacement" {
     let store = MemR2Store.new()
     let key = R2Key.parse("replace")?
