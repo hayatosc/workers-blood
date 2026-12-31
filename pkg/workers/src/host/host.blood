@@ -1,4 +1,4 @@
-/// Low-level Wasm import boundary backed by JSPI in `js/worker.mjs`.
+/// Low-level Wasm import boundary backed by JSPI in `js/worker.ts`.
 ///
 /// Slice parameters cross the Wasm C ABI as `(ptr: i32, len: i32)`.
 /// Fallible buffer-returning imports follow the convention:

@@ -8,20 +8,26 @@ import {
   ABI_MAGIC,
   decodeResponse,
   encodeRequest,
-} from './abi.mjs'
+} from './abi.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
-function parseBloodConst(src, name) {
+function parseBloodConst(src: string, name: string): number {
   const re = new RegExp(`pub const ${name}:\\s*u\\d+\\s*=\\s*(0x[0-9a-fA-F_]+|\\d+)`)
   const m = src.match(re)
   if (!m) throw new Error(`Missing constant ${name} in abi.blood`)
   return Number(m[1].replaceAll('_', ''))
 }
 
-function buildResponseBytes(status, headers = [], body = new Uint8Array(0), magic = ABI_MAGIC, kind = ABI_KIND_RESPONSE) {
+function buildResponseBytes(
+  status: number,
+  headers: Array<[string, string]> = [],
+  body: Uint8Array = new Uint8Array(0),
+  magic = ABI_MAGIC,
+  kind = ABI_KIND_RESPONSE,
+): Uint8Array {
   const enc = new TextEncoder()
-  const parts = []
+  const parts: Uint8Array[] = []
   const header = new Uint8Array(11)
   const hv = new DataView(header.buffer)
   hv.setUint32(0, magic, true)
@@ -78,7 +84,7 @@ describe('WKB1 ABI contract', () => {
     expect(view.getUint8(pos)).toBe(ABI_KIND_REQUEST)
     pos += 1
 
-    const readStr = () => {
+    const readStr = (): string => {
       const len = view.getUint32(pos, true)
       pos += 4
       const s = dec.decode(bytes.subarray(pos, pos + len))
@@ -93,7 +99,7 @@ describe('WKB1 ABI contract', () => {
 
     const headerCount = view.getUint32(pos, true)
     pos += 4
-    const headers = {}
+    const headers: Record<string, string> = {}
     for (let i = 0; i < headerCount; i++) {
       headers[readStr()] = readStr()
     }
@@ -104,7 +110,16 @@ describe('WKB1 ABI contract', () => {
 
   it('decodes Response including binary bodies and null-body statuses (204, 304)', async () => {
     const rawBody = new Uint8Array([0, 1, 2, 255])
-    const res = decodeResponse(buildResponseBytes(201, [['x-one', 'a'], ['x-one', 'b']], rawBody))
+    const res = decodeResponse(
+      buildResponseBytes(
+        201,
+        [
+          ['x-one', 'a'],
+          ['x-one', 'b'],
+        ],
+        rawBody,
+      ),
+    )
     expect(res.status).toBe(201)
     expect(res.headers.get('x-one')).toBe('a, b')
     expect(new Uint8Array(await res.arrayBuffer())).toEqual(rawBody)
@@ -114,8 +129,12 @@ describe('WKB1 ABI contract', () => {
   })
 
   it('rejects bad magic, bad kind, invalid status, truncated frames, and trailing bytes', () => {
-    expect(() => decodeResponse(buildResponseBytes(200, [], new Uint8Array(0), 0x12345678))).toThrow(/bad magic/)
-    expect(() => decodeResponse(buildResponseBytes(200, [], new Uint8Array(0), ABI_MAGIC, 9))).toThrow(/bad kind/)
+    expect(() =>
+      decodeResponse(buildResponseBytes(200, [], new Uint8Array(0), 0x12345678)),
+    ).toThrow(/bad magic/)
+    expect(() =>
+      decodeResponse(buildResponseBytes(200, [], new Uint8Array(0), ABI_MAGIC, 9)),
+    ).toThrow(/bad kind/)
     expect(() => decodeResponse(buildResponseBytes(99))).toThrow(/invalid HTTP status/)
     expect(() => decodeResponse(buildResponseBytes(600))).toThrow(/invalid HTTP status/)
 

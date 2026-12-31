@@ -1,6 +1,6 @@
 namespace hello_kv.wasm
 
-/// Freestanding Wasm export entry invoked by `js/worker.mjs` under JSPI.
+/// Freestanding Wasm export entry invoked by `js/worker.ts` under JSPI.
 @export("wb_handle_fetch")
 pub fn wb_handle_fetch(req_bytes: [u8]) {
     provide { workers.host.Host, workers.host.EnvHost, workers.host.KvHost } {

@@ -1,7 +1,8 @@
 import { env, exports } from 'cloudflare:workers'
 import { describe, expect, it } from 'vitest'
 
-const call = (path, init) => exports.default.fetch(`http://example.com${path}`, init)
+const call = (path: string, init?: RequestInit) =>
+  exports.default.fetch(`http://example.com${path}`, init)
 
 describe('r2-objects Worker on real Cloudflare R2 (Vitest workerd)', () => {
   it('supports CRUD and ETag conditional PUT/GET on real R2', async () => {
@@ -14,9 +15,10 @@ describe('r2-objects Worker on real Cloudflare R2 (Vitest workerd)', () => {
     })
     expect(put1.status).toBe(200)
     const etag1 = put1.headers.get('etag')
-    expect(etag1).toBeTruthy()
+    if (!etag1) throw new Error('expected etag header on initial PUT')
 
     const direct = await env.BUCKET.get('doc.txt')
+    if (!direct) throw new Error('expected doc.txt in R2 bucket')
     expect(await direct.text()).toBe('first-version')
 
     const stale = await call('/objects/doc.txt', {
@@ -59,7 +61,10 @@ describe('r2-objects Worker on real Cloudflare R2 (Vitest workerd)', () => {
       body: payload,
     })
     const mpText = await mp.clone().text()
-    expect(mp.status, mpText).toBe(200)
+    if (mp.status !== 200) {
+      throw new Error(`expected 200 from multipart upload, got ${mp.status}: ${mpText}`)
+    }
+    expect(mp.status).toBe(200)
 
     const got = await call('/objects/joined.txt')
     expect(got.status).toBe(200)

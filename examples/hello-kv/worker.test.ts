@@ -1,7 +1,8 @@
 import { env, exports } from 'cloudflare:workers'
 import { describe, expect, it } from 'vitest'
 
-const call = (path, init) => exports.default.fetch(`http://example.com${path}`, init)
+const call = (path: string, init?: RequestInit) =>
+  exports.default.fetch(`http://example.com${path}`, init)
 
 describe('hello-kv Worker on workerd (Vitest)', () => {
   it('serves greeting from env vars and health check', async () => {

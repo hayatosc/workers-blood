@@ -1,0 +1,21 @@
+namespace workers
+
+test "bridge_js returns bundled JSPI ESM runtime" {
+    let js = bridge_js()
+    assert js.len() > 1000
+    assert js.contains("createWorker")
+    assert js.contains("WebAssembly.Suspending")
+    assert js.contains("WebAssembly.promising")
+    assert js.contains("export {")
+}
+
+test "worker_js appends escaped wasm import and default export" {
+    let js = bridge_js()
+    let entry = worker_js("./app.wasm")
+    assert entry.starts_with(js)
+    assert entry.contains("import __wb_wasm from \"./app.wasm\";")
+    assert entry.ends_with("export default createWorker(__wb_wasm);\n")
+
+    let escaped = worker_js("./dir\"name\\test\nline\r.wasm")
+    assert escaped.contains("import __wb_wasm from \"./dir\\\"name\\\\test\\nline\\r.wasm\";")
+}

@@ -61,6 +61,15 @@ blood build my_worker.wasm.wb_handle_fetch --target wasm32-unknown-unknown --emi
 
 Blood automatically exports all `@export(...)` functions (e.g., both `wb_handle_fetch` and `wb_handle_queue`) into the resulting `.wasm` module.
 
+## Embedded JSPI Bridge (No npm Package Required)
+
+`pkg/workers` embeds the bundled zero-dependency ESM JSPI runtime bridge while staying at `caps: []` (no `main()` inside the library):
+
+- `workers.bridge_js() -> str`: returns the single-file ESM bridge exporting `createWorker(wasmModule)`.
+- `workers.worker_js(wasm_import_path: str) -> str`: returns a ready-to-run Cloudflare Workers entrypoint importing `wasm_import_path` and exporting `default createWorker(__wb_wasm)`.
+
+Consumers can emit `dist/worker.mjs` from their own build/tooling `main()` (`std.sys.write_text("dist/worker.mjs", workers.worker_js("./app.wasm"))?`) and point `cloudflare.config.ts` `entrypoint` at `./dist/worker.mjs`. Unused `bridge_js()`/`worker_js()` calls are dead-code eliminated from the Worker `.wasm` binary.
+
 ## Safety Types
 
 - `workers.StatusCode`: `u16 where self >= 100u16 && self <= 599u16`

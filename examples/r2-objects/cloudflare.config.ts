@@ -4,7 +4,7 @@ export default defineConfig({
   worker: {
     name: 'workers-blood-r2-objects',
     compatibilityDate: '2026-09-23',
-    entrypoint: './worker.mjs',
+    entrypoint: './worker.ts',
     env: {
       BUCKET: bindings.r2(),
     },

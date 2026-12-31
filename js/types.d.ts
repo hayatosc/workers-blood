@@ -1,0 +1,93 @@
+declare module '*.wasm' {
+  const mod: WebAssembly.Module
+  export default mod
+}
+
+declare namespace WebAssembly {
+  // Standardized JSPI APIs supported in Cloudflare workerd and Node 24+.
+  interface Suspending {
+    readonly __brand?: 'WebAssembly.Suspending'
+  }
+  const Suspending: new (fn: (...args: never[]) => Promise<unknown>) => Suspending
+  function promising<Args extends readonly unknown[], R>(
+    fn: (...args: Args) => R,
+  ): (...args: Args) => Promise<Awaited<R>>
+  type JspiImportValue = ImportValue | Suspending
+  type JspiImports = Record<string, Record<string, JspiImportValue>>
+  function instantiate(moduleObject: Module, importObject?: JspiImports): Promise<Instance>
+}
+
+declare module 'cloudflare:workers' {
+  export interface KvNamespaceTest {
+    get(key: string): Promise<string | null>
+    put(key: string, value: string | ArrayBuffer | ArrayBufferView): Promise<void>
+  }
+  export interface D1StatementTest {
+    bind(...values: unknown[]): D1StatementTest
+    first<T = Record<string, unknown>>(): Promise<T | null>
+  }
+  export interface D1Test {
+    prepare(query: string): D1StatementTest
+  }
+  export interface QueueTest {
+    send(body: unknown, opts?: { contentType?: string; delaySeconds?: number }): Promise<void>
+  }
+  export interface R2TestObject {
+    text(): Promise<string>
+  }
+  export interface R2Test {
+    get(key: string): Promise<R2TestObject | null>
+    head(key: string): Promise<unknown>
+  }
+  export interface TestEnv {
+    KV: KvNamespaceTest
+    DB: D1Test
+    JOBS: QueueTest
+    BUCKET: R2Test
+    [key: string]: unknown
+  }
+  export const env: TestEnv
+  export const exports: {
+    default: {
+      fetch(input: string | Request, init?: RequestInit): Promise<Response>
+    }
+  }
+}
+
+declare module 'cloudflare:test' {
+  export interface TestExecutionContext {
+    waitUntil(promise: Promise<unknown>): void
+    passThroughOnException(): void
+  }
+  export interface TestMessage {
+    readonly id: string
+    readonly timestamp: Date
+    readonly attempts: number
+    readonly body: unknown
+    ack(): void
+    retry(opts?: { delaySeconds?: number }): void
+  }
+  export interface TestMessageBatch {
+    readonly queue: string
+    readonly messages: TestMessage[]
+    ackAll(): void
+    retryAll(opts?: { delaySeconds?: number }): void
+  }
+  export interface TestQueueResult {
+    outcome: string
+    ackAll: boolean
+    retryBatch: { retry: boolean }
+    explicitAcks: string[]
+    retryMessages: Array<{ msgId: string }>
+  }
+  export function createExecutionContext(): TestExecutionContext
+  export function waitOnExecutionContext(ctx: TestExecutionContext): Promise<void>
+  export function createMessageBatch(
+    queueName: string,
+    messages: Array<{ id: string; timestamp: Date; attempts: number; body: unknown }>,
+  ): TestMessageBatch
+  export function getQueueResult(
+    batch: TestMessageBatch,
+    ctx: TestExecutionContext,
+  ): Promise<TestQueueResult>
+}

@@ -4,6 +4,8 @@
   "type": "module",
   "scripts": {
     "build:examples": "bun run --cwd examples/hello-kv build && bun run --cwd examples/http-api build && bun run --cwd examples/d1-todos build && bun run --cwd examples/queue-fetch build && bun run --cwd examples/r2-objects build",
+    "gen:bridge": "bun run scripts/gen-bridge.ts",
+    "typecheck": "bun check",
     "test": "vitest run",
     "test:watch": "vitest"
   },

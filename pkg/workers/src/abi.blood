@@ -1,4 +1,4 @@
-/// Deterministic little-endian binary wire protocol shared with `js/abi.mjs`.
+/// Deterministic little-endian binary wire protocol shared with `js/abi.ts`.
 ///
 /// Layout:
 ///   Request:

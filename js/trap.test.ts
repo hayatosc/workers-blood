@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import { decodeTrap, formatTrap } from './trap.mjs'
+import { decodeTrap, formatTrap, type BloodTrapExports } from './trap.ts'
 
-function makeTrapExports({ kind, exprId, fnName }) {
+function makeTrapExports({
+  kind,
+  exprId,
+  fnName,
+}: {
+  kind: number
+  exprId: number
+  fnName: string
+}): BloodTrapExports {
   const memory = new WebAssembly.Memory({ initial: 1 })
   const view = new DataView(memory.buffer)
   const trapPtr = 64
@@ -36,7 +44,7 @@ describe('Blood wasm32 trap decoder', () => {
       fn: 'hello_kv.handle',
     })
     expect(formatTrap(exports, new Error('raw')).message).toBe(
-      'Blood Wasm trap kind=3 expr=42 in hello_kv.handle'
+      'Blood Wasm trap kind=3 expr=42 in hello_kv.handle',
     )
   })
 

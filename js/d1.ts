@@ -38,17 +38,40 @@ export const D1_ERR_BUSY = 5
 export const D1_ERR_USAGE = 6
 export const D1_ERR_INTERNAL = 7
 
+export type D1Param = null | number | string | Uint8Array
+
+export interface DecodedD1Request {
+  kind: number
+  sql: string
+  params: D1Param[]
+}
+
+export interface D1StatementLike {
+  bind(...values: unknown[]): D1StatementLike
+  run(): Promise<{ meta?: { changes?: number } }>
+  raw(opts: { columnNames: true }): Promise<unknown[][]>
+}
+
+export interface D1DatabaseLike {
+  prepare(sql: string): D1StatementLike
+  exec?(script: string): Promise<unknown>
+}
+
 const encoder = new TextEncoder()
 const decoder = new TextDecoder('utf-8', { fatal: true })
 
 class WireWriter {
+  buf: Uint8Array
+  view: DataView
+  pos: number
+
   constructor(initialSize = 256) {
     this.buf = new Uint8Array(initialSize)
     this.view = new DataView(this.buf.buffer)
     this.pos = 0
   }
 
-  ensure(extra) {
+  ensure(extra: number): void {
     const needed = this.pos + extra
     if (needed <= this.buf.byteLength) return
     let next = this.buf.byteLength
@@ -59,88 +82,92 @@ class WireWriter {
     this.view = new DataView(this.buf.buffer)
   }
 
-  writeU8(v) {
+  writeU8(v: number): void {
     this.ensure(1)
     this.view.setUint8(this.pos, v)
     this.pos += 1
   }
 
-  writeU32(v) {
+  writeU32(v: number): void {
     this.ensure(4)
     this.view.setUint32(this.pos, v >>> 0, true)
     this.pos += 4
   }
 
-  writeI64(v) {
+  writeI64(v: number | bigint): void {
     this.ensure(8)
     this.view.setBigInt64(this.pos, BigInt(v), true)
     this.pos += 8
   }
 
-  writeF64(v) {
+  writeF64(v: number): void {
     this.ensure(8)
     this.view.setFloat64(this.pos, v, true)
     this.pos += 8
   }
 
-  writeBytes(bytes) {
+  writeBytes(bytes: Uint8Array): void {
     this.writeU32(bytes.byteLength)
     this.ensure(bytes.byteLength)
     this.buf.set(bytes, this.pos)
     this.pos += bytes.byteLength
   }
 
-  writeStr(s) {
+  writeStr(s: string): void {
     this.writeBytes(encoder.encode(s))
   }
 
-  finish() {
+  finish(): Uint8Array {
     return this.buf.subarray(0, this.pos)
   }
 }
 
 class WireReader {
-  constructor(bytes) {
+  bytes: Uint8Array
+  view: DataView
+  pos: number
+
+  constructor(bytes: Uint8Array) {
     this.bytes = bytes
     this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
     this.pos = 0
   }
 
-  ensure(n) {
+  ensure(n: number): void {
     if (n > this.bytes.byteLength - this.pos) {
       throw new Error(`WKD1 truncated at offset ${this.pos}, needed ${n} bytes`)
     }
   }
 
-  readU8() {
+  readU8(): number {
     this.ensure(1)
     const v = this.view.getUint8(this.pos)
     this.pos += 1
     return v
   }
 
-  readU32() {
+  readU32(): number {
     this.ensure(4)
     const v = this.view.getUint32(this.pos, true)
     this.pos += 4
     return v
   }
 
-  readI64() {
+  readI64(): bigint {
     this.ensure(8)
     const v = this.view.getBigInt64(this.pos, true)
     this.pos += 8
     return v
   }
 
-  readF64() {
+  readF64(): number {
     this.ensure(8)
     const v = this.view.getFloat64(this.pos, true)
     this.pos += 8
     return v
   }
 
-  readBytes() {
+  readBytes(): Uint8Array {
     const n = this.readU32()
     this.ensure(n)
     const out = this.bytes.slice(this.pos, this.pos + n)
@@ -148,13 +175,31 @@ class WireReader {
     return out
   }
 
-  readStr() {
+  readStr(): string {
     return decoder.decode(this.readBytes())
   }
 }
 
-export function classifyD1Error(err) {
-  const msg = String(err?.cause?.message ?? err?.message ?? err)
+function extractErrorMessage(err: unknown): string {
+  if (typeof err === 'object' && err !== null) {
+    if (
+      'cause' in err &&
+      typeof err.cause === 'object' &&
+      err.cause !== null &&
+      'message' in err.cause &&
+      typeof err.cause.message === 'string'
+    ) {
+      return err.cause.message
+    }
+    if ('message' in err && typeof err.message === 'string') {
+      return err.message
+    }
+  }
+  return err instanceof Error ? err.message : String(err)
+}
+
+export function classifyD1Error(err: unknown): number {
+  const msg = extractErrorMessage(err)
   if (/UNIQUE constraint failed/i.test(msg)) return D1_ERR_UNIQUE
   if (/FOREIGN KEY constraint failed/i.test(msg)) return D1_ERR_FOREIGN_KEY
   if (/constraint failed/i.test(msg)) return D1_ERR_CONSTRAINT
@@ -163,7 +208,7 @@ export function classifyD1Error(err) {
   return D1_ERR_INTERNAL
 }
 
-export function decodeD1Request(bytes) {
+export function decodeD1Request(bytes: Uint8Array): DecodedD1Request {
   const r = new WireReader(bytes)
   const magic = r.readU32()
   if (magic !== WKD1_MAGIC) {
@@ -172,7 +217,7 @@ export function decodeD1Request(bytes) {
   const kind = r.readU8()
   const sql = r.readStr()
   const paramCount = r.readU32()
-  const params = []
+  const params: D1Param[] = []
   for (let i = 0; i < paramCount; i++) {
     const tag = r.readU8()
     if (tag === 0) {
@@ -201,18 +246,18 @@ export function decodeD1Request(bytes) {
   return { kind, sql, params }
 }
 
-export function encodeD1Error(code) {
+export function encodeD1Error(code: number): Uint8Array {
   return new Uint8Array([code & 0xff])
 }
 
-export function encodeD1ExecOk(changes) {
+export function encodeD1ExecOk(changes: number | bigint | undefined): Uint8Array {
   const w = new WireWriter(16)
   w.writeU8(D1_ERR_OK)
   w.writeI64(BigInt(changes ?? 0))
   return w.finish()
 }
 
-export function encodeD1RowsOk(columns, rows) {
+export function encodeD1RowsOk(columns: unknown[], rows: unknown[][]): Uint8Array {
   const w = new WireWriter(256)
   w.writeU8(D1_ERR_OK)
   w.writeU32(columns.length)
@@ -253,15 +298,15 @@ export function encodeD1RowsOk(columns, rows) {
         w.writeBytes(new Uint8Array(val))
       } else {
         w.writeU8(4)
-        w.writeStr(String(val))
+        w.writeStr(JSON.stringify(val))
       }
     }
   }
   return w.finish()
 }
 
-export async function runD1(db, reqBytes) {
-  let decoded
+export async function runD1(db: D1DatabaseLike, reqBytes: Uint8Array): Promise<Uint8Array> {
+  let decoded: DecodedD1Request
   try {
     decoded = decodeD1Request(reqBytes)
   } catch {

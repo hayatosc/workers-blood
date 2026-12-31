@@ -7,17 +7,6 @@ experimental = true
 auto_sync = true
 prune = true
 
-[bootstrap.macos]
-command_line_tools = true
-
-[bootstrap.packages]
-# Native C compiler on Linux (macOS uses Xcode Command Line Tools above)
-clang = { os = "linux" }
-# LLVM linker providing `wasm-ld` for `wasm32-unknown-unknown` builds
-lld = { os = ["linux", "macos"] }
-# Clang + wasm-ld on Windows
-"winget:LLVM.LLVM" = { os = "windows" }
-
 [tools]
 arbitre = "3.2.0"
 bun = "latest"

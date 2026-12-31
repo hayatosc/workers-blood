@@ -1,4 +1,4 @@
-/// Binary `WKR1` wire protocol shared with `js/r2.mjs`.
+/// Binary `WKR1` wire protocol shared with `js/r2.ts`.
 namespace workers
 
 pub const R2_ABI_MAGIC: u32 = 0x3152_4B57u32

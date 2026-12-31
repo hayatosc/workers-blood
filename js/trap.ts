@@ -1,8 +1,21 @@
 const decoder = new TextDecoder()
 
+export interface BloodTrapExports {
+  memory?: WebAssembly.Memory
+  __blood_last_trap_ptr?: () => number
+}
+
+export interface TrapInfo {
+  kind: number
+  exprId: number
+  fnWord: number
+  fnLen: number
+  fn: string
+}
+
 // Reads `@__blood_last_trap = { i32 kind, i32 expr_id, ptr fn_name_or_id, i32 fn_len }`
 // from freestanding wasm32 linear memory (16 bytes, align 4).
-export function decodeTrap(exports) {
+export function decodeTrap(exports: BloodTrapExports | null | undefined): TrapInfo | null {
   if (!exports || typeof exports.__blood_last_trap_ptr !== 'function' || !exports.memory) {
     return null
   }
@@ -21,7 +34,7 @@ export function decodeTrap(exports) {
   return { kind, exprId, fnWord, fnLen, fn }
 }
 
-export function formatTrap(exports, err) {
+export function formatTrap(exports: BloodTrapExports | null | undefined, err: unknown): Error {
   const trap = decodeTrap(exports)
   if (!trap || (!trap.kind && !trap.exprId && !trap.fnWord && !trap.fnLen)) {
     return err instanceof Error ? err : new Error(String(err))

@@ -4,7 +4,7 @@ export default defineConfig({
   worker: {
     name: 'workers-blood-queue-fetch',
     compatibilityDate: '2026-09-23',
-    entrypoint: './worker.mjs',
+    entrypoint: './worker.ts',
     env: {
       KV: bindings.kv(),
       JOBS: bindings.queue({ name: 'jobs' }),

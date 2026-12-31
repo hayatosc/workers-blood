@@ -16,21 +16,21 @@ import {
   decodeD1Request,
   encodeD1ExecOk,
   encodeD1RowsOk,
-} from './d1.mjs'
+} from './d1.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
-function parseBloodConst(src, name) {
+function parseBloodConst(src: string, name: string): number {
   const re = new RegExp(`pub const ${name}:\\s*u\\d+\\s*=\\s*(0x[0-9a-fA-F_]+|\\d+)`)
   const m = src.match(re)
   if (!m) throw new Error(`Missing constant ${name} in wire.blood`)
   return Number(m[1].replaceAll('_', ''))
 }
 
-function buildD1Request(kind, sql, params = []) {
+function buildD1Request(kind: number, sql: string, params: Uint8Array[] = []): Uint8Array {
   const enc = new TextEncoder()
   const sqlBytes = enc.encode(sql)
-  const parts = []
+  const parts: Uint8Array[] = []
   const head = new Uint8Array(9)
   const hv = new DataView(head.buffer)
   hv.setUint32(0, WKD1_MAGIC, true)
@@ -88,7 +88,9 @@ describe('WKD1 D1 wire contract', () => {
   it('encodes exec and rows responses', () => {
     const exec = encodeD1ExecOk(3)
     expect(exec[0]).toBe(D1_ERR_OK)
-    expect(new DataView(exec.buffer, exec.byteOffset, exec.byteLength).getBigInt64(1, true)).toBe(3n)
+    expect(new DataView(exec.buffer, exec.byteOffset, exec.byteLength).getBigInt64(1, true)).toBe(
+      3n,
+    )
 
     const rows = encodeD1RowsOk(['id', 'name'], [[1, 'alice']])
     expect(rows[0]).toBe(D1_ERR_OK)

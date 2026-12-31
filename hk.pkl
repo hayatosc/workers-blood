@@ -5,6 +5,38 @@ steps {
   ["trailing-whitespace"] = Builtins.trailing_whitespace
   ["newlines"] = Builtins.newlines
   ["arbitre"] = Builtins.arbitre
+  ["bun-fmt"] = (Builtins.bun_fmt) {
+    exclude = List("examples/**/dist/**", "mise.toml", "skills/**", "README.md", "AGENTS.md")
+  }
+  ["bun-lint"] = (Builtins.bun_lint) {
+    check = "bun lint --max-warnings=0 {{files}}"
+  }
+  ["bun-check"] = Builtins.bun_check
+  ["no-lint-disable"] {
+    glob = List("**/*.ts", "**/*.mts", "**/*.cts", "**/*.js", "**/*.mjs", "**/*.cjs")
+    exclude = List("node_modules/**", "examples/**/dist/**")
+    batch = true
+    check = """
+      set +e
+      grep -nH -E '(//|/\\*)[[:space:]]*(eslint-disable|oxlint-disable|biome-ignore|tslint:disable|@ts-ignore|@ts-expect-error|@ts-nocheck|prettier-ignore)' {{files}}
+      status=$?
+      if [ "$status" -eq 0 ]; then
+        echo "error: inline lint/type/format suppression comments are forbidden" >&2
+        exit 1
+      elif [ "$status" -eq 1 ]; then
+        exit 0
+      else
+        exit "$status"
+      fi
+      """
+  }
+  ["bridge-sync"] {
+    glob = List("js/**/*.ts", "pkg/workers/src/bridge.blood", "scripts/gen-bridge.ts")
+    exclude = List("js/**/*.test.ts")
+    check = "bun run scripts/gen-bridge.ts --check"
+    fix = "bun run scripts/gen-bridge.ts"
+    batch = true
+  }
   ["blood-check"] {
     glob = List("**/*.blood")
     check = "blood check"

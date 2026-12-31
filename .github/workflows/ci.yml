@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: "${{ github.workflow }}-${{ github.ref }}"
+  group: '${{ github.workflow }}-${{ github.ref }}'
   cancel-in-progress: true
 
 jobs:
@@ -22,6 +22,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install lld (wasm-ld)
+        run: sudo apt-get update && sudo apt-get install -y lld
+
       - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
         with:
           bootstrap: true
@@ -30,7 +33,7 @@ jobs:
       - name: Check GitHub Actions workflows
         run: arbitre
 
-      - name: Run hk checks (whitespace, arbitre, blood check & test)
+      - name: Run hk checks (bun fmt/lint/check, no-lint-disable, arbitre, blood)
         run: hk check --all
 
       - name: Build Wasm examples

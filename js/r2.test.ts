@@ -24,19 +24,19 @@ import {
   R2_RES_OK_PART,
   R2_RES_OK_UPLOAD_ID,
   runR2,
-} from './r2.mjs'
+} from './r2.ts'
 
 describe('WKR1 R2 wire protocol', () => {
   it('stays in sync with constants in pkg/workers/src/r2_wire.blood', () => {
     const src = readFileSync(new URL('../pkg/workers/src/r2_wire.blood', import.meta.url), 'utf8')
-    const parseHex = (name) => {
+    const parseHex = (name: string): number => {
       const m = src.match(new RegExp(`pub const ${name}:\\s*u\\d+\\s*=\\s*0x([0-9A-Fa-f_]+)u\\d+`))
-      expect(m, `missing ${name}`).not.toBeNull()
+      if (!m) throw new Error(`missing ${name}`)
       return Number.parseInt(m[1].replaceAll('_', ''), 16)
     }
-    const parseDec = (name) => {
+    const parseDec = (name: string): number => {
       const m = src.match(new RegExp(`pub const ${name}:\\s*u\\d+\\s*=\\s*(\\d+)u\\d+`))
-      expect(m, `missing ${name}`).not.toBeNull()
+      if (!m) throw new Error(`missing ${name}`)
       return Number.parseInt(m[1], 10)
     }
     expect(R2_ABI_MAGIC).toBe(parseHex('R2_ABI_MAGIC'))
@@ -71,18 +71,27 @@ describe('WKR1 R2 wire protocol', () => {
     const req = new Uint8Array(4 + 1 + 4 + key.length + 1 + 1 + 4 + etag.length + 4 + body.length)
     const view = new DataView(req.buffer)
     let pos = 0
-    view.setUint32(pos, R2_ABI_MAGIC, true); pos += 4
-    view.setUint8(pos, R2_OP_PUT); pos += 1
-    view.setUint32(pos, key.length, true); pos += 4
-    req.set(key, pos); pos += key.length
-    view.setUint8(pos, 0); pos += 1
-    view.setUint8(pos, R2_COND_ETAG_MATCHES); pos += 1
-    view.setUint32(pos, etag.length, true); pos += 4
-    req.set(etag, pos); pos += etag.length
-    view.setUint32(pos, body.length, true); pos += 4
+    view.setUint32(pos, R2_ABI_MAGIC, true)
+    pos += 4
+    view.setUint8(pos, R2_OP_PUT)
+    pos += 1
+    view.setUint32(pos, key.length, true)
+    pos += 4
+    req.set(key, pos)
+    pos += key.length
+    view.setUint8(pos, 0)
+    pos += 1
+    view.setUint8(pos, R2_COND_ETAG_MATCHES)
+    pos += 1
+    view.setUint32(pos, etag.length, true)
+    pos += 4
+    req.set(etag, pos)
+    pos += etag.length
+    view.setUint32(pos, body.length, true)
+    pos += 4
     req.set(body, pos)
 
-    const out = await runR2({ put: async () => null }, req)
+    const out = await runR2({ put: () => Promise.resolve(null) }, req)
     const outView = new DataView(out.buffer, out.byteOffset, out.byteLength)
     expect(outView.getUint32(0, true)).toBe(R2_ABI_MAGIC)
     expect(outView.getUint8(4)).toBe(R2_RES_ERR_PRECONDITION_FAILED)

@@ -4,7 +4,7 @@ export default defineConfig({
   worker: {
     name: 'workers-blood-d1-todos',
     compatibilityDate: '2026-09-23',
-    entrypoint: './worker.mjs',
+    entrypoint: './worker.ts',
     env: {
       DB: bindings.d1(),
     },

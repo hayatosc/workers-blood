@@ -24,17 +24,20 @@ Cloudflare Workers library and JSPI Wasm runtime bridge for the [Blood](https://
 
 ```text
 workers-blood/
-├── mise.toml                  # Full environment setup (`mise bootstrap`): OS packages, tools, deps, and hooks
-├── hk.pkl                     # hk checks (`trailing-whitespace`, `newlines`, `arbitre`, `blood-check`, `blood-test`)
+├── mise.toml                  # Full environment setup (`mise bootstrap`): tools, deps, and hooks
+├── hk.pkl                     # hk checks (`bun-fmt`, `bun-lint`, `bun-check`, `no-lint-disable`, `bridge-sync`, `arbitre`, `blood-*`)
+├── bunfig.toml                # Bun built-in formatter (`[fmt]`) & strict type-aware linter (`[lint]`, `inlineConfig = false`)
 ├── workspace.blood            # Multi-package workspace + transitive grants for `http` and `sql.sqlite`
 ├── package.lock               # Locked Blood dependencies
-├── package.json               # Root scripts (`bun run test`, `bun run test:watch`, `bun run build:examples`)
-├── vitest.config.mjs          # Vitest 4 projects: `js` unit + `@cloudflare/vitest-plugin` (`workerd`)
+├── package.json               # Root scripts (`bun run gen:bridge`, `bun run typecheck`, `bun run test`, `bun run test:watch`, `bun run build:examples`)
+├── vitest.config.ts          # Vitest 4 projects: `js` unit + `@cloudflare/vitest-plugin` (`workerd`)
+├── scripts/
+│   └── gen-bridge.ts          # Bundles `js/worker.ts` into `pkg/workers/src/bridge.blood` (`--check` enforced by hk)
 ├── pkg/
 │   ├── workers/               # All-in-one Workers SDK (`caps: []`, `ffi: wb_*`)
 │   │   ├── package.blood
 │   │   └── src/
-│   │       ├── *.blood        # http, abi, env, kv, r2, r2_memory, r2_wire, fetch, ctx, queue, queue_abi, *_tests
+│   │       ├── *.blood        # http, abi, env, kv, r2, r2_memory, r2_wire, fetch, ctx, queue, queue_abi, bridge, *_tests
 │   │       └── host/          # JSPI Wasm host bindings (`namespace workers.host`: host, env, kv, r2, fetch, ctx, queue)
 │   ├── d1/                    # Opt-in Cloudflare D1 adapter implementing official `sql.Db` (`workers.d1`)
 │   │   ├── package.blood
@@ -43,12 +46,13 @@ workers-blood/
 │       ├── package.blood
 │       └── src/               # adapter.blood + adapter_tests.blood
 ├── js/                        # Zero-dependency standardized JSPI bridge (ESM) + unit tests
-│   ├── worker.mjs             # WebAssembly.Suspending / WebAssembly.promising (`fetch` + `queue`)
-│   ├── abi.mjs / abi.test.mjs         # WKB1 codec (`Request` / `Response`)
-│   ├── d1.mjs / d1.test.mjs           # WKD1 codec & D1Database executor
-│   ├── queue.mjs / queue.test.mjs     # WKQ1 codec & disposition applier
-│   ├── r2.mjs / r2.test.mjs           # WKR1 codec & R2Bucket executor
-│   └── trap.mjs / trap.test.mjs       # __blood_last_trap_ptr decoder
+│   ├── worker.ts             # WebAssembly.Suspending / WebAssembly.promising (`fetch` + `queue`)
+│   ├── bridge.test.ts         # Byte-exact sync & runtime execution tests for `pkg/workers/src/bridge.blood`
+│   ├── abi.ts / abi.test.ts         # WKB1 codec (`Request` / `Response`)
+│   ├── d1.ts / d1.test.ts           # WKD1 codec & D1Database executor
+│   ├── queue.ts / queue.test.ts     # WKQ1 codec & disposition applier
+│   ├── r2.ts / r2.test.ts           # WKR1 codec & R2Bucket executor
+│   └── trap.ts / trap.test.ts       # __blood_last_trap_ptr decoder
 ├── skills/
 │   └── workers-blood/
 │       └── SKILL.md           # Agent guide for using workers-blood
@@ -73,9 +77,18 @@ blood pkg add github:hayatosc/workers-blood@v0.1.0 --path pkg/d1 --allow-ffi
 blood pkg add github:hayatosc/workers-blood@v0.1.0 --path pkg/http --allow-ffi
 ```
 
+No npm package is required: `pkg/workers` embeds the bundled zero-dependency ESM JSPI runtime bridge while staying at `caps: []` (and unused bridge code is dead-code eliminated from Worker `.wasm` binaries). Emit `dist/worker.mjs` from your own build/tooling `main()` and point `cloudflare.config.ts` `entrypoint` to `./dist/worker.mjs`:
+
+```blood
+std.sys.write_text("dist/worker.mjs", workers.worker_js("./app.wasm"))?
+// or use `workers.bridge_js()` to build a custom entrypoint
+```
+
 ## Setup
 
-Everything (OS packages, toolchains, Blood/JS dependencies, and git hooks) is set up with a single [mise](https://mise.jdx.dev/) command (requires `mise >= 2026.12.0`):
+Prerequisite: Blood requires Clang 16+ and `lld` (`wasm-ld`) installed on the host for native tests and `wasm32-unknown-unknown` builds.
+
+Everything else (toolchains, Blood/JS dependencies, agent skills, and git hooks) is set up with a single [mise](https://mise.jdx.dev/) command (requires `mise >= 2026.12.0`):
 
 ```sh
 mise trust
@@ -84,7 +97,6 @@ mise bootstrap
 
 `mise bootstrap` automatically configures:
 
-- **OS packages**: Xcode Command Line Tools on macOS, `clang` on Linux, `lld` (`wasm-ld`) on Linux/macOS, and `LLVM.LLVM` via WinGet on Windows
 - **Tools**: `blood` (`0.0.28`), `bun`, `node` (`24`, for `@cloudflare/vitest-plugin`), `hk`, `arbitre`, and `shellcheck`
 - **Agent skills (`[skills]`)**: Official `blood` skill from `anomalyco/blood` (`dev` branch), auto-synced into `.agents/skills` via `mise skills`
 - **Project setup (`[tasks.bootstrap]`)**: `blood pkg fetch`, `bun install --frozen-lockfile`, and local `hk install --mise` git hooks (skipped when `CI` is set)
@@ -99,6 +111,9 @@ blood check
 blood test
 
 # L1 + L2: JS/ABI contract unit tests + real Cloudflare `workerd` integration tests (Vitest 4)
+bun fmt --check
+bun lint --max-warnings=0
+bun check
 bun run build:examples
 bun run test          # or `bun run test:watch`
 

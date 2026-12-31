@@ -1,4 +1,4 @@
-/// Binary D1 wire protocol (`WKD1`) matching `js/d1.mjs` byte-for-byte.
+/// Binary D1 wire protocol (`WKD1`) matching `js/d1.ts` byte-for-byte.
 namespace workers.d1
 
 pub const WKD1_MAGIC: u32 = 0x3144_4B57u32

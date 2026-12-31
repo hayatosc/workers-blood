@@ -7,7 +7,7 @@ export default defineConfig({
       {
         test: {
           name: 'js',
-          include: ['js/**/*.test.mjs'],
+          include: ['js/**/*.test.ts'],
         },
       },
       {
@@ -19,7 +19,7 @@ export default defineConfig({
         ],
         test: {
           name: 'hello-kv',
-          include: ['examples/hello-kv/**/*.test.mjs'],
+          include: ['examples/hello-kv/**/*.test.ts'],
         },
       },
       {
@@ -31,7 +31,7 @@ export default defineConfig({
         ],
         test: {
           name: 'http-api',
-          include: ['examples/http-api/**/*.test.mjs'],
+          include: ['examples/http-api/**/*.test.ts'],
         },
       },
       {
@@ -43,7 +43,7 @@ export default defineConfig({
         ],
         test: {
           name: 'd1-todos',
-          include: ['examples/d1-todos/**/*.test.mjs'],
+          include: ['examples/d1-todos/**/*.test.ts'],
         },
       },
       {
@@ -55,7 +55,7 @@ export default defineConfig({
         ],
         test: {
           name: 'queue-fetch',
-          include: ['examples/queue-fetch/**/*.test.mjs'],
+          include: ['examples/queue-fetch/**/*.test.ts'],
         },
       },
       {
@@ -67,7 +67,7 @@ export default defineConfig({
         ],
         test: {
           name: 'r2-objects',
-          include: ['examples/r2-objects/**/*.test.mjs'],
+          include: ['examples/r2-objects/**/*.test.ts'],
         },
       },
     ],

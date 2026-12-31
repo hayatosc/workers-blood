@@ -1,4 +1,4 @@
-/// Binary wire protocol for Cloudflare Queues consumer batches shared with `js/queue.mjs`.
+/// Binary wire protocol for Cloudflare Queues consumer batches shared with `js/queue.ts`.
 ///
 /// Layout:
 ///   Batch (kind = 1):
