@@ -102,6 +102,92 @@ test "to_http_request frames the decoded body by its byte length" {
     assert to_http_request(req)?.header("content-length") == .Some("0")
 }
 
+@derive(Eq, Show)
+struct FrameInput {
+    host: Option<str>
+    query: str
+    prefixed: bool
+    declared: Option<u64>
+    chunked: bool
+    body: Vec<u8>
+}
+
+@derive(Eq, Show)
+struct FrameView {
+    host: Option<str>
+    query: str
+    length: Option<str>
+    transfer: Option<str>
+    fields: u32
+    body: Vec<u8>
+}
+
+fn draw_frame(mut t: std.Tape) -> FrameInput {
+    FrameInput {
+        host: if t.bool() { .Some("worker-${t.pick(10)}.example:8080") } else { .None },
+        query: if t.bool() { "a=${t.pick(1000)}&a=%26+b" } else { "" },
+        prefixed: t.bool(),
+        declared: if t.bool() { .Some(t.pick(8192)) } else { .None },
+        chunked: t.bool(),
+        body: if t.bool() { t.bytes(512) } else { [] },
+    }
+}
+
+@derive(Copy, Eq)
+enum FrameBehavior {
+    Normal
+    IgnoreHost
+    DropEmptyFraming
+}
+
+fn adapt_frame(input: FrameInput, behavior: FrameBehavior) -> Option<FrameView> {
+    let req = make_req(.Post, "/upload", "")
+    req.url = "https://origin.example:9443/upload?${input.query}"
+    req.query = if input.prefixed { "?${input.query}" } else { input.query.clone() }
+    req.body = input.body.clone()
+    if input.host is .Some(value) {
+        if behavior != .IgnoreHost { req.headers.set("HOST", value) }
+    }
+    if behavior != .DropEmptyFraming || !input.body.is_empty() {
+        if input.declared is .Some(n) { req.headers.set("Content-Length", "$n") }
+        if input.chunked { req.headers.set("Transfer-Encoding", "chunked") }
+    }
+    let .Ok(parsed) = (try to_http_request(req)) else { return .None }
+    let .Ok(query) = (try std.text.from_utf8_slice(parsed.query())) else { return .None }
+    .Some(FrameView {
+        host: parsed.header("host"), query,
+        length: parsed.header("content-length"), transfer: parsed.header("transfer-encoding"),
+        fields: parsed.head().header_count, body: parsed.body_bytes().to_vec(),
+    })
+}
+
+fn expected_frame(input: FrameInput) -> Option<FrameView> {
+    let framed = input.declared.is_some() || input.chunked || input.body.len() > 0
+    .Some(FrameView {
+        host: .Some(input.host.clone() ?? "origin.example:9443"), query: input.query.clone(),
+        length: if framed { .Some("${input.body.len()}") } else { .None }, transfer: .None,
+        fields: if framed { 2u32 } else { 1u32 }, body: input.body.clone(),
+    })
+}
+
+test "HTTP framing matches decoded bytes, authority and raw query fields" (seed: u64) {
+    verify.compare<FrameInput, Option<FrameView>>(
+        .{ name: "http_framing", seed: seed ^ 701u64, trials: 160 },
+        draw_frame, { input => adapt_frame(input, .Normal) }, expected_frame,
+    )
+}
+
+test "HTTP framing detects lost host overrides and explicit empty bodies" {
+    for fault in [FrameBehavior.IgnoreHost, FrameBehavior.DropEmptyFraming] {
+        let name = if fault == .IgnoreHost { "ignore_host" } else { "drop_empty_framing" }
+        let verdict = verify.check_compare<FrameInput, Option<FrameView>>(
+            .{ name: name.clone(), seed: 701, trials: 80 },
+            draw_frame, { input => adapt_frame(input, fault) }, expected_frame,
+        )
+        verify.breaks(name, verdict, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
 test "to_http_request rejects CRLF injection in headers" {
     let headers = workers.Headers.new()
     headers.set("x-evil", "ok\r\nInjected: yes")
