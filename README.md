@@ -88,7 +88,7 @@ std.sys.write_text("dist/worker.mjs", workers.worker_js("./app.wasm"))?
 
 Prerequisite: Blood requires Clang 16+ and `lld` (`wasm-ld`) installed on the host for native tests and `wasm32-unknown-unknown` builds.
 
-Everything else (toolchains, Blood/JS dependencies, agent skills, and git hooks) is set up with a single [mise](https://mise.jdx.dev/) command (requires `mise >= 2026.12.0`):
+Set up the toolchain, dependencies, agent skills, and Git hooks with [mise](https://mise.jdx.dev/) 2026.12.0 or later:
 
 ```sh
 mise trust
@@ -97,8 +97,8 @@ mise bootstrap
 
 `mise bootstrap` automatically configures:
 
-- **Tools**: `blood` (`0.0.28`), `bun`, `node` (`24`, for `@cloudflare/vitest-plugin`), `hk`, `arbitre`, and `shellcheck`
-- **Agent skills (`[skills]`)**: Official `blood` skill from `anomalyco/blood` (`dev` branch), auto-synced into `.agents/skills` via `mise skills`
+- **Tools**: `blood` (updated to the latest release on bootstrap), `bun`, `hk`, `arbitre`, and `shellcheck`
+- **Agent skills (`[skills]`)**: Official `blood` skill from `anomalyco/blood` (latest release), auto-synced into `.agents/skills` via `mise skills`
 - **Project setup (`[tasks.bootstrap]`)**: `blood pkg fetch`, `bun install --frozen-lockfile`, and local `hk install --mise` git hooks (skipped when `CI` is set)
 
 ## Test Pyramid & CI

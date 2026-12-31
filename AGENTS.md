@@ -14,7 +14,7 @@
 
 - This project uses `mise` for tools, agent skills, and setup (`mise trust && mise bootstrap`); run `mise status` before adding a version manager, an `.envrc`, or a Makefile target.
 - Active skills (`blood`, `hk-configure`, `hk-debug`, `mise`) are managed via `mise skills` (`mise skills ls` / `mise skills sync`). The repository's own SDK guide is in `skills/workers-blood/SKILL.md`.
-- Use **Bun** (`bun run ...`, `bunx cf ...`) and **Cloudflare `cf` CLI** (`cloudflare.config.ts`); do not use `npm`/`npx` or `wrangler`. Node 24 is provided by `mise` specifically for `@cloudflare/vitest-plugin` config loading.
+- Use **Bun** (`bun run ...`, `bunx cf ...`) and **Cloudflare `cf` CLI** (`cloudflare.config.ts`); do not use `npm`/`npx` or `wrangler`.
 
 ## Architectural Invariants
 

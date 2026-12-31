@@ -8,27 +8,23 @@ auto_sync = true
 prune = true
 
 [tools]
-arbitre = "3.2.0"
-bun = "latest"
+"github:jdx/arbitre" = "3.2.0"
+bun = "1.5.0"
 hk = "2.19.0"
-# Required by `@cloudflare/vitest-plugin` (>= 22.18) to load `cloudflare.config.ts`
-node = "24"
-shellcheck = "latest"
-"http:blood" = { version = "0.0.28", bin_path = ".", strip_components = 0, platforms = { linux-x64 = { url = "https://github.com/anomalyco/blood/releases/download/v{{ version }}/blood-{{ version }}-linux-x86_64.tar.gz", checksum = "sha256:6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b" }, linux-arm64 = { url = "https://github.com/anomalyco/blood/releases/download/v{{ version }}/blood-{{ version }}-linux-arm64.tar.gz", checksum = "sha256:657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce" }, macos-arm64 = { url = "https://github.com/anomalyco/blood/releases/download/v{{ version }}/blood-{{ version }}-macos-arm64.tar.gz", checksum = "sha256:67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1" }, windows-x64 = { url = "https://github.com/anomalyco/blood/releases/download/v{{ version }}/blood-{{ version }}-windows-x86_64.zip", checksum = "sha256:096ab95093b9479273f43f5eed7a240d14030196c126db79dd1f6aa0b" } } }
+shellcheck = "0.12.0"
+"github:anomalyco/blood" = { version = "latest", minimum_release_age = "0d", bin_path = ".", strip_components = 0 }
 
 [skills.blood]
-source = "git::https://github.com/anomalyco/blood.git"
+source = "github:anomalyco/blood"
 path = "skills/blood"
-ref = "dev"
+version = "latest"
 
 [tasks.bootstrap]
 description = "Fetch Blood packages, install JS dependencies, and configure hk git hooks"
 run = [
+  "mise upgrade github:anomalyco/blood",
+  "mise skills upgrade blood --minimum-release-age 0d",
   "blood pkg fetch",
   "bun install --frozen-lockfile",
-  'if [ -d .git ] && [ -z "${CI:-}" ]; then hk install --mise; fi',
-]
-run_windows = [
-  "blood pkg fetch",
-  "bun install --frozen-lockfile",
+  '{% if os() != "windows" and not env.CI and ".git" is dir %}hk install --mise{% endif %}',
 ]
