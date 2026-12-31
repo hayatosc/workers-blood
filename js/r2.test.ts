@@ -181,7 +181,9 @@ describe('R2Bucket host calls', () => {
           (typeof object & { body?: ReadableStream<Uint8Array>; range?: unknown }) | null
         >
       >(),
-      put: vi.fn<(key: string, body: Uint8Array, options: unknown) => Promise<typeof object>>(),
+      put: vi.fn<
+        (key: string, body: Uint8Array, options: unknown) => Promise<typeof object | null>
+      >(),
       list: vi.fn<(options: unknown) => Promise<unknown>>(),
       delete: vi.fn<(key: string) => Promise<void>>(),
     }
@@ -214,6 +216,39 @@ describe('R2Bucket host calls', () => {
     bucket.get.mockResolvedValue(null)
     expect(await call('r2.head')).toEqual(json(null))
     expect(await call('r2.get')).toEqual(json(null))
+  })
+
+  it('submits metadata and conditions in one write and preserves failures', async () => {
+    const { bucket, ctx, call } = fixture()
+    const body = Uint8Array.of(0, 255)
+    const options = { http_metadata: metadata.http_metadata, custom_metadata: customMetadata }
+    const put = (condition: unknown) =>
+      runR2Call(
+        'r2.putIf',
+        { binding: 'BUCKET', key: object.key, options, only_if: condition },
+        body,
+        ctx,
+      )
+    await expect(put(undefined)).rejects.toThrow('Invalid R2 condition')
+    await expect(put({})).rejects.toThrow('Empty R2 condition')
+    await expect(put({ uploaded_before_ms: 9e15 })).rejects.toThrow('Invalid R2 date')
+    expect(bucket.put).not.toHaveBeenCalled()
+    bucket.put
+      .mockResolvedValueOnce(object)
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new Error('write failed'))
+      .mockResolvedValueOnce(null)
+    expect(await put({ etag_matches: 'abc', uploaded_before_ms: 0 })).toEqual(json(metadata))
+    expect(bucket.put).toHaveBeenCalledExactlyOnceWith(object.key, body, {
+      httpMetadata,
+      customMetadata,
+      onlyIf: { etagMatches: 'abc', uploadedBefore: new Date(0) },
+    })
+    expect(await put({ etag_does_not_match: '*' })).toEqual(json(null))
+    await expect(put({ etag_matches: 'abc' })).rejects.toThrow('write failed')
+    await expect(call('r2.put', options, body)).rejects.toThrow('Invalid R2 object')
+    expect(bucket.head).not.toHaveBeenCalled()
+    expect(bucket.put).toHaveBeenCalledTimes(4)
   })
 
   it('exposes a lazily consumed body, including used state through EOF', async () => {

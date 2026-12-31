@@ -47,6 +47,11 @@ fn bucket_request(req: workers.Request) -> workers.Response needs { workers.host
         return workers.Response.json(workers.status_ok(), page)
     }
     let key = workers.R2Key.from_path(req.path[8..req.path.len()].clone()) catch { e => return r2_err_response(e) }
+    let matched = etag_value(req.header("if-match"))
+    let excluded = etag_value(req.header("if-none-match"))
+    let only_if: Option<workers.host.R2Conditional> = if matched.is_some() || excluded.is_some() {
+        .Some(workers.host.R2Conditional { etag_matches: matched, etag_does_not_match: excluded })
+    } else { .None }
     if req.method == .Put {
         let expiry: Option<i64> = match req.header("x-cache-expiry-ms") {
             .Some(text) => .Some(std.num.parse_i64(text) catch {
@@ -70,8 +75,17 @@ fn bucket_request(req: workers.Request) -> workers.Response needs { workers.host
             .Some(author) => options.custom_metadata.insert("author", author),
             .None => (),
         }
-        let head = bucket.put(key, req.body, options)?
-        return workers.Response.json(workers.status_ok(), head)
+        let head = match only_if {
+            .None => bucket.put(key, req.body, options)?,
+            .Some(condition) => {
+                let .Some(saved) = bucket.put_if(key, req.body, condition, options)? else {
+                    return workers.Response.text(412, "precondition failed")
+                }
+                saved
+            }
+        }
+        let resp = workers.Response.json(workers.status_ok(), head)
+        return workers.Response.with_header(move resp, "etag", head.http_etag)
     }
     if req.method == .Get {
         if req.query_param("metadata").is_some() {
@@ -84,14 +98,7 @@ fn bucket_request(req: workers.Request) -> workers.Response needs { workers.host
             .Some(value) => if req.header("if-range").is_some() { .None } else { .Some(workers.host.R2Range.from_header(value)) },
             .None => .None,
         }
-        let matched = etag_value(req.header("if-match"))
-        let excluded = etag_value(req.header("if-none-match"))
-        let options = workers.host.R2GetOptions {
-            range,
-            only_if: if matched.is_some() || excluded.is_some() {
-                .Some(workers.host.R2Conditional { etag_matches: matched, etag_does_not_match: excluded })
-            } else { .None },
-        }
+        let options = workers.host.R2GetOptions { range, only_if }
         let result = bucket.get_with_options(key, options) catch {
             workers.host.R2InvalidRange {} => {
                 let .Some(head) = bucket.head(key)? else { return workers.Response.not_found("object not found") }

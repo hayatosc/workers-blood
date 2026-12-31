@@ -27,6 +27,23 @@ test "R2Bucket.put encodes HTTP and custom metadata with the digest" {
     assert decoded.custom_metadata.lookup("author") == .Some("Ada")
 }
 
+test "conditional R2 writes carry metadata and exact timestamps together" (seed: u64) {
+    verify.property(seed: seed ^ 605u64, trials: 100) { mut t =>
+        let metadata = draw_r2_metadata(mut t)
+        let condition = R2Conditional {
+            etag_matches: .Some(metadata.etag.clone()),
+            uploaded_after_ms: .Some(metadata.uploaded_ms),
+        }
+        let options = R2BucketPutOptions {
+            http_metadata: metadata.http_metadata.clone(),
+            custom_metadata: metadata.custom_metadata.clone(),
+        }
+        let args = R2PutArgs { binding: "BUCKET", key: metadata.key.clone(), options: options.clone(), only_if: .Some(condition.clone()) }
+        let .Ok(decoded) = (try std.json.decode<R2PutArgs>(std.json.encode(args))) else { return false }
+        decoded.only_if == .Some(condition) && decoded.options == options && decoded.key == metadata.key
+    }
+}
+
 test "R2Bucket decodes a streamed object, null miss and a listing" {
     let metadata = r#"{
         "key":"a", "version":"v1", "size":4294967297, "etag":"a1", "http_etag":"\"a1\"",

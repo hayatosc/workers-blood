@@ -74,6 +74,8 @@ struct R2PutArgs {
     binding: str
     key: str
     options: R2BucketPutOptions
+    @std.Json(omit_empty)
+    only_if: Option<R2Conditional> = .None
 }
 
 @derive(std.Json)
@@ -103,6 +105,11 @@ pub fn R2Bucket.get(bucket: R2Bucket, key: workers.R2Key) -> Option<R2ObjectBody
 pub fn R2Bucket.put(bucket: R2Bucket, key: workers.R2Key, body: Vec<u8>, options: R2BucketPutOptions = R2BucketPutOptions {}) -> R2Metadata needs { Host } fails { CallError } {
     let args = R2PutArgs { binding: bucket.binding.clone(), key: key.as_str(), options: options.clone() }
     call_json<R2Metadata>("r2.put", std.json.encode(args), body)?
+}
+
+pub fn R2Bucket.put_if(bucket: R2Bucket, key: workers.R2Key, body: Vec<u8>, condition: R2Conditional, options: R2BucketPutOptions = R2BucketPutOptions {}) -> Option<R2Metadata> needs { Host } fails { CallError } {
+    let args = R2PutArgs { binding: bucket.binding.clone(), key: key.as_str(), options: options.clone(), only_if: .Some(condition.clone()) }
+    call_json<Option<R2Metadata>>("r2.putIf", std.json.encode(args), body)?
 }
 
 pub fn R2Bucket.delete(bucket: R2Bucket, key: workers.R2Key) needs { Host } fails { CallError } {

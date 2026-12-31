@@ -767,9 +767,14 @@ export async function runR2Call(
       }
       return json({ metadata, body: ctx.streams.add(obj.body), ...(options && { range: actual }) })
     }
+    case 'r2.putIf':
     case 'r2.put': {
       if (!isBucketMethod(bucket.put)) throw new TypeError('Invalid R2 bucket')
-      const head = await bucket.put(key, body, putOptions(args.options))
+      const options = putOptions(args.options)
+      const onlyIf = op === 'r2.putIf' ? conditional(args.only_if) : undefined
+      if (onlyIf && !Object.keys(onlyIf).length) throw new TypeError('Empty R2 condition')
+      const head = await bucket.put(key, body, onlyIf ? { ...options, onlyIf } : options)
+      if (onlyIf && head === null) return json(null)
       return json(objectMetadata(head))
     }
     case 'r2.delete':

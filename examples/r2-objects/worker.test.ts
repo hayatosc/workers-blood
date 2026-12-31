@@ -98,6 +98,27 @@ describe('r2-objects Worker on real Cloudflare R2 (Vitest workerd)', () => {
     expect(await (await env.BUCKET.get('empty'))?.text()).toBe('')
   })
 
+  it('commits conditional bucket writes atomically with their metadata', async () => {
+    const path = '/bucket/conditional'
+    const put = (body: string, headers: Record<string, string>) =>
+      call(path, { method: 'PUT', body, headers: { 'x-author': body, ...headers } })
+    const created = await put('first', { 'if-none-match': '*' })
+    expect(created.status).toBe(200)
+    const tag = created.headers.get('etag')
+    if (!tag) throw new Error('Missing ETag')
+    expect((await put('duplicate', { 'if-none-match': '*' })).status).toBe(412)
+    expect((await put('same', { 'if-none-match': tag })).status).toBe(412)
+    const updated = await put('second', { 'if-match': tag })
+    expect(updated.status).toBe(200)
+    expect(updated.headers.get('etag')).not.toBe(tag)
+    expect((await put('stale', { 'if-match': tag })).status).toBe(412)
+    expect(await (await call(path)).text()).toBe('second')
+    expect(await (await call(`${path}?metadata`)).json()).toMatchObject({
+      http_etag: updated.headers.get('etag'),
+      custom_metadata: { author: 'second' },
+    })
+  })
+
   it('round-trips bucket metadata, MD5, streamed bytes and a delimited listing', async () => {
     const path = '/bucket/notes/a.txt'
     expect((await call(path)).status).toBe(404)

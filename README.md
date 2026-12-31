@@ -49,6 +49,8 @@ The D1 example accepts nonblank titles and integer IDs from 1 to 9,007,199,254,7
 
 The R2 upload example uses a single PUT for bodies up to 5 MiB, including empty files. Larger bodies use two parts. Use `R2Key.from_path` for URL-encoded names and `R2Key.parse` for keys already decoded from JSON. Both `/objects/` and `/bucket/` address the same keys. `GET /objects?prefix=notes%2F` collects every matching key, while `GET /bucket?prefix=notes%2F` returns one page with metadata and a continuation cursor.
 
+Send `If-None-Match: *` to `PUT /bucket/:key` to create an object only if it is absent. For updates, send the returned `ETag` in `If-Match`. A stale tag returns `412` and preserves the existing content and metadata.
+
 The queue producer reports whether a request exceeded the per-message limit (128,000 bytes), the batch limit (256,000 bytes), or the batch count (1–100). For consumer retries, validate a dynamic delay with `workers.QueueDelay.check(seconds)` before calling `msg.retry(delay)`. Integer literals in the 0–43,200 range still work directly.
 
 **Running on `workerd` does not mean every binding connects to a Cloudflare account.** The tests inject doubles for `TEST_AI`, `INDEX`, `ANALYTICS_SQL` and the external `GREETER` service. The AI example uses test model and gateway IDs. Configure real bindings and replace those IDs before using these routes against live services. For local RPC, try `/loopback` in `http-api`; it uses the exported `Greeter` without a remote service. The [network tests](js/network.test.ts) start local HTTP, TCP and TLS peers.
