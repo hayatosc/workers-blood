@@ -9,13 +9,17 @@ pub enum FetchError {
     HostFailure { code: i32 }
 }
 
+fn parse_fetch_url(url: str) -> std.url.Url fails { FetchError }
+    ensures { parsed => !parsed.host.is_empty() && parsed.userinfo.is_empty() && (parsed.scheme == "http" || parsed.scheme == "https") } {
+    let parsed = std.url.parse(url) catch { _ => fail .InvalidUrl { url: url.clone() } }
+    if (parsed.scheme != "http" && parsed.scheme != "https") || parsed.host.is_empty() || !parsed.userinfo.is_empty() {
+        fail .InvalidUrl { url: url.clone() }
+    }
+    parsed
+}
+
 pub fn validate_fetch_url(url: str) fails { FetchError } {
-    if !url.starts_with("http://") && !url.starts_with("https://") {
-        fail .InvalidUrl { url: url.clone() }
-    }
-    if url.len() <= 8 {
-        fail .InvalidUrl { url: url.clone() }
-    }
+    let _ = parse_fetch_url(url)?
 }
 
 pub service Fetcher {
@@ -23,30 +27,13 @@ pub service Fetcher {
 }
 
 pub fn fetch_get(url: str) -> Response needs { Fetcher } fails { FetchError } {
-    validate_fetch_url(url)?
-    let req = Request {
-        method: .Get,
-        url: url.clone(),
-        path: "/",
-        query: "",
-        headers: Headers.new(),
-        body: [],
-    }
-    Fetcher.fetch(req)?
+    Fetcher.fetch(Request.new(.Get, url)?)?
 }
 
 pub fn fetch_post(url: str, body: Vec<u8>, content_type: str) -> Response needs { Fetcher } fails { FetchError } {
-    validate_fetch_url(url)?
-    let headers = Headers.new()
-    headers.set("content-type", content_type)
-    let req = Request {
-        method: .Post,
-        url: url.clone(),
-        path: "/",
-        query: "",
-        headers,
-        body: body.clone(),
-    }
+    let req = Request.new(.Post, url)?
+    req.headers.try_set("content-type", content_type) catch { _ => fail .BadWire { reason: "invalid content-type" } }
+    req.body = body.clone()
     Fetcher.fetch(req)?
 }
 

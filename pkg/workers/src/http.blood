@@ -239,10 +239,7 @@ pub struct Request {
 }
 
 pub fn Request.new(method: Method, url: str) -> Request fails { FetchError } {
-    let parsed = std.url.parse(url) catch { _ => fail .InvalidUrl { url: url.clone() } }
-    if (parsed.scheme != "http" && parsed.scheme != "https") || parsed.host.is_empty() || !parsed.userinfo.is_empty() {
-        fail .InvalidUrl { url: url.clone() }
-    }
+    let parsed = parse_fetch_url(url)?
     let query = match parsed.query { .Some(q) if !q.is_empty() => "?$q", _ => "" }
     Request { method: method.clone(), url: parsed.text, path: parsed.path, query, headers: Headers.new(), body: [] }
 }
