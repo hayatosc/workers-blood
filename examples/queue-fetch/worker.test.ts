@@ -148,6 +148,18 @@ describe('queue-fetch Worker on real workerd (Vitest)', () => {
     }
   })
 
+  it('rejects oversized single and aggregate payloads before submitting to the platform', async () => {
+    const single = new Request('https://app/enqueue', { method: 'POST', body: 'a'.repeat(128001) })
+    expect((await worker.fetch(single, {})).status).toBe(400)
+    const request = new Request('https://app/enqueue/batch', {
+      method: 'POST',
+      body: 'a'.repeat(90000),
+    })
+    const response = await worker.fetch(request, env)
+    expect(response.status).toBe(400)
+    expect(await response.text()).toContain('message too large')
+  })
+
   it('enqueues messages through the Queue producer binding', async () => {
     const captured: Array<{
       body: Uint8Array

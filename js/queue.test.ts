@@ -238,6 +238,26 @@ describe('runQueueCall', () => {
     expect(sendBatch).not.toHaveBeenCalled()
   })
 
+  it('checks the native sendBatch item limit before submitting', async () => {
+    const sendBatch = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+    const ctx = new Invocation({ JOBS: { sendBatch } })
+    const send = (n: number) =>
+      runQueueCall(
+        'queue.sendBatch',
+        {
+          binding: 'JOBS',
+          messages: Array.from({ length: n }, () => ({ content_type: 'text', size: 0 })),
+        },
+        empty,
+        ctx,
+      )
+    await expect(send(0)).rejects.toThrow('invalid queue batch size')
+    await expect(send(101)).rejects.toThrow('invalid queue batch size')
+    expect(sendBatch).not.toHaveBeenCalled()
+    await send(100)
+    expect(sendBatch).toHaveBeenCalledOnce()
+  })
+
   it('records an implicit choice once without issuing any native disposition', async () => {
     const ctx = new Invocation({})
     const ack = vi.fn<() => void>()

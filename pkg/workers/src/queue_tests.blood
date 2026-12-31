@@ -164,6 +164,8 @@ test "Queue validation enforces Cloudflare delay and size limits" {
     assert QueueDelay.check(0u64).is_some()
     assert QueueDelay.check(QUEUE_MAX_DELAY_SEC).is_some()
     assert QueueDelay.check(QUEUE_MAX_DELAY_SEC + 1u64).is_none()
+    assert QUEUE_MESSAGE_MAX_BYTES == 128000u64
+    assert QUEUE_BATCH_MAX_BYTES == 256000u64
     assert (try validate_queue_message_len(0u64)).is_ok()
     assert (try validate_queue_message_len(QUEUE_MESSAGE_MAX_BYTES)).is_ok()
     assert (try validate_queue_message_len(QUEUE_MESSAGE_MAX_BYTES + 1u64)).is_err()

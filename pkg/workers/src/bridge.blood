@@ -1359,8 +1359,8 @@ function sendBody(contentType, bytes, ctx) {
   }
 }
 function sendRequests(items, body, ctx) {
-  if (!Array.isArray(items))
-    throw new Error("invalid queue messages");
+  if (!Array.isArray(items) || items.length === 0 || items.length > 100)
+    throw new Error("invalid queue batch size");
   let offset = 0;
   const requests = items.map((item) => {
     if (!isRecord(item))

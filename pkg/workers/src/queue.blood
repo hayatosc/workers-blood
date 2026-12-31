@@ -8,8 +8,8 @@ namespace workers
 /// Maximum message delay enforced by Cloudflare Queues (12 hours).
 pub const QUEUE_MAX_DELAY_SEC: u64 = 43200u64
 
-/// Maximum single message payload size enforced by Cloudflare Queues (128 KiB).
-pub const QUEUE_MESSAGE_MAX_BYTES: u64 = 128u64 * 1024u64
+pub const QUEUE_MESSAGE_MAX_BYTES: u64 = 128000u64
+pub const QUEUE_BATCH_MAX_BYTES: u64 = 256000u64
 
 pub type QueueDelay = u64 where self <= 43200u64
 

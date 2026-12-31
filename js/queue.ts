@@ -288,7 +288,8 @@ function sendBody(contentType: unknown, bytes: Uint8Array, ctx: Invocation): unk
 // Metadata describes consecutive byte slices. Validate every item before sending
 // once, and use Cloudflare's flat MessageSendRequest options (not nested options).
 function sendRequests(items: unknown, body: Uint8Array, ctx: Invocation) {
-  if (!Array.isArray(items)) throw new Error('invalid queue messages')
+  if (!Array.isArray(items) || items.length === 0 || items.length > 100)
+    throw new Error('invalid queue batch size')
   let offset = 0
   const requests = items.map((item: unknown) => {
     if (!isRecord(item)) throw new Error('invalid queue message')

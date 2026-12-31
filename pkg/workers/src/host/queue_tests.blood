@@ -15,6 +15,16 @@ test "QueueSendRequest frames mixed payloads and preserves explicit zero versus 
     assert std.text.from_utf8(bytes.slice(4, bytes.len()))? == r#"true{"id":7}"#
 }
 
+test "Queue batch validation counts encoded bytes but not invocation handles" {
+    let payload = QueueSendRequest.bytes(Vec.filled<u8>(128000, 0u8))
+    let body = std.bytes.Bytes.new()
+    let reference = QueueSendRequest.v8(JsValue { id: 1u32 })
+    let _ = encode_queue_requests("JOBS", [payload.clone(), payload.clone(), reference], .None, mut body)?
+    let oversized = std.bytes.Bytes.new()
+    let result = try encode_queue_requests("JOBS", [payload.clone(), payload, QueueSendRequest.text("a")], .None, mut oversized)
+    assert result.is_err()
+}
+
 test "QueueSendRequest rejects oversized items before submitting a batch" {
     let messages: Vec<QueueSendRequest> = [
         QueueSendRequest.text("ok"),

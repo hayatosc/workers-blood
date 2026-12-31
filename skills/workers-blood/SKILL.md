@@ -26,7 +26,7 @@ Keep business logic using `*.Memory` layers so native `blood test` runs without 
 
 - **Outbound HTTP**: declare `needs { workers.Fetcher }` and call `workers.fetch_get(url)` / `workers.fetch_post(url, body, content_type)` / `workers.Fetcher.fetch(req)`. Test with `workers.Fetcher.Memory(routes)`.
 - **Background work**: declare `needs { workers.ExecutionContext }` and call `workers.ExecutionContext.wait_until(.KvPut { .. } | .KvDelete { .. } | .Fetch { .. })`. Declarative tasks run as native `ctx.waitUntil(...)` promises without pinning the Wasm instance. Test with `workers.ExecutionContext.Memory(log)` and `workers.run_background_tasks(pending)`.
-- **Queue producer**: declare `needs { workers.Queue }` and call `workers.Queue.send(binding, body, delay)`. Enforces `QueueDelay` (`<= 43200s`) and `128 KiB` payload limit.
+- **Queue producer**: declare `needs { workers.Queue }` and call `workers.Queue.send(binding, body, delay)`. Enforces `QueueDelay` (`<= 43200s`) and `128,000 bytes` payload limit.
 - **Queue consumer**: write `fn handle_queue(queue: str, move msg: workers.QueueMessage<Vec<u8>>) -> workers.QueueDisposition`. Because `QueueMessage` is `linear`, forgetting `.ack(move msg)` or `.retry(move msg, delay_sec)` is a compile error. Export `@export("wb_handle_queue")` calling `workers.host.dispatch_queue(batch_bytes, handle_queue)`.
 
 ## R2 & Linear Multipart Uploads
@@ -75,7 +75,7 @@ Consumers can emit `dist/worker.mjs` from their own build/tooling `main()` (`std
 - `workers.StatusCode`: `u16 where self >= 100u16 && self <= 599u16`
 - `workers.KvTtl`: `u64 where self >= 60u64` (Cloudflare minimum TTL)
 - `workers.KvKey`: `KvKey.parse(s)` enforces `1..=512` bytes and rejects `"."` / `".."`
-- `workers.QueueDelay`: `u64 where self <= 43200u64` (`validate_queue_message_len` enforces `<= 128 KiB`)
+- `workers.QueueDelay`: `u64 where self <= 43200u64` (`validate_queue_message_len` enforces `<= 128,000 bytes`)
 - `workers.QueueMessage<T>`: `linear struct` requiring `.ack(move msg)`, `.retry(move msg, delay_sec)`, or `.implicit(move msg)` with `workers.host.dispatch_queue_optional`
 - `workers.R2Key`: `R2Key.parse(s)` enforces `1..=1024` bytes (`validate_part_number` enforces `1..=10000`)
 - `workers.R2Multipart`: `linear struct` requiring `.complete(move mp, parts)` or `.abort(move mp)`

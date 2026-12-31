@@ -13,7 +13,7 @@ Cloudflare Workers library and JSPI Wasm runtime bridge for the [Blood](https://
 - **Refinement & Linear Types**:
   - `workers.StatusCode` (`100..=599`)
   - `workers.KvTtl` (`>= 60` seconds per Cloudflare KV limits), `workers.KvKey` (`1..=512` bytes, rejects `"."` and `".."`)
-  - `workers.QueueDelay` (`<= 43200` seconds), `validate_queue_message_len` (`<= 128 KiB`)
+  - `workers.QueueDelay` (`<= 43200` seconds), `validate_queue_message_len` (`<= 128,000 bytes`)
   - `workers.QueueMessage<T>` (`linear`: forgetting to call `.ack()`, `.retry()`, or `.implicit()` fails compilation with `linear_not_consumed`)
   - `workers.R2Key` (`1..=1024` bytes), `validate_part_number` (`1..=10000`)
   - `workers.R2Multipart` (`linear`: forgetting to call `.complete()` or `.abort()` fails compilation with `linear_not_consumed`)
