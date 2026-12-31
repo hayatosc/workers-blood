@@ -302,6 +302,48 @@ describe('R2Bucket host calls', () => {
     )
   })
 
+  it('releases invalid read results without registering their streams', async () => {
+    const { bucket, call, ctx } = fixture()
+    const cancel = vi.fn<() => void>()
+    const body = () => new ReadableStream<Uint8Array>({ cancel })
+    bucket.get
+      .mockResolvedValueOnce({ ...object, size: -1, body: body() })
+      .mockResolvedValueOnce({ ...object, range: { offset: 4, length: 2 }, body: body() })
+      .mockResolvedValueOnce({ ...object, body: body() })
+    await expect(call('r2.get')).rejects.toThrow('Invalid R2 object')
+    await expect(call('r2.get', { range: { suffix: 2 } })).rejects.toThrow(
+      'Invalid R2 returned range',
+    )
+    expect(await call('r2.get', { range: { header: 'bytes=5-' } })).toEqual(json('invalid_range'))
+    expect(cancel).toHaveBeenCalledTimes(3)
+    expect(() => ctx.streams.take(1)).toThrow('Unknown stream')
+  })
+
+  it('preserves an unsatisfied range when canceling an unused body fails', async () => {
+    const { bucket, call } = fixture()
+    const cancel = vi.fn<() => Promise<void>>().mockRejectedValue(new Error('already disconnected'))
+    bucket.get.mockResolvedValueOnce({ ...object, body: new ReadableStream({ cancel }) })
+    expect(await call('r2.get', { range: { header: 'bytes=5-10' } })).toEqual(json('invalid_range'))
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
+  it('leaves a locked response with its existing reader', async () => {
+    const { bucket, call, ctx } = fixture()
+    const bytes = Uint8Array.of(1, 2, 3, 4, 5)
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes)
+        controller.close()
+      },
+    })
+    const reader = body.getReader()
+    bucket.get.mockResolvedValueOnce({ ...object, body })
+    await expect(call('r2.get')).rejects.toThrow('Invalid R2 body')
+    expect(() => ctx.streams.take(1)).toThrow('Unknown stream')
+    expect(await reader.read()).toEqual({ value: bytes, done: false })
+    reader.releaseLock()
+  })
+
   it('only registers streams for bodyful conditional hits', async () => {
     const { bucket, call, ctx } = fixture()
     const options = { only_if: { etag_does_not_match: 'abc' } }

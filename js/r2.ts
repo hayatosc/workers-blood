@@ -794,16 +794,21 @@ export async function runR2Call(
         throw error
       }
       if (obj === null) return json(null)
-      const metadata = objectMetadata(obj)
       if (onlyIf && isRecord(obj) && obj.body === undefined)
-        return json({ metadata, body: null, range: null })
-      if (!isObjectBody(obj)) throw new TypeError('Invalid R2 body')
-      const actual = returnedRange(obj.range, metadata.size)
-      if (range instanceof Headers && unsatisfiedRangeHeader(range, metadata.size)) {
-        await obj.body.cancel()
-        return json('invalid_range')
+        return json({ metadata: objectMetadata(obj), body: null, range: null })
+      if (!isObjectBody(obj) || obj.body.locked) throw new TypeError('Invalid R2 body')
+      let stream: { id: number } | undefined
+      try {
+        const metadata = objectMetadata(obj)
+        const actual = returnedRange(obj.range, metadata.size)
+        if (range instanceof Headers && unsatisfiedRangeHeader(range, metadata.size)) {
+          return json('invalid_range')
+        }
+        stream = ctx.streams.add(obj.body)
+        return json({ metadata, body: stream, ...(options && { range: actual }) })
+      } finally {
+        if (!stream) await obj.body.cancel().catch(() => undefined)
       }
-      return json({ metadata, body: ctx.streams.add(obj.body), ...(options && { range: actual }) })
     }
     case 'r2.delete':
       if (!isBucketMethod(bucket.delete)) throw new TypeError('Invalid R2 bucket')
