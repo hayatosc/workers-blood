@@ -1,5 +1,23 @@
 namespace workers.host
 
+test "R2 listing limits survive JSON exactly in the supported range" (seed: u64) {
+    verify.property(seed: seed ^ 608u64, trials: 100) { mut t =>
+        let n = match t.pick(5) {
+            0 => 0u32,
+            1 => 1u32,
+            2 => 1000u32,
+            3 => 1001u32,
+            _ => t.uint_span(0, 2000).to_u32(),
+        }
+        let options = R2ListOptions { limit: .Some(n), cursor: .Some(t.utf8(48)) }
+        let result = try r2_list_args("B", options)
+        if n == 0u32 || n > 1000u32 { return result is .Err(.Failed) }
+        let .Ok(args) = result else { return false }
+        let .Ok(decoded) = (try std.json.decode<R2ListArgs>(std.json.encode(args))) else { return false }
+        decoded.options == options && decoded.binding == "B"
+    }
+}
+
 test "R2Bucket.delete_many preserves validated keys and enforces the 1000-key boundary" {
     let keys: Vec<workers.R2Key> = []
     for i in 0..1000 { keys.push(workers.R2Key.parse("objects/$i")?) }

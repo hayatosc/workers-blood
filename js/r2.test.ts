@@ -385,6 +385,19 @@ describe('R2Bucket host calls', () => {
     },
   )
 
+  it.each([0, -1, 1.5, 1001])('rejects list limit %s before calling R2', async (limit) => {
+    const { bucket, call } = fixture()
+    await expect(call('r2.list', { limit })).rejects.toThrow('Invalid R2 list limit')
+    expect(bucket.list).not.toHaveBeenCalled()
+  })
+
+  it.each([1, 1000])('forwards the R2 list boundary %s', async (limit) => {
+    const { bucket, call } = fixture()
+    bucket.list.mockResolvedValueOnce({ objects: [], truncated: false, delimitedPrefixes: [] })
+    await call('r2.list', { limit })
+    expect(bucket.list).toHaveBeenCalledWith(expect.objectContaining({ limit }))
+  })
+
   it('allows an empty truncated page with a fresh cursor', async () => {
     const { bucket, call } = fixture()
     bucket.list.mockResolvedValueOnce({

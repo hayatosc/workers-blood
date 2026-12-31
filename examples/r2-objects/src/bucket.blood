@@ -39,11 +39,19 @@ fn bucket_request(req: workers.Request) -> workers.Response needs { workers.host
             return workers.Response.no_content()
         }
         if req.method != .Get { return workers.Response.method_not_allowed() }
-        let page = bucket.list(workers.host.R2ListOptions {
+        let options = workers.host.R2ListOptions {
             prefix: req.query_param_decoded("prefix")?,
             delimiter: req.query_param_decoded("delimiter")?,
             cursor: req.query_param_decoded("cursor")?,
-        })?
+        }
+        if req.query_param_decoded("limit")? is .Some(raw) {
+            let n = std.num.parse_u32(raw) catch {
+                std.Malformed { .. } | std.Overflow { .. } => return workers.Response.bad_request("invalid limit")
+            }
+            let .Some(limit) = workers.host.R2ListLimit.check(n) else { return workers.Response.bad_request("invalid limit") }
+            options.limit = .Some(limit)
+        }
+        let page = bucket.list(options)?
         return workers.Response.json(workers.status_ok(), page)
     }
     let key = workers.R2Key.from_path(req.path[8..req.path.len()].clone()) catch { e => return r2_err_response(e) }

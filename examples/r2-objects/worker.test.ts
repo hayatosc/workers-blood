@@ -81,6 +81,44 @@ describe('r2-objects Worker on real Cloudflare R2 (Vitest workerd)', () => {
     expect((await call(`/objects/${path}`)).status).toBe(404)
   })
 
+  it('follows a bounded listing through the opaque continuation cursor', async () => {
+    const prefix = 'pages/'
+    const keys = ['a', 'b', 'c'].map((name) => prefix + name)
+    const saved = await Promise.all(
+      keys.map((key) => call(`/bucket/${encodeURIComponent(key)}`, { method: 'PUT', body: key })),
+    )
+    expect(saved.map(({ status }) => status)).toEqual([200, 200, 200])
+    const list = async (cursor?: string): Promise<unknown> => {
+      const query = new URLSearchParams({ prefix, limit: '2' })
+      if (cursor) query.set('cursor', cursor)
+      const response = await call(`/bucket?${query}`)
+      expect(response.status).toBe(200)
+      return response.json()
+    }
+    const first = await list()
+    expect(first).toMatchObject({
+      objects: [{ key: 'pages/a' }, { key: 'pages/b' }],
+      truncated: true,
+    })
+    if (
+      !first ||
+      typeof first !== 'object' ||
+      !('cursor' in first) ||
+      typeof first.cursor !== 'string'
+    ) {
+      throw new Error('missing R2 cursor')
+    }
+    const last = await list(first.cursor)
+    expect(last).toMatchObject({ objects: [{ key: 'pages/c' }], truncated: false })
+  })
+
+  it.each(['0', '1001', '4294967296', '-1', '1.5', ''])(
+    'rejects invalid listing limit %s',
+    async (limit) => {
+      expect((await call(`/bucket?limit=${limit}`)).status).toBe(400)
+    },
+  )
+
   it('rejects invalid encoded paths and listing fields rather than using raw names', async () => {
     expect((await call('/bucket/%FF', { method: 'PUT', body: 'text' })).status).toBe(400)
     expect((await call('/objects/%zz', { method: 'DELETE' })).status).toBe(400)

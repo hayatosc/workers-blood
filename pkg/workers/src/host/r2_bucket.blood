@@ -42,6 +42,8 @@ pub fn R2ObjectBody.body_used(obj: R2ObjectBody) -> bool needs { Host } fails { 
     obj.body.used()?
 }
 
+pub type R2ListLimit = u32 where self >= 1u32 && self <= 1000u32
+
 @derive(std.Json, Eq)
 pub struct R2ListOptions {
     pub prefix: Option<str> = .None
@@ -142,8 +144,15 @@ pub fn R2Bucket.delete_many(bucket: R2Bucket, keys: [workers.R2Key]) needs { Hos
     let _ = call("r2.deleteMany", std.json.encode(args), [])?
 }
 
+fn r2_list_args(binding: str, options: R2ListOptions) -> R2ListArgs fails { CallError } {
+    if options.limit is .Some(n) {
+        if R2ListLimit.check(n).is_none() { fail .Failed }
+    }
+    R2ListArgs { binding: binding.clone(), options: options.clone() }
+}
+
 pub fn R2Bucket.list(bucket: R2Bucket, options: R2ListOptions = R2ListOptions {}) -> R2Objects needs { Host } fails { CallError } {
-    let args = R2ListArgs { binding: bucket.binding.clone(), options: options.clone() }
+    let args = r2_list_args(bucket.binding, options)?
     call_json<R2Objects>("r2.list", std.json.encode(args), [])?
 }
 
