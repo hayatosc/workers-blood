@@ -19,14 +19,21 @@ pub fn handle_fetch(req: workers.Request) -> workers.Response needs { workers.Kv
         return workers.Response.ok_text("ok")
     }
 
-    if req.method == .Get && req.path == "/proxy" {
+    if (req.method == .Get || req.method == .Head) && req.path == "/proxy" {
         let url = match req.query_param("url") {
             .Some(u) => u,
             .None => return workers.Response.bad_request("missing url query param"),
         }
         return try {
-            workers.fetch_get(url)?
+            let upstream = workers.Request.new(req.method, url)?.with_body(std.bytes.of_str(req.query_param("body").unwrap_or("")))
+            if req.query_param("background") == .Some("1") {
+                workers.ExecutionContext.wait_until(.Fetch { request: upstream })?
+                workers.Response.text(status_accepted(), "queued")
+            } else {
+                workers.Fetcher.fetch(upstream)?
+            }
         } catch {
+            workers.CtxError.InvalidTask { reason } => workers.Response.bad_request(reason),
             workers.FetchError.InvalidUrl { url: bad } => workers.Response.bad_request("invalid url: $bad"),
             workers.FetchError.NetworkError { message } => workers.Response.text(status_bad_gateway(), "upstream error: $message"),
             workers.FetchError.BadWire { reason } => workers.Response.text(status_bad_gateway(), "bad upstream wire: $reason"),
@@ -70,8 +77,11 @@ pub fn handle_fetch(req: workers.Request) -> workers.Response needs { workers.Kv
     workers.Response.not_found("not found")
 }
 
-/// Linear queue consumer: every `QueueMessage<Vec<u8>>` must be explicitly acked or retried.
 pub fn handle_queue(_queue: str, move msg: workers.QueueMessage<Vec<u8>>) -> workers.QueueDisposition needs { workers.Kv } {
+    process_message(move msg) catch { _ => .Retried { delay_sec: 10u64 } }
+}
+
+pub fn process_message(move msg: workers.QueueMessage<Vec<u8>>) -> workers.QueueDisposition needs { workers.Kv } fails { workers.KvError } {
     let text = match (try std.text.from_utf8_slice(msg.body.view_of())) {
         .Ok(s) => s,
         .Err(_) => return workers.QueueMessage.ack(move msg),
@@ -81,11 +91,8 @@ pub fn handle_queue(_queue: str, move msg: workers.QueueMessage<Vec<u8>>) -> wor
     }
     let key_str = "q:"
     key_str.push(msg.id)
-    match (try workers.KvKey.parse(key_str)) {
-        .Ok(k) => {
-            let _ = try workers.Kv.put("KV", k, msg.body.clone(), .None)
-        }
-        .Err(_) => (),
-    }
-    workers.QueueMessage.ack(move msg)
+    let value = msg.body.clone()
+    let disposition = msg.ack()
+    workers.Kv.put("KV", workers.KvKey.parse(key_str)?, value, .None)?
+    disposition
 }

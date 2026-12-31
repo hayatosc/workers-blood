@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
-import { describe, expect, it } from 'vitest'
+import { Invocation, json, MissingBinding } from './invocation.ts'
+import { describe, expect, it, vi } from 'vitest'
 import {
   QUEUE_ABI_KIND_BATCH,
   QUEUE_ABI_KIND_RESULTS,
@@ -10,6 +11,7 @@ import {
   decodeQueueBatchForTest,
   decodeQueueResults,
   encodeQueueBatch,
+  runQueueCall,
 } from './queue.ts'
 import { decodeRequest, encodeRequest, encodeResponse, decodeResponse } from './abi.ts'
 
@@ -102,5 +104,197 @@ describe('WKQ1 queue wire protocol', () => {
     expect(decodedResp.status).toBe(201)
     expect(decodedResp.headers.get('x-upstream')).toBe('yes')
     expect(await decodedResp.text()).toBe('pong')
+  })
+})
+
+describe('runQueueCall', () => {
+  const empty = new Uint8Array()
+  const encoder = new TextEncoder()
+
+  it('sends typed singles without stringifying JSON or copying V8 objects', async () => {
+    const send = vi
+      .fn<(value: unknown, options: unknown) => Promise<void>>()
+      .mockResolvedValue(undefined)
+    const ctx = new Invocation({ JOBS: { send } })
+    const original = new Map([['counter', 3n]])
+    const data = [
+      ['text', encoder.encode('\ufeffこんにちは'), '\ufeffこんにちは'],
+      ['bytes', new Uint8Array([255, 0]), new Uint8Array([255, 0])],
+      ['json', json({ flag: false }), { flag: false }],
+      ['v8', json(ctx.save(original)), original],
+    ] as const
+    await Promise.all(
+      data.map(async ([contentType, body, expected]) => {
+        const messages = [{ content_type: contentType, size: body.length, delay_sec: 4 }]
+        await runQueueCall('queue.send', { binding: 'JOBS', messages }, body, ctx)
+        expect(send).toHaveBeenCalledWith(expected, { contentType, delaySeconds: 4 })
+      }),
+    )
+    expect(send.mock.calls[3][0]).toBe(original)
+  })
+
+  it('sends one mixed batch with item overrides, including zero and inherited delay', async () => {
+    const sendBatch = vi.fn<(messages: unknown[], options: unknown) => Promise<void>>()
+    const ctx = new Invocation({ JOBS: { sendBatch } })
+    const messages = [
+      { content_type: 'text', size: 2, delay_sec: null },
+      { content_type: 'bytes', size: 2, delay_sec: 0 },
+      { content_type: 'json', size: 4, delay_sec: 5 },
+    ]
+    const body = new Uint8Array([...encoder.encode('é'), 0, 255, ...json(null)])
+    await runQueueCall('queue.sendBatch', { binding: 'JOBS', messages, delay_sec: 9 }, body, ctx)
+    expect(sendBatch).toHaveBeenCalledExactlyOnceWith(
+      [
+        { body: 'é', contentType: 'text' },
+        { body: new Uint8Array([0, 255]), contentType: 'bytes', delaySeconds: 0 },
+        { body: null, contentType: 'json', delaySeconds: 5 },
+      ],
+      { delaySeconds: 9 },
+    )
+  })
+
+  it('rejects invalid calls before submitting partial batches and propagates send failures', async () => {
+    const sendBatch = vi
+      .fn<(messages: unknown[], options: unknown) => Promise<void>>()
+      .mockRejectedValue(new Error('send rejected'))
+    const ctx = new Invocation({ JOBS: { sendBatch } })
+    const item = { content_type: 'text', size: 0 }
+    await expect(runQueueCall('queue.send', { binding: 'missing' }, empty, ctx)).rejects.toThrow(
+      MissingBinding,
+    )
+    await Promise.all(
+      [{ size: 1 }, { delay_sec: 43201 }, { content_type: 'other' }, { content_type: 'json' }].map(
+        async (invalid) => {
+          const messages = [item, { ...item, ...invalid }]
+          await expect(
+            runQueueCall('queue.sendBatch', { binding: 'JOBS', messages }, empty, ctx),
+          ).rejects.toThrow(/queue|JSON/iu)
+        },
+      ),
+    )
+    expect(sendBatch).not.toHaveBeenCalled()
+    await expect(
+      runQueueCall('queue.sendBatch', { binding: 'JOBS', messages: [item] }, empty, ctx),
+    ).rejects.toThrow('send rejected')
+  })
+
+  it('checks original types, not the WKQ1 projection, and preserves byte view offsets', async () => {
+    const ctx = new Invocation({})
+    const bodies = [
+      'hello',
+      new Uint8ClampedArray([88, 0, 255, 99]).subarray(1, 3),
+      { task: 'hello' },
+      new Uint8Array([255]).buffer,
+    ]
+    ctx.batch = {
+      messages: bodies.map((body, i) => ({
+        id: String(i),
+        body,
+        ack: vi.fn<() => void>(),
+        retry: vi.fn<() => void>(),
+      })),
+    }
+    const get = (op: string, id: string) => runQueueCall(op, { id }, empty, ctx)
+    expect(await get('queue.stringBody', '0')).toEqual(json('hello'))
+    expect(await get('queue.bytesBody', '1')).toEqual(Uint8Array.of(0, 255))
+    expect(await get('queue.jsonBody', '2')).toEqual(json(bodies[2]))
+    expect(await get('queue.bytesBody', '3')).toEqual(Uint8Array.of(255))
+    await expect(get('queue.stringBody', '1')).rejects.toThrow('not a string')
+    await expect(get('queue.bytesBody', '0')).rejects.toThrow('not bytes')
+    await expect(get('queue.v8Body', 'missing')).rejects.toThrow('unknown queue message')
+  })
+
+  it('keeps cycles out of WKQ1 only for opt-in consumers and scopes references to one invocation', async () => {
+    const body: unknown[] = []
+    body.push(body)
+    const ctx = new Invocation({})
+    ctx.batch = {
+      messages: [
+        { id: 'cycle', body, attempts: 4, ack: vi.fn<() => void>(), retry: vi.fn<() => void>() },
+      ],
+    }
+    expect(() => encodeQueueBatch(ctx.batch ?? {})).toThrow(TypeError)
+    const decoded = decodeQueueBatchForTest(encodeQueueBatch(ctx.batch, true))
+    expect(decoded.messages[0]).toEqual({ id: 'cycle', attempts: 4, timestampMs: 0, body: empty })
+    const ref = await runQueueCall('queue.v8Body', { id: 'cycle' }, empty, ctx)
+    expect(ref).toEqual(json({ id: 1 }))
+    expect(ctx.value(1)).toBe(body)
+    const other = new Invocation({ JOBS: { send: vi.fn<() => void>() } })
+    const messages = [{ content_type: 'v8', size: ref.length }]
+    await expect(
+      runQueueCall('queue.send', { binding: 'JOBS', messages }, ref, other),
+    ).rejects.toThrow('Unknown value')
+  })
+
+  it('checks producer bindings without sending', async () => {
+    const send = vi.fn<() => void>()
+    const sendBatch = vi.fn<() => void>()
+    const ctx = new Invocation({ JOBS: { send, sendBatch }, BAD: { send } })
+    expect(await runQueueCall('queue.open', { binding: 'JOBS' }, empty, ctx)).toEqual(json(true))
+    await expect(runQueueCall('queue.open', { binding: 'BAD' }, empty, ctx)).rejects.toThrow(
+      'invalid queue binding',
+    )
+    expect(send).not.toHaveBeenCalled()
+    expect(sendBatch).not.toHaveBeenCalled()
+  })
+
+  it('records an implicit choice once without issuing any native disposition', async () => {
+    const ctx = new Invocation({})
+    const ack = vi.fn<() => void>()
+    const retry = vi.fn<() => void>()
+    ctx.batch = { messages: [{ id: 'deferred', ack, retry }] }
+    const args = { id: 'deferred' }
+    await runQueueCall('queue.implicit', args, empty, ctx)
+    expect(ctx.disposed).toEqual(new Set(['deferred']))
+    await expect(runQueueCall('queue.implicit', args, empty, ctx)).rejects.toThrow(
+      'already handled',
+    )
+    await expect(runQueueCall('queue.dispose', args, empty, ctx)).rejects.toThrow('already handled')
+    expect(ack).not.toHaveBeenCalled()
+    expect(retry).not.toHaveBeenCalled()
+  })
+
+  const actions = ['queue.ackAll', 'queue.retryAll']
+  it.each(actions.flatMap((first) => actions.map((second) => [first, second])))(
+    '%s then %s commits only the first batch disposition',
+    async (first, second) => {
+      const ctx = new Invocation({})
+      const calls: string[] = []
+      ctx.batch = {
+        messages: [],
+        ackAll: () => calls.push('queue.ackAll'),
+        retryAll: () => calls.push('queue.retryAll'),
+      }
+      const finish = (op: string) => runQueueCall(op, {}, empty, ctx)
+      await finish(first)
+      await expect(finish(second)).rejects.toThrow('already handled')
+      expect(calls).toEqual([first])
+      expect(ctx.queueHandled).toBe(true)
+    },
+  )
+
+  it('reserves the disposition during native calls, permitting retry only on failure', async () => {
+    const ctx = new Invocation({})
+    const ack = () => runQueueCall('queue.ackAll', {}, empty, ctx)
+    await expect(ack()).rejects.toThrow('no active queue')
+    const retryAll = vi.fn<(options?: { delaySeconds?: number }) => void>()
+    let nested: Promise<Uint8Array> | undefined
+    ctx.batch = {
+      messages: [],
+      retryAll,
+      ackAll() {
+        nested = runQueueCall('queue.retryAll', {}, empty, ctx)
+        throw new Error('native failure')
+      },
+    }
+    await expect(ack()).rejects.toThrow('native failure')
+    await expect(nested).rejects.toThrow('already handled')
+    await expect(runQueueCall('queue.retryAll', { delay_sec: -1 }, empty, ctx)).rejects.toThrow(
+      'invalid queue delay',
+    )
+    expect(ctx.queueHandled).toBe(false)
+    await runQueueCall('queue.retryAll', {}, empty, ctx)
+    expect(ctx.queueHandled).toBe(true)
+    expect(retryAll).toHaveBeenCalledExactlyOnceWith(undefined)
   })
 })

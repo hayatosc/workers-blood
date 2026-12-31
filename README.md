@@ -14,7 +14,7 @@ Cloudflare Workers library and JSPI Wasm runtime bridge for the [Blood](https://
   - `workers.StatusCode` (`100..=599`)
   - `workers.KvTtl` (`>= 60` seconds per Cloudflare KV limits), `workers.KvKey` (`1..=512` bytes, rejects `"."` and `".."`)
   - `workers.QueueDelay` (`<= 43200` seconds), `validate_queue_message_len` (`<= 128 KiB`)
-  - `workers.QueueMessage<T>` (`linear`: forgetting to call `.ack()` or `.retry()` fails compilation with `linear_not_consumed`)
+  - `workers.QueueMessage<T>` (`linear`: forgetting to call `.ack()`, `.retry()`, or `.implicit()` fails compilation with `linear_not_consumed`)
   - `workers.R2Key` (`1..=1024` bytes), `validate_part_number` (`1..=10000`)
   - `workers.R2Multipart` (`linear`: forgetting to call `.complete()` or `.abort()` fails compilation with `linear_not_consumed`)
 - **HashDoS-safe Headers**: `workers.Headers` uses `std.SecureMap` (SipHash-1-3). Callers handling untrusted input can supply a CSPRNG key via `Headers.new_with_key`.

@@ -1,7 +1,7 @@
-/// Linear Queue message type enforcing explicit ack/retry disposition at compile time,
+/// Linear Queue message type enforcing a disposition choice at compile time,
 /// plus a `Queue` producer service and `Queue.Memory` test layer.
 ///
-/// Because `QueueMessage<T>` is `linear`, any handler that forgets to call `ack` or `retry`
+/// Because `QueueMessage<T>` is `linear`, any handler that forgets to call `ack`, `retry`, or `implicit`
 /// (or drops the message on an error path) is rejected with `linear_not_consumed`.
 namespace workers
 
@@ -52,6 +52,11 @@ pub fn QueueMessage.with_meta<T>(id: str, timestamp_ms: u64, attempts: u32, move
 pub fn QueueMessage.ack<T>(move msg: QueueMessage<T>) -> QueueDisposition {
     let QueueMessage { id: _, timestamp_ms: _, attempts: _, body: _, _sealed: _ } = msg
     .Acked
+}
+
+pub fn QueueMessage.implicit<T>(move msg: QueueMessage<T>) -> Option<QueueDisposition> {
+    let QueueMessage { id: _, timestamp_ms: _, attempts: _, body: _, _sealed: _ } = msg
+    .None
 }
 
 pub fn QueueMessage.retry<T>(move msg: QueueMessage<T>, delay_sec: u64) -> QueueDisposition {

@@ -1,0 +1,104 @@
+namespace queue_fetch
+
+@derive(std.Json)
+struct Job {
+    task: str
+}
+
+pub fn handle_with_batch(req: workers.Request) -> workers.Response needs { workers.host.Host, workers.Kv, workers.Fetcher, workers.ExecutionContext, workers.Queue } {
+    if req.method == .Post && req.path == "/enqueue/batch" {
+        let .Ok(task) = (try std.text.from_utf8(req.body)) else { return workers.Response.bad_request("expected text") }
+        return try {
+            let jobs = workers.host.QueueProducer.open("JOBS")?
+            jobs.send_batch([
+                workers.host.QueueSendRequest.text(task),
+                workers.host.QueueSendRequest.json<Job>(Job { task }).delayed(3u64)?,
+                workers.host.QueueSendRequest.bytes(req.body).delayed(0u64)?,
+            ], workers.QueueDelay.check(20u64))?
+            workers.Response.ok_text("enqueued batch")
+        } catch {
+            workers.QueueError.MessageTooLarge { size } => workers.Response.bad_request("message too large: $size"),
+            workers.QueueError.InvalidDelay { delay_sec } => workers.Response.bad_request("invalid delay: $delay_sec"),
+            workers.QueueError.BindingNotFound { binding } => workers.Response.internal_error("missing binding: $binding"),
+            workers.QueueError.HostFailure { code } => workers.Response.internal_error("queue error: $code"),
+        }
+    }
+    handle_fetch(req)
+}
+
+fn typed_body(id: str) -> Vec<u8> needs { workers.host.Host } fails { workers.host.CallError } {
+    if (try workers.host.queue_string_body(id)) is .Ok(text) { return std.bytes.of_str(text) }
+    if (try workers.host.queue_bytes_body(id)) is .Ok(bytes) { return bytes }
+    let job = workers.host.queue_json_body<std.json.Value>(id)?
+    std.bytes.of_str(job.encode())
+}
+
+fn delivery_body(queue: str, id: str) -> Vec<u8> needs { workers.host.Host } fails { workers.host.CallError } {
+    if queue == "names" {
+        let value = workers.host.queue_v8_body(id)?
+        let name = workers.host.JsValue.field<str>(value, "name")?
+        return std.bytes.of_str(name)
+    }
+    typed_body(id)?
+}
+
+@derive(std.Json)
+struct DeferredJob {
+    id: str
+    value: Option<workers.host.JsValue> = .None
+}
+
+pub fn run_task(bytes: [u8]) needs { workers.host.Host, workers.Kv } fails { workers.host.CallError, workers.QueueError, workers.KvError } {
+    let job = workers.host.decode_task<DeferredJob>(bytes)?
+    if job.value is .Some(value) {
+        let jobs = workers.host.QueueProducer.open("JOBS")?
+        jobs.send(workers.host.QueueSendRequest.v8(value))?
+    } else {
+        let body = workers.host.queue_string_body(job.id)?
+        workers.kv_put_text("KV", workers.KvKey.parse("q:task")?, body, .None)?
+    }
+}
+
+fn handle_typed(queue: str, move msg: workers.QueueMessage<Vec<u8>>) -> Option<workers.QueueDisposition> needs { workers.host.Host, workers.Kv } {
+    if queue == "forward-later" {
+        let .Ok(value) = (try workers.host.queue_v8_body(msg.id)) else { return .Some(msg.retry(10)) }
+        let job = DeferredJob { id: msg.id.clone(), value: .Some(value) }
+        if (try workers.host.wait_until_json<DeferredJob>(job)).is_err() { return .Some(msg.retry(10)) }
+        return msg.implicit()
+    }
+    let .Ok(body) = (try delivery_body(queue, msg.id)) else { return .Some(msg.retry(10)) }
+    if queue == "deferred" && body != std.bytes.of_str("immediate") {
+        let job = DeferredJob { id: msg.id.clone() }
+        if (try workers.host.wait_until_json<DeferredJob>(job)).is_err() { return .Some(msg.retry(10)) }
+        return msg.implicit()
+    }
+    msg.body = body
+    .Some(handle_queue(queue, move msg))
+}
+
+fn forward_batch(batch: workers.RawQueueBatch) needs { workers.host.Host } fails { workers.host.CallError, workers.QueueError } {
+    let jobs = workers.host.QueueProducer.open("JOBS")?
+    let outgoing: Vec<workers.host.QueueSendRequest> = []
+    for message in batch.messages {
+        let body = workers.host.queue_v8_body(message.id)?
+        outgoing.push(workers.host.QueueSendRequest.v8(body))
+    }
+    if outgoing.len() == 1 {
+        jobs.send(outgoing[0])?
+    } else {
+        jobs.send_batch(outgoing, .None)?
+    }
+    workers.host.queue_ack_all()?
+}
+
+pub fn handle_typed_batch(batch_bytes: [u8]) needs { workers.host.Host, workers.Kv } fails { workers.AbiError, workers.host.CallError } {
+    let batch = workers.decode_queue_batch(batch_bytes)?
+    if batch.queue == "forward" {
+        let forwarded: Option<()> = try forward_batch(batch)
+        if forwarded.is_none() {
+            workers.host.queue_retry_all(workers.QueueDelay.check(15u64))?
+        }
+        return
+    }
+    workers.host.dispatch_queue_optional(batch, handle_typed)
+}

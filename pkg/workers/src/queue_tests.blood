@@ -1,6 +1,26 @@
 namespace workers
 
-test "linear QueueMessage enforces explicit ack or retry" {
+test "generated messages retain metadata and consume exactly one disposition" {
+    verify.property(seed: 514, trials: 160) { mut tape =>
+        let msg = testing.message(mut tape)
+        let valid = !msg.id.is_empty() && msg.timestamp_ms <= 9007199254740991 && msg.attempts >= 1 && msg.body.len() <= QUEUE_MESSAGE_MAX_BYTES
+        let action = tape.pick(3)
+        let delay = tape.uint_span(0, QUEUE_MAX_DELAY_SEC)
+        let disposition: Option<QueueDisposition> = match action {
+            0 => msg.implicit(),
+            1 => .Some(msg.ack()),
+            _ => .Some(msg.retry(delay)),
+        }
+        let expected: Option<QueueDisposition> = match action {
+            0 => .None,
+            1 => .Some(.Acked),
+            _ => .Some(.Retried { delay_sec: delay }),
+        }
+        valid && disposition == expected
+    }
+}
+
+test "linear QueueMessage supports explicit ack and retry" {
     let m1 = QueueMessage.new<str>("msg-1", "payload-a")
     assert m1.id == "msg-1"
     assert m1.body == "payload-a"

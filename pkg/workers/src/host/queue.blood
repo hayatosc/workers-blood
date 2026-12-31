@@ -26,22 +26,182 @@ pub fn dispatch_queue(
     batch_bytes: [u8],
     handler: (str, move workers.QueueMessage<Vec<u8>>) -> workers.QueueDisposition from { handler }
 ) needs { Host } {
-    let batch = try {
-        workers.decode_queue_batch(batch_bytes)?
-    } catch {
-        _ => {
-            let empty: Vec<workers.QueueDisposition> = []
-            let out = workers.encode_queue_results(empty.view_of())
-            Host.write_queue_result(out.view_of())
-            return
-        }
+    let .Ok(batch) = (try workers.decode_queue_batch(batch_bytes)) else {
+        let empty: Vec<workers.QueueDisposition> = []
+        let out = workers.encode_queue_results(empty.view_of())
+        Host.write_queue_result(out.view_of())
+        return
     }
+    dispatch_queue_batch(batch, handler)
+}
+
+/// Use after inspecting the batch metadata to choose between whole-batch and
+/// per-message dispositions. As in `dispatch_queue`, each message is linear.
+pub fn dispatch_queue_batch(
+    batch: workers.RawQueueBatch,
+    handler: (str, move workers.QueueMessage<Vec<u8>>) -> workers.QueueDisposition from { handler }
+) needs { Host } {
     let results: Vec<workers.QueueDisposition> = []
     for raw in batch.messages {
         let msg = workers.QueueMessage.with_meta<Vec<u8>>(raw.id, raw.timestamp_ms, raw.attempts, raw.body.clone())
-        let disp = handler(batch.queue, move msg)
-        results.push(disp)
+        results.push(handler(batch.queue, move msg))
     }
-    let out = workers.encode_queue_results(results.view_of())
-    Host.write_queue_result(out.view_of())
+    Host.write_queue_result(workers.encode_queue_results(results.view_of()))
+}
+
+/// Unsettled deliveries follow the outcome of the handler and all its waitUntil tasks.
+pub fn dispatch_queue_optional(
+    batch: workers.RawQueueBatch,
+    handler: (str, move workers.QueueMessage<Vec<u8>>) -> Option<workers.QueueDisposition> from { handler }
+) needs { Host } {
+    if batch.messages.is_empty() {
+        Host.write_queue_result(workers.encode_queue_results([]))
+        return
+    }
+    for raw in batch.messages {
+        let msg = workers.QueueMessage.with_meta<Vec<u8>>(raw.id, raw.timestamp_ms, raw.attempts, raw.body.clone())
+        let args = std.json.encode(QueueBodyArgs { id: raw.id.clone() })
+        let result = match handler(batch.queue, move msg) {
+            .Some(disp) => try call("queue.dispose", args, workers.encode_queue_results([disp])),
+            .None => try call("queue.implicit", args, []),
+        }
+        if result.is_err() { fail_event("could not apply queue disposition") }
+    }
+}
+
+@derive(std.Json)
+pub struct QueueProducer {
+    priv binding: str
+}
+
+pub fn QueueProducer.open(binding: str) -> QueueProducer needs { Host } fails { workers.QueueError } {
+    let producer = QueueProducer { binding: binding.clone() }
+    queue_call("queue.open", binding, std.json.encode(producer), [])?
+    producer
+}
+
+/// A typed producer request. A missing per-message delay inherits the batch
+/// delay, while an explicit zero overrides it.
+pub struct QueueSendRequest {
+    priv content_type: str
+    priv body: Vec<u8>
+    priv delay: Option<workers.QueueDelay> = .None
+}
+
+pub fn QueueSendRequest.text(body: str) -> QueueSendRequest {
+    QueueSendRequest { content_type: "text", body: std.bytes.of_str(body) }
+}
+
+pub fn QueueSendRequest.bytes(body: Vec<u8>) -> QueueSendRequest {
+    QueueSendRequest { content_type: "bytes", body: body.clone() }
+}
+
+pub fn QueueSendRequest.json<T: std.Json>(body: T) -> QueueSendRequest {
+    QueueSendRequest { content_type: "json", body: std.bytes.of_str(std.json.encode<T>(body)) }
+}
+
+/// The reference must belong to this invocation. The original value is sent
+/// directly; only its handle, never its structured-clone data, travels via JSON.
+pub fn QueueSendRequest.v8(body: JsValue) -> QueueSendRequest {
+    QueueSendRequest { content_type: "v8", body: std.bytes.of_str(std.json.encode(body)) }
+}
+
+pub fn QueueSendRequest.delayed(move req: QueueSendRequest, delay_sec: u64) -> QueueSendRequest fails { workers.QueueError } {
+    let .Some(d) = workers.QueueDelay.check(delay_sec) else { fail .InvalidDelay { delay_sec } }
+    req.delay = .Some(d)
+    req
+}
+
+@derive(std.Json)
+struct QueueItemArgs {
+    content_type: str
+    size: u64
+    delay_sec: Option<u64>
+}
+
+@derive(std.Json)
+struct QueueSendArgs {
+    binding: str
+    messages: Vec<QueueItemArgs>
+    delay_sec: Option<u64>
+}
+
+fn queue_delay_sec(delay: Option<workers.QueueDelay>) -> Option<u64> {
+    match delay {
+        .Some(d) => .Some(d),
+        .None => .None,
+    }
+}
+
+fn encode_queue_requests(binding: str, requests: Vec<QueueSendRequest>, delay: Option<workers.QueueDelay>, mut body: std.bytes.Bytes) -> QueueSendArgs fails { workers.QueueError } {
+    let messages: Vec<QueueItemArgs> = []
+    for req in requests {
+        let size = req.body.len()
+        workers.validate_queue_message_len(size)?
+        messages.push(QueueItemArgs { content_type: req.content_type.clone(), size, delay_sec: queue_delay_sec(req.delay) })
+        body.push_bytes(req.body.view_of())
+    }
+    QueueSendArgs { binding: binding.clone(), messages, delay_sec: queue_delay_sec(delay) }
+}
+
+fn queue_call(op: str, binding: str, args: str, body: Vec<u8>) needs { Host } fails { workers.QueueError } {
+    let _ = call_json<bool>(op, args, body) catch {
+        CallError.MissingBinding => fail .BindingNotFound { binding: binding.clone() },
+        CallError.Failed => fail .HostFailure { code: -1 },
+        CallError.Timeout => fail .HostFailure { code: -3 },
+        CallError.BadWire => fail .HostFailure { code: -4 },
+    }
+}
+
+fn queue_send_requests(op: str, binding: str, requests: Vec<QueueSendRequest>, delay: Option<workers.QueueDelay>) needs { Host } fails { workers.QueueError } {
+    let body = std.bytes.Bytes.new()
+    let args = encode_queue_requests(binding, requests, delay, mut body)?
+    queue_call(op, binding, std.json.encode(args), std.bytes.Bytes.into_vec(move body))?
+}
+
+pub fn QueueProducer.send(producer: QueueProducer, message: QueueSendRequest) needs { Host } fails { workers.QueueError } {
+    queue_send_requests("queue.send", producer.binding, [message.clone()], .None)?
+}
+
+pub fn QueueProducer.send_batch(producer: QueueProducer, messages: Vec<QueueSendRequest>, delay: Option<workers.QueueDelay> = .None) needs { Host } fails { workers.QueueError } {
+    queue_send_requests("queue.sendBatch", producer.binding, messages, delay)?
+}
+
+@derive(std.Json)
+struct QueueBodyArgs {
+    id: str
+}
+
+/// Look up the original delivery by `QueueMessage.id`, not the flattened WKQ1
+/// bytes. The host checks the runtime type before returning strings or bytes.
+pub fn queue_string_body(id: str) -> str needs { Host } fails { CallError } {
+    call_json<str>("queue.stringBody", std.json.encode(QueueBodyArgs { id: id.clone() }), [])?
+}
+
+pub fn queue_bytes_body(id: str) -> Vec<u8> needs { Host } fails { CallError } {
+    call("queue.bytesBody", std.json.encode(QueueBodyArgs { id: id.clone() }), [])?
+}
+
+pub fn queue_json_body<T: std.Json>(id: str) -> T needs { Host } fails { CallError } {
+    call_json<T>("queue.jsonBody", std.json.encode(QueueBodyArgs { id: id.clone() }), [])?
+}
+
+/// Export `wb_handle_queue_v8` instead of `wb_handle_queue` to receive metadata
+/// only and access arbitrary structured-clone values, including cycles, by id.
+pub fn queue_v8_body(id: str) -> JsValue needs { Host } fails { CallError } {
+    call_json<JsValue>("queue.v8Body", std.json.encode(QueueBodyArgs { id: id.clone() }), [])?
+}
+
+pub fn queue_ack_all() needs { Host } fails { CallError } {
+    let _ = call_json<bool>("queue.ackAll", "{}", [])?
+}
+
+@derive(Copy, std.Json)
+struct QueueRetryArgs {
+    delay_sec: Option<u64>
+}
+
+pub fn queue_retry_all(delay: Option<workers.QueueDelay> = .None) needs { Host } fails { CallError } {
+    let args = QueueRetryArgs { delay_sec: queue_delay_sec(delay) }
+    let _ = call_json<bool>("queue.retryAll", std.json.encode(args), [])?
 }

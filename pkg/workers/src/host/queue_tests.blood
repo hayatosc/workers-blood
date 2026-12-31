@@ -1,0 +1,158 @@
+namespace workers.host
+
+test "QueueSendRequest frames mixed payloads and preserves explicit zero versus inherited delay" {
+    let messages: Vec<QueueSendRequest> = [
+        QueueSendRequest.text("é"),
+        QueueSendRequest.bytes([0u8, 255u8]).delayed(0u64)?,
+        QueueSendRequest.json<bool>(true).delayed(12u64)?,
+        QueueSendRequest.v8(JsValue { id: 7u32 }),
+    ]
+    let body = std.bytes.Bytes.new()
+    let args = encode_queue_requests("JOBS", messages, workers.QueueDelay.check(30u64), mut body)?
+    assert std.json.encode(args) == r#"{"binding":"JOBS","messages":[{"content_type":"text","size":2,"delay_sec":null},{"content_type":"bytes","size":2,"delay_sec":0},{"content_type":"json","size":4,"delay_sec":12},{"content_type":"v8","size":8,"delay_sec":null}],"delay_sec":30}"#
+    let bytes = std.bytes.Bytes.into_vec(move body)
+    assert bytes.slice(0, 4) == [195u8, 169u8, 0u8, 255u8]
+    assert std.text.from_utf8(bytes.slice(4, bytes.len()))? == r#"true{"id":7}"#
+}
+
+test "QueueSendRequest rejects oversized items before submitting a batch" {
+    let messages: Vec<QueueSendRequest> = [
+        QueueSendRequest.text("ok"),
+        QueueSendRequest.bytes(Vec.filled<u8>(workers.QUEUE_MESSAGE_MAX_BYTES + 1, 0u8)),
+    ]
+    let body = std.bytes.Bytes.new()
+    assert (try encode_queue_requests("JOBS", messages, .None, mut body)).is_err()
+}
+
+@derive(Show)
+enum QueuePayload {
+    Text { value: str }
+    Bytes { value: Vec<u8> }
+    Json { value: u32 }
+    V8 { id: u32 }
+}
+
+@derive(Show)
+struct QueueSample {
+    payload: QueuePayload
+    delay_sec: Option<u64>
+}
+
+@derive(Eq, Show)
+struct QueueFrame {
+    kind: str
+    bytes: Vec<u8>
+    delay_sec: Option<u64>
+}
+
+fn draw_queue_samples(mut t: std.Tape) -> Vec<QueueSample> {
+    t.vec<QueueSample>(16) { mut tape =>
+        let payload: QueuePayload = match tape.pick(4) {
+            0 => .Text { value: tape.utf8(40) },
+            1 => .Bytes { value: tape.bytes(48) },
+            2 => .Json { value: tape.uint_span(0, 4294967295u64).to_u32() },
+            _ => .V8 { id: tape.uint_span(1, 4294967295u64).to_u32() },
+        }
+        let delay_sec: Option<u64> = match tape.pick(4) {
+            0 => .None,
+            1 => .Some(0u64),
+            2 => .Some(workers.QUEUE_MAX_DELAY_SEC),
+            _ => .Some(tape.uint_span(1, workers.QUEUE_MAX_DELAY_SEC)),
+        }
+        QueueSample { payload, delay_sec }
+    }
+}
+
+/// Reconstruct the slices a JS producer sees from the actual encoded arguments
+/// and payload buffer. Reject truncation and surplus bytes rather than clipping.
+fn queue_encoded_frames(samples: Vec<QueueSample>) -> Option<Vec<QueueFrame>> {
+    let requests: Vec<QueueSendRequest> = []
+    for sample in samples {
+        let req = match sample.payload {
+            .Text { value } => QueueSendRequest.text(value),
+            .Bytes { value } => QueueSendRequest.bytes(value),
+            .Json { value } => QueueSendRequest.json<u32>(value),
+            .V8 { id } => QueueSendRequest.v8(JsValue { id }),
+        }
+        if sample.delay_sec is .Some(seconds) {
+            let .Ok(delayed) = (try req.delayed(seconds)) else { return .None }
+            requests.push(delayed)
+        } else {
+            requests.push(req)
+        }
+    }
+    let body = std.bytes.Bytes.new()
+    let .Ok(args) = (try encode_queue_requests("JOBS", requests, workers.QueueDelay.check(7u64), mut body)) else { return .None }
+    let .Ok(wire) = (try std.json.decode<QueueSendArgs>(std.json.encode(args))) else { return .None }
+    if wire.binding != "JOBS" || wire.delay_sec != .Some(7u64) { return .None }
+    let bytes = std.bytes.Bytes.into_vec(move body)
+    let frames: Vec<QueueFrame> = []
+    let offset = 0u64
+    for item in wire.messages {
+        if item.size > bytes.len() - offset { return .None }
+        let next = offset + item.size
+        frames.push(QueueFrame { kind: item.content_type.clone(), bytes: bytes.slice(offset, next), delay_sec: item.delay_sec })
+        offset = next
+    }
+    if offset != bytes.len() { return .None }
+    .Some(frames)
+}
+
+/// Independent per-message representation: no concatenation, JSON encoder,
+/// shared metadata, or host builders in the oracle.
+fn queue_reference_frames(samples: Vec<QueueSample>) -> Option<Vec<QueueFrame>> {
+    let frames: Vec<QueueFrame> = []
+    for sample in samples {
+        let (kind, bytes) = match sample.payload {
+            .Text { value } => ("text", std.bytes.of_str(value)),
+            .Bytes { value } => ("bytes", value.clone()),
+            .Json { value } => ("json", std.bytes.of_str("$value")),
+            .V8 { id } => ("v8", std.bytes.of_str("{\"id\":$id}")),
+        }
+        frames.push(QueueFrame { kind, bytes, delay_sec: sample.delay_sec })
+    }
+    .Some(frames)
+}
+
+fn queue_drop_zero_override(samples: Vec<QueueSample>) -> Option<Vec<QueueFrame>> {
+    let mutant = samples.clone()
+    for i in 0..mutant.len() {
+        if mutant[i].delay_sec == .Some(0u64) { mutant[i].delay_sec = .None }
+    }
+    queue_encoded_frames(mutant)
+}
+
+test "QueueSendRequest mixed batch framing agrees with independent per-item oracle" {
+    verify.compare<Vec<QueueSample>, Option<Vec<QueueFrame>>>(
+        .{ name: "queue_typed_diff", seed: 834, trials: 200, shrink_replays: 512 },
+        draw_queue_samples,
+        queue_encoded_frames,
+        queue_reference_frames,
+    )
+    let mutant = verify.check_compare<Vec<QueueSample>, Option<Vec<QueueFrame>>>(
+        .{ name: "queue_drop_zero", seed: 834, trials: 200, shrink_replays: 512 },
+        draw_queue_samples,
+        queue_drop_zero_override,
+        queue_reference_frames,
+    )
+    verify.breaks("queue_drop_zero_override", mutant, kind: .Some(.DiffDiverge)).assert_caught()
+}
+
+test "QueueSendRequest.delayed validates before framing, preserving overrides and JSON escapes" {
+    verify.property(seed: 835, trials: 160) { mut t =>
+        let seconds = t.uint_span(0, 2 * workers.QUEUE_MAX_DELAY_SEC)
+        let text = t.utf8(48)
+        let request = match (try QueueSendRequest.json<str>(text).delayed(seconds)) {
+            .Ok(req) => req.clone(),
+            .Err(.InvalidDelay { delay_sec }) => return seconds > workers.QUEUE_MAX_DELAY_SEC && delay_sec == seconds,
+            .Err(_) => return false,
+        }
+        if seconds > workers.QUEUE_MAX_DELAY_SEC { return false }
+        let body = std.bytes.Bytes.new()
+        let .Ok(args) = (try encode_queue_requests("JOBS", [request], .None, mut body)) else { return false }
+        let .Ok(encoded) = (try body.to_str()) else { return false }
+        args.messages.len() == 1 && args.messages[0].delay_sec == .Some(seconds)
+            && args.messages[0].size == encoded.len() && args.messages[0].content_type == "json"
+            && (try std.json.decode<str>(encoded)) == .Ok(text)
+    }
+}

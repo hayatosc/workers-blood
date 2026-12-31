@@ -76,7 +76,7 @@ Consumers can emit `dist/worker.mjs` from their own build/tooling `main()` (`std
 - `workers.KvTtl`: `u64 where self >= 60u64` (Cloudflare minimum TTL)
 - `workers.KvKey`: `KvKey.parse(s)` enforces `1..=512` bytes and rejects `"."` / `".."`
 - `workers.QueueDelay`: `u64 where self <= 43200u64` (`validate_queue_message_len` enforces `<= 128 KiB`)
-- `workers.QueueMessage<T>`: `linear struct` requiring `.ack(move msg)` or `.retry(move msg, delay_sec)`
+- `workers.QueueMessage<T>`: `linear struct` requiring `.ack(move msg)`, `.retry(move msg, delay_sec)`, or `.implicit(move msg)` with `workers.host.dispatch_queue_optional`
 - `workers.R2Key`: `R2Key.parse(s)` enforces `1..=1024` bytes (`validate_part_number` enforces `1..=10000`)
 - `workers.R2Multipart`: `linear struct` requiring `.complete(move mp, parts)` or `.abort(move mp)`
 - `workers.Headers`: backed by `std.SecureMap` (SipHash-1-3); use `Headers.new_with_key(sip_key)` for CSPRNG-keyed maps on untrusted input

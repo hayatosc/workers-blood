@@ -9,7 +9,7 @@ pub fn wb_handle_fetch(req_bytes: [u8]) {
         workers.host.ExecutionContextHost,
         workers.host.QueueHost,
     } {
-        workers.host.dispatch_fetch(req_bytes, queue_fetch.handle_fetch)
+        workers.host.dispatch_fetch(req_bytes, queue_fetch.handle_with_batch)
     }
 }
 
@@ -19,6 +19,27 @@ pub fn wb_handle_queue(batch_bytes: [u8]) {
         workers.host.Host,
         workers.host.KvHost,
     } {
-        workers.host.dispatch_queue(batch_bytes, queue_fetch.handle_queue)
+        workers.host.dispatch_queue(batch_bytes) { _queue, move msg =>
+            queue_fetch.process_message(move msg) catch { e => {
+                workers.host.fail_event("queue storage failed: $e")
+                .Retried { delay_sec: 10u64 }
+            } }
+        }
+    }
+}
+
+@export("wb_handle_queue_v8")
+pub fn wb_handle_queue_v8(batch_bytes: [u8]) {
+    provide { workers.host.Host, workers.host.KvHost } {
+        let handled: Option<()> = try queue_fetch.handle_typed_batch(batch_bytes)
+        if handled.is_none() { workers.host.fail_event("queue handler failed") }
+    }
+}
+
+@export("wb_handle_task")
+pub fn wb_handle_task(payload: [u8]) {
+    provide { workers.host.Host, workers.host.KvHost } {
+        let result: Option<()> = try queue_fetch.run_task(payload)
+        if result.is_none() { workers.host.fail_event("queue task failed") }
     }
 }
