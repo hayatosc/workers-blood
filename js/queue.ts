@@ -10,6 +10,7 @@ export const QUEUE_ABI_KIND_BATCH = 1
 export const QUEUE_ABI_KIND_RESULTS = 2
 export const QUEUE_DISP_ACK = 0
 export const QUEUE_DISP_RETRY = 1
+export const QUEUE_MAX_DELAY_SEC = 86400
 
 export interface QueueMessageLike {
   id: string
@@ -265,7 +266,12 @@ export function decodeQueueBatchForTest(bytes: Uint8Array): DecodedQueueBatchFor
 }
 
 function checkedDelay(seconds: unknown): number {
-  if (typeof seconds !== 'number' || !Number.isInteger(seconds) || seconds < 0 || seconds > 43200) {
+  if (
+    typeof seconds !== 'number' ||
+    !Number.isInteger(seconds) ||
+    seconds < 0 ||
+    seconds > QUEUE_MAX_DELAY_SEC
+  ) {
     throw new Error('invalid queue delay')
   }
   return seconds

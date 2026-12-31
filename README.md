@@ -51,7 +51,7 @@ The R2 upload example uses a single PUT for bodies up to 5 MiB, including empty 
 
 Send `If-None-Match: *` to `PUT /bucket/:key` to create an object only if it is absent. For updates, send the returned `ETag` in `If-Match`. A stale tag returns `412` and preserves the existing content and metadata.
 
-The queue producer reports whether a request exceeded the per-message limit (128,000 bytes), the batch limit (256,000 bytes), or the batch count (1–100). For consumer retries, validate a dynamic delay with `workers.QueueDelay.check(seconds)` before calling `msg.retry(delay)`. Integer literals in the 0–43,200 range still work directly.
+The queue producer checks payload sizes (128,000 bytes per message and 256,000 bytes per batch) and batch count (1–100). Cloudflare also counts internal metadata toward the [message size limit](https://developers.cloudflare.com/queues/platform/limits/). For delivery and retries, validate delays from 0 to 86,400 seconds with `workers.QueueDelay.check(seconds)`.
 
 **Running on `workerd` does not mean every binding connects to a Cloudflare account.** The tests inject doubles for `TEST_AI`, `INDEX`, `ANALYTICS_SQL` and the external `GREETER` service. The AI example uses test model and gateway IDs. Configure real bindings and replace those IDs before using these routes against live services. For local RPC, try `/loopback` in `http-api`; it uses the exported `Greeter` without a remote service. The [network tests](js/network.test.ts) start local HTTP, TCP and TLS peers.
 

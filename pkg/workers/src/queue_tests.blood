@@ -192,14 +192,78 @@ test "Queue.Memory records sent messages with delay" {
     assert std.text.from_utf8(msgs[1].body)? == "job-2"
 }
 
-test "WKQ1 rejects retries over twelve hours and nonzero acknowledgement delays" {
-    let wire = encode_queue_results([.Retried { delay_sec: 43200u64 }])
+fn draw_retry_seconds(mut tape: std.Tape) -> u64 {
+    match tape.pick(7) {
+        0 => 0u64,
+        1 => 43_201u64,
+        2 => 65_536u64,
+        3 => 86_400u64,
+        4 => 86_401u64,
+        5 => std.u64.MAX,
+        _ => tape.uint_span(0, 172_800),
+    }
+}
+
+fn decode_retry_seconds(seconds: u64) -> Option<u64> {
+    let wire = std.bytes.Bytes.new()
+    wire.push_str("WKQ1")
+    wire.push_byte(2u8)
+    wire.push_u32_le(1u32)
+    wire.push_byte(1u8)
+    wire.push_u64_le(seconds)
+    match (try decode_queue_results(wire.view_of())) {
+        .Ok(items) => {
+            assert items.len() == 1
+            let .Retried { delay_sec } = items[0] else { assert false; return .None }
+            .Some(delay_sec)
+        }
+        .Err(.BadQueueDelay { delay_sec }) => {
+            assert delay_sec == seconds
+            .None
+        }
+        .Err(_) => { assert false; .None },
+    }
+}
+
+fn expected_retry_seconds(seconds: u64) -> Option<u64> {
+    if seconds <= 24u64 * 60u64 * 60u64 { .Some(seconds) } else { .None }
+}
+
+test "WKQ1 preserves retries up to a day without narrowing seconds" (seed: u64) {
+    verify.compare<u64, Option<u64>>(
+        .{ name: "queue_retry_seconds", seed: seed ^ 516u64, trials: 128 },
+        draw_retry_seconds, decode_retry_seconds, expected_retry_seconds,
+    )
+}
+
+test "WKQ1 retry checks detect the old limit and a narrowed counter" {
+    let short = verify.check_compare<u64, Option<u64>>(
+        .{ name: "short_retry", seed: 516, trials: 64 },
+        draw_retry_seconds,
+        { seconds => if seconds > 43_200u64 { .None } else { decode_retry_seconds(seconds) } },
+        expected_retry_seconds,
+    )
+    let narrow = verify.check_compare<u64, Option<u64>>(
+        .{ name: "narrow_retry", seed: 516, trials: 64 },
+        draw_retry_seconds,
+        { seconds => decode_retry_seconds(seconds % 65_536u64) },
+        expected_retry_seconds,
+    )
+    verify.assert_all_break([
+        verify.breaks("twelve_hour_limit", short, kind: .Some(.DiffDiverge)),
+        verify.breaks("truncate_to_u16", narrow, kind: .Some(.DiffDiverge)),
+    ])
+}
+
+test "WKQ1 rejects retries over 24 hours and nonzero acknowledgement delays" {
+    let wire = encode_queue_results([.Retried { delay_sec: 86400u64 }])
     assert (try decode_queue_results(wire.view_of())).is_ok()
     wire[10] += 1u8
-    assert (try decode_queue_results(wire.view_of())) == .Err(.BadQueueDelay { delay_sec: 43201u64 })
+    assert (try decode_queue_results(wire.view_of())) == .Err(.BadQueueDelay { delay_sec: 86401u64 })
     wire[9] = QUEUE_DISP_ACK
     wire[10] = 1u8
     wire[11] = 0u8
+    wire[12] = 0u8
     assert (try decode_queue_results(wire.view_of())) == .Err(.BadQueueDelay { delay_sec: 1u64 })
 }
 

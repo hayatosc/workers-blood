@@ -5,14 +5,13 @@
 /// (or drops the message on an error path) is rejected with `linear_not_consumed`.
 namespace workers
 
-/// Maximum message delay enforced by Cloudflare Queues (12 hours).
-pub const QUEUE_MAX_DELAY_SEC: u64 = 43200u64
+pub const QUEUE_MAX_DELAY_SEC: u64 = 86400u64
 
 pub const QUEUE_MESSAGE_MAX_BYTES: u64 = 128000u64
 pub const QUEUE_BATCH_MAX_BYTES: u64 = 256000u64
 pub const QUEUE_BATCH_MAX_MESSAGES: u64 = 100u64
 
-pub type QueueDelay = u64 where self <= 43200u64
+pub type QueueDelay = u64 where self <= QUEUE_MAX_DELAY_SEC
 
 @derive(Eq, Show)
 pub enum QueueError {

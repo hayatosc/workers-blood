@@ -19,7 +19,7 @@ fn queue_error_response(error: workers.QueueError) -> workers.Response {
         .MessageTooLarge { size } => workers.Response.bad_request("message too large: $size bytes (maximum 128000)"),
         .BatchTooLarge { size } => workers.Response.bad_request("batch too large: $size bytes (maximum 256000)"),
         .InvalidBatchCount { count } => workers.Response.bad_request("expected 1 to 100 messages, got $count"),
-        .InvalidDelay { delay_sec } => workers.Response.bad_request("invalid delay: $delay_sec seconds (maximum 43200)"),
+        .InvalidDelay { delay_sec } => workers.Response.bad_request("invalid delay: $delay_sec seconds (maximum ${workers.QUEUE_MAX_DELAY_SEC})"),
         .BindingNotFound { .. } => workers.Response.internal_error("queue binding not found"),
         .HostFailure { .. } => workers.Response.internal_error("queue operation failed"),
     }

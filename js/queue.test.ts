@@ -7,6 +7,7 @@ import {
   QUEUE_ABI_MAGIC,
   QUEUE_DISP_ACK,
   QUEUE_DISP_RETRY,
+  QUEUE_MAX_DELAY_SEC,
   applyQueueDispositions,
   decodeQueueBatchForTest,
   decodeQueueResults,
@@ -17,7 +18,11 @@ import { decodeRequest, encodeRequest, encodeResponse, decodeResponse } from './
 
 describe('WKQ1 queue wire protocol', () => {
   it('stays in sync with constants in pkg/workers/src/queue_abi.blood', () => {
-    const src = readFileSync(new URL('../pkg/workers/src/queue_abi.blood', import.meta.url), 'utf8')
+    const src = ['queue_abi', 'queue']
+      .map((name) =>
+        readFileSync(new URL(`../pkg/workers/src/${name}.blood`, import.meta.url), 'utf8'),
+      )
+      .join('\n')
     const parseHex = (name: string): number => {
       const m = src.match(new RegExp(`pub const ${name}:\\s*u\\d+\\s*=\\s*0x([0-9A-Fa-f_]+)u\\d+`))
       if (!m) throw new Error(`missing ${name}`)
@@ -33,6 +38,7 @@ describe('WKQ1 queue wire protocol', () => {
     expect(QUEUE_ABI_KIND_RESULTS).toBe(parseDec('QUEUE_ABI_KIND_RESULTS'))
     expect(QUEUE_DISP_ACK).toBe(parseDec('QUEUE_DISP_ACK'))
     expect(QUEUE_DISP_RETRY).toBe(parseDec('QUEUE_DISP_RETRY'))
+    expect(QUEUE_MAX_DELAY_SEC).toBe(parseDec('QUEUE_MAX_DELAY_SEC'))
   })
 
   it('encodes queue batches with string, JSON, and binary payloads', () => {
@@ -93,9 +99,9 @@ describe('WKQ1 queue wire protocol', () => {
     view.setUint8(4, QUEUE_ABI_KIND_RESULTS)
     view.setUint32(5, 1, true)
     view.setUint8(9, QUEUE_DISP_RETRY)
-    view.setBigUint64(10, 43200n, true)
-    expect(decodeQueueResults(wire)).toEqual([{ kind: 'retry', delaySeconds: 43200 }])
-    view.setBigUint64(10, 43201n, true)
+    view.setBigUint64(10, 86400n, true)
+    expect(decodeQueueResults(wire)).toEqual([{ kind: 'retry', delaySeconds: 86400 }])
+    view.setBigUint64(10, 86401n, true)
     expect(() => decodeQueueResults(wire)).toThrow('invalid queue delay')
     view.setUint8(9, QUEUE_DISP_ACK)
     view.setBigUint64(10, 1n, true)
@@ -104,7 +110,7 @@ describe('WKQ1 queue wire protocol', () => {
     const ack = vi.fn<() => void>()
     const retry = vi.fn<() => void>()
     const messages = ['a', 'b'].map((id) => ({ id, ack, retry }))
-    for (const delaySeconds of [-1, 0.5, 43201, Number.NaN]) {
+    for (const delaySeconds of [-1, 0.5, 86401, Number.NaN]) {
       expect(() =>
         applyQueueDispositions({ messages }, [{ kind: 'ack' }, { kind: 'retry', delaySeconds }]),
       ).toThrow('invalid queue delay')
@@ -169,14 +175,19 @@ describe('runQueueCall', () => {
       { content_type: 'json', size: 4, delay_sec: 5 },
     ]
     const body = new Uint8Array([...encoder.encode('é'), 0, 255, ...json(null)])
-    await runQueueCall('queue.sendBatch', { binding: 'JOBS', messages, delay_sec: 9 }, body, ctx)
+    await runQueueCall(
+      'queue.sendBatch',
+      { binding: 'JOBS', messages, delay_sec: 86400 },
+      body,
+      ctx,
+    )
     expect(sendBatch).toHaveBeenCalledExactlyOnceWith(
       [
         { body: 'é', contentType: 'text' },
         { body: new Uint8Array([0, 255]), contentType: 'bytes', delaySeconds: 0 },
         { body: null, contentType: 'json', delaySeconds: 5 },
       ],
-      { delaySeconds: 9 },
+      { delaySeconds: 86400 },
     )
   })
 
@@ -190,7 +201,7 @@ describe('runQueueCall', () => {
       MissingBinding,
     )
     await Promise.all(
-      [{ size: 1 }, { delay_sec: 43201 }, { content_type: 'other' }, { content_type: 'json' }].map(
+      [{ size: 1 }, { delay_sec: 86401 }, { content_type: 'other' }, { content_type: 'json' }].map(
         async (invalid) => {
           const messages = [item, { ...item, ...invalid }]
           await expect(

@@ -1753,6 +1753,7 @@ var QUEUE_ABI_KIND_BATCH = 1;
 var QUEUE_ABI_KIND_RESULTS = 2;
 var QUEUE_DISP_ACK = 0;
 var QUEUE_DISP_RETRY = 1;
+var QUEUE_MAX_DELAY_SEC = 86400;
 var encoder6 = new TextEncoder;
 
 class WireWriter3 {
@@ -1925,7 +1926,7 @@ function applyQueueDispositions(batch, dispositions) {
   }
 }
 function checkedDelay(seconds) {
-  if (typeof seconds !== "number" || !Number.isInteger(seconds) || seconds < 0 || seconds > 43200) {
+  if (typeof seconds !== "number" || !Number.isInteger(seconds) || seconds < 0 || seconds > QUEUE_MAX_DELAY_SEC) {
     throw new Error("invalid queue delay");
   }
   return seconds;
