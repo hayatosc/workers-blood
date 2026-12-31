@@ -187,7 +187,7 @@ impl verify.Temporal<QueueState, QueueAction, QueuePred, QueueLaw> for QueueMode
     }
 }
 
-test "Queue delivery starts at one and terminates for every supported retry limit" {
+test "WKQ1 delivery starts at one and terminates for every supported retry limit" {
     for retries in 0u64..=100u64 {
         let model = QueueModel { max_retries: retries.to_u8() }
         let spec = verify.spec<QueueModel, QueueState, QueueAction>(model)
@@ -195,6 +195,8 @@ test "Queue delivery starts at one and terminates for every supported retry limi
         assert space.states_len() == 2u64 * retries + 3u64
         assert space.generated_edges() == 3u64 * retries + 4u64
         spec.liveness(space, .{ name: "queue_liveness_$retries" })
+        let real = DeliverySut { limit: model.max_retries }
+        spec.conform(space, mut real, .{ name: "wire_$retries" })
     }
 }
 
@@ -210,6 +212,80 @@ test "Queue safety catches off-by-one attempts and liveness catches unbounded re
     let bad_space = bad_sp.explore(.{ name: "queue_infinite_retry", deadlock: true })
     let bad_live = bad_sp.try_liveness(bad_space, .{ name: "queue_mutant_liveness" })
     verify.breaks("unbounded_retry_mutant", bad_live, kind: .Some(.Liveness)).assert_caught()
+}
+
+@derive(Copy, Eq)
+enum DeliveryMutation {
+    None
+    ResetAttempts
+    AckRetry
+    RetryAck
+}
+
+@derive(Copy)
+struct DeliverySut {
+    limit: u8
+    remaining: u8 = 0u8
+    mutation: DeliveryMutation = .None
+    observed: QueueState = .Pending { attempts: 1u32 }
+}
+
+impl verify.Sut<QueueState, QueueAction> for DeliverySut {
+    fn reset(mut sut: DeliverySut) {
+        sut.remaining = sut.limit
+        sut.observed = .Pending { attempts: 1u32 }
+    }
+
+    fn apply(mut sut: DeliverySut, action: QueueAction) fails { verify.Refused } {
+        if action == .Idle { return }
+        if action == .Redeliver {
+            if sut.remaining == 0u8 { fail verify.Refused {} }
+            sut.remaining -= 1u8
+            sut.observed = .Pending { attempts: 1u32 + (sut.limit - sut.remaining).to_u32() }
+            return
+        }
+        let .Pending { attempts } = sut.observed else { fail verify.Refused {} }
+        let message = RawQueueMessage {
+            id: "job", timestamp_ms: 1700000000000u64, attempts,
+            body: if action == .Ack { [1u8] } else { [0u8] },
+        }
+        let bytes = encode_queue_batch(RawQueueBatch { queue: "jobs", messages: [message] })
+        let batch = decode_queue_batch(bytes.view_of()) catch { _ => fail verify.Refused {} }
+        let received = 0u32
+        let mutation = sut.mutation
+        let decisions = batch.consume { _name, move msg =>
+            received = if mutation == .ResetAttempts { 1u32 } else { msg.attempts }
+            let ack = msg.body == [1u8]
+            if mutation == .AckRetry || (ack && mutation != .RetryAck) { msg.ack() } else { msg.retry(10u64) }
+        }
+        let reply = encode_queue_results(decisions.view_of())
+        let results = decode_queue_results(reply.view_of()) catch { _ => fail verify.Refused {} }
+        if results.len() != 1u64 { fail verify.Refused {} }
+        sut.observed = match results[0] {
+            .Acked => .Acked,
+            .Retried { delay_sec } => {
+                if delay_sec != 10u64 { fail verify.Refused {} }
+                if sut.remaining == 0u8 { .DeadLettered } else { .RetryWait { attempts: received } }
+            }
+        }
+    }
+
+    fn observe(sut: DeliverySut) -> QueueState { sut.observed }
+}
+
+test "WKQ1 conformance detects lost delivery attempts and swapped dispositions" {
+    let spec = verify.spec<QueueModel, QueueState, QueueAction>(QueueModel { max_retries: 3u8 })
+    let space = spec.explore(.{ name: "delivery_mutations", deadlock: true })
+    let mutations: Vec<(str, DeliveryMutation)> = [
+        ("reset_attempts", .ResetAttempts),
+        ("ack_instead_of_retry", .AckRetry),
+        ("retry_instead_of_ack", .RetryAck),
+    ]
+    for (name, mutation) in mutations {
+        let sut = DeliverySut { limit: 3u8, mutation }
+        let verdict = spec.try_conform(space, mut sut, .{ name: name.clone() })
+        verify.breaks(name, verdict, kind: .Some(.ConformDrift)).assert_caught()
+    }
 }
 
 test "Queue validation enforces Cloudflare delay and size limits" {
