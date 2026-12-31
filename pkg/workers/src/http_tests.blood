@@ -22,6 +22,88 @@ test "header lookups and appends do not copy prior cookies" {
     assert h.get_all("SET-cookie")[32] == value.as_str()
 }
 
+@budget(max_heap_allocs: 0)
+fn read_json_number(req: Request) -> u64 fails { std.Malformed, std.json.Bad } {
+    req.json<u64>()?
+}
+
+test "request JSON decodes in place and rejects trailing values" {
+    let req = Request.new(.Post, "https://example.com/")?
+    let input = std.text.repeat(" ", 65536u64)
+    input.push("42\r\n")
+    req.body = std.bytes.of_str(input)
+    assert read_json_number(req)? == 42u64
+    req.body = std.bytes.of_str("42 43")
+    let _ = read_json_number(req) catch {
+        std.json.Bad { .. } => return,
+        e => fail e,
+    }
+    assert false
+}
+
+test "request JSON validates all bytes before decoding the requested schema" {
+    let req = Request.new(.Post, "https://example.com/")?
+    req.body = std.bytes.of_str("{\"ignored\":\"")
+    let bad = req.body.len()
+    req.body.push(255u8)
+    req.body.push(34u8)
+    req.body.push(125u8)
+    let _ = read_json_number(req) catch {
+        std.Malformed { at } => { assert at == bad; return },
+        e => fail e,
+    }
+    assert false
+}
+
+@budget(max_heap_allocs: 0)
+fn missing_query_value(req: Request) -> Option<str> {
+    req.query_param("absent")
+}
+
+@budget(max_heap_allocs: 1)
+fn first_query_value(req: Request) -> Option<str> {
+    req.query_param("key")
+}
+
+test "raw query lookup allocates only the matching value" {
+    let req = Request.new(.Get, "https://example.com/")?
+    let value = std.text.repeat("a+b=雪%26", 1024u64)
+    let fields = std.text.repeat("n=0&&", 4096u64)
+    let long_name = std.text.repeat("x", 4096u64)
+    req.query = "?$long_name=ignored&${fields}key=$value&key=second&flag"
+    assert missing_query_value(req).is_none()
+    assert first_query_value(req) == .Some(value)
+    assert req.query_param("flag") == .Some("")
+}
+
+test "raw query lookup matches a split-based reference" (seed: u64) {
+    verify.property(seed: seed ^ 204u64, trials: 160) { mut t =>
+        let query = ""
+        let names = ["", "take", "x+y", "雪", "n%2f", "flag"]
+        let name = names[t.pick(names.len())].clone()
+        for i in 0..t.pick(20) {
+            if i > 0 { query.push("&") }
+            query.push(names[t.pick(names.len())])
+            if t.bool() {
+                query.push("=")
+                query.push(t.utf8(40))
+            }
+        }
+        let expected: Option<str> = .None
+        for field in query.split("&") {
+            if field.is_empty() { continue }
+            let parts = field.splitn("=", 2u64)
+            if parts[0] == name {
+                expected = .Some(if parts.len() == 1u64 { "" } else { parts[1].clone() })
+                break
+            }
+        }
+        let .Ok(req) = (try Request.new(.Get, "https://example.com/")) else { return false }
+        req.query = if t.bool() { "?$query" } else { query }
+        req.query_param(name) == expected
+    }
+}
+
 test "HeaderName and HeaderValue enforce RFC 9110 constraints" {
     let n = HeaderName.parse("X-Custom_Key.1")?
     assert n.as_str() == "x-custom_key.1"

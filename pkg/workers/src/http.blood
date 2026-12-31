@@ -259,8 +259,9 @@ pub fn Request.text(req: Request) -> str fails { std.Malformed } {
 }
 
 pub fn Request.json<T: std.Json>(req: Request) -> T fails { std.Malformed, std.json.Bad } {
-    let s = req.text()?
-    std.json.decode<T>(s)?
+    let bytes = req.body.view_of()
+    std.bytes.validate_utf8(bytes)?
+    std.json.decode_bytes<T>(bytes)?
 }
 
 pub fn Request.header(req: Request, name: str) -> Option<str> {
@@ -275,20 +276,21 @@ fn Request.query_fields(req: Request) -> view str from { req } {
 /// Returns the first matching query parameter value without percent-decoding.
 /// Handles both `"k=v&..."` and `"?k=v&..."` query strings.
 pub fn Request.query_param(req: Request, key: str) -> Option<str> {
-    let q = req.query_fields().to_owned()
-    if q.is_empty() { return .None }
-    for pair in q.split_views("&") {
-        if pair.is_empty() { continue }
-        try {
-            let eq = pair.find("=")?
-            if pair[0..eq] == key {
-                return .Some(pair[(eq + 1)..pair.len()].clone())
-            }
-        } catch {
-            NotFound => {
-                if pair == key { return .Some("") }
+    let query = req.query_fields()
+    let start = 0u64
+    while start < query.len() {
+        let end = std.text.find_byte_in(query, start, query.len(), '&')
+        if end > start {
+            let eq = std.text.find_byte_in(query, start, end, '=')
+            let name: view str = query[start..eq]
+            if name == key {
+                if eq == end { return .Some("") }
+                let value: view str = query[eq + 1..end]
+                return .Some(value.to_owned())
             }
         }
+        if end == query.len() { break }
+        start = end + 1
     }
     .None
 }
