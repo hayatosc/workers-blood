@@ -11,6 +11,26 @@ import mod from './dist/app.wasm'
 import worker from './worker.ts'
 
 describe('queue-fetch Worker on real workerd (Vitest)', () => {
+  it('reads native queue backlog counts, bytes and the oldest timestamp', async () => {
+    await env.JOBS.send('metrics', { contentType: 'text' })
+    const req = new Request('https://app/metrics')
+    const response = await worker.fetch(req, env)
+    expect(response.status).toBe(200)
+    const metrics: unknown = await response.json()
+    if (
+      !metrics ||
+      typeof metrics !== 'object' ||
+      !('backlog_count' in metrics) ||
+      !('backlog_bytes' in metrics) ||
+      !('oldest_message_timestamp_ms' in metrics)
+    )
+      throw new Error('missing metrics')
+    expect(metrics.backlog_count).toBeGreaterThan(0)
+    expect(metrics.backlog_bytes).toBeGreaterThanOrEqual(7)
+    expect(metrics.oldest_message_timestamp_ms).toBeGreaterThan(0)
+    expect((await worker.fetch(new Request('https://app/metrics'), {})).status).toBe(500)
+  })
+
   it('writes to KV asynchronously via ExecutionContext.waitUntil', async () => {
     const ctx = createExecutionContext()
     const res = await worker.fetch(

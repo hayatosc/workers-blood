@@ -74,6 +74,21 @@ pub struct QueueProducer {
     priv binding: str
 }
 
+@derive(std.Json, Eq, Show)
+pub struct QueueMetrics {
+    pub backlog_count: u64
+    pub backlog_bytes: u64
+    pub oldest_message_timestamp_ms: Option<u64>
+}
+
+pub fn QueueProducer.metrics(producer: QueueProducer) -> QueueMetrics needs { Host } fails { CallError } {
+    call_json<QueueMetrics>("queue.metrics", std.json.encode(producer), [])?
+}
+
+pub fn queue_batch_metrics() -> QueueMetrics needs { Host } fails { CallError } {
+    call_json<QueueMetrics>("queue.batchMetrics", "{}", [])?
+}
+
 pub fn QueueProducer.open(binding: str) -> QueueProducer needs { Host } fails { workers.QueueError } {
     let producer = QueueProducer { binding: binding.clone() }
     queue_call("queue.open", binding, std.json.encode(producer), [])?

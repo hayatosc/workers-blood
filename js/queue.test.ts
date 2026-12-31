@@ -238,6 +238,33 @@ describe('runQueueCall', () => {
     expect(sendBatch).not.toHaveBeenCalled()
   })
 
+  it('keeps queue metrics distinct from a missing binding and accepts Date or epoch milliseconds', async () => {
+    const snapshot = { backlogCount: 2, backlogBytes: 90, oldestMessageTimestamp: 1234 }
+    const ctx = new Invocation({ JOBS: { metrics: () => Promise.resolve(snapshot) } })
+    ctx.batch = {
+      messages: [],
+      metadata: { metrics: { ...snapshot, oldestMessageTimestamp: new Date(1234) } },
+    }
+    const expected = json({
+      backlog_count: 2,
+      backlog_bytes: 90,
+      oldest_message_timestamp_ms: 1234,
+    })
+    expect(await runQueueCall('queue.metrics', { binding: 'JOBS' }, empty, ctx)).toEqual(expected)
+    expect(await runQueueCall('queue.batchMetrics', {}, empty, ctx)).toEqual(expected)
+    ctx.batch.metadata = { metrics: { backlogCount: 0, backlogBytes: 0 } }
+    expect(await runQueueCall('queue.batchMetrics', {}, empty, ctx)).toEqual(
+      json({ backlog_count: 0, backlog_bytes: 0, oldest_message_timestamp_ms: null }),
+    )
+    ctx.batch.metadata = { metrics: { ...snapshot, backlogCount: -1 } }
+    await expect(runQueueCall('queue.batchMetrics', {}, empty, ctx)).rejects.toThrow(
+      'Invalid queue metric',
+    )
+    await expect(runQueueCall('queue.metrics', { binding: 'missing' }, empty, ctx)).rejects.toThrow(
+      MissingBinding,
+    )
+  })
+
   it('checks the native sendBatch item limit before submitting', async () => {
     const sendBatch = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
     const ctx = new Invocation({ JOBS: { sendBatch } })

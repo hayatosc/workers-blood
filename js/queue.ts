@@ -22,6 +22,7 @@ export interface QueueMessageLike {
 
 export interface QueueBatchLike {
   queue?: string
+  metadata?: { metrics?: unknown }
   messages: QueueMessageLike[]
   ackAll?(): void
   retryAll?(opts?: { delaySeconds?: number }): void
@@ -314,12 +315,41 @@ function isSendMethod(value: unknown): value is (body: unknown, options: unknown
   return typeof value === 'function'
 }
 
+function hasMetrics(value: unknown): value is { metrics(): Promise<unknown> } {
+  return isRecord(value) && typeof value.metrics === 'function'
+}
+
+function metric(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0)
+    throw new TypeError('Invalid queue metric')
+  return value
+}
+
+function encodeMetrics(value: unknown): Uint8Array {
+  if (!isRecord(value)) throw new TypeError('Missing queue metrics')
+  const { backlogCount, backlogBytes, oldestMessageTimestamp: timestamp } = value
+  const oldest = timestamp instanceof Date ? timestamp.getTime() : timestamp
+  return json({
+    backlog_count: metric(backlogCount),
+    backlog_bytes: metric(backlogBytes),
+    oldest_message_timestamp_ms:
+      oldest === undefined || oldest === null || (oldest === 0 && backlogCount === 0)
+        ? null
+        : metric(oldest),
+  })
+}
+
 export async function runQueueCall(
   op: string,
   args: Record<string, unknown>,
   body: Uint8Array,
   ctx: Invocation,
 ): Promise<Uint8Array> {
+  if (op === 'queue.metrics') {
+    const queue = binding(ctx.env, args.binding)
+    if (!hasMetrics(queue)) throw new TypeError('Queue metrics unavailable')
+    return encodeMetrics(await queue.metrics())
+  }
   if (op === 'queue.open' || op === 'queue.send' || op === 'queue.sendBatch') {
     const queue = binding(ctx.env, args.binding)
     if (!isRecord(queue)) throw new Error('invalid queue binding')
@@ -342,6 +372,7 @@ export async function runQueueCall(
 
   const batch = ctx.batch
   if (!batch) throw new Error('no active queue batch')
+  if (op === 'queue.batchMetrics') return encodeMetrics(batch.metadata?.metrics)
   if (op === 'queue.ackAll' || op === 'queue.retryAll') {
     if (ctx.queueHandled) throw new Error('queue batch already handled')
     // Reserve the one disposition before invoking the native method, including

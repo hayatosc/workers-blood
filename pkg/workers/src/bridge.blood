@@ -1380,7 +1380,32 @@ function sendRequests(items, body, ctx) {
 function isSendMethod(value) {
   return typeof value === "function";
 }
+function hasMetrics(value) {
+  return isRecord(value) && typeof value.metrics === "function";
+}
+function metric(value) {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0)
+    throw new TypeError("Invalid queue metric");
+  return value;
+}
+function encodeMetrics(value) {
+  if (!isRecord(value))
+    throw new TypeError("Missing queue metrics");
+  const { backlogCount, backlogBytes, oldestMessageTimestamp: timestamp } = value;
+  const oldest = timestamp instanceof Date ? timestamp.getTime() : timestamp;
+  return json({
+    backlog_count: metric(backlogCount),
+    backlog_bytes: metric(backlogBytes),
+    oldest_message_timestamp_ms: oldest === undefined || oldest === null || oldest === 0 && backlogCount === 0 ? null : metric(oldest)
+  });
+}
 async function runQueueCall(op, args, body, ctx) {
+  if (op === "queue.metrics") {
+    const queue = binding(ctx.env, args.binding);
+    if (!hasMetrics(queue))
+      throw new TypeError("Queue metrics unavailable");
+    return encodeMetrics(await queue.metrics());
+  }
   if (op === "queue.open" || op === "queue.send" || op === "queue.sendBatch") {
     const queue = binding(ctx.env, args.binding);
     if (!isRecord(queue))
@@ -1406,6 +1431,8 @@ async function runQueueCall(op, args, body, ctx) {
   const batch = ctx.batch;
   if (!batch)
     throw new Error("no active queue batch");
+  if (op === "queue.batchMetrics")
+    return encodeMetrics(batch.metadata?.metrics);
   if (op === "queue.ackAll" || op === "queue.retryAll") {
     if (ctx.queueHandled)
       throw new Error("queue batch already handled");
