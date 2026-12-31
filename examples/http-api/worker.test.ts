@@ -1,10 +1,208 @@
+import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test'
 import { env, exports } from 'cloudflare:workers'
-import { describe, expect, it } from 'vitest'
+import worker from './worker.ts'
+import { describe, expect, it, vi } from 'vitest'
+
+const taskRequest = (body: string) => new Request('https://app/task', { method: 'POST', body })
 
 const call = (path: string, init?: RequestInit) =>
   exports.default.fetch(`http://example.com${path}`, init)
 
 describe('http-api (@derive(http.Api)) Worker on workerd (Vitest)', () => {
+  it('reports invalid TCP addresses as host failures', async () => {
+    const req = new Request('https://app/socket')
+    expect((await worker.fetch(req, { ECHO_ADDRESS: 'invalid' })).status).toBe(500)
+  })
+
+  it('dispatches scheduled events and surfaces failures', async () => {
+    const event = { cron: '*/5 * * * *', scheduledTime: 1740000000123 }
+    await worker.scheduled(event, env)
+    expect(await env.KV.get('last-cron')).toBe(
+      JSON.stringify({ cron: event.cron, scheduled_time_ms: event.scheduledTime }),
+    )
+    await expect(worker.scheduled(event, {})).rejects.toThrow('record failed')
+    await expect(worker.scheduled({ ...event, scheduledTime: -1 }, env)).rejects.toThrow(
+      'Invalid scheduled',
+    )
+  })
+
+  it('runs a separate Blood task with waitUntil and propagates pass-through errors', async () => {
+    const ctx = createExecutionContext()
+    const response = await worker.fetch(new Request('https://app/task'), env, ctx)
+    expect(await response.text()).toBe('queued')
+    await waitOnExecutionContext(ctx)
+    expect(await env.KV.get('last-task')).toBe('complete')
+    await expect(
+      worker.fetch(new Request('https://app/pass'), env, createExecutionContext()),
+    ).rejects.toThrow('delegate to origin')
+  })
+
+  it('reads the original request stream in waitUntil and propagates a failed collection', async () => {
+    const ctx = createExecutionContext()
+    const payload = 'a'.repeat(8193)
+    const queued = await worker.fetch(taskRequest(payload), env, ctx)
+    expect(await queued.text()).toBe('queued')
+    await waitOnExecutionContext(ctx)
+    expect(await env.KV.get('last-task')).toBe(payload)
+    const rejected = createExecutionContext()
+    await worker.fetch(taskRequest('x'.repeat(65537)), env, rejected)
+    await expect(waitOnExecutionContext(rejected)).rejects.toThrow('task body failed')
+    expect(await env.KV.get('last-task')).toBe(payload)
+  })
+
+  it('reads incoming properties, invokes service bindings and addresses a real named object', async () => {
+    const init = { method: 'GET', cf: { country: 'JP', asn: 123 } }
+    const req = new Request('https://app/country', init)
+    expect(await (await worker.fetch(req, env)).text()).toBe('JP')
+    const service = await worker.fetch(new Request('https://app/service'), {
+      SERVICE: exports.default,
+    })
+    expect(await service.text()).toBe('ok')
+    expect((await worker.fetch(new Request('https://app/service'), {})).status).toBe(500)
+    const echo = await worker.fetch(new Request('https://app/echo'), { ECHO: exports.Echo })
+    expect(await echo.text()).toBe('/echo')
+    expect(echo.headers.get('x-object-id')).toBe(exports.Echo.idFromName('example').toString())
+  })
+
+  it.each([
+    ['/service', 'Added'],
+    ['/service', 'Created here'],
+    ['/stream', 'Added'],
+    ['/stream', 'Created here'],
+  ])('preserves upstream status text across Blood on %s: %s', async (path, statusText) => {
+    const response = await worker.fetch(new Request(`https://app${path}`), {
+      SERVICE: { fetch: () => new Response('payload', { status: 201, statusText }) },
+    })
+    expect(response.status).toBe(201)
+    expect(response.statusText).toBe(statusText)
+    expect(await response.text()).toBe('payload')
+  })
+
+  it.each(['GET', 'HEAD'])(
+    'rejects a buffered %s body before calling the destination',
+    async (method) => {
+      const fetch = vi.fn<(req: Request) => Response>(() => new Response(null, { status: 204 }))
+      const service = { SERVICE: { fetch } }
+      const request = new Request('https://app/service?body=payload', { method })
+      const response = await worker.fetch(request, service)
+      expect(response.status).toBe(400)
+      expect(await response.text()).toBe('invalid upstream request')
+      expect(fetch).not.toHaveBeenCalled()
+      const valid = new Request('https://app/service?body=', { method })
+      expect((await worker.fetch(valid, service)).status).toBe(204)
+      expect(fetch).toHaveBeenCalledOnce()
+    },
+  )
+
+  it('streams a generated prefix before the rest of the input exists', async () => {
+    const gate = Promise.withResolvers<void>()
+    const input = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        await gate.promise
+        controller.enqueue(new TextEncoder().encode('middle'))
+        controller.close()
+      },
+    })
+    let first = ''
+    const request = new Request('https://app/upload', { method: 'POST', body: input })
+    const response = await worker.fetch(request, {
+      SERVICE: {
+        async fetch(req: Request) {
+          if (!req.body) throw new Error('missing upload')
+          const decoder = new TextDecoder()
+          let suffix = ''
+          await req.body.pipeTo(
+            new WritableStream<Uint8Array>({
+              write(value) {
+                if (first) suffix += decoder.decode(value)
+                else {
+                  first = decoder.decode(value)
+                  gate.resolve()
+                }
+              },
+            }),
+          )
+          return new Response(suffix)
+        },
+      },
+    })
+    expect(first).toBe('begin:')
+    expect(response.status).toBe(200)
+    expect(await response.text()).toBe('middle:end')
+  })
+
+  it('aborts the upstream read when the Blood body producer fails', async () => {
+    let received = ''
+    const response = await worker.fetch(new Request('https://app/upload?fail=1'), {
+      SERVICE: {
+        async fetch(req: Request) {
+          if (!req.body) throw new Error('missing upload')
+          const reader = req.body.getReader()
+          received = new TextDecoder().decode((await reader.read()).value)
+          await reader.read()
+          return new Response('unexpected completion')
+        },
+      },
+    })
+    expect(received).toBe('begin:')
+    expect(response.status).toBe(500)
+    expect(await response.text()).toContain('upstream error')
+  })
+
+  it('forwards incoming and upstream streams and supports incremental writes', async () => {
+    const input = new Uint8Array(131072).fill(127)
+    const req = new Request('https://app/stream', { method: 'POST', body: input })
+    const response = await worker.fetch(req, {
+      SERVICE: {
+        fetch(request: Request) {
+          return new Response(request.body, { status: 201 })
+        },
+      },
+    })
+    expect(response.status).toBe(201)
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(input)
+    expect(await (await call('/chunks')).text()).toBe('firstsecond')
+  })
+
+  it('publishes an exact Content-Length for a split fixed-length response', async () => {
+    const response = await call('/chunks?length=11')
+    expect(response.headers.get('content-length')).toBe('11')
+    expect(await response.text()).toBe('firstsecond')
+  })
+
+  it.each([10, 12])(
+    'rejects an 11-byte response when the declared length is %i',
+    async (length) => {
+      const response = await worker.fetch(new Request(`https://app/chunks?length=${length}`), env)
+      expect(response.status).toBe(200)
+      await expect(response.text()).rejects.toThrow(/FixedLengthStream/u)
+    },
+  )
+
+  it('moves an upstream body into Cache and streams the hit to the client', async () => {
+    const response = await worker.fetch(new Request('https://example.com/stream?cache=1'), {
+      SERVICE: {
+        fetch: () =>
+          new Response('from upstream', { headers: { 'cache-control': 'public, max-age=60' } }),
+      },
+    })
+    expect(await response.text()).toBe('from upstream')
+    expect(
+      (
+        await worker.fetch(new Request('https://example.com/stream?cache=1', { method: 'POST' }), {
+          SERVICE: { fetch: () => new Response('invalid') },
+        })
+      ).status,
+    ).toBe(500)
+  })
+
+  it.each(['/cache', '/cache?name=photos'])('uses the Workers cache at %s', async (path) => {
+    expect(await (await call(path)).text()).toBe('cached')
+    expect(await (await call(path, { method: 'POST' })).text()).toBe('cached')
+    expect((await call(path, { method: 'DELETE' })).status).toBe(204)
+    expect((await call(path, { method: 'POST' })).status).toBe(404)
+  })
+
   it('routes path parameters and reads env vars via workers.http', async () => {
     const greet = await call('/hello/cloudflare')
     expect(greet.status).toBe(200)

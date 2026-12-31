@@ -1,0 +1,180 @@
+import { execFileSync, spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer as httpServer } from 'node:http'
+import { createServer, type Server, type Socket } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createSecureContext, createServer as tlsServer, TLSSocket } from 'node:tls'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { bridgeBloodPath, extractEmbeddedJs, repoRoot } from '../scripts/gen-bridge.ts'
+
+const servers: Server[] = []
+const received: string[] = []
+let base: string
+let stop: (() => Promise<void>) | undefined
+
+async function listen(server: Server): Promise<string> {
+  servers.push(server)
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const addr = server.address()
+  if (!addr || typeof addr === 'string') throw new Error('Missing listener address')
+  return `127.0.0.1:${addr.port}`
+}
+
+function echo(socket: Socket): void {
+  socket.on('error', (err: NodeJS.ErrnoException) => {
+    if (err.code !== 'ECONNRESET') throw err
+  })
+  socket.once('data', (bytes: Buffer) => {
+    received.push(bytes.toString())
+    socket.end(bytes)
+  })
+}
+
+beforeAll(async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'workers-network-'))
+  stop = () => {
+    rmSync(dir, { recursive: true, force: true })
+    return Promise.resolve()
+  }
+  execFileSync(
+    'openssl',
+    [
+      'req',
+      '-x509',
+      '-newkey',
+      'rsa:2048',
+      '-nodes',
+      '-days',
+      '1',
+      '-subj',
+      '/CN=localhost',
+      '-addext',
+      'subjectAltName=IP:127.0.0.1',
+      '-keyout',
+      'key.pem',
+      '-out',
+      'cert.pem',
+    ],
+    { cwd: dir, stdio: 'pipe' },
+  )
+  const credentials = {
+    key: readFileSync(join(dir, 'key.pem')),
+    cert: readFileSync(join(dir, 'cert.pem')),
+  }
+  const secureContext = createSecureContext(credentials)
+  const plain = await listen(createServer({ allowHalfOpen: true }, echo))
+  const tls = await listen(tlsServer(credentials, echo))
+  const upgrade = await listen(
+    createServer((socket) => {
+      socket.once('data', (bytes: Buffer) => {
+        if (bytes.toString() !== 'STARTTLS') {
+          socket.destroy()
+          return
+        }
+        socket.write('READY')
+        echo(new TLSSocket(socket, { isServer: true, secureContext }))
+      })
+    }),
+  )
+  const redirect = await listen(
+    httpServer((req, res) => {
+      if (req.url === '/start') res.writeHead(302, 'Moved locally', { location: '/finish' }).end()
+      else if (req.url === '/upload') {
+        const chunks: Buffer[] = []
+        req.on('data', (chunk: Buffer) => chunks.push(chunk))
+        req.on('end', () => res.end(Buffer.concat(chunks)))
+      } else res.end(req.url)
+    }),
+  )
+  const bridge = extractEmbeddedJs(readFileSync(bridgeBloodPath, 'utf8'))
+  writeFileSync(
+    join(dir, 'entry.mjs'),
+    `${bridge}\nimport app from './app.wasm'; export default createWorker(app);`,
+  )
+  copyFileSync(join(repoRoot, 'examples/http-api/dist/app.wasm'), join(dir, 'app.wasm'))
+  writeFileSync(
+    join(dir, 'network.capnp'),
+    `using Workerd = import "/workerd/workerd.capnp";
+const config :Workerd.Config = (
+  services = [
+    (name = "app", worker = (compatibilityDate = "2026-09-23",
+      modules = [(name = "entry.mjs", esModule = embed "entry.mjs"), (name = "app.wasm", wasm = embed "app.wasm")],
+      bindings = [(name = "ECHO_ADDRESS", text = "${plain}"), (name = "TLS_ADDRESS", text = "${tls}"),
+        (name = "STARTTLS_ADDRESS", text = "${upgrade}"), (name = "REDIRECT_URL", text = "http://${redirect}/start"),
+        (name = "UPLOAD_URL", text = "http://${redirect}/upload")]
+    )),
+    (name = "internet", network = (allow = ["local"], tlsOptions = (trustedCertificates = [embed "cert.pem"])))
+  ],
+  sockets = [(name = "http", address = "127.0.0.1:0", http = (), service = "app")]);`,
+  )
+  const child = spawn(
+    join(repoRoot, 'node_modules/.bin/workerd'),
+    ['serve', 'network.capnp', '--control-fd=1'],
+    { cwd: dir, stdio: ['ignore', 'pipe', 'inherit'] },
+  )
+  const exit = once(child, 'exit')
+  stop = async () => {
+    child.kill()
+    await exit
+    rmSync(dir, { recursive: true, force: true })
+  }
+  const event: unknown[] = await Promise.race([once(child.stdout, 'data'), exit])
+  const line = event[0]
+  const port = Buffer.isBuffer(line) && /"port":(\d+)/.exec(line.toString())?.[1]
+  if (!port) throw new Error('workerd did not start')
+  base = `http://127.0.0.1:${port}`
+}, 15000)
+
+afterAll(async () => {
+  await stop?.()
+  for (const server of servers) server.close()
+})
+
+describe('generated bridge on local workerd', () => {
+  it.each(['plain', 'tls', 'starttls', 'close-write'])('exchanges data over %s', async (mode) => {
+    const response = await fetch(`${base}/socket?mode=${mode}`)
+    expect(await response.text()).toBe('ping')
+  })
+  it('can send after closing the read half', async () => {
+    const before = received.length
+    const response = await fetch(`${base}/socket?mode=close-read`)
+    expect(response.status).toBe(204)
+    await expect.poll(() => received.length).toBe(before + 1)
+    expect(received.at(-1)).toBe('ping')
+  })
+  it('interrupts a pending read at its deadline', async () => {
+    const deadline = Date.now() + 200
+    const response = await fetch(`${base}/socket?deadline=${deadline}`)
+    expect(await response.text()).toBe('timeout')
+    expect(response.status).toBe(408)
+    expect(Date.now()).toBeGreaterThanOrEqual(deadline)
+  })
+  it('streams generated Blood chunks into a real outbound POST', async () => {
+    const response = await fetch(`${base}/upload`)
+    expect(response.status).toBe(200)
+    expect(await response.text()).toBe(
+      `begin:${Array.from({ length: 32 }, (_, i) => `${i},`).join('')}:end`,
+    )
+  })
+
+  it('fails the real outbound POST if generation stops with an error', async () => {
+    const response = await fetch(`${base}/upload?fail=1`)
+    expect(response.status).toBe(500)
+    expect(await response.text()).toContain('upstream error')
+  })
+
+  it('follows, returns or rejects an actual upstream redirect', async () => {
+    const url = `${base}/redirect`
+    const send = (mode: string) => fetch(`${url}?mode=${mode}`, { redirect: 'manual' })
+    const followed = await send('follow')
+    expect(await followed.text()).toBe('/finish')
+    const manual = await send('manual')
+    expect(manual.status).toBe(302)
+    expect(manual.statusText).toBe('Moved locally')
+    expect(manual.headers.get('location')).toBe('/finish')
+    expect((await send('error')).status).toBe(500)
+  })
+})
