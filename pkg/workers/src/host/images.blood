@@ -1,0 +1,48 @@
+namespace workers.host
+
+pub struct Images {
+    pub binding: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ImageInfo {
+    pub format: str
+    @std.Json(omit_empty)
+    pub file_size: Option<u64> = .None
+    @std.Json(omit_empty)
+    pub width: Option<u32> = .None
+    @std.Json(omit_empty)
+    pub height: Option<u32> = .None
+}
+
+@derive(std.Json)
+struct ImageInput {
+    binding: str
+    stream: u32
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct ImagesError {
+    pub code: u32
+}
+
+@derive(std.Json, Copy)
+struct ImageReply<T> {
+    result: Option<T>
+    error: Option<ImagesError>
+}
+
+fn image_result<T>(move reply: ImageReply<T>) -> T fails { CallError, ImagesError } {
+    if reply.error is .Some(err) {
+        if err.code == 0u32 || reply.result.is_some() { fail .BadWire }
+        fail err
+    }
+    let .Some(value) = reply.result else { fail .BadWire }
+    value
+}
+
+pub fn Images.info(images: Images, source: BodyStream) -> ImageInfo needs { Host } fails { CallError, ImagesError } {
+    let args = ImageInput { binding: images.binding.clone(), stream: source.id }
+    let reply = call_json<ImageReply<ImageInfo>>("images.info", std.json.encode(args), [])?
+    image_result(move reply)?
+}

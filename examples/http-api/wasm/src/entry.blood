@@ -128,6 +128,16 @@ struct MetricCount {
 
 fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers.Kv, workers.Cache, workers.host.Host } fails { workers.host.CallError } {
     match req.path {
+        "/images/info" => {
+            if req.method != .Post { return workers.Response.method_not_allowed() }
+            let .Some(body) = workers.host.request_body()? else { return workers.Response.bad_request("missing image") }
+            let images = workers.host.Images { binding: "IMAGES" }
+            let info = images.info(body) catch {
+                workers.host.ImagesError { code } => return workers.Response.text(422u16, "Images error $code"),
+                err => fail err,
+            }
+            workers.Response.json(workers.status_ok(), info)
+        },
         "/rpc" => {
             let service = match workers.host.context_props<GreeterProps>()? {
                 .Some(props) => workers.host.RpcService.with_props("Greeter", props)?,

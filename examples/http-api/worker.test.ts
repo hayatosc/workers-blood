@@ -33,6 +33,36 @@ async function openWebSocket() {
 const workflowRequest = (binding: unknown, query: string, method = 'POST') =>
   worker.fetch(new Request(`https://app/workflow?${query}`, { method }), { GREETINGS: binding })
 
+const gif = Uint8Array.from(atob('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='), (c) =>
+  c.charCodeAt(0),
+)
+
+describe('Images through Blood on workerd', () => {
+  it('reads raster metadata and distinguishes SVG with the local binding', async () => {
+    const raster = await call('/images/info', { method: 'POST', body: gif })
+    expect(raster.status).toBe(200)
+    expect(await raster.json()).toEqual({
+      format: 'image/gif',
+      file_size: gif.length,
+      width: 1,
+      height: 1,
+    })
+    const svg = await call('/images/info', {
+      method: 'POST',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="3"></svg>',
+    })
+    expect(await svg.json()).toEqual({ format: 'image/svg+xml' })
+  })
+
+  it('rejects non-POST, absent bodies and invalid files separately', async () => {
+    expect((await call('/images/info')).status).toBe(405)
+    expect((await call('/images/info', { method: 'POST' })).status).toBe(400)
+    const invalid = await call('/images/info', { method: 'POST', body: 'not an image' })
+    expect(invalid.status).toBe(422)
+    expect(await invalid.text()).toMatch(/^Images error \d+$/)
+  })
+})
+
 describe('Workflows through Blood on workerd', () => {
   it('creates and reads a local Workflow through the exported binding', async () => {
     const created = await call('/workflow?action=create&name=Cloudflare', { method: 'POST' })

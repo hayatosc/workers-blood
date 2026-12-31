@@ -12,6 +12,7 @@ export default defineConfig({
     env: {
       GREETING: bindings.text('Hello from @derive(http.Api)'),
       KV: bindings.kv(),
+      IMAGES: bindings.images(),
       LIMIT: bindings.rateLimit({ namespace: '1001', simple: { limit: 3, period: 60 } }),
       VERSION: bindings.versionMetadata(),
       METRICS: bindings.analyticsEngineDataset({ name: 'workers_blood_metrics' }),

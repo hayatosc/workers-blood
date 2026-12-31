@@ -1,0 +1,38 @@
+namespace workers.host
+
+test "Images accepts exactly one successful result or nonzero service error" {
+    let ok = ImageReply<u32> { result: .Some(7u32), error: .None }
+    assert image_result(move ok)? == 7u32
+    let err = ImagesError { code: 9412u32 }
+    let failed = ImageReply<u32> { result: .None, error: .Some(err) }
+    let code = image_result(move failed) catch {
+        ImagesError { code } => code,
+        other => fail other,
+    }
+    assert code == err.code
+    for invalid in [
+        ImageReply<u32> { result: .Some(7u32), error: .Some(err) },
+        ImageReply<u32> { result: .None, error: .None },
+        ImageReply<u32> { result: .None, error: .Some(ImagesError { code: 0u32 }) },
+    ] {
+        let _ = image_result(invalid) catch {
+            CallError.BadWire => continue,
+            other => fail other,
+        }
+        assert false
+    }
+}
+
+test "Images info omits bitmap metadata for SVG and retains dimensions for raster files" (seed: u64) {
+    let svg = std.json.decode<ImageInfo>("{\"format\":\"image/svg+xml\"}")?
+    assert svg == ImageInfo { format: "image/svg+xml" }
+    assert std.json.encode(svg) == "{\"format\":\"image/svg+xml\"}"
+    verify.property(seed: seed ^ 601u64, trials: 128) { mut t =>
+        let size = t.uint_span(1, 20_000_000u64)
+        let width = t.uint_span(1, 12_000u64).to_u32()
+        let height = t.uint_span(1, 12_000u64).to_u32()
+        let raw = "{\"format\":\"image/png\",\"file_size\":$size,\"width\":$width,\"height\":$height}"
+        let .Ok(info) = (try std.json.decode<ImageInfo>(raw)) else { return false }
+        info == ImageInfo { format: "image/png", file_size: .Some(size), width: .Some(width), height: .Some(height) }
+    }
+}
