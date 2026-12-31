@@ -355,6 +355,64 @@ class Invocation {
   }
 }
 
+// js/rpc.ts
+var reserved = new Set([
+  "prototype",
+  "then",
+  "dup",
+  "id",
+  "name",
+  "fetch",
+  "connect",
+  "alarm",
+  "webSocketMessage",
+  "webSocketClose",
+  "webSocketError"
+]);
+function isStub(value) {
+  return (isRecord(value) || typeof value === "function") && "fetch" in value && typeof value.fetch === "function";
+}
+
+class RpcStub {
+  #stub;
+  kind;
+  constructor(stub, kind) {
+    if (!isStub(stub))
+      throw new TypeError(`Invalid ${kind} stub`);
+    this.#stub = stub;
+    this.kind = kind;
+  }
+  fetch(request) {
+    return this.#stub.fetch(request);
+  }
+  async rpc(method, body) {
+    const proto = Object.getPrototypeOf(this.#stub);
+    if (typeof method !== "string" || !/^[a-zA-Z_$][\w$]*$/.test(method) || method in Function.prototype || reserved.has(method) || isRecord(proto) && method in proto)
+      throw new TypeError(`Invalid ${this.kind} method`);
+    const args = JSON.parse(decodeWireText(body));
+    if (!Array.isArray(args))
+      throw new TypeError("Invalid RPC arguments");
+    const fn = this.#stub[method];
+    if (typeof fn !== "function")
+      throw new TypeError(`Missing ${this.kind} method`);
+    const result = await Reflect.apply(fn, this.#stub, args);
+    return json(result ?? null);
+  }
+}
+function openService(invocation, name, loopback) {
+  const source = loopback ? loopback.exports : invocation.env;
+  if (!isRecord(source))
+    throw new TypeError("Missing service exports");
+  let service = binding(source, name);
+  if (loopback && loopback.props.length) {
+    if (typeof service !== "function")
+      throw new TypeError("Invalid service factory");
+    const props = JSON.parse(decodeWireText(loopback.props));
+    service = Reflect.apply(service, source, [{ props }]);
+  }
+  return json(invocation.save(new RpcStub(service, "Service")));
+}
+
 // js/durable.ts
 function isNamespace(value) {
   return (isRecord(value) || typeof value === "function") && "idFromName" in value && typeof value.idFromName === "function" && "get" in value && typeof value.get === "function";
@@ -386,19 +444,6 @@ var hints = new Set([
   "afr",
   "me"
 ]);
-var reserved = new Set([
-  "prototype",
-  "then",
-  "dup",
-  "id",
-  "name",
-  "fetch",
-  "connect",
-  "alarm",
-  "webSocketMessage",
-  "webSocketClose",
-  "webSocketError"
-]);
 
 class DurableId {
   #ns;
@@ -415,31 +460,10 @@ class DurableId {
     return new DurableStub(this.#ns.get(this.#id, { locationHint: hint }));
   }
 }
-function isStub(value) {
-  return (isRecord(value) || typeof value === "function") && "fetch" in value && typeof value.fetch === "function";
-}
 
-class DurableStub {
-  #stub;
+class DurableStub extends RpcStub {
   constructor(stub) {
-    if (!isStub(stub))
-      throw new TypeError("Invalid Durable Object stub");
-    this.#stub = stub;
-  }
-  fetch(request) {
-    return this.#stub.fetch(request);
-  }
-  rpc(method, body) {
-    const proto = Object.getPrototypeOf(this.#stub);
-    if (typeof method !== "string" || !/^[a-zA-Z_$][\w$]*$/.test(method) || method in Function.prototype || reserved.has(method) || isRecord(proto) && method in proto)
-      throw new TypeError("Invalid Durable Object method");
-    const args = JSON.parse(decodeWireText(body));
-    if (!Array.isArray(args))
-      throw new TypeError("Invalid RPC arguments");
-    const fn = this.#stub[method];
-    if (typeof fn !== "function")
-      throw new TypeError("Missing Durable Object method");
-    return Reflect.apply(fn, this.#stub, args);
+    super(stub, "Durable Object");
   }
 }
 function isNativeId(value) {
@@ -453,7 +477,7 @@ async function runDurableCall(op, args, body, ctx) {
     const stub = ctx.value(args.id);
     if (!(stub instanceof DurableStub))
       throw new TypeError("Invalid Durable Object stub");
-    return json(await stub.rpc(args.method, body));
+    return stub.rpc(args.method, body);
   }
   if (op === "durable.stub") {
     const ref = ctx.value(args.id);
@@ -2960,6 +2984,18 @@ function createImports(wasmModule, invocation, ctx, background, producer, getExp
           throw new Error("Missing scheduled controller");
         invocation.noRetry();
         break;
+      case "context.props":
+        return json(ctx?.props ?? null);
+      case "service.open":
+        return openService(invocation, args.name);
+      case "service.loopback":
+        return openService(invocation, args.name, { exports: ctx?.exports, props: body });
+      case "service.rpc": {
+        const service = invocation.value(args.id);
+        if (!(service instanceof RpcStub) || service.kind !== "Service")
+          throw new TypeError("Invalid service stub");
+        return service.rpc(args.method, body);
+      }
       case "context.pass":
         if (!ctx?.passThroughOnException || !invocation.request)
           throw new Error("Missing fetch context");

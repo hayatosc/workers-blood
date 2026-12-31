@@ -1,0 +1,47 @@
+namespace workers.host
+
+@derive(Copy)
+pub struct RpcService {
+    priv handle: JsValue
+}
+
+@derive(std.Json)
+struct RpcArgs {
+    id: u32
+    method: str
+}
+
+fn rpc_call<A: std.Json, R: std.Json>(op: str, id: u32, method: str, args: Vec<A>) -> R needs { Host } fails { CallError } {
+    let target = RpcArgs { id, method: method.clone() }
+    call_json<R>(op, std.json.encode(target), std.bytes.of_str(std.json.encode(args)))?
+}
+
+fn open_service(op: str, name: str, props: Vec<u8>) -> RpcService needs { Host } fails { CallError } {
+    let handle = call_json<JsValue>(op, std.json.encode(BindingName { name: name.clone() }), props)?
+    if handle.id == 0 { fail .BadWire }
+    RpcService { handle }
+}
+
+pub fn RpcService.open(binding: str) -> RpcService needs { Host } fails { CallError } {
+    open_service("service.open", binding, [])?
+}
+
+pub fn RpcService.loopback(name: str) -> RpcService needs { Host } fails { CallError } {
+    open_service("service.loopback", name, [])?
+}
+
+pub fn RpcService.with_props<P: std.Json>(name: str, props: P) -> RpcService needs { Host } fails { CallError } {
+    open_service("service.loopback", name, std.bytes.of_str(std.json.encode(props)))?
+}
+
+pub fn RpcService.client(service: RpcService, redirect: Redirect = .Manual) -> FetchClient {
+    FetchClient.with_binding(service.handle, redirect)
+}
+
+pub fn RpcService.rpc<A: std.Json, R: std.Json>(service: RpcService, method: str, args: Vec<A>) -> R needs { Host } fails { CallError } {
+    rpc_call<A, R>("service.rpc", service.handle.id, method, args)?
+}
+
+pub fn context_props<T: std.Json>() -> Option<T> needs { Host } fails { CallError } {
+    call_json<Option<T>>("context.props", "{}", [])?
+}

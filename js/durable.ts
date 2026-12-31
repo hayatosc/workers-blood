@@ -1,4 +1,4 @@
-import { decodeWireText } from './abi.ts'
+import { RpcStub } from './rpc.ts'
 import { binding, isRecord, json, type Invocation } from './invocation.ts'
 
 interface Namespace {
@@ -44,19 +44,6 @@ const hints = new Set([
   'afr',
   'me',
 ])
-const reserved = new Set([
-  'prototype',
-  'then',
-  'dup',
-  'id',
-  'name',
-  'fetch',
-  'connect',
-  'alarm',
-  'webSocketMessage',
-  'webSocketClose',
-  'webSocketError',
-])
 
 class DurableId {
   readonly #ns: Namespace
@@ -74,43 +61,9 @@ class DurableId {
   }
 }
 
-type Stub = Record<string, unknown> & { fetch(request: Request): Promise<Response> }
-
-function isStub(value: unknown): value is Stub {
-  return (
-    (isRecord(value) || typeof value === 'function') &&
-    'fetch' in value &&
-    typeof value.fetch === 'function'
-  )
-}
-
-class DurableStub {
-  readonly #stub: Stub
-
+class DurableStub extends RpcStub {
   constructor(stub: unknown) {
-    if (!isStub(stub)) throw new TypeError('Invalid Durable Object stub')
-    this.#stub = stub
-  }
-
-  fetch(request: Request): Promise<Response> {
-    return this.#stub.fetch(request)
-  }
-
-  rpc(method: unknown, body: Uint8Array): unknown {
-    const proto: unknown = Object.getPrototypeOf(this.#stub)
-    if (
-      typeof method !== 'string' ||
-      !/^[a-zA-Z_$][\w$]*$/.test(method) ||
-      method in Function.prototype ||
-      reserved.has(method) ||
-      (isRecord(proto) && method in proto)
-    )
-      throw new TypeError('Invalid Durable Object method')
-    const args: unknown = JSON.parse(decodeWireText(body))
-    if (!Array.isArray(args)) throw new TypeError('Invalid RPC arguments')
-    const fn = this.#stub[method]
-    if (typeof fn !== 'function') throw new TypeError('Missing Durable Object method')
-    return Reflect.apply(fn, this.#stub, args)
+    super(stub, 'Durable Object')
   }
 }
 
@@ -131,7 +84,7 @@ export async function runDurableCall(
   if (op === 'durable.rpc') {
     const stub = ctx.value(args.id)
     if (!(stub instanceof DurableStub)) throw new TypeError('Invalid Durable Object stub')
-    return json(await stub.rpc(args.method, body))
+    return stub.rpc(args.method, body)
   }
   if (op === 'durable.stub') {
     const ref = ctx.value(args.id)

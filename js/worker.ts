@@ -13,6 +13,7 @@ import {
   startResponse,
 } from './abi.ts'
 import { Invocation, isRecord, json, MissingBinding } from './invocation.ts'
+import { RpcStub, openService } from './rpc.ts'
 import { runDurableCall } from './durable.ts'
 import { runAiCall } from './ai.ts'
 import { runFetchCall } from './fetch.ts'
@@ -37,6 +38,8 @@ import { upgradeWebSocket, websocketHeaders } from './websocket.ts'
 export type WorkerEnv = Record<string, unknown>
 
 export interface ExecutionContextLike {
+  readonly props?: unknown
+  readonly exports?: unknown
   waitUntil?(promise: Promise<unknown>): void
   passThroughOnException?(): void
 }
@@ -279,6 +282,18 @@ function createImports(
         if (!invocation.noRetry) throw new Error('Missing scheduled controller')
         invocation.noRetry()
         break
+      case 'context.props':
+        return json(ctx?.props ?? null)
+      case 'service.open':
+        return openService(invocation, args.name)
+      case 'service.loopback':
+        return openService(invocation, args.name, { exports: ctx?.exports, props: body })
+      case 'service.rpc': {
+        const service = invocation.value(args.id)
+        if (!(service instanceof RpcStub) || service.kind !== 'Service')
+          throw new TypeError('Invalid service stub')
+        return service.rpc(args.method, body)
+      }
       case 'context.pass':
         if (!ctx?.passThroughOnException || !invocation.request)
           throw new Error('Missing fetch context')

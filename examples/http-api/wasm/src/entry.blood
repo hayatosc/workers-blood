@@ -117,12 +117,28 @@ fn workflow(req: workers.Request) -> workers.Response needs { workers.host.Host 
 }
 
 @derive(std.Json)
+struct GreeterProps {
+    prefix: str
+}
+
+@derive(std.Json)
 struct MetricCount {
     requests: u64
 }
 
 fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers.Kv, workers.Cache, workers.host.Host } fails { workers.host.CallError } {
     match req.path {
+        "/rpc" => {
+            let service = match workers.host.context_props<GreeterProps>()? {
+                .Some(props) => workers.host.RpcService.with_props("Greeter", props)?,
+                .None => workers.host.RpcService.open("GREETER")?,
+            }
+            workers.Response.ok_text(workers.host.RpcService.rpc<str, str>(service, "greet", ["Blood"])?)
+        },
+        "/loopback" => {
+            let service = workers.host.RpcService.with_props("Greeter", GreeterProps { prefix: "Hello" })?
+            workers.Response.ok_text(workers.host.RpcService.rpc<str, str>(service, "greet", ["Blood"])?)
+        },
         "/workflow" => workflow(req)?,
         "/cache" => cache(req) catch {
             workers.CacheError.NotFound => workers.Response.not_found("miss"),

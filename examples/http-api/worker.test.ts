@@ -34,13 +34,12 @@ const workflowRequest = (binding: unknown, query: string, method = 'POST') =>
 
 describe('Workflows through Blood on workerd', () => {
   it('creates and reads a local Workflow through the exported binding', async () => {
-    const local: Record<string, unknown> = exports
-    const created = await workflowRequest(local.GreetingWorkflow, 'action=create&name=Cloudflare')
+    const created = await call('/workflow?action=create&name=Cloudflare', { method: 'POST' })
     expect(created.status).toBe(200)
     const id = await created.text()
     await expect
       .poll(async () => {
-        const status = await workflowRequest(local.GreetingWorkflow, `id=${id}`, 'GET')
+        const status = await call(`/workflow?id=${id}`)
         const result: unknown = await status.json()
         return result
       })
@@ -211,6 +210,23 @@ describe('http-api (@derive(http.Api)) Worker on workerd (Vitest)', () => {
     expect(query).toHaveBeenCalledTimes(3)
   })
 
+  it('uses the native loopback service with isolated props for each invocation', async () => {
+    const hello = await call('/loopback')
+    expect(await hello.text()).toBe('Hello, Blood!')
+    const welcome = await worker.fetch(new Request('https://app/rpc'), env, {
+      props: { prefix: 'Welcome' },
+      exports,
+    })
+    expect(await welcome.text()).toBe('Welcome, Blood!')
+    const greet = vi.fn<(name: string) => string>().mockReturnValue('Hi')
+    const remote = await worker.fetch(new Request('https://app/rpc'), {
+      GREETER: { greet, fetch: globalThis.fetch },
+    })
+    expect(await remote.text()).toBe('Hi')
+    expect(greet).toHaveBeenCalledExactlyOnceWith('Blood')
+    expect((await worker.fetch(new Request('https://app/rpc'), {})).status).toBe(500)
+  })
+
   it('reports invalid TCP addresses as host failures', async () => {
     const req = new Request('https://app/socket')
     expect((await worker.fetch(req, { ECHO_ADDRESS: 'invalid' })).status).toBe(500)
@@ -270,7 +286,7 @@ describe('http-api (@derive(http.Api)) Worker on workerd (Vitest)', () => {
     })
     expect(await service.text()).toBe('ok')
     expect((await worker.fetch(new Request('https://app/service'), {})).status).toBe(500)
-    const echo = await worker.fetch(new Request('https://app/echo'), { ECHO: exports.Echo })
+    const echo = await call('/echo')
     expect(await echo.text()).toBe('/echo')
     expect(echo.headers.get('x-object-id')).toBe(exports.Echo.idFromName('example').toString())
   })

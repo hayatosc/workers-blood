@@ -137,13 +137,6 @@ pub fn DurableObjectStub.fetch(stub: DurableObjectStub, req: workers.Request) ->
     stub.client().fetch(req)?
 }
 
-@derive(std.Json)
-struct DurableRpcArgs {
-    id: u32
-    method: str
-}
-
 pub fn DurableObjectStub.rpc<A: std.Json, R: std.Json>(stub: DurableObjectStub, method: str, args: Vec<A>) -> R needs { Host } fails { CallError } {
-    let target = DurableRpcArgs { id: stub.id, method: method.clone() }
-    call_json<R>("durable.rpc", std.json.encode(target), std.bytes.of_str(std.json.encode(args)))?
+    rpc_call<A, R>("durable.rpc", stub.id, method, args)?
 }

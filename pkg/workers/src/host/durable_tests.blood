@@ -17,7 +17,7 @@ test "DurableObjectStub retains the same target for RPC and fetch" {
     assert (try durable_stub(JsValue { id: 0 })).is_err()
     let stub = durable_stub(std.json.decode<JsValue>(r#"{"id":17}"#)?)?
     assert fetch_args(stub.client(), .None) == r#"{"target":17,"redirect":"manual","stream":0}"#
-    assert std.json.encode(DurableRpcArgs { id: stub.id, method: "describe" }) == r#"{"id":17,"method":"describe"}"#
+    assert std.json.encode(RpcArgs { id: stub.id, method: "describe" }) == r#"{"id":17,"method":"describe"}"#
     assert DurableLocation.hint(.Default).is_none()
     assert DurableLocation.hint(.ApacNe) == .Some("apac-ne")
 }

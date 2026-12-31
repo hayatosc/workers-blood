@@ -12,6 +12,9 @@ function fixture() {
   const id = { toString: () => text }
   const stub = {
     count: 0,
+    reset() {
+      this.count = 0
+    },
     add(a: number, b: number) {
       this.count += a + b
       return Promise.resolve({ count: this.count })
@@ -54,6 +57,7 @@ describe('Durable Object handles', () => {
     const request = await encodeRequest(new Request('https://object/'))
     const result = await runFetchCall('fetch.send', { target: 2, redirect: 'manual' }, request, ctx)
     expect(await decodeResponse(result).text()).toBe('12')
+    expect(await call('rpc', { id: 2, method: 'reset' }, json([]))).toEqual(json(null))
     expect(ns.get).toHaveBeenCalledOnce()
   })
 

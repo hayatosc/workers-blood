@@ -1,0 +1,75 @@
+import { decodeWireText } from './abi.ts'
+import { binding, isRecord, json, type Invocation } from './invocation.ts'
+
+const reserved = new Set([
+  'prototype',
+  'then',
+  'dup',
+  'id',
+  'name',
+  'fetch',
+  'connect',
+  'alarm',
+  'webSocketMessage',
+  'webSocketClose',
+  'webSocketError',
+])
+
+type Stub = Record<string, unknown> & { fetch(request: Request): Promise<Response> }
+
+function isStub(value: unknown): value is Stub {
+  return (
+    (isRecord(value) || typeof value === 'function') &&
+    'fetch' in value &&
+    typeof value.fetch === 'function'
+  )
+}
+
+export class RpcStub {
+  readonly #stub: Stub
+  readonly kind: 'Durable Object' | 'Service'
+
+  constructor(stub: unknown, kind: 'Durable Object' | 'Service') {
+    if (!isStub(stub)) throw new TypeError(`Invalid ${kind} stub`)
+    this.#stub = stub
+    this.kind = kind
+  }
+
+  fetch(request: Request): Promise<Response> {
+    return this.#stub.fetch(request)
+  }
+
+  async rpc(method: unknown, body: Uint8Array): Promise<Uint8Array> {
+    const proto: unknown = Object.getPrototypeOf(this.#stub)
+    if (
+      typeof method !== 'string' ||
+      !/^[a-zA-Z_$][\w$]*$/.test(method) ||
+      method in Function.prototype ||
+      reserved.has(method) ||
+      (isRecord(proto) && method in proto)
+    )
+      throw new TypeError(`Invalid ${this.kind} method`)
+    const args: unknown = JSON.parse(decodeWireText(body))
+    if (!Array.isArray(args)) throw new TypeError('Invalid RPC arguments')
+    const fn = this.#stub[method]
+    if (typeof fn !== 'function') throw new TypeError(`Missing ${this.kind} method`)
+    const result: unknown = await Reflect.apply(fn, this.#stub, args)
+    return json(result ?? null)
+  }
+}
+
+export function openService(
+  invocation: Invocation,
+  name: unknown,
+  loopback?: { exports: unknown; props: Uint8Array },
+): Uint8Array {
+  const source = loopback ? loopback.exports : invocation.env
+  if (!isRecord(source)) throw new TypeError('Missing service exports')
+  let service = binding(source, name)
+  if (loopback && loopback.props.length) {
+    if (typeof service !== 'function') throw new TypeError('Invalid service factory')
+    const props: unknown = JSON.parse(decodeWireText(loopback.props))
+    service = Reflect.apply(service, source, [{ props }])
+  }
+  return json(invocation.save(new RpcStub(service, 'Service')))
+}
