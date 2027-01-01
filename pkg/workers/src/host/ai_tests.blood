@@ -1,5 +1,37 @@
 namespace workers.host
 
+test "AI Search item filters leave absent pagination alone and encode every indexing state" {
+    assert std.json.encode(search_item_filters(SearchItemQuery {})?) == "{}"
+    let states: [SearchItemStatus; 6] = [.Queued, .Running, .Completed, .Error, .Skipped, .Outdated]
+    let labels = ["queued", "running", "completed", "error", "skipped", "outdated"]
+    for i in 0u64..6u64 {
+        let query = SearchItemQuery { status: .Some(states[i]), sort_by: .Some(.ModifiedAt) }
+        let encoded = std.json.encode(search_item_filters(move query)?)
+        assert encoded == "{\"sort_by\":\"modified_at\",\"status\":\"${labels[i]}\"}"
+    }
+    let bad = std.json.decode<std.json.Value>("true")?
+    assert (try search_item_filters(SearchItemQuery { metadata_filter: .Some(move bad) })) is .Err(.Failed)
+}
+
+test "AI Search item page counts agree with the returned documents, page limit and total" (seed: u64) {
+    verify.property(seed: seed ^ 791u64, trials: 128) { mut t =>
+        let count = t.pick(54)
+        let page = t.pick(5).to_u32()
+        let limit = t.pick(55)
+        let total = t.pick(110)
+        let reported = if t.bool() { count } else { t.pick(54) }
+        let info = SearchPageInfo { count: reported.to_u32(), total_count: total, page, per_page: limit.to_u8() }
+        let valid = page != 0u32 && limit > 0u64 && limit < 51u64 && reported == count && count <= std.num.min(limit, total)
+        (try validate_item_page(info, count)).is_ok() == valid
+    }
+}
+
+test "AI Search item pages allow empty terminal results even when earlier pages had matches" {
+    let empty = SearchPageInfo { count: 0u32, total_count: 50u64, page: 2u32, per_page: 50u8 }
+    validate_item_page(empty, 0u64)?
+    assert (try validate_item_page(empty, 1u64)) is .Err(.BadWire)
+}
+
 test "AI Search namespace selection accepts one through ten nonempty IDs and excludes named instances" {
     let named = AiSearch { binding: "SEARCH", instance: .Some("docs") }
     let namespace_binding = AiSearch { binding: "SEARCH" }

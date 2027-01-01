@@ -24,6 +24,13 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
 
+export function hasMethod<K extends string>(
+  value: unknown,
+  key: K,
+): value is Record<string, unknown> & Record<K, (...args: unknown[]) => unknown> {
+  return isRecord(value) && typeof value[key] === 'function'
+}
+
 function checkNumber(value: number, kind: JsonKind) {
   if (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value)))
     throw new TypeError(`Invalid ${kind} number`)

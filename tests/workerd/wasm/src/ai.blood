@@ -6,8 +6,31 @@ struct SearchMetadata {
     published: bool
 }
 
+fn indexed_documents(index: workers.host.AiSearch, req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError } {
+    if req.query_param("id") is .Some(id) {
+        if req.query_param("download").is_some() {
+            let file = index.download(id)?
+            let name = ""
+            std.url.encode_component(mut name, file.filename)
+            let head = workers.Response.bytes(workers.status_ok(), file.mime_type, [])
+                .with_header("x-filename", name).with_header("x-size", "${file.size}")
+            return .{ head, body: .Some(file.body) }
+        }
+        let item = index.item_info<SearchMetadata>(id)?
+        return .{ head: workers.Response.json(workers.status_ok(), item), body: .None }
+    }
+    let filter = std.json.decode<std.json.Value>(r#"{"category":"guide"}"#) catch { _ => fail .Failed }
+    let query = workers.host.SearchItemQuery {
+        page: .Some(2u32), per_page: .Some(3u8), sort_by: .Some(.ModifiedAt),
+        status: .Some(.Completed), source: .Some("builtin"), metadata_filter: .Some(move filter),
+    }
+    let page = index.items<SearchMetadata>(move query)?
+    workers.host.StreamingResponse { head: workers.Response.json(workers.status_ok(), page), body: .None }
+}
+
 fn search_docs(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError } {
     let index = workers.host.AiSearch { binding: "TEST_SEARCH", instance: req.query_param("instance") }
+    if req.path == "/ai/items" { return indexed_documents(index, req)? }
     let scope = workers.host.AiSearchOptions {}
     if req.query_param("multi").is_some() {
         scope.instance_ids = .Some(["docs", "archive"])

@@ -201,6 +201,67 @@ describe('AI Search', () => {
   })
 })
 
+describe('AI Search documents', () => {
+  const args = { binding: 'SEARCH' }
+  it('filters by exact key and item ID and forwards an empty query without defaults', async () => {
+    const list = vi.fn<(options: unknown) => Promise<unknown>>().mockResolvedValue({ result: [] })
+    const ctx = new Invocation({ SEARCH: { items: { list } } })
+    const options = {
+      key: '文書.txt',
+      item_id: 'abc',
+      source: 'builtin',
+      search: '書',
+      page: 1,
+      per_page: 50,
+    }
+    await runAiCall('ai.items', args, json(options), ctx)
+    await runAiCall('ai.items', args, json({}), ctx)
+    expect(list.mock.calls).toEqual([[options], [{}]])
+  })
+
+  it.each([
+    null,
+    [],
+    { page: 0 },
+    { per_page: 51 },
+    { per_page: 1.1 },
+    { status: 'done' },
+    { sort_by: 'asc' },
+    { metadata_filter: [] },
+    { key: false },
+    { limit: 10 },
+  ])('does not list with invalid query %j', async (query) => {
+    const list = vi.fn<(options: unknown) => Promise<unknown>>()
+    const ctx = new Invocation({ SEARCH: { items: { list } } })
+    await expect(runAiCall('ai.items', args, json(query), ctx)).rejects.toThrow(TypeError)
+    expect(list).not.toHaveBeenCalled()
+  })
+
+  it('cancels an invalid download before registering its stream', async () => {
+    const cancel = vi.fn<() => void>()
+    const invalid = {
+      body: new ReadableStream({ cancel }),
+      filename: 'a.txt',
+      contentType: 'text/plain',
+      size: -1,
+    }
+    const download = vi
+      .fn<() => Promise<unknown>>()
+      .mockResolvedValueOnce(invalid)
+      .mockResolvedValueOnce({ ...invalid, size: 0, body: new ReadableStream({ cancel }) })
+    const get = vi.fn<(id: string) => unknown>().mockReturnValue({ download })
+    const ctx = new Invocation({ SEARCH: { items: { get } } })
+    const read = () => runAiCall('ai.download', args, json('id'), ctx)
+    await expect(read()).rejects.toThrow(TypeError)
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(await read()).toEqual(
+      json({ filename: 'a.txt', mime_type: 'text/plain', size: 0, body: { id: 1 } }),
+    )
+    await ctx.streams.run('stream.cancel', 1)
+    expect(cancel).toHaveBeenCalledTimes(2)
+  })
+})
+
 describe('Workers AI model catalog', () => {
   const args = { binding: 'MODEL' }
   function catalog() {

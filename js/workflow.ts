@@ -1,6 +1,7 @@
 import { decodeWireText } from './abi.ts'
 import {
   binding,
+  hasMethod,
   isDisposable,
   isRecord,
   json,
@@ -60,13 +61,6 @@ export function workflowEvent(event: WorkflowEventLike) {
     schedule: schedule ? { cron: schedule.cron, scheduled_time_ms: schedule.scheduledTime } : null,
     payload: event.payload ?? null,
   }
-}
-
-function hasMethod<K extends string>(
-  value: unknown,
-  key: K,
-): value is Record<string, unknown> & Record<K, (...args: unknown[]) => Promise<unknown>> {
-  return isRecord(value) && typeof value[key] === 'function'
 }
 
 function workflowName(value: unknown): string {

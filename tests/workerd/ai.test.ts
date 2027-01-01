@@ -10,6 +10,83 @@ describe('AI Search on workerd with a local binding', () => {
   }
   const chunk = { id: 'found', type: 'text', score: 0.9, item }
 
+  it('lists indexed documents and checks individual status without dropping optional fields', async () => {
+    const doc = {
+      id: 'id-1',
+      key: item.key,
+      source_id: 'builtin',
+      status: 'completed',
+      chunks_count: 2,
+      file_size: 16384,
+      metadata: item.metadata,
+      namespace: 'default',
+      created_at: '2026-12-09T00:00:00Z',
+    }
+    const result_info = { count: 1, page: 2, per_page: 3, total_count: 4 }
+    const list = vi
+      .fn<(query: unknown) => Promise<unknown>>()
+      .mockResolvedValueOnce({ result: [doc], result_info })
+      .mockResolvedValueOnce({ result: [], result_info })
+    const failure = {
+      id: 'id-1',
+      key: item.key,
+      status: 'error',
+      error: 'Unsupported file',
+      next_action: 'INDEX',
+    }
+    const info = vi
+      .fn<() => Promise<unknown>>()
+      .mockResolvedValueOnce(failure)
+      .mockResolvedValueOnce({ ...doc, id: 'other' })
+    const get = vi.fn<(id: string) => unknown>().mockReturnValue({ info })
+    const instance = vi.fn<(name: string) => unknown>().mockReturnValue({ items: { list, get } })
+    const call = (suffix = '') =>
+      worker.fetch(new Request('https://app/ai/items?instance=docs' + suffix), {
+        TEST_SEARCH: { get: instance },
+      })
+    expect(await (await call()).json()).toEqual({ result: [doc], result_info })
+    expect(instance).toHaveBeenCalledExactlyOnceWith('docs')
+    expect(list).toHaveBeenCalledExactlyOnceWith({
+      page: 2,
+      per_page: 3,
+      sort_by: 'modified_at',
+      status: 'completed',
+      source: 'builtin',
+      metadata_filter: '{"category":"guide"}',
+    })
+    expect(await (await call('&id=id-1')).json()).toEqual(failure)
+    expect(get).toHaveBeenCalledExactlyOnceWith('id-1')
+    expect(await (await call('&id=id-1')).text()).toContain('BadWire')
+    expect(await (await call()).text()).toContain('BadWire')
+  })
+
+  it('forwards the original document as a stream with its byte length and media type', async () => {
+    const bytes = Uint8Array.from({ length: 131073 }, (_, i) => i % 256)
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes.subarray(0, 65536))
+        controller.enqueue(bytes.subarray(65536))
+        controller.close()
+      },
+    })
+    const download = vi.fn<() => Promise<unknown>>().mockResolvedValue({
+      body,
+      contentType: 'application/pdf',
+      size: bytes.length,
+      filename: '文書.pdf',
+    })
+    const get = vi.fn<(id: string) => unknown>().mockReturnValue({ download })
+    const res = await worker.fetch(new Request('https://app/ai/items?id=one&download=1'), {
+      TEST_SEARCH: { items: { get } },
+    })
+    expect(res.headers.get('content-type')).toBe('application/pdf')
+    expect(res.headers.get('x-size')).toBe(String(bytes.length))
+    expect(res.headers.get('x-filename')).toBe(encodeURIComponent('文書.pdf'))
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(bytes)
+    expect(get).toHaveBeenCalledExactlyOnceWith('one')
+    expect(download).toHaveBeenCalledOnce()
+  })
+
   it('preserves typed metadata and ranked passages through the instance binding', async () => {
     const text = '緑茶🍵'.repeat(1250)
     const scoring_details = {
