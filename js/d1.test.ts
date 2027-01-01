@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
+import { WireReader } from './abi.ts'
 import {
   D1_ERR_BUSY,
   D1_ERR_CONSTRAINT,
@@ -13,6 +14,8 @@ import {
   D1_ERR_USAGE,
   D1_KIND_BATCH,
   D1_KIND_BATCH_RESULTS,
+  D1_KIND_BATCH_STATS,
+  D1_KIND_RUN_STATS,
   D1_KIND_EXEC,
   D1_KIND_EXEC_RESULT,
   D1_KIND_QUERY,
@@ -87,6 +90,129 @@ function mockD1(result: Awaited<ReturnType<D1StatementLike['run']>> = {}, rows: 
   }
   return { prepare: vi.fn<(sql: string) => D1StatementLike>(() => stmt), stmt }
 }
+
+function buildBatchStats(...statements: Uint8Array[]): Uint8Array {
+  const frame = buildBatch(...statements)
+  frame[4] = D1_KIND_BATCH_STATS
+  return frame
+}
+
+describe('D1 statement statistics', () => {
+  it('returns stats and rows from one bound execution including measured zero and false', async () => {
+    const query = 'INSERT INTO t VALUES (?) RETURNING id'
+    const db = mockD1({
+      success: true,
+      meta: {
+        changes: 1,
+        last_row_id: 42,
+        rows_read: 0,
+        rows_written: 1,
+        size_after: 2 ** 40,
+        total_attempts: 2,
+        changed_db: true,
+        duration: 1.25,
+        timings: { sql_duration_ms: 0 },
+        served_by: 'db-東京',
+        served_by_region: 'APAC',
+        served_by_primary: false,
+      },
+      results: [{ id: 42 }],
+    })
+    const out = await runD1(db, buildD1Request(D1_KIND_RUN_STATS, query, [Uint8Array.of(1, 1)]))
+    const r = new WireReader(out, 'WKD1')
+    expect(r.readU8()).toBe(D1_ERR_OK)
+    expect([r.readU8(), r.readU64(), r.readU8(), r.readU64()]).toEqual([1, 1n, 1, 42n])
+    expect(JSON.parse(r.readStr())).toEqual({
+      rows_read: 0,
+      rows_written: 1,
+      size_after: 2 ** 40,
+      total_attempts: 2,
+      changed_db: true,
+      duration_ms: 1.25,
+      sql_duration_ms: 0,
+      served_by: 'db-東京',
+      served_by_region: 'APAC',
+      served_by_primary: false,
+    })
+    expect(r.readU8()).toBe(1)
+    expect(out.subarray(r.pos)).toEqual(encodeD1RowsOk(['id'], [[42]]).subarray(1))
+    expect(db.prepare).toHaveBeenCalledExactlyOnceWith(query)
+    expect(db.stmt.bind).toHaveBeenCalledExactlyOnceWith(1)
+    expect(db.stmt.run).toHaveBeenCalledOnce()
+    expect(db.stmt.raw).not.toHaveBeenCalled()
+  })
+
+  it('keeps invalid counters and durations absent without losing the statement result', async () => {
+    const db = mockD1({
+      success: true,
+      meta: {
+        rows_read: -1,
+        rows_written: 1.5,
+        size_after: 2 ** 53,
+        total_attempts: 0,
+        duration: Number.NaN,
+        timings: { sql_duration_ms: -1 },
+        changed_db: false,
+      },
+      results: null,
+    })
+    const out = await runD1(db, buildD1Request(D1_KIND_RUN_STATS, 'DELETE FROM t WHERE 0'))
+    const r = new WireReader(out, 'WKD1')
+    expect([r.readU8(), r.readU8(), r.readU8()]).toEqual([D1_ERR_OK, 0, 0])
+    expect(JSON.parse(r.readStr())).toEqual({ changed_db: false })
+    expect(r.readU8()).toBe(0)
+    expect(r.pos).toBe(out.length)
+  })
+
+  it('keeps stats in session batch order and preserves null and empty row sets', async () => {
+    const batch = vi.fn<NonNullable<D1DatabaseLike['batch']>>().mockResolvedValue([
+      { success: true, meta: { rows_written: 1 }, results: null },
+      { success: true, results: [] },
+      { success: true, meta: { rows_read: Number.MAX_SAFE_INTEGER }, results: [{ n: 2 }] },
+    ])
+    const session = { ...mockD1(), batch, getBookmark: () => null }
+    const ctx = new Invocation({})
+    const sql = ['UPDATE t SET n = 2', 'SELECT n FROM t WHERE 0', 'SELECT n FROM t']
+    const req = buildBatchStats(...sql.map((s) => buildD1Request(D1_KIND_EXEC, s)))
+    const out = await runD1Call('d1.run', ctx.save(session), req, ctx)
+    expect(batch).toHaveBeenCalledExactlyOnceWith([session.stmt, session.stmt, session.stmt])
+    expect(session.prepare.mock.calls.flat()).toEqual(sql)
+    expect(session.stmt.run).not.toHaveBeenCalled()
+    expect(session.stmt.raw).not.toHaveBeenCalled()
+    const r = new WireReader(out, 'WKD1')
+    expect(r.readU8()).toBe(D1_ERR_OK)
+    expect(r.readU32()).toBe(3)
+    const readStats = () => {
+      expect([r.readU8(), r.readU8()]).toEqual([0, 0])
+      const stats: unknown = JSON.parse(r.readStr())
+      return stats
+    }
+    expect(readStats()).toEqual({ rows_written: 1 })
+    expect(r.readU8()).toBe(0)
+    expect(readStats()).toEqual({})
+    expect([r.readU8(), r.readU32(), r.readU32()]).toEqual([1, 0, 0])
+    expect(readStats()).toEqual({ rows_read: Number.MAX_SAFE_INTEGER })
+    expect(r.readU8()).toBe(1)
+    expect(out.subarray(r.pos)).toEqual(encodeD1RowsOk(['n'], [[2]]).subarray(1))
+  })
+
+  it('never replays a failed write or exposes partial results after a batch failure', async () => {
+    const failure = { success: false, error: 'UNIQUE constraint failed: t.id' }
+    const db = mockD1(failure)
+    const write = buildD1Request(D1_KIND_RUN_STATS, 'INSERT INTO t VALUES (1)')
+    expect(await runD1(db, write)).toEqual(Uint8Array.of(D1_ERR_UNIQUE))
+    expect(db.stmt.run).toHaveBeenCalledOnce()
+    const batch = vi
+      .fn<NonNullable<D1DatabaseLike['batch']>>()
+      .mockResolvedValue([{ success: true, meta: { rows_written: 1 }, results: null }, failure])
+    expect(await runD1({ ...db, batch }, buildBatchStats(write, write))).toEqual(
+      Uint8Array.of(D1_ERR_UNIQUE),
+    )
+    expect(batch).toHaveBeenCalledOnce()
+    expect(db.stmt.run).toHaveBeenCalledOnce()
+    expect(db.stmt.raw).not.toHaveBeenCalled()
+  })
+})
 
 describe('D1 sessions', () => {
   it.each(['first-primary', 'first-unconstrained', 'opaque:♥/+='])(
@@ -225,6 +351,8 @@ describe('SQLite-backed Durable Objects', () => {
       Uint8Array.of(...batch, 0),
       buildBatch(write, buildD1Request(D1_KIND_QUERY, 'SELECT ?', [Uint8Array.of(6)])),
       buildD1Request(D1_KIND_EXEC_RESULT, 'DELETE FROM t'),
+      buildD1Request(D1_KIND_RUN_STATS, 'DELETE FROM t'),
+      buildBatchStats(write),
     ]
     const results = await Promise.all(frames.map(run))
     for (const result of results) expect(result).toEqual(Uint8Array.of(D1_ERR_USAGE))
@@ -367,6 +495,8 @@ describe('WKD1 D1 wire contract', () => {
     expect(D1_MAX_SQL_BYTES).toBe(parseBloodConst(src, 'D1_MAX_SQL_BYTES'))
     expect(D1_KIND_BATCH).toBe(parseBloodConst(src, 'D1_KIND_BATCH'))
     expect(D1_KIND_BATCH_RESULTS).toBe(parseBloodConst(src, 'D1_KIND_BATCH_RESULTS'))
+    expect(D1_KIND_RUN_STATS).toBe(parseBloodConst(src, 'D1_KIND_RUN_STATS'))
+    expect(D1_KIND_BATCH_STATS).toBe(parseBloodConst(src, 'D1_KIND_BATCH_STATS'))
     expect(D1_KIND_EXEC).toBe(parseBloodConst(src, 'D1_KIND_EXEC'))
     expect(D1_KIND_EXEC_RESULT).toBe(parseBloodConst(src, 'D1_KIND_EXEC_RESULT'))
     expect(D1_KIND_QUERY).toBe(parseBloodConst(src, 'D1_KIND_QUERY'))

@@ -43,6 +43,17 @@ fn run_session(session: Session, req: Vec<u8>) -> Vec<u8> needs { workers.host.H
     workers.host.call("d1.run", std.json.encode(session.handle), req) catch { e => fail sql_call_error(e) }
 }
 
+pub fn Session.run_with_stats(session: Session, query: sql.Query) -> StatementResult needs { workers.host.Host } fails { sql.Error } {
+    let resp = run_session(session, encode_stats_request(query)?)?
+    decode_d1_stats(resp.view_of())?
+}
+
+pub fn Session.batch_with_stats(session: Session, queries: [sql.Query]) -> Vec<StatementResult> needs { workers.host.Host } fails { sql.Error } {
+    if queries.is_empty() { return [] }
+    let resp = run_session(session, encode_d1_batch(queries, .Stats)?)?
+    decode_d1_batch_stats(resp.view_of(), queries.len())?
+}
+
 pub fn Session.exec(session: Session, query: sql.Query) -> ExecResult needs { workers.host.Host } fails { sql.Error } {
     let (s, params) = query.build(.Sqlite)?
     let req = encode_d1_kind(D1_KIND_EXEC_RESULT, s, params.view_of())?

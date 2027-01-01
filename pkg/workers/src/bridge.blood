@@ -2391,6 +2391,8 @@ var D1_KIND_EXEC = 0;
 var D1_KIND_EXEC_RESULT = 3;
 var D1_KIND_BATCH = 4;
 var D1_KIND_BATCH_RESULTS = 5;
+var D1_KIND_RUN_STATS = 6;
+var D1_KIND_BATCH_STATS = 7;
 var D1_ERR_OK = 0;
 var D1_ERR_UNIQUE = 1;
 var D1_ERR_FOREIGN_KEY = 2;
@@ -2576,7 +2578,7 @@ function decodeD1Frame(bytes) {
   }
   const kind = r.readU8();
   let request;
-  if (kind === D1_KIND_BATCH || kind === D1_KIND_BATCH_RESULTS) {
+  if (kind === D1_KIND_BATCH || kind === D1_KIND_BATCH_RESULTS || kind === D1_KIND_BATCH_STATS) {
     const count = r.readU32();
     if (count === 0)
       throw new Error("WKD1 empty batch");
@@ -2585,7 +2587,7 @@ function decodeD1Frame(bytes) {
       statements.push(readStatement(r));
     request = { kind, statements };
   } else {
-    if (kind > D1_KIND_EXEC_RESULT)
+    if (kind > D1_KIND_EXEC_RESULT && kind !== D1_KIND_RUN_STATS)
       throw new Error(`WKD1 unknown kind: ${kind}`);
     request = { kind, ...readStatement(r) };
   }
@@ -2612,6 +2614,26 @@ function writeExecResult(w, meta) {
       w.writeU8(0);
     }
   }
+}
+function counter(value) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+function milliseconds(value) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+function writeStats(w, meta) {
+  w.writeStr(JSON.stringify({
+    rows_read: counter(meta?.rows_read),
+    rows_written: counter(meta?.rows_written),
+    size_after: counter(meta?.size_after),
+    total_attempts: counter(meta?.total_attempts) || undefined,
+    changed_db: typeof meta?.changed_db === "boolean" ? meta.changed_db : undefined,
+    duration_ms: milliseconds(meta?.duration),
+    sql_duration_ms: milliseconds(meta?.timings?.sql_duration_ms),
+    served_by: typeof meta?.served_by === "string" ? meta.served_by : undefined,
+    served_by_region: typeof meta?.served_by_region === "string" ? meta.served_by_region : undefined,
+    served_by_primary: typeof meta?.served_by_primary === "boolean" ? meta.served_by_primary : undefined
+  }));
 }
 function encodeD1ExecResult(meta) {
   const w = new D1Writer(19);
@@ -2732,7 +2754,7 @@ function runDurableSql(storage, body) {
   } catch {
     return encodeD1Error(D1_ERR_USAGE);
   }
-  if (request.kind === D1_KIND_EXEC_RESULT)
+  if (request.kind === D1_KIND_EXEC_RESULT || request.kind === D1_KIND_RUN_STATS || request.kind === D1_KIND_BATCH_STATS)
     return encodeD1Error(D1_ERR_USAGE);
   try {
     return storage.transactionSync(() => {
@@ -2775,17 +2797,27 @@ async function runD1(db, reqBytes) {
         if (failure !== undefined)
           return encodeD1Error(failure);
         writeExecResult(w, result.meta);
-        if (decoded.kind === D1_KIND_BATCH_RESULTS)
+        if (decoded.kind === D1_KIND_BATCH_STATS)
+          writeStats(w, result.meta);
+        if (decoded.kind !== D1_KIND_BATCH)
           writeBatchRows(w, result.results);
       }
       return w.finish();
     }
     const stmt = prepare(db, decoded);
-    if (decoded.kind === D1_KIND_EXEC || decoded.kind === D1_KIND_EXEC_RESULT) {
+    if (decoded.kind === D1_KIND_EXEC || decoded.kind === D1_KIND_EXEC_RESULT || decoded.kind === D1_KIND_RUN_STATS) {
       const res = await stmt.run();
-      const failure = writeFailure(res, false);
+      const failure = writeFailure(res, decoded.kind === D1_KIND_RUN_STATS);
       if (failure !== undefined)
         return encodeD1Error(failure);
+      if (decoded.kind === D1_KIND_RUN_STATS) {
+        const w = new D1Writer;
+        w.writeU8(D1_ERR_OK);
+        writeExecResult(w, res.meta);
+        writeStats(w, res.meta);
+        writeBatchRows(w, res.results);
+        return w.finish();
+      }
       return decoded.kind === D1_KIND_EXEC_RESULT ? encodeD1ExecResult(res.meta) : encodeD1ExecOk(res.meta?.changes);
     }
     const raw = await stmt.raw({ columnNames: true });
@@ -3418,7 +3450,7 @@ function customMetadata(value) {
   }
   return value;
 }
-function milliseconds(value) {
+function milliseconds2(value) {
   if (!(value instanceof Date) || !Number.isFinite(value.getTime())) {
     throw new TypeError("Invalid R2 date");
   }
@@ -3476,7 +3508,7 @@ function storedHttpMetadata(value) {
     content_disposition: optionalString(http.contentDisposition),
     content_encoding: optionalString(http.contentEncoding),
     cache_control: optionalString(http.cacheControl),
-    cache_expiry_ms: http.cacheExpiry === undefined || http.cacheExpiry === null ? null : milliseconds(http.cacheExpiry)
+    cache_expiry_ms: http.cacheExpiry === undefined || http.cacheExpiry === null ? null : milliseconds2(http.cacheExpiry)
   };
 }
 function objectMetadata(value, include) {
@@ -3489,7 +3521,7 @@ function objectMetadata(value, include) {
     size: value.size,
     etag: value.etag,
     http_etag: value.httpEtag,
-    uploaded_ms: milliseconds(value.uploaded),
+    uploaded_ms: milliseconds2(value.uploaded),
     http_metadata: !include || include.includes("httpMetadata") ? storedHttpMetadata(value.httpMetadata) : undefined,
     custom_metadata: !include || include.includes("customMetadata") ? customMetadata(value.customMetadata) : undefined,
     checksums: storedChecksums(value.checksums),

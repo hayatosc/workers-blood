@@ -4,6 +4,38 @@ fn todo_route(path: str) -> bool {
     path == "/init" || path == "/todos" || path.starts_with("/todos/")
 }
 
+@derive(std.Json)
+struct TodoStatement {
+    meta: workers.d1.ExecResult
+    stats: workers.d1.StatementStats
+    rows: Option<Vec<d1_todos.Todo>>
+}
+
+fn todo_stats(req: workers.Request, title: str) -> Vec<TodoStatement> needs { workers.host.Host } fails { sql.Error } {
+    let session: Option<workers.d1.Session> = if req.query_param("session").is_some() {
+        .Some(workers.d1.with_session("DB", .FirstPrimary)?)
+    } else { .None }
+    let insert = sql"INSERT INTO todos(title) VALUES($title) RETURNING title, done, id"
+    let results: Vec<workers.d1.StatementResult> = if req.query_param("batch").is_some() {
+        let queries: Vec<sql.Query> = [insert, sql"SELECT done, id, title FROM todos WHERE title = $title"]
+        match session {
+            .Some(s) => s.batch_with_stats(queries.view_of())?,
+            .None => workers.d1.batch_with_stats("DB", queries.view_of())?,
+        }
+    } else {
+        let result = match session {
+            .Some(s) => s.run_with_stats(insert)?,
+            .None => workers.d1.run_with_stats("DB", insert)?,
+        }
+        [result]
+    }
+    let out = Vec.with_capacity<TodoStatement>(results.len())
+    for result in results {
+        out.push(TodoStatement { meta: result.meta, stats: result.stats.clone(), rows: result.rows_as<d1_todos.Todo>()? })
+    }
+    out
+}
+
 fn handle_todos(req: workers.Request) -> workers.Response needs { workers.host.Host, sql.Db } {
     let list = req.query_param_unique("list") catch {
         std.Malformed { .. } => return workers.Response.bad_request("invalid query"),
@@ -17,10 +49,13 @@ fn handle_todos(req: workers.Request) -> workers.Response needs { workers.host.H
             e => workers.Response.internal_error("todo object unavailable: $e"),
         }
     }
-    if req.path != "/todos/exec" { return d1_todos.handle(req) }
+    if req.path != "/todos/exec" && req.path != "/todos/stats" { return d1_todos.handle(req) }
     if !(req.method is .Post) { return workers.Response.method_not_allowed() }
     let title = d1_todos.parse_title(req) catch { resp => return resp }
     return try {
+        if req.path == "/todos/stats" {
+            return workers.Response.json(workers.status_created(), todo_stats(req, title)?)
+        }
         let result = workers.d1.exec("DB", sql"INSERT INTO todos(title) VALUES($title)")?
         workers.Response.json(workers.status_created(), result)
     } catch {

@@ -182,6 +182,148 @@ test "WKD1 ExecResult rejects invalid metadata and propagates D1 errors" {
     assert (try decode_d1_exec_result([D1_ERR_UNIQUE])).err() == .Some(sql.Error.UniqueViolation)
 }
 
+@derive(sql.Row, Eq, Show)
+struct D1Item {
+    id: i64
+    name: str
+}
+
+test "D1 typed rows resolve named columns once and preserve absent and empty results" {
+    let meta = ExecResult { changes: .None, last_insert_id: .None }
+    let result = StatementResult { meta, stats: StatementStats {}, rows: .None }
+    assert result.rows_as<D1Item>()?.is_none()
+    result.rows = .Some(sql.Rows { columns: [], items: [] })
+    assert result.rows_as<D1Item>()? == .Some([])
+    result.rows = .Some(sql.Rows {
+        columns: ["name", "extra", "id"],
+        items: [
+            sql.Record { vals: [.Text("雪"), .Null, .Int(2)] },
+            sql.Record { vals: [.Text("tea"), .Int(0), .Int(1)] },
+        ],
+    })
+    let expected: Option<Vec<D1Item>> = .Some([D1Item { id: 2, name: "雪" }, D1Item { id: 1, name: "tea" }])
+    assert result.rows_as<D1Item>()? == expected
+    let batch = BatchResult { meta, rows: result.rows.clone() }
+    assert batch.rows_as<D1Item>()? == expected
+    let invalid: Vec<Vec<str>> = [["id", "missing"], ["id", "id"], ["name", "id"]]
+    for columns in invalid {
+        batch.rows = .Some(sql.Rows { columns: columns.clone(), items: [sql.Record { vals: [.Int(1), .Text("tea")] }] })
+        assert (try batch.rows_as<D1Item>()).err() == .Some(sql.Error.Decode)
+    }
+}
+
+@derive(Eq, Show)
+struct D1StatsCase {
+    data: Vec<u8>
+    expected: StatementResult
+}
+
+fn draw_stats_case(mut t: std.Tape) -> D1StatsCase {
+    let frame = std.bytes.Bytes.new()
+    frame.push_byte(D1_ERR_OK)
+    let changes = draw_exec_field(mut t, mut frame)
+    let last_insert_id = draw_exec_field(mut t, mut frame)
+    let meta = ExecResult { changes, last_insert_id }
+    let stats = StatementStats {
+        rows_read: match t.pick(4) {
+            0 => .None, 1 => .Some(0u64), 2 => .Some(9_007_199_254_740_991u64),
+            _ => .Some(t.pick(5000)),
+        },
+        rows_written: if t.bool() { .Some(t.pick(10)) } else { .None },
+        size_after: .Some(t.pick(1_000_000)),
+        total_attempts: .Some(t.pick(5) + 1u64),
+        changed_db: if t.bool() { .Some(t.bool()) } else { .None },
+        duration_ms: .Some(0.0),
+        sql_duration_ms: .Some(1.25),
+        served_by: .Some("db-東京"),
+        served_by_region: .Some("APAC"),
+        served_by_primary: if t.bool() { .Some(t.bool()) } else { .None },
+    }
+    push_str(mut frame, std.json.encode(stats))
+    let rows: Option<sql.Rows> = if t.bool() {
+        frame.push_byte(0u8)
+        .None
+    } else {
+        let values = sql.Rows { columns: ["value"], items: [sql.Record { vals: [draw_sql_val(mut t)] }] }
+        if (try encode_d1_rows_response(values)) is .Ok(encoded) {
+            frame.push_byte(1u8)
+            frame.push_bytes(encoded.view_of()[1..encoded.len()])
+        } else { assert false }
+        .Some(values)
+    }
+    let expected = StatementResult { meta, stats, rows }
+    D1StatsCase { data: std.bytes.Bytes.into_vec(move frame), expected }
+}
+
+fn decode_stats_case(input: D1StatsCase) -> Result<StatementResult, sql.Error> {
+    try decode_d1_stats(input.data.view_of())
+}
+
+fn expected_stats_case(input: D1StatsCase) -> Result<StatementResult, sql.Error> {
+    .Ok(input.expected.clone())
+}
+
+test "WKD1 statement statistics preserve optional measurements alongside rows and write metadata" (seed: u64) {
+    verify.compare<D1StatsCase, Result<StatementResult, sql.Error>>(
+        .{ name: "d1_statement_stats", seed: seed ^ 513u64, trials: 64 },
+        draw_stats_case, decode_stats_case, expected_stats_case,
+    )
+}
+
+test "WKD1 detects reporting a missing read count as zero" {
+    let missing = verify.check_compare<D1StatsCase, Result<StatementResult, sql.Error>>(
+        .{ name: "d1_missing_stats", seed: 513, trials: 64 },
+        draw_stats_case,
+        { input => decode_stats_case(input).map { move output =>
+            if output.stats.rows_read.is_none() { output.stats.rows_read = .Some(0u64) }
+            output
+        } },
+        expected_stats_case,
+    )
+    verify.breaks("invent_zero_rows_read", missing, kind: .Some(.DiffDiverge)).assert_caught()
+}
+
+fn push_stats_body(mut frame: std.bytes.Bytes, stats: str) {
+    frame.push_byte(0u8)
+    frame.push_byte(0u8)
+    push_str(mut frame, stats)
+    frame.push_byte(0u8)
+}
+
+test "WKD1 stats batches preserve statement order and reject truncated results" {
+    let frame = std.bytes.Bytes.new()
+    frame.push_byte(D1_ERR_OK)
+    frame.push_u32_le(2u32)
+    push_stats_body(mut frame, "{}")
+    push_stats_body(mut frame, r#"{"rows_read":0,"changed_db":false,"duration_ms":0}"#)
+    let data = std.bytes.Bytes.into_vec(move frame)
+    let out = decode_d1_batch_stats(data.view_of(), 2)?
+    assert out[0].stats == (StatementStats {})
+    assert out[1].stats == (StatementStats { rows_read: .Some(0), changed_db: .Some(false), duration_ms: .Some(0.0) })
+    assert (try decode_d1_batch_stats(data.view_of(), 1)).is_err()
+    for n in 0u64..data.len() {
+        assert (try decode_d1_batch_stats(data.view_of()[0..n], 2)).is_err()
+    }
+    data.push(0u8)
+    assert (try decode_d1_batch_stats(data.view_of(), 2)).is_err()
+    assert (try decode_d1_batch_stats([D1_ERR_BUSY], 1)).err() == .Some(.Busy)
+}
+
+test "WKD1 rejects invalid statement statistics and propagates statement errors" {
+    for invalid in [
+        "[]", "{", r#"{"rows_written":-1}"#, r#"{"rows_read":9007199254740992}"#,
+        r#"{"size_after":0.1}"#, r#"{"duration_ms":-1}"#, r#"{"total_attempts":0}"#,
+        r#"{"changed_db":"false"}"#, r#"{"sql_duration_ms":-0.1}"#,
+    ] {
+        let frame = std.bytes.Bytes.new()
+        frame.push_byte(D1_ERR_OK)
+        push_stats_body(mut frame, invalid)
+        let data = std.bytes.Bytes.into_vec(move frame)
+        assert (try decode_d1_stats(data.view_of())).err() == .Some(.Decode)
+    }
+    assert (try decode_d1_stats([D1_ERR_UNIQUE])).err() == .Some(.UniqueViolation)
+}
+
 test "WKD1 empty rows preserve all supplied column names" {
     let rows = sql.Rows { columns: ["z", "a", "a"], items: [] }
     let encoded = encode_d1_rows_response(rows)?

@@ -11,6 +11,8 @@ pub const D1_KIND_RETURNING: u8 = 2u8
 pub const D1_KIND_EXEC_RESULT: u8 = 3u8
 pub const D1_KIND_BATCH: u8 = 4u8
 pub const D1_KIND_BATCH_RESULTS: u8 = 5u8
+pub const D1_KIND_RUN_STATS: u8 = 6u8
+pub const D1_KIND_BATCH_STATS: u8 = 7u8
 
 pub const D1_ERR_OK: u8 = 0u8
 pub const D1_ERR_UNIQUE: u8 = 1u8
@@ -109,13 +111,14 @@ fn encode_d1_kind(kind: u8, query_sql: str, params: [sql.Val]) -> Vec<u8> fails 
 enum BatchOutput {
     Metadata,
     Rows,
+    Stats,
 }
 
 fn start_d1_batch(count: u64, output: BatchOutput) -> std.bytes.Bytes fails { sql.Error } {
     if count == 0u64 || count > std.u32.MAX.to_u64() { fail .Usage }
     let buf = std.bytes.Bytes.new()
     buf.push_u32_le(WKD1_MAGIC)
-    buf.push_byte(match output { .Metadata => D1_KIND_BATCH, .Rows => D1_KIND_BATCH_RESULTS })
+    buf.push_byte(match output { .Metadata => D1_KIND_BATCH, .Rows => D1_KIND_BATCH_RESULTS, .Stats => D1_KIND_BATCH_STATS })
     buf.push_u32_le(count.to_u32())
     buf
 }
@@ -253,7 +256,7 @@ fn decode_d1_exec_result(data: [u8]) -> ExecResult fails { sql.Error } {
 fn batch_reader(data: [u8], expected: u64, output: BatchOutput) -> std.bytes.Reader fails { sql.Error } {
     let r = response_reader(data)?
     let count = read_u32_le(mut r)?.to_u64()
-    let minimum = match output { .Metadata => 2u64, .Rows => 3u64 }
+    let minimum = match output { .Metadata => 2u64, .Rows => 3u64, .Stats => 9u64 }
     if count != expected || count > r.remaining() / minimum { fail .Internal }
     r
 }
@@ -297,6 +300,37 @@ fn read_optional_rows(mut r: std.bytes.Reader) -> Option<sql.Rows> fails { sql.E
     }
 }
 
+fn read_statement_result(mut r: std.bytes.Reader) -> StatementResult fails { sql.Error } {
+    let meta = read_exec_result(mut r)?
+    let encoded = read_str(mut r)?
+    let stats = std.json.decode<StatementStats>(encoded) catch { std.json.Bad { .. } => fail .Decode }
+    for count in [stats.rows_read, stats.rows_written, stats.size_after, stats.total_attempts] {
+        if count is .Some(n) && n > 9_007_199_254_740_991u64 { fail .Decode }
+    }
+    if stats.total_attempts == .Some(0u64) { fail .Decode }
+    for elapsed in [stats.duration_ms, stats.sql_duration_ms] {
+        if elapsed is .Some(ms) && (!std.f64.is_finite(ms) || ms < 0.0) { fail .Decode }
+    }
+    let rows = read_optional_rows(mut r)?
+    StatementResult { meta, stats, rows }
+}
+
+fn decode_d1_stats(data: [u8]) -> StatementResult fails { sql.Error } {
+    let r = response_reader(data)?
+    let result = read_statement_result(mut r)?
+    if !r.is_empty() { fail .Internal }
+    result
+}
+
+fn decode_d1_batch_stats(data: [u8], expected: u64) -> Vec<StatementResult> fails { sql.Error }
+    ensures { results => results.len() == expected } {
+    let r = batch_reader(data, expected, .Stats)?
+    let results = Vec.with_capacity<StatementResult>(expected)
+    for _i in 0u64..expected { results.push(read_statement_result(mut r)?) }
+    if !r.is_empty() { fail .Internal }
+    results
+}
+
 fn decode_d1_batch_results(data: [u8], expected: u64) -> Vec<BatchResult> fails { sql.Error }
     ensures { results => results.len() == expected } {
     let r = batch_reader(data, expected, .Rows)?
@@ -317,10 +351,7 @@ fn decode_d1_ops(data: [u8], ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sq
     let results = Vec.with_capacity<sql.BatchOut>(ops.len())
     for i in 0u64..ops.len() {
         let meta = read_exec_result(mut r)?
-        let rows: Option<sql.Rows> = match output {
-            .Metadata => .None,
-            .Rows => read_optional_rows(mut r)?,
-        }
+        let rows: Option<sql.Rows> = if output is .Rows { read_optional_rows(mut r)? } else { .None }
         match ops[i].kind {
             .Exec => {
                 let .Some(changes) = meta.changes else { fail .Internal }

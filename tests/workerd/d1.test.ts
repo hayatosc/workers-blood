@@ -10,6 +10,73 @@ const call = (path: string, init?: RequestInit) =>
 afterEach(reset)
 
 describe('D1 execution metadata', () => {
+  it.each(['', '?session', '?batch', '?batch&session'])(
+    'returns statistics and typed rows from a single D1 execution %s',
+    async (query) => {
+      expect((await call('/init', { method: 'POST' })).status).toBe(200)
+      const title = '茶'.repeat(1600)
+      const response = await call('/todos/stats' + query, {
+        method: 'POST',
+        body: JSON.stringify({ title }),
+      })
+      expect(response.status).toBe(201)
+      const row = { id: 1, title, done: 0 }
+      const result: unknown = await response.json()
+      const insert = { meta: { changes: 1, last_insert_id: 1 }, rows: [row] }
+      const statements = query.includes('batch') ? [insert, { rows: [row] }] : [insert]
+      expect(result).toMatchObject(statements)
+      for (const index of statements.keys()) {
+        expect(result).toHaveProperty([index, 'stats', 'duration_ms'], expect.any(Number))
+        expect(result).toHaveProperty([index, 'stats', 'rows_read'], expect.any(Number))
+        expect(result).toHaveProperty([index, 'stats', 'rows_written'], expect.any(Number))
+      }
+      expect(await env.DB.prepare('SELECT COUNT(*) AS n FROM todos').first()).toEqual({ n: 1 })
+    },
+  )
+
+  it('preserves replica and timing metadata through Wasm without a second call', async () => {
+    const run = vi.fn<() => Promise<unknown>>().mockResolvedValue({
+      success: true,
+      results: [{ title: 'sample', id: 2, done: 0 }],
+      meta: {
+        rows_read: 0,
+        rows_written: 1,
+        size_after: 8192,
+        changed_db: true,
+        total_attempts: 2,
+        duration: 1.5,
+        timings: { sql_duration_ms: 0.125 },
+        served_by: 'server',
+        served_by_region: 'APAC',
+        served_by_primary: false,
+      },
+    })
+    const req = new Request('https://app/todos/stats', {
+      method: 'POST',
+      body: JSON.stringify({ title: 'sample' }),
+    })
+    const response = await worker.fetch(req, { DB: { prepare: () => ({ bind: () => ({ run }) }) } })
+    expect(response.status).toBe(201)
+    expect(await response.json()).toMatchObject([
+      {
+        stats: {
+          rows_read: 0,
+          rows_written: 1,
+          size_after: 8192,
+          changed_db: true,
+          total_attempts: 2,
+          duration_ms: 1.5,
+          sql_duration_ms: 0.125,
+          served_by: 'server',
+          served_by_region: 'APAC',
+          served_by_primary: false,
+        },
+        rows: [{ id: 2, title: 'sample', done: 0 }],
+      },
+    ])
+    expect(run).toHaveBeenCalledOnce()
+  })
+
   it('returns affected rows and the last insert id from the same D1 run', async () => {
     expect((await call('/init', { method: 'POST' })).status).toBe(200)
     const insert = async (title: string): Promise<unknown> => {

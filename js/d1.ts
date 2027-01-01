@@ -2,8 +2,8 @@
 //
 // Request:
 //   magic:       u32 LE (`0x31444B57` = "WKD1")
-//   kind:        u8     (0 = Exec, 1 = Query, 2 = Returning, 3 = ExecResult, 4 = Batch, 5 = BatchResults)
-//   Batch | BatchResults: u32 LE statement count followed by that many statement bodies. Otherwise one body:
+//   kind:        u8     (0 = Exec, 1 = Query, 2 = Returning, 3 = ExecResult, 4 = Batch, 5 = BatchResults, 6 = RunStats, 7 = BatchStats)
+//   Batch | BatchResults | BatchStats: u32 LE statement count followed by that many statement bodies. Otherwise one body:
 //   sql:         len_str (u32 LE len + UTF-8 bytes)
 //   param_count: u32 LE
 //   params:      param_count * (tag: u8, payload)
@@ -25,6 +25,8 @@
 //     count: u32 LE, followed by count ExecResult bodies in request order
 //   When status == 0 and kind == BatchResults:
 //     count: u32 LE, then each ExecResult followed by u8 (0 = absent, 1 = Query body follows)
+//   RunStats: ExecResult, len_str JSON statistics, optional Query body as in BatchResults.
+//   BatchStats: count: u32 LE, then count RunStats bodies.
 //   When status == 0 and kind == Query | Returning:
 //     col_count: u32 LE
 //     columns:   col_count * len_str
@@ -44,6 +46,8 @@ export const D1_KIND_RETURNING = 2
 export const D1_KIND_EXEC_RESULT = 3
 export const D1_KIND_BATCH = 4
 export const D1_KIND_BATCH_RESULTS = 5
+export const D1_KIND_RUN_STATS = 6
+export const D1_KIND_BATCH_STATS = 7
 
 export const D1_ERR_OK = 0
 export const D1_ERR_UNIQUE = 1
@@ -66,18 +70,28 @@ export interface DecodedD1Request extends D1Statement {
 }
 
 interface D1BatchRequest {
-  kind: typeof D1_KIND_BATCH | typeof D1_KIND_BATCH_RESULTS
+  kind: typeof D1_KIND_BATCH | typeof D1_KIND_BATCH_RESULTS | typeof D1_KIND_BATCH_STATS
   statements: D1Statement[]
 }
 
 interface D1Meta {
   changes?: number
   last_row_id?: number
+  rows_read?: number
+  rows_written?: number
+  size_after?: number
+  total_attempts?: number
+  changed_db?: boolean
+  duration?: number
+  timings?: { sql_duration_ms?: number }
+  served_by?: string
+  served_by_region?: string
+  served_by_primary?: boolean
 }
 
 export interface D1StatementLike {
   bind(...values: unknown[]): D1StatementLike
-  run(): Promise<{ success?: boolean; error?: string; meta?: D1Meta }>
+  run(): Promise<{ success?: boolean; error?: string; meta?: D1Meta; results?: unknown[] | null }>
   raw(opts: { columnNames: true }): Promise<unknown[][]>
 }
 
@@ -275,14 +289,15 @@ function decodeD1Frame(bytes: Uint8Array): DecodedD1Request | D1BatchRequest {
   }
   const kind = r.readU8()
   let request: DecodedD1Request | D1BatchRequest
-  if (kind === D1_KIND_BATCH || kind === D1_KIND_BATCH_RESULTS) {
+  if (kind === D1_KIND_BATCH || kind === D1_KIND_BATCH_RESULTS || kind === D1_KIND_BATCH_STATS) {
     const count = r.readU32()
     if (count === 0) throw new Error('WKD1 empty batch')
     const statements: D1Statement[] = []
     for (let i = 0; i < count; i++) statements.push(readStatement(r))
     request = { kind, statements }
   } else {
-    if (kind > D1_KIND_EXEC_RESULT) throw new Error(`WKD1 unknown kind: ${kind}`)
+    if (kind > D1_KIND_EXEC_RESULT && kind !== D1_KIND_RUN_STATS)
+      throw new Error(`WKD1 unknown kind: ${kind}`)
     request = { kind, ...readStatement(r) }
   }
   if (r.pos !== bytes.byteLength) {
@@ -317,6 +332,33 @@ function writeExecResult(w: D1Writer, meta?: D1Meta): void {
       w.writeU8(0)
     }
   }
+}
+
+function counter(value: number | undefined): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+}
+
+function milliseconds(value: number | undefined): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
+}
+
+function writeStats(w: D1Writer, meta?: D1Meta): void {
+  w.writeStr(
+    JSON.stringify({
+      rows_read: counter(meta?.rows_read),
+      rows_written: counter(meta?.rows_written),
+      size_after: counter(meta?.size_after),
+      total_attempts: counter(meta?.total_attempts) || undefined,
+      changed_db: typeof meta?.changed_db === 'boolean' ? meta.changed_db : undefined,
+      duration_ms: milliseconds(meta?.duration),
+      sql_duration_ms: milliseconds(meta?.timings?.sql_duration_ms),
+      served_by: typeof meta?.served_by === 'string' ? meta.served_by : undefined,
+      served_by_region:
+        typeof meta?.served_by_region === 'string' ? meta.served_by_region : undefined,
+      served_by_primary:
+        typeof meta?.served_by_primary === 'boolean' ? meta.served_by_primary : undefined,
+    }),
+  )
 }
 
 function encodeD1ExecResult(meta?: D1Meta): Uint8Array {
@@ -438,7 +480,12 @@ function runDurableSql(storage: DurableStorageLike | undefined, body: Uint8Array
   } catch {
     return encodeD1Error(D1_ERR_USAGE)
   }
-  if (request.kind === D1_KIND_EXEC_RESULT) return encodeD1Error(D1_ERR_USAGE)
+  if (
+    request.kind === D1_KIND_EXEC_RESULT ||
+    request.kind === D1_KIND_RUN_STATS ||
+    request.kind === D1_KIND_BATCH_STATS
+  )
+    return encodeD1Error(D1_ERR_USAGE)
   try {
     return storage.transactionSync(() => {
       const w = new D1Writer()
@@ -479,16 +526,29 @@ export async function runD1(db: D1DatabaseLike, reqBytes: Uint8Array): Promise<U
         const failure = writeFailure(result, true)
         if (failure !== undefined) return encodeD1Error(failure)
         writeExecResult(w, result.meta)
-        if (decoded.kind === D1_KIND_BATCH_RESULTS) writeBatchRows(w, result.results)
+        if (decoded.kind === D1_KIND_BATCH_STATS) writeStats(w, result.meta)
+        if (decoded.kind !== D1_KIND_BATCH) writeBatchRows(w, result.results)
       }
       return w.finish()
     }
 
     const stmt = prepare(db, decoded)
-    if (decoded.kind === D1_KIND_EXEC || decoded.kind === D1_KIND_EXEC_RESULT) {
+    if (
+      decoded.kind === D1_KIND_EXEC ||
+      decoded.kind === D1_KIND_EXEC_RESULT ||
+      decoded.kind === D1_KIND_RUN_STATS
+    ) {
       const res = await stmt.run()
-      const failure = writeFailure(res, false)
+      const failure = writeFailure(res, decoded.kind === D1_KIND_RUN_STATS)
       if (failure !== undefined) return encodeD1Error(failure)
+      if (decoded.kind === D1_KIND_RUN_STATS) {
+        const w = new D1Writer()
+        w.writeU8(D1_ERR_OK)
+        writeExecResult(w, res.meta)
+        writeStats(w, res.meta)
+        writeBatchRows(w, res.results)
+        return w.finish()
+      }
       return decoded.kind === D1_KIND_EXEC_RESULT
         ? encodeD1ExecResult(res.meta)
         : encodeD1ExecOk(res.meta?.changes)

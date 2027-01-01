@@ -31,6 +31,65 @@ pub struct BatchResult {
     pub rows: Option<sql.Rows>
 }
 
+@derive(std.Json, Eq, Show)
+pub struct StatementStats {
+    pub rows_read: Option<u64> = .None
+    pub rows_written: Option<u64> = .None
+    pub size_after: Option<u64> = .None
+    pub total_attempts: Option<u64> = .None
+    pub changed_db: Option<bool> = .None
+    pub duration_ms: Option<f64> = .None
+    pub sql_duration_ms: Option<f64> = .None
+    pub served_by: Option<str> = .None
+    pub served_by_region: Option<str> = .None
+    pub served_by_primary: Option<bool> = .None
+}
+
+@derive(Eq, Show)
+pub struct StatementResult {
+    pub meta: ExecResult
+    pub stats: StatementStats
+    pub rows: Option<sql.Rows>
+}
+
+fn decode_statement_rows<T: sql.Row>(source: Option<sql.Rows>) -> Option<Vec<T>> fails { sql.Error } {
+    let .Some(rows) = source else { return .None }
+    if rows.is_empty() { return .Some([]) }
+    let columns = T.columns()
+    let indices = sql.resolve_columns(columns.view_of(), rows.columns.view_of())?
+    let out = Vec.with_capacity<T>(rows.len())
+    for row in rows.items {
+        out.push(T.from_indexed(row, indices.view_of())?)
+    }
+    .Some(out)
+}
+
+pub fn StatementResult.rows_as<T: sql.Row>(result: StatementResult) -> Option<Vec<T>> fails { sql.Error } {
+    decode_statement_rows<T>(result.rows)?
+}
+
+pub fn BatchResult.rows_as<T: sql.Row>(result: BatchResult) -> Option<Vec<T>> fails { sql.Error } {
+    decode_statement_rows<T>(result.rows)?
+}
+
+fn encode_stats_request(query: sql.Query) -> Vec<u8> fails { sql.Error } {
+    let (s, params) = query.build(.Sqlite)?
+    encode_d1_kind(D1_KIND_RUN_STATS, s, params.view_of())?
+}
+
+pub fn run_with_stats(binding: str, query: sql.Query) -> StatementResult needs { workers.host.Host } fails { sql.Error } {
+    let req = encode_stats_request(query)?
+    let resp = call_d1_host(binding, req.view_of())?
+    decode_d1_stats(resp.view_of())?
+}
+
+pub fn batch_with_stats(binding: str, queries: [sql.Query]) -> Vec<StatementResult> needs { workers.host.Host } fails { sql.Error } {
+    if queries.is_empty() { return [] }
+    let req = encode_d1_batch(queries, .Stats)?
+    let resp = call_d1_host(binding, req.view_of())?
+    decode_d1_batch_stats(resp.view_of(), queries.len())?
+}
+
 pub fn exec(binding: str, query: sql.Query) -> ExecResult needs { workers.host.Host } fails { sql.Error } {
     let (s, params) = query.build(.Sqlite)?
     let req = encode_d1_kind(D1_KIND_EXEC_RESULT, s, params.view_of())?
