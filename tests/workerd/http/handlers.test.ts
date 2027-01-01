@@ -557,6 +557,49 @@ describe('Images through Blood on workerd', () => {
 })
 
 describe('Workflows through Blood on workerd', () => {
+  it.each([
+    ['stop', 200, /^0$/],
+    ['end', 200, /^\[\]$/],
+    ['read', 500, /Failed/],
+    ['close', 500, /Failed/],
+    ['both', 500, /BadWire/],
+  ] as const)(
+    'closes the monitored subscription once on %s and keeps the original read error',
+    async (outcome, status, body) => {
+      const close = vi.fn<() => void>(() => {
+        if (outcome === 'close' || outcome === 'both') throw new Error('close failed')
+      })
+      const next = vi.fn<() => Promise<unknown>>()
+      if (outcome === 'read') next.mockRejectedValueOnce(new Error('read failed'))
+      else if (outcome === 'stop' || outcome === 'both') {
+        next.mockResolvedValueOnce({
+          done: false,
+          value: {
+            instanceId: 'job',
+            eventId: 0,
+            timestamp: 123,
+            type: outcome === 'both' ? 'step_completed' : 'workflow_started',
+          },
+        })
+      } else next.mockResolvedValueOnce({ done: true })
+      const subscribe = vi
+        .fn<() => Promise<unknown>>()
+        .mockResolvedValue({ next, [Symbol.dispose]: close })
+      const instance = { id: 'job', subscribe, status: vi.fn<() => void>() }
+      const GREETINGS = { get: () => Promise.resolve(instance), create: vi.fn<() => void>() }
+      const response = await worker.fetch(
+        new Request('https://app/workflow?id=job&action=history&first=1'),
+        { GREETINGS },
+      )
+      expect(subscribe).toHaveBeenCalledOnce()
+      expect(next).toHaveBeenCalledOnce()
+      expect(close).toHaveBeenCalledOnce()
+      expect(instance.status).not.toHaveBeenCalled()
+      expect(response.status).toBe(status)
+      expect(await response.text()).toMatch(body)
+    },
+  )
+
   it('subscribes to filtered Workflow history and resumes after the last consumed event', async () => {
     const created = await call('/workflow?action=create&name=History', { method: 'POST' })
     const instanceId = await created.text()

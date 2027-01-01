@@ -585,6 +585,31 @@ pub fn WorkflowSubscription.close(move subscription: WorkflowSubscription) needs
     call_empty("workflow.subscription.close", std.json.encode(handle))?
 }
 
+fn read_workflow_events(
+    read: () -> Result<Option<WorkflowInstanceEvent>, CallError> from { read },
+    on_event: (move WorkflowInstanceEvent) -> bool from { on_event }
+) -> Option<u64> fails { CallError } {
+    let cursor: Option<u64> = .None
+    loop {
+        let item = match read() { .Ok(value) => value, .Err(err) => fail err }
+        let .Some(event) = item else { return cursor }
+        cursor = .Some(event.event_id)
+        if !on_event(move event) { return cursor }
+    }
+}
+
+pub fn WorkflowInstance.watch(
+    instance: WorkflowInstance, options: WorkflowSubscriptionOptions,
+    on_event: (move WorkflowInstanceEvent) -> bool from { on_event }
+) -> Option<u64> needs { Host } fails { CallError } {
+    let subscription = instance.subscribe(options)?
+    let result = try read_workflow_events({ => try subscription.next() }, on_event)
+    let closed = try subscription.close()
+    let cursor = match result { .Ok(value) => value, .Err(err) => fail err }
+    if closed is .Err(err) { fail err }
+    cursor
+}
+
 @derive(std.Json)
 struct WorkflowEventArgs {
     handle: u32

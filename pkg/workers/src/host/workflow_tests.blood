@@ -33,6 +33,93 @@ test "Workflow subscription events preserve step fields and require the matching
     }
 }
 
+@derive(Eq, Show)
+struct WatchCase {
+    ids: Vec<u64>
+    stop_after: u64
+    timeout: bool
+}
+
+@derive(Eq, Show)
+struct WatchObservation {
+    ids: Vec<u64>
+    reads: u64
+    result: Result<Option<u64>, CallError>
+}
+
+fn draw_watch(mut t: std.Tape) -> WatchCase {
+    let ids: Vec<u64> = []
+    let id = if t.bool() { 0u64 } else { 9_007_199_254_740_900u64 }
+    for _ in 0u64..t.pick(12) {
+        ids.push(id)
+        id += t.uint_span(1u64, 8u64)
+    }
+    WatchCase { ids, stop_after: t.uint_span(1u64, 12u64), timeout: t.bool() }
+}
+
+fn watch_events(c: WatchCase) -> WatchObservation {
+    let reads = 0u64
+    let ids: Vec<u64> = []
+    let result = try read_workflow_events({ =>
+        let index = reads
+        reads += 1u64
+        let .Ok(id) = (try c.ids.get(index)) else {
+            if c.timeout { return .Err(.Timeout) }
+            return .Ok(.None)
+        }
+        .Ok(.Some(WorkflowInstanceEvent {
+            instance_id: "job", event_id: id, timestamp_ms: 42u64, kind: .WorkflowStarted,
+            step_name: .None, attempt: .None, retry_delay_ms: .None, duration_ms: .None,
+            event_type: .None, params: .None, config: .None, output: .None, error: .None,
+        }))
+    }, { move event =>
+        ids.push(event.event_id)
+        ids.len() < c.stop_after
+    })
+    WatchObservation { ids, reads, result }
+}
+
+fn expected_watch(c: WatchCase) -> WatchObservation {
+    let n = std.num.min(c.stop_after, c.ids.len())
+    let ids: Vec<u64> = []
+    for i in 0u64..n { ids.push(c.ids[i]) }
+    let stopped = n == c.stop_after
+    let last: Option<u64> = if n == 0u64 { .None } else { .Some(ids[n - 1u64]) }
+    WatchObservation {
+        reads: if stopped { n } else { n + 1u64 },
+        result: if !stopped && c.timeout { .Err(.Timeout) } else { .Ok(last) },
+        ids,
+    }
+}
+
+test "watch returns the last consumed event ID without reading past a stop" (seed: u64) {
+    verify.compare<WatchCase, WatchObservation>(
+        .{ name: "watch", seed: seed ^ 976u64, trials: 100 },
+        draw_watch, watch_events, expected_watch,
+    )
+}
+
+test "watch detects read ahead, lost failures and a cursor computed from the event count" {
+    let names = ["read_ahead", "lost_timeout", "count_as_cursor"]
+    for name in names {
+        let proof = verify.check_compare<WatchCase, WatchObservation>(
+            .{ name: name.clone(), seed: 976, trials: 100 },
+            draw_watch,
+            { c =>
+                let seen = watch_events(c)
+                if name == "read_ahead" && seen.ids.len() == c.stop_after { seen.reads += 1u64 }
+                if name == "lost_timeout" && seen.result.is_err() { seen.result = .Ok(.None) }
+                if name == "count_as_cursor" && seen.result is .Ok(.Some(_)) {
+                    seen.result = .Ok(.Some(seen.ids.len()))
+                }
+                seen
+            },
+            expected_watch,
+        )
+        verify.breaks(name, proof, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
 test "Workflow events keep typed payloads and distinguish creation time from the trigger" (seed: u64) {
     verify.property(seed: seed ^ 965u64, trials: 120) { mut t =>
         let triggered = t.uint_span(0u64, 9_007_199_254_740_991u64)
