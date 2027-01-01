@@ -199,6 +199,42 @@ describe('runVectorizeCall', () => {
     await expect(run('query', [1], query)).rejects.toThrow(TypeError)
   })
 
+  it('accepts partial and reordered lookups but rejects extra IDs and inconsistent dimensions', async () => {
+    const { index, run } = setup()
+    const other = { id: 'b', values: [2, 3] }
+    index.getByIds.mockResolvedValueOnce([other, vector])
+    expect(await run('get_by_ids', [vector.id, 'missing', 'b'])).toEqual([other, vector])
+    index.getByIds.mockResolvedValueOnce([other, other])
+    expect(await run('get_by_ids', ['b', 'b'])).toEqual([other, other])
+    index.getByIds.mockResolvedValueOnce([])
+    expect(await run('get_by_ids', ['missing'])).toEqual([])
+    index.getByIds.mockResolvedValueOnce([other])
+    await expect(run('get_by_ids', [vector.id])).rejects.toThrow('id')
+    index.getByIds.mockResolvedValueOnce([vector, vector])
+    await expect(run('get_by_ids', [vector.id, 'missing'])).rejects.toThrow('id')
+    index.getByIds.mockResolvedValueOnce([vector, { ...other, values: [2] }])
+    await expect(run('get_by_ids', [vector.id, 'b'])).rejects.toThrow('dimensions')
+  })
+
+  it('checks dimensions against the query or the first returned vector', async () => {
+    const { index, run } = setup()
+    const match = { ...vector, score: 1 }
+    const mixed = { count: 2, matches: [match, { id: 'b', score: 0, values: [0] }] }
+    const options = { ...query, top_k: 5, return_values: true }
+    index.query.mockResolvedValueOnce({ count: 1, matches: [match] })
+    await expect(run('query', [1], options)).rejects.toThrow('dimensions')
+    index.queryById.mockResolvedValueOnce(mixed)
+    await expect(run('query_by_id', vector.id, options)).rejects.toThrow('dimensions')
+  })
+
+  it('rejects holes in returned vectors and matches instead of serializing them as null', async () => {
+    const { index, run } = setup()
+    index.getByIds.mockResolvedValueOnce(Array<unknown>(1))
+    index.query.mockResolvedValueOnce({ count: 1, matches: Array<unknown>(1) })
+    await expect(run('get_by_ids', [vector.id])).rejects.toThrow('vector')
+    await expect(run('query', [1], query)).rejects.toThrow('match')
+  })
+
   it('rejects invalid batches before invoking the index', async () => {
     const { run, index } = setup()
     const batches = [

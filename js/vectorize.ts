@@ -49,10 +49,13 @@ function name(value: unknown, field: 'id' | 'namespace'): string {
 }
 
 function values(value: unknown): number[] {
-  const array =
-    value instanceof Float32Array || value instanceof Float64Array ? Array.from(value) : value
-  if (!Array.isArray(array) || !array.length || array.length > 1536) invalid('dimensions')
-  return Array.from(array, (n: unknown) => {
+  if (
+    !(Array.isArray(value) || value instanceof Float32Array || value instanceof Float64Array) ||
+    !value.length ||
+    value.length > 1536
+  )
+    invalid('dimensions')
+  return Array.from(value, (n: unknown) => {
     if (typeof n !== 'number' || !Number.isFinite(Math.fround(n))) invalid('value')
     return n
   })
@@ -197,7 +200,7 @@ function mutation(value: unknown): Uint8Array {
   return json({ mutation_id: value.mutationId })
 }
 
-function matches(value: unknown, limit: number): Uint8Array {
+function matches(value: unknown, limit: number, dimensions?: number): Uint8Array {
   if (
     !object(value) ||
     !Array.isArray(value.matches) ||
@@ -207,12 +210,18 @@ function matches(value: unknown, limit: number): Uint8Array {
     invalid('matches')
   return json({
     count: value.count,
-    matches: value.matches.map((item: unknown) => {
+    matches: Array.from(value.matches, (item: unknown) => {
       if (!object(item) || !Number.isFinite(item.score)) invalid('match')
+      const coordinates =
+        item.values === null || item.values === undefined ? null : values(item.values)
+      if (coordinates) {
+        dimensions ??= coordinates.length
+        if (coordinates.length !== dimensions) invalid('dimensions')
+      }
       return {
         ...vectorFields(item),
         score: item.score,
-        values: item.values === null || item.values === undefined ? null : values(item.values),
+        values: coordinates,
       }
     }),
   })
@@ -247,18 +256,32 @@ export async function runVectorizeCall(
       if (!Array.isArray(payload) || !payload.length) invalid('ids')
       const ids = payload.map((id) => name(id, 'id'))
       if (op === 'vectorize.delete_by_ids') return mutation(await index.deleteByIds(ids))
+      const requested = new Map<string, number>()
+      for (const id of ids) requested.set(id, (requested.get(id) ?? 0) + 1)
       const result = await index.getByIds(ids)
       if (!Array.isArray(result)) invalid('vectors')
-      return json(result.map(vector))
+      let dimensions: number | undefined
+      return json(
+        Array.from(result, (item: unknown) => {
+          const entry = vector(item)
+          const remaining = requested.get(entry.id)
+          if (!remaining) invalid('id')
+          requested.set(entry.id, remaining - 1)
+          dimensions ??= entry.values.length
+          if (entry.values.length !== dimensions) invalid('dimensions')
+          return entry
+        }),
+      )
     }
     case 'vectorize.query':
     case 'vectorize.query_by_id': {
       const options = queryOptions(args)
-      const result =
-        op === 'vectorize.query'
-          ? await index.query(values(payload), options)
-          : await index.queryById(name(payload, 'id'), options)
-      return matches(result, options.topK)
+      const { topK } = options
+      if (op === 'vectorize.query_by_id')
+        return matches(await index.queryById(name(payload, 'id'), options), topK)
+      const coordinates = values(payload)
+      const dimensions = coordinates.length
+      return matches(await index.query(coordinates, options), topK, dimensions)
     }
     default:
       throw new Error('Unknown Vectorize operation')
