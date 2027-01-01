@@ -632,6 +632,32 @@ pub struct StreamDownloads {
     pub audio: Option<StreamDownload> = .None
 }
 
+@derive(std.Json, Copy, Eq, Show)
+pub enum StreamDownloadType {
+    @std.Json(rename: "default") Video
+    @std.Json(rename: "audio") Audio
+}
+
+@derive(std.Json)
+struct StreamDownloadArgs {
+    binding: str
+    id: str
+    kind: StreamDownloadType
+}
+
+fn download_args(video: StreamVideoRef, kind: StreamDownloadType) -> str {
+    std.json.encode(StreamDownloadArgs { binding: video.binding.clone(), id: video.id.clone(), kind })
+}
+
+pub fn StreamVideoRef.generate_download(video: StreamVideoRef, kind: StreamDownloadType = .Video) -> StreamDownloads needs { Host } fails { CallError, StreamError } {
+    let reply = call_json<StreamReply<StreamDownloads>>("video.download.generate", download_args(video, kind), [])?
+    stream_result(move reply)?
+}
+
+pub fn StreamVideoRef.delete_download(video: StreamVideoRef, kind: StreamDownloadType = .Video) needs { Host } fails { CallError, StreamError } {
+    stream_ack("video.download.delete", download_args(video, kind))?
+}
+
 pub fn StreamVideoRef.downloads(video: StreamVideoRef) -> StreamDownloads needs { Host } fails { CallError, StreamError } {
     let reply = call_json<StreamReply<StreamDownloads>>("video.downloads", std.json.encode(video), [])?
     stream_result(move reply)?

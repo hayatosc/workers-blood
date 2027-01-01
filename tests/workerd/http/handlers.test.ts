@@ -475,15 +475,24 @@ describe('Stream video library on workerd', () => {
     expect(await (await call(`${url}&view=captions`)).json()).toEqual([track])
   })
 
-  it('distinguishes absent video and audio downloads from ready ones', async () => {
+  it('generates and removes video and audio downloads independently', async () => {
     const { id } = await env.STREAM.upload(new Blob(['lesson']).stream(), { meta: {} })
     const url = `/videos?id=${id}&view=downloads`
     expect(await (await call(url)).json()).toEqual({})
     const ready = { status: 'ready', percentComplete: 100 }
-    await env.STREAM.video(id).downloads.generate('audio')
+    const audio = `${url}&audio=1`
+    expect(await (await call(audio, { method: 'POST' })).json()).toEqual({ audio: ready })
     expect(await (await call(url)).json()).toEqual({ audio: ready })
-    await env.STREAM.video(id).downloads.generate('default')
+    expect(await (await call(url, { method: 'POST' })).json()).toEqual({
+      default: ready,
+      audio: ready,
+    })
     expect(await (await call(url)).json()).toEqual({ default: ready, audio: ready })
+    expect((await call(url, { method: 'DELETE' })).status).toBe(204)
+    expect(await (await call(url)).json()).toEqual({ audio: ready })
+    expect((await call(audio, { method: 'DELETE' })).status).toBe(204)
+    expect(await (await call(url)).json()).toEqual({})
+    expect((await call(`/videos?id=${id}`)).status).toBe(200)
   })
 
   it('keeps structured service errors separate from an unavailable binding', async () => {

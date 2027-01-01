@@ -56,6 +56,43 @@ describe('Stream library', () => {
     expect(dispose).toHaveBeenCalledTimes(2)
   })
 
+  it.each(['generate', 'delete'])('validates the download type before %s', async (action) => {
+    const video = vi.fn<() => unknown>()
+    const ctx = new Invocation({ STREAM: { video } })
+    const args = { binding: 'STREAM', id: 'one' }
+    await Promise.all(
+      [undefined, 'video', 'mp4', '', 0].map((kind) =>
+        expect(runVideoCall(`video.download.${action}`, { ...args, kind }, ctx)).rejects.toThrow(
+          'Invalid Stream download type',
+        ),
+      ),
+    )
+    expect(video).not.toHaveBeenCalled()
+  })
+
+  it('keeps pending audio progress and releases download handles on service errors', async () => {
+    const released: string[] = []
+    const pending = { audio: { status: 'inprogress', percentComplete: 31.25 } }
+    const problem = { name: 'NotFoundError', code: 10003, statusCode: 404, message: 'missing' }
+    const generate = vi.fn<(kind: string) => Promise<unknown>>().mockResolvedValue(pending)
+    const remove = vi.fn<(kind: string) => Promise<void>>().mockRejectedValue(problem)
+    const downloads = {
+      generate,
+      delete: remove,
+      [Symbol.dispose]: () => released.push('downloads'),
+    }
+    const video = () => ({ downloads, [Symbol.dispose]: () => released.push('video') })
+    const ctx = new Invocation({ STREAM: { video } })
+    const args = { binding: 'STREAM', id: 'one', kind: 'audio' }
+    const reply = await runVideoCall('video.download.generate', args, ctx)
+    expect(decodePlainJson(reply)).toEqual({ result: pending, error: null })
+    expect(generate).toHaveBeenCalledExactlyOnceWith('audio')
+    const failure = await runVideoCall('video.download.delete', { ...args, kind: 'default' }, ctx)
+    expect(decodePlainJson(failure)).toEqual({ result: null, error: problem })
+    expect(remove).toHaveBeenCalledExactlyOnceWith('default')
+    expect(released).toEqual(['downloads', 'video', 'downloads', 'video'])
+  })
+
   it('transfers WebVTT without reading ahead and disposes nested handles in order', async () => {
     const released: string[] = []
     const pull = vi.fn<() => void>()

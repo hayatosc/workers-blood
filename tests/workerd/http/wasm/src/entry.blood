@@ -322,9 +322,19 @@ fn stream_library(req: workers.Request) -> workers.host.StreamingResponse needs 
             let head = workers.Response.bytes(workers.status_ok(), "text/vtt; charset=utf-8", [])
             return workers.host.StreamingResponse { head, body: .Some(body) }
         }
+        if req.query_param("view") == .Some("downloads") {
+            let audio = req.query_param("audio").is_some()
+            if req.method == .Delete {
+                if audio { video.delete_download(.Audio)? } else { video.delete_download()? }
+                return buffered(workers.Response.no_content())
+            }
+            let files = if req.method == .Post {
+                if audio { video.generate_download(.Audio)? } else { video.generate_download()? }
+            } else { video.downloads()? }
+            return buffered(workers.Response.json(workers.status_ok(), files))
+        }
         let response = match req.query_param("view") ?? "details" {
             "captions" => workers.Response.json(workers.status_ok(), video.captions(req.query_param("language"))?),
-            "downloads" => workers.Response.json(workers.status_ok(), video.downloads()?),
             _ => workers.Response.json(workers.status_ok(), video.details()?),
         }
         return buffered(move response)

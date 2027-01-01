@@ -338,19 +338,29 @@ function captionLanguage(value: unknown, required: boolean) {
   return value
 }
 
-async function videoFiles(
+function videoDownloads(op: string, video: Record<string, unknown>, kind: unknown) {
+  return withVideoHandle(video.downloads, async (downloads) => {
+    if (op === 'video.download.generate') {
+      if (!hasMethod(downloads, 'generate')) throw new TypeError('Invalid Stream downloads')
+      return json({ result: await downloads.generate(kind), error: null })
+    }
+    if (op === 'video.download.delete') {
+      if (!hasMethod(downloads, 'delete')) throw new TypeError('Invalid Stream downloads')
+      await downloads.delete(kind)
+      return json({ result: true, error: null })
+    }
+    if (!hasMethod(downloads, 'get')) throw new TypeError('Invalid Stream downloads')
+    return json({ result: await downloads.get(), error: null })
+  })
+}
+
+function videoCaptions(
   op: string,
   video: Record<string, unknown>,
   language: string | undefined,
   stream: number | undefined,
   ctx: Invocation,
 ) {
-  if (op === 'video.downloads') {
-    return withVideoHandle(video.downloads, async (downloads) => {
-      if (!hasMethod(downloads, 'get')) throw new TypeError('Invalid Stream downloads')
-      return json({ result: await downloads.get(), error: null })
-    })
-  }
   return withVideoHandle(video.captions, async (captions) => {
     if (stream !== undefined) {
       if (!hasMethod(captions, 'upload')) throw new TypeError('Invalid Stream captions')
@@ -396,18 +406,27 @@ export async function runVideoCall(op: string, args: Record<string, unknown>, ct
         return json({ result, error: null })
       })
     }
+    if (!hasMethod(library, 'video') || typeof args.id !== 'string' || !args.id.trim())
+      throw new TypeError('Invalid Stream video request')
+    if (
+      op === 'video.downloads' ||
+      op === 'video.download.generate' ||
+      op === 'video.download.delete'
+    ) {
+      const { kind } = args
+      if (op !== 'video.downloads' && kind !== 'default' && kind !== 'audio')
+        throw new TypeError('Invalid Stream download type')
+      return await withVideoHandle(library.video(args.id), (video) =>
+        videoDownloads(op, video, kind),
+      )
+    }
     const track = [
       'video.caption',
       'video.caption.upload',
       'video.caption.generate',
       'video.caption.delete',
     ].includes(op)
-    if (
-      (!track && !['video.details', 'video.captions', 'video.downloads'].includes(op)) ||
-      !hasMethod(library, 'video') ||
-      typeof args.id !== 'string' ||
-      !args.id.trim()
-    )
+    if (!track && op !== 'video.details' && op !== 'video.captions')
       throw new TypeError('Invalid Stream video request')
     const language = captionLanguage(args.language, track)
     let stream: number | undefined
@@ -416,7 +435,7 @@ export async function runVideoCall(op: string, args: Record<string, unknown>, ct
       stream = args.stream
     }
     return await withVideoHandle(library.video(args.id), async (video) => {
-      if (op !== 'video.details') return videoFiles(op, video, language, stream, ctx)
+      if (op !== 'video.details') return videoCaptions(op, video, language, stream, ctx)
       if (!hasMethod(video, 'details')) throw new TypeError('Invalid Stream video')
       return json({ result: await video.details(), error: null })
     })

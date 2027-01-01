@@ -15,6 +15,13 @@ test "Stream caption queries preserve language tags and optional track fields" {
     assert (try std.json.decode<StreamFileStatus>(r#""pending""#)).is_err()
 }
 
+test "Stream download operations distinguish the default video file from audio" {
+    let video = Stream { binding: "CLIPS" }.video("one")?
+    assert download_args(video, .Video) == r#"{"binding":"CLIPS","id":"one","kind":"default"}"#
+    assert download_args(video, .Audio) == r#"{"binding":"CLIPS","id":"one","kind":"audio"}"#
+    assert (try std.json.decode<StreamDownloadType>(r#""video""#)).is_err()
+}
+
 test "Stream download progress preserves fractional percentages and rejects invalid numbers" (seed: u64) {
     assert StreamDownloadProgress.check(std.f64.NAN).is_none()
     assert StreamDownloadProgress.check(std.f64.INFINITY).is_none()
