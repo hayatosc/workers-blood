@@ -418,6 +418,32 @@ const gif = Uint8Array.from(atob('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw
 )
 
 describe('Stream video library on workerd', () => {
+  it('creates a watermark from a streamed image and reads it by id before deletion', async () => {
+    const url = '/videos?view=watermarks'
+    expect(await (await call(url)).json()).toEqual([])
+    const { response, sizes } = await measuredReads(() =>
+      call(url, { method: 'POST', body: gif, headers: { 'content-type': 'image/gif' } }),
+    )
+    expect(response.status).toBe(201)
+    expect(sizes).toEqual([])
+    const mark: unknown = await response.json()
+    expect(mark).toMatchObject({
+      name: '茶屋',
+      size: gif.byteLength,
+      opacity: 0.75,
+      padding: 0,
+      scale: 0.125,
+      position: 'lowerLeft',
+      downloadedFrom: null,
+    })
+    if (!isRecord(mark) || typeof mark.id !== 'string') throw new TypeError('Missing watermark id')
+    const single = `${url}&id=${mark.id}`
+    expect(await (await call(single)).json()).toEqual(mark)
+    expect(await (await call(url)).json()).toEqual([mark])
+    expect((await call(single, { method: 'DELETE' })).status).toBe(204)
+    expect(await (await call(url)).json()).toEqual([])
+  })
+
   it('reads a video by id and lists it at an inclusive timestamp boundary', async () => {
     const meta = { title: 'お茶', series: 'season 2' }
     const video = await env.STREAM.upload(new Blob(['video']).stream(), { meta })

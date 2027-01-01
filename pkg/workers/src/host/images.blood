@@ -367,6 +367,7 @@ pub fn Media.transform(media: Media, source: BodyStream, output: MediaOutput, tr
     media_result(source, call("media.transform", std.json.encode(args), [])?)?
 }
 
+@derive(std.Json)
 pub struct Stream {
     pub binding: str
 }
@@ -472,6 +473,92 @@ pub struct StreamWatermark {
     pub padding: f64
     pub scale: f64
     pub position: str
+}
+
+pub type StreamFraction = f64 where self >= 0.0 && self <= 1.0
+
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub enum StreamWatermarkPosition { UpperRight, UpperLeft, LowerLeft, LowerRight, Center }
+
+pub struct StreamWatermarkOptions {
+    pub name: Option<str> = .None
+    pub opacity: Option<StreamFraction> = .None
+    pub padding: Option<StreamFraction> = .None
+    pub scale: Option<StreamFraction> = .None
+    pub position: Option<StreamWatermarkPosition> = .None
+}
+
+@derive(std.Json)
+struct StreamWatermarkRef {
+    binding: str
+    id: str
+}
+
+@derive(std.Json)
+struct StreamWatermarkUpload {
+    binding: str
+    stream: u32
+    @std.Json(omit_empty)
+    name: Option<str>
+    @std.Json(omit_empty)
+    opacity: Option<f64>
+    @std.Json(omit_empty)
+    padding: Option<f64>
+    @std.Json(omit_empty)
+    scale: Option<f64>
+    @std.Json(omit_empty)
+    position: Option<StreamWatermarkPosition>
+}
+
+fn watermark_upload(library: Stream, input: BodyStream, move options: StreamWatermarkOptions) -> StreamWatermarkUpload fails { CallError }
+    ensures { args => args.stream == input.id && args.stream > 0u32 } {
+    if input.id == 0u32 { fail .Failed }
+    let StreamWatermarkOptions { name, opacity, padding, scale, position } = options
+    StreamWatermarkUpload {
+        binding: library.binding.clone(), stream: input.id, name, position,
+        opacity: match opacity { .Some(n) => .Some(n), .None => .None },
+        padding: match padding { .Some(n) => .Some(n), .None => .None },
+        scale: match scale { .Some(n) => .Some(n), .None => .None },
+    }
+}
+
+@budget(max_heap_allocs: 0)
+fn validate_watermark(mark: StreamWatermark) fails { CallError } {
+    if is_js_blank(mark.id) || StreamFraction.check(mark.opacity).is_none()
+        || StreamFraction.check(mark.padding).is_none() || StreamFraction.check(mark.scale).is_none() { fail .BadWire }
+}
+
+fn watermark_args(library: Stream, id: str) -> str fails { CallError } {
+    if is_js_blank(id) { fail .Failed }
+    std.json.encode(StreamWatermarkRef { binding: library.binding.clone(), id: id.clone() })
+}
+
+pub fn Stream.watermarks(library: Stream) -> Vec<StreamWatermark> needs { Host } fails { CallError, StreamError } {
+    let reply = call_json<StreamReply<Vec<StreamWatermark>>>("video.watermarks", std.json.encode(library), [])?
+    let items = stream_result(move reply)?
+    for item in items { validate_watermark(item)? }
+    items
+}
+
+pub fn Stream.watermark(library: Stream, id: str) -> StreamWatermark needs { Host } fails { CallError, StreamError } {
+    let reply = call_json<StreamReply<StreamWatermark>>("video.watermark.get", watermark_args(library, id)?, [])?
+    let item = stream_result(move reply)?
+    if item.id != id { fail .BadWire }
+    validate_watermark(item)?
+    item
+}
+
+pub fn Stream.generate_watermark(library: Stream, input: BodyStream, move options: StreamWatermarkOptions = StreamWatermarkOptions {}) -> StreamWatermark needs { Host } fails { CallError, StreamError } {
+    let args = watermark_upload(library, input, move options)?
+    let reply = call_json<StreamReply<StreamWatermark>>("video.watermark.generate", std.json.encode(args), [])?
+    let item = stream_result(move reply)?
+    validate_watermark(item)?
+    item
+}
+
+pub fn Stream.delete_watermark(library: Stream, id: str) needs { Host } fails { CallError, StreamError } {
+    stream_ack("video.watermark.delete", watermark_args(library, id)?)?
 }
 
 @derive(std.Json)

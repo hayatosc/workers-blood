@@ -5,6 +5,55 @@ import { Invocation, MissingBinding, decodePlainJson, json } from './invocation.
 type Inspect = (stream: ReadableStream<Uint8Array>) => Promise<unknown>
 
 describe('Stream library', () => {
+  it('sends watermark options separately from the stream handle and releases failed uploads', async () => {
+    const error = { name: 'QuotaReachedError', message: 'full', code: 10001, statusCode: 413 }
+    const dispose = vi.fn<() => void>()
+    const generate = vi
+      .fn<(image: ReadableStream, options: unknown) => Promise<unknown>>()
+      .mockResolvedValueOnce({ id: 'logo' })
+      .mockRejectedValueOnce(Object.assign(new Error(error.message), error))
+    const watermarks = { generate, [Symbol.dispose]: dispose }
+    const ctx = new Invocation({ STREAM: { watermarks } })
+    const cancel = vi.fn<() => Promise<void>>(() => new Promise<void>(() => {}))
+    const source = new ReadableStream<Uint8Array>({ cancel })
+    const input = new Blob(['picture']).stream()
+    const send = (image: ReadableStream<Uint8Array>, options: Record<string, unknown>) =>
+      runVideoCall(
+        'video.watermark.generate',
+        {
+          binding: 'STREAM',
+          stream: ctx.streams.add(image).id,
+          ...options,
+        },
+        ctx,
+      )
+    expect(await send(input, {})).toEqual(json({ result: { id: 'logo' }, error: null }))
+    expect(generate).toHaveBeenCalledExactlyOnceWith(input, {})
+    const options = { position: 'center', opacity: 0, scale: 1, padding: 0.25, name: '茶' }
+    expect(decodePlainJson(await send(source, options))).toEqual({ result: null, error })
+    expect(generate).toHaveBeenLastCalledWith(source, options)
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(dispose).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    { name: 1 },
+    { opacity: Number.NaN },
+    { scale: 1.1 },
+    { padding: -0.1 },
+    { position: 'bottom' },
+    { url: 'invalid' },
+  ])('rejects invalid watermark options before taking the stream %#', async (options) => {
+    const generate = vi.fn<() => Promise<unknown>>()
+    const ctx = new Invocation({ STREAM: { watermarks: { generate } } })
+    const input = new Blob(['picture']).stream()
+    const { id: stream } = ctx.streams.add(input)
+    const args = { binding: 'STREAM', stream, ...options }
+    await expect(runVideoCall('video.watermark.generate', args, ctx)).rejects.toThrow(TypeError)
+    expect(generate).not.toHaveBeenCalled()
+    expect(ctx.streams.take(stream)).toBe(input)
+  })
+
   it('forwards nanosecond bounds to a callable RPC target and disposes it', async () => {
     const dispose = vi.fn<() => void>()
     const list = vi.fn<(query: unknown) => Promise<unknown>>().mockResolvedValue([])

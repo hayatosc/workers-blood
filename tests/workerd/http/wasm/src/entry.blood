@@ -304,6 +304,25 @@ fn asset_policy() -> workers.host.FetchCfProperties fails { workers.host.CallErr
 
 fn stream_library(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError, workers.host.StreamError } {
     let library = workers.host.Stream { binding: "STREAM" }
+    if req.query_param("view") == .Some("watermarks") {
+        if req.method == .Post {
+            let .Some(input) = workers.host.request_body()? else { fail .Failed }
+            let options = workers.host.StreamWatermarkOptions {
+                name: .Some("茶屋"), opacity: .Some(workers.host.StreamFraction(0.75)),
+                padding: .Some(workers.host.StreamFraction(0.0)), scale: .Some(workers.host.StreamFraction(0.125)),
+                position: .Some(.LowerLeft),
+            }
+            return buffered(workers.Response.json(201u16, library.generate_watermark(input, move options)?))
+        }
+        if req.query_param("id") is .Some(id) {
+            if req.method == .Delete {
+                library.delete_watermark(id)?
+                return buffered(workers.Response.no_content())
+            }
+            return buffered(workers.Response.json(workers.status_ok(), library.watermark(id)?))
+        }
+        return buffered(workers.Response.json(workers.status_ok(), library.watermarks()?))
+    }
     if req.query_param("id") is .Some(id) {
         let video = library.video(id)?
         if req.method == .Post && req.query_param("start") is .Some(value) {

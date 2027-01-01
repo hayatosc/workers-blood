@@ -98,14 +98,17 @@ function imageStep(value: unknown) {
   }
 }
 
+function isFraction(value: unknown): value is number {
+  return typeof value === 'number' && value >= 0 && value <= 1
+}
+
 function drawOptions(value: unknown) {
   if (!isRecord(value) || Array.isArray(value)) throw new TypeError('Invalid image placement')
   const { left, right, top, bottom, opacity, repeat, composite } = value
   if (
     (left !== undefined && right !== undefined) ||
     (top !== undefined && bottom !== undefined) ||
-    (opacity !== undefined &&
-      (typeof opacity !== 'number' || !Number.isFinite(opacity) || opacity < 0 || opacity > 1)) ||
+    (opacity !== undefined && !isFraction(opacity)) ||
     (repeat !== undefined && repeat !== 'both' && repeat !== 'x' && repeat !== 'y') ||
     (composite !== undefined && (typeof composite !== 'string' || !composites.has(composite)))
   ) {
@@ -394,10 +397,62 @@ function videoCaptions(
   })
 }
 
+const watermarkPositions = new Set(['upperRight', 'upperLeft', 'lowerLeft', 'lowerRight', 'center'])
+
+function watermarkOptions(args: Record<string, unknown>) {
+  const options: Record<string, number | string> = {}
+  for (const [key, value] of Object.entries(args)) {
+    if (key === 'binding' || key === 'stream') continue
+    if (key === 'name' && typeof value === 'string') options.name = value
+    else if (key === 'position' && typeof value === 'string' && watermarkPositions.has(value))
+      options.position = value
+    else if ((key === 'opacity' || key === 'padding' || key === 'scale') && isFraction(value))
+      options[key] = value
+    else throw new TypeError('Invalid Stream watermark options')
+  }
+  return options
+}
+
+function videoWatermarks(
+  op: string,
+  handle: unknown,
+  args: Record<string, unknown>,
+  ctx: Invocation,
+) {
+  return withVideoHandle(handle, async (watermarks) => {
+    if (op === 'video.watermarks' && hasMethod(watermarks, 'list')) {
+      const result = await watermarks.list()
+      if (!Array.isArray(result)) throw new TypeError('Invalid Stream watermark list')
+      return json({ result, error: null })
+    }
+    if (op === 'video.watermark.generate' && hasMethod(watermarks, 'generate')) {
+      if (!positiveU32(args.stream)) throw new TypeError('Invalid watermark stream')
+      const options = watermarkOptions(args)
+      const input = ctx.streams.take(args.stream)
+      try {
+        return json({ result: await watermarks.generate(input, options), error: null })
+      } finally {
+        void cancelUnused(input)
+      }
+    }
+    if (typeof args.id !== 'string' || !args.id.trim())
+      throw new TypeError('Invalid Stream watermark id')
+    if (op === 'video.watermark.get' && hasMethod(watermarks, 'get'))
+      return json({ result: await watermarks.get(args.id), error: null })
+    if (op === 'video.watermark.delete' && hasMethod(watermarks, 'delete')) {
+      await watermarks.delete(args.id)
+      return json({ result: true, error: null })
+    }
+    throw new TypeError('Invalid Stream watermark request')
+  })
+}
+
 export async function runVideoCall(op: string, args: Record<string, unknown>, ctx: Invocation) {
   const library = binding(ctx.env, args.binding)
   if (!isBindingTarget(library)) throw new TypeError('Invalid Stream binding')
   try {
+    if (op === 'video.watermarks' || op.startsWith('video.watermark.'))
+      return await videoWatermarks(op, library.watermarks, args, ctx)
     if (op === 'video.list') {
       const query = videoQuery(args.query)
       return await withVideoHandle(library.videos, async (videos) => {

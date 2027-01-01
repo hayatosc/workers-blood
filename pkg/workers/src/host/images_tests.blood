@@ -1,5 +1,77 @@
 namespace workers.host
 
+fn draw_watermark(mut t: std.Tape) -> (u64, u64, u64) {
+    (t.pick(4u64), t.pick(4u64), t.pick(4u64))
+}
+
+fn expected_watermark(settings: (u64, u64, u64)) -> str {
+    let (opacity, padding, scale) = settings
+    let levels: Vec<Option<f64>> = [.None, .Some(0.0), .Some(0.375), .Some(1.0)]
+    let values: Vec<Option<f64>> = [levels[opacity], levels[padding], levels[scale]]
+    std.json.encode(values)
+}
+
+fn watermark_values(settings: (u64, u64, u64), fault: str = "") -> str {
+    let (opacity, padding, scale) = settings
+    let levels: Vec<Option<StreamFraction>> = [.None, StreamFraction.check(0.0), StreamFraction.check(0.375), StreamFraction.check(1.0)]
+    let options = StreamWatermarkOptions { opacity: levels[opacity], padding: levels[padding], scale: levels[scale] }
+    let library = Stream { binding: "CLIPS" }
+    let args = watermark_upload(library, BodyStream { id: 42u32 }, move options) ?? return "invalid"
+    if fault == "drop_zero" && args.opacity == .Some(0.0) { args.opacity = .None }
+    if fault == "copy_scale" { args.padding = args.scale }
+    let saved = std.json.decode<StreamWatermarkUpload>(std.json.encode(args)) ?? return "invalid"
+    if saved.stream != 42u32 || saved.binding != "CLIPS" { return "invalid" }
+    let values: Vec<Option<f64>> = [saved.opacity, saved.padding, saved.scale]
+    std.json.encode(values)
+}
+
+test "Stream watermarks preserve separate zero, fractional, full and omitted settings" (seed: u64) {
+    verify.compare<(u64, u64, u64), str>(
+        .{ name: "watermark_settings", seed, trials: 64 }, draw_watermark,
+        { settings => watermark_values(settings) }, expected_watermark,
+    )
+}
+
+test "Stream watermark checks catch lost zero opacity and shared scale and padding" {
+    for name in ["drop_zero", "copy_scale"] {
+        let verdict = verify.check_compare<(u64, u64, u64), str>(
+            .{ name: name.clone(), seed: 137, trials: 64 }, draw_watermark,
+            { settings => watermark_values(settings, name) }, expected_watermark,
+        )
+        verify.breaks(name, verdict, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
+test "Stream watermark ids and numeric bounds are checked in both directions" {
+    let library = Stream { binding: "CLIPS" }
+    let args = watermark_upload(library, BodyStream { id: 1u32 }, StreamWatermarkOptions {})?
+    assert std.json.encode(args) == r#"{"binding":"CLIPS","stream":1}"#
+    assert (try watermark_upload(library, BodyStream { id: 0u32 }, StreamWatermarkOptions {})) is .Err(.Failed)
+    assert (try watermark_args(library, " \n")) is .Err(.Failed)
+    let positions: Vec<StreamWatermarkPosition> = [.UpperRight, .UpperLeft, .LowerLeft, .LowerRight, .Center]
+    assert std.json.encode(positions) == r#"["upperRight","upperLeft","lowerLeft","lowerRight","center"]"#
+    let mark = StreamWatermark {
+        id: "logo", created: "2026-06-01T00:00:00Z", downloaded_from: .None,
+        width: 20u32, height: 20u32, size: 1024u64, name: "logo",
+        opacity: 0.0, padding: 1.0, scale: 0.25, position: "upperLeft",
+    }
+    validate_watermark(mark)?
+    for invalid in [std.f64.NAN, std.f64.INFINITY, std.f64.NEG_INFINITY, -0.001, 1.01] {
+        assert StreamFraction.check(invalid).is_none()
+        mark.opacity = invalid
+        assert (try validate_watermark(mark)) is .Err(.BadWire)
+        mark.opacity = 0.0
+        mark.padding = invalid
+        assert (try validate_watermark(mark)) is .Err(.BadWire)
+        mark.padding = 1.0
+        mark.scale = invalid
+        assert (try validate_watermark(mark)) is .Err(.BadWire)
+        mark.scale = 0.25
+    }
+    mark.id = ""
+    assert (try validate_watermark(mark)) is .Err(.BadWire)
+}
+
 fn draw_clip(mut t: std.Tape) -> (u32, u32) {
     let start = t.draw<u32>()
     match t.pick(5u64) {
