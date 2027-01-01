@@ -1,8 +1,29 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
-import { runAnalyticsCall } from './analytics.ts'
+import {
+  ANALYTICS_MAX_COLUMNS,
+  ANALYTICS_MAX_INDEX_BYTES,
+  ANALYTICS_MAX_BLOB_BYTES,
+  ANALYTICS_MAX_WRITES,
+  runAnalyticsCall,
+} from './analytics.ts'
 import { Invocation, MissingBinding } from './invocation.ts'
 
 describe('Workers Analytics', () => {
+  it('keeps column, byte and write limits in sync with Blood', () => {
+    const lines = readFileSync(
+      new URL('../pkg/workers/src/host/analytics.blood', import.meta.url),
+      'utf8',
+    ).split('\n')
+    for (const [name, limit] of Object.entries({
+      ANALYTICS_MAX_COLUMNS,
+      ANALYTICS_MAX_INDEX_BYTES,
+      ANALYTICS_MAX_BLOB_BYTES,
+      ANALYTICS_MAX_WRITES,
+    })) {
+      expect(lines).toContain(`pub const ${name}: u64 = ${limit}u64`)
+    }
+  })
   it('checks UTF-8 byte budgets and column counts before writing', async () => {
     const writeDataPoint = vi.fn<() => void>()
     const ctx = new Invocation({ DATA: { writeDataPoint } })
@@ -19,7 +40,12 @@ describe('Workers Analytics', () => {
     await expect(
       write({ ...valid, blobs: Array.from({ length: 21 }, () => null) }),
     ).rejects.toThrow('columns')
-    await expect(write({ ...valid, doubles: [Number.NaN] })).rejects.toThrow('double')
+    await Promise.all(
+      [Number.NaN, Infinity, -Infinity].map((value) =>
+        expect(write({ ...valid, doubles: [1, value, 2] })).rejects.toThrow('double'),
+      ),
+    )
+    expect(ctx.analyticsWrites).toBe(1)
     expect(writeDataPoint).toHaveBeenCalledOnce()
   })
   it('counts writes across datasets but not across invocations', async () => {

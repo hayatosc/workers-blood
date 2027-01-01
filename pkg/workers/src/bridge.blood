@@ -3352,6 +3352,10 @@ async function runR2Call(op, args, body, ctx) {
 }
 
 // js/analytics.ts
+var ANALYTICS_MAX_COLUMNS = 20;
+var ANALYTICS_MAX_INDEX_BYTES = 96;
+var ANALYTICS_MAX_BLOB_BYTES = 16384;
+var ANALYTICS_MAX_WRITES = 250;
 var encoder8 = new TextEncoder;
 function isDataset(value) {
   return isRecord(value) && typeof value.writeDataPoint === "function";
@@ -3372,9 +3376,9 @@ async function runAnalyticsCall(op, args, ctx) {
     if (!isDataset(target) || !isRecord(point))
       throw new TypeError("Invalid Analytics Engine dataset or point");
     const { index, blobs, doubles } = point;
-    if (index !== null && (typeof index !== "string" || encoder8.encode(index).length > 96))
+    if (index !== null && (typeof index !== "string" || encoder8.encode(index).length > ANALYTICS_MAX_INDEX_BYTES))
       throw new TypeError("Invalid Analytics Engine index");
-    if (!Array.isArray(blobs) || blobs.length > 20 || !Array.isArray(doubles) || doubles.length > 20)
+    if (!Array.isArray(blobs) || blobs.length > ANALYTICS_MAX_COLUMNS || !Array.isArray(doubles) || doubles.length > ANALYTICS_MAX_COLUMNS)
       throw new TypeError("Invalid Analytics Engine columns");
     let total = 0;
     const strings = blobs.map((blob) => {
@@ -3385,14 +3389,14 @@ async function runAnalyticsCall(op, args, ctx) {
       total += encoder8.encode(blob).length;
       return blob;
     });
-    if (total > 16384)
+    if (total > ANALYTICS_MAX_BLOB_BYTES)
       throw new TypeError("Analytics Engine payload too large");
     const numbers = doubles.map((value) => {
       if (typeof value !== "number" || !Number.isFinite(value))
         throw new TypeError("Invalid Analytics Engine double");
       return value;
     });
-    if (ctx.analyticsWrites >= 250)
+    if (ctx.analyticsWrites >= ANALYTICS_MAX_WRITES)
       throw new Error("Analytics Engine write limit exceeded");
     ctx.analyticsWrites++;
     target.writeDataPoint({

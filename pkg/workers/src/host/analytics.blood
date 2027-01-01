@@ -1,5 +1,10 @@
 namespace workers.host
 
+pub const ANALYTICS_MAX_COLUMNS: u64 = 20u64
+pub const ANALYTICS_MAX_INDEX_BYTES: u64 = 96u64
+pub const ANALYTICS_MAX_BLOB_BYTES: u64 = 16384u64
+pub const ANALYTICS_MAX_WRITES: u64 = 250u64
+
 @derive(std.Json)
 pub struct AnalyticsPoint {
     pub index: Option<str> = .None
@@ -13,17 +18,21 @@ struct AnalyticsWrite {
     point: AnalyticsPoint
 }
 
+@budget(max_heap_allocs: 0)
 pub fn AnalyticsPoint.valid(point: AnalyticsPoint) -> bool {
-    if point.blobs.len() > 20 || point.doubles.len() > 20 { return false }
+    if point.blobs.len() > ANALYTICS_MAX_COLUMNS || point.doubles.len() > ANALYTICS_MAX_COLUMNS { return false }
     if point.index is .Some(key) {
-        if key.len() > 96 { return false }
+        if key.len() > ANALYTICS_MAX_INDEX_BYTES { return false }
     }
     let total = 0u64
     for blob in point.blobs {
         if blob is .Some(text) {
             total += text.len()
-            if total > 16384 { return false }
+            if total > ANALYTICS_MAX_BLOB_BYTES { return false }
         }
+    }
+    for value in point.doubles {
+        if !std.f64.is_finite(value) { return false }
     }
     true
 }

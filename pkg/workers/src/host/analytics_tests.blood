@@ -1,10 +1,15 @@
 namespace workers.host
 
+test "AnalyticsPoint rejects non-finite doubles before JSON encoding" {
+    for value in [std.f64.NAN, std.f64.INFINITY, std.f64.NEG_INFINITY] {
+        let point = AnalyticsPoint { doubles: [1.0, value, 2.0] }
+        assert !point.valid()
+    }
+}
+
 test "AnalyticsPoint checks total encoded bytes and preserves null column positions" {
-    let blob = ""
-    for _i in 0..4096 { blob.push("é") }
-    let key = ""
-    for _i in 0..48 { key.push("é") }
+    let blob = std.text.repeat("é", 4096u64)
+    let key = std.text.repeat("é", 48u64)
     let point = AnalyticsPoint { index: .Some(key.clone()), blobs: [.Some(blob.clone()), .None, .Some(blob.clone())] }
     assert point.valid()
     point.blobs.push(.Some("a"))

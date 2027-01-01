@@ -1,5 +1,10 @@
 import { binding, isRecord, json, type Invocation } from './invocation.ts'
 
+export const ANALYTICS_MAX_COLUMNS = 20
+export const ANALYTICS_MAX_INDEX_BYTES = 96
+export const ANALYTICS_MAX_BLOB_BYTES = 16384
+export const ANALYTICS_MAX_WRITES = 250
+
 const encoder = new TextEncoder()
 
 function isDataset(value: unknown): value is {
@@ -40,13 +45,16 @@ export async function runAnalyticsCall(
     if (!isDataset(target) || !isRecord(point))
       throw new TypeError('Invalid Analytics Engine dataset or point')
     const { index, blobs, doubles } = point
-    if (index !== null && (typeof index !== 'string' || encoder.encode(index).length > 96))
+    if (
+      index !== null &&
+      (typeof index !== 'string' || encoder.encode(index).length > ANALYTICS_MAX_INDEX_BYTES)
+    )
       throw new TypeError('Invalid Analytics Engine index')
     if (
       !Array.isArray(blobs) ||
-      blobs.length > 20 ||
+      blobs.length > ANALYTICS_MAX_COLUMNS ||
       !Array.isArray(doubles) ||
-      doubles.length > 20
+      doubles.length > ANALYTICS_MAX_COLUMNS
     )
       throw new TypeError('Invalid Analytics Engine columns')
     let total = 0
@@ -56,13 +64,14 @@ export async function runAnalyticsCall(
       total += encoder.encode(blob).length
       return blob
     })
-    if (total > 16384) throw new TypeError('Analytics Engine payload too large')
+    if (total > ANALYTICS_MAX_BLOB_BYTES) throw new TypeError('Analytics Engine payload too large')
     const numbers = doubles.map((value: unknown) => {
       if (typeof value !== 'number' || !Number.isFinite(value))
         throw new TypeError('Invalid Analytics Engine double')
       return value
     })
-    if (ctx.analyticsWrites >= 250) throw new Error('Analytics Engine write limit exceeded')
+    if (ctx.analyticsWrites >= ANALYTICS_MAX_WRITES)
+      throw new Error('Analytics Engine write limit exceeded')
     ctx.analyticsWrites++
     target.writeDataPoint({
       blobs: strings,
