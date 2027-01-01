@@ -1,3 +1,4 @@
+import { WireWriter } from './abi.ts'
 import { RpcStub } from './rpc.ts'
 import { binding, isRecord, json, MissingBinding, type Invocation } from './invocation.ts'
 
@@ -231,6 +232,24 @@ function listKeys(
   return json(keys)
 }
 
+function getMany(
+  kv: NonNullable<DurableStorageLike['kv']>,
+  keys: unknown,
+  body: Uint8Array,
+): Uint8Array {
+  if (body.length || !Array.isArray(keys) || !keys.every((key) => typeof key === 'string'))
+    throw new TypeError('Invalid Durable Object read batch')
+  const values = new Map<string, Uint8Array | undefined>()
+  const out = new WireWriter()
+  for (const key of keys) {
+    if (!values.has(key)) values.set(key, storedBytes(kv.get(key)))
+    const value = values.get(key)
+    out.writeU8(value === undefined ? 0 : 1)
+    if (value !== undefined) out.writeBytes(value)
+  }
+  return out.finish()
+}
+
 function runStorageCall(
   op: string,
   args: Record<string, unknown>,
@@ -239,6 +258,7 @@ function runStorageCall(
 ): Uint8Array {
   if (!storage?.kv) throw new MissingBinding('No active SQLite-backed Durable Object')
   if (op === 'durable.storage.listKeys') return listKeys(storage.kv, args, body)
+  if (op === 'durable.storage.getMany') return getMany(storage.kv, args.keys, body)
   const { key } = args
   if (typeof key !== 'string') throw new TypeError('Invalid Durable Object storage key')
   const { kv } = storage

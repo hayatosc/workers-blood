@@ -726,11 +726,28 @@ function listKeys(kv, args, body) {
   }
   return json(keys);
 }
+function getMany(kv, keys, body) {
+  if (body.length || !Array.isArray(keys) || !keys.every((key) => typeof key === "string"))
+    throw new TypeError("Invalid Durable Object read batch");
+  const values = new Map;
+  const out = new WireWriter;
+  for (const key of keys) {
+    if (!values.has(key))
+      values.set(key, storedBytes(kv.get(key)));
+    const value = values.get(key);
+    out.writeU8(value === undefined ? 0 : 1);
+    if (value !== undefined)
+      out.writeBytes(value);
+  }
+  return out.finish();
+}
 function runStorageCall(op, args, body, storage) {
   if (!storage?.kv)
     throw new MissingBinding("No active SQLite-backed Durable Object");
   if (op === "durable.storage.listKeys")
     return listKeys(storage.kv, args, body);
+  if (op === "durable.storage.getMany")
+    return getMany(storage.kv, args.keys, body);
   const { key } = args;
   if (typeof key !== "string")
     throw new TypeError("Invalid Durable Object storage key");

@@ -70,6 +70,76 @@ fn stored_keys() -> Vec<str> {
 }
 
 @derive(Eq, Show)
+struct SnapshotCase {
+    values: Vec<Option<Vec<u8>>>
+    reads: Vec<u64>
+}
+
+fn draw_snapshot(mut t: std.Tape) -> SnapshotCase {
+    let values: Vec<Option<Vec<u8>>> = []
+    for _ in 0..stored_keys().len() {
+        match t.pick(3) {
+            0 => values.push(.None),
+            1 => values.push(.Some([])),
+            _ => values.push(.Some(t.bytes(64))),
+        }
+    }
+    let reads: Vec<u64> = []
+    for _ in 0..t.pick(32) { reads.push(t.pick(values.len())) }
+    SnapshotCase { values, reads }
+}
+
+fn expected_snapshot(c: SnapshotCase) -> Vec<Option<Vec<u8>>> {
+    let out: Vec<Option<Vec<u8>>> = []
+    for i in c.reads { out.push(c.values[i].clone()) }
+    out
+}
+
+@derive(Copy, Eq)
+enum SnapshotFault {
+    None
+    Deduplicate
+    DropEmpty
+}
+
+fn read_snapshot(c: SnapshotCase, fault: SnapshotFault) -> Vec<Option<Vec<u8>>> {
+    let names = stored_keys()
+    provide { DurableStorage.Memory } {
+        for i in 0..names.len() {
+            if c.values[i] is .Some(bytes) {
+                if fault == .DropEmpty && bytes.is_empty() { continue }
+                assert (try DurableStorage.put(names[i], bytes)).is_ok()
+            }
+        }
+        let keys: Vec<str> = []
+        for i in c.reads {
+            if fault == .Deduplicate && keys.contains(names[i]) { continue }
+            keys.push(names[i].clone())
+        }
+        let .Ok(values) = (try DurableBatch.get_many(keys.view_of())) else { assert false; return [] }
+        values
+    }
+}
+
+test "DurableBatch reads one value per requested position from the same object" (seed: u64) {
+    verify.compare<SnapshotCase, Vec<Option<Vec<u8>>>>(
+        .{ name: "durable_snapshot", seed: seed ^ 979u64, trials: 128 },
+        draw_snapshot, { c => read_snapshot(c, .None) }, expected_snapshot,
+    )
+}
+
+test "DurableBatch snapshot checks catch dropped positions and conflated absence" {
+    let faults: Vec<(str, SnapshotFault)> = [("deduplicate", .Deduplicate), ("drop_empty", .DropEmpty)]
+    for (name, fault) in faults {
+        let verdict = verify.check_compare<SnapshotCase, Vec<Option<Vec<u8>>>>(
+            .{ name: name.clone(), seed: 979, trials: 128 },
+            draw_snapshot, { c => read_snapshot(c, fault) }, expected_snapshot,
+        )
+        verify.breaks(name, verdict, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
+@derive(Eq, Show)
 struct KeyRange {
     present: Vec<bool>
     first: u64

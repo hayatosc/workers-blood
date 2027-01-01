@@ -91,6 +91,10 @@ fn durable_keys(store: Map<str, Vec<u8>>, opts: DurableListOptions) -> Vec<str>
     page
 }
 
+pub service DurableBatch {
+    fn get_many(keys: [str]) -> Vec<Option<Vec<u8>>> fails { DurableStorageError }
+}
+
 pub service DurableStorage {
     fn list_keys(opts: DurableListOptions) -> Vec<str> fails { DurableStorageError }
     fn get(key: str) -> Option<Vec<u8>> fails { DurableStorageError }
@@ -163,11 +167,15 @@ fn durable_value_matches(store: Map<str, Vec<u8>>, key: str, expected: Option<Ve
     std.bytes.eq(actual.view_of(), value.view_of())
 }
 
-pub layer DurableStorage.Memory: DurableStorage {
+pub layer DurableStorage.Memory: DurableStorage, DurableBatch {
     let entries: std.sync.Shared<std.sync.Mutex<Map<str, Vec<u8>>>> = std.sync.Shared.new_mutex<Map<str, Vec<u8>>>(Map.new<str, Vec<u8>>())
 
     fn list_keys(opts: DurableListOptions) -> Vec<str> fails { DurableStorageError } {
         provide { DurableStorage.SharedMemory(entries) } { DurableStorage.list_keys(opts)? }
+    }
+
+    fn get_many(keys: [str]) -> Vec<Option<Vec<u8>>> fails { DurableStorageError } {
+        provide { DurableStorage.SharedMemory(entries) } { DurableBatch.get_many(keys)? }
     }
 
     fn get(key: str) -> Option<Vec<u8>> fails { DurableStorageError } {
@@ -187,11 +195,19 @@ pub layer DurableStorage.Memory: DurableStorage {
     }
 }
 
-pub layer DurableStorage.SharedMemory(entries: std.sync.Shared<std.sync.Mutex<Map<str, Vec<u8>>>>): DurableStorage {
+pub layer DurableStorage.SharedMemory(entries: std.sync.Shared<std.sync.Mutex<Map<str, Vec<u8>>>>): DurableStorage, DurableBatch {
     fn list_keys(opts: DurableListOptions) -> Vec<str> fails { DurableStorageError } {
         let page = std.sync.Shared.with_mutex(entries) { store => durable_keys(store, opts) }
         opts.validate_page(page.view_of())?
         page
+    }
+
+    fn get_many(keys: [str]) -> Vec<Option<Vec<u8>>> fails { DurableStorageError } {
+        std.sync.Shared.with_mutex(entries) { store =>
+            let out = Vec.with_capacity<Option<Vec<u8>>>(keys.len())
+            for key in keys { out.push(store.lookup_str(key)) }
+            out
+        }
     }
 
     fn get(key: str) -> Option<Vec<u8>> fails { DurableStorageError } {

@@ -401,6 +401,26 @@ describe('SQLite-backed Durable Object storage', () => {
     expect(values.size).toBe(1)
   })
 
+  it('reads each distinct key once and frames every requested position', async () => {
+    const { call, trace, values } = storageFixture()
+    values.set('茶', Uint8Array.of(255, 0).buffer)
+    values.set('empty', empty)
+    const keys = ['茶', 'missing', 'empty', '茶', 'missing']
+    expect(await call('getMany', { keys })).toEqual(
+      Uint8Array.of(1, 2, 0, 0, 0, 255, 0, 0, 1, 0, 0, 0, 0, 1, 2, 0, 0, 0, 255, 0, 0),
+    )
+    expect(trace).toEqual(['get', 'get', 'get'])
+  })
+
+  it('validates the complete request before reading and rejects non-binary values', async () => {
+    const { call, trace, values } = storageFixture()
+    await expect(call('getMany', { keys: ['job', 1] })).rejects.toThrow(TypeError)
+    await expect(call('getMany', { keys: ['job'] }, Uint8Array.of(1))).rejects.toThrow(TypeError)
+    expect(trace).toEqual([])
+    values.set('job', 'text')
+    await expect(call('getMany', { keys: ['job'] })).rejects.toThrow(TypeError)
+  })
+
   it('compares every byte and stores only the replacement inside one synchronous transaction', async () => {
     const { call, trace, values } = storageFixture()
     values.set('job', Uint8Array.of(0xff, 0x01))

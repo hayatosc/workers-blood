@@ -63,6 +63,18 @@ test "DurableStorageHost distinguishes missing and empty values without copying 
     assert std.json.encode(remove) == r#"{"key":"job","expected_len":0,"replacement_len":null}"#
 }
 
+test "DurableStorageHost decodes one optional byte string per requested key" {
+    let wire: Vec<u8> = [0u8, 1, 0, 0, 0, 0, 1, 2, 0, 0, 0, 255, 0]
+    let expected: Vec<Option<Vec<u8>>> = [.None, .Some([]), .Some([255u8, 0u8])]
+    assert decode_stored_values(wire.view_of(), 3)? == expected
+    for n in 0..wire.len() {
+        assert (try decode_stored_values(wire.view_of()[0..n], 3)) == .Err(.BadWire)
+    }
+    assert (try decode_stored_values(wire.view_of(), 2)) == .Err(.BadWire)
+    assert (try decode_stored_values([2u8], 1)) == .Err(.BadWire)
+    assert (try decode_stored_values([1u8, 255, 255, 255, 255], 1)) == .Err(.BadWire)
+}
+
 test "DurableStorageHost separates optional binary operands at the declared byte offset" (seed: u64) {
     verify.property(seed: seed ^ 722u64, trials: 160) { mut t =>
         let key = t.utf8(32)

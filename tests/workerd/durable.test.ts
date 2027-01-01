@@ -104,6 +104,33 @@ describe('Durable Object storage and RPC', () => {
     )
   })
 
+  it('returns an ordered binary snapshot through the Wasm bridge after eviction', async () => {
+    const stub = exports.JobObject.getByName('snapshot')
+    const report = Uint8Array.from({ length: 8192 }, (_, i) => i % 256)
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.kv.put('report', report.buffer)
+      state.storage.kv.put('empty', new Uint8Array())
+      state.storage.kv.put('茶', Uint8Array.of(0, 255))
+    })
+    await evictDurableObject(stub)
+    const read = async (keys: string[]): Promise<unknown> => {
+      const res = await stub.fetch('https://object/job/snapshot', {
+        method: 'POST',
+        body: JSON.stringify(keys),
+      })
+      expect(res.status).toBe(200)
+      return res.json()
+    }
+    expect(await read([])).toEqual([])
+    expect(await read(['茶', 'pending', 'report', 'empty', '茶'])).toEqual([
+      [0, 255],
+      null,
+      [...report],
+      [],
+      [0, 255],
+    ])
+  })
+
   it('replaces a pending alarm, records one forced delivery and respects cancellation', async () => {
     const url = 'https://app/job/alarm?name=timer'
     const stub = exports.JobObject.getByName('timer')

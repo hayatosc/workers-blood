@@ -153,6 +153,11 @@ struct StorageKey {
 }
 
 @derive(std.Json)
+struct StorageKeys {
+    keys: Vec<str>
+}
+
+@derive(std.Json)
 struct ExchangeArgs {
     key: str
     expected_len: Option<u64>
@@ -174,6 +179,26 @@ fn decode_stored_bytes(move data: Vec<u8>) -> Option<Vec<u8>> fails { workers.Du
         1 => .Some(move data),
         _ => fail .BadWire,
     }
+}
+
+fn read_stored_bytes(mut r: std.bytes.Reader) -> Vec<u8> fails { workers.DurableStorageError } {
+    let .Some(n) = r.u32_le() else { fail .BadWire }
+    let .Some(bytes) = r.take(n.to_u64()) else { fail .BadWire }
+    bytes.to_vec()
+}
+
+fn decode_stored_values(data: [u8], count: u64) -> Vec<Option<Vec<u8>>> fails { workers.DurableStorageError }
+    ensures { out => out.len() == count } {
+    if count > data.len() { fail .BadWire }
+    let r = std.bytes.Reader.new(data)
+    let out = Vec.with_capacity<Option<Vec<u8>>>(count)
+    for _ in 0..count {
+        let .Some(present) = r.bool() else { fail .BadWire }
+        if present { out.push(.Some(read_stored_bytes(mut r)?)) }
+        else { out.push(.None) }
+    }
+    if !r.is_empty() { fail .BadWire }
+    out
 }
 
 fn storage_value_size(value: Option<Vec<u8>>) -> Option<u64> {
@@ -245,12 +270,19 @@ fn durable_list_args(opts: workers.DurableListOptions) -> DurableListArgs {
     args
 }
 
-pub layer DurableStorageHost: workers.DurableStorage needs { Host } {
+pub layer DurableStorageHost: workers.DurableStorage, workers.DurableBatch needs { Host } {
     fn list_keys(opts: workers.DurableListOptions) -> Vec<str> fails { workers.DurableStorageError } {
         let args = std.json.encode(durable_list_args(opts))
         let keys = call_json<Vec<str>>("durable.storage.listKeys", args, []) catch { e => fail durable_storage_error(e) }
         opts.validate_page(keys.view_of())?
         keys
+    }
+
+    fn get_many(keys: [str]) -> Vec<Option<Vec<u8>>> fails { workers.DurableStorageError } {
+        if keys.is_empty() { return [] }
+        let args = std.json.encode(StorageKeys { keys: keys.to_vec() })
+        let data = call("durable.storage.getMany", args, []) catch { e => fail durable_storage_error(e) }
+        decode_stored_values(data.view_of(), keys.len())?
     }
 
     fn get(key: str) -> Option<Vec<u8>> fails { workers.DurableStorageError } {

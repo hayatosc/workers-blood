@@ -205,7 +205,14 @@ fn broadcast_job(req: workers.Request) -> workers.Response needs { workers.host.
     workers.Response.json(workers.status_ok(), result)
 }
 
-pub fn handle_job_object(req: workers.Request) -> workers.Response needs { workers.host.Host, workers.DurableStorage, workers.DurableAlarm, workers.host.WebSocketGroup } {
+pub fn handle_job_object(req: workers.Request) -> workers.Response needs { workers.host.Host, workers.DurableStorage, workers.DurableBatch, workers.DurableAlarm, workers.host.WebSocketGroup } {
+    if req.path == "/job/snapshot" {
+        let keys = req.json<Vec<str>>() catch {
+            std.Malformed { .. } | std.json.Bad { .. } => return workers.Response.bad_request("expected result keys")
+        }
+        let values = workers.DurableBatch.get_many(keys.view_of()) catch { e => return workers.Response.internal_error("snapshot unavailable: $e") }
+        return workers.Response.json(workers.status_ok(), values)
+    }
     if req.path == "/job/broadcast" {
         return broadcast_job(req) catch { e => workers.Response.internal_error("broadcast unavailable: $e") }
     }
