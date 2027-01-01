@@ -114,6 +114,7 @@ fn workflow(req: workers.Request) -> workers.Response needs { workers.host.Host 
             "resume" => instance.resume()?,
             "terminate" => instance.terminate()?,
             "restart" => instance.restart()?,
+            "retry" => instance.restart_from(http_api.GREETING_STEP)?,
             _ => return workers.Response.bad_request("unknown action"),
         }
         return workers.Response.no_content()

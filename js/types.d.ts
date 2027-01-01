@@ -165,6 +165,7 @@ declare module 'cloudflare:test' {
   export interface WorkflowInstanceModifier {
     disableRetryDelays(): Promise<void>
     mockStepError(step: { name: string }, error: Error, times: number): Promise<void>
+    mockStepResult(step: { name: string }, result: unknown): Promise<void>
   }
   export interface WorkflowInstanceIntrospector extends AsyncDisposable {
     modify(

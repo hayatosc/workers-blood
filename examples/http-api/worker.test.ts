@@ -201,7 +201,7 @@ describe('Workflows through Blood on workerd', () => {
     },
   )
 
-  it('resumes the local Workflow with a typed event sent to its own instance', async () => {
+  it('reuses a received event when restarting the greeting step', async () => {
     const created = await call('/workflow?action=create&wait=1&name=initial', { method: 'POST' })
     expect(created.status).toBe(200)
     const id = await created.text()
@@ -223,6 +223,14 @@ describe('Workflows through Blood on workerd', () => {
     await expect
       .poll(status)
       .toMatchObject({ status: 'complete', output: { message: `Hello, ${name}!` } })
+    await using flow = await introspectWorkflowInstance(env.TEST_GREETINGS, id)
+    const output = { message: 'Recomputed greeting' }
+    await flow.modify(async (m) => {
+      await m.mockStepResult({ name: 'Build greeting' }, output)
+    })
+    const retry = await call(`${path}&action=retry`, { method: 'POST' })
+    expect(retry.status).toBe(204)
+    await expect.poll(status).toMatchObject({ status: 'complete', output })
   })
 
   it('preserves typed parameters, outcomes, batch errors and lifecycle calls', async () => {
@@ -273,6 +281,10 @@ describe('Workflows through Blood on workerd', () => {
         expect(instance[action]).toHaveBeenCalledExactlyOnceWith()
       }),
     )
+    expect((await workflowRequest(flow, `${query}&action=retry`)).status).toBe(204)
+    expect(instance.restart).toHaveBeenLastCalledWith({
+      from: { name: 'Build greeting', count: 1, type: 'do' },
+    })
     instance.status.mockResolvedValueOnce({ status: 'complete', output: { message: 42 } })
     expect(await (await workflowRequest(flow, query, 'GET')).text()).toContain('BadWire')
     expect(await (await workflowRequest(undefined, query, 'GET')).text()).toContain(
