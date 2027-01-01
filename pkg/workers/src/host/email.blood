@@ -1,18 +1,150 @@
 namespace workers.host
 
+fn email_line(value: str) -> bool {
+    for i in 0..value.len() {
+        if !workers.is_valid_header_value_byte(value.byte(i)) { return false }
+    }
+    true
+}
+
+pub const EMAIL_MAX_RECIPIENTS: u64 = 50u64
+pub const EMAIL_MAX_SUBJECT_CHARS: u64 = 998u64
+pub const EMAIL_MAX_BYTES: u64 = 25u64 * 1024u64 * 1024u64
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct EmailAddress {
+    pub email: str
+    @std.Json(omit_empty)
+    pub name: Option<str> = .None
+}
+
+@derive(std.Json, Eq)
+@std.Json(tag: "format", rename_all: "camelCase", deny_unknown_fields: true)
+pub enum EmailBody {
+    Text { text: str }
+    Html { html: str }
+    Alternative { text: str, html: str }
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct EmailContent {
+    pub sender: EmailAddress
+    pub subject: str
+    pub body: EmailBody
+    @std.Json(omit_empty)
+    pub reply_to: Option<EmailAddress> = .None
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct OutgoingEmail {
+    pub content: EmailContent
+    pub to: Vec<EmailAddress> = []
+    pub cc: Vec<EmailAddress> = []
+    pub bcc: Vec<EmailAddress> = []
+}
+
+@derive(Eq, Show)
+pub enum EmailSendError {
+    InvalidAddress
+    InvalidSubject
+    InvalidRecipientCount { count: u64 }
+    EmptyBody
+    ContentTooLarge
+    Rejected { code: str }
+    Transport(CallError)
+}
+
+@budget(max_heap_allocs: 0)
+fn valid_mailbox(address: EmailAddress) -> bool {
+    if address.name is .Some(name) && (name.trim_view().is_empty() || !email_line(name)) { return false }
+    let email: view str = address.email
+    let at = false
+    for i in 0..email.len() {
+        let byte = email.byte(i)
+        if byte <= 0x20u8 || byte == 0x7fu8 || byte == ',' || byte == '<' || byte == '>' || byte == ';' { return false }
+        if byte == '@' {
+            if at || i == 0 || i + 1 == email.len() { return false }
+            at = true
+        }
+    }
+    at
+}
+
+@budget(max_heap_allocs: 0)
+pub fn EmailContent.validate(content: EmailContent) fails { EmailSendError } {
+    if !valid_mailbox(content.sender) { fail .InvalidAddress }
+    if content.reply_to is .Some(address) && !valid_mailbox(address) { fail .InvalidAddress }
+    if content.subject.trim_view().is_empty() || !email_line(content.subject) ||
+        std.text.char_count(content.subject) > EMAIL_MAX_SUBJECT_CHARS { fail .InvalidSubject }
+    let size = match content.body {
+        .Text { text } => text.len(),
+        .Html { html } => html.len(),
+        .Alternative { text, html } => text.len() + html.len(),
+    }
+    if size == 0 { fail .EmptyBody }
+    if size > EMAIL_MAX_BYTES { fail .ContentTooLarge }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn OutgoingEmail.validate(message: OutgoingEmail) fails { EmailSendError }
+    ensures { _ => message.to.len() + message.cc.len() + message.bcc.len() >= 1u64 &&
+        message.to.len() + message.cc.len() + message.bcc.len() <= EMAIL_MAX_RECIPIENTS } {
+    let count = message.to.len() + message.cc.len() + message.bcc.len()
+    if count == 0 || count > EMAIL_MAX_RECIPIENTS { fail .InvalidRecipientCount { count } }
+    message.content.validate()?
+    for address in message.to { if !valid_mailbox(address) { fail .InvalidAddress } }
+    for address in message.cc { if !valid_mailbox(address) { fail .InvalidAddress } }
+    for address in message.bcc { if !valid_mailbox(address) { fail .InvalidAddress } }
+}
+
+pub service EmailSender {
+    fn send(binding: str, message: OutgoingEmail) -> str fails { EmailSendError }
+}
+
+@derive(Eq)
+pub struct SentEmail {
+    pub message_id: str
+    pub message: OutgoingEmail
+}
+
+pub struct MemEmailOutbox {
+    priv binding: str
+    priv next_id: u64
+    priv pending: Vec<SentEmail>
+}
+
+pub fn MemEmailOutbox.new(binding: str) -> MemEmailOutbox {
+    MemEmailOutbox { binding: binding.clone(), next_id: 1u64, pending: [] }
+}
+
+pub fn MemEmailOutbox.drain(mut outbox: MemEmailOutbox) -> Vec<SentEmail> {
+    std.mem.take(mut outbox.pending)
+}
+
+fn MemEmailOutbox.record(mut outbox: MemEmailOutbox, binding: str, message: OutgoingEmail) -> str fails { EmailSendError } {
+    if binding != outbox.binding { fail .Transport(.MissingBinding) }
+    let id = "memory-${outbox.next_id}"
+    outbox.next_id += 1u64
+    outbox.pending.push(SentEmail { message_id: id.clone(), message: message.clone() })
+    id
+}
+
+pub layer EmailSender.Memory(state: std.sync.Shared<std.sync.Mutex<MemEmailOutbox>>): EmailSender {
+    fn send(binding: str, message: OutgoingEmail) -> str fails { EmailSendError } {
+        message.validate()?
+        std.sync.Shared.with_mutex(state) { mut outbox => outbox.record(binding, message)? }
+    }
+}
+
 @derive(std.Json, Eq, Show)
 pub struct EmailEnvelope {
     pub sender: str
     pub recipient: str
     pub raw_size: u64
     pub can_be_forwarded: Option<bool> = .None
-}
-
-fn email_line(value: str) -> bool {
-    for i in 0..value.len() {
-        if !workers.is_valid_header_value_byte(value.byte(i)) { return false }
-    }
-    true
 }
 
 pub fn EmailEnvelope.decode(bytes: [u8]) -> EmailEnvelope fails { CallError }

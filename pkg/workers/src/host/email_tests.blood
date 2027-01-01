@@ -1,5 +1,83 @@
 namespace workers.host
 
+fn sample_outgoing() -> OutgoingEmail {
+    OutgoingEmail {
+        content: EmailContent {
+            sender: EmailAddress { email: "notices@example.com", name: .Some("Team") },
+            subject: "Report",
+            body: .Alternative { text: "One\nTwo", html: "<p>One</p><p>Two</p>" },
+            reply_to: .Some(EmailAddress { email: "support@example.net" }),
+        },
+        to: [EmailAddress { email: "owner+1@example.net", name: .Some("雪") }],
+    }
+}
+
+test "EmailSender.Memory snapshots valid messages and allocates IDs only on success" {
+    let state = std.sync.Shared.new_mutex<MemEmailOutbox>(MemEmailOutbox.new("OUT"))
+    defer std.sync.Shared.release_mutex(move state)
+    let message = sample_outgoing()
+    provide { EmailSender.Memory(state) } {
+        assert (try EmailSender.send("MISSING", message)) == .Err(.Transport(.MissingBinding))
+        assert EmailSender.send("OUT", message)? == "memory-1"
+        message.content.subject = "Bad\nSubject"
+        assert (try EmailSender.send("OUT", message)) == .Err(.InvalidSubject)
+        message.content.subject = "Changed"
+        message.to = []
+        assert (try EmailSender.send("OUT", message)) == .Err(.InvalidRecipientCount { count: 0 })
+    }
+    let first = std.sync.Shared.with_mutex(state) { mut outbox => outbox.drain() }
+    assert first.len() == 1u64
+    assert first[0].message_id == "memory-1" && first[0].message == sample_outgoing()
+    message.bcc.push(EmailAddress { email: "team@example.org" })
+    provide { EmailSender.Memory(state) } {
+        assert EmailSender.send("OUT", message)? == "memory-2"
+    }
+    let second = std.sync.Shared.with_mutex(state) { mut outbox => outbox.drain() }
+    assert second.len() == 1u64 && second[0].message == message
+    assert std.sync.Shared.with_mutex(state) { mut outbox => outbox.drain().is_empty() }
+}
+
+test "outgoing email distinguishes named addresses, content variants and malformed fields" {
+    let message = sample_outgoing()
+    for body in [EmailBody.Text { text: "tea" }, .Html { html: "茶" }, message.content.body.clone()] {
+        message.content.body = body.clone()
+        message.validate()?
+        let wire = std.json.encode(message)
+        assert std.json.decode<OutgoingEmail>(wire)? == message
+    }
+    for value in ["", " ", "a\nb@example.com", "a\rb@example.com", "a@ex\0ample.com", "ab", "a@@b", "a@", "@b", "a@b,c@d"] {
+        message.content.sender.email = value.clone()
+        assert (try message.validate()) == .Err(.InvalidAddress)
+    }
+    message = sample_outgoing()
+    message.content.reply_to = .Some(EmailAddress { email: "a@b", name: .Some("a\nBcc: b@c") })
+    assert (try message.validate()) == .Err(.InvalidAddress)
+    message.content.reply_to = .None
+    message.content.body = .Text { text: "" }
+    assert (try message.validate()) == .Err(.EmptyBody)
+    message.content.body = .Alternative { text: std.text.repeat("a", EMAIL_MAX_BYTES), html: "b" }
+    assert (try message.validate()) == .Err(.ContentTooLarge)
+}
+
+test "outgoing email counts all recipients and Unicode subject characters independently" {
+    let message = sample_outgoing()
+    message.to = []
+    message.content.subject = std.text.repeat("🍵", 998)
+    for i in 0u64..50u64 {
+        let address = EmailAddress { email: "person+$i@example.com" }
+        if i < 37 { message.cc.push(address) } else { message.bcc.push(address) }
+    }
+    message.validate()?
+    message.content.subject.push("a")
+    assert (try message.validate()) == .Err(.InvalidSubject)
+    message.content.subject = "ok"
+    message.to.push(EmailAddress { email: "one@example.com" })
+    assert (try message.validate()) == .Err(.InvalidRecipientCount { count: 51 })
+    message.to = []
+    message.bcc[12].email = "dest@example.com\r\nCc: another@example.com"
+    assert (try message.validate()) == .Err(.InvalidAddress)
+}
+
 test "email envelopes preserve null reverse paths, availability and exact MIME sizes" (seed: u64) {
     verify.property(seed: seed ^ 861u64, trials: 120) { mut t =>
         let sender = if t.bool() { "" } else { "from+${t.pick(32)}@example.org" }
