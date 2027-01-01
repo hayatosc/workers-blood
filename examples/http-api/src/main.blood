@@ -79,6 +79,33 @@ pub fn build_greeting(step: workers.host.WorkflowStep<GreetingInput>) -> Result<
     .Ok(GreetingResult { message: "Hello, ${step.input.name}!" })
 }
 
+pub fn shared_asset_request(req: workers.Request) -> bool {
+    req.method == .Get && !req.headers.has("authorization") && !req.headers.has("cookie")
+        && !req.headers.has("range") && !req.headers.has("cache-control")
+}
+
+pub fn shared_asset_response(resp: workers.Response) -> bool {
+    if resp.status != 200u16 || resp.headers.has("set-cookie") || resp.headers.has("vary") { return false }
+    let shared = false
+    let lifetime = false
+    for value in resp.headers.get_all("cache-control") {
+        for raw in value.split_views(",") {
+            let part: view str = raw.trim_view()
+            if std.text.eq_ignore_ascii_case(part, "public") && !shared { shared = true; continue }
+            if lifetime || part.len() <= 8u64 || part.byte(7) != '=' { return false }
+            if !std.text.eq_ignore_ascii_case(part[0..7], "max-age") { return false }
+            let seconds: view str = part[8..]
+            for i in 0..seconds.len() {
+                if !std.text.is_ascii_digit(seconds.byte(i)) { return false }
+            }
+            let ttl = std.num.parse_u32(seconds) catch { std.Malformed { .. } | std.Overflow { .. } => return false }
+            if ttl == 0u32 { return false }
+            lifetime = true
+        }
+    }
+    shared && lifetime
+}
+
 @derive(http.Api)
 pub service GreeterApi {
     @http.get(path: "/hello/{name}")

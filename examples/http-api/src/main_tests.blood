@@ -1,5 +1,36 @@
 namespace http_api
 
+test "shared asset caching requires an anonymous GET and an explicit public lifetime" {
+    let req = workers.Request.new(.Get, "https://app/stream?cache=defer")?
+    assert shared_asset_request(req)
+    for header in ["Authorization", "cookie", "Range", "cache-control"] {
+        req.headers.set(header, "")
+        assert !shared_asset_request(req)
+        let _ = req.headers.delete(header)
+    }
+    req.method = .Post
+    assert !shared_asset_request(req)
+    let resp = workers.Response.ok_text("asset")
+    assert !shared_asset_response(resp)
+    for bad in ["public", "max-age=60", "public, max-age=0", "private, max-age=1",
+        "public, max-age=1, no-store", "public, max-age=1, max-age=2", "public, max-age=+1",
+        "public, max-age=4294967296", "public, max-age=", "public, public, max-age=60"] {
+        resp.headers.set("cache-control", bad)
+        assert !shared_asset_response(resp)
+    }
+    resp.headers.set("cache-control", "Max-Age=60")
+    resp.headers.append("Cache-Control", "PUBLIC")
+    assert shared_asset_response(resp)
+    for header in ["Set-Cookie", "VaRy"] {
+        resp.headers.set(header, "value")
+        assert !shared_asset_response(resp)
+        let _ = resp.headers.delete(header)
+    }
+    let partial: workers.StatusCode = 206u16
+    resp.status = partial
+    assert !shared_asset_response(resp)
+}
+
 fn sample_tail_item(mut t: std.Tape) -> workers.host.TailItem<TraceEvent> {
     let script: Option<str> = if t.bool() { .Some(t.utf8(48)) } else { .None }
     let status = t.uint_span(100u64, 599u64).to_u16()

@@ -274,6 +274,23 @@ pub fn wb_handle_body(bytes: [u8]) {
     }
 }
 
+fn fetch_asset(req: workers.Request, cache_name: Option<str>) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError } {
+    let service = workers.host.FetchClient.service("SERVICE", .Follow)?
+    let upstream = service.stream(req)?
+    if cache_name.is_none() || !http_api.shared_asset_response(upstream.head) { return upstream }
+    workers.host.cache_put_and_forward(cache_name, req, move upstream) catch { _ => fail .Failed }
+}
+
+fn shared_asset(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError } {
+    if req.method != .Get { return buffered(workers.Response.method_not_allowed()) }
+    if !http_api.shared_asset_request(req) { return fetch_asset(req, .None)? }
+    let name: Option<str> = .Some("assets")
+    workers.host.cache_match_stream(name, req) catch {
+        workers.CacheError.NotFound => fetch_asset(req, name)?,
+        _ => fail .Failed,
+    }
+}
+
 fn stream(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host, workers.Env } fails { workers.host.CallError } {
     if req.path == "/dispatch" {
         let tenant = req.query_param_unique("tenant") catch {
@@ -290,6 +307,12 @@ fn stream(req: workers.Request) -> workers.host.StreamingResponse needs { worker
         let client = workers.host.FetchClient.dispatch("DISPATCH", script, workers.host.DispatchOptions { limits: .Some(limits) })?
         return client.stream(req, workers.host.request_body()?)?
     }
+    let mode: Option<str> = if req.path == "/stream" {
+        req.query_param_unique("cache") catch {
+            std.Malformed { .. } | workers.DuplicateQueryParam { .. } => return buffered(workers.Response.bad_request("invalid cache mode"))
+        }
+    } else { .None }
+    if mode == .Some("defer") { return shared_asset(req)? }
     let source = workers.host.request_body()?
     if req.path == "/upload" {
         let (client, target) = match workers.Env.get("UPLOAD_URL") {
@@ -303,7 +326,7 @@ fn stream(req: workers.Request) -> workers.host.StreamingResponse needs { worker
     }
     let client = workers.host.FetchClient.service("SERVICE", .Follow)?
     let upstream = client.stream(req, source)?
-    if req.query_param("cache") == .Some("1") {
+    if mode == .Some("1") {
         workers.host.cache_put_stream(.None, req, upstream) catch { _ => fail .Failed }
         return workers.host.cache_match_stream(.None, req) catch { _ => fail .Failed }
     }

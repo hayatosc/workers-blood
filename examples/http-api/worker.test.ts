@@ -1005,6 +1005,114 @@ describe('http-api (@derive(http.Api)) Worker on workerd (Vitest)', () => {
     },
   )
 
+  it('forwards a public asset while filling a named cache for the next anonymous request', async () => {
+    const url = 'https://example.com/stream?cache=defer&id=fresh'
+    const content = '🍵'.repeat(17_000)
+    const fetch = vi
+      .fn<() => Response>()
+      .mockImplementationOnce(
+        () =>
+          new Response(content, {
+            headers: { 'cache-control': 'public, max-age=60', 'x-origin': 'first' },
+          }),
+      )
+      .mockImplementation(
+        () =>
+          new Response('personal', {
+            headers: { 'cache-control': 'public, max-age=60' },
+          }),
+      )
+    const bindings = { SERVICE: { fetch } }
+    const ctx = createExecutionContext()
+    const response = await worker.fetch(new Request(url), bindings, ctx)
+    expect(response.status).toBe(200)
+    expect(response.headers.get('x-origin')).toBe('first')
+    expect(await response.text()).toBe(content)
+    await waitOnExecutionContext(ctx)
+    const hit = await worker.fetch(new Request(url), bindings)
+    expect(hit.headers.get('x-origin')).toBe('first')
+    expect(await hit.text()).toBe(content)
+    expect(fetch).toHaveBeenCalledOnce()
+    await Promise.all(
+      ['authorization', 'cookie', 'range', 'cache-control'].map(async (key) => {
+        const personal = await worker.fetch(
+          new Request(url, { headers: { [key]: 'private' } }),
+          bindings,
+        )
+        expect(await personal.text()).toBe('personal')
+      }),
+    )
+    expect(fetch).toHaveBeenCalledTimes(5)
+    expect(await (await worker.fetch(new Request(url), bindings)).text()).toBe(content)
+    expect(fetch).toHaveBeenCalledTimes(5)
+  })
+
+  it('returns a deferred cache response before a slow write settles and reports failure through waitUntil', async () => {
+    const url = 'https://example.com/stream?cache=defer&id=slow'
+    const ctx = createExecutionContext()
+    const gate = Promise.withResolvers<void>()
+    const put = vi.fn<Cache['put']>().mockImplementation(async (_key, response) => {
+      expect(await response.text()).toBe('available')
+      await gate.promise
+      throw new Error('cache unavailable')
+    })
+    const open = vi.fn<() => Promise<unknown>>().mockResolvedValue({
+      put,
+      match: vi.fn<Cache['match']>().mockResolvedValue(undefined),
+    })
+    vi.stubGlobal('caches', { open })
+    try {
+      const response = await worker.fetch(
+        new Request(url),
+        {
+          SERVICE: {
+            fetch: () =>
+              new Response('available', { headers: { 'cache-control': 'public, max-age=60' } }),
+          },
+        },
+        ctx,
+      )
+      expect(await response.text()).toBe('available')
+      expect(put).toHaveBeenCalledOnce()
+      expect(open).toHaveBeenCalledWith('assets')
+      gate.resolve()
+      await expect(waitOnExecutionContext(ctx)).rejects.toThrow('cache unavailable')
+    } finally {
+      gate.resolve()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('cancels the shared input if a deferred cache write cannot be registered', async () => {
+    const cancel = vi.fn<() => void>()
+    const source = new ReadableStream<Uint8Array>({ cancel })
+    const SERVICE = {
+      fetch: () => new Response(source, { headers: { 'cache-control': 'public, max-age=60' } }),
+    }
+    const response = await worker.fetch(
+      new Request('https://example.com/stream?cache=defer&id=missing-ctx'),
+      { SERVICE },
+    )
+    expect(response.status).toBe(500)
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
+  it('bypasses shared storage for private assets and rejects ambiguous cache modes', async () => {
+    const url = 'https://example.com/stream?cache=defer&id=private'
+    const fetch = vi
+      .fn<() => Response>()
+      .mockImplementation(
+        () => new Response('private', { headers: { 'cache-control': 'private, max-age=60' } }),
+      )
+    const bindings = { SERVICE: { fetch } }
+    expect((await worker.fetch(new Request(url, { method: 'POST' }), bindings)).status).toBe(405)
+    expect((await worker.fetch(new Request(url + '&cache=1'), bindings)).status).toBe(400)
+    expect(fetch).not.toHaveBeenCalled()
+    expect(await (await worker.fetch(new Request(url), bindings)).text()).toBe('private')
+    expect(await (await worker.fetch(new Request(url), bindings)).text()).toBe('private')
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
   it('moves an upstream body into Cache and streams the hit to the client', async () => {
     const response = await worker.fetch(new Request('https://example.com/stream?cache=1'), {
       SERVICE: {
