@@ -1,6 +1,9 @@
+import { reset } from 'cloudflare:test'
 import { env, exports } from 'cloudflare:workers'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import worker from './worker.ts'
+
+afterEach(reset)
 
 const call = (path: string, init?: RequestInit) =>
   exports.default.fetch(`http://example.com${path}`, init)

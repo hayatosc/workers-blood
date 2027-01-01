@@ -1,9 +1,12 @@
+import { reset } from 'cloudflare:test'
 import { env, exports } from 'cloudflare:workers'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ABI_KIND_RESPONSE_MANUAL, decodeResponse, encodeRequest } from '../../js/abi.ts'
 import { runFetchCall } from '../../js/fetch.ts'
 import { Invocation } from '../../js/invocation.ts'
 import worker from './worker.ts'
+
+afterEach(reset)
 
 const call = (path: string, init?: RequestInit) =>
   exports.default.fetch(`http://example.com${path}`, init)

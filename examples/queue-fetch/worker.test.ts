@@ -5,10 +5,11 @@ import {
   evictDurableObject,
   runDurableObjectAlarm,
   runInDurableObject,
+  reset,
   waitOnExecutionContext,
 } from 'cloudflare:test'
 import { env, exports } from 'cloudflare:workers'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as queueWire from '../../js/queue.ts'
 import { runDurableCall } from '../../js/durable.ts'
 import { Invocation, json } from '../../js/invocation.ts'
@@ -16,6 +17,8 @@ import { WebSocketConnection } from '../../js/websocket.ts'
 import { createWorker } from '../../js/worker.ts'
 import mod from './dist/app.wasm'
 import worker from './worker.ts'
+
+afterEach(reset)
 
 const auditRequest = () =>
   new Request('https://app/audit/rejected', { method: 'POST', body: 'ignore' })

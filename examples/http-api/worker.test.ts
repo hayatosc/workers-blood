@@ -2,6 +2,7 @@ import {
   createExecutionContext,
   createScheduledController,
   introspectWorkflowInstance,
+  reset,
   waitOnExecutionContext,
 } from 'cloudflare:test'
 import { env, exports } from 'cloudflare:workers'
@@ -11,7 +12,9 @@ import { createPagesFunction } from '../../js/worker.ts'
 import { upgradeWebSocket } from '../../js/websocket.ts'
 import { rewriteHtml } from '../../js/html.ts'
 import { Invocation, json } from '../../js/invocation.ts'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+afterEach(reset)
 
 const head = (path: string) => new Request(`https://app${path}`, { method: 'HEAD' })
 const taskRequest = (body: string | ReadableStream<Uint8Array>) =>
