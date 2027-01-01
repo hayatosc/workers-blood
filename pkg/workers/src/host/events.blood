@@ -186,9 +186,8 @@ fn rate_check(mut limits: MemRateLimits, binding: str, key: str, delta: RateLimi
 
 pub layer RateLimiter.Memory(state: std.sync.Shared<std.sync.Mutex<MemRateLimits>>): RateLimiter needs { std.sys.Clock.TestControl } {
     fn limit(binding: str, key: str, delta: RateLimitDelta) -> bool fails { CallError } {
-        let now = std.sys.Clock.Test.reading()
         let decision = std.sync.Shared.with_mutex(state) { mut limits =>
-            rate_check(mut limits, binding, key, delta, now)
+            rate_check(mut limits, binding, key, delta, std.sys.Clock.Test.reading())
         }
         match decision {
             .Ok(allowed) => allowed,
