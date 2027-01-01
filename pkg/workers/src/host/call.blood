@@ -119,20 +119,52 @@ pub struct BodyTooLarge {
     pub size: u64
 }
 
+@derive(Copy, Eq)
+enum CollectOp {
+    Read
+    Take
+    Cancel
+}
+
+fn collect_body(limit: u64, exchange: |CollectOp, mut [u8]| -> i32 from { exchange }) -> Vec<u8> fails { CallError, BodyTooLarge }
+    ensures { data => data.len() <= limit } {
+    let bytes: Vec<u8> = []
+    let empty: [u8; 0] = []
+    loop {
+        let rc = exchange(.Read, mut empty)
+        let size = result_size(rc, 0u64) catch {
+            CallError.BadWire => {
+                let _ = exchange(.Cancel, mut empty)
+                fail CallError.BadWire
+            },
+            e => fail e,
+        }
+        if size == 0u64 { return bytes }
+        if size > limit - bytes.len() {
+            let _ = exchange(.Take, mut empty)
+            let _ = exchange(.Cancel, mut empty)
+            fail BodyTooLarge { size: bytes.len() + size }
+        }
+        let written = bytes.write_zeroed_u8(size) { mut out =>
+            if exchange(.Take, mut out) == size.to_i32() { size } else { 0u64 }
+        }
+        if written != size {
+            let _ = exchange(.Cancel, mut empty)
+            fail CallError.BadWire
+        }
+    }
+}
+
 pub fn BodyStream.collect(stream: BodyStream, limit: u64) -> Vec<u8> needs { Host } fails { CallError, BodyTooLarge }
     ensures { data => data.len() <= limit } {
-    let bytes = std.bytes.Bytes.new()
-    loop {
-        let chunk = stream.read()?
-        if chunk.is_empty() { break }
-        let size = bytes.len() + chunk.len()
-        if size > limit {
-            stream.cancel() catch { _ => fail BodyTooLarge { size } }
-            fail BodyTooLarge { size }
+    let args = std.json.encode(stream)
+    collect_body(limit) { op, mut out =>
+        match op {
+            .Read => Host.call("stream.read", args, [], mut out),
+            .Take => Host.take_result(mut out),
+            .Cancel => Host.call("stream.cancel", args, [], mut out),
         }
-        bytes.push_bytes(chunk.view_of())
-    }
-    std.bytes.Bytes.into_vec(move bytes)
+    }?
 }
 
 pub fn BodyStream.cancel(stream: BodyStream) needs { Host } fails { CallError } {

@@ -14,7 +14,8 @@ import { Invocation, json } from '../../js/invocation.ts'
 import { describe, expect, it, vi } from 'vitest'
 
 const head = (path: string) => new Request(`https://app${path}`, { method: 'HEAD' })
-const taskRequest = (body: string) => new Request('https://app/task', { method: 'POST', body })
+const taskRequest = (body: string | ReadableStream<Uint8Array>) =>
+  new Request('https://app/task', { method: 'POST', body })
 
 const call = (path: string, init?: RequestInit) =>
   exports.default.fetch(`http://example.com${path}`, init)
@@ -869,6 +870,37 @@ describe('http-api (@derive(http.Api)) Worker on workerd (Vitest)', () => {
     await worker.fetch(taskRequest('x'.repeat(65537)), env, rejected)
     await expect(waitOnExecutionContext(rejected)).rejects.toThrow('task body failed')
     expect(await env.KV.get('last-task')).toBe(payload)
+  })
+
+  it('collects an exact binary limit and cancels the first chunk that would cross it', async () => {
+    const bytes = Uint8Array.from({ length: 65536 }, (_, i) => i % 256)
+    const exact = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(bytes.slice(0, 4095))
+        c.enqueue(new Uint8Array())
+        c.enqueue(bytes.slice(4095, 4097))
+        c.enqueue(bytes.slice(4097))
+        c.close()
+      },
+    })
+    const first = createExecutionContext()
+    expect((await worker.fetch(taskRequest(exact), env, first)).status).toBe(200)
+    await waitOnExecutionContext(first)
+    expect(await env.KV.get('last-task', 'arrayBuffer')).toEqual(bytes.buffer)
+    const cancel = vi.fn<() => void>()
+    const oversized = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(Uint8Array.of(255))
+        c.enqueue(bytes.slice())
+      },
+      cancel,
+    })
+    const second = createExecutionContext()
+    expect((await worker.fetch(taskRequest(oversized), env, second)).status).toBe(200)
+    await expect(waitOnExecutionContext(second)).rejects.toThrow('65537 bytes exceeds limit')
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(oversized.locked).toBe(false)
+    expect(await env.KV.get('last-task', 'arrayBuffer')).toEqual(bytes.buffer)
   })
 
   it('reads incoming properties, invokes service bindings and addresses a real named object', async () => {

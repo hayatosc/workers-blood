@@ -625,6 +625,87 @@ test "host result lengths separate inline data, retained data and errors" (seed:
     assert (try result_size(-4100, 4096)) == .Ok(4097u64)
 }
 
+@budget(max_heap_allocs: 0)
+fn reject_retained_chunk() -> bool fails { CallError } {
+    let reads = 0u64
+    let drops = 0u64
+    let cancels = 0u64
+    let _ = collect_body(65536u64) { op, mut out =>
+        if !out.is_empty() { return -1 }
+        match op {
+            .Read => { reads += 1u64; std.i32.MIN },
+            .Take => { drops += 1u64; std.i32.MIN },
+            .Cancel => { if drops == 1u64 { cancels += 1u64 }; -1 },
+        }
+    } catch {
+        BodyTooLarge { size } => return size == 2147483645u64 && reads == 1u64 && drops == 1u64 && cancels == 1u64,
+        e => fail e,
+    }
+    false
+}
+
+test "stream collection drops the largest retained chunk without allocating before cancellation" {
+    assert reject_retained_chunk()?
+}
+
+@budget(max_heap_allocs: 1)
+fn exact_stream_chunk() -> Vec<u8> fails { CallError, BodyTooLarge } {
+    let pending = true
+    collect_body(131072u64) { op, mut out =>
+        match op {
+            .Read => if pending { -131075 } else { 0 },
+            .Take => {
+                if out.len() != 131072u64 { return -1 }
+                out[0] = 1u8
+                out[131071] = 255u8
+                pending = false
+                131072
+            },
+            .Cancel => -1,
+        }
+    }?
+}
+
+test "stream collection writes an exact 128 KiB chunk directly into one output buffer" {
+    let bytes = exact_stream_chunk()?
+    assert bytes.len() == 131072u64
+    assert bytes[0] == 1u8 && bytes[131071] == 255u8
+}
+
+test "stream collection rejects malformed host counts and cancels exactly once" {
+    for bad in [std.i32.MIN, -12, -3, -1, 0, 1, 3, std.i32.MAX] {
+        let reads = 0u64
+        let cancelled = 0u64
+        let bad_wire = false
+        let result = collect_body(2u64) { op, mut out =>
+            match op {
+                .Read => { reads += 1u64; if reads == 1u64 { -5 } else { 0 } },
+                .Take => {
+                    assert out.len() == 2u64
+                    out[0] = 1u8
+                    bad
+                },
+                .Cancel => { cancelled += 1u64; 0 },
+            }
+        } catch {
+            CallError.BadWire => { bad_wire = true; [] },
+            e => fail e,
+        }
+        assert bad_wire && result.is_empty() && cancelled == 1u64 && reads == 1u64
+    }
+    let ops: Vec<CollectOp> = []
+    let bad_wire = false
+    let result = collect_body(1u64) { op, mut out =>
+        ops.push(op)
+        assert out.is_empty()
+        1
+    } catch {
+        CallError.BadWire => { bad_wire = true; [] },
+        e => fail e,
+    }
+    assert bad_wire && result.is_empty() && ops == [.Read, .Cancel]
+}
+
 @derive(std.Json, Copy, Eq)
 struct TaskHandles {
     value: JsValue

@@ -114,6 +114,7 @@ declare module 'cloudflare:workers' {
   }
   export interface KvNamespaceTest {
     get(key: string, options?: { type: 'text'; cacheTtl?: number }): Promise<string | null>
+    get(key: string, type: 'arrayBuffer'): Promise<ArrayBuffer | null>
     getWithMetadata(
       key: string,
       type: 'arrayBuffer',
