@@ -341,6 +341,50 @@ test "unique query fields compare decoded names and stop at the first error" {
     }
 }
 
+test "unique raw query values keep encoded delimiters and reject duplicate decoded names" {
+    let req = Request.new(.Get, "https://example.com/")?
+    for start in ["?", ""] {
+        req.query = "${start}a=1&&%6beys=a%2Cb,c+d,x=y&&flag&other="
+        assert req.query_param_unique_raw("keys")? == .Some("a%2Cb,c+d,x=y")
+        assert req.query_param_unique_raw("flag")? == .Some("")
+        assert req.query_param_unique_raw("other")? == .Some("")
+        assert req.query_param_unique_raw("missing")?.is_none()
+        req.query = "${start}keys=one&%6Beys=two"
+        let duplicate = try {
+            let _ = req.query_param_unique_raw("keys")?
+            false
+        } catch {
+            DuplicateQueryParam { key } => key == "keys",
+            e => fail e,
+        }
+        assert duplicate
+    }
+    req.query = "?keys=a%FF"
+    let _ = req.query_param_unique_raw("keys") catch {
+        std.Malformed { at } => { assert at == 6u64; return },
+        e => fail e,
+    }
+    assert false
+}
+
+test "unique raw query values round-trip encoded form fields at every position" (seed: u64) {
+    verify.property(seed: seed ^ 205u64, trials: 160) { mut t =>
+        let name = "x+ 雪${t.utf8(24)}"
+        let raw = ""
+        std.url.encode_component(mut raw, t.utf8(70))
+        raw.push(",=%2c+%26雪")
+        let query = if t.bool() { "?" } else { "" }
+        if t.bool() { query.push("first=0&&") }
+        std.url.encode_component(mut query, name)
+        query.push("=$raw")
+        if t.bool() { query.push("&&last=1") }
+        let .Ok(req) = (try Request.new(.Get, "https://example.com/")) else { return false }
+        req.query = query
+        let got: Option<Option<str>> = try req.query_param_unique_raw(name)
+        got == .Some(.Some(raw))
+    }
+}
+
 test "decoded query fields round-trip ordered form values and repeated keys" (seed: u64) {
     verify.property(seed: seed ^ 203u64, trials: 120) { mut t =>
         let key = match t.pick(4) {

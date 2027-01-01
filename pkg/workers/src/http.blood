@@ -317,13 +317,20 @@ pub fn Request.query_param_decoded(req: Request, key: str) -> Option<str> fails 
     }
 }
 
-fn next_query_value(query: str, key: str, mut cursor: u64) -> Option<str> fails { std.Malformed } {
+fn next_query_value(query: str, key: str, mut cursor: u64, raw: bool = false) -> Option<str> fails { std.Malformed } {
     loop {
+        let start = cursor
         let field = std.url.next_param(query, mut cursor) catch {
             NotFound => return .None,
             std.Malformed { at } => fail std.Malformed { at },
         }
-        if field.key == key { return .Some(field.value) }
+        if field.key != key { continue }
+        if !raw { return .Some(field.value) }
+        let end = cursor - 1u64
+        let eq = std.text.find_byte_in(query, start, end, '=')
+        if eq == end { return .Some("") }
+        let value: view str = query[eq + 1..end]
+        return .Some(value.to_owned())
     }
 }
 
@@ -332,14 +339,22 @@ pub struct DuplicateQueryParam {
     pub key: str
 }
 
-pub fn Request.query_param_unique(req: Request, key: str) -> Option<str> fails { std.Malformed, DuplicateQueryParam } {
+fn unique_query_value(req: Request, key: str, raw: bool) -> Option<str> fails { std.Malformed, DuplicateQueryParam } {
     let query = req.query_fields()
     let at = 0u64
-    let first = next_query_value(query, key, mut at)?
+    let first = next_query_value(query, key, mut at, raw)?
     if first.is_some() && next_query_value(query, key, mut at)?.is_some() {
         fail DuplicateQueryParam { key: key.clone() }
     }
     first
+}
+
+pub fn Request.query_param_unique(req: Request, key: str) -> Option<str> fails { std.Malformed, DuplicateQueryParam } {
+    unique_query_value(req, key, false)?
+}
+
+pub fn Request.query_param_unique_raw(req: Request, key: str) -> Option<str> fails { std.Malformed, DuplicateQueryParam } {
+    unique_query_value(req, key, true)?
 }
 
 pub fn Request.query_params_decoded(req: Request, key: str) -> Vec<str> fails { std.Malformed } {
