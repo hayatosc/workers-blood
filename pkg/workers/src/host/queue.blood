@@ -49,8 +49,8 @@ pub fn dispatch_queue_optional(
         let msg = workers.QueueMessage.with_meta<Vec<u8>>(raw.id, raw.timestamp_ms, raw.attempts, raw.body.clone())
         let args = std.json.encode(QueueBodyArgs { id: raw.id.clone() })
         let result = match handler(batch.queue, move msg) {
-            .Some(disp) => try call("queue.dispose", args, workers.encode_queue_results([disp])),
-            .None => try call("queue.implicit", args, []),
+            .Some(disp) => try call_empty("queue.dispose", args, workers.encode_queue_results([disp]).view_of()),
+            .None => try call_empty("queue.implicit", args),
         }
         if result.is_err() { fail_event("could not apply queue disposition") }
     }

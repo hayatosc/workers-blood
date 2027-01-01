@@ -31,7 +31,7 @@ pub fn AnalyticsPoint.valid(point: AnalyticsPoint) -> bool {
 pub fn write_data_point(binding: str, point: AnalyticsPoint) needs { Host } fails { CallError } {
     if !point.valid() { fail .Failed }
     let args = AnalyticsWrite { binding: binding.clone(), point: point.clone() }
-    let _ = call("analytics.write", std.json.encode(args), [])?
+    call_empty("analytics.write", std.json.encode(args))?
 }
 
 @derive(std.Json, Copy)

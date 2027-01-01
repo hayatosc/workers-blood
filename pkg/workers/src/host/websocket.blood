@@ -21,7 +21,7 @@ pub fn WebSocketAutoResponse.validate(pair: WebSocketAutoResponse) fails { CallE
 
 pub fn WebSocketAutoResponse.set(pair: WebSocketAutoResponse) needs { Host } fails { CallError } {
     pair.validate()?
-    let _ = call("durable.autoResponse.set", std.json.encode(pair), [])?
+    call_empty("durable.autoResponse.set", std.json.encode(pair))?
 }
 
 pub fn WebSocketAutoResponse.get() -> Option<WebSocketAutoResponse> needs { Host } fails { CallError } {
@@ -29,7 +29,7 @@ pub fn WebSocketAutoResponse.get() -> Option<WebSocketAutoResponse> needs { Host
 }
 
 pub fn WebSocketAutoResponse.clear() needs { Host } fails { CallError } {
-    let _ = call("durable.autoResponse.clear", "{}", [])?
+    call_empty("durable.autoResponse.clear", "{}")?
 }
 
 pub fn WebSocketAutoResponse.last_sent_ms() -> Option<u64> needs { Host } fails { CallError } {
@@ -128,7 +128,7 @@ pub fn upgrade_hibernating_websocket<T: std.Json>(move token: ResponseToken, ini
 }
 
 fn accept_websocket<T: std.Json>(move token: ResponseToken, op: str, args: WebSocketOptions, initial: T) needs { Host } {
-    let result = try call(op, std.json.encode(args), encode_host_json(initial))
+    let result = try call_empty(op, std.json.encode(args), std.json.encode(initial))
     if result.is_err() {
         finish_fetch(move token, workers.Response.bad_request("invalid WebSocket upgrade"))
         return
@@ -137,7 +137,7 @@ fn accept_websocket<T: std.Json>(move token: ResponseToken, op: str, args: WebSo
 }
 
 fn forward_upgrade(move token: ResponseToken, target: JsValue) needs { Host } {
-    let result = try call("websocket.forward", std.json.encode(target), [])
+    let result = try call_empty("websocket.forward", std.json.encode(target))
     if result is .Err(e) {
         finish_fetch(move token, workers.Response.text(502u16, "WebSocket forwarding failed: $e"))
         return
@@ -170,15 +170,15 @@ pub fn websocket_tags() -> Vec<str> needs { Host } fails { CallError } {
 }
 
 pub fn set_websocket_state<T: std.Json>(value: T) needs { Host } fails { CallError } {
-    let _ = call("websocket.setState", "{}", encode_host_json(value))?
+    call_empty("websocket.setState", "{}", std.json.encode(value))?
 }
 
 pub fn websocket_send_text(text: str) needs { Host } fails { CallError } {
-    let _ = call("websocket.text", "{}", std.bytes.of_str(text))?
+    call_empty("websocket.text", "{}", text)?
 }
 
 pub fn websocket_send_bytes(data: Vec<u8>) needs { Host } fails { CallError } {
-    let _ = call("websocket.binary", "{}", data)?
+    call_empty("websocket.binary", "{}", data.view_of())?
 }
 
 @derive(std.Json, Copy)
@@ -188,7 +188,7 @@ struct WebSocketCloseArgs {
 
 pub fn websocket_close(code: WebSocketCloseCode, reason: str = "") needs { Host } fails { CallError } {
     if reason.len() > WEBSOCKET_MAX_CLOSE_REASON_BYTES { fail .Failed }
-    let _ = call("websocket.close", std.json.encode(WebSocketCloseArgs { code }), std.bytes.of_str(reason))?
+    call_empty("websocket.close", std.json.encode(WebSocketCloseArgs { code }), reason)?
 }
 
 @derive(Eq, Show)
@@ -260,7 +260,7 @@ fn broadcast_args(tag: Option<str>) -> str fails { CallError } {
 
 pub layer WebSocketGroup.Live: WebSocketGroup needs { Host } {
     fn broadcast_text(text: str, tag: Option<str>) -> WebSocketBroadcast fails { CallError } {
-        call_json<WebSocketBroadcast>("websocket.broadcastText", broadcast_args(tag)?, std.bytes.of_str(text))?
+        call_json_bytes<WebSocketBroadcast>("websocket.broadcastText", broadcast_args(tag)?, text)?
     }
 
     fn broadcast_bytes(data: Vec<u8>, tag: Option<str>) -> WebSocketBroadcast fails { CallError } {
@@ -354,7 +354,7 @@ pub layer WebSocket.Live: WebSocket needs { Host } {
     }
 
     fn save(value: WebSocketState) fails { CallError } {
-        let _ = call("websocket.setState", "{}", value.bytes)?
+        call_empty("websocket.setState", "{}", value.bytes.view_of())?
     }
 
     fn tags() -> Vec<str> fails { CallError } {

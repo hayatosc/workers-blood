@@ -28,13 +28,17 @@ fn empty_reply(rc: i32) fails { CallError } {
 
 @budget(max_heap_allocs: 0)
 fn call_empty(op: str, args: str, body: [u8] = []) needs { Host } fails { CallError } {
-    let out: Vec<u8> = []
-    empty_reply(Host.call(op, args, body, mut out.items.slice_mut(0, 0)))?
+    let out: [u8; 0] = []
+    empty_reply(Host.call(op, args, body, mut out))?
 }
 
 pub fn call(op: str, args: str, body: Vec<u8>) -> Vec<u8> needs { Host } fails { CallError } {
+    call_bytes(op, args, body.view_of())?
+}
+
+fn call_bytes(op: str, args: str, body: [u8]) -> Vec<u8> needs { Host } fails { CallError } {
     let buf = Vec.filled<u8>(4096, 0u8)
-    let rc = Host.call(op, args, body.view_of(), mut buf.items.slice_mut(0, buf.len()))
+    let rc = Host.call(op, args, body, mut buf.items.slice_mut(0, buf.len()))
     receive_result(rc, move buf)?
 }
 
@@ -59,7 +63,11 @@ fn decode_host_json<T: std.Json>(bytes: [u8]) -> T fails { CallError } {
 }
 
 pub fn call_json<T: std.Json>(op: str, args: str, body: Vec<u8>) -> T needs { Host } fails { CallError } {
-    let bytes = call(op, args, body)?
+    call_json_bytes<T>(op, args, body.view_of())?
+}
+
+fn call_json_bytes<T: std.Json>(op: str, args: str, body: [u8]) -> T needs { Host } fails { CallError } {
+    let bytes = call_bytes(op, args, body)?
     decode_host_json<T>(bytes.view_of())?
 }
 

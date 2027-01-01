@@ -172,8 +172,7 @@ pub fn WorkflowSteps.wait_for_event<T: std.Json>(name: str, event_type: str, tim
 
 fn sleep_live(op: str, name: str, ms: u64) needs { Host } fails { CallError } {
     validate_step_name(name)?
-    let reply = call(op, std.json.encode(BindingName { name: name.clone() }), encode_host_json(ms))?
-    if !reply.is_empty() { fail .BadWire }
+    call_empty(op, std.json.encode(BindingName { name: name.clone() }), std.json.encode(ms))?
 }
 
 pub layer WorkflowSteps.Live: WorkflowSteps needs { Host } {
@@ -425,7 +424,7 @@ pub fn Workflow.create_batch<T: std.Json>(workflow: Workflow, instances: Vec<Wor
 }
 
 pub fn Workflow.get(workflow: Workflow, id: str) -> WorkflowInstance needs { Host } fails { CallError } {
-    call_json<WorkflowInstance>("workflow.get", std.json.encode(workflow), std.bytes.of_str(id))?
+    call_json_bytes<WorkflowInstance>("workflow.get", std.json.encode(workflow), id)?
 }
 
 pub fn WorkflowInstance.status<T: std.Json>(instance: WorkflowInstance) -> WorkflowStatus<T> needs { Host } fails { CallError } {
@@ -441,27 +440,27 @@ struct WorkflowEventArgs {
 pub fn WorkflowInstance.send_event<T: std.Json>(instance: WorkflowInstance, event_type: str, payload: T) needs { Host } fails { CallError } {
     validate_event_type(event_type)?
     let args = WorkflowEventArgs { handle: instance.handle, event_type: event_type.clone() }
-    let _ = call("workflow.sendEvent", std.json.encode(args), encode_host_json(payload))?
+    call_empty("workflow.sendEvent", std.json.encode(args), std.json.encode(payload))?
 }
 
 pub fn WorkflowInstance.pause(instance: WorkflowInstance) needs { Host } fails { CallError } {
-    let _ = call("workflow.pause", std.json.encode(instance), [])?
+    call_empty("workflow.pause", std.json.encode(instance))?
 }
 
 pub fn WorkflowInstance.resume(instance: WorkflowInstance) needs { Host } fails { CallError } {
-    let _ = call("workflow.resume", std.json.encode(instance), [])?
+    call_empty("workflow.resume", std.json.encode(instance))?
 }
 
 pub fn WorkflowInstance.terminate(instance: WorkflowInstance) needs { Host } fails { CallError } {
-    let _ = call("workflow.terminate", std.json.encode(instance), [])?
+    call_empty("workflow.terminate", std.json.encode(instance))?
 }
 
 pub fn WorkflowInstance.terminate_with_rollback(instance: WorkflowInstance) needs { Host } fails { CallError } {
-    let _ = call("workflow.terminateWithRollback", std.json.encode(instance), [])?
+    call_empty("workflow.terminateWithRollback", std.json.encode(instance))?
 }
 
 pub fn WorkflowInstance.restart(instance: WorkflowInstance) needs { Host } fails { CallError } {
-    let _ = call("workflow.restart", std.json.encode(instance), [])?
+    call_empty("workflow.restart", std.json.encode(instance))?
 }
 
 @derive(std.Json, Copy, Eq, Show)
@@ -487,5 +486,5 @@ fn restart_args(instance: WorkflowInstance, name: str, count: std.NonZeroU32, st
 
 pub fn WorkflowInstance.restart_from(instance: WorkflowInstance, name: str, count: std.NonZeroU32 = 1u32, step_type: WorkflowStepType = .Do) needs { Host } fails { CallError } {
     let args = restart_args(instance, name, count, step_type)?
-    let _ = call("workflow.restartFrom", std.json.encode(args), [])?
+    call_empty("workflow.restartFrom", std.json.encode(args))?
 }
