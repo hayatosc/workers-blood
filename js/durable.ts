@@ -94,12 +94,22 @@ export interface DurableSqlLike {
   }
 }
 
+interface DurableListOptions {
+  prefix: string
+  start?: string
+  startAfter?: string
+  end?: string
+  reverse: boolean
+  limit: number
+}
+
 export interface DurableStorageLike {
   readonly sql?: DurableSqlLike
   getAlarm?(): Promise<number | null>
   setAlarm?(time: number): Promise<void>
   deleteAlarm?(): Promise<void>
   readonly kv?: {
+    list?(options: DurableListOptions): Iterable<[string, unknown]>
     get(key: string): unknown
     put(key: string, value: Uint8Array): void
     delete(key: string): boolean
@@ -176,6 +186,49 @@ function valueSize(size: unknown): number {
   return size
 }
 
+function listKeys(
+  kv: NonNullable<DurableStorageLike['kv']>,
+  args: Record<string, unknown>,
+  body: Uint8Array,
+): Uint8Array {
+  if (!kv.list) throw new MissingBinding('No Durable Object key listing')
+  const { prefix, start, start_after: startAfter, end, reverse, limit } = args
+  if (
+    body.length ||
+    typeof prefix !== 'string' ||
+    typeof reverse !== 'boolean' ||
+    typeof limit !== 'number' ||
+    !Number.isInteger(limit) ||
+    limit < 1 ||
+    limit > 0xffff_ffff ||
+    (start !== undefined && typeof start !== 'string') ||
+    (startAfter !== undefined && typeof startAfter !== 'string') ||
+    (end !== undefined && typeof end !== 'string') ||
+    (start !== undefined && startAfter !== undefined)
+  )
+    throw new TypeError('Invalid Durable Object key range')
+  const keys: string[] = []
+  const entries = kv.list({
+    prefix,
+    reverse,
+    limit,
+    ...(start !== undefined && { start }),
+    ...(startAfter !== undefined && { startAfter }),
+    ...(end !== undefined && { end }),
+  })
+  for (const entry of entries) {
+    if (
+      !Array.isArray(entry) ||
+      entry.length !== 2 ||
+      typeof entry[0] !== 'string' ||
+      keys.length >= limit
+    )
+      throw new TypeError('Invalid Durable Object key page')
+    keys.push(entry[0])
+  }
+  return json(keys)
+}
+
 function runStorageCall(
   op: string,
   args: Record<string, unknown>,
@@ -183,6 +236,7 @@ function runStorageCall(
   storage: DurableStorageLike | undefined,
 ): Uint8Array {
   if (!storage?.kv) throw new MissingBinding('No active SQLite-backed Durable Object')
+  if (op === 'durable.storage.listKeys') return listKeys(storage.kv, args, body)
   const { key } = args
   if (typeof key !== 'string') throw new TypeError('Invalid Durable Object storage key')
   const { kv } = storage

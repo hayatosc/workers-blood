@@ -278,11 +278,13 @@ describe('Durable Object handles', () => {
 function storageFixture() {
   const values = new Map<string, unknown>()
   const trace: string[] = []
+  const list = vi.fn<(options: unknown) => Iterable<[string, unknown]>>().mockReturnValue(values)
   const ctx = new Invocation({})
   ctx.durable = {
     id: { toString: () => text },
     storage: {
       kv: {
+        list,
         get(key) {
           trace.push('get')
           return values.get(key)
@@ -306,10 +308,67 @@ function storageFixture() {
   }
   const call = (op: string, args: Record<string, unknown> = {}, body: Uint8Array = empty) =>
     runDurableCall(`durable.storage.${op}`, { key: 'job', ...args }, body, ctx)
-  return { call, values, trace }
+  return { call, values, trace, list }
 }
 
 describe('SQLite-backed Durable Object storage', () => {
+  it('iterates a bounded key range without serializing the values', async () => {
+    const { call, values, list, trace } = storageFixture()
+    const opts = { prefix: 'a/', start_after: 'a/0', end: 'b', limit: 2, reverse: true }
+    values.set('a/🍵', 1n)
+    values.set('a/茶', new Uint8Array(65536))
+    expect(await call('listKeys', opts)).toEqual(json([...values.keys()]))
+    expect(list).toHaveBeenCalledExactlyOnceWith({
+      prefix: 'a/',
+      startAfter: 'a/0',
+      end: 'b',
+      limit: 2,
+      reverse: true,
+    })
+    expect(trace).toEqual([])
+    const from = { prefix: '', start: '', end: '', limit: 1, reverse: false }
+    list.mockReturnValueOnce([])
+    expect(await call('listKeys', from)).toEqual(json([]))
+    expect(list).toHaveBeenLastCalledWith(from)
+  })
+
+  it('rejects conflicting ranges before access and stops a cursor on excess keys', async () => {
+    const { call, list } = storageFixture()
+    const opts = { prefix: '', limit: 1, reverse: false }
+    await Promise.all(
+      [
+        { start: '', start_after: '' },
+        { start: 1 },
+        { start_after: {} },
+        { end: null },
+        { prefix: null },
+        { reverse: 0 },
+        { limit: 0 },
+        { limit: 1.1 },
+        { limit: 2 ** 32 },
+      ].map(async (invalid) =>
+        expect(call('listKeys', { ...opts, ...invalid })).rejects.toThrow(
+          'Invalid Durable Object key range',
+        ),
+      ),
+    )
+    await expect(call('listKeys', opts, Uint8Array.of(1))).rejects.toThrow(TypeError)
+    expect(list).not.toHaveBeenCalled()
+    const closed = vi.fn<() => void>()
+    function* entries(): Iterable<[string, unknown]> {
+      try {
+        yield ['a', null]
+        yield ['b', null]
+        throw new Error('Read past the excess key')
+      } finally {
+        closed()
+      }
+    }
+    list.mockReturnValueOnce(entries())
+    await expect(call('listKeys', opts)).rejects.toThrow('Invalid Durable Object key page')
+    expect(closed).toHaveBeenCalledOnce()
+  })
+
   it('distinguishes missing, empty and arbitrary bytes and reports repeated deletion', async () => {
     const { call, values } = storageFixture()
     expect(await call('get')).toEqual(Uint8Array.of(0))

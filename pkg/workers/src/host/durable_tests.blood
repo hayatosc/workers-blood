@@ -32,6 +32,17 @@ fn encode_large_exchange(expected: Option<Vec<u8>>, replacement: Option<Vec<u8>>
     encode_exchange("job", expected, replacement)
 }
 
+test "DurableStorageHost keeps inclusive and exclusive empty bounds distinct from no bounds" {
+    let opts = workers.DurableListOptions { limit: 12u32 }
+    assert std.json.encode(durable_list_args(opts)) == r#"{"prefix":"","reverse":false,"limit":12}"#
+    opts.start = .At("")
+    assert std.json.encode(durable_list_args(opts)) == r#"{"prefix":"","start":"","reverse":false,"limit":12}"#
+    opts.start = .After("")
+    opts.end = .Some("茶")
+    opts.reverse = true
+    assert std.json.encode(durable_list_args(opts)) == r#"{"prefix":"","start_after":"","end":"茶","reverse":true,"limit":12}"#
+}
+
 test "DurableStorageHost distinguishes missing and empty values without copying binary results" {
     assert take_stored_bytes([0u8])?.is_none()
     assert take_stored_bytes([1u8])? == .Some([])

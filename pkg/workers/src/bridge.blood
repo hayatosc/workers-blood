@@ -655,9 +655,33 @@ function valueSize(size) {
     throw new TypeError("Invalid Durable Object value length");
   return size;
 }
+function listKeys(kv, args, body) {
+  if (!kv.list)
+    throw new MissingBinding("No Durable Object key listing");
+  const { prefix, start, start_after: startAfter, end, reverse, limit } = args;
+  if (body.length || typeof prefix !== "string" || typeof reverse !== "boolean" || typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 4294967295 || start !== undefined && typeof start !== "string" || startAfter !== undefined && typeof startAfter !== "string" || end !== undefined && typeof end !== "string" || start !== undefined && startAfter !== undefined)
+    throw new TypeError("Invalid Durable Object key range");
+  const keys = [];
+  const entries = kv.list({
+    prefix,
+    reverse,
+    limit,
+    ...start !== undefined && { start },
+    ...startAfter !== undefined && { startAfter },
+    ...end !== undefined && { end }
+  });
+  for (const entry of entries) {
+    if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== "string" || keys.length >= limit)
+      throw new TypeError("Invalid Durable Object key page");
+    keys.push(entry[0]);
+  }
+  return json(keys);
+}
 function runStorageCall(op, args, body, storage) {
   if (!storage?.kv)
     throw new MissingBinding("No active SQLite-backed Durable Object");
+  if (op === "durable.storage.listKeys")
+    return listKeys(storage.kv, args, body);
   const { key } = args;
   if (typeof key !== "string")
     throw new TypeError("Invalid Durable Object storage key");
@@ -2891,7 +2915,7 @@ function readR2Request(r) {
       throw new Error(`WKR1 unknown op: ${op}`);
   }
 }
-async function listKeys(list, prefix) {
+async function listKeys2(list, prefix) {
   const keys = [];
   const seen = new Set;
   const readPage = async (cursor) => {
@@ -2974,7 +2998,7 @@ async function runR2(bucket, reqBytes) {
       case R2_OP_LIST: {
         if (!bucket.list)
           return encodeR2Error(R2_RES_ERR_HOST, "bucket.list unavailable");
-        const keys = await listKeys(bucket.list.bind(bucket), req.prefix);
+        const keys = await listKeys2(bucket.list.bind(bucket), req.prefix);
         const w = responseHeader(R2_RES_OK_KEYS);
         w.writeU32(keys.length);
         for (const k of keys)

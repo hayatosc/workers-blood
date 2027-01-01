@@ -89,6 +89,34 @@ describe('queue-fetch Worker on real workerd (Vitest)', () => {
     expect((await stub.fetch('https://object/job', { method: 'POST' })).status).toBe(405)
   })
 
+  it('lists SQLite keys in UTF-8 byte order within the original bounds in both directions', async () => {
+    await runInDurableObject(
+      exports.JobObject.getByName('key-ranges'),
+      async (_instance, state) => {
+        const invocation = new Invocation({})
+        invocation.durable = state
+        const keys = ['a', 'a\0b', 'a/', 'a/0', 'a/茶', 'a/\uE000', 'a/🍵', 'b']
+        for (const key of keys.toReversed()) state.storage.kv.put(key, { key })
+        const list = (args: Record<string, unknown>) =>
+          runDurableCall(
+            'durable.storage.listKeys',
+            { prefix: '', limit: 10, reverse: false, ...args },
+            new Uint8Array(),
+            invocation,
+          )
+        expect(await list({})).toEqual(json(keys))
+        expect(await list({ start: 'a', end: 'a/' })).toEqual(json(['a', 'a\0b']))
+        expect(await list({ start_after: 'a', end: 'a/' })).toEqual(json(['a\0b']))
+        expect(
+          await list({ prefix: 'a/', start_after: 'a/0', end: 'a/🍵', reverse: true }),
+        ).toEqual(json(['a/\uE000', 'a/茶']))
+        expect(await list({ prefix: 'a/', limit: 2, reverse: true })).toEqual(
+          json(['a/🍵', 'a/\uE000']),
+        )
+      },
+    )
+  })
+
   it('replaces a pending alarm, records one forced delivery and respects cancellation', async () => {
     const url = 'https://app/job/alarm?name=timer'
     const stub = exports.JobObject.getByName('timer')

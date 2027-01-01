@@ -34,7 +34,62 @@ pub layer DurableAlarm.Memory: DurableAlarm needs { std.sys.Clock.TestControl } 
     }
 }
 
+@derive(Eq, Show)
+pub enum DurableListStart {
+    Unbounded
+    At(str)
+    After(str)
+}
+
+@derive(Eq, Show)
+pub struct DurableListOptions {
+    pub limit: std.NonZeroU32
+    pub prefix: str = ""
+    pub start: DurableListStart = .Unbounded
+    pub end: Option<str> = .None
+    pub reverse: bool = false
+}
+
+fn durable_key_in_range(opts: DurableListOptions, key: str) -> bool {
+    if !key.starts_with(opts.prefix) { return false }
+    if opts.end is .Some(end) {
+        if std.text.cmp(key, end) != .Less { return false }
+    }
+    match opts.start {
+        .Unbounded => true,
+        .At(first) => std.text.cmp(key, first) != .Less,
+        .After(prev) => std.text.cmp(key, prev) == .Greater,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn DurableListOptions.validate_page(opts: DurableListOptions, keys: [str]) fails { DurableStorageError }
+    ensures { _ => keys.len() <= opts.limit.to_u64() } {
+    if keys.len() > opts.limit.to_u64() { fail .BadWire }
+    let order = if opts.reverse { std.Ordering.Greater } else { std.Ordering.Less }
+    for i in 0..keys.len() {
+        if !durable_key_in_range(opts, keys[i]) { fail .BadWire }
+        if i > 0u64 && std.text.cmp(keys[i - 1u64], keys[i]) != order { fail .BadWire }
+    }
+}
+
+fn durable_keys(store: Map<str, Vec<u8>>, opts: DurableListOptions) -> Vec<str>
+    ensures { keys => keys.len() <= opts.limit.to_u64() } {
+    let keys = store.keys_view()
+    let indices: Vec<u64> = []
+    for i in 0..keys.len() {
+        if durable_key_in_range(opts, keys[i]) { indices.push(i) }
+    }
+    indices.sort_unstable_by { a, b => std.text.cmp(keys[a], keys[b]) }
+    if opts.reverse { indices.reverse() }
+    if indices.len() > opts.limit.to_u64() { indices.truncate(opts.limit.to_u64()) }
+    let page = Vec.with_capacity<str>(indices.len())
+    for i in indices { page.push(keys[i].clone()) }
+    page
+}
+
 pub service DurableStorage {
+    fn list_keys(opts: DurableListOptions) -> Vec<str> fails { DurableStorageError }
     fn get(key: str) -> Option<Vec<u8>> fails { DurableStorageError }
     fn put(key: str, value: Vec<u8>) fails { DurableStorageError }
     fn delete(key: str) -> bool fails { DurableStorageError }
@@ -68,6 +123,12 @@ fn durable_value_matches(store: Map<str, Vec<u8>>, key: str, expected: Option<Ve
 
 pub layer DurableStorage.Memory: DurableStorage {
     let entries: std.sync.Shared<std.sync.Mutex<Map<str, Vec<u8>>>> = std.sync.Shared.new_mutex<Map<str, Vec<u8>>>(Map.new<str, Vec<u8>>())
+
+    fn list_keys(opts: DurableListOptions) -> Vec<str> fails { DurableStorageError } {
+        let page = std.sync.Shared.with_mutex(entries) { store => durable_keys(store, opts) }
+        opts.validate_page(page.view_of())?
+        page
+    }
 
     fn get(key: str) -> Option<Vec<u8>> fails { DurableStorageError } {
         std.sync.Shared.with_mutex(entries) { mut store =>

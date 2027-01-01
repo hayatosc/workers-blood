@@ -215,7 +215,44 @@ pub layer DurableAlarmHost: workers.DurableAlarm needs { Host } {
     }
 }
 
+@derive(std.Json)
+struct DurableListArgs {
+    prefix: str
+    @std.Json(omit_empty)
+    start: Option<str>
+    @std.Json(omit_empty)
+    start_after: Option<str>
+    @std.Json(omit_empty)
+    end: Option<str>
+    reverse: bool
+    limit: u32
+}
+
+fn durable_list_args(opts: workers.DurableListOptions) -> DurableListArgs {
+    let args = DurableListArgs {
+        prefix: opts.prefix.clone(),
+        start: .None,
+        start_after: .None,
+        end: opts.end.clone(),
+        reverse: opts.reverse,
+        limit: opts.limit,
+    }
+    match opts.start {
+        .Unbounded => {},
+        .At(first) => { args.start = .Some(first.clone()) },
+        .After(previous) => { args.start_after = .Some(previous.clone()) },
+    }
+    args
+}
+
 pub layer DurableStorageHost: workers.DurableStorage needs { Host } {
+    fn list_keys(opts: workers.DurableListOptions) -> Vec<str> fails { workers.DurableStorageError } {
+        let args = std.json.encode(durable_list_args(opts))
+        let keys = call_json<Vec<str>>("durable.storage.listKeys", args, []) catch { e => fail durable_storage_error(e) }
+        opts.validate_page(keys.view_of())?
+        keys
+    }
+
     fn get(key: str) -> Option<Vec<u8>> fails { workers.DurableStorageError } {
         let args = std.json.encode(StorageKey { key: key.clone() })
         let data = call("durable.storage.get", args, []) catch { e => fail durable_storage_error(e) }
