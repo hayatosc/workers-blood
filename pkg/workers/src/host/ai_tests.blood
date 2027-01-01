@@ -1,5 +1,42 @@
 namespace workers.host
 
+fn draw_search_messages(mut t: std.Tape) -> Vec<SearchMessage> {
+    let messages = t.vec<SearchMessage>(12) { mut tape =>
+        let role: SearchRole = match tape.pick(5) {
+            0 => .Developer, 1 => .System, 2 => .Assistant, 3 => .Tool, _ => .User,
+        }
+        SearchMessage { role, content: tape.utf8(80) }
+    }
+    messages.push(SearchMessage { role: .User, content: "Q: ${t.utf8(40)}" })
+    messages
+}
+
+fn roundtrip_chat(messages: Vec<SearchMessage>, flatten: bool) -> Option<Vec<SearchMessage>> {
+    let .Ok(body) = (try search_chat_body(messages.clone(), AiSearchOptions {}, .Some("model"))) else { return .None }
+    let .Ok(request) = (try decode_host_json<SearchChatRequest>(body.view_of())) else { return .None }
+    if request.model != .Some("model") { return .None }
+    let history = move request.messages
+    if flatten {
+        for i in 0u64..history.len() { history[i].role = .User }
+    }
+    .Some(history)
+}
+
+test "AI Search chat preserves every role, turn and message in order" (seed: u64) {
+    verify.compare<Vec<SearchMessage>, Option<Vec<SearchMessage>>>(
+        .{ name: "chat_history", seed: seed ^ 789u64, trials: 96 },
+        draw_search_messages, { turns => roundtrip_chat(turns, false) }, { turns => .Some(turns.clone()) },
+    )
+}
+
+test "AI Search chat detects rewriting conversation history as user input" {
+    let flattened = verify.check_compare<Vec<SearchMessage>, Option<Vec<SearchMessage>>>(
+        .{ name: "chat_roles", seed: 789u64, trials: 64 },
+        draw_search_messages, { turns => roundtrip_chat(turns, true) }, { turns => .Some(turns.clone()) },
+    )
+    verify.breaks("flatten_roles", flattened, kind: .Some(.DiffDiverge)).assert_caught()
+}
+
 test "AI Search leaves defaults to the instance and distinguishes zero and false from absence" {
     let defaults = search_settings(AiSearchOptions {})?
     assert std.json.encode(defaults) == r#"{"retrieval":{}}"#

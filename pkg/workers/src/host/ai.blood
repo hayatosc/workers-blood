@@ -169,6 +169,71 @@ pub fn AiSearch.search_messages<T: std.Json>(index: AiSearch, move messages: Vec
     run_search<T>(index, request)?
 }
 
+@derive(std.Json)
+struct SearchChatRequest {
+    messages: Vec<SearchMessage>
+    @std.Json(omit_empty)
+    model: Option<str>
+    ai_search_options: SearchSettings
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SearchReply {
+    pub role: SearchRole
+    pub content: Option<str>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SearchChoice {
+    @std.Json(omit_empty)
+    pub index: Option<u32> = .None
+    pub message: SearchReply
+    @std.Json(omit_empty)
+    pub finish_reason: Option<str> = .None
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct SearchUsage {
+    pub prompt_tokens: u64
+    pub completion_tokens: u64
+    pub total_tokens: u64
+}
+
+@derive(std.Json)
+pub struct SearchCompletion<T> {
+    @std.Json(omit_empty)
+    pub id: Option<str> = .None
+    @std.Json(omit_empty)
+    pub object: Option<str> = .None
+    @std.Json(omit_empty)
+    pub created: Option<u64> = .None
+    @std.Json(omit_empty)
+    pub model: Option<str> = .None
+    pub choices: Vec<SearchChoice>
+    @std.Json(omit_empty)
+    pub usage: Option<SearchUsage> = .None
+    pub chunks: Vec<SearchChunk<T>>
+}
+
+fn search_chat_body(move messages: Vec<SearchMessage>, move options: AiSearchOptions, move model: Option<str>) -> Vec<u8> fails { CallError } {
+    let request = SearchChatRequest {
+        messages: move messages, model: move model, ai_search_options: search_settings(move options)?,
+    }
+    encode_host_json(request)
+}
+
+pub fn AiSearch.chat_completions<T: std.Json>(index: AiSearch, move messages: Vec<SearchMessage>, move options: AiSearchOptions = AiSearchOptions {}, move model: Option<str> = .None) -> SearchCompletion<T> needs { Host } fails { CallError } {
+    let body = search_chat_body(move messages, move options, move model)?
+    let result = call_json<SearchCompletion<T>>("ai.searchChat", std.json.encode(index), body)?
+    validate_search_chunks<T>(result.chunks.view_of())?
+    result
+}
+
+pub fn AiSearch.chat_stream(index: AiSearch, move messages: Vec<SearchMessage>, move options: AiSearchOptions = AiSearchOptions {}, move model: Option<str> = .None) -> BodyStream needs { Host } fails { CallError } {
+    let body = search_chat_body(move messages, move options, move model)?
+    call_json<BodyStream>("ai.searchStream", std.json.encode(index), body)?
+}
+
 pub type AiPage = u32 where self >= 1u32
 
 pub struct AiModelQuery {

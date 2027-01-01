@@ -66,6 +66,73 @@ describe('AI Search on workerd with a local binding', () => {
     })
   })
 
+  it('returns chat choices, usage and typed sources together', async () => {
+    const chat = {
+      id: '123',
+      object: 'chat.completion',
+      created: 1743081600,
+      model: 'test/chat',
+      choices: [
+        {
+          index: 0,
+          message: { role: 'assistant', content: 'お茶🍵'.repeat(2000) },
+          finish_reason: 'stop',
+        },
+      ],
+      usage: { prompt_tokens: 112, completion_tokens: 53, total_tokens: 165 },
+      chunks: [{ ...chunk, text: 'Tea is here.' }],
+    }
+    const chatCompletions = vi
+      .fn<(input: unknown) => Promise<unknown>>()
+      .mockResolvedValueOnce(chat)
+      .mockResolvedValueOnce({ ...chat, chunks: [{ ...chunk, score: -1 }] })
+    const get = vi.fn<(name: string) => unknown>().mockReturnValue({ chatCompletions })
+    const run = () =>
+      worker.fetch(new Request('https://app/ai/chat?instance=docs'), { TEST_SEARCH: { get } })
+    expect(await (await run()).json()).toEqual(chat)
+    expect(get).toHaveBeenCalledExactlyOnceWith('docs')
+    expect(chatCompletions).toHaveBeenCalledExactlyOnceWith({
+      model: 'test/chat',
+      stream: false,
+      ai_search_options: { retrieval: { max_num_results: 2 } },
+      messages: [
+        { role: 'system', content: 'Use the guide.' },
+        { role: 'user', content: 'Where is the tea?' },
+      ],
+    })
+    expect(await (await run()).text()).toContain('BadWire')
+  })
+
+  it('forwards source events, split Unicode deltas and the final SSE marker', async () => {
+    const events =
+      'event: chunks\ndata: ' +
+      JSON.stringify([chunk]) +
+      '\n\ndata: {"choices":[{"delta":{"content":"茶"}}]}\n\ndata: [DONE]\n\n'
+    const bytes = new TextEncoder().encode(events)
+    const split = bytes.lastIndexOf(0xe8) + 1
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes.slice(0, split))
+        controller.enqueue(bytes.slice(split))
+        controller.close()
+      },
+    })
+    const chatCompletions = vi.fn<(input: unknown) => Promise<unknown>>().mockResolvedValue(stream)
+    const res = await worker.fetch(new Request('https://app/ai/chat?stream=1'), {
+      TEST_SEARCH: { chatCompletions },
+    })
+    expect(res.headers.get('content-type')).toBe('text/event-stream')
+    expect(await res.text()).toBe(events)
+    expect(chatCompletions).toHaveBeenCalledExactlyOnceWith({
+      stream: true,
+      ai_search_options: { retrieval: {} },
+      messages: [
+        { role: 'system', content: 'Use the guide.' },
+        { role: 'user', content: 'Where is the tea?' },
+      ],
+    })
+  })
+
   it('separates an empty result from invalid hits and binding failures', async () => {
     const search = vi
       .fn<(input: unknown) => Promise<unknown>>()

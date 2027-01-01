@@ -6,16 +6,26 @@ struct SearchMetadata {
     published: bool
 }
 
-fn search_docs(req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError } {
+fn search_docs(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError } {
     let index = workers.host.AiSearch { binding: "TEST_SEARCH", instance: req.query_param("instance") }
-    if index.instance.is_none() {
+    if index.instance.is_none() && req.path == "/ai/search" {
         let result = index.search<SearchMetadata>("雪と茶")?
-        return workers.Response.json(workers.status_ok(), result)
+        return .{ head: workers.Response.json(workers.status_ok(), result), body: .None }
     }
     let messages: Vec<workers.host.SearchMessage> = [
         .{ role: .System, content: "Use the guide." },
         .{ role: .User, content: "Where is the tea?" },
     ]
+    if req.path == "/ai/chat" {
+        if req.query_param("stream").is_some() {
+            let body = index.chat_stream(move messages)?
+            let head = workers.Response.bytes(workers.status_ok(), "text/event-stream", [])
+            return .{ head, body: .Some(body) }
+        }
+        let options = workers.host.AiSearchOptions { max_num_results: .Some(2u8) }
+        let chat = index.chat_completions<SearchMetadata>(move messages, move options, .Some("test/chat"))?
+        return .{ head: workers.Response.json(workers.status_ok(), chat), body: .None }
+    }
     let filters = std.json.decode<std.json.Value>(r#"{"category":"guide"}"#) catch { _ => fail .Failed }
     let options = workers.host.AiSearchOptions {
         retrieval_type: .Some(.Hybrid), fusion_method: .Some(.Rrf), keyword_match_mode: .Some(.Or),
@@ -23,7 +33,7 @@ fn search_docs(req: workers.Request) -> workers.Response needs { workers.host.Ho
         metadata_only: .Some(true), return_on_failure: .Some(false), filters: .Some(move filters),
     }
     let result = index.search_messages<SearchMetadata>(move messages, move options)?
-    workers.Response.json(workers.status_ok(), result)
+    workers.host.StreamingResponse { head: workers.Response.json(workers.status_ok(), result), body: .None }
 }
 
 fn model_catalog(req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError } {

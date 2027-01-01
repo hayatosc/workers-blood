@@ -76,15 +76,20 @@ function retrievalField([key, value]: [string, unknown]) {
   }
 }
 
-function searchInput(body: Uint8Array) {
+function searchInput(body: Uint8Array, chat: boolean) {
   const input = decodePlainJson(body)
   if (!isRecord(input) || Array.isArray(input)) throw new TypeError('Invalid AI Search input')
-  const { query, messages, ai_search_options: options } = input
+  const { query, messages, model, ai_search_options: options } = input
   const valid =
     query === undefined
       ? validMessages(messages)
-      : typeof query === 'string' && query.trim() && messages === undefined
+      : !chat && typeof query === 'string' && query.trim() && messages === undefined
   if (!valid) throw new TypeError('Invalid AI Search query')
+  if (
+    input.stream !== undefined ||
+    (model !== undefined && (!chat || typeof model !== 'string' || !model.trim()))
+  )
+    throw new TypeError('Invalid AI Search chat options')
   if (options !== undefined) {
     if (!isRecord(options) || Array.isArray(options))
       throw new TypeError('Invalid AI Search options')
@@ -98,6 +103,32 @@ function searchInput(body: Uint8Array) {
       throw new TypeError('Invalid AI Search retrieval')
   }
   return input
+}
+
+function hasChat(
+  value: unknown,
+): value is { chatCompletions(input: Record<string, unknown>): Promise<unknown> } {
+  return isRecord(value) && typeof value.chatCompletions === 'function'
+}
+
+async function runSearch(
+  op: string,
+  args: Record<string, unknown>,
+  body: Uint8Array,
+  ctx: Invocation,
+) {
+  const input = searchInput(body, op !== 'ai.search')
+  const index = searchInstance(ctx, args)
+  if (op === 'ai.search') {
+    if (!hasSearch(index)) throw new TypeError('Invalid AI Search instance')
+    return encodePlainJson(await index.search(input))
+  }
+  if (!hasChat(index)) throw new TypeError('Invalid AI Search chat binding')
+  const stream = op === 'ai.searchStream'
+  const result = await index.chatCompletions({ ...input, stream })
+  if (isAiStream(result)) return registerAiStream(result, stream, ctx)
+  if (stream) throw new TypeError('Expected AI Search stream')
+  return encodePlainJson(result)
 }
 
 function hasModels(
@@ -130,6 +161,16 @@ function modelFilter([key, value]: [string, unknown]) {
 
 function isAiStream(value: unknown): value is ReadableStream<Uint8Array> {
   return value instanceof ReadableStream
+}
+
+async function registerAiStream(
+  stream: ReadableStream<Uint8Array>,
+  expected: boolean,
+  ctx: Invocation,
+) {
+  if (expected && !stream.locked) return json(ctx.streams.add(stream))
+  await cancelUnused(stream)
+  throw new TypeError('Unexpected AI stream')
 }
 
 function aiOptions(options: unknown, raw: boolean) {
@@ -286,12 +327,8 @@ export async function runAiCall(
   body: Uint8Array,
   ctx: Invocation,
 ): Promise<Uint8Array> {
-  if (op === 'ai.search') {
-    const input = searchInput(body)
-    const index = searchInstance(ctx, args)
-    if (!hasSearch(index)) throw new TypeError('Invalid AI Search instance')
-    return encodePlainJson(await index.search(input))
-  }
+  if (op === 'ai.search' || op === 'ai.searchChat' || op === 'ai.searchStream')
+    return runSearch(op, args, body, ctx)
   if (op === 'ai.toMarkdown' || op === 'ai.toMarkdownBatch' || op === 'ai.markdownFormats')
     return convertDocument(op, args, body, ctx)
   if (op === 'ai.models') {
@@ -323,12 +360,8 @@ export async function runAiCall(
   if (op === 'ai.stream') input.stream = true
   const options = aiOptions(args.options, op === 'ai.raw')
   const result = options ? await ai.run(model, input, options) : await ai.run(model, input)
-  if (isAiStream(result)) {
-    if ((op === 'ai.stream' || op === 'ai.binary') && !result.locked)
-      return json(ctx.streams.add(result))
-    await cancelUnused(result)
-    throw new TypeError('Unexpected AI stream')
-  }
+  if (isAiStream(result))
+    return registerAiStream(result, op === 'ai.stream' || op === 'ai.binary', ctx)
   if (result instanceof ArrayBuffer || ArrayBuffer.isView(result)) {
     if (op !== 'ai.binary') throw new TypeError('Unexpected AI bytes')
     const bytes =

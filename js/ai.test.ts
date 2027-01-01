@@ -93,6 +93,56 @@ describe('AI Search', () => {
     expect(get).not.toHaveBeenCalled()
   })
 
+  it('leaves streamed chat unread until consumed and propagates cancellation', async () => {
+    const cancel = vi.fn<() => void>()
+    const data = new TextEncoder().encode('event: chunks\ndata: []\n\n')
+    const source = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(data)
+      },
+      cancel,
+    })
+    const chatCompletions = vi.fn<(input: unknown) => Promise<unknown>>().mockResolvedValue(source)
+    const ctx = new Invocation({ SEARCH: { chatCompletions } })
+    expect(await runAiCall('ai.searchStream', args, json({ messages }), ctx)).toEqual(
+      json({ id: 1 }),
+    )
+    expect(chatCompletions).toHaveBeenCalledExactlyOnceWith({ messages, stream: true })
+    expect(source.locked).toBe(false)
+    expect(await ctx.streams.run('stream.read', 1)).toEqual(data)
+    await ctx.streams.run('stream.cancel', 1)
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
+  it('cancels an unexpected stream without touching a stream owned by another reader', async () => {
+    const cancel = vi.fn<() => void>()
+    const held = new ReadableStream<Uint8Array>({ cancel })
+    const reader = held.getReader()
+    const chatCompletions = vi
+      .fn<(input: unknown) => Promise<unknown>>()
+      .mockResolvedValueOnce(new ReadableStream({ cancel }))
+      .mockResolvedValueOnce(held)
+      .mockResolvedValueOnce({})
+    const ctx = new Invocation({ SEARCH: { chatCompletions } })
+    const body = json({ messages })
+    await expect(runAiCall('ai.searchChat', args, body, ctx)).rejects.toThrow(TypeError)
+    await expect(runAiCall('ai.searchStream', args, body, ctx)).rejects.toThrow(TypeError)
+    await expect(runAiCall('ai.searchStream', args, body, ctx)).rejects.toThrow(TypeError)
+    expect(cancel).toHaveBeenCalledOnce()
+    await reader.cancel()
+    reader.releaseLock()
+  })
+
+  it.each([query, { messages, model: ' ' }, { messages, model: 42 }, { messages, stream: false }])(
+    'rejects invalid chat input %j before calling the model',
+    async (input) => {
+      const chatCompletions = vi.fn<(input: unknown) => Promise<unknown>>()
+      const ctx = new Invocation({ SEARCH: { chatCompletions } })
+      await expect(runAiCall('ai.searchChat', args, json(input), ctx)).rejects.toThrow(TypeError)
+      expect(chatCompletions).not.toHaveBeenCalled()
+    },
+  )
+
   it('reports missing or incompatible bindings and unsafe data', async () => {
     const body = json(query)
     const { call, search, instance, namespace, get } = mockSearch()
