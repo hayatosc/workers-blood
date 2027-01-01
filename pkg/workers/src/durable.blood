@@ -167,6 +167,28 @@ pub layer DurableStorage.Memory: DurableStorage {
     let entries: std.sync.Shared<std.sync.Mutex<Map<str, Vec<u8>>>> = std.sync.Shared.new_mutex<Map<str, Vec<u8>>>(Map.new<str, Vec<u8>>())
 
     fn list_keys(opts: DurableListOptions) -> Vec<str> fails { DurableStorageError } {
+        provide { DurableStorage.SharedMemory(entries) } { DurableStorage.list_keys(opts)? }
+    }
+
+    fn get(key: str) -> Option<Vec<u8>> fails { DurableStorageError } {
+        provide { DurableStorage.SharedMemory(entries) } { DurableStorage.get(key)? }
+    }
+
+    fn put(key: str, value: Vec<u8>) fails { DurableStorageError } {
+        provide { DurableStorage.SharedMemory(entries) } { DurableStorage.put(key, value)? }
+    }
+
+    fn delete(key: str) -> bool fails { DurableStorageError } {
+        provide { DurableStorage.SharedMemory(entries) } { DurableStorage.delete(key)? }
+    }
+
+    fn compare_exchange(key: str, expected: Option<Vec<u8>>, replacement: Option<Vec<u8>>) -> bool fails { DurableStorageError } {
+        provide { DurableStorage.SharedMemory(entries) } { DurableStorage.compare_exchange(key, expected, replacement)? }
+    }
+}
+
+pub layer DurableStorage.SharedMemory(entries: std.sync.Shared<std.sync.Mutex<Map<str, Vec<u8>>>>): DurableStorage {
+    fn list_keys(opts: DurableListOptions) -> Vec<str> fails { DurableStorageError } {
         let page = std.sync.Shared.with_mutex(entries) { store => durable_keys(store, opts) }
         opts.validate_page(page.view_of())?
         page

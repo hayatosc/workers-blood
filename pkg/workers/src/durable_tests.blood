@@ -5,6 +5,32 @@ fn stale_durable_write(expected: Option<Vec<u8>>, replacement: Option<Vec<u8>>) 
     DurableStorage.compare_exchange("job", expected, replacement)?
 }
 
+test "DurableStorage.SharedMemory retains one object across providers and isolates other objects" {
+    let state = std.sync.Shared.new_mutex<Map<str, Vec<u8>>>(Map.new<str, Vec<u8>>())
+    defer std.sync.Shared.release_mutex(move state)
+    let other = std.sync.Shared.new_mutex<Map<str, Vec<u8>>>(Map.new<str, Vec<u8>>())
+    defer std.sync.Shared.release_mutex(move other)
+    provide { DurableStorage.SharedMemory(state) } {
+        DurableStorage.put("job", [])?
+        durable_put_text("job/茶", "green")?
+    }
+    provide { DurableStorage.SharedMemory(other) } {
+        assert DurableStorage.get("job")?.is_none()
+        assert DurableStorage.compare_exchange("job", .None, .Some([1u8]))?
+    }
+    provide { DurableStorage.SharedMemory(state) } {
+        assert DurableStorage.get("job")? == .Some([])
+        assert !stale_durable_write(.Some([1u8]), .None)?
+        assert durable_get_text("job/茶")? == .Some("green")
+        assert DurableStorage.list_keys(DurableListOptions { limit: 2u32 })? == ["job", "job/茶"]
+        assert DurableStorage.delete("job")?
+    }
+    provide { DurableStorage.SharedMemory(other) } {
+        assert DurableStorage.get("job")? == .Some([1u8])
+        assert DurableStorage.get("job/茶")?.is_none()
+    }
+}
+
 test "DurableStorage compares bytes in place and returns independent snapshots" {
     let data = Vec.filled<u8>(65_536u64, 0x7fu8)
     let stale = data.clone()
@@ -516,7 +542,7 @@ struct StorageAction {
     op: StorageOp
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 enum StorageReply {
     Read(StoredValue)
     Written
@@ -655,15 +681,18 @@ impl verify.Sut<StorageState, StorageAction> for StorageSut {
     fn observe(sut: StorageSut) -> StorageState { sut.state }
 }
 
-fn storage_reply_matches(s: StorageState, a: StorageAction, sut: StorageSut) -> bool {
+fn expected_storage_reply(s: StorageState, a: StorageAction) -> StorageReply {
     let old = s.values[a.slot]
-    let expected: StorageReply = match a.op {
+    match a.op {
         .Read => .Read(old),
         .Put(_) => .Written,
         .Delete => .Deleted(old != .Missing),
         .Exchange(value, _) => .Matched(old == value),
     }
-    sut.last == .Some(expected)
+}
+
+fn storage_reply_matches(s: StorageState, a: StorageAction, sut: StorageSut) -> bool {
+    sut.last == .Some(expected_storage_reply(s, a))
 }
 
 test "DurableStorage refines two keys with missing, empty and competing binary values" {
@@ -684,6 +713,112 @@ test "DurableStorage refines two keys with missing, empty and competing binary v
         sut.fault = fault
         let proof = spec.try_refine_out(space, mut sut, .{ name: name.clone() }, { state => state }, storage_reply_matches)
         verify.breaks(name, proof, kind: .Some(kind.clone())).assert_caught()
+    }
+}
+
+@derive(Copy, Eq, Show)
+struct StorageObservation {
+    action: StorageAction
+    reply: StorageReply
+}
+
+@derive(Copy)
+struct StorageHistory {}
+
+impl verify.Model<StorageState, StorageObservation> for StorageHistory {
+    fn init(_m: StorageHistory, mut out: Vec<StorageState>) {
+        verify.Model.init(StorageModel {}, mut out)
+    }
+
+    fn actions(_m: StorageHistory, s: StorageState, mut out: Vec<StorageObservation>) {
+        let operations: Vec<StorageAction> = []
+        verify.Model.actions(StorageModel {}, s, mut operations)
+        for action in operations {
+            out.push(StorageObservation { action, reply: expected_storage_reply(s, action) })
+        }
+    }
+
+    fn step(_m: StorageHistory, s: StorageState, event: StorageObservation) -> Option<StorageState> {
+        if expected_storage_reply(s, event.action) != event.reply { return .None }
+        verify.Model.step(StorageModel {}, s, event.action)
+    }
+}
+
+impl verify.Named<StorageObservation> for StorageHistory {
+    fn action_name(_m: StorageHistory, event: StorageObservation) -> str { std.text.show(event) }
+}
+
+fn storage_client(client: u16, round: u64, tick: std.sync.Atomic<u64>, gate: std.sync.Barrier) -> Vec<verify.Call<StorageObservation>> needs { DurableStorage } fails { DurableStorageError } {
+    let rng = std.rand.seeded(round * 4u64 + client.to_u64())
+    let values = [StoredValue.Missing, .Empty, .A, .B]
+    let log = Vec.with_capacity<verify.Call<StorageObservation>>(8u64)
+    for i in 0u64..8u64 {
+        let action = if i == 0u64 {
+            StorageAction { slot: 0, op: .Exchange(.Missing, values[1u64 + client.to_u64() % 3u64]) }
+        } else {
+            let op: StorageOp = match rng.below(5u64) {
+                0 => .Read,
+                1 => .Put(values[1u64 + rng.below(3u64)]),
+                2 => .Delete,
+                _ => .Exchange(values[rng.below(4u64)], values[rng.below(4u64)]),
+            }
+            StorageAction { slot: rng.below(2u64), op }
+        }
+        let start = tick.fetch_add(1u64, .SeqCst)
+        if i == 0 { let _ = gate.wait() }
+        let observed = try run_storage_op(action, .None)
+        let finish = tick.fetch_add(1u64, .SeqCst)
+        if i == 0 { let _ = gate.wait() }
+        let reply = match observed { .Ok(value) => value, .Err(err) => fail err }
+        log.push(verify.Call.completed(client, start, finish, 0u64, StorageObservation { action, reply }))
+    }
+    log
+}
+
+fn storage_worker(
+    state: std.sync.Shared<std.sync.Mutex<Map<str, Vec<u8>>>>,
+    client: u16, round: u64, tick: std.sync.Atomic<u64>, gate: std.sync.Barrier,
+) -> Result<Vec<verify.Call<StorageObservation>>, DurableStorageError> {
+    provide { DurableStorage.SharedMemory(state) } {
+        try storage_client(client, round, tick, gate)
+    }
+}
+
+@timeout(ms: 10000)
+test "DurableStorage.SharedMemory concurrent histories are linearizable across competing keys" {
+    for round in 0u64..8u64 {
+        let calls: Vec<verify.Call<StorageObservation>> = []
+        provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+            let state = std.sync.Shared.new_mutex<Map<str, Vec<u8>>>(Map.new<str, Vec<u8>>())
+            defer std.sync.Shared.release_mutex(move state)
+            let clients = std.num.max(1u64, std.num.min(4u64, std.tasks.Tasks.carrier_limit()))
+            let tick = std.sync.Atomic.new<u64>(1u64)
+            let gate = std.sync.Barrier.new(clients)
+            let chunks = std.tasks.run_workers(clients) { w =>
+                storage_worker(state, w.to_u16(), round, tick, gate)
+            }
+            let winners = 0u64
+            for chunk in move chunks {
+                let .Ok(log) = chunk else { assert false; return }
+                assert log.len() == 8u64 && log[0].invoke_t <= clients
+                let .Some(finish) = log[0].return_t else { assert false; return }
+                assert finish > clients
+                if log[0].op.reply == .Matched(true) { winners += 1u64 }
+                calls.append_move(move log)
+            }
+            assert winners == 1u64 && calls.len() == clients * 8u64
+            provide { DurableStorage.SharedMemory(state) } {
+                for slot in 0u64..2u64 {
+                    let action = StorageAction { slot, op: .Read }
+                    let start = tick.fetch_add(1u64, .SeqCst)
+                    let reply = run_storage_op(action, .None)?
+                    let finish = tick.fetch_add(1u64, .SeqCst)
+                    calls.push(verify.Call.completed(clients.to_u16(), start, finish, 0u64, StorageObservation { action, reply }))
+                }
+            }
+        }
+        let spec = verify.spec<StorageHistory, StorageState, StorageObservation>(StorageHistory {})
+        spec.linearizable(move calls, .{ name: "durable_memory_concurrency" })
     }
 }
 
