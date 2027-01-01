@@ -252,7 +252,9 @@ function sendRequests(items: unknown, body: Uint8Array, ctx: Invocation) {
   return requests
 }
 
-function isSendMethod(value: unknown): value is (body: unknown, options: unknown) => Promise<void> {
+function isSendMethod(
+  value: unknown,
+): value is (body: unknown, options: unknown) => Promise<unknown> {
   return typeof value === 'function'
 }
 
@@ -260,24 +262,28 @@ function hasMetrics(value: unknown): value is { metrics(): Promise<unknown> } {
   return isRecord(value) && typeof value.metrics === 'function'
 }
 
-function metric(value: unknown): number {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0)
-    throw new TypeError('Invalid queue metric')
-  return value
+function isMetric(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+function queueMetrics(value: unknown) {
+  if (!isRecord(value)) return null
+  const { backlogCount, backlogBytes, oldestMessageTimestamp: timestamp } = value
+  const oldest = timestamp instanceof Date ? timestamp.getTime() : timestamp
+  if (!isMetric(backlogCount) || !isMetric(backlogBytes)) return null
+  if (oldest !== undefined && oldest !== null && !isMetric(oldest)) return null
+  return {
+    backlog_count: backlogCount,
+    backlog_bytes: backlogBytes,
+    oldest_message_timestamp_ms: oldest === 0 && backlogCount === 0 ? null : (oldest ?? null),
+  }
 }
 
 function encodeMetrics(value: unknown): Uint8Array {
   if (!isRecord(value)) throw new TypeError('Missing queue metrics')
-  const { backlogCount, backlogBytes, oldestMessageTimestamp: timestamp } = value
-  const oldest = timestamp instanceof Date ? timestamp.getTime() : timestamp
-  return json({
-    backlog_count: metric(backlogCount),
-    backlog_bytes: metric(backlogBytes),
-    oldest_message_timestamp_ms:
-      oldest === undefined || oldest === null || (oldest === 0 && backlogCount === 0)
-        ? null
-        : metric(oldest),
-  })
+  const metrics = queueMetrics(value)
+  if (!metrics) throw new TypeError('Invalid queue metric')
+  return json(metrics)
 }
 
 export async function runQueueCall(
@@ -291,7 +297,9 @@ export async function runQueueCall(
     if (!hasMetrics(queue)) throw new TypeError('Queue metrics unavailable')
     return encodeMetrics(await queue.metrics())
   }
-  if (op === 'queue.open' || op === 'queue.send' || op === 'queue.sendBatch') {
+  const single = op === 'queue.send' || op === 'queue.sendWithMetrics'
+  const batchSend = op === 'queue.sendBatch' || op === 'queue.sendBatchWithMetrics'
+  if (op === 'queue.open' || single || batchSend) {
     const queue = binding(ctx.env, args.binding)
     if (!isRecord(queue)) throw new Error('invalid queue binding')
     if (op === 'queue.open') {
@@ -300,13 +308,18 @@ export async function runQueueCall(
       return json(true)
     }
     const requests = sendRequests(args.messages, body, ctx)
-    if (op === 'queue.send') {
+    let result: unknown
+    if (single) {
       if (!isSendMethod(queue.send) || requests.length !== 1) throw new Error('invalid queue send')
       const { body: value, ...options } = requests[0]
-      await queue.send(value, options)
+      result = await queue.send(value, options)
     } else {
       if (!isSendMethod(queue.sendBatch)) throw new Error('invalid queue sendBatch')
-      await queue.sendBatch(requests, delayOptions(args.delay_sec))
+      result = await queue.sendBatch(requests, delayOptions(args.delay_sec))
+    }
+    if (op === 'queue.sendWithMetrics' || op === 'queue.sendBatchWithMetrics') {
+      const metadata = isRecord(result) ? result.metadata : undefined
+      return json(isRecord(metadata) ? queueMetrics(metadata.metrics) : null)
     }
     return json(true)
   }

@@ -158,30 +158,57 @@ fn encode_queue_requests(binding: str, requests: Vec<QueueSendRequest>, delay: O
     QueueSendArgs { binding: binding.clone(), messages, delay_sec: queue_delay_sec(delay) }
 }
 
-fn queue_call(op: str, binding: str, args: str, body: Vec<u8>) needs { Host } fails { workers.QueueError } {
-    call_ack(op, args, body.view_of()) catch {
-        CallError.MissingBinding => fail .BindingNotFound { binding: binding.clone() },
-        CallError.Failed => fail .HostFailure { code: -1 },
-        CallError.Timeout => fail .HostFailure { code: -3 },
-        CallError.BadWire => fail .HostFailure { code: -4 },
+fn queue_failure(binding: str, error: CallError) -> workers.QueueError {
+    match error {
+        .MissingBinding => .BindingNotFound { binding: binding.clone() },
+        .Failed => .HostFailure { code: -1 },
+        .Timeout => .HostFailure { code: -3 },
+        .BadWire => .HostFailure { code: -4 },
     }
 }
 
+fn queue_call(op: str, binding: str, args: str, body: Vec<u8>) needs { Host } fails { workers.QueueError } {
+    call_ack(op, args, body.view_of()) catch { e => fail queue_failure(binding, e) }
+}
+
+fn queue_send_metrics(op: str, binding: str, args: str, body: Vec<u8>) -> Option<QueueMetrics> needs { Host } fails { workers.QueueError } {
+    call_json<Option<QueueMetrics>>(op, args, body) catch { e => fail queue_failure(binding, e) }
+}
+
+fn queue_single_args(binding: str, content_type: str, size: u64, delay: Option<workers.QueueDelay>) -> str fails { workers.QueueError } {
+    workers.validate_queue_message_len(size)?
+    let item = QueueItemArgs { content_type: content_type.clone(), size, delay_sec: queue_delay_sec(delay) }
+    std.json.encode(QueueSendArgs { binding: binding.clone(), messages: [item], delay_sec: .None })
+}
+
 fn queue_send_one(binding: str, content_type: str, body: Vec<u8>, delay: Option<workers.QueueDelay>) needs { Host } fails { workers.QueueError } {
-    workers.validate_queue_message_len(body.len())?
-    let item = QueueItemArgs { content_type: content_type.clone(), size: body.len(), delay_sec: queue_delay_sec(delay) }
-    let args = QueueSendArgs { binding: binding.clone(), messages: [item], delay_sec: .None }
-    queue_call("queue.send", binding, std.json.encode(args), body)?
+    let args = queue_single_args(binding, content_type, body.len(), delay)?
+    queue_call("queue.send", binding, args, body)?
 }
 
 pub fn QueueProducer.send(producer: QueueProducer, message: QueueSendRequest) needs { Host } fails { workers.QueueError } {
     queue_send_one(producer.binding, message.content_type, message.body, message.delay)?
 }
 
-pub fn QueueProducer.send_batch(producer: QueueProducer, messages: Vec<QueueSendRequest>, delay: Option<workers.QueueDelay> = .None) needs { Host } fails { workers.QueueError } {
+pub fn QueueProducer.send_with_metrics(producer: QueueProducer, message: QueueSendRequest) -> Option<QueueMetrics> needs { Host } fails { workers.QueueError } {
+    let args = queue_single_args(producer.binding, message.content_type, message.body.len(), message.delay)?
+    queue_send_metrics("queue.sendWithMetrics", producer.binding, args, message.body)?
+}
+
+fn queue_batch_payload(binding: str, messages: Vec<QueueSendRequest>, delay: Option<workers.QueueDelay>) -> (str, Vec<u8>) fails { workers.QueueError } {
     let body = std.bytes.Bytes.new()
-    let args = encode_queue_requests(producer.binding, messages, delay, mut body)?
-    queue_call("queue.sendBatch", producer.binding, std.json.encode(args), std.bytes.Bytes.into_vec(move body))?
+    let args = encode_queue_requests(binding, messages, delay, mut body)?
+    (std.json.encode(args), std.bytes.Bytes.into_vec(move body))
+}
+
+pub fn QueueProducer.send_batch(producer: QueueProducer, messages: Vec<QueueSendRequest>, delay: Option<workers.QueueDelay> = .None) needs { Host } fails { workers.QueueError } {
+    let (args, body) = queue_batch_payload(producer.binding, messages, delay)?
+    queue_call("queue.sendBatch", producer.binding, args, body)?
+}
+
+pub fn QueueProducer.send_batch_with_metrics(producer: QueueProducer, messages: Vec<QueueSendRequest>, delay: Option<workers.QueueDelay> = .None) -> Option<QueueMetrics> needs { Host } fails { workers.QueueError } {
+    let (args, body) = queue_batch_payload(producer.binding, messages, delay)?
+    queue_send_metrics("queue.sendBatchWithMetrics", producer.binding, args, body)?
 }
 
 @derive(std.Json)

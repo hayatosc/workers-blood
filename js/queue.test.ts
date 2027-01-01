@@ -450,6 +450,31 @@ describe('runQueueCall', () => {
     expect(sendBatch).not.toHaveBeenCalled()
   })
 
+  it.each(['queue.sendWithMetrics', 'queue.sendBatchWithMetrics'])(
+    'reads only the receipt of %s and does not resubmit on unavailable metrics',
+    async (op) => {
+      const snapshot = { backlogCount: 4, backlogBytes: 12, oldestMessageTimestamp: new Date(1234) }
+      const send = vi
+        .fn<() => Promise<unknown>>()
+        .mockResolvedValueOnce({ metadata: { metrics: snapshot } })
+        .mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce({ metadata: { metrics: { ...snapshot, backlogBytes: -1 } } })
+        .mockRejectedValueOnce(new Error('queue full'))
+      const metrics = vi.fn<() => Promise<unknown>>()
+      const ctx = new Invocation({ JOBS: { send, sendBatch: send, metrics } })
+      const args = { binding: 'JOBS', messages: [{ content_type: 'bytes', size: 1 }] }
+      const submit = () => runQueueCall(op, args, Uint8Array.of(7), ctx)
+      expect(await submit()).toEqual(
+        json({ backlog_count: 4, backlog_bytes: 12, oldest_message_timestamp_ms: 1234 }),
+      )
+      expect(await submit()).toEqual(json(null))
+      expect(await submit()).toEqual(json(null))
+      await expect(submit()).rejects.toThrow('queue full')
+      expect(send).toHaveBeenCalledTimes(4)
+      expect(metrics).not.toHaveBeenCalled()
+    },
+  )
+
   it('keeps queue metrics distinct from a missing binding and accepts Date or epoch milliseconds', async () => {
     const snapshot = { backlogCount: 2, backlogBytes: 90, oldestMessageTimestamp: 1234 }
     const ctx = new Invocation({ JOBS: { metrics: () => Promise.resolve(snapshot) } })

@@ -143,11 +143,9 @@ fn queue_encoded_frames(samples: Vec<QueueSample>) -> Option<Vec<QueueFrame>> {
             requests.push(req)
         }
     }
-    let body = std.bytes.Bytes.new()
-    let .Ok(args) = (try encode_queue_requests("JOBS", requests, workers.QueueDelay.check(7u64), mut body)) else { return .None }
-    let .Ok(wire) = (try std.json.decode<QueueSendArgs>(std.json.encode(args))) else { return .None }
+    let .Ok((args, bytes)) = (try queue_batch_payload("JOBS", requests, workers.QueueDelay.check(7u64))) else { return .None }
+    let .Ok(wire) = (try std.json.decode<QueueSendArgs>(args)) else { return .None }
     if wire.binding != "JOBS" || wire.delay_sec != .Some(7u64) { return .None }
-    let bytes = std.bytes.Bytes.into_vec(move body)
     let frames: Vec<QueueFrame> = []
     let offset = 0u64
     for item in wire.messages {
@@ -202,6 +200,20 @@ test "queue batch framing detects omission of a zero override" {
         queue_reference_frames,
     )
     verify.breaks("queue_drop_zero_override", mutant, kind: .Some(.DiffDiverge)).assert_caught()
+}
+
+test "queue sends with and without metrics share the same single and batch framing" (seed: u64) {
+    verify.property(seed: seed ^ 806u64, trials: 128) { mut t =>
+        let bytes = t.bytes(128)
+        let delay: Option<workers.QueueDelay> = if t.bool() { workers.QueueDelay.check(t.pick(86401)) } else { .None }
+        let message = QueueSendRequest.bytes(bytes)
+        message.delay = delay
+        let .Ok(one) = (try queue_single_args("JOBS", "bytes", bytes.len(), delay)) else { return false }
+        let .Ok((args, body)) = (try queue_batch_payload("JOBS", [message], .None)) else { return false }
+        one == args && body == bytes
+    }
+    let size = workers.QUEUE_MESSAGE_MAX_BYTES + 1u64
+    assert (try queue_single_args("JOBS", "bytes", size, .None)) == .Err(.MessageTooLarge { size })
 }
 
 test "QueueSendRequest.delayed validates before framing, preserving overrides and JSON escapes" (seed: u64) {

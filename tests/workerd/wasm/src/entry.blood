@@ -106,8 +106,8 @@ fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs {
         workers.host.finish_fetch(move token, response)
         return
     }
-    if req.path == "/enqueue/batch" {
-        workers.host.finish_fetch(move token, integration.mixed_batch(req))
+    if req.path == "/enqueue/batch" || req.path == "/enqueue" {
+        workers.host.finish_fetch(move token, integration.enqueue(req))
         return
     }
     if req.path.starts_with("/vectors/") {

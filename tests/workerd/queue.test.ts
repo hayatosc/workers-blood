@@ -101,6 +101,12 @@ describe('background KV writes', () => {
   })
 })
 
+function expectQueueMetrics(metrics: unknown) {
+  expect(metrics).toHaveProperty('backlog_count', expect.any(Number))
+  expect(metrics).toHaveProperty('backlog_bytes', expect.any(Number))
+  expect(metrics).toHaveProperty('oldest_message_timestamp_ms')
+}
+
 async function deliveredJobs() {
   const { keys } = await env.KV.list({ prefix: 'q:' })
   const values = await Promise.all(keys.map(({ name }) => env.KV.get(name)))
@@ -389,12 +395,20 @@ describe('typed queue calls through JSPI', () => {
     }
   })
 
+  it('returns the single-send metrics and delivers a single job to KV', async () => {
+    const req = new Request('https://app/enqueue', { method: 'POST', body: 'single job' })
+    const response = await worker.fetch(req, env)
+    expect(response.status).toBe(200)
+    expectQueueMetrics(await response.json())
+    await expect.poll(deliveredJobs, { timeout: 4000 }).toEqual(['single job'])
+  })
+
   it('delivers all three mixed batch messages to KV across per-message and inherited delays', async () => {
     const req = new Request('https://app/enqueue/batch', { method: 'POST', body: 'real batch' })
     const ctx = createExecutionContext()
     const response = await worker.fetch(req, env, ctx)
     await waitOnExecutionContext(ctx)
-    expect(await response.text()).toBe('enqueued batch')
+    expectQueueMetrics(await response.json())
     await expect
       .poll(deliveredJobs, { timeout: 30000, interval: 250 })
       .toEqual(['real batch', 'real batch', '{"task":"real batch"}'])
@@ -422,6 +436,7 @@ describe('typed queue calls through JSPI', () => {
     )
     await waitOnExecutionContext(ctx)
     expect(response.status).toBe(200)
+    expect(await response.json()).toBeNull()
     expect(sendBatch).toHaveBeenCalledExactlyOnceWith(
       [
         { body: 'job-42', contentType: 'text' },
