@@ -7,7 +7,7 @@ import {
   ANALYTICS_MAX_WRITES,
   runAnalyticsCall,
 } from './analytics.ts'
-import { Invocation, MissingBinding } from './invocation.ts'
+import { Invocation, json, MissingBinding } from './invocation.ts'
 
 describe('Workers Analytics', () => {
   it('keeps column, byte and write limits in sync with Blood', () => {
@@ -64,6 +64,42 @@ describe('Workers Analytics', () => {
     await runAnalyticsCall('analytics.write', { binding: 'A', point }, new Invocation(env))
     expect(writeDataPoint).toHaveBeenCalledTimes(251)
   })
+  it.each([
+    { row: [] },
+    { row: new Map() },
+    { row: { count: NaN } },
+    { row: { count: Infinity } },
+    { row: { count: 2 ** 53 } },
+    { row: { count: undefined } },
+    { row: { nested: [{ column: new Date(0) }] } },
+  ])('refuses non-object or lossy SQL rows $row', async ({ row }) => {
+    const result = {
+      data: [row],
+      rows: 1,
+      statistics: { elapsed_ms: 1, rows_read: 1, bytes_read: 1 },
+    }
+    const ctx = new Invocation({ SQL: { query: () => Promise.resolve(result) } })
+    const request = { binding: 'SQL', query: 'SELECT count()', params: [] }
+    await expect(runAnalyticsCall('analytics.query', request, ctx)).rejects.toThrow('Invalid')
+  })
+
+  it('preserves nulls, stringified large integers and nested JSON in result columns', async () => {
+    const row = {
+      events: [null, { id: '18446744073709551615', n: Number.MAX_SAFE_INTEGER }],
+      ratio: 0.25,
+    }
+    const result = {
+      data: [row],
+      rows: 1,
+      statistics: { elapsed_ms: 1, rows_read: 1, bytes_read: 1 },
+    }
+    const ctx = new Invocation({ SQL: { query: () => Promise.resolve(result) } })
+    const request = { binding: 'SQL', query: 'SELECT events, ratio', params: {} }
+    expect(await runAnalyticsCall('analytics.query', request, ctx)).toEqual(
+      json({ result, retryable: false }),
+    )
+  })
+
   it('forwards named parameters, rejects nested values and checks result shape', async () => {
     const query = vi.fn<() => Promise<unknown>>().mockResolvedValue({ data: [], rows: 1 })
     const ctx = new Invocation({ SQL: { query } })

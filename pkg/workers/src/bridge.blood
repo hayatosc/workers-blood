@@ -3505,12 +3505,12 @@ async function runAnalyticsCall(op, args, ctx) {
   } catch (error) {
     return json({ result: null, retryable: isRecord(error) && error.retryable === true });
   }
-  if (!isRecord(result) || !Array.isArray(result.data) || !result.data.every(isRecord) || result.rows !== result.data.length || !isRecord(result.statistics))
+  if (!isRecord(result) || !Array.isArray(result.data) || !result.data.every((row) => isRecord(row) && !Array.isArray(row)) || result.rows !== result.data.length || !isRecord(result.statistics))
     throw new TypeError("Invalid Analytics SQL response");
   const { elapsed_ms, rows_read, bytes_read } = result.statistics;
   if (typeof elapsed_ms !== "number" || !Number.isFinite(elapsed_ms) || elapsed_ms < 0 || !count(rows_read) || !count(bytes_read))
     throw new TypeError("Invalid Analytics SQL statistics");
-  return json({ result, retryable: false });
+  return encodePlainJson({ result, retryable: false });
 }
 
 // js/trap.ts

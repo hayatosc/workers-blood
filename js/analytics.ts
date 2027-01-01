@@ -1,4 +1,4 @@
-import { binding, isRecord, json, type Invocation } from './invocation.ts'
+import { binding, encodePlainJson, isRecord, json, type Invocation } from './invocation.ts'
 
 export const ANALYTICS_MAX_COLUMNS = 20
 export const ANALYTICS_MAX_INDEX_BYTES = 96
@@ -99,7 +99,7 @@ export async function runAnalyticsCall(
   if (
     !isRecord(result) ||
     !Array.isArray(result.data) ||
-    !result.data.every(isRecord) ||
+    !result.data.every((row: unknown) => isRecord(row) && !Array.isArray(row)) ||
     result.rows !== result.data.length ||
     !isRecord(result.statistics)
   )
@@ -113,5 +113,5 @@ export async function runAnalyticsCall(
     !count(bytes_read)
   )
     throw new TypeError('Invalid Analytics SQL statistics')
-  return json({ result, retryable: false })
+  return encodePlainJson({ result, retryable: false })
 }
