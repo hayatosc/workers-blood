@@ -1,5 +1,74 @@
 namespace workers.host
 
+@derive(Copy, Eq, Show)
+enum LogInteger { Signed(i64), Unsigned(u64) }
+
+fn draw_log_integer(mut t: std.Tape) -> LogInteger {
+    let edge = 1i64 << 53i64
+    match t.pick(7) {
+        0 => .Signed(std.i64.MIN),
+        1 => .Unsigned(std.u64.MAX),
+        2 => .Signed(t.int_span(-edge - 1i64, -edge + 1i64)),
+        3 => .Unsigned(t.int_span(edge - 1i64, edge + 1i64).to_u64()),
+        4 => .Signed(t.draw<i64>()),
+        5 => .Unsigned(t.draw<u64>()),
+        _ => .Signed(t.int_span(-edge, edge)),
+    }
+}
+
+fn expected_log_integer(value: LogInteger) -> str {
+    let edge = 1i64 << 53i64
+    match value {
+        .Signed(n) => if n <= -edge || n >= edge { std.json.encode("$n") } else { "$n" },
+        .Unsigned(n) => if n >= edge.to_u64() { std.json.encode("$n") } else { "$n" },
+    }
+}
+
+fn observed_log_integer(value: LogInteger) -> str {
+    let field: std.log.Field = match value {
+        .Signed(n) => .Int("n", n), .Unsigned(n) => .Uint("n", n),
+    }
+    console_value(field).encode()
+}
+
+test "console integers retain precision and stay numeric across the JavaScript safe range" (seed: u64) {
+    verify.compare<LogInteger, str>(
+        .{ name: "console_number", seed: seed ^ 987u64, trials: 128 },
+        draw_log_integer, observed_log_integer, expected_log_integer,
+    )
+}
+
+test "console integer checks detect lost precision and unnecessary quoting" {
+    for name in ["number_only", "string_only"] {
+        let verdict = verify.check_compare<LogInteger, str>(
+            .{ name: name.clone(), seed: 987, trials: 96 },
+            draw_log_integer, { value =>
+                let raw = match value { .Signed(n) => "$n", .Unsigned(n) => "$n" }
+                if name == "number_only" { raw } else { std.json.encode(raw) }
+            }, expected_log_integer,
+        )
+        verify.breaks(name, verdict, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
+test "console fields cannot replace the event level, target or message" (seed: u64) {
+    verify.property(seed: seed ^ 988u64, trials: 96) { mut t =>
+        let msg = t.utf8(32)
+        let value = t.utf8(32)
+        let record = console_record(.Warn, "app", .None, msg, [
+            .Str("message", "old"), .Bool("target", false), .Str("message", value), .Int("level", -1i64),
+        ])
+        let .Ok(log) = (try std.json.decode<ConsoleRecord>(record)) else { return false }
+        log.level == "warn" && log.message == msg && log.target == .Some("app") &&
+            log.fields.len() == 3u64 && log.fields.get_cloned("message") == .Some(.Str { value }) &&
+            log.fields.get_cloned("target") == .Some(.Bool { value: false }) &&
+            log.fields.get_cloned("level") == .Some(std.json.Value.from_i64(-1i64))
+    }
+    for n in [std.f64.NAN, std.f64.INFINITY, std.f64.NEG_INFINITY] {
+        assert console_value(.Float("n", n)) == .Null
+    }
+}
+
 test "JavaScript blank checks agree with String.trim for every Unicode scalar" {
     let blank = Vec.filled<bool>(1_114_112u64, false)
     for i in [

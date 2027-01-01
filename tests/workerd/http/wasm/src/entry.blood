@@ -776,7 +776,22 @@ fn pages(req: workers.Request) -> workers.host.StreamingResponse needs { workers
     buffered(workers.Response.json(workers.status_ok(), PageInfo { route, locale }))
 }
 
-fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs { workers.Env, workers.Cache, workers.host.Host } {
+fn log_events() needs { std.Log } {
+    std.Log.trace("request received")
+    std.Log.debug("looking up record")
+    std.Log.info("found 茶", [.Str("name", "茶"), .Uint("id", std.u64.MAX), .Bool("cached", true)])
+    let ctx = std.log.SpanContext.parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+    std.Log.log(.Warn, "catalog", "retry", [.Int("attempt", 2i64), .Float("delay", 1.5)], ctx)
+    std.Log.error("connection failed")
+}
+
+fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs { workers.Env, workers.Cache, workers.host.Host, workers.host.ConsoleHost } {
+    if req.path == "/logs" {
+        let level: std.log.Level = if req.query_param("verbose").is_some() { .Trace } else { .Info }
+        provide { workers.host.Console(level) } { log_events() }
+        workers.host.finish_fetch(move token, workers.Response.no_content())
+        return
+    }
     if req.path == "/form" {
         let response = form_response(req) catch {
             err => buffered(workers.Response.internal_error("form error: $err")),
@@ -899,7 +914,7 @@ pub fn wb_handle_websocket(bytes: [u8]) {
 
 @export("wb_handle_stream")
 pub fn wb_handle_stream(req_bytes: [u8]) {
-    provide { workers.host.Host, workers.host.EnvHost, workers.host.CacheHost } {
+    provide { workers.host.Host, workers.host.ConsoleHost, workers.host.EnvHost, workers.host.CacheHost } {
         workers.host.dispatch_stream(req_bytes, respond)
     }
 }

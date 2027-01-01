@@ -34,6 +34,10 @@ pub extern service Host {
     fn r2_call(ns: [u8], req: [u8], mut out: [u8]) -> i32 = "wb_r2_call"
 }
 
+pub shareable extern service ConsoleHost {
+    fn write(record: [u8]) = "wb_console"
+}
+
 /// Linear capability token enforcing exactly-once response emission per fetch invocation.
 /// Failing to pass a `ResponseToken` to `finish_fetch` (or passing it twice) is rejected
 /// at compile time with `linear_not_consumed` / move errors.

@@ -26,6 +26,63 @@ pub fn dispatch_scheduled(bytes: [u8], handler: ScheduledEvent -> () from { hand
     handler(event)
 }
 
+@derive(std.Json)
+struct ConsoleRecord {
+    level: str
+    message: str
+    @std.Json(omit_empty)
+    target: Option<str> = .None
+    @std.Json(omit_empty)
+    trace_id: Option<str> = .None
+    @std.Json(omit_empty)
+    span_id: Option<str> = .None
+    @std.Json(omit_empty)
+    fields: Map<str, std.json.Value> = Map.new<str, std.json.Value>()
+}
+
+fn console_value(field: std.log.Field) -> std.json.Value {
+    match field {
+        .Str(_, value) => .Str { value: value.to_owned() },
+        .Bool(_, value) => .Bool { value },
+        .Float(_, value) => std.json.Value.from_f64(value),
+        .Uint(_, n) => {
+            if n > 9_007_199_254_740_991u64 { return .Str { value: "$n" } }
+            std.json.Value.from_u64(n)
+        },
+        .Int(_, n) => {
+            if n < -9_007_199_254_740_991i64 || n > 9_007_199_254_740_991i64 { return .Str { value: "$n" } }
+            std.json.Value.from_i64(n)
+        },
+    }
+}
+
+fn console_record(level: std.log.Level, target: str, ctx: Option<std.log.SpanContext>, message: str, fields: [std.log.Field]) -> str {
+    let record = ConsoleRecord { level: level.as_str(), message: message.clone() }
+    if !target.is_empty() { record.target = .Some(target.clone()) }
+    if ctx is .Some(span) {
+        record.trace_id = .Some(span.trace_id.to_hex())
+        record.span_id = .Some(span.span_id.to_hex())
+    }
+    for field in fields { record.fields.insert(field.key().to_owned(), console_value(field)) }
+    std.json.encode(record)
+}
+
+pub layer Console(min_level: std.log.Level): std.Log needs { ConsoleHost } {
+    fn enabled(level: std.log.Level, _target: str) -> bool { level >= min_level }
+
+    fn emit(level: std.log.Level, target: str, ctx: Option<std.log.SpanContext>, msg: str, fields: [std.log.Field]) {
+        if level >= min_level { ConsoleHost.write(console_record(level, target, ctx, msg, fields)) }
+    }
+
+    fn begin_span(_level: std.log.Level, _target: str, _parent: Option<std.log.SpanContext>, _name: str, _fields: [std.log.Field]) -> Option<std.log.SpanOpen> {
+        .None
+    }
+
+    fn end_span(move open: std.log.SpanOpen, _status: std.log.SpanStatus, _fields: [std.log.Field]) {
+        let _ = std.log.SpanOpen.into_parts(move open)
+    }
+}
+
 @derive(std.Json, Eq)
 pub struct TailLog {
     @std.Json(rename: "timestamp")

@@ -567,6 +567,24 @@ function createImports(
       wb_fail_event(ptr: number, len: number) {
         throw new Error(readStr(requireExports(getExports), ptr, len))
       },
+      wb_console(ptr: number, len: number) {
+        const record: unknown = JSON.parse(readStr(requireExports(getExports), ptr, len))
+        if (!isRecord(record) || typeof record.message !== 'string')
+          throw new TypeError('Invalid log record')
+        switch (record.level) {
+          case 'trace':
+          case 'debug':
+            return console.debug(record)
+          case 'info':
+            return console.info(record)
+          case 'warn':
+            return console.warn(record)
+          case 'error':
+            return console.error(record)
+          default:
+            throw new TypeError('Invalid log level')
+        }
+      },
       wb_write_response(ptr: number, len: number) {
         const exports = requireExports(getExports)
         onResponse(readBytes(exports, ptr, len).slice())

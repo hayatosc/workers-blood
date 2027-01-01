@@ -33,6 +33,30 @@ const readEvents = (body: ReadableStream<Uint8Array>) =>
 const readEventLog = (body: ReadableStream<Uint8Array> | string) =>
   worker.fetch(new Request('https://app/event-log', { method: 'POST', body }), {})
 
+it('filters std.Log events below the configured level on workerd', async () => {
+  const debug = vi.spyOn(console, 'debug').mockImplementation(() => undefined)
+  const info = vi.spyOn(console, 'info').mockImplementation(() => undefined)
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+  const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  try {
+    const response = await worker.fetch(new Request('https://app/logs'), {})
+    expect(response.status).toBe(204)
+    expect(debug).not.toHaveBeenCalled()
+    expect(info).toHaveBeenCalledExactlyOnceWith({
+      level: 'info',
+      message: 'found 茶',
+      fields: { cached: true, name: '茶', id: '18446744073709551615' },
+    })
+    expect(warn).toHaveBeenCalledOnce()
+    expect(error).toHaveBeenCalledOnce()
+  } finally {
+    debug.mockRestore()
+    info.mockRestore()
+    warn.mockRestore()
+    error.mockRestore()
+  }
+})
+
 async function measuredReads(read: () => Promise<Response>) {
   const dispatch = vi.spyOn(Streams.prototype, 'run')
   try {

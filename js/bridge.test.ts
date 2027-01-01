@@ -76,6 +76,45 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
     expect(actual).toBe(expected)
   })
 
+  it('routes all five std.Log levels through the embedded console import', async () => {
+    const { loaded, wasmMod } = await loadBridge('http')
+    const worker = loaded.createWorker(wasmMod)
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => undefined)
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    try {
+      const response = await worker.fetch(new Request('https://app/logs?verbose=1'), {})
+      expect(response.status).toBe(204)
+      expect(debug.mock.calls).toEqual([
+        [{ level: 'trace', message: 'request received' }],
+        [{ level: 'debug', message: 'looking up record' }],
+      ])
+      expect(info).toHaveBeenCalledExactlyOnceWith({
+        level: 'info',
+        message: 'found 茶',
+        fields: { name: '茶', id: '18446744073709551615', cached: true },
+      })
+      expect(warn).toHaveBeenCalledExactlyOnceWith({
+        level: 'warn',
+        message: 'retry',
+        target: 'catalog',
+        trace_id: '4bf92f3577b34da6a3ce929d0e0e4736',
+        span_id: '00f067aa0ba902b7',
+        fields: { attempt: 2, delay: 1.5 },
+      })
+      expect(error).toHaveBeenCalledExactlyOnceWith({
+        level: 'error',
+        message: 'connection failed',
+      })
+    } finally {
+      debug.mockRestore()
+      info.mockRestore()
+      warn.mockRestore()
+      error.mockRestore()
+    }
+  })
+
   it('exposes connect only for modules with a connection handler', async () => {
     const { loaded, wasmMod } = await loadBridge()
     expect(loaded.createWorker(wasmMod)).not.toHaveProperty('connect')
