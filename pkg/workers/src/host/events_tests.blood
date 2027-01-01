@@ -1432,6 +1432,96 @@ fn draw_collect_plan(mut t: std.Tape) -> CollectPlan {
     CollectPlan { chunks, limit, terminal }
 }
 
+@derive(Eq, Show)
+struct ChunkPlan {
+    source: CollectPlan
+    callback_error: bool
+    cancel_error: bool
+}
+
+fn draw_chunk_plan(mut t: std.Tape) -> ChunkPlan {
+    ChunkPlan { source: draw_collect_plan(mut t), callback_error: t.bool(), cancel_error: t.bool() }
+}
+
+@derive(Copy, Eq, Show)
+struct ChunkTrace {
+    reads: u64
+    cancels: u64
+    count: u64
+    outcome: Result<bool, CallError>
+}
+
+fn expected_chunks(plan: ChunkPlan) -> ChunkTrace {
+    let bytes = 0u64
+    let count = 0u64
+    for chunk in plan.source.chunks {
+        count += 1u64
+        bytes += chunk.len()
+        if bytes > plan.source.limit {
+            let outcome: Result<bool, CallError> = if plan.callback_error { .Err(.BadWire) }
+                else if plan.cancel_error { .Err(.Failed) } else { .Ok(false) }
+            return ChunkTrace { reads: count, cancels: 1u64, count, outcome }
+        }
+    }
+    let outcome: Result<bool, CallError> = match expected_empty_reply(plan.source.terminal) {
+        .Some(err) => .Err(err),
+        .None => .Ok(true),
+    }
+    ChunkTrace { reads: count + 1u64, cancels: 0u64, count, outcome }
+}
+
+@derive(Copy, Eq)
+enum ChunkFault { None, ShortRead, IgnoreStop, LoseCancel, MaskError }
+
+@budget(max_heap_allocs: 0)
+fn run_chunks(plan: ChunkPlan, fault: ChunkFault = .None) -> ChunkTrace {
+    let reads = 0u64
+    let count = 0u64
+    let cancels = 0u64
+    let bytes = 0u64
+    let outcome = try consume_chunks({ mut out =>
+        let index = reads
+        reads += 1u64
+        if index >= plan.source.chunks.len() { return plan.source.terminal }
+        let chunk = plan.source.chunks[index]
+        for i in 0u64..chunk.len() { out[i] = chunk[i] }
+        chunk.len().to_i32() - (if fault == .ShortRead { 1 } else { 0 })
+    }, { =>
+        if fault != .LoseCancel { cancels += 1u64 }
+        if plan.cancel_error { return .Err(.Failed) }
+        .Ok(())
+    }, { data =>
+        if count >= plan.source.chunks.len() || !std.bytes.eq(data, plan.source.chunks[count].view_of()) { fail CallError.BadWire }
+        count += 1u64
+        bytes += data.len
+        if bytes <= plan.source.limit || fault == .IgnoreStop { return true }
+        if plan.callback_error && fault != .MaskError { fail CallError.BadWire }
+        false
+    })
+    ChunkTrace { reads, cancels, count, outcome }
+}
+
+test "chunk callbacks deliver the exact bytes once and cancel only on early exit" (seed: u64) {
+    verify.compare<ChunkPlan, ChunkTrace>(
+        .{ name: "read_chunks", seed: seed ^ 985u64, trials: 128 },
+        draw_chunk_plan, { plan => run_chunks(plan) }, expected_chunks,
+    )
+}
+
+test "chunk callback checks detect short reads, extra pulls, missing cancellation and masked errors" {
+    let faults: Vec<(str, ChunkFault)> = [
+        ("short_read", .ShortRead), ("ignore_stop", .IgnoreStop),
+        ("lose_cancel", .LoseCancel), ("mask_error", .MaskError),
+    ]
+    for (name, fault) in faults {
+        let verdict = verify.check_compare<ChunkPlan, ChunkTrace>(
+            .{ name: name.clone(), seed: 985, trials: 128 },
+            draw_chunk_plan, { plan => run_chunks(plan, fault) }, expected_chunks,
+        )
+        verify.breaks(name, verdict, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
 fn expected_collection(plan: CollectPlan) -> CollectTrace {
     let events: Vec<CollectEvent> = []
     let bytes: Vec<u8> = []

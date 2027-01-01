@@ -12,7 +12,7 @@ import { createPagesFunction } from '../../../js/worker.ts'
 import { PIPELINE_MAX_BYTES } from '../../../js/analytics.ts'
 import { upgradeWebSocket } from '../../../js/websocket.ts'
 import { rewriteHtml } from '../../../js/html.ts'
-import { Invocation, json } from '../../../js/invocation.ts'
+import { Invocation, json, Streams } from '../../../js/invocation.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 afterEach(reset)
@@ -32,6 +32,44 @@ const readEvents = (body: ReadableStream<Uint8Array>) =>
 
 const readEventLog = (body: ReadableStream<Uint8Array> | string) =>
   worker.fetch(new Request('https://app/event-log', { method: 'POST', body }), {})
+
+it.each([
+  { format: 'NDJSON', prefix: '{"name":"end","sequence":1}\n', read: readEventLog },
+  { format: 'SSE', prefix: 'data: [DONE]\n\n', read: readEvents },
+])('stops $format before copying the remaining megabyte into Wasm', async ({ prefix, read }) => {
+  const bytes = new Uint8Array(1024 * 1024)
+  bytes.set(new TextEncoder().encode(prefix))
+  const cancel = vi.fn<() => void>()
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(bytes)
+    },
+    cancel,
+  })
+  const dispatch = vi.spyOn(Streams.prototype, 'run')
+  try {
+    const response = await read(body)
+    expect(response.status).toBe(200)
+    const reads = dispatch.mock.calls.filter(([op]) => op.startsWith('stream.read'))
+    expect(reads).toEqual([['stream.readInto', expect.any(Number), 8192]])
+    expect(await dispatch.mock.results[0].value).toHaveLength(8192)
+    expect(cancel).toHaveBeenCalledOnce()
+  } finally {
+    dispatch.mockRestore()
+  }
+})
+
+it('retains UTF-8 sequences and stream offsets across the reusable buffer boundary', async () => {
+  const jsonPrefix = ' '.repeat(8182) + '{"name":"茶","sequence":1}\n'
+  const response = await readEventLog(jsonPrefix + '{"name":false,"sequence":2}')
+  expect(response.status).toBe(422)
+  expect(await response.text()).toBe(`schema at ${new TextEncoder().encode(jsonPrefix).length + 8}`)
+  const sse = ':' + ' '.repeat(8183) + '\ndata: 茶\n\n'
+  const { body } = new Response(sse)
+  if (!body) throw new TypeError('Missing SSE body')
+  const event = await readEvents(body)
+  expect(await event.json()).toEqual(['message::茶'])
+})
 
 it('propagates the incoming abort through Blood to the subrequest and skips a canceled request', async () => {
   const client = new AbortController()

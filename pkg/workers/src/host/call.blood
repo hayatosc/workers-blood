@@ -204,11 +204,52 @@ pub fn BodyStream.read(stream: BodyStream) -> Vec<u8> needs { Host } fails { Cal
     call("stream.read", std.json.encode(stream), [])?
 }
 
+fn read_stream_into(args: str, mut out: [u8]) -> i32 needs { Host } {
+    Host.call("stream.readInto", args, [], mut out)
+}
+
 pub fn BodyStream.read_into(stream: BodyStream, mut out: [u8]) -> u64 needs { Host } fails { CallError }
     ensures { n => n <= out.len } {
     if out.len == 0u64 { return 0u64 }
-    let rc = Host.call("stream.readInto", std.json.encode(stream), [], mut out)
+    let rc = read_stream_into(std.json.encode(stream), mut out)
     inline_size(rc, out.len)?
+}
+
+fn cancel_failed_chunk(cancel: () -> Result<(), CallError> from { cancel }) {
+    let _ = cancel()
+}
+
+fn consume_chunks(
+    read: |mut [u8]| -> i32 from { read },
+    cancel: () -> Result<(), CallError> from { cancel },
+    on_chunk: |[u8]| -> bool from { on_chunk } fails E,
+) -> bool fails { CallError, E } {
+    let buffer: [u8; 8192] = [0u8; 8192]
+    loop {
+        let rc = read(mut buffer)
+        let count = inline_size(rc, buffer.len())?
+        if count == 0u64 { return true }
+        let more = {
+            errdefer cancel_failed_chunk(cancel)
+            on_chunk(buffer[0..count])?
+        }
+        if !more {
+            if cancel() is .Err(err) { fail err }
+            return false
+        }
+    }
+}
+
+pub fn BodyStream.read_chunks(
+    stream: BodyStream,
+    on_chunk: |[u8]| -> bool from { on_chunk } fails E,
+) -> bool needs { Host } fails { CallError, E } {
+    let args = std.json.encode(stream)
+    consume_chunks(
+        { mut out => read_stream_into(args, mut out) },
+        { => try call_empty("stream.cancel", args) },
+        on_chunk,
+    )?
 }
 
 @derive(Copy)
@@ -410,18 +451,9 @@ pub fn BodyStream.read_json_values<T: std.Json + std.Storable>(
     on_value: (move T) -> bool from { on_value }
 ) -> bool needs { Host } fails { CallError, JsonFrameError, std.json.Bad } {
     let framer = std.json.Framer.with_options(.{ max_value_bytes: .Some(max_value_bytes) })
-    loop {
-        let chunk = stream.read()?
-        let more = feed_json_values<T>(mut framer, chunk.view_of(), on_value) catch { err => {
-            stream.cancel() catch { _ => fail err }
-            fail err
-        } }
-        if !more {
-            stream.cancel()?
-            return false
-        }
-        if chunk.is_empty() { return true }
-    }
+    let complete = stream.read_chunks() { chunk => feed_json_values<T>(mut framer, chunk, on_value)? }?
+    if !complete { return false }
+    feed_json_values<T>(mut framer, [], on_value)?
 }
 
 pub fn BodyStream.cancel(stream: BodyStream) needs { Host } fails { CallError } {

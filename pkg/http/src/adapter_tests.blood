@@ -507,24 +507,25 @@ test "event consumption is independent of every byte split and stops before read
     let next = http.SseEvent { id: "8", data: "後" }
     for cut in 1u64..bytes.len() {
         for stop in [false, true] {
-            let reads = 0u64
+            let parser = http.SseParser.new()
+            let at = 0u64
             let seen: Vec<http.SseEvent> = []
-            let complete = consume_sse({ =>
-                reads += 1u64
-                if reads == 1u64 { return .Ok(bytes[0..cut].to_vec()) }
-                if reads == 2u64 { return .Ok(bytes[cut..bytes.len()].to_vec()) }
-                .Ok([])
-            }, { event =>
-                seen.push(event.clone())
-                !stop
-            })?
+            let complete = true
+            for end in [cut, bytes.len()] {
+                complete = feed_sse(mut parser, bytes[at..end]) { event =>
+                    seen.push(event.clone())
+                    !stop
+                }?
+                at = end
+                if !complete { break }
+            }
             assert complete == !stop
             if stop {
                 assert seen == [delta.clone()]
-                assert reads == (if cut < first.len() { 2u64 } else { 1u64 })
+                assert at == (if cut < first.len() { bytes.len() } else { cut })
             } else {
                 assert seen == [delta.clone(), next.clone()]
-                assert reads == 3u64
+                assert at == bytes.len()
             }
         }
     }
