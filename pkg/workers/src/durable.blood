@@ -41,9 +41,12 @@ pub enum DurableListStart {
     After(str)
 }
 
+pub const DURABLE_LIST_MAX_LIMIT: u32 = 2147483647u32
+pub type DurableListLimit = u32 where self >= 1u32 && self <= DURABLE_LIST_MAX_LIMIT
+
 @derive(Eq, Show)
 pub struct DurableListOptions {
-    pub limit: std.NonZeroU32
+    pub limit: DurableListLimit
     pub prefix: str = ""
     pub start: DurableListStart = .Unbounded
     pub end: Option<str> = .None

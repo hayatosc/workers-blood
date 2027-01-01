@@ -90,6 +90,14 @@ declare module 'cloudflare:workers' {
       setAlarm(time: number | Date): Promise<void>
       deleteAlarm(): Promise<void>
       readonly kv: {
+        list(options?: {
+          prefix?: string
+          start?: string
+          startAfter?: string
+          end?: string
+          reverse?: boolean
+          limit?: number
+        }): Iterable<[string, unknown]>
         get(key: string): unknown
         put(key: string, value: unknown): void
         delete(key: string): boolean

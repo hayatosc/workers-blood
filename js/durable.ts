@@ -94,6 +94,8 @@ export interface DurableSqlLike {
   }
 }
 
+export const DURABLE_LIST_MAX_LIMIT = 2 ** 31 - 1
+
 interface DurableListOptions {
   prefix: string
   start?: string
@@ -200,7 +202,7 @@ function listKeys(
     typeof limit !== 'number' ||
     !Number.isInteger(limit) ||
     limit < 1 ||
-    limit > 0xffff_ffff ||
+    limit > DURABLE_LIST_MAX_LIMIT ||
     (start !== undefined && typeof start !== 'string') ||
     (startAfter !== undefined && typeof startAfter !== 'string') ||
     (end !== undefined && typeof end !== 'string') ||

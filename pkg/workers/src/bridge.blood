@@ -607,6 +607,7 @@ function idText(id) {
     throw new TypeError("Invalid Durable Object ID");
   return text;
 }
+var DURABLE_LIST_MAX_LIMIT = 2 ** 31 - 1;
 function encodeDurableAlarm(info) {
   if (info === undefined)
     return json(null);
@@ -666,7 +667,7 @@ function listKeys(kv, args, body) {
   if (!kv.list)
     throw new MissingBinding("No Durable Object key listing");
   const { prefix, start, start_after: startAfter, end, reverse, limit } = args;
-  if (body.length || typeof prefix !== "string" || typeof reverse !== "boolean" || typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 4294967295 || start !== undefined && typeof start !== "string" || startAfter !== undefined && typeof startAfter !== "string" || end !== undefined && typeof end !== "string" || start !== undefined && startAfter !== undefined)
+  if (body.length || typeof prefix !== "string" || typeof reverse !== "boolean" || typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > DURABLE_LIST_MAX_LIMIT || start !== undefined && typeof start !== "string" || startAfter !== undefined && typeof startAfter !== "string" || end !== undefined && typeof end !== "string" || start !== undefined && startAfter !== undefined)
     throw new TypeError("Invalid Durable Object key range");
   const keys = [];
   const entries = kv.list({

@@ -105,6 +105,8 @@ describe('queue-fetch Worker on real workerd (Vitest)', () => {
             invocation,
           )
         expect(await list({})).toEqual(json(keys))
+        expect(await list({ limit: 2 ** 31 - 1 })).toEqual(json(keys))
+        expect(() => [...state.storage.kv.list({ limit: 2 ** 31 })]).toThrow(TypeError)
         expect(await list({ start: 'a', end: 'a/' })).toEqual(json(['a', 'a\0b']))
         expect(await list({ start_after: 'a', end: 'a/' })).toEqual(json(['a\0b']))
         expect(

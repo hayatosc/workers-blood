@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import { decodeResponse, encodeRequest } from './abi.ts'
-import { encodeDurableAlarm, runDurableCall } from './durable.ts'
+import { DURABLE_LIST_MAX_LIMIT, encodeDurableAlarm, runDurableCall } from './durable.ts'
 import { runFetchCall } from './fetch.ts'
 import { Invocation, json, MissingBinding } from './invocation.ts'
 import { RpcStub } from './rpc.ts'
@@ -312,6 +312,14 @@ function storageFixture() {
 }
 
 describe('SQLite-backed Durable Object storage', () => {
+  it('keeps the positive signed list limit in sync with Blood', () => {
+    const lines = readFileSync(
+      new URL('../pkg/workers/src/durable.blood', import.meta.url),
+      'utf8',
+    ).split('\n')
+    expect(lines).toContain(`pub const DURABLE_LIST_MAX_LIMIT: u32 = ${DURABLE_LIST_MAX_LIMIT}u32`)
+  })
+
   it('iterates a bounded key range without serializing the values', async () => {
     const { call, values, list, trace } = storageFixture()
     const opts = { prefix: 'a/', start_after: 'a/0', end: 'b', limit: 2, reverse: true }
@@ -345,6 +353,7 @@ describe('SQLite-backed Durable Object storage', () => {
         { reverse: 0 },
         { limit: 0 },
         { limit: 1.1 },
+        { limit: 2 ** 31 },
         { limit: 2 ** 32 },
       ].map(async (invalid) =>
         expect(call('listKeys', { ...opts, ...invalid })).rejects.toThrow(
