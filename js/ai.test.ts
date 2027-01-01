@@ -33,6 +33,34 @@ describe('Workers AI document conversion', () => {
     return { convert, toMarkdown }
   }
 
+  it.each([-1, 1.5, 3, 5, Number.MAX_SAFE_INTEGER + 1])(
+    'rejects an inconsistent document length %s before starting a conversion',
+    async (size) => {
+      const toMarkdown = vi.fn<() => Promise<unknown>>()
+      const ctx = new Invocation({ MODEL: { toMarkdown } })
+      const documents = [{ name, mime_type: media, size }]
+      await expect(
+        runAiCall('ai.toMarkdownBatch', { binding: 'MODEL', documents }, new Uint8Array(4), ctx),
+      ).rejects.toThrow(TypeError)
+      expect(toMarkdown).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([
+    { response: [result] },
+    { response: [result, result, result] },
+    { response: [{ ...result, name: 'other' }, result] },
+    { response: [result, { ...result, name: 'other', data: false }] },
+  ])('rejects a missing, extra, reordered or malformed batch result %j', async ({ response }) => {
+    const toMarkdown = vi.fn<() => Promise<unknown>>().mockResolvedValue(response)
+    const ctx = new Invocation({ MODEL: { toMarkdown } })
+    const documents = [name, 'other'].map((file) => ({ name: file, mime_type: media, size: 2 }))
+    await expect(
+      runAiCall('ai.toMarkdownBatch', { binding: 'MODEL', documents }, new Uint8Array(4), ctx),
+    ).rejects.toThrow(TypeError)
+    expect(toMarkdown).toHaveBeenCalledOnce()
+  })
+
   it('sends exactly the document byte range and omits default options', async () => {
     const { convert, toMarkdown } = fixture()
     toMarkdown.mockResolvedValue(result)

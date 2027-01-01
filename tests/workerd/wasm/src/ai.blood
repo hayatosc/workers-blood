@@ -8,6 +8,17 @@ fn convert_file(req: workers.Request) -> workers.Response needs { workers.host.H
     let document = workers.host.AiDocument {
         name: "文書.pdf", mime_type: "application/pdf", data: req.body.clone(),
     }
+    if req.query_param("batch").is_some() {
+        let documents: Vec<workers.host.AiDocument> = if req.body.is_empty() { [] } else {
+            [
+                document,
+                workers.host.AiDocument { name: "文書.pdf", data: [] },
+                workers.host.AiDocument { name: "cover.html", mime_type: "text/html", data: std.bytes.of_str("<h1>茶</h1>") },
+            ]
+        }
+        let results = ai.to_markdown_batch(documents.view_of())?
+        return workers.Response.json(workers.status_ok(), results)
+    }
     let options = workers.host.AiConversionOptions { format: .Some(.Text), pdf_metadata: .Some(false) }
     match ai.to_markdown(document, options)? {
         .Text { data, tokens, .. } => workers.Response.ok_text(data).with_header("x-tokens", "$tokens"),

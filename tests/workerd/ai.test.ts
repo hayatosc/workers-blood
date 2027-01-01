@@ -39,6 +39,42 @@ describe('Workers AI with a local binding on workerd', () => {
     expect(toMarkdown).toHaveBeenCalledTimes(3)
   })
 
+  it('keeps mixed conversion outcomes in order across repeated names and empty files', async () => {
+    const url = 'https://app/ai/convert?batch'
+    const pdf = { name: '文書.pdf', mimeType: 'application/pdf' }
+    const files = [
+      { ...pdf, id: '0', format: 'markdown', tokens: 1024, data: '茶'.repeat(2048) },
+      { ...pdf, id: '1', format: 'error', error: 'empty file' },
+      {
+        id: '2',
+        name: 'cover.html',
+        mimeType: 'text/html',
+        format: 'markdown',
+        tokens: 2,
+        data: '# 茶',
+      },
+    ]
+    const toMarkdown = vi
+      .fn<(docs: { name: string; blob: Blob }[]) => Promise<unknown>>()
+      .mockResolvedValue(files)
+    const bytes = Uint8Array.of(0, 254, 1)
+    const response = await worker.fetch(new Request(url, { method: 'POST', body: bytes }), {
+      TEST_AI: { toMarkdown },
+    })
+    expect(await response.json()).toEqual(
+      files.map(({ mimeType, ...rest }) => ({ ...rest, mime_type: mimeType })),
+    )
+    expect(toMarkdown).toHaveBeenCalledOnce()
+    const [docs] = toMarkdown.mock.calls[0]
+    expect(docs.map(({ name }) => name)).toEqual(files.map(({ name }) => name))
+    expect(docs.map(({ blob }) => blob.type)).toEqual(['application/pdf', '', 'text/html'])
+    expect(new Uint8Array(await docs[0].blob.arrayBuffer())).toEqual(bytes)
+    expect(docs[1].blob.size).toBe(0)
+    expect(await docs[2].blob.text()).toBe('<h1>茶</h1>')
+    const empty = await worker.fetch(new Request(url, { method: 'POST' }), {})
+    expect(await empty.json()).toEqual([])
+  })
+
   it('lists the supported formats supplied by the conversion binding', async () => {
     const formats = [{ extension: 'html', mimeType: 'text/html' }]
     const result = await worker.fetch(new Request('https://app/ai/convert'), {

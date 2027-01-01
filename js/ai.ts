@@ -89,7 +89,7 @@ function markdownOptions(value: unknown = {}) {
 interface MarkdownBinding {
   toMarkdown(): { supported(): Promise<unknown> }
   toMarkdown(
-    file: { name: string; blob: Blob },
+    file: ReturnType<typeof markdownFile> | ReturnType<typeof markdownFile>[],
     options?: ReturnType<typeof markdownOptions>,
   ): Promise<unknown>
 }
@@ -128,6 +128,28 @@ function markdownFile(name: unknown, mimeType: unknown, data: Uint8Array) {
   return { name, blob: new Blob([bytes], { type: mimeType }) }
 }
 
+function markdownBatch(documents: unknown, body: Uint8Array) {
+  if (!Array.isArray(documents) || !documents.length)
+    throw new TypeError('Invalid conversion batch')
+  let offset = 0
+  const files = Array.from(documents, (doc: unknown) => {
+    if (!isRecord(doc)) throw new TypeError('Invalid conversion document')
+    const { size } = doc
+    if (
+      typeof size !== 'number' ||
+      !Number.isSafeInteger(size) ||
+      size < 0 ||
+      size > body.length - offset
+    )
+      throw new TypeError('Invalid document size')
+    const data = body.subarray(offset, offset + size)
+    offset += size
+    return markdownFile(doc.name, doc.mime_type, data)
+  })
+  if (offset !== body.length) throw new TypeError('Trailing document bytes')
+  return files
+}
+
 async function convertDocument(
   op: string,
   args: Record<string, unknown>,
@@ -138,9 +160,17 @@ async function convertDocument(
   if (!isMarkdownBinding(ai)) throw new TypeError('Invalid Markdown binding')
   if (op === 'ai.markdownFormats') return encodePlainJson(await ai.toMarkdown().supported())
   const options = markdownOptions(args.options)
-  const file = markdownFile(args.name, args.mime_type, body)
-  const result = options ? await ai.toMarkdown(file, options) : await ai.toMarkdown(file)
-  return json(conversionResult(plainJson(result), file.name))
+  const input =
+    op === 'ai.toMarkdownBatch'
+      ? markdownBatch(args.documents, body)
+      : markdownFile(args.name, args.mime_type, body)
+  const result = plainJson(
+    options ? await ai.toMarkdown(input, options) : await ai.toMarkdown(input),
+  )
+  if (!Array.isArray(input)) return json(conversionResult(result, input.name))
+  if (!Array.isArray(result) || input.length !== result.length)
+    throw new TypeError('Invalid conversion result count')
+  return json(result.map((value, index) => conversionResult(value, input[index].name)))
 }
 
 export async function runAiCall(
@@ -149,7 +179,7 @@ export async function runAiCall(
   body: Uint8Array,
   ctx: Invocation,
 ): Promise<Uint8Array> {
-  if (op === 'ai.toMarkdown' || op === 'ai.markdownFormats')
+  if (op === 'ai.toMarkdown' || op === 'ai.toMarkdownBatch' || op === 'ai.markdownFormats')
     return convertDocument(op, args, body, ctx)
   if (op !== 'ai.run' && op !== 'ai.stream' && op !== 'ai.binary' && op !== 'ai.raw') {
     throw new TypeError(`Unknown AI operation: ${op}`)

@@ -1,5 +1,59 @@
 namespace workers.host
 
+@derive(Eq, Show)
+struct DocumentSample {
+    name: str
+    mime: str
+    bytes: Vec<u8>
+}
+
+fn draw_documents(mut t: std.Tape) -> Vec<DocumentSample> {
+    t.vec<DocumentSample>(12) { mut tape =>
+        let name = if tape.bool() { "report" } else { "doc-${tape.utf8(32)}" }
+        let mime = match tape.pick(3) { 0 => "text/html", 1 => "application/pdf", _ => "" }
+        let bytes = if tape.pick(4) == 0 { [] } else { tape.bytes(160) }
+        DocumentSample { name, mime, bytes }
+    }
+}
+
+fn unpack_documents(samples: Vec<DocumentSample>, reset_offset: bool) -> Option<Vec<DocumentSample>> {
+    let docs: Vec<AiDocument> = []
+    for s in samples {
+        docs.push(AiDocument { name: s.name.clone(), mime_type: s.mime.clone(), data: s.bytes.clone() })
+    }
+    let options = AiConversionOptions { format: .Some(.Text), pdf_metadata: .Some(false) }
+    let (batch, bytes) = pack_documents(Ai { binding: "AI" }, docs.view_of(), options)
+    let .Ok(wire) = (try std.json.decode<AiDocumentBatch>(std.json.encode(batch))) else { return .None }
+    if wire.binding != "AI" || wire.options != options { return .None }
+    let files: Vec<DocumentSample> = []
+    let offset = 0u64
+    for info in wire.documents {
+        if info.size > bytes.len() - offset { return .None }
+        let start = if reset_offset { 0u64 } else { offset }
+        files.push(DocumentSample {
+            name: info.name.clone(), mime: info.mime_type.clone(), bytes: bytes.slice(start, start + info.size),
+        })
+        offset += info.size
+    }
+    if offset != bytes.len() { return .None }
+    .Some(files)
+}
+
+test "AI conversion batches preserve ordered file boundaries, names and types" (seed: u64) {
+    verify.compare<Vec<DocumentSample>, Option<Vec<DocumentSample>>>(
+        .{ name: "conversion_frames", seed: seed ^ 675u64, trials: 96 },
+        draw_documents, { files => unpack_documents(files, false) }, { files => .Some(files.clone()) },
+    )
+}
+
+test "AI conversion batches detect reading every file from the start of the payload" {
+    let reset = verify.check_compare<Vec<DocumentSample>, Option<Vec<DocumentSample>>>(
+        .{ name: "conversion_offset", seed: 675u64, trials: 64 },
+        draw_documents, { files => unpack_documents(files, true) }, { files => .Some(files.clone()) },
+    )
+    verify.breaks("reset_file_offset", reset, kind: .Some(.DiffDiverge)).assert_caught()
+}
+
 test "AI conversion options omit defaults and preserve explicit format, language and false" {
     assert std.json.encode(AiConversionOptions {}) == "{}"
     let options = AiConversionOptions { format: .Some(.Text), pdf_metadata: .Some(false), image_language: .Some(.Fr) }

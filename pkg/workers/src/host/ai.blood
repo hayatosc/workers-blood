@@ -122,3 +122,40 @@ pub fn Ai.to_markdown(ai: Ai, document: AiDocument, options: AiConversionOptions
     }
     call_json_bytes<AiConversion>("ai.toMarkdown", std.json.encode(args), document.data.view_of())?
 }
+
+@derive(std.Json)
+struct AiDocumentInfo {
+    name: str
+    mime_type: str
+    size: u64
+}
+
+@derive(std.Json)
+struct AiDocumentBatch {
+    binding: str
+    documents: Vec<AiDocumentInfo>
+    options: AiConversionOptions
+}
+
+fn pack_documents(ai: Ai, documents: [AiDocument], options: AiConversionOptions) -> (AiDocumentBatch, Vec<u8>) {
+    let infos = Vec.with_capacity<AiDocumentInfo>(documents.len())
+    let size = 0u64
+    for doc in documents {
+        infos.push(AiDocumentInfo { name: doc.name.clone(), mime_type: doc.mime_type.clone(), size: doc.data.len() })
+        size += doc.data.len()
+    }
+    let bytes = std.bytes.Bytes.new()
+    bytes.reserve(size)
+    for doc in documents { bytes.push_bytes(doc.data.view_of()) }
+    let batch = AiDocumentBatch { binding: ai.binding.clone(), documents: infos, options: options.clone() }
+    (batch, std.bytes.Bytes.into_vec(move bytes))
+}
+
+pub fn Ai.to_markdown_batch(ai: Ai, documents: [AiDocument], options: AiConversionOptions = AiConversionOptions {}) -> Vec<AiConversion> needs { Host } fails { CallError }
+    ensures { results => results.len() == documents.len() } {
+    if documents.is_empty() { return [] }
+    let (batch, bytes) = pack_documents(ai, documents, options)
+    let results = call_json<Vec<AiConversion>>("ai.toMarkdownBatch", std.json.encode(batch), bytes)?
+    if results.len() != documents.len() { fail .BadWire }
+    results
+}
