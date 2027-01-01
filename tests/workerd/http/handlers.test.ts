@@ -881,6 +881,20 @@ describe('Workflows through Blood on workerd', () => {
 })
 
 describe('Inbound sockets through Blood on workerd', () => {
+  it.each(['?h2', '?h2&large'])(
+    'runs an HTTP/2 client and server across a service binding %s',
+    async (query) => {
+      const response = await worker.fetch(new Request(`https://app/service-socket${query}`), {
+        ECHO_TCP: exports.default,
+      })
+      expect(response.status).toBe(200)
+      expect(response.headers.get('x-hints')).toBe('0')
+      const streams: unknown = await response.json()
+      expect(streams).toHaveLength(2)
+      expect(streams).toEqual(expect.arrayContaining([1, 3]))
+    },
+  )
+
   it('connects two Blood handlers through a TCP binding and the loopback export', async () => {
     const path = 'https://app/service-socket'
     const exchange = (query = '') =>

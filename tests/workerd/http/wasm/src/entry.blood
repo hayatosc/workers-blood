@@ -218,11 +218,21 @@ struct MetricCount {
     requests: u64
 }
 
-fn service_socket(req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError } {
+fn service_socket(req: workers.Request) -> workers.Response needs { workers.host.Host, workers.Env } fails { workers.host.CallError } {
+    if req.query_param("outbound").is_some() {
+        let .Some(address) = workers.Env.get("H2_ADDRESS") else { fail .MissingBinding }
+        let socket = workers.host.Socket.connect(address, workers.SocketOptions.default())?
+        return http_fixture.h2_client(socket, 196608u64)?
+    }
     let service = if req.query_param("loopback").is_some() {
         workers.host.RpcService.loopback("default")?
     } else {
         workers.host.RpcService.open("ECHO_TCP")?
+    }
+    if req.query_param("h2").is_some() {
+        let socket = service.connect("h2.example:9000", workers.SocketOptions { secure_transport: .Off, allow_half_open: true })?
+        let size = if req.query_param("large").is_some() { 98304u64 } else { 32u64 }
+        return http_fixture.h2_client(socket, size)?
     }
     let socket = service.connect("echo.example:9000", workers.SocketOptions { secure_transport: .Off, allow_half_open: true })?
     let _ = socket.write(std.bytes.of_str("hello 茶"))?

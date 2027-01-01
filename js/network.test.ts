@@ -3,7 +3,7 @@ import { createSocket } from 'node:dgram'
 import { once } from 'node:events'
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer as httpServer } from 'node:http'
-import { connect as connectH2 } from 'node:http2'
+import { connect as connectH2, createServer as h2Server } from 'node:http2'
 import { createServer, type Server, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -74,6 +74,16 @@ beforeAll(async () => {
   }
   const secureContext = createSecureContext(credentials)
   const plain = await listen(createServer({ allowHalfOpen: true }, echo))
+  const h2 = await listen(
+    h2Server((request, response) => {
+      const chunks: Buffer[] = []
+      request.on('data', (chunk: Buffer) => chunks.push(chunk))
+      request.on('end', () => {
+        response.writeEarlyHints({ link: '</echo>; rel=preload' })
+        response.end(Buffer.concat(chunks))
+      })
+    }),
+  )
   const database = await listen(
     createServer((socket) => {
       databaseConnections++
@@ -122,6 +132,7 @@ const config :Workerd.Config = (
       bindings = [(name = "ECHO_ADDRESS", text = "${plain}"), (name = "TLS_ADDRESS", text = "${tls}"),
         (name = "STARTTLS_ADDRESS", text = "${upgrade}"), (name = "REDIRECT_URL", text = "http://${redirect}/start"),
         (name = "UPLOAD_URL", text = "http://${redirect}/upload"),
+        (name = "H2_ADDRESS", text = "${h2}"),
         (name = "HYPERDRIVE", hyperdrive = (designator = "database", database = "tasks",
           user = "demo", password = "test-value", scheme = "postgres"))]
     )),
@@ -169,6 +180,15 @@ afterAll(async () => {
 })
 
 describe('generated bridge on local workerd', () => {
+  it('handles interim HEADERS and window updates on outbound HTTP/2 over a Workers socket', async () => {
+    const result = await fetch(`${base}/service-socket?outbound`)
+    expect(result.status).toBe(200)
+    expect(result.headers.get('x-hints')).toBe('2')
+    const streams: unknown = await result.json()
+    expect(streams).toHaveLength(2)
+    expect(streams).toEqual(expect.arrayContaining([1, 3]))
+  })
+
   it('multiplexes HTTP/2 streams with trailers across flow control windows on TCP ingress', async () => {
     const session = connectH2(`http://127.0.0.1:${h2Port}`)
     try {

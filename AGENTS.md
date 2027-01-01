@@ -6,7 +6,7 @@
 
 - `pkg/workers` (`workers`): Core HTTP and binding services, including `KvNamespace`, `Cache`, `R2`, `DurableStorage`, `DurableBatch`, `DurableAlarm`, `Fetcher`, `ExecutionContext`, `Queue` and their native test layers. `pkg/workers/src/host` (`workers.host`) contains JSPI layers, streaming and event dispatch, Pages Functions, Email Workers, sockets, WebSockets, Durable Objects, service RPC, Workflows, Images, Workers AI, Vectorize, Basin Pipelines and Analytics.
 - `pkg/d1` (`workers.d1`): Opt-in `sql.Db` adapters sharing `WKD1`. D1 uses `Live` or `SessionLive` with atomic prepared batches and session bookmarks. SQLite-backed Durable Objects use `DurableLive` with synchronous transactions.
-- `pkg/http` (`workers.http`): Opt-in adapter for Blood's official `pkg/http` (`http.App`, `@derive(http.Api)`, server-sent events and buffered HTTP/2 on inbound TCP sockets).
+- `pkg/http` (`workers.http`): Opt-in adapter for Blood's official `pkg/http` (`http.App`, `@derive(http.Api)`, server-sent events and buffered HTTP/2 on Workers TCP sockets).
 - `js/`: Zero-dependency ESM JSPI bridge. `worker.ts` dispatches Wasm exports and host operations, `invocation.ts` owns per-invocation handles, and binding-specific modules implement the calls. Tests live next to the modules.
 - `examples/`: Five examples (`hello-kv`, `http-api`, `d1-todos`, `queue-fetch`, `r2-objects`), each with a Blood package, a `wasm/` cdylib entry and a `workerd` usage test.
 - `tests/integration/`: Regression tests for the applications exercise their public interfaces outside the examples.
