@@ -55,6 +55,7 @@ import {
   hibernatingWebSocket,
   broadcastWebSockets,
   forwardWebSocket,
+  WebSocketClients,
   WebSocketConnection,
   webSocketMessageFrame,
   webSocketCloseFrame,
@@ -279,6 +280,7 @@ function requireExports(getExports: () => BloodWasmExports | null): BloodWasmExp
 function createImports(
   wasmModule: WebAssembly.Module,
   invocation: Invocation,
+  clients: WebSocketClients,
   ctx: ExecutionContextLike | undefined,
   background: boolean,
   producer: WritableStreamDefaultWriter<Uint8Array> | undefined,
@@ -332,6 +334,7 @@ function createImports(
       case 'hyperdrive':
         return (invocation.sockets ??= new Sockets()).hyperdrive(op, args, env)
       case 'websocket':
+        if (op.startsWith('websocket.client.')) return clients.run(op, args, body, invocation)
         if (op === 'websocket.broadcastText' || op === 'websocket.broadcastBinary')
           return broadcastWebSockets(
             invocation.durable,
@@ -765,9 +768,11 @@ async function runWithBytes(
   let instanceExports: BloodWasmExports | null = null
   let capturedResponse: Uint8Array | null = null
   let capturedQueueResult: Uint8Array | null = null
+  const clients = new WebSocketClients()
   const imports = createImports(
     wasmModule,
     invocation,
+    clients,
     ctx,
     exportName === 'wb_handle_task' ||
       exportName === 'wb_handle_rpc' ||
@@ -810,6 +815,7 @@ async function runWithBytes(
   } catch (err) {
     throw formatTrap(instanceExports, err)
   } finally {
+    clients.dispose()
     try {
       instanceExports.blood_free(ptr, allocSize)
     } catch {

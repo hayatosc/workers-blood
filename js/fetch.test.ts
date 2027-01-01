@@ -10,8 +10,155 @@ import { describe, expect, it, vi } from 'vitest'
 import { decodeRequest, decodeResponse, encodeRequest } from './abi.ts'
 import { runFetchCall } from './fetch.ts'
 import { binding, Invocation, json, MissingBinding, Streams } from './invocation.ts'
+import { WebSocketClients } from './websocket.ts'
 
 const empty = new Uint8Array()
+
+class TestPeer extends EventTarget {
+  binaryType = 'blob'
+  readyState: number = WebSocket.OPEN
+  accept = vi.fn<() => void>()
+  send = vi.fn<WebSocket['send']>()
+  close = vi.fn<WebSocket['close']>(() => {
+    this.readyState = WebSocket.CLOSING
+  })
+
+  message(data: unknown) {
+    this.dispatchEvent(new MessageEvent('message', { data }))
+  }
+
+  response(protocol?: string) {
+    const response = new Response(null)
+    if (protocol !== undefined) response.headers.set('sec-websocket-protocol', protocol)
+    Object.defineProperties(response, { status: { value: 101 }, webSocket: { value: this } })
+    return response
+  }
+}
+
+function websocketClient() {
+  const clients = new WebSocketClients()
+  const ctx = new Invocation({})
+  const peer = new TestPeer()
+  const fetch = vi
+    .fn<(request: Request) => Promise<Response>>()
+    .mockResolvedValue(peer.response('echo'))
+  const { id: target } = ctx.save({ fetch })
+  const run = (op: string, args: Record<string, unknown>, body = empty) =>
+    clients.run('websocket.client.' + op, args, body, ctx)
+  const open = async (method = 'GET') => {
+    const req = new Request('https://service/ws', {
+      method,
+      headers: { 'sec-websocket-protocol': 'jobs, echo', 'x-test': 'kept' },
+    })
+    return run('open', { target, redirect: 'manual' }, (await encodeRequest(req)).slice())
+  }
+  const receive = (timeout = 0, id = 1) => run('receive', { id, timeout_ms: timeout })
+  return { clients, peer, fetch, run, open, receive }
+}
+
+describe('outbound WebSocket clients', () => {
+  it('negotiates an offered protocol and preserves text, binary and close order', async () => {
+    const { peer, fetch, run, open, receive } = websocketClient()
+    expect(await open()).toStrictEqual(json({ id: 1, protocol: 'echo' }))
+    const [request] = fetch.mock.calls[0]
+    expect(request.redirect).toBe('manual')
+    expect(request.headers.get('upgrade')).toBe('websocket')
+    expect(request.headers.get('x-test')).toBe('kept')
+    expect(peer.binaryType).toBe('arraybuffer')
+    expect(peer.accept).toHaveBeenCalledOnce()
+    const bytes = Uint8Array.of(255, 0, 1)
+    const text = new TextEncoder().encode('雪\0')
+    await run('text', { id: 1 }, text)
+    await run('binary', { id: 1 }, bytes)
+    expect(peer.send.mock.calls).toEqual([['雪\0'], [bytes]])
+    const waiting = receive()
+    peer.message('雪\0')
+    peer.message(bytes.buffer)
+    peer.message('')
+    peer.readyState = WebSocket.CLOSED
+    peer.dispatchEvent(new CloseEvent('close', { code: 4000, reason: 'bye', wasClean: true }))
+    const info = json({ code: 4000, reason: 'bye', was_clean: true })
+    expect(await waiting).toStrictEqual(Uint8Array.of(0, ...text))
+    expect(await receive()).toStrictEqual(Uint8Array.of(1, ...bytes))
+    expect(await receive()).toStrictEqual(Uint8Array.of(0))
+    expect(await receive()).toStrictEqual(Uint8Array.of(2, ...info))
+    await expect(receive()).rejects.toThrow('closed')
+    await expect(run('text', { id: 1 })).rejects.toThrow('closed')
+    await run('close', { id: 1, code: 1000 })
+    expect(peer.close).not.toHaveBeenCalled()
+    await expect(receive()).rejects.toThrow('Unknown WebSocket')
+  })
+
+  it('times out only the current receive and never loses the next message', async () => {
+    const { clients, open, receive, peer } = websocketClient()
+    await open()
+    vi.useFakeTimers()
+    try {
+      const result = receive(30)
+      await expect(receive(1)).rejects.toThrow('Concurrent')
+      vi.advanceTimersByTime(30)
+      await expect(result).rejects.toMatchObject({ name: 'TimeoutError' })
+      peer.message('a')
+      expect(await receive()).toStrictEqual(Uint8Array.of(0, 97))
+      const waiting = receive(10)
+      peer.message('b')
+      expect(await waiting).toStrictEqual(Uint8Array.of(0, 98))
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+      clients.dispose()
+    }
+  })
+
+  it('cancels rejected upgrades and closes sockets with unoffered protocols', async () => {
+    const { peer, fetch, open, receive } = websocketClient()
+    await expect(open('POST')).rejects.toThrow('request')
+    expect(fetch).not.toHaveBeenCalled()
+    const cancel = vi.fn<() => Promise<void>>().mockRejectedValue(new Error('cleanup failed'))
+    fetch.mockResolvedValueOnce(new Response(new ReadableStream({ cancel }), { status: 403 }))
+    await expect(open()).rejects.toThrow('upgrade rejected')
+    expect(cancel).toHaveBeenCalledOnce()
+    fetch.mockResolvedValueOnce(peer.response('bad'))
+    await expect(open()).rejects.toThrow('protocol')
+    expect(peer.close).toHaveBeenCalledOnce()
+    await expect(receive()).rejects.toThrow('Unknown WebSocket')
+  })
+
+  it('isolates handles, validates timeout and close arguments and cleans up pending reads', async () => {
+    const { clients, peer, open, fetch, run, receive } = websocketClient()
+    const other = new TestPeer()
+    await open()
+    fetch.mockResolvedValueOnce(other.response())
+    expect(await open()).toStrictEqual(json({ id: 2, protocol: null }))
+    await expect(receive(-1)).rejects.toThrow('timeout')
+    await expect(receive(0x80000000)).rejects.toThrow('timeout')
+    await expect(run('close', { id: 1, code: 1006 })).rejects.toThrow('close')
+    await expect(run('close', { id: 1, code: 4000 }, new Uint8Array(124))).rejects.toThrow('close')
+    const waiting = receive(1000, 2)
+    await run('close', { id: 1, code: 4000 }, new TextEncoder().encode('done'))
+    expect(peer.close).toHaveBeenCalledExactlyOnceWith(4000, 'done')
+    expect(other.close).not.toHaveBeenCalled()
+    clients.dispose()
+    await expect(waiting).rejects.toThrow('closed')
+    clients.dispose()
+    expect(other.close).toHaveBeenCalledExactlyOnceWith(1000, '')
+  })
+
+  it('preserves queued messages before one error on backlog overflow', async () => {
+    const { open, peer, receive, clients } = websocketClient()
+    await open()
+    for (let i = 0; i < 128; i++) peer.message(new ArrayBuffer(0))
+    expect(peer.close).not.toHaveBeenCalled()
+    peer.message('overflow')
+    expect(peer.close).toHaveBeenCalledExactlyOnceWith(1013)
+    peer.message('ignored')
+    const events = await Promise.all(Array.from({ length: 128 }, () => receive()))
+    expect(events.every((event) => event.length === 1 && event[0] === 1)).toBe(true)
+    expect(await receive()).toStrictEqual(Uint8Array.of(3))
+    await expect(receive()).rejects.toThrow('closed')
+    clients.dispose()
+  })
+})
 
 describe('invocation resources', () => {
   it('reads the current secret without caching, JSON quoting or saving a JS handle', async () => {

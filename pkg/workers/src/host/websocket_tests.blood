@@ -1,5 +1,28 @@
 namespace workers.host
 
+test "WebSocket clients only send empty GET upgrades to HTTP targets" (seed: u64) {
+    verify.property(seed: seed ^ 821u64, trials: 128) { mut t =>
+        let method: workers.Method = match t.pick(5) { 0 => .Head, 1 => .Post, _ => .Get }
+        let url = match t.pick(7) {
+            0 => "wss://host/ws", 1 => "https://user@host/ws", 2 => "/ws",
+            3 => "http://host:8080/ws", _ => "https://host/ws",
+        }
+        let body: Vec<u8> = if t.bool() { [] } else { [t.pick(256).to_u8()] }
+        let protocol = t.ascii(16)
+        let req = workers.Request { method, url, path: "/ws", query: "", headers: workers.Headers.new(), body }
+        req.headers.set("sec-websocket-protocol", protocol)
+        let expected = req.method == .Get && req.body.is_empty() &&
+            (req.url == "http://host:8080/ws" || req.url == "https://host/ws")
+        let .Ok(frame) = (try websocket_request(req)) else { return !expected }
+        let .Ok(decoded) = (try workers.decode_request(frame)) else { return false }
+        expected && decoded.url == req.url && decoded.method == .Get && decoded.body.is_empty() &&
+            decoded.headers.get("sec-websocket-protocol") == req.headers.get("sec-websocket-protocol")
+    }
+    assert WebSocketWait.check(0u32).is_some()
+    assert WebSocketWait.check(2_147_483_647u32).is_some()
+    assert WebSocketWait.check(2_147_483_648u32).is_none()
+}
+
 test "WebSocket close codes exclude reserved wire values" {
     for i in 0..65536 {
         let allowed = match i {

@@ -1,5 +1,6 @@
-import { decodeWireText } from './abi.ts'
-import { json, MissingBinding } from './invocation.ts'
+import { decodeRequest, decodeWireText } from './abi.ts'
+import { fetchTarget } from './fetch.ts'
+import { cancelUnused, json, MissingBinding, type Invocation } from './invocation.ts'
 import { RpcStub } from './rpc.ts'
 import type { DurableObjectStateLike } from './worker.ts'
 
@@ -96,6 +97,203 @@ export function hibernatingWebSocket(
 function upgradeResponse(client: WebSocket, headers: Headers): Response {
   const init: ResponseInit & { webSocket: WebSocket } = { status: 101, headers, webSocket: client }
   return new Response(null, init)
+}
+
+class ClientConnection {
+  private readonly socket: WebSocket
+  private readonly listeners = new AbortController()
+  private readonly events: Uint8Array[] = []
+  private pendingBytes = 0
+  private ended = false
+  private waiting?: PromiseWithResolvers<Uint8Array>
+
+  constructor(socket: WebSocket) {
+    this.socket = socket
+  }
+
+  accept() {
+    const socket = this.socket
+    const options = { signal: this.listeners.signal }
+    socket.binaryType = 'arraybuffer'
+    socket.addEventListener(
+      'message',
+      (event: MessageEvent<unknown>) => {
+        const data = event.data
+        if (typeof data !== 'string' && !(data instanceof ArrayBuffer)) {
+          this.fail(1003)
+          return
+        }
+        const bytes = typeof data === 'string' ? encoder.encode(data) : new Uint8Array(data)
+        if (
+          this.events.length >= maxPendingMessages ||
+          this.pendingBytes + bytes.length > maxPendingBytes
+        ) {
+          this.fail(1013)
+          return
+        }
+        this.push(frame(typeof data === 'string' ? 0 : 1, bytes))
+      },
+      options,
+    )
+    socket.addEventListener(
+      'close',
+      ({ code, reason, wasClean }) => {
+        this.finish(webSocketCloseFrame(socket, code, reason, wasClean))
+      },
+      options,
+    )
+    socket.addEventListener('error', () => this.fail(1011), options)
+    socket.accept()
+  }
+
+  private push(bytes: Uint8Array) {
+    if (this.waiting) {
+      const waiter = this.waiting
+      this.waiting = undefined
+      waiter.resolve(bytes)
+    } else {
+      this.events.push(bytes)
+      this.pendingBytes += bytes.length - 1
+    }
+  }
+
+  private finish(bytes: Uint8Array) {
+    if (this.ended) return
+    this.ended = true
+    this.listeners.abort()
+    this.push(bytes)
+  }
+
+  private fail(code: number) {
+    this.finish(Uint8Array.of(3))
+    if (this.socket.readyState === WebSocket.OPEN) this.socket.close(code)
+  }
+
+  async receive(timeout: unknown): Promise<Uint8Array> {
+    if (
+      typeof timeout !== 'number' ||
+      !Number.isInteger(timeout) ||
+      timeout < 0 ||
+      timeout > 0x7fffffff
+    )
+      throw new TypeError('Invalid WebSocket timeout')
+    if (this.waiting) throw new Error('Concurrent WebSocket receive')
+    const event = this.events.shift()
+    if (event) {
+      this.pendingBytes -= event.length - 1
+      return event
+    }
+    if (this.ended) throw new Error('WebSocket closed')
+    const waiter = Promise.withResolvers<Uint8Array>()
+    this.waiting = waiter
+    const timer = timeout
+      ? setTimeout(() => {
+          if (this.waiting !== waiter) return
+          this.waiting = undefined
+          waiter.reject(new DOMException('WebSocket receive timed out', 'TimeoutError'))
+        }, timeout)
+      : undefined
+    try {
+      return await waiter.promise
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+    }
+  }
+
+  send(data: string | Uint8Array<ArrayBuffer>) {
+    if (this.ended || this.socket.readyState !== WebSocket.OPEN) throw new Error('WebSocket closed')
+    this.socket.send(data)
+  }
+
+  close(code = 1000, reason = '') {
+    this.listeners.abort()
+    this.ended = true
+    this.waiting?.reject(new Error('WebSocket closed'))
+    this.waiting = undefined
+    this.events.length = 0
+    if (this.socket.readyState === WebSocket.OPEN) this.socket.close(code, reason)
+  }
+}
+
+export class WebSocketClients {
+  private clients?: Map<number, ClientConnection>
+  private next = 1
+
+  private async open(args: Record<string, unknown>, body: Uint8Array, ctx: Invocation) {
+    const target = fetchTarget(ctx, args.target)
+    const { redirect } = args
+    if (redirect !== 'error' && redirect !== 'manual' && redirect !== 'follow')
+      throw new TypeError('Invalid redirect')
+    const request = decodeRequest(body, 'strict')
+    if (request.method !== 'GET' || request.body) throw new TypeError('Invalid WebSocket request')
+    request.headers.set('upgrade', 'websocket')
+    const response = await target.fetch(
+      new Request(request, { redirect: redirect === 'follow' ? 'follow' : 'manual' }),
+    )
+    if (!(response instanceof Response)) throw new TypeError('Invalid WebSocket response')
+    const socket = response.webSocket
+    if (!socket || response.status !== 101) {
+      await cancelUnused(response.body)
+      throw new Error('WebSocket upgrade rejected')
+    }
+    const connection = new ClientConnection(socket)
+    try {
+      connection.accept()
+      const protocol = response.headers.get('sec-websocket-protocol')
+      if (protocol !== null) websocketHeaders(request, protocol)
+      const id = this.next++
+      this.clients ??= new Map()
+      this.clients.set(id, connection)
+      return json({ id, protocol })
+    } catch (error) {
+      connection.close()
+      throw error
+    }
+  }
+
+  async run(
+    op: string,
+    args: Record<string, unknown>,
+    body: Uint8Array<ArrayBuffer>,
+    ctx: Invocation,
+  ): Promise<Uint8Array> {
+    if (op === 'websocket.client.open') return this.open(args, body, ctx)
+    const id = args.id
+    if (typeof id !== 'number') throw new TypeError('Invalid WebSocket handle')
+    const connection = this.clients?.get(id)
+    if (!connection) throw new Error('Unknown WebSocket')
+    switch (op) {
+      case 'websocket.client.receive':
+        return connection.receive(args.timeout_ms)
+      case 'websocket.client.text':
+        connection.send(decodeWireText(body))
+        break
+      case 'websocket.client.binary':
+        connection.send(body)
+        break
+      case 'websocket.client.close':
+        if (!validCloseCode(args.code) || body.length > 123)
+          throw new TypeError('Invalid WebSocket close')
+        connection.close(args.code, decodeWireText(body))
+        this.clients?.delete(id)
+        break
+      default:
+        throw new Error('Unknown WebSocket client operation')
+    }
+    return new Uint8Array()
+  }
+
+  dispose() {
+    if (!this.clients) return
+    for (const connection of this.clients.values()) {
+      try {
+        connection.close()
+      } catch (error) {
+        console.error(error)
+      }
+    }
+    this.clients.clear()
+  }
 }
 
 export class WebSocketConnection {

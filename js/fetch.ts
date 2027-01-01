@@ -71,6 +71,12 @@ function isFetcher(value: unknown): value is Pick<typeof globalThis, 'fetch'> {
   )
 }
 
+export function fetchTarget(ctx: Invocation, id: unknown) {
+  const target = id === 0 ? globalThis : ctx.value(id)
+  if (!isFetcher(target)) throw new TypeError('Missing fetch method')
+  return target
+}
+
 export async function runFetchCall(
   op: string,
   args: Record<string, unknown>,
@@ -139,8 +145,7 @@ export async function runFetchCall(
     }
     case 'fetch.send':
     case 'fetch.stream': {
-      const target = args.target === 0 ? globalThis : ctx.value(args.target)
-      if (!isFetcher(target)) throw new TypeError('Missing fetch method')
+      const target = fetchTarget(ctx, args.target)
       const redirect = args.redirect
       if (redirect !== 'error' && redirect !== 'follow' && redirect !== 'manual')
         throw new TypeError('Invalid redirect')

@@ -53,6 +53,67 @@ pub enum WebSocketEvent {
     Error
 }
 
+pub type WebSocketWait = u32 where self <= 2_147_483_647u32
+
+pub linear struct WebSocketClient {
+    priv id: u32
+    pub protocol: Option<str>
+}
+
+@derive(std.Json)
+struct WebSocketHandshake {
+    id: u32
+    protocol: Option<str>
+}
+
+@derive(std.Json, Copy)
+struct WebSocketClientArgs {
+    id: u32
+    @std.Json(omit_empty)
+    timeout_ms: Option<u32> = .None
+    @std.Json(omit_empty)
+    code: Option<u16> = .None
+}
+
+fn websocket_request(req: workers.Request) -> Vec<u8> fails { CallError } {
+    if req.method != .Get || !req.body.is_empty() { fail .Failed }
+    workers.validate_fetch_url(req.url) catch { _ => fail .Failed }
+    workers.encode_request(req)
+}
+
+pub fn FetchClient.connect_websocket(client: FetchClient, req: workers.Request) -> WebSocketClient needs { Host } fails { CallError } {
+    let opened = call_json<WebSocketHandshake>("websocket.client.open", fetch_args(client, .None), websocket_request(req)?)?
+    if opened.id == 0u32 { fail .BadWire }
+    WebSocketClient { id: opened.id, protocol: opened.protocol }
+}
+
+pub fn WebSocketClient.send_text(socket: WebSocketClient, text: str) needs { Host } fails { CallError } {
+    call_empty("websocket.client.text", std.json.encode(WebSocketClientArgs { id: socket.id }), text)?
+}
+
+pub fn WebSocketClient.send_bytes(socket: WebSocketClient, bytes: [u8]) needs { Host } fails { CallError } {
+    call_empty("websocket.client.binary", std.json.encode(WebSocketClientArgs { id: socket.id }), bytes)?
+}
+
+pub fn WebSocketClient.receive(socket: WebSocketClient, timeout_ms: WebSocketWait = 0u32) -> WebSocketEvent needs { Host } fails { CallError } {
+    let args = std.json.encode(WebSocketClientArgs { id: socket.id, timeout_ms: .Some(timeout_ms) })
+    WebSocketEvent.decode(call("websocket.client.receive", args, [])?)?
+}
+
+fn close_websocket_client(move socket: WebSocketClient, code: u16, reason: str) needs { Host } fails { CallError } {
+    let WebSocketClient { id, protocol: _ } = socket
+    if reason.len() > WEBSOCKET_MAX_CLOSE_REASON_BYTES { fail .Failed }
+    call_empty("websocket.client.close", std.json.encode(WebSocketClientArgs { id, code: .Some(code) }), reason)?
+}
+
+pub fn WebSocketClient.close(move socket: WebSocketClient) needs { Host } fails { CallError } {
+    close_websocket_client(move socket, 1000u16, "")?
+}
+
+pub fn WebSocketClient.close_with(move socket: WebSocketClient, code: WebSocketCloseCode, reason: str = "") needs { Host } fails { CallError } {
+    close_websocket_client(move socket, code, reason)?
+}
+
 pub struct WebSocketState {
     priv bytes: Vec<u8>
 }

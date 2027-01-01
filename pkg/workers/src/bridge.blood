@@ -1221,6 +1221,12 @@ function isSecretBinding(value) {
 function isFetcher(value) {
   return (isRecord(value) || typeof value === "function") && "fetch" in value && typeof value.fetch === "function";
 }
+function fetchTarget(ctx, id) {
+  const target = id === 0 ? globalThis : ctx.value(id);
+  if (!isFetcher(target))
+    throw new TypeError("Missing fetch method");
+  return target;
+}
 async function runFetchCall(op, args, body, ctx) {
   switch (op) {
     case "binding.secret": {
@@ -1285,9 +1291,7 @@ async function runFetchCall(op, args, body, ctx) {
     }
     case "fetch.send":
     case "fetch.stream": {
-      const target = args.target === 0 ? globalThis : ctx.value(args.target);
-      if (!isFetcher(target))
-        throw new TypeError("Missing fetch method");
+      const target = fetchTarget(ctx, args.target);
       const redirect = args.redirect;
       if (redirect !== "error" && redirect !== "follow" && redirect !== "manual")
         throw new TypeError("Invalid redirect");
@@ -3784,6 +3788,182 @@ function upgradeResponse(client, headers) {
   return new Response(null, init);
 }
 
+class ClientConnection {
+  socket;
+  listeners = new AbortController;
+  events = [];
+  pendingBytes = 0;
+  ended = false;
+  waiting;
+  constructor(socket) {
+    this.socket = socket;
+  }
+  accept() {
+    const socket = this.socket;
+    const options = { signal: this.listeners.signal };
+    socket.binaryType = "arraybuffer";
+    socket.addEventListener("message", (event) => {
+      const data = event.data;
+      if (typeof data !== "string" && !(data instanceof ArrayBuffer)) {
+        this.fail(1003);
+        return;
+      }
+      const bytes = typeof data === "string" ? encoder9.encode(data) : new Uint8Array(data);
+      if (this.events.length >= maxPendingMessages || this.pendingBytes + bytes.length > maxPendingBytes) {
+        this.fail(1013);
+        return;
+      }
+      this.push(frame(typeof data === "string" ? 0 : 1, bytes));
+    }, options);
+    socket.addEventListener("close", ({ code, reason, wasClean }) => {
+      this.finish(webSocketCloseFrame(socket, code, reason, wasClean));
+    }, options);
+    socket.addEventListener("error", () => this.fail(1011), options);
+    socket.accept();
+  }
+  push(bytes) {
+    if (this.waiting) {
+      const waiter = this.waiting;
+      this.waiting = undefined;
+      waiter.resolve(bytes);
+    } else {
+      this.events.push(bytes);
+      this.pendingBytes += bytes.length - 1;
+    }
+  }
+  finish(bytes) {
+    if (this.ended)
+      return;
+    this.ended = true;
+    this.listeners.abort();
+    this.push(bytes);
+  }
+  fail(code) {
+    this.finish(Uint8Array.of(3));
+    if (this.socket.readyState === WebSocket.OPEN)
+      this.socket.close(code);
+  }
+  async receive(timeout) {
+    if (typeof timeout !== "number" || !Number.isInteger(timeout) || timeout < 0 || timeout > 2147483647)
+      throw new TypeError("Invalid WebSocket timeout");
+    if (this.waiting)
+      throw new Error("Concurrent WebSocket receive");
+    const event = this.events.shift();
+    if (event) {
+      this.pendingBytes -= event.length - 1;
+      return event;
+    }
+    if (this.ended)
+      throw new Error("WebSocket closed");
+    const waiter = Promise.withResolvers();
+    this.waiting = waiter;
+    const timer = timeout ? setTimeout(() => {
+      if (this.waiting !== waiter)
+        return;
+      this.waiting = undefined;
+      waiter.reject(new DOMException("WebSocket receive timed out", "TimeoutError"));
+    }, timeout) : undefined;
+    try {
+      return await waiter.promise;
+    } finally {
+      if (timer !== undefined)
+        clearTimeout(timer);
+    }
+  }
+  send(data) {
+    if (this.ended || this.socket.readyState !== WebSocket.OPEN)
+      throw new Error("WebSocket closed");
+    this.socket.send(data);
+  }
+  close(code = 1000, reason = "") {
+    this.listeners.abort();
+    this.ended = true;
+    this.waiting?.reject(new Error("WebSocket closed"));
+    this.waiting = undefined;
+    this.events.length = 0;
+    if (this.socket.readyState === WebSocket.OPEN)
+      this.socket.close(code, reason);
+  }
+}
+
+class WebSocketClients {
+  clients;
+  next = 1;
+  async open(args, body, ctx) {
+    const target = fetchTarget(ctx, args.target);
+    const { redirect } = args;
+    if (redirect !== "error" && redirect !== "manual" && redirect !== "follow")
+      throw new TypeError("Invalid redirect");
+    const request = decodeRequest(body, "strict");
+    if (request.method !== "GET" || request.body)
+      throw new TypeError("Invalid WebSocket request");
+    request.headers.set("upgrade", "websocket");
+    const response = await target.fetch(new Request(request, { redirect: redirect === "follow" ? "follow" : "manual" }));
+    if (!(response instanceof Response))
+      throw new TypeError("Invalid WebSocket response");
+    const socket = response.webSocket;
+    if (!socket || response.status !== 101) {
+      await cancelUnused(response.body);
+      throw new Error("WebSocket upgrade rejected");
+    }
+    const connection = new ClientConnection(socket);
+    try {
+      connection.accept();
+      const protocol = response.headers.get("sec-websocket-protocol");
+      if (protocol !== null)
+        websocketHeaders(request, protocol);
+      const id = this.next++;
+      this.clients ??= new Map;
+      this.clients.set(id, connection);
+      return json({ id, protocol });
+    } catch (error) {
+      connection.close();
+      throw error;
+    }
+  }
+  async run(op, args, body, ctx) {
+    if (op === "websocket.client.open")
+      return this.open(args, body, ctx);
+    const id = args.id;
+    if (typeof id !== "number")
+      throw new TypeError("Invalid WebSocket handle");
+    const connection = this.clients?.get(id);
+    if (!connection)
+      throw new Error("Unknown WebSocket");
+    switch (op) {
+      case "websocket.client.receive":
+        return connection.receive(args.timeout_ms);
+      case "websocket.client.text":
+        connection.send(decodeWireText(body));
+        break;
+      case "websocket.client.binary":
+        connection.send(body);
+        break;
+      case "websocket.client.close":
+        if (!validCloseCode(args.code) || body.length > 123)
+          throw new TypeError("Invalid WebSocket close");
+        connection.close(args.code, decodeWireText(body));
+        this.clients?.delete(id);
+        break;
+      default:
+        throw new Error("Unknown WebSocket client operation");
+    }
+    return new Uint8Array;
+  }
+  dispose() {
+    if (!this.clients)
+      return;
+    for (const connection of this.clients.values()) {
+      try {
+        connection.close();
+      } catch (error) {
+        console.error(error);
+      }
+    }
+    this.clients.clear();
+  }
+}
+
 class WebSocketConnection {
   socket;
   state;
@@ -4023,7 +4203,7 @@ function requireExports(getExports) {
     throw new Error("wasm exports accessed before instantiation");
   return exports;
 }
-function createImports(wasmModule, invocation, ctx, background, producer, getExports, onResponse, onQueueResult) {
+function createImports(wasmModule, invocation, clients, ctx, background, producer, getExports, onResponse, onQueueResult) {
   const { env } = invocation;
   let pending;
   const sendResult = (outPtr, outLen, data) => {
@@ -4068,6 +4248,8 @@ function createImports(wasmModule, invocation, ctx, background, producer, getExp
       case "hyperdrive":
         return (invocation.sockets ??= new Sockets).hyperdrive(op, args, env);
       case "websocket":
+        if (op.startsWith("websocket.client."))
+          return clients.run(op, args, body, invocation);
         if (op === "websocket.broadcastText" || op === "websocket.broadcastBinary")
           return broadcastWebSockets(invocation.durable, args.tag, op === "websocket.broadcastText" ? decodeWireText(body) : body);
         if (op === "websocket.upgrade" || op === "websocket.hibernate" || op === "websocket.forward") {
@@ -4397,7 +4579,8 @@ async function runWithBytes(wasmModule, invocation, ctx, exportName, inputBytes,
   let instanceExports = null;
   let capturedResponse = null;
   let capturedQueueResult = null;
-  const imports = createImports(wasmModule, invocation, ctx, exportName === "wb_handle_task" || exportName === "wb_handle_rpc" || exportName === "wb_handle_workflow" || exportName === "wb_handle_workflow_step" || producer !== undefined, producer, () => instanceExports, (bytes) => {
+  const clients = new WebSocketClients;
+  const imports = createImports(wasmModule, invocation, clients, ctx, exportName === "wb_handle_task" || exportName === "wb_handle_rpc" || exportName === "wb_handle_workflow" || exportName === "wb_handle_workflow_step" || producer !== undefined, producer, () => instanceExports, (bytes) => {
     if (capturedResponse !== null)
       throw new Error("Multiple responses");
     capturedResponse = bytes;
@@ -4425,6 +4608,7 @@ async function runWithBytes(wasmModule, invocation, ctx, exportName, inputBytes,
   } catch (err) {
     throw formatTrap(instanceExports, err);
   } finally {
+    clients.dispose();
     try {
       instanceExports.blood_free(ptr, allocSize);
     } catch {}
