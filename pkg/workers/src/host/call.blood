@@ -61,6 +61,31 @@ fn call_ack(op: str, args: str, body: [u8] = []) needs { Host } fails { CallErro
     if !call_bool(op, args, body)? { fail .BadWire }
 }
 
+@budget(max_heap_allocs: 0)
+fn uint_reply(rc: i32, buf: [u8]) -> Option<u64> fails { CallError } {
+    let size = result_size(rc, buf.len())?
+    if size == 0u64 || size > buf.len() || size > 16u64 { fail .BadWire }
+    let bytes = buf[0..size]
+    if std.bytes.eq(bytes, "null") { return .None }
+    if bytes[0] == '+' || (size > 1u64 && bytes[0] == '0') { fail .BadWire }
+    let n = std.num.parse_u64_bytes(bytes) catch { _ => fail .BadWire }
+    if n > 9_007_199_254_740_991u64 { fail .BadWire }
+    .Some(n)
+}
+
+@budget(max_heap_allocs: 0)
+fn call_optional_uint(op: str, args: str, body: [u8] = []) -> Option<u64> needs { Host } fails { CallError } {
+    let out: [u8; 16] = [0u8; 16]
+    let rc = Host.call(op, args, body, mut out)
+    uint_reply(rc, out)?
+}
+
+@budget(max_heap_allocs: 0)
+fn call_uint(op: str, args: str, body: [u8] = []) -> u64 needs { Host } fails { CallError }
+    ensures { n => n <= 9_007_199_254_740_991u64 } {
+    call_optional_uint(op, args, body)? ?? fail .BadWire
+}
+
 pub fn call(op: str, args: str, body: Vec<u8>) -> Vec<u8> needs { Host } fails { CallError } {
     call_bytes(op, args, body.view_of())?
 }

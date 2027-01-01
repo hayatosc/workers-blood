@@ -96,9 +96,7 @@ pub fn durable_storage_sync() needs { Host } fails { CallError } {
 
 pub fn durable_database_size() -> u64 needs { Host } fails { CallError }
     ensures { bytes => bytes <= 9_007_199_254_740_991u64 } {
-    let bytes = call_json<u64>("durable.storage.databaseSize", "{}", [])?
-    if bytes > 9_007_199_254_740_991u64 { fail .BadWire }
-    bytes
+    call_uint("durable.storage.databaseSize", "{}")?
 }
 
 pub fn durable_current_bookmark() -> str needs { Host } fails { CallError } {
@@ -302,7 +300,7 @@ fn durable_write(op: str, args: str, body: Vec<u8>) needs { Host } fails { worke
 
 pub layer DurableAlarmHost: workers.DurableAlarm needs { Host } {
     fn get() -> Option<workers.DurableAlarmTime> fails { workers.DurableStorageError } {
-        let raw = call_json<Option<u64>>("durable.alarm.get", "{}", []) catch { e => fail durable_storage_error(e) }
+        let raw = call_optional_uint("durable.alarm.get", "{}") catch { e => fail durable_storage_error(e) }
         let .Some(ms) = raw else { return .None }
         let .Some(time) = workers.DurableAlarmTime.check(ms) else { fail .BadWire }
         .Some(time)

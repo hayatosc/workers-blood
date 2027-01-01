@@ -173,8 +173,11 @@ pub fn Socket.read_to_end(socket: Socket, limit: u64) -> Vec<u8> needs { Host } 
 }
 
 /// Returns the byte count on success. A timed-out write may still reach the peer.
-pub fn Socket.write(socket: Socket, bytes: Vec<u8>) -> u64 needs { Host } fails { CallError } {
-    call_json<u64>("socket.write", std.json.encode(socket), bytes)?
+pub fn Socket.write(socket: Socket, bytes: Vec<u8>) -> u64 needs { Host } fails { CallError }
+    ensures { written => written == bytes.len() } {
+    let written = call_uint("socket.write", std.json.encode(socket), bytes.view_of())?
+    if written != bytes.len() { fail .BadWire }
+    written
 }
 
 /// Upgrade a `.StartTls` socket. The new socket inherits both deadlines and replaces the old handle.

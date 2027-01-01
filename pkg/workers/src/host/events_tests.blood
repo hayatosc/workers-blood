@@ -970,12 +970,12 @@ test "empty host reply checks catch discarded data and timeout erasure" {
 }
 
 @derive(Eq, Show)
-struct BoolReply {
+struct ScalarReply {
     data: Vec<u8>
     rc: i32
 }
 
-fn draw_bool_reply(mut t: std.Tape) -> BoolReply {
+fn draw_bool_reply(mut t: std.Tape) -> ScalarReply {
     let data = match t.pick(6) {
         0 => std.bytes.of_str("true"),
         1 => std.bytes.of_str("false"),
@@ -990,14 +990,14 @@ fn draw_bool_reply(mut t: std.Tape) -> BoolReply {
         2 => 4i32,
         _ => data.len().to_i32(),
     }
-    BoolReply { data, rc }
+    ScalarReply { data, rc }
 }
 
-fn read_bool_reply(reply: BoolReply) -> Result<bool, CallError> {
+fn read_bool_reply(reply: ScalarReply) -> Result<bool, CallError> {
     try bool_reply(reply.rc, reply.data.view_of())
 }
 
-fn expected_bool_reply(reply: BoolReply) -> Result<bool, CallError> {
+fn expected_bool_reply(reply: ScalarReply) -> Result<bool, CallError> {
     if reply.rc < 0 {
         return .Err(expected_empty_reply(reply.rc) ?? CallError.BadWire)
     }
@@ -1010,7 +1010,7 @@ fn expected_bool_reply(reply: BoolReply) -> Result<bool, CallError> {
 }
 
 test "boolean host replies match canonical JSON within the declared byte count" (seed: u64) {
-    verify.compare<BoolReply, Result<bool, CallError>>(
+    verify.compare<ScalarReply, Result<bool, CallError>>(
         .{ name: "bool_reply", seed: seed ^ 973u64, trials: 160 },
         draw_bool_reply, read_bool_reply, expected_bool_reply,
     )
@@ -1030,7 +1030,7 @@ test "boolean host reply checks catch ignored lengths, trailing bytes and invert
         ("invert_boolean", .Invert),
     ]
     for (name, fault) in mutants {
-        let verdict = verify.check_compare<BoolReply, Result<bool, CallError>>(
+        let verdict = verify.check_compare<ScalarReply, Result<bool, CallError>>(
             .{ name: name.clone(), seed: 973, trials: 160 },
             draw_bool_reply,
             { reply =>
@@ -1048,6 +1048,74 @@ test "boolean host reply checks catch ignored lengths, trailing bytes and invert
         )
         verify.breaks(name, verdict, kind: .Some(.DiffDiverge)).assert_caught()
     }
+}
+
+fn draw_uint_reply(mut t: std.Tape) -> ScalarReply {
+    let data = match t.pick(11) {
+        0 => std.bytes.of_str("null"),
+        1 => std.bytes.of_str("0"),
+        2 => std.bytes.of_str("9007199254740991"),
+        3 => std.bytes.of_str("9007199254740992"),
+        4 => std.bytes.of_str("+10"),
+        5 => std.bytes.of_str("010"),
+        6 => std.bytes.of_str("11 "),
+        7 => std.bytes.of_str("1.0"),
+        8 => t.bytes(20),
+        _ => std.bytes.of_str("${t.pick(9_007_199_254_740_992u64)}"),
+    }
+    let rc = match t.pick(5) {
+        0 => draw_reply_code(mut t),
+        1 => t.int_span(0, 17).to_i32(),
+        _ => data.len().to_i32(),
+    }
+    ScalarReply { data, rc }
+}
+
+fn read_uint_reply(reply: ScalarReply) -> Result<Option<u64>, CallError> {
+    try uint_reply(reply.rc, reply.data.view_of())
+}
+
+fn expected_uint_reply(reply: ScalarReply) -> Result<Option<u64>, CallError> {
+    if reply.rc < 0 { return .Err(expected_empty_reply(reply.rc) ?? CallError.BadWire) }
+    let size = reply.rc.to_u64()
+    if size > reply.data.len() { return .Err(.BadWire) }
+    let bytes = reply.data.view_of()[0..size]
+    let .Ok(value) = (try std.json.decode_bytes<Option<u64>>(bytes)) else { return .Err(.BadWire) }
+    if !std.bytes.eq(bytes, std.json.encode(value)) { return .Err(.BadWire) }
+    if value is .Some(n) && n >= (1u64 << 53u64) { return .Err(.BadWire) }
+    .Ok(value)
+}
+
+test "numeric host replies match canonical JSON for exact JS integers and null" (seed: u64) {
+    verify.compare<ScalarReply, Result<Option<u64>, CallError>>(
+        .{ name: "uint_reply", seed: seed ^ 976u64, trials: 160 },
+        draw_uint_reply, read_uint_reply, expected_uint_reply,
+    )
+}
+
+test "numeric replies distinguish absence and refuse unsafe integers" {
+    let missing = verify.check_compare<ScalarReply, Result<Option<u64>, CallError>>(
+        .{ name: "uint_default_zero", seed: 976, trials: 160 },
+        draw_uint_reply, { reply =>
+            let result = read_uint_reply(reply)
+            if result is .Ok(.None) { return .Ok(.Some(0u64)) }
+            result
+        }, expected_uint_reply,
+    )
+    let rounded = verify.check_compare<ScalarReply, Result<Option<u64>, CallError>>(
+        .{ name: "uint_unsafe", seed: 976, trials: 160 },
+        draw_uint_reply, { reply =>
+            if reply.rc >= 0 && reply.rc.to_u64() <= reply.data.len() {
+                let bytes = reply.data.view_of()[0..reply.rc.to_u64()]
+                if (try std.json.decode_bytes<u64>(bytes)) is .Ok(n) && std.bytes.eq(bytes, std.json.encode(n)) {
+                    return .Ok(.Some(n))
+                }
+            }
+            read_uint_reply(reply)
+        }, expected_uint_reply,
+    )
+    verify.breaks("uint_default_zero", missing, kind: .Some(.DiffDiverge)).assert_caught()
+    verify.breaks("uint_unsafe", rounded, kind: .Some(.DiffDiverge)).assert_caught()
 }
 
 test "host result lengths separate inline data, retained data and errors" (seed: u64) {

@@ -21,9 +21,10 @@ pub fn set_websocket_event_timeout(timeout_ms: WebSocketEventTimeout) needs { Ho
 }
 
 pub fn websocket_event_timeout() -> Option<WebSocketEventTimeout> needs { Host } fails { CallError } {
-    let value = call_json<Option<u32>>("durable.websocketTimeout.get", "{}", [])?
+    let value = call_optional_uint("durable.websocketTimeout.get", "{}")?
     let .Some(ms) = value else { return .None }
-    let .Some(timeout) = WebSocketEventTimeout.check(ms) else { fail .BadWire }
+    if ms > std.u32.MAX.to_u64() { fail .BadWire }
+    let .Some(timeout) = WebSocketEventTimeout.check(ms.to_u32()) else { fail .BadWire }
     if timeout == 0u32 { fail .BadWire }
     .Some(timeout)
 }
@@ -55,7 +56,7 @@ pub fn WebSocketAutoResponse.clear() needs { Host } fails { CallError } {
 }
 
 pub fn WebSocketAutoResponse.last_sent_ms() -> Option<u64> needs { Host } fails { CallError } {
-    call_json<Option<u64>>("websocket.autoResponseTimestamp", "{}", [])?
+    call_optional_uint("websocket.autoResponseTimestamp", "{}")?
 }
 
 pub type WebSocketCloseCode = u16 where self >= 1000u16 && self <= 4999u16 && self != 1004u16 && self != 1005u16 && self != 1006u16 && self != 1015u16
@@ -444,7 +445,7 @@ fn group_args(tag: Option<str>) -> str fails { CallError } {
 
 pub layer WebSocketGroup.Live: WebSocketGroup, WebSocketConnections needs { Host } {
     fn count_open(tag: Option<str>) -> u64 fails { CallError } {
-        call_json<u64>("websocket.countOpen", group_args(tag)?, [])?
+        call_uint("websocket.countOpen", group_args(tag)?)?
     }
 
     fn broadcast_text(text: str, tag: Option<str>) -> WebSocketBroadcast fails { CallError } {
