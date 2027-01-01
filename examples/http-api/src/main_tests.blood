@@ -17,9 +17,9 @@ test "greeting Workflow replays the recorded result or failure for generated Uni
         let cached = if t.bool() { current } else { GreetingResult { message: t.utf8(96) } }
         let unavailable = t.bool()
         let entry = if unavailable {
-            workers.host.WorkflowReplayStep.failure("Build greeting", event.payload, .Timeout)
+            workers.host.WorkflowReplayStep.failure("Build greeting", event.payload, .Timeout, greeting_config())
         } else {
-            workers.host.WorkflowReplayStep.success("Build greeting", event.payload, cached)
+            workers.host.WorkflowReplayStep.success("Build greeting", event.payload, cached, greeting_config())
         }
         let replay = workers.host.WorkflowReplay.new([entry])
         let history = std.sync.Shared.new_mutex<workers.host.WorkflowReplay>(move replay)
@@ -56,7 +56,7 @@ test "a timed out greeting wait consumes no subsequent greeting step" {
         }
         let replay = workers.host.WorkflowReplay.new([
             first,
-            workers.host.WorkflowReplayStep.success("Build greeting", signal.payload, output),
+            workers.host.WorkflowReplayStep.success("Build greeting", signal.payload, output, greeting_config()),
         ])
         let history = std.sync.Shared.new_mutex<workers.host.WorkflowReplay>(move replay)
         defer std.sync.Shared.release_mutex(move history)

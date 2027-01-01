@@ -136,6 +136,7 @@ declare module 'cloudflare:workers' {
     head(key: string): Promise<unknown>
   }
   export interface TestEnv {
+    TEST_GREETINGS: { create(options: { id: string }): Promise<{ id: string }> }
     KV: KvNamespaceTest
     INBOX: KvNamespaceTest
     DB: D1Test
@@ -160,7 +161,21 @@ declare module 'cloudflare:workers' {
 }
 
 declare module 'cloudflare:test' {
-  import type { DurableObjectState, DurableObjectStub } from 'cloudflare:workers'
+  import type { DurableObjectState, DurableObjectStub, TestEnv } from 'cloudflare:workers'
+  export interface WorkflowInstanceModifier {
+    disableRetryDelays(): Promise<void>
+    mockStepError(step: { name: string }, error: Error, times: number): Promise<void>
+  }
+  export interface WorkflowInstanceIntrospector extends AsyncDisposable {
+    modify(
+      fn: (modifier: WorkflowInstanceModifier) => Promise<void>,
+    ): Promise<WorkflowInstanceIntrospector>
+    waitForStatus(status: 'complete' | 'errored'): Promise<void>
+  }
+  export function introspectWorkflowInstance(
+    workflow: TestEnv['TEST_GREETINGS'],
+    id: string,
+  ): Promise<WorkflowInstanceIntrospector>
   export function runInDurableObject<T>(
     stub: DurableObjectStub,
     callback: (instance: unknown, state: DurableObjectState) => T,

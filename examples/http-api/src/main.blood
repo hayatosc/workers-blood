@@ -31,8 +31,15 @@ pub fn run_greeting(event: workers.host.WorkflowEvent<GreetingInput>) -> Result<
     greeting_from_input(event.payload)
 }
 
+fn greeting_config() -> workers.host.WorkflowStepConfig {
+    workers.host.WorkflowStepConfig {
+        retries: .Some(workers.host.WorkflowRetries { limit: 2u32, delay_ms: 250u64, backoff: .Some(.Linear) }),
+        timeout_ms: .Some(5_000u64),
+    }
+}
+
 fn greeting_from_input(input: GreetingInput) -> Result<GreetingResult, str> needs { workers.host.WorkflowSteps } {
-    let result = workers.host.WorkflowSteps.run<GreetingInput, GreetingResult>(GREETING_STEP, input) catch { e => return .Err("greeting step failed: $e") }
+    let result = workers.host.WorkflowSteps.run<GreetingInput, GreetingResult>(GREETING_STEP, input, greeting_config()) catch { e => return .Err("greeting step failed: $e") }
     .Ok(result)
 }
 

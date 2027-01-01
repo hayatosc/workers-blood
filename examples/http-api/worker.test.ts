@@ -1,6 +1,7 @@
 import {
   createExecutionContext,
   createScheduledController,
+  introspectWorkflowInstance,
   waitOnExecutionContext,
 } from 'cloudflare:test'
 import { env, exports } from 'cloudflare:workers'
@@ -177,6 +178,28 @@ describe('Workflows through Blood on workerd', () => {
       })
       .toMatchObject({ status: 'complete', output: { message: 'Hello, Cloudflare!' } })
   })
+
+  it.each([2, 3])(
+    'applies the retry limit to %i consecutive greeting failures',
+    async (failures) => {
+      const id = `retry-${failures}`
+      await using flow = await introspectWorkflowInstance(env.TEST_GREETINGS, id)
+      await flow.modify(async (m) => {
+        await m.disableRetryDelays()
+        await m.mockStepError({ name: 'Build greeting' }, new Error('transient'), failures)
+      })
+      const created = await call(`/workflow?action=create&id=${id}&name=Retry`, { method: 'POST' })
+      expect(await created.text()).toBe(id)
+      const status = failures === 2 ? 'complete' : 'errored'
+      await flow.waitForStatus(status)
+      const expected =
+        status === 'complete'
+          ? { status, output: { message: 'Hello, Retry!' } }
+          : { status, error: { message: 'greeting step failed: CallError.Failed' } }
+      const response = await call(`/workflow?id=${id}`)
+      expect(await response.json()).toMatchObject(expected)
+    },
+  )
 
   it('resumes the local Workflow with a typed event sent to its own instance', async () => {
     const created = await call('/workflow?action=create&wait=1&name=initial', { method: 'POST' })

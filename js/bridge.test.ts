@@ -117,6 +117,11 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
     await expect(run({ ...event, payload: {} }, step, {})).rejects.toThrow('invalid workflow event')
     expect(perform).not.toHaveBeenCalled()
     await expect(run(event, step, {})).resolves.toEqual({ message: 'Hello, Blood!' })
+    expect(perform).toHaveBeenCalledExactlyOnceWith(
+      'Build greeting',
+      { retries: { limit: 2, delay: 250, backoff: 'linear' }, timeout: 5_000 },
+      expect.any(Function),
+    )
     await expect(run(event, step, {})).resolves.toEqual({ message: 'from history' })
     await expect(run(event, step, {})).rejects.toThrow('greeting step failed: CallError.BadWire')
     expect(perform.mock.calls.map(([name]) => name)).toEqual(

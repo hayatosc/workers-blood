@@ -27,6 +27,11 @@ export default defineConfig({
           cloudflareTest({
             remoteBindings: false,
             config: './examples/http-api/cloudflare.config.ts',
+            miniflare: {
+              workflows: {
+                TEST_GREETINGS: { name: 'workers-blood-greetings', className: 'GreetingWorkflow' },
+              },
+            },
           }),
         ],
         test: {
