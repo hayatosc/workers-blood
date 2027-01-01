@@ -76,6 +76,29 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
     expect(actual).toBe(expected)
   })
 
+  it('keeps exact wall nanoseconds and pre-epoch zone offsets through the clock imports', async () => {
+    const { loaded, wasmMod } = await loadBridge('http')
+    const worker = loaded.createWorker(wasmMod)
+    const wall = Date.parse('2026-06-25T16:01:02.123Z')
+    const now = vi.spyOn(Date, 'now').mockReturnValue(wall)
+    const zone = vi.spyOn(Date.prototype, 'getTimezoneOffset').mockImplementation(function (
+      this: Date,
+    ) {
+      return this.getTime() === -1 ? -330 : 0
+    })
+    try {
+      const response = await worker.fetch(new Request('https://app/clock'), {})
+      expect(response.status).toBe(200)
+      expect(response.headers.get('x-wall-ns')).toBe(String(BigInt(wall) * 1_000_000n))
+      expect(response.headers.get('x-offset')).toBe('19800')
+      expect(Number(response.headers.get('x-elapsed-ns'))).toBeGreaterThanOrEqual(3_000_000)
+      expect(Date.parse(await response.text())).toBe(wall)
+    } finally {
+      now.mockRestore()
+      zone.mockRestore()
+    }
+  })
+
   it('routes all five std.Log levels through the embedded console import', async () => {
     const { loaded, wasmMod } = await loadBridge('http')
     const worker = loaded.createWorker(wasmMod)

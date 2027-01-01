@@ -36,6 +36,19 @@ const readEvents = (body: ReadableStream<Uint8Array>) =>
 const readEventLog = (body: ReadableStream<Uint8Array> | string) =>
   worker.fetch(new Request('https://app/event-log', { method: 'POST', body }), {})
 
+it('drives std.sys.Clock wall time, local offset and sleep in workerd', async () => {
+  const before = Date.now()
+  const response = await call('/clock')
+  const after = Date.now()
+  expect(response.status).toBe(200)
+  const wall = Date.parse(await response.text())
+  expect(wall).toBeGreaterThanOrEqual(before)
+  expect(wall).toBeLessThanOrEqual(after)
+  expect(response.headers.get('x-wall-ns')).toBe(String(BigInt(wall) * 1_000_000n))
+  expect(Number(response.headers.get('x-elapsed-ns'))).toBeGreaterThanOrEqual(3_000_000)
+  expect(response.headers.get('x-offset')).toBe(String(-60 * new Date(-1).getTimezoneOffset()))
+})
+
 it('filters std.Log events below the configured level on workerd', async () => {
   const debug = vi.spyOn(console, 'debug').mockImplementation(() => undefined)
   const info = vi.spyOn(console, 'info').mockImplementation(() => undefined)

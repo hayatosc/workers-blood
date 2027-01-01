@@ -299,6 +299,7 @@ function createImports(
 ): WebAssembly.JspiImports {
   const { env } = invocation
   let pending: Uint8Array | undefined
+  let lastTimeNs = 0n
   const sendResult = (outPtr: number, outLen: number, data: Uint8Array): number => {
     const rc = writeOut(requireExports(getExports), outPtr, outLen, data)
     pending = rc < -2 ? data : undefined
@@ -576,6 +577,21 @@ function createImports(
       wb_fail_event(ptr: number, len: number) {
         throw new Error(readStr(requireExports(getExports), ptr, len))
       },
+      wb_now_ns() {
+        const ms = performance.now()
+        const ns = BigInt(Math.floor(ms)) * 1_000_000n + BigInt(Math.floor((ms % 1) * 1_000_000))
+        if (ns > lastTimeNs) lastTimeNs = ns
+        return lastTimeNs
+      },
+      wb_wall_ns() {
+        return BigInt(Date.now()) * 1_000_000n
+      },
+      wb_zone_offset(ms: bigint) {
+        return -60 * new Date(Number(ms)).getTimezoneOffset()
+      },
+      wb_sleep_ms: suspending(
+        (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+      ),
       wb_console(ptr: number, len: number) {
         const record: unknown = JSON.parse(readStr(requireExports(getExports), ptr, len))
         if (!isRecord(record) || typeof record.message !== 'string')

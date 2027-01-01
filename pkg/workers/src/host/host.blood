@@ -38,6 +38,13 @@ pub shareable extern service ConsoleHost {
     fn write(record: [u8]) = "wb_console"
 }
 
+pub shareable extern service ClockHost {
+    fn now_ns() -> u64 = "wb_now_ns"
+    fn wall_ns() -> i64 = "wb_wall_ns"
+    fn zone_offset(ms: i64) -> i32 = "wb_zone_offset"
+    fn sleep_ms(ms: u32) = "wb_sleep_ms"
+}
+
 /// Linear capability token enforcing exactly-once response emission per fetch invocation.
 /// Failing to pass a `ResponseToken` to `finish_fetch` (or passing it twice) is rejected
 /// at compile time with `linear_not_consumed` / move errors.

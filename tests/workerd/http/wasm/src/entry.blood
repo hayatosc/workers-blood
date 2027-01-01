@@ -324,7 +324,22 @@ fn stream_library(req: workers.Request) -> workers.host.StreamingResponse needs 
     buffered(workers.Response.json(workers.status_ok(), library.videos(move query)?))
 }
 
-fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers.Cache, workers.host.Host } fails { workers.host.CallError } {
+fn clock_sample() -> workers.Response needs { std.sys.Clock } {
+    let before = std.sys.Clock.now()
+    std.time.sleep(std.time.millis(-1i64))
+    std.time.sleep(std.time.millis(3i64))
+    let elapsed = std.sys.Clock.now() - before
+    let time = std.sys.Clock.wall()
+    let offset = std.sys.Clock.zone_offset(std.time.Timestamp { ns: -1i64 }) catch {
+        e => return workers.Response.internal_error("zone unavailable: $e"),
+    }
+    workers.Response.ok_text(std.time.format_rfc3339(time))
+        .with_header("x-elapsed-ns", "$elapsed")
+        .with_header("x-wall-ns", "${time.ns}")
+        .with_header("x-offset", "$offset")
+}
+
+fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers.Cache, workers.host.Host, std.sys.Clock } fails { workers.host.CallError } {
     match req.path {
         "/service-socket" => service_socket(req)?,
         "/frame" => {
@@ -361,6 +376,7 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
         "/kv" => note_index() catch { e => workers.Response.internal_error("KV listing failed: $e") },
         _ if req.path.starts_with("/kv/") => provide { workers.host.KvHost } { http_fixture.lookup(req) },
         "/health" => workers.Response.ok_text("ok"),
+        "/clock" => clock_sample(),
         "/meta" => {
             let .Some(input) = workers.host.request_body()? else { return workers.Response.bad_request("missing page") }
             let title = input.html_attribute("meta[property='og:title']", "content")?
@@ -841,7 +857,7 @@ fn log_events() needs { std.Log } {
     std.Log.error("connection failed")
 }
 
-fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs { workers.Env, workers.Cache, workers.host.Host, workers.host.ConsoleHost } {
+fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs { workers.Env, workers.Cache, workers.host.Host, workers.host.ConsoleHost, std.sys.Clock } {
     if req.path == "/logs" {
         let level: std.log.Level = if req.query_param("verbose").is_some() { .Trace } else { .Info }
         provide { workers.host.Console(level) } { log_events() }
@@ -981,7 +997,7 @@ pub fn wb_handle_websocket(bytes: [u8]) {
 
 @export("wb_handle_stream")
 pub fn wb_handle_stream(req_bytes: [u8]) {
-    provide { workers.host.Host, workers.host.ConsoleHost, workers.host.EnvHost, workers.host.CacheHost } {
+    provide { workers.host.Host, workers.host.ConsoleHost, workers.host.ClockHost, workers.host.Clock, workers.host.EnvHost, workers.host.CacheHost } {
         workers.host.dispatch_stream(req_bytes, respond)
     }
 }

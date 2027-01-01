@@ -5874,6 +5874,7 @@ function requireExports(getExports) {
 function createImports(wasmModule, invocation, clients, ctx, background, producer, getExports, onResponse, onQueueResult) {
   const { env } = invocation;
   let pending;
+  let lastTimeNs = 0n;
   const sendResult = (outPtr, outLen, data) => {
     const rc = writeOut(requireExports(getExports), outPtr, outLen, data);
     pending = rc < -2 ? data : undefined;
@@ -6115,6 +6116,20 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
       wb_fail_event(ptr, len) {
         throw new Error(readStr(requireExports(getExports), ptr, len));
       },
+      wb_now_ns() {
+        const ms = performance.now();
+        const ns = BigInt(Math.floor(ms)) * 1000000n + BigInt(Math.floor(ms % 1 * 1e6));
+        if (ns > lastTimeNs)
+          lastTimeNs = ns;
+        return lastTimeNs;
+      },
+      wb_wall_ns() {
+        return BigInt(Date.now()) * 1000000n;
+      },
+      wb_zone_offset(ms) {
+        return -60 * new Date(Number(ms)).getTimezoneOffset();
+      },
+      wb_sleep_ms: suspending((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
       wb_console(ptr, len) {
         const record = JSON.parse(readStr(requireExports(getExports), ptr, len));
         if (!isRecord(record) || typeof record.message !== "string")

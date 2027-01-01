@@ -78,12 +78,6 @@ struct DurableBookmarkArgs {
     time_ms: i64
 }
 
-@budget(max_heap_allocs: 0)
-fn bookmark_time(time: std.time.Timestamp) -> i64
-    ensures { ms => ms >= -9_223_372_036_855i64 && ms <= 9_223_372_036_854i64 } {
-    std.i64.div_floor(time.ns, 1_000_000i64)
-}
-
 fn durable_bookmark(op: str, args: str) -> str needs { Host } fails { CallError } {
     let value = call_json<str>(op, args, [])?
     if is_js_blank(value) { fail .BadWire }
@@ -104,7 +98,7 @@ pub fn durable_current_bookmark() -> str needs { Host } fails { CallError } {
 }
 
 pub fn durable_bookmark_for_time(time: std.time.Timestamp) -> str needs { Host } fails { CallError } {
-    let args = DurableBookmarkArgs { time_ms: bookmark_time(time) }
+    let args = DurableBookmarkArgs { time_ms: timestamp_ms(time) }
     durable_bookmark("durable.bookmark.forTime", std.json.encode(args))?
 }
 

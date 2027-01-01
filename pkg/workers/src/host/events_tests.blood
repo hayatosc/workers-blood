@@ -1,5 +1,48 @@
 namespace workers.host
 
+fn draw_timer_ns(mut t: std.Tape) -> u64 {
+    let limit = 2_147_483_647_000_000u64
+    match t.pick(6u64) {
+        0u64 => 0u64,
+        1u64 => t.uint_span(1u64, 1_000_000u64),
+        2u64 => t.pick(2_147_483_648u64) * 1_000_000u64,
+        3u64 => t.uint_span(limit - 1_000_000u64, limit + 1_000_000u64),
+        4u64 => t.pick(limit),
+        _ => t.draw<u64>(),
+    }
+}
+
+fn expected_timer_ms(ns: u64) -> u32 {
+    if ns >= 2_147_483_647_000_000u64 { return 2_147_483_647u32 }
+    let extra = if ns % 1_000_000u64 == 0u64 { 0u32 } else { 1u32 }
+    (ns / 1_000_000u64).to_u32() + extra
+}
+
+test "timer delays round up and never exceed a signed JavaScript timer" (seed: u64) {
+    verify.compare<u64, u32>(
+        .{ name: "timer_ms", seed, trials: 128 }, draw_timer_ns, timer_delay_ms, expected_timer_ms,
+    )
+    assert timer_delay_ms(std.u64.MAX) == 2_147_483_647u32
+}
+
+test "timer delays detect rounding down and wrapping long durations" {
+    for name in ["truncate", "wrap"] {
+        let verdict = verify.check_compare<u64, u32>(
+            .{ name: name.clone(), seed: 251, trials: 128 },
+            draw_timer_ns, { ns =>
+                if name == "truncate" && ns < 2_147_483_647_000_000u64 {
+                    return (ns / 1_000_000u64).to_u32()
+                }
+                if name == "wrap" && ns > 2_147_483_647_000_000u64 {
+                    return ((ns / 1_000_000u64) & 0x7fff_ffffu64).to_u32()
+                }
+                timer_delay_ms(ns)
+            }, expected_timer_ms,
+        )
+        verify.breaks(name, verdict, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
 @derive(Copy, Eq, Show)
 enum LogInteger { Signed(i64), Unsigned(u64) }
 
