@@ -313,14 +313,30 @@ pub fn Request.with_body(move req: Request, move body: Vec<u8>) -> Request {
     req
 }
 
+fn encode_json_body<T: std.Json>(value: T) -> Vec<u8> {
+    let body = std.text.into_bytes(std.json.encode<T>(value))
+    std.bytes.Bytes.into_vec(move body)
+}
+
+pub fn Request.with_json<T: std.Json>(move req: Request, value: T) -> Request {
+    req.headers.set("content-type", "application/json; charset=utf-8")
+    let _ = req.headers.delete("content-length")
+    let _ = req.headers.delete("content-encoding")
+    let _ = req.headers.delete("transfer-encoding")
+    req.with_body(encode_json_body<T>(value))
+}
+
 pub fn Request.text(req: Request) -> str fails { std.Malformed } {
     std.text.from_utf8_slice(req.body.view_of())?
 }
 
-pub fn Request.json<T: std.Json>(req: Request) -> T fails { std.Malformed, std.json.Bad } {
-    let bytes = req.body.view_of()
+fn decode_json_body<T: std.Json>(bytes: [u8]) -> T fails { std.Malformed, std.json.Bad } {
     std.bytes.validate_utf8(bytes)?
     std.json.decode_bytes<T>(bytes)?
+}
+
+pub fn Request.json<T: std.Json>(req: Request) -> T fails { std.Malformed, std.json.Bad } {
+    decode_json_body<T>(req.body.view_of())?
 }
 
 pub fn Request.header(req: Request, name: str) -> Option<str> {
@@ -471,8 +487,22 @@ pub fn Request.redirect_to(req: Request, reference: str, status: RedirectStatus 
 }
 
 pub fn Response.json<T: std.Json>(status: StatusCode, value: T) -> Response {
-    let body = std.text.into_bytes(std.json.encode<T>(value))
-    Response.bytes(status, "application/json; charset=utf-8", std.bytes.Bytes.into_vec(move body))
+    Response.bytes(status, "application/json; charset=utf-8", encode_json_body<T>(value))
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Response.is_ok(resp: Response) -> bool
+    ensures { ok => ok == (resp.status >= 200u16 && resp.status <= 299u16) } {
+    resp.status >= 200u16 && resp.status < 300u16
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Response.into_text(move resp: Response) -> str fails { std.Malformed } {
+    std.Vec.into_str(move resp.body)?
+}
+
+pub fn Response.decode_json<T: std.Json>(resp: Response) -> T fails { std.Malformed, std.json.Bad } {
+    decode_json_body<T>(resp.body.view_of())?
 }
 
 pub fn Response.bad_request(msg: str) -> Response {

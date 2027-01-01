@@ -27,6 +27,9 @@ const call = (path: string, init?: RequestInit) =>
 const timedFetch = (fetch: (request: Request) => Response | Promise<Response>) =>
   worker.fetch(new Request('https://app/timed'), { SERVICE: { fetch } })
 
+const sendJson = (fetch: (req: Request) => Promise<Response> | Response) =>
+  worker.fetch(new Request('https://app/service-json'), { SERVICE: { fetch } })
+
 const readEvents = (body: ReadableStream<Uint8Array>) =>
   worker.fetch(new Request('https://app/sse/read', { method: 'POST', body }), {})
 
@@ -1874,6 +1877,21 @@ describe('Worker host calls on workerd', () => {
     const echo = await call('/echo')
     expect(await echo.text()).toBe('/echo')
     expect(echo.headers.get('x-object-id')).toBe(exports.Echo.idFromName('example').toString())
+  })
+
+  it('sends typed JSON through fetch and decodes full-width integers and text errors', async () => {
+    const result = await sendJson(async (req) => {
+      expect(req.method).toBe('POST')
+      expect(req.url).toBe('https://internal/events')
+      expect(req.headers.get('content-type')).toBe('application/json; charset=utf-8')
+      expect(await req.text()).toBe('{"name":"茶","sequence":18446744073709551615}')
+      return new Response('{"version":18446744073709551614}', { status: 201 })
+    })
+    expect(result.status).toBe(200)
+    expect(await result.text()).toBe('18446744073709551614')
+    const busy = await sendJson(() => new Response('処理中', { status: 503 }))
+    expect(busy.status).toBe(503)
+    expect(await busy.text()).toBe('処理中')
   })
 
   it.each(['/service', '/stream'])('sets outgoing cache rules on one %s request', async (path) => {

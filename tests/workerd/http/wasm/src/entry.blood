@@ -462,6 +462,19 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
             response.with_header("Cache-Control", "no-store")
         },
         "/redirect" => redirect(req)?,
+        "/service-json" => {
+            let client = workers.host.FetchClient.service("SERVICE")?
+            let post = workers.Request.new(.Post, "https://internal/events") catch { _ => fail .Failed }
+            let event = StreamEvent { name: "茶", sequence: std.u64.MAX }
+            let reply = client.fetch(post.with_json(event))?
+            if !reply.is_ok() {
+                let status = reply.status
+                let message = reply.into_text() catch { _ => fail .BadWire }
+                return workers.Response.text(status, message)
+            }
+            let revision = reply.decode_json<NoteRevision>() catch { _ => fail .BadWire }
+            workers.Response.ok_text("${revision.version}")
+        },
         "/service" => {
             let client = workers.host.FetchClient.service("SERVICE")?
             if req.query_param("cache") == .Some("no-store") { client.cache = .Some(.NoStore) }

@@ -67,6 +67,70 @@ fn read_json_number(req: Request) -> u64 fails { std.Malformed, std.json.Bad } {
     req.json<u64>()?
 }
 
+@budget(max_heap_allocs: 0)
+fn read_response_number(resp: Response) -> u64 fails { std.Malformed, std.json.Bad } {
+    resp.decode_json<u64>()?
+}
+
+test "response success matches the full 2xx class across all HTTP statuses" {
+    let resp = Response.no_content()
+    for i in 100u64..600u64 {
+        let .Some(status) = StatusCode.check(i.to_u16()) else { assert false; return }
+        resp.status = status
+        assert resp.is_ok() == (i / 100u64 == 2u64)
+    }
+}
+
+test "buffered responses decode in place and transfer UTF-8 text without a copy" {
+    let input = std.text.repeat(" ", 65536u64)
+    input.push("18446744073709551615\r\n")
+    let resp = Response.ok_text(input)
+    assert read_response_number(resp)? == std.u64.MAX
+    assert resp.into_text()? == input
+    let invalid = Response.ok_text("1 2")
+    let parsed: Option<u64> = try read_response_number(invalid)
+    assert parsed.is_none()
+    let bad = Response.bytes(status_ok(), "application/json", [34u8, 255u8, 34u8])
+    assert (try bad.clone().into_text()) is .Err(std.Malformed { at: 1u64 })
+    let _ = read_response_number(bad) catch {
+        std.Malformed { at } => { assert at == 1u64; return },
+        err => fail err,
+    }
+    assert false
+}
+
+@derive(std.Json, Eq)
+struct HttpUpdate {
+    title: str
+    revision: u64
+}
+
+test "typed JSON requests and responses round-trip through WKB1 without stale payload headers" (seed: u64) {
+    verify.property(seed: seed ^ 988u64, trials: 128) { mut t =>
+        let update = HttpUpdate { title: t.utf8(64), revision: t.pick_any() }
+        let .Ok(req) = (try Request.new(.Patch, "https://example.org/notes?lang=ja")) else { return false }
+        req.headers.set("Content-Type", "text/plain")
+        req.headers.append("content-type", "application/octet-stream")
+        req.headers.set("Content-Length", "3")
+        req.headers.set("Content-Encoding", "gzip")
+        req.headers.set("Transfer-Encoding", "chunked")
+        req.headers.set("If-Match", "v1")
+        req.body = std.bytes.of_str("old")
+        let sent = encode_request(req.with_json(update))
+        let .Ok(received) = (try decode_request(sent.view_of())) else { return false }
+        let parsed: Option<HttpUpdate> = try received.json<HttpUpdate>()
+        let .Some(item) = parsed else { return false }
+        let reply = encode_response(Response.json(status_created(), item))
+        let .Ok(resp) = (try decode_response(reply.view_of())) else { return false }
+        let decoded: Option<HttpUpdate> = try resp.decode_json<HttpUpdate>()
+        received.method == .Patch && received.path == "/notes" && received.query == "?lang=ja"
+            && received.headers.len() == 2 && received.header("if-match") == .Some("v1")
+            && received.headers.get_all("content-type") == ["application/json; charset=utf-8"]
+            && resp.headers.get_all("content-type") == received.headers.get_all("content-type")
+            && resp.is_ok() && item == update && decoded == .Some(update)
+    }
+}
+
 test "request JSON decodes in place and rejects trailing values" {
     let req = Request.new(.Post, "https://example.com/")?
     let input = std.text.repeat(" ", 65536u64)
