@@ -115,6 +115,46 @@ describe('D1 execution metadata', () => {
 })
 
 describe('d1-todos on SQLite-backed Durable Objects', () => {
+  it.each(['', '&batch'])(
+    'returns SQLite cursor statistics and typed rows from the same transaction %s',
+    async (batch) => {
+      const query = '?list=measured'
+      expect((await call('/init' + query, { method: 'POST' })).status).toBe(200)
+      const title = '茶'.repeat(2000)
+      const response = await call('/todos/stats' + query + batch, {
+        method: 'POST',
+        body: JSON.stringify({ title }),
+      })
+      expect(response.status).toBe(201)
+      const row = { id: 1, title, done: 0 }
+      const result: unknown = await response.json()
+      const stub = exports.TodoObject.getByName('measured')
+      const counters = await runInDurableObject(stub, (_instance, state) => {
+        const sql = state.storage.sql
+        const cursor = sql.exec('SELECT done, id, title FROM todos WHERE title = ?', title)
+        try {
+          const rows = [...cursor.raw()]
+          return { rows, read: cursor.rowsRead, size: sql.databaseSize }
+        } finally {
+          cursor.close()
+        }
+      })
+      expect(counters.rows).toEqual([[0, 1, title]])
+      const insert = {
+        meta: { changes: 1, last_insert_id: null },
+        rows: [row],
+        stats: { size_after: counters.size, duration_ms: null },
+      }
+      const select = {
+        meta: { changes: 0 },
+        rows: [row],
+        stats: { rows_read: counters.read, rows_written: 0, size_after: counters.size },
+      }
+      expect(result).toMatchObject(batch ? [insert, select] : [insert])
+      expect(result).toHaveProperty([0, 'stats', 'rows_written'], expect.any(Number))
+    },
+  )
+
   it('uses one database per list and keeps shared D1 separate', async () => {
     const named = '?list=%E8%8C%B6%2B1'
     const other = '?list=%E8%8C%B6+1'

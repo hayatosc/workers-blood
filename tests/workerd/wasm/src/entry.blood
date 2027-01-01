@@ -153,7 +153,7 @@ pub fn wb_handle_durable(req_bytes: [u8]) {
     } {
         workers.host.dispatch_stream(req_bytes) { req, move token =>
             if todo_route(req.path) {
-                workers.host.finish_fetch(move token, d1_todos.handle(req))
+                workers.host.finish_fetch(move token, todo_response(req, true))
                 return
             }
             if req.path == "/job/bookmark" {

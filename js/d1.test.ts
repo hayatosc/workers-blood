@@ -294,23 +294,29 @@ describe('D1 sessions', () => {
   })
 })
 
-function cursor(columns: string[] = [], rows: unknown[][] = [], rowsWritten = 0) {
+function cursor(
+  columns: string[] = [],
+  rows: unknown[][] = [],
+  rowsWritten = 0,
+  rowsRead?: number,
+) {
   return {
     columnNames: columns,
     raw: (): Iterable<unknown[]> => rows.values(),
     rowsWritten,
+    rowsRead,
     close: vi.fn<() => void>(),
   }
 }
 
-function durableFixture() {
+function durableFixture(databaseSize?: number) {
   const ctx = new Invocation({ DB: mockD1() })
   const exec = vi.fn<(sql: string, ...args: unknown[]) => ReturnType<typeof cursor>>()
   const events: string[] = []
   ctx.durable = {
     id: { toString: () => 'f'.repeat(64) },
     storage: {
-      sql: { exec },
+      sql: { exec, databaseSize },
       transactionSync<T>(callback: () => T): T {
         events.push('begin')
         try {
@@ -351,13 +357,80 @@ describe('SQLite-backed Durable Objects', () => {
       Uint8Array.of(...batch, 0),
       buildBatch(write, buildD1Request(D1_KIND_QUERY, 'SELECT ?', [Uint8Array.of(6)])),
       buildD1Request(D1_KIND_EXEC_RESULT, 'DELETE FROM t'),
-      buildD1Request(D1_KIND_RUN_STATS, 'DELETE FROM t'),
-      buildBatchStats(write),
+      buildD1Request(D1_KIND_RUN_STATS, 'DELETE FROM t').subarray(0, -1),
+      buildBatchStats(write).subarray(0, -1),
     ]
     const results = await Promise.all(frames.map(run))
     for (const result of results) expect(result).toEqual(Uint8Array.of(D1_ERR_USAGE))
     expect(exec).not.toHaveBeenCalled()
     expect(events).toEqual([])
+  })
+
+  it.each([66, 3000])(
+    'samples SQLite counters after reading a %i-character row and before closing the cursor',
+    async (length) => {
+      const { exec, run } = durableFixture(65_536)
+      const statement = 'UPDATE t SET n = n + 1 RETURNING n'
+      const result = cursor(['n'], [], 4)
+      const payload = '茶'.repeat(length)
+      let read = 0
+      exec
+        .mockReturnValueOnce({
+          ...result,
+          *raw() {
+            yield [payload]
+            read = 12
+          },
+          get rowsRead() {
+            expect(result.close).not.toHaveBeenCalled()
+            return read
+          },
+        })
+        .mockReturnValueOnce(cursor(['changes()'], [[1]]))
+      const out = await run(buildD1Request(D1_KIND_RUN_STATS, statement))
+      const reader = new WireReader(out, 'WKD1')
+      expect([reader.readU8(), reader.readU8(), reader.readU64(), reader.readU8()]).toEqual([
+        0,
+        1,
+        1n,
+        0,
+      ])
+      expect(JSON.parse(reader.readStr())).toEqual({
+        rows_read: 12,
+        rows_written: 4,
+        size_after: 65_536,
+      })
+      expect(reader.readU8()).toBe(1)
+      expect(out.subarray(reader.pos)).toEqual(encodeD1RowsOk(['n'], [[payload]]).subarray(1))
+      expect(exec.mock.calls).toEqual([[statement], ['SELECT changes()']])
+      expect(result.close).toHaveBeenCalledOnce()
+    },
+  )
+
+  it('keeps per-statement counters aligned and rolls back the full batch on an encoding error', async () => {
+    const { events, exec, run } = durableFixture()
+    const first = buildD1Request(D1_KIND_EXEC, 'UPDATE t SET n = 1')
+    const second = buildD1Request(D1_KIND_QUERY, 'SELECT n FROM t')
+    const batch = buildBatchStats(first, second)
+    exec.mockReturnValueOnce(cursor([], [], 0, 0)).mockReturnValueOnce(cursor(['n'], [[2]], 0, 9))
+    const out = await run(batch)
+    const reader = new WireReader(out, 'WKD1')
+    expect([reader.readU8(), reader.readU32()]).toEqual([0, 2])
+    const readStats = () => {
+      expect([reader.readU8(), reader.readU64(), reader.readU8()]).toEqual([1, 0n, 0])
+      const stats: unknown = JSON.parse(reader.readStr())
+      return stats
+    }
+    expect(readStats()).toEqual({ rows_read: 0, rows_written: 0 })
+    expect([reader.readU8(), reader.readU32(), reader.readU32()]).toEqual([1, 0, 0])
+    expect(readStats()).toEqual({ rows_read: 9, rows_written: 0 })
+    expect(reader.readU8()).toBe(1)
+    expect(out.subarray(reader.pos)).toEqual(encodeD1RowsOk(['n'], [[2]]).subarray(1))
+    const bad = cursor(['n'], [[1, 2]])
+    exec.mockReturnValueOnce(cursor()).mockReturnValueOnce(bad)
+    expect(await run(batch)).toEqual(Uint8Array.of(D1_ERR_INTERNAL))
+    expect(bad.close).toHaveBeenCalledOnce()
+    expect(events).toEqual(['begin', 'commit', 'begin', 'rollback'])
   })
 
   it('preserves raw column order, empty results and binary bindings', async () => {

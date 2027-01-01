@@ -164,26 +164,42 @@ class D1Writer extends WireWriter {
     if (emit) this.view.setUint32(offset, count, true)
   }
 
+  private insertStats(offset: number, meta: D1Meta): void {
+    const header = new D1Writer(128)
+    writeStats(header, meta)
+    this.insertBytes(offset, header.finish())
+  }
+
   writeDurableStatement(db: DurableSqlLike, kind: number, stmt: D1Statement): void {
-    const batch = kind === D1_KIND_BATCH || kind === D1_KIND_BATCH_RESULTS
-    const changes = batch || kind === D1_KIND_EXEC
+    const stats = kind === D1_KIND_RUN_STATS || kind === D1_KIND_BATCH_STATS
+    const metadata = stats || kind === D1_KIND_BATCH || kind === D1_KIND_BATCH_RESULTS
+    const changes = metadata || kind === D1_KIND_EXEC
     const rows = kind !== D1_KIND_EXEC && kind !== D1_KIND_BATCH
-    if (batch) this.writeU8(1)
+    if (metadata) this.writeU8(1)
     const offset = this.pos
     if (changes) this.writeI64(0)
-    if (batch) this.writeU8(0)
-    if (kind === D1_KIND_BATCH_RESULTS) this.writeU8(1)
+    if (metadata) this.writeU8(0)
+    const statsOffset = this.pos
+    if (stats || kind === D1_KIND_BATCH_RESULTS) this.writeU8(1)
     const cursor = db.exec(
       stmt.sql,
       ...stmt.params.map((value) => (value instanceof Uint8Array ? value.buffer : value)),
     )
     let written: number
+    let read: number | undefined
     try {
       this.writeRows(cursor.columnNames, cursor.raw(), rows)
       written = cursor.rowsWritten
+      if (stats) read = cursor.rowsRead
     } finally {
       cursor.close()
     }
+    if (stats)
+      this.insertStats(statsOffset, {
+        rows_read: read,
+        rows_written: written,
+        size_after: db.databaseSize,
+      })
     if (changes && written !== 0) this.view.setBigInt64(offset, BigInt(directChanges(db)), true)
   }
 
@@ -480,12 +496,7 @@ function runDurableSql(storage: DurableStorageLike | undefined, body: Uint8Array
   } catch {
     return encodeD1Error(D1_ERR_USAGE)
   }
-  if (
-    request.kind === D1_KIND_EXEC_RESULT ||
-    request.kind === D1_KIND_RUN_STATS ||
-    request.kind === D1_KIND_BATCH_STATS
-  )
-    return encodeD1Error(D1_ERR_USAGE)
+  if (request.kind === D1_KIND_EXEC_RESULT) return encodeD1Error(D1_ERR_USAGE)
   try {
     return storage.transactionSync(() => {
       const w = new D1Writer()

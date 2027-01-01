@@ -84,11 +84,13 @@ function idText(id: unknown): string {
 }
 
 export interface DurableSqlLike {
+  readonly databaseSize?: number
   exec(
     query: string,
     ...bindings: unknown[]
   ): {
     readonly columnNames: string[]
+    readonly rowsRead?: number
     readonly rowsWritten: number
     raw(): Iterable<unknown[]>
     close(): void

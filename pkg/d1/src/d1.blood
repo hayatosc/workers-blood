@@ -163,6 +163,18 @@ fn durable_sql(req: Vec<u8>) -> Vec<u8> needs { workers.host.Host } fails { sql.
     workers.host.call("d1.durable", "{}", req) catch { e => fail sql_call_error(e) }
 }
 
+pub fn durable_run_with_stats(query: sql.Query) -> StatementResult needs { workers.host.Host } fails { sql.Error } {
+    let resp = durable_sql(encode_stats_request(query)?)?
+    decode_d1_stats(resp.view_of())?
+}
+
+pub fn durable_batch_with_stats(queries: [sql.Query]) -> Vec<StatementResult> needs { workers.host.Host } fails { sql.Error }
+    ensures { results => results.len() == queries.len() } {
+    if queries.is_empty() { return [] }
+    let resp = durable_sql(encode_d1_batch(queries, .Stats)?)?
+    decode_d1_batch_stats(resp.view_of(), queries.len())?
+}
+
 fn durable_statement(kind: sql.BatchKind, s: str, params: [sql.Val]) -> sql.BatchOut needs { workers.host.Host } fails { sql.Error } {
     let resp = durable_sql(encode_d1_request(kind, s, params)?)?
     decode_d1_response(kind, resp.view_of())?

@@ -87,11 +87,13 @@ declare module 'cloudflare:workers' {
     getTags(socket: WebSocket): string[]
     readonly storage: {
       readonly sql: {
+        readonly databaseSize: number
         exec(
           query: string,
           ...bindings: unknown[]
         ): {
           columnNames: string[]
+          readonly rowsRead: number
           readonly rowsWritten: number
           raw(): IterableIterator<(string | number | ArrayBuffer | null)[]>
           close(): void

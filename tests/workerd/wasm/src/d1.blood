@@ -11,21 +11,23 @@ struct TodoStatement {
     rows: Option<Vec<d1_todos.Todo>>
 }
 
-fn todo_stats(req: workers.Request, title: str) -> Vec<TodoStatement> needs { workers.host.Host } fails { sql.Error } {
-    let session: Option<workers.d1.Session> = if req.query_param("session").is_some() {
-        .Some(workers.d1.with_session("DB", .FirstPrimary)?)
-    } else { .None }
+@derive(Copy)
+enum TodoDatabase { D1, Session(workers.d1.Session), Durable }
+
+fn todo_stats(req: workers.Request, title: str, db: TodoDatabase) -> Vec<TodoStatement> needs { workers.host.Host } fails { sql.Error } {
     let insert = sql"INSERT INTO todos(title) VALUES($title) RETURNING title, done, id"
     let results: Vec<workers.d1.StatementResult> = if req.query_param("batch").is_some() {
         let queries: Vec<sql.Query> = [insert, sql"SELECT done, id, title FROM todos WHERE title = $title"]
-        match session {
-            .Some(s) => s.batch_with_stats(queries.view_of())?,
-            .None => workers.d1.batch_with_stats("DB", queries.view_of())?,
+        match db {
+            .Session(s) => s.batch_with_stats(queries.view_of())?,
+            .D1 => workers.d1.batch_with_stats("DB", queries.view_of())?,
+            .Durable => workers.d1.durable_batch_with_stats(queries.view_of())?,
         }
     } else {
-        let result = match session {
-            .Some(s) => s.run_with_stats(insert)?,
-            .None => workers.d1.run_with_stats("DB", insert)?,
+        let result = match db {
+            .Session(s) => s.run_with_stats(insert)?,
+            .D1 => workers.d1.run_with_stats("DB", insert)?,
+            .Durable => workers.d1.durable_run_with_stats(insert)?,
         }
         [result]
     }
@@ -49,12 +51,19 @@ fn handle_todos(req: workers.Request) -> workers.Response needs { workers.host.H
             e => workers.Response.internal_error("todo object unavailable: $e"),
         }
     }
-    if req.path != "/todos/exec" && req.path != "/todos/stats" { return d1_todos.handle(req) }
+    todo_response(req, false)
+}
+
+fn todo_response(req: workers.Request, durable: bool) -> workers.Response needs { workers.host.Host, sql.Db } {
+    if req.path != "/todos/stats" && (durable || req.path != "/todos/exec") { return d1_todos.handle(req) }
     if !(req.method is .Post) { return workers.Response.method_not_allowed() }
     let title = d1_todos.parse_title(req) catch { resp => return resp }
     return try {
         if req.path == "/todos/stats" {
-            return workers.Response.json(workers.status_created(), todo_stats(req, title)?)
+            let db: TodoDatabase = if durable { .Durable } else if req.query_param("session").is_some() {
+                .Session(workers.d1.with_session("DB", .FirstPrimary)?)
+            } else { .D1 }
+            return workers.Response.json(workers.status_created(), todo_stats(req, title, db)?)
         }
         let result = workers.d1.exec("DB", sql"INSERT INTO todos(title) VALUES($title)")?
         workers.Response.json(workers.status_created(), result)

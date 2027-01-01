@@ -87,6 +87,14 @@ export class WireWriter {
     this.pos += bytes.byteLength
   }
 
+  protected insertBytes(offset: number, bytes: Uint8Array): void {
+    checkUnsigned(offset, this.pos)
+    this.ensure(bytes.byteLength)
+    this.buf.copyWithin(offset + bytes.byteLength, offset, this.pos)
+    this.buf.set(bytes, offset)
+    this.pos += bytes.byteLength
+  }
+
   writeStr(s: string): void {
     this.writeBytes(encoder.encode(s))
   }
