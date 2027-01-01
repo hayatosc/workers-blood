@@ -11,6 +11,25 @@ fn make_req(method: workers.Method, path: str, query: str, body: str) -> workers
     }
 }
 
+test "heartbeat uses the configured greeting and leaves the outbox unchanged on invalid addresses" {
+    let entries: Map<str, str> = Map.new<str, str>()
+    entries.insert("GREETING", "こんにちは")
+    let state = std.sync.Shared.new_mutex<workers.host.MemEmailOutbox>(workers.host.MemEmailOutbox.new("REPORT_EMAIL"))
+    defer std.sync.Shared.release_mutex(move state)
+    provide { workers.Env.Memory(entries), workers.host.EmailSender.Memory(state) } {
+        assert (try send_heartbeat(0, "invalid", "alerts@example.org")) == .Err(.InvalidAddress)
+        assert (try send_heartbeat(1, "worker@example.org", "x@y\nBcc: attacker")) == .Err(.InvalidAddress)
+        assert send_heartbeat(1740000000123, "worker@example.org", "alerts@example.org")? == "memory-1"
+    }
+    let sent = std.sync.Shared.with_mutex(state) { mut outbox => outbox.drain() }
+    assert sent.len() == 1u64
+    let message = sent[0].message
+    assert message.to == [workers.host.EmailAddress { email: "alerts@example.org" }]
+    assert message.cc.is_empty() && message.bcc.is_empty()
+    assert message.content.sender.email == "worker@example.org"
+    assert message.content.body == .Text { text: "こんにちは\nScheduled time (Unix ms): 1740000000123" }
+}
+
 test "hello-kv handles routes, env greeting, KV CRUD, and TTL expiry without JS" {
     let entries: Map<str, str> = Map.new<str, str>()
     entries.insert("GREETING", "Hello from pure Blood test!")

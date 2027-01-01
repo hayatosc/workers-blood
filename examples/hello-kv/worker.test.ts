@@ -1,4 +1,4 @@
-import { reset } from 'cloudflare:test'
+import { createScheduledController, reset } from 'cloudflare:test'
 import { env, exports } from 'cloudflare:workers'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import worker from './worker.ts'
@@ -36,6 +36,65 @@ it('reads a large UTF-8 environment value once even when it exceeds the inline b
   })
   expect(await response.json()).toMatchObject({ message: greeting })
   expect(read).toHaveBeenCalledOnce()
+})
+
+describe('Scheduled heartbeat through Blood on workerd', () => {
+  const event = { cron: '0 0 * * *', scheduledTime: 1740000000123 }
+  const addresses = { REPORT_FROM: 'worker@example.org', REPORT_TO: 'alerts@example.org' }
+
+  it('disables automatic retries before submitting a single UTF-8 message', async () => {
+    const controller = createScheduledController(event)
+    const noRetry = vi.spyOn(controller, 'noRetry')
+    const send = vi
+      .fn<(message: unknown) => Promise<unknown>>()
+      .mockResolvedValue({ messageId: 'm-123' })
+    const greeting = '☕'.repeat(3000)
+    await worker.scheduled(controller, { ...addresses, GREETING: greeting, REPORT_EMAIL: { send } })
+    expect(noRetry).toHaveBeenCalledOnce()
+    expect(noRetry).toHaveBeenCalledBefore(send)
+    expect(send).toHaveBeenCalledExactlyOnceWith({
+      from: { email: addresses.REPORT_FROM, name: 'Worker heartbeat' },
+      to: [addresses.REPORT_TO],
+      subject: 'Scheduled heartbeat',
+      text: greeting + '\nScheduled time (Unix ms): ' + event.scheduledTime,
+    })
+  })
+
+  it('requires both addresses and a retry controller before sending', async () => {
+    const send = vi.fn<(message: unknown) => Promise<unknown>>()
+    const controller = createScheduledController(event)
+    const bindings = { REPORT_EMAIL: { send } }
+    await expect(worker.scheduled(controller, bindings)).rejects.toThrow('Missing REPORT_FROM')
+    await expect(
+      worker.scheduled(controller, { ...bindings, REPORT_FROM: addresses.REPORT_FROM }),
+    ).rejects.toThrow('Missing REPORT_TO')
+    await expect(worker.scheduled(event, { ...addresses, ...bindings })).rejects.toThrow(
+      'noRetry failed',
+    )
+    await expect(
+      worker.scheduled(controller, { ...addresses, ...bindings, REPORT_TO: 'broken' }),
+    ).rejects.toThrow('InvalidAddress')
+    await expect(worker.scheduled(controller, addresses)).rejects.toThrow('MissingBinding')
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('reports provider codes without disclosing the address or retrying an uncertain send', async () => {
+    const send = vi
+      .fn<(message: unknown) => Promise<unknown>>()
+      .mockRejectedValueOnce(
+        Object.assign(new Error(addresses.REPORT_TO), { code: 'E_SENDER_NOT_VERIFIED' }),
+      )
+      .mockResolvedValueOnce({})
+    const deliver = () =>
+      worker.scheduled(createScheduledController(event), { ...addresses, REPORT_EMAIL: { send } })
+    const error: unknown = await deliver().catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(Error)
+    expect(String(error)).toContain('E_SENDER_NOT_VERIFIED')
+    expect(String(error)).not.toContain(addresses.REPORT_TO)
+    expect(send).toHaveBeenCalledOnce()
+    await expect(deliver()).rejects.toThrow('Heartbeat failed')
+    expect(send).toHaveBeenCalledTimes(2)
+  })
 })
 
 describe('Email Worker through Blood on workerd', () => {

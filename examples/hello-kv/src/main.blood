@@ -68,12 +68,14 @@ fn handle_kv_item(req: workers.Request, raw_key: str) -> workers.Response needs 
     }
 }
 
-/// Pure Blood HTTP handler — declares only the capabilities it uses (`Env`, `Kv`).
+fn greeting() -> str needs { workers.Env } {
+    workers.Env.get("GREETING") ?? "Hello from workers-blood!"
+}
+
 pub fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers.Kv } {
     if req.path == "/" {
         if !(req.method is .Get) { return workers.Response.method_not_allowed() }
-        let msg = workers.Env.get("GREETING") ?? "Hello from workers-blood!"
-        return workers.Response.json(workers.status_ok(), WelcomeResponse { message: msg, runtime: "blood-wasm32" })
+        return workers.Response.json(workers.status_ok(), WelcomeResponse { message: greeting(), runtime: "blood-wasm32" })
     }
     if req.path == "/health" {
         if !(req.method is .Get) { return workers.Response.method_not_allowed() }

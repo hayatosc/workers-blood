@@ -25,6 +25,18 @@ struct InboxMetadata {
     has_subject: bool
 }
 
+pub fn send_heartbeat(time_ms: u64, move sender: str, move recipient: str) -> str needs { workers.Env, workers.host.EmailSender } fails { workers.host.EmailSendError } {
+    let message = greeting()
+    workers.host.EmailSender.send("REPORT_EMAIL", workers.host.OutgoingEmail {
+        content: workers.host.EmailContent {
+            sender: workers.host.EmailAddress { email: sender, name: .Some("Worker heartbeat") },
+            subject: "Scheduled heartbeat",
+            body: .Text { text: "$message\nScheduled time (Unix ms): $time_ms" },
+        },
+        to: [workers.host.EmailAddress { email: recipient }],
+    })?
+}
+
 pub fn receive_email(move message: workers.host.IncomingEmail) -> workers.host.EmailDisposition needs { workers.Env, workers.host.Host } {
     let .Some(recipient) = workers.Env.get("MAIL_RECIPIENT") else { return message.retry() }
     if recipient.trim_view().is_empty() { return message.retry() }
