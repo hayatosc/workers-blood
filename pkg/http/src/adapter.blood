@@ -681,6 +681,14 @@ pub fn H2Session.send_data(mut session: H2Session, stream: u32, bytes: [u8], end
     session.state.conn.send_data(stream, bytes, end_stream, mut session.state.output)?
 }
 
+pub fn H2Session.try_send_grpc_ok(mut session: H2Session, stream: u32, payload: [u8]) -> bool fails { http.H2Error } {
+    session.state.conn.send_grpc_ok(stream, payload, mut session.state.output)?
+}
+
+pub fn H2Session.try_send_grpc_data(mut session: H2Session, stream: u32, payload: [u8]) -> bool fails { http.H2Error } {
+    session.state.conn.send_grpc_data(stream, payload, mut session.state.output)?
+}
+
 pub fn H2Session.send_trailers(mut session: H2Session, stream: u32, move trailers: Vec<http.H2Field>) fails { http.H2Error } {
     session.state.conn.send_trailers(stream, move trailers, mut session.state.output)?
 }

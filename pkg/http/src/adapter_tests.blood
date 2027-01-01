@@ -67,6 +67,103 @@ fn h2_replies(exchange: H2Exchange, drop_write: bool = false) -> Option<Vec<Vec<
     .Some(replies)
 }
 
+fn grpc_pair(window: u32 = 65_535u32) -> (http.H2Conn, H2Session, u32) fails { http.H2Error, std.json.Bad } {
+    let wire = std.bytes.Bytes.new()
+    let client = http.H2Conn.open(.Client, http.H2Config { initial_stream_window: window }, mut wire)
+    let id = client.request(h2_request([]), mut wire)?
+    let output = std.bytes.Bytes.new()
+    let conn = http.H2Conn.open(.Server, http.H2Config { mode: .Streaming }, mut output)
+    let at = 0u64
+    while at < wire.len() {
+        let _ = conn.receive_stream(wire.view_of(), mut at, mut output)?
+    }
+    let socket = std.json.decode<workers.host.Socket>(r#"{"id":1}"#)?
+    let session = H2Session { socket, state: H2State { conn, output } }
+    (client, session, id)
+}
+
+fn grpc_received(mut client: http.H2Conn, bytes: [u8]) -> Vec<Vec<u8>> fails { http.H2Error, grpc.Status } {
+    let at = 0u64
+    let out = std.bytes.Bytes.new()
+    while at < bytes.len() {
+        let event = client.receive(bytes, mut at, mut out)?
+        if move event is .Some(.Message { message, .. }) {
+            let head = grpc.parse_response_headers(message.headers)?
+            let trailers = grpc.parse_trailers(message.trailers)?
+            assert head.finish(trailers)?.is_ok()
+            let decoder = grpc.Deframer.new(head.encoding, grpc.EnvelopeLimits {})
+            let values: Vec<Vec<u8>> = []
+            decoder.feed(message.body.view_of(), mut values)?
+            decoder.finish()?
+            assert at == bytes.len()
+            return values
+        }
+    }
+    fail grpc.Status.internal("incomplete gRPC response")
+}
+
+test "HTTP/2 gRPC fast paths preserve message boundaries and final status" (seed: u64) {
+    verify.property(seed: seed ^ 882u64, trials: 32) { mut t =>
+        let unary = t.bool()
+        let count = if unary { 1u64 } else { t.pick(6) }
+        let expected: Vec<Vec<u8>> = []
+        let (client, session, id) = grpc_pair() catch {
+            http.H2Error { .. } | std.json.Bad { .. } => return false,
+        }
+        if !unary {
+            let headers = grpc.response_headers(.Identity, grpc.Metadata.new())
+            if (try session.send_headers(id, move headers)).is_err() { return false }
+        }
+        for _ in 0..count {
+            let bytes = t.bytes(1024)
+            let credit = session.send_credit(id)
+            let sent = if unary { try session.try_send_grpc_ok(id, bytes.view_of()) }
+                else { try session.try_send_grpc_data(id, bytes.view_of()) }
+            if sent != .Ok(true) { return false }
+            if !unary && session.send_credit(id) != credit - bytes.len().to_i64() - 5i64 { return false }
+            expected.push(move bytes)
+        }
+        if !unary {
+            let trailers = grpc.response_trailers(grpc.Status.ok(), grpc.Metadata.new())
+            if (try session.send_trailers(id, move trailers)).is_err() { return false }
+        }
+        let values = grpc_received(mut client, session.state.output.view_of()) catch {
+            http.H2Error { .. } | grpc.Status { .. } => return false,
+        }
+        values == expected && session.active() == 0u64
+    }
+}
+
+test "HTTP/2 gRPC reserves five bytes per envelope and leaves the stream untouched on fallback" {
+    for unary in [true, false] {
+        for (window, size) in [(8u32, 4u64), (65_535u32, 16_380u64)] {
+            let (client, session, id) = grpc_pair(window)?
+            if !unary { session.send_headers(id, grpc.response_headers(.Identity, grpc.Metadata.new()))? }
+            let before = session.state.output.len()
+            let credit = session.send_credit(id)
+            let payload = Vec.filled<u8>(size, 0xacu8)
+            let sent = if unary { session.try_send_grpc_ok(id, payload.view_of())? }
+                else { session.try_send_grpc_data(id, payload.view_of())? }
+            assert !sent && session.state.output.len() == before
+            assert session.send_credit(id) == credit && session.queued_out(id) == 0u64
+            if window == 8u32 {
+                payload.truncate(3u64)
+                if unary { assert session.try_send_grpc_ok(id, payload.view_of())? }
+                else { assert session.try_send_grpc_data(id, payload.view_of())? }
+            } else {
+                if unary { session.send_headers(id, grpc.response_headers(.Identity, grpc.Metadata.new()))? }
+                let framed = grpc.frame_message(payload.view_of(), .Identity, grpc.EnvelopeLimits {})?
+                session.send_data(id, framed.view_of())?
+            }
+            if !unary || window > 8u32 {
+                session.send_trailers(id, grpc.response_trailers(grpc.Status.ok(), grpc.Metadata.new()))?
+            }
+            let values = grpc_received(mut client, session.state.output.view_of())?
+            assert values.len() == 1u64 && values[0] == payload
+        }
+    }
+}
+
 test "HTTP/2 replies preserve stream IDs and bodies through arbitrary chunking and GOAWAY" (seed: u64) {
     verify.compare<H2Exchange, Option<Vec<Vec<u8>>>>(
         .{ name: "h2_roundtrip", seed: seed ^ 703u64, trials: 32 },
