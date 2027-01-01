@@ -189,6 +189,30 @@ describe('generated bridge on local workerd', () => {
     expect(streams).toEqual(expect.arrayContaining([1, 3]))
   })
 
+  it('receives HTTP/2 DATA before ending the request and returns flow control credit', async () => {
+    const session = connectH2(`http://127.0.0.1:${h2Port}`)
+    try {
+      await once(session, 'connect')
+      const stream = session.request({ ':method': 'POST', ':path': '/duplex' })
+      const prefix = Buffer.from('first/茶')
+      const tail = Buffer.alloc(196608, 0xab)
+      let length: string | string[] | undefined
+      stream.once('trailers', (headers) => {
+        length = headers['x-length']
+      })
+      const first = once(stream, 'data', { signal: AbortSignal.timeout(3000) })
+      stream.write(prefix)
+      expect((await first)[0]).toEqual(prefix)
+      expect(stream.writableEnded).toBe(false)
+      const remaining = buffer(stream)
+      stream.end(tail)
+      expect((await remaining).equals(tail)).toBe(true)
+      expect(length).toBe(String(prefix.length + tail.length))
+    } finally {
+      session.destroy()
+    }
+  })
+
   it('multiplexes HTTP/2 streams with trailers across flow control windows on TCP ingress', async () => {
     const session = connectH2(`http://127.0.0.1:${h2Port}`)
     try {

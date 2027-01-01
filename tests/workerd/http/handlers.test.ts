@@ -1634,6 +1634,14 @@ describe('Workflows through Blood on workerd', () => {
 })
 
 describe('Inbound sockets through Blood on workerd', () => {
+  it('streams HTTP/2 in both directions after 100 Continue across a service binding', async () => {
+    const response = await worker.fetch(new Request('https://app/service-socket?duplex'), {
+      ECHO_TCP: exports.default,
+    })
+    expect(await response.text()).toBe('196611')
+    expect(response.status).toBe(200)
+  })
+
   it.each(['?h2', '?h2&large'])(
     'runs an HTTP/2 client and server across a service binding %s',
     async (query) => {

@@ -229,6 +229,10 @@ fn service_socket(req: workers.Request) -> workers.Response needs { workers.host
     } else {
         workers.host.RpcService.open("ECHO_TCP")?
     }
+    if req.query_param("duplex").is_some() {
+        let socket = service.connect("stream.example:9000", workers.SocketOptions { secure_transport: .Off, allow_half_open: true })?
+        return http_fixture.h2_client(socket, 196608u64, true)?
+    }
     if req.query_param("h2").is_some() {
         let socket = service.connect("h2.example:9000", workers.SocketOptions { secure_transport: .Off, allow_half_open: true })?
         let size = if req.query_param("large").is_some() { 98304u64 } else { 32u64 }
@@ -1053,7 +1057,8 @@ fn echo_connection(incoming: workers.host.IncomingSocket) needs { workers.host.H
     match incoming {
         .Tcp(socket) => {
             let local = socket.local_addr()? ?? ""
-            if local != "echo.example:9000" { return http_fixture.h2_echo(socket)? }
+            if local == "h2.example:9000" { return http_fixture.h2_echo(socket)? }
+            if local != "echo.example:9000" { return http_fixture.h2_stream_server(socket)? }
             loop {
                 let bytes = socket.read()?
                 if bytes.is_empty() { break }

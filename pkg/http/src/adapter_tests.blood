@@ -82,6 +82,148 @@ test "HTTP/2 exchange detects dropped writes after the opening settings" {
     verify.breaks("drop_write", result, kind: .Some(.DiffDiverge)).assert_caught()
 }
 
+@derive(Eq, Show)
+enum H2Part {
+    Start(u32)
+    Chunk(u32, Vec<u8>)
+    End(u32)
+    Drain
+}
+
+fn expected_h2_parts(c: H2Exchange) -> Option<Vec<H2Part>> {
+    let events: Vec<H2Part> = []
+    for i in 0..c.bodies.len() { events.push(.Start(2u32 * i.to_u32() + 1u32)) }
+    for j in 0..c.bodies.len() {
+        let i = c.bodies.len() - j - 1u64
+        let id = 2u32 * i.to_u32() + 1u32
+        if !c.bodies[i].is_empty() { events.push(.Chunk(id, c.bodies[i].clone())) }
+        events.push(.End(id))
+    }
+    if c.goaway { events.push(.Drain) }
+    .Some(events)
+}
+
+@derive(Copy, Eq)
+enum PollFault { None, LoseInput, TimeoutEof, MissFlush }
+
+fn capture_h2_parts(c: H2Exchange, fault: PollFault) -> Option<Vec<H2Part>> {
+    let config = http.H2Config { mode: .Streaming }
+    let wire = std.bytes.Bytes.new()
+    let client = http.H2Conn.open(.Client, config, mut wire)
+    let streams: Vec<u32> = []
+    for _ in 0..c.bodies.len() {
+        let request = h2_request([])
+        let .Ok(id) = (try client.open_stream(move request.headers, false, mut wire)) else { return .None }
+        streams.push(id)
+    }
+    for j in 0..streams.len() {
+        let i = streams.len() - j - 1u64
+        let id = streams[i]
+        if (try client.send_data(id, c.bodies[i].view_of(), false, mut wire)).is_err() { return .None }
+        if (try client.send_trailers(id, [http.H2Field.new("x-end", "1")], mut wire)).is_err() { return .None }
+    }
+    if c.goaway { client.drain(mut wire) }
+    let replies = std.bytes.Bytes.new()
+    let .Ok(server) = (try open_h2(.Server, config) { bytes =>
+        replies.push_bytes(bytes.view_of())
+        .Ok(bytes.len())
+    }) else { return .None }
+    let events: Vec<H2Part> = []
+    let pos = 0u64
+    let paused = false
+    for _ in 0u64..(3u64 * wire.len() + 8u64) {
+        let reads = 0u64
+        let poll = poll_h2(mut server, { =>
+            reads += 1u64
+            paused = !paused
+            if paused { return .Err(.Timeout) }
+            let start = pos
+            pos = std.num.min(pos + c.width, wire.len())
+            .Ok(wire.view_range(start, pos).to_vec())
+        }, { bytes =>
+            if fault != .MissFlush { replies.push_bytes(bytes.view_of()) }
+            .Ok(bytes.len())
+        }) catch {
+            http.H2Error { .. } => return .None,
+            workers.host.CallError.Failed | workers.host.CallError.Timeout |
+            workers.host.CallError.MissingBinding | workers.host.CallError.BadWire => return .None,
+        }
+        if reads > 1u64 { return .None }
+        if fault == .LoseInput { server.at = server.input.len() }
+        match move poll {
+            .Timeout => { if reads != 1u64 || fault == .TimeoutEof { return .None } },
+            .Progress => continue,
+            .Eof => {
+                if pos != wire.len() || server.output.len() != 0u64 { return .None }
+                let at = 0u64
+                let out = std.bytes.Bytes.new()
+                while at < replies.len() {
+                    if (try client.receive_stream(replies.view_of(), mut at, mut out)).is_err() { return .None }
+                }
+                if (try client.finish()).is_err() { return .None }
+                return .Some(events)
+            },
+            .Event(.Headers { stream, end_stream: false, .. }) => events.push(.Start(stream)),
+            .Event(.Data { stream, bytes, end_stream: false }) => {
+                if (try server.conn.release_stream_capacity(stream, bytes.len(), mut server.output)).is_err() { return .None }
+                events.push(.Chunk(stream, move bytes))
+            },
+            .Event(.Trailers { stream, trailers }) => {
+                if trailers.len() != 1u64 || trailers[0].value != std.bytes.of_str("1") { return .None }
+                let headers: Vec<http.H2Field> = [http.H2Field.new(":status", "204")]
+                if (try server.conn.send_headers(stream, move headers, true, mut server.output)).is_err() { return .None }
+                events.push(.End(stream))
+            },
+            .Event(.GoAway { .. }) => events.push(.Drain),
+            _ => return .None,
+        }
+    }
+    .None
+}
+
+test "HTTP/2 polling preserves interleaved frames through read timeouts and coalesced input" (seed: u64) {
+    verify.compare<H2Exchange, Option<Vec<H2Part>>>(
+        .{ name: "h2_incremental", seed: seed ^ 707u64, trials: 32 },
+        draw_h2_exchange, { c => capture_h2_parts(c, .None) }, expected_h2_parts,
+    )
+}
+
+test "HTTP/2 polling detects discarded frames, terminal read timeouts and lost output" {
+    let faults: Vec<(str, PollFault)> = [
+        ("discard_input", .LoseInput), ("timeout_eof", .TimeoutEof), ("miss_flush", .MissFlush),
+    ]
+    for (name, fault) in faults {
+        let verdict = verify.check_compare<H2Exchange, Option<Vec<H2Part>>>(
+            .{ name: name.clone(), seed: 707u64, trials: 32 },
+            draw_h2_exchange, { c => capture_h2_parts(c, fault) }, expected_h2_parts,
+        )
+        verify.breaks(name, verdict, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
+test "HTTP/2 polling flushes queued frames before reading and only retries read timeouts" {
+    let config = http.H2Config { mode: .Streaming }
+    let server = open_h2(.Server, config, { bytes => .Ok(bytes.len()) })?
+    let wire = std.bytes.Bytes.new()
+    let client = http.H2Conn.open(.Client, config, mut wire)
+    let request = h2_request([])
+    let id = client.open_stream(move request.headers, true, mut wire)?
+    let input = std.bytes.Bytes.into_vec(move wire)
+    let head = poll_h2(mut server, { => .Ok(std.mem.take(mut input)) }, { bytes => .Ok(bytes.len()) })?
+    assert head is .Event(.Headers { end_stream: true, .. })
+    server.conn.send_headers(id, [http.H2Field.new(":status", "204")], true, mut server.output)?
+    let reads = 0u64
+    let writes = 0u64
+    let _ = poll_h2(mut server, { => reads += 1u64; .Err(.Timeout) }, { _ =>
+        writes += 1u64
+        .Err(.Timeout)
+    }) catch {
+        workers.host.CallError.Timeout => { assert reads == 0u64 && writes == 1u64; return },
+        err => fail err,
+    }
+    assert false
+}
+
 test "HTTP/2 isolates header resets and 413 responses from later requests in the same read" {
     let wire = std.bytes.Bytes.new()
     let client = http.H2Conn.open(.Client, http.H2Config {}, mut wire)

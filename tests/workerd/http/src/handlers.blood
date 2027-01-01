@@ -73,6 +73,42 @@ pub fn h2_echo(socket: workers.host.Socket) needs { workers.host.Host } fails { 
     }
 }
 
+fn stream_h2_echo(socket: workers.host.Socket) needs { workers.host.Host } fails { workers.host.CallError, http.H2Error } {
+    let session = workers.http.H2Session.open(socket, .Server)?
+    let sizes = Map.new<u32, u64>()
+    loop {
+        let .Some(event) = session.next()? else { return }
+        let finished = match move event {
+            .Headers { stream, end_stream, .. } => {
+                if session.expects_continue(stream) { session.send_continue(stream)? }
+                session.send_headers(stream, [http.H2Field.new(":status", "200"), http.H2Field.new("x-worker", "blood")])?
+                if !end_stream { continue }
+                stream
+            },
+            .Data { stream, bytes, end_stream } => {
+                let n = (sizes.get_cloned(stream) ?? 0u64) + bytes.len()
+                sizes.insert(stream, n)
+                if !bytes.is_empty() { session.send_data(stream, bytes.view_of())? }
+                session.release_stream_capacity(stream, bytes.len())?
+                if !end_stream { continue }
+                stream
+            },
+            .Trailers { stream, .. } => stream,
+            .Reset { stream, .. } => { let _ = sizes.remove(stream); continue },
+            _ => continue,
+        }
+        let size = sizes.remove(finished) ?? 0u64
+        session.send_trailers(finished, [http.H2Field.new("x-length", "$size")])?
+    }
+}
+
+pub fn h2_stream_server(socket: workers.host.Socket) needs { workers.host.Host } fails { workers.host.CallError } {
+    stream_h2_echo(socket) catch {
+        http.H2Error { .. } => fail .Failed,
+        err => fail err,
+    }
+}
+
 fn h2_post(move body: Vec<u8>) -> http.H2Message {
     http.H2Message {
         headers: [
@@ -112,8 +148,50 @@ fn h2_exchange(socket: workers.host.Socket, size: u64) -> workers.Response needs
     workers.Response.json(200u16, received).with_header("x-hints", "$hints")
 }
 
-pub fn h2_client(socket: workers.host.Socket, size: u64) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError } {
-    let response = h2_exchange(socket, size) catch {
+fn h2_duplex(socket: workers.host.Socket, size: u64) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError, http.H2Error } {
+    let client = workers.http.H2Session.open(socket, .Client)?
+    let req = h2_post([])
+    req.headers.push(http.H2Field.new("expect", "100-continue"))
+    let id = client.open_stream(move req.headers)?
+    client.flush()?
+    let .Some(.Informational { headers, .. }) = client.next()? else { fail workers.host.CallError.Failed }
+    if headers[0].value != std.bytes.of_str("100") { fail workers.host.CallError.Failed }
+    let .Some(.Headers { stream, end_stream: false, .. }) = client.next()? else { fail workers.host.CallError.Failed }
+    if stream != id || client.send_credit(id) <= 0i64 { fail workers.host.CallError.Failed }
+    client.send_data(id, "茶")?
+    let .Some(.Data { bytes, end_stream: false, .. }) = client.next()? else { fail workers.host.CallError.Failed }
+    if bytes != std.bytes.of_str("茶") { fail workers.host.CallError.Failed }
+    client.release_stream_capacity(id, bytes.len())?
+    let payload = Vec.filled<u8>(size, 0xfdu8)
+    client.send_data(id, payload.view_of())?
+    if client.queued_out(id) == 0u64 { fail workers.host.CallError.Failed }
+    client.send_trailers(id, [http.H2Field.new("x-end", "1")])?
+    let received = bytes.len()
+    loop {
+        match client.poll()? {
+            .Progress => continue,
+            .Event(.Data { bytes: chunk, .. }) => {
+                for byte in chunk { if byte != 0xfdu8 { fail workers.host.CallError.BadWire } }
+                received += chunk.len()
+                client.release_stream_capacity(id, chunk.len())?
+            },
+            .Event(.Trailers { trailers, .. }) => {
+                if trailers[0].value != std.bytes.of_str("$received") { fail workers.host.CallError.BadWire }
+                break
+            },
+            _ => fail workers.host.CallError.Failed,
+        }
+    }
+    if client.active() != 0u64 { fail workers.host.CallError.Failed }
+    client.drain()
+    if !client.draining() || client.next()?.is_some() { fail workers.host.CallError.Failed }
+    workers.Response.ok_text("$received")
+}
+
+pub fn h2_client(socket: workers.host.Socket, size: u64, duplex: bool = false) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError } {
+    let response = try {
+        if duplex { h2_duplex(socket, size)? } else { h2_exchange(socket, size)? }
+    } catch {
         http.H2Error { stream, code } => workers.Response.internal_error("HTTP/2 stream $stream: $code"),
         e => {
             socket.close() catch { _ => fail e }
