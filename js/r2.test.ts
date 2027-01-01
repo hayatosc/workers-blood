@@ -442,6 +442,8 @@ describe('R2Bucket host calls', () => {
     { storage_class: 'archive' },
     { custom_metadata: { version: 2 } },
     { http_metadata: { cache_expiry_ms: 'tomorrow' } },
+    { http_metadata: { cache_expiry_ms: -1 } },
+    { http_metadata: { cache_expiry_ms: 9_223_372_036_855 } },
   ])('rejects invalid multipart options %j before starting an upload', async (extra) => {
     const { bucket, call } = fixture()
     await expect(call('r2.createMultipart', { http_metadata: {}, ...extra })).rejects.toThrow(
@@ -598,8 +600,8 @@ describe('R2Bucket host calls', () => {
     'preserves R2 timestamp precision (%s) across reads and writes',
     async (seconds) => {
       const { bucket, ctx, call } = fixture()
-      const before = 8640000000000000
-      const after = -1700000000123
+      const before = 9_223_372_036_854
+      const after = 1_700_000_000_123
       const only_if = {
         uploaded_after_ms: after,
         uploaded_before_ms: before,
@@ -629,6 +631,8 @@ describe('R2Bucket host calls', () => {
     { etag_does_not_match: '"*"' },
     { uploaded_after_ms: -8640000000000001 },
     { uploaded_before_ms: 8640000000000001 },
+    { uploaded_after_ms: -1 },
+    { uploaded_before_ms: 9_223_372_036_855 },
     { seconds_granularity: true },
     { etag_matches: 'abc', seconds_granularity: true },
     { uploaded_after_ms: 0, seconds_granularity: 'false' },

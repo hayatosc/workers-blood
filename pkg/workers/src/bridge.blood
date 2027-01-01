@@ -5202,7 +5202,7 @@ function objectMetadata(value, include) {
   };
 }
 function r2Date(value) {
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || Math.abs(value) > 8640000000000000) {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value > 9223372036854) {
     throw new TypeError("Invalid R2 date");
   }
   return new Date(value);

@@ -112,10 +112,14 @@ fn bucket_request(req: workers.Request) -> workers.Response needs { workers.host
             }
         } else {
             let expiry: Option<i64> = match req.header("x-cache-expiry-ms") {
-                .Some(text) => .Some(std.num.parse_i64(text) catch {
-                    std.Malformed => return workers.Response.bad_request("invalid expiry"),
-                    std.Overflow => return workers.Response.bad_request("expiry out of range"),
-                }),
+                .Some(text) => {
+                    let ms = std.num.parse_i64(text) catch {
+                        std.Malformed => return workers.Response.bad_request("invalid expiry"),
+                        std.Overflow => return workers.Response.bad_request("expiry out of range"),
+                    }
+                    if !workers.host.valid_r2_date(ms) { return workers.Response.bad_request("expiry out of range") }
+                    .Some(ms)
+                },
                 .None => .None,
             }
             let options = workers.host.R2BucketPutOptions {

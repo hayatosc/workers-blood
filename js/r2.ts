@@ -577,7 +577,12 @@ function objectMetadata(value: unknown, include?: string[]) {
 }
 
 function r2Date(value: unknown) {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || Math.abs(value) > 8.64e15) {
+  if (
+    typeof value !== 'number' ||
+    !Number.isSafeInteger(value) ||
+    value < 0 ||
+    value > 9_223_372_036_854
+  ) {
     throw new TypeError('Invalid R2 date')
   }
   return new Date(value)

@@ -571,6 +571,33 @@ describe('r2-objects Worker on local R2', () => {
     expect(await env.BUCKET.head('invalid-copy')).toBeNull()
   })
 
+  it.each([0, 9_223_372_036_854])('preserves an R2 cache expiry at %i ms', async (ms) => {
+    const saved = await call('/bucket/expiry', {
+      method: 'PUT',
+      body: 'data',
+      headers: { 'x-cache-expiry-ms': String(ms) },
+    })
+    expect(saved.status).toBe(200)
+    const metadata = await call('/bucket/expiry?metadata')
+    expect(await metadata.json()).toMatchObject({ http_metadata: { cache_expiry_ms: ms } })
+    const result = await call('/download/expiry', { method: 'HEAD' })
+    expect(result.headers.get('expires')).toBe(new Date(ms).toUTCString())
+  })
+
+  it.each(['-1', '9223372036855'])(
+    'rejects an unrepresentable R2 cache expiry %s before replacing the object',
+    async (expiry) => {
+      const original = await env.BUCKET.put('keep', 'old')
+      const response = await call('/bucket/keep', {
+        method: 'PUT',
+        body: 'update',
+        headers: { 'x-cache-expiry-ms': expiry },
+      })
+      expect(response.status).toBe(400)
+      expect((await env.BUCKET.head('keep'))?.version).toBe(original.version)
+    },
+  )
+
   it('round-trips bucket metadata, MD5, streamed bytes and a delimited listing', async () => {
     const path = '/bucket/notes/a.txt'
     expect((await call(path)).status).toBe(404)

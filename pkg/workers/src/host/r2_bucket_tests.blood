@@ -439,7 +439,7 @@ test "R2 ETag headers constrain ranges only to one admissible strong tag" {
     }
 }
 
-test "R2Conditional checks raw fields, HTTP conditions, precision and JavaScript date boundaries before upload" {
+test "R2Conditional checks raw fields, HTTP conditions, precision and binding dates before upload" {
     let bucket = R2Bucket { binding: "BUCKET" }
     let key = workers.R2Key.parse("item")?
     let raw: Vec<Option<str>> = [.None, .Some("*"), .Some("abc"), .Some("\"abc\"")]
@@ -451,9 +451,9 @@ test "R2Conditional checks raw fields, HTTP conditions, precision and JavaScript
     ]
     let dates: Vec<(Option<i64>, bool)> = [
         (.None, true),
-        (.Some(std.i64.MIN), false), (.Some(-8_640_000_000_000_001i64), false),
-        (.Some(-8_640_000_000_000_000i64), true), (.Some(0i64), true),
-        (.Some(8_640_000_000_000_000i64), true), (.Some(8_640_000_000_000_001i64), false),
+        (.Some(std.i64.MIN), false), (.Some(-1i64), false),
+        (.Some(0i64), true), (.Some(1i64), true),
+        (.Some(9_223_372_036_854i64), true), (.Some(9_223_372_036_855i64), false),
         (.Some(std.i64.MAX), false),
     ]
     let count = 0u64
@@ -504,29 +504,29 @@ fn draw_r2_instant(mut t: std.Tape) -> R2Instant {
         0 => std.i64.MIN,
         1 => std.i64.MAX,
         2 => 0i64,
-        3 => 8_640_000_000_000_000i64 + t.int_span(-1, 1),
-        4 => -8_640_000_000_000_000i64 + t.int_span(-1, 1),
-        _ => t.int_span(-8_640_000_000_000_000i64, 8_640_000_000_000_000i64),
+        3 => 9_223_372_036_854i64 + t.int_span(-1, 1),
+        4 => t.int_span(-1, 1),
+        _ => t.int_span(-9_223_372_036_854i64, 9_223_372_036_854i64),
     }
     R2Instant { ms, before, seconds }
 }
 
 fn r2_calendar_limit(input: R2Instant) -> Option<(Option<i64>, Option<i64>, bool)> {
-    let days = std.i64.div_floor(input.ms, 86_400_000i64)
-    let remainder = std.i64.rem_floor(input.ms, 86_400_000i64)
-    if days < -100_000_000i64 || days > 100_000_000i64 { return .None }
-    if days == 100_000_000i64 && remainder > 0 { return .None }
+    if input.ms < 0i64 || (try std.i64.checked_mul(input.ms, 1_000_000i64)).is_err() { return .None }
     if input.before { .Some((.Some(input.ms), .None, input.seconds)) }
     else { .Some((.None, .Some(input.ms), input.seconds)) }
 }
 
 @derive(Copy, Eq)
-enum R2TimeFault { None, Swap, DropSeconds, Round, ExcludeEdge, RejectNegative }
+enum R2TimeFault { None, Swap, DropSeconds, Round, ExcludeEdge, ClampNegative }
 
 fn r2_wire_instant(input: R2Instant, fault: R2TimeFault) -> Option<(Option<i64>, Option<i64>, bool)> {
-    if fault == .ExcludeEdge && input.ms == 8_640_000_000_000_000i64 { return .None }
-    if fault == .RejectNegative && input.ms < 0 { return .None }
-    let ms = if fault == .Round { input.ms / 1000i64 * 1000i64 } else { input.ms }
+    if fault == .ExcludeEdge && input.ms == 9_223_372_036_854i64 { return .None }
+    let ms = match fault {
+        .Round => input.ms / 1000i64 * 1000i64,
+        .ClampNegative => std.num.max(input.ms, 0i64),
+        _ => input.ms,
+    }
     let before = input.before != (fault == .Swap)
     let condition = R2Conditional {
         uploaded_before_ms: if before { .Some(ms) } else { .None },
@@ -541,7 +541,7 @@ fn r2_wire_instant(input: R2Instant, fault: R2TimeFault) -> Option<(Option<i64>,
     .Some((sent.uploaded_before_ms, sent.uploaded_after_ms, sent.seconds_granularity))
 }
 
-test "R2Conditional preserves both time directions across the 100-million-day Date range" (seed: u64) {
+test "R2Conditional preserves unsigned milliseconds that fit signed nanoseconds" (seed: u64) {
     verify.compare<R2Instant, Option<(Option<i64>, Option<i64>, bool)>>(
         .{ name: "r2_instant", seed: seed ^ 616u64, trials: 128 },
         draw_r2_instant, { input => r2_wire_instant(input, .None) }, r2_calendar_limit,
@@ -552,7 +552,7 @@ test "R2Conditional detects rounded, swapped, imprecise and narrowed dates" {
     for (name, fault) in [
         ("swap_times", R2TimeFault.Swap), ("drop_seconds", .DropSeconds),
         ("round_to_seconds", .Round), ("reject_last_instant", .ExcludeEdge),
-        ("reject_pre_epoch", .RejectNegative),
+        ("clamp_pre_epoch", .ClampNegative),
     ] {
         let proof = verify.check_compare<R2Instant, Option<(Option<i64>, Option<i64>, bool)>>(
             .{ name: name.clone(), seed: 616, trials: 128 },
@@ -576,7 +576,12 @@ test "conditional R2 writes carry metadata and exact timestamps together" (seed:
         }
         let .Ok(key) = (try workers.R2Key.parse(metadata.key)) else { return false }
         let bucket = R2Bucket { binding: "BUCKET" }
-        let .Ok(args) = (try bucket.put_args(key, options, .Some(condition.clone()))) else { return false }
+        let valid = match options.http_metadata.cache_expiry_ms {
+            .Some(ms) => ms >= 0i64 && ms <= 9_223_372_036_854i64, .None => true,
+        }
+        let sent = try bucket.put_args(key, options, .Some(condition.clone()))
+        if !valid { return sent.err() == .Some(.Failed) }
+        let .Ok(args) = move sent else { return false }
         if args.stream.is_some() { return false }
         let stream: Option<u32> = if t.bool() { .Some(t.uint_span(1, 4_294_967_295).to_u32()) } else { .None }
         args.stream = stream

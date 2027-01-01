@@ -228,12 +228,14 @@ pub fn R2Bucket.get(bucket: R2Bucket, key: workers.R2Key) -> Option<R2ObjectBody
 
 fn R2Bucket.put_args(bucket: R2Bucket, key: workers.R2Key, options: R2BucketPutOptions, move only_if: Option<R2Conditional> = .None) -> R2PutArgs fails { CallError } {
     if !options.valid_checksum() { fail .Failed }
+    if options.http_metadata.cache_expiry_ms is .Some(ms) && !valid_r2_date(ms) { fail .Failed }
     if only_if is .Some(condition) && !condition.valid() { fail .Failed }
     R2PutArgs { binding: bucket.binding.clone(), key: key.as_str(), options: options.clone(), only_if }
 }
 
 pub fn R2Bucket.create_multipart(bucket: R2Bucket, key: workers.R2Key, options: R2MultipartOptions = R2MultipartOptions {}) -> str needs { Host } fails { CallError }
     ensures { id => !id.is_empty() } {
+    if options.http_metadata.cache_expiry_ms is .Some(ms) && !valid_r2_date(ms) { fail .Failed }
     let args = R2MultipartArgs { binding: bucket.binding.clone(), key: key.as_str(), options: options.clone() }
     let id = call_json<str>("r2.createMultipart", std.json.encode(args), [])?
     if id.is_empty() { fail .BadWire }
@@ -434,8 +436,9 @@ pub struct R2Conditional {
     pub etag_headers: Option<R2EtagHeaders> = .None
 }
 
-fn valid_r2_date(ms: i64) -> bool {
-    ms >= -8_640_000_000_000_000i64 && ms <= 8_640_000_000_000_000i64
+@budget(max_heap_allocs: 0)
+pub fn valid_r2_date(ms: i64) -> bool {
+    ms >= 0i64 && ms <= std.i64.MAX / 1_000_000i64
 }
 
 fn quoted_r2_tag(tag: str) -> bool {
@@ -547,8 +550,8 @@ fn r2_read_conditions(headers: workers.Headers) -> R2ReadConditions fails { R2In
 }
 
 fn r2_timestamp_ms(seconds: i64) -> Option<i64> {
-    if seconds < 0i64 || seconds > std.i64.MAX / 1_000_000_000i64 { return .None }
-    .Some(seconds * 1000i64)
+    let .Ok(ms) = (try std.i64.checked_mul(seconds, 1000i64)) else { return .None }
+    if valid_r2_date(ms) { .Some(ms) } else { .None }
 }
 
 fn R2ReadConditions.only_if(checks: R2ReadConditions) -> Option<R2Conditional> {
