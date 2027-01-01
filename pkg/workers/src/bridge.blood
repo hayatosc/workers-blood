@@ -1500,13 +1500,13 @@ function fetchTarget(ctx, id) {
     throw new TypeError("Missing fetch method");
   return target;
 }
-async function parseFormData(ctx, contentType, body) {
+async function parseFormData(contentType, body) {
   if (typeof contentType !== "string")
     throw new TypeError("Invalid form content type");
   const response = new Response(body, { headers: { "Content-Type": contentType } });
-  const form = await response.formData().catch(() => null);
-  if (!form)
-    return json(null);
+  return response.formData().catch(() => null);
+}
+function formEntries(ctx, form) {
   const entries = Array.from(form, ([name, value]) => ({
     name,
     value: typeof value === "string" ? { kind: "text", value } : {
@@ -1517,7 +1517,47 @@ async function parseFormData(ctx, contentType, body) {
       body: ctx.streams.add(value.stream())
     }
   }));
-  return json({ entries });
+  return { entries };
+}
+async function readFormStream(ctx, args) {
+  const { id, limit, content_type } = args;
+  if (typeof id !== "number" || typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 0 || typeof content_type !== "string")
+    throw new TypeError("Invalid form stream");
+  const reader = ctx.streams.take(id).getReader();
+  let size = 0;
+  let failure;
+  try {
+    const bounded = new ReadableStream({
+      async pull(controller) {
+        try {
+          const chunk = await reader.read();
+          if (chunk.done) {
+            controller.close();
+            return;
+          }
+          size += chunk.value.byteLength;
+          if (size > limit)
+            controller.error(new RangeError("Form too large"));
+          else
+            controller.enqueue(chunk.value);
+        } catch (cause) {
+          failure = { cause };
+          controller.error(cause);
+        }
+      }
+    }, { highWaterMark: 0 });
+    const form = await parseFormData(content_type, bounded);
+    if (failure)
+      throw failure.cause;
+    if (size > limit)
+      return json({ kind: "tooLarge", size });
+    return json(form && { kind: "parsed", form: formEntries(ctx, form) });
+  } finally {
+    await reader.cancel().catch(() => {
+      return;
+    });
+    reader.releaseLock();
+  }
 }
 async function runFetchCall(op, args, body, ctx) {
   switch (op) {
@@ -1572,8 +1612,12 @@ async function runFetchCall(op, args, body, ctx) {
         throw new Error("Missing incoming properties");
       return json(req.cf);
     }
-    case "request.formData":
-      return parseFormData(ctx, args.content_type, bodyBytes(body));
+    case "request.formData": {
+      const form = await parseFormData(args.content_type, bodyBytes(body));
+      return json(form && formEntries(ctx, form));
+    }
+    case "request.formStream":
+      return readFormStream(ctx, args);
     case "request.body": {
       const stream = ctx.request?.body;
       if (!stream)

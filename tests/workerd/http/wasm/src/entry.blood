@@ -386,6 +386,20 @@ fn buffered(move head: workers.Response) -> workers.host.StreamingResponse {
     workers.host.StreamingResponse { head, body: .None }
 }
 
+fn form_response(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError } {
+    let .Some(input) = workers.host.request_body()? else { return buffered(workers.Response.bad_request("missing form")) }
+    let form = input.form_data(req.header("content-type") ?? "", 8192u64) catch {
+        workers.host.InvalidFormData {} => return buffered(workers.Response.bad_request("invalid form")),
+        workers.host.BodyTooLarge { size } => return buffered(workers.Response.text(413u16, "$size")),
+        e => fail e,
+    }
+    if form.get("upload") is .Some(.File { body, mime_type, .. }) {
+        let head = workers.Response.bytes(workers.status_ok(), mime_type, [])
+        return workers.host.StreamingResponse { head, body: .Some(body) }
+    }
+    buffered(workers.Response.json(workers.status_ok(), form.get_all("q")))
+}
+
 fn gzip_response(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError } {
     if req.method != .Post { return buffered(workers.Response.method_not_allowed()) }
     let .Some(input) = workers.host.request_body()? else { return buffered(workers.Response.bad_request("missing body")) }
@@ -474,6 +488,13 @@ fn pages(req: workers.Request) -> workers.host.StreamingResponse needs { workers
 }
 
 fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs { workers.Env, workers.Cache, workers.host.Host } {
+    if req.path == "/form" {
+        let response = form_response(req) catch {
+            err => buffered(workers.Response.internal_error("form error: $err")),
+        }
+        response.finish(move token)
+        return
+    }
     if req.path.starts_with("/pages/") {
         let response = pages(req) catch {
             workers.host.CallError.MissingBinding => buffered(workers.Response.not_found("missing Pages context")),

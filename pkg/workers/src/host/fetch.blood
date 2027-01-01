@@ -42,11 +42,13 @@ struct FormArgs {
     content_type: str
 }
 
-fn checked_form(move form: FormData) -> FormData fails { CallError } {
-    let previous = 0u32
+fn checked_form(move form: FormData, limit: u64, source: u32 = 0u32) -> FormData fails { CallError } {
+    let previous = source
+    let remaining = limit
     for entry in form.entries {
-        if entry.value is .File { body, .. } {
-            if body.id <= previous { fail .BadWire }
+        if entry.value is .File { body, size, .. } {
+            if body.id <= previous || size > remaining { fail .BadWire }
+            remaining -= size
             previous = body.id
         }
     }
@@ -57,7 +59,38 @@ pub fn form_data(req: workers.Request) -> FormData needs { Host } fails { CallEr
     let .Some(content_type) = req.header("content-type") else { fail InvalidFormData {} }
     let args = std.json.encode(FormArgs { content_type })
     let .Some(form) = call_json_bytes<Option<FormData>>("request.formData", args, req.body.view_of())? else { fail InvalidFormData {} }
-    checked_form(move form)?
+    checked_form(move form, req.body.len())?
+}
+
+@derive(std.Json)
+struct FormStreamArgs {
+    id: u32
+    content_type: str
+    limit: u64
+}
+
+@derive(std.Json)
+@std.Json(tag: "kind", rename_all: "camelCase", deny_unknown_fields: true)
+enum FormStreamReply {
+    Parsed { form: FormData }
+    TooLarge { size: u64 }
+}
+
+fn streamed_form(move reply: Option<FormStreamReply>, stream: BodyStream, limit: u64) -> FormData fails { CallError, BodyTooLarge, InvalidFormData } {
+    match move reply {
+        .None => fail InvalidFormData {},
+        .Some(.TooLarge { size }) => {
+            if size <= limit { fail CallError.BadWire }
+            fail BodyTooLarge { size }
+        },
+        .Some(.Parsed { form }) => checked_form(move form, limit, stream.id)?,
+    }
+}
+
+pub fn BodyStream.form_data(stream: BodyStream, content_type: str, limit: u64) -> FormData needs { Host } fails { CallError, BodyTooLarge, InvalidFormData } {
+    let args = FormStreamArgs { id: stream.id, content_type: content_type.clone(), limit: std.num.min(limit, 9007199254740991u64) }
+    let reply = call_json<Option<FormStreamReply>>("request.formStream", std.json.encode(args), [])?
+    streamed_form(move reply, stream, limit)?
 }
 
 fn decode_fetch_response_bytes(bytes: [u8]) -> workers.Response fails { workers.FetchError } {

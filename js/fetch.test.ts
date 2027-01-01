@@ -15,6 +15,80 @@ import { WebSocketClients } from './websocket.ts'
 const empty = new Uint8Array()
 
 describe('request form data', () => {
+  const formType = 'application/x-www-form-urlencoded'
+  const submit = (ctx: Invocation, id: number, limit: number) =>
+    runFetchCall('request.formStream', { content_type: formType, id, limit }, empty, ctx)
+
+  it('takes a partially read stream once and counts only the remaining bytes', async () => {
+    const ctx = new Invocation({})
+    const chunks = ['prefix', 'a=1', '&a=2'].map((s) => new TextEncoder().encode(s))
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(chunk)
+        controller.close()
+      },
+    })
+    const { id } = ctx.streams.add(stream)
+    expect(await ctx.streams.run('stream.read', id)).toEqual(chunks[0])
+    expect(await submit(ctx, id, 7)).toEqual(
+      json({
+        kind: 'parsed',
+        form: {
+          entries: [
+            { name: 'a', value: { kind: 'text', value: '1' } },
+            { name: 'a', value: { kind: 'text', value: '2' } },
+          ],
+        },
+      }),
+    )
+    expect(stream.locked).toBe(false)
+    await expect(submit(ctx, id, 7)).rejects.toThrow('Unknown stream')
+  })
+
+  it('cancels at the first over-limit chunk without pulling the rest or losing the size', async () => {
+    const ctx = new Invocation({})
+    const cancel = vi.fn<() => Promise<void>>().mockRejectedValue(new Error('cancel failed'))
+    const pull = vi.fn<(controller: ReadableStreamDefaultController<Uint8Array>) => void>(
+      (controller) => controller.enqueue(Uint8Array.of(1, 2, 3)),
+    )
+    const stream = new ReadableStream<Uint8Array>({ pull, cancel }, { highWaterMark: 0 })
+    const { id } = ctx.streams.add(stream)
+    expect(await submit(ctx, id, 4)).toEqual(json({ kind: 'tooLarge', size: 6 }))
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(pull).toHaveBeenCalledTimes(2)
+    expect(stream.locked).toBe(false)
+    expect(() => ctx.streams.take(id)).toThrow('Unknown stream')
+  })
+
+  it('propagates a source failure separately from malformed form data', async () => {
+    const ctx = new Invocation({})
+    const error = new TypeError('disconnected')
+    const stream = new ReadableStream<Uint8Array>({
+      pull() {
+        throw error
+      },
+    })
+    const { id } = ctx.streams.add(stream)
+    await expect(submit(ctx, id, 12)).rejects.toBe(error)
+    expect(stream.locked).toBe(false)
+  })
+
+  it('rejects invalid budgets before transferring a stream', async () => {
+    const ctx = new Invocation({})
+    const { id } = ctx.streams.add(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.close()
+        },
+      }),
+    )
+    const limits = [-1, 1.5, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1]
+    await Promise.all(
+      limits.map((limit) => expect(submit(ctx, id, limit)).rejects.toThrow('Invalid form stream')),
+    )
+    expect(await submit(ctx, id, 0)).toEqual(json({ kind: 'parsed', form: { entries: [] } }))
+  })
+
   it('decodes only the requested view and preserves repeated names, spaces and empty values', async () => {
     const ctx = new Invocation({})
     const args = { content_type: 'application/x-www-form-urlencoded;charset=utf-8' }

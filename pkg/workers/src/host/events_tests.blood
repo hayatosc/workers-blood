@@ -87,16 +87,50 @@ test "form lookups catch last-value wins and collapsed repetitions" {
     }
 }
 
-fn form_file(id: u32) -> FormEntry {
-    FormEntry { name: "upload", value: .File { filename: "", mime_type: "", size: 0u64, body: BodyStream { id } } }
+fn form_file(id: u32, size: u64 = 0u64) -> FormEntry {
+    FormEntry { name: "upload", value: .File { filename: "", mime_type: "", size, body: BodyStream { id } } }
 }
 
 test "form file handles are nonzero and distinct in allocation order" {
     for next in [0u32, 2u32, 1u32, 3u32] {
         let form = FormData { entries: [form_file(2u32), form_file(next)] }
-        let result = try checked_form(move form)
+        let result = try checked_form(move form, 0u64)
         if next == 3u32 { assert result.is_ok() }
         else { assert result == .Err(.BadWire) }
+    }
+}
+
+test "streamed form files stay within the combined byte budget and cannot reuse their source" (seed: u64) {
+    verify.property(seed: seed ^ 653u64, trials: 128) { mut t =>
+        let first = if t.bool() { std.u64.MAX - t.pick(16) } else { t.pick(16) }
+        let second = t.pick(16)
+        let limit = if t.bool() { std.u64.MAX } else { t.pick(32) }
+        let source = BodyStream { id: if t.bool() { 1u32 } else { 2u32 } }
+        let form = FormData { entries: [form_file(2u32, first), form_file(3u32, second)] }
+        let result = try checked_form(move form, limit, source.id)
+        let fits = match (try std.u64.checked_add(first, second)) {
+            .Ok(sum) => sum <= limit,
+            .Err(_) => false,
+        }
+        result.is_ok() == (fits && source.id < 2u32)
+    }
+}
+
+fn form_size_verdict(size: u64, limit: u64) -> bool {
+    let source = BodyStream { id: 1u32 }
+    let _ = streamed_form(.Some(.TooLarge { size }), source, limit) catch {
+        BodyTooLarge { size: actual } => return actual == size && size > limit,
+        CallError.BadWire => return size <= limit,
+        InvalidFormData {} | CallError.Failed | CallError.Timeout | CallError.MissingBinding => return false,
+    }
+    false
+}
+
+test "form overflow reports must identify a chunk beyond the limit" {
+    for limit in [0u64, 8192u64, std.u64.MAX - 1u64] {
+        assert form_size_verdict(0u64, limit)
+        assert form_size_verdict(limit, limit)
+        assert form_size_verdict(limit + 1u64, limit)
     }
 }
 

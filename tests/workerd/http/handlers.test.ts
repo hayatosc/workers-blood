@@ -197,6 +197,37 @@ describe('HTMLRewriter streams on workerd', () => {
   })
 })
 
+describe('bounded form submission', () => {
+  it('transfers a multipart file to the response as a stream', async () => {
+    const bytes = Uint8Array.from({ length: 5120 }, (_, index) => index % 256)
+    const body = new FormData()
+    body.set('upload', new Blob([bytes], { type: 'application/octet-stream' }), 'sample.bin')
+    const response = await call('/form', { method: 'POST', body })
+    expect(response.status).toBe(200)
+    expect(response.headers.get('Content-Type')).toBe('application/octet-stream')
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes)
+  })
+
+  it('bounds the encoded form and handles repeated URL-encoded fields', async () => {
+    const post = (body: string) =>
+      call('/form', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body,
+      })
+    const text = 'x'.repeat(8192 - 2)
+    expect(await (await post('q=' + text)).json()).toEqual([{ kind: 'text', value: text }])
+    expect(await (await post('q=tea+time&q=%E9%9B%AA')).json()).toEqual([
+      { kind: 'text', value: 'tea time' },
+      { kind: 'text', value: '雪' },
+    ])
+    const large = await post('q=' + text + 'x')
+    expect(large.status).toBe(413)
+    expect(await large.text()).toBe('8193')
+    expect((await call('/form', { method: 'POST', body: 'wrong type' })).status).toBe(400)
+  })
+})
+
 async function gzipPayload(size: number) {
   const bytes = Uint8Array.from({ length: size }, (_, i) => (i * 17) % 256)
   const archive = await call('/gzip', { method: 'POST', body: bytes })
