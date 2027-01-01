@@ -1,0 +1,58 @@
+namespace workers.host
+
+@derive(std.Json, Eq, Show)
+@std.Json(tag: "op", rename_all: "camelCase", deny_unknown_fields: true)
+pub enum HtmlAction {
+    SetText { text: str }
+    PrependText { text: str }
+    AppendText { text: str }
+    BeforeText { text: str }
+    AfterText { text: str }
+    ReplaceText { text: str }
+    SetAttribute { name: str, value: str }
+    RemoveAttribute { name: str }
+    Remove
+    Unwrap
+}
+
+@derive(std.Json, Eq, Show)
+@std.Json(deny_unknown_fields)
+pub struct HtmlRule {
+    pub selector: str
+    pub action: HtmlAction
+}
+
+@budget(max_heap_allocs: 0)
+fn valid_html_attribute(name: str) -> bool {
+    if name.is_empty() { return false }
+    let i = 0u64
+    while i < name.len() {
+        let c = std.text.scalar_at(name, i)
+        if c <= 0x20u32 || (c >= 0x7fu32 && c <= 0x9fu32) { return false }
+        if c == 0x22u32 || c == 0x27u32 || c == 0x2fu32 || c == 0x3du32 || c == 0x3eu32 { return false }
+        if (c >= 0xfdd0u32 && c <= 0xfdefu32) || (c & 0xffffu32) >= 0xfffeu32 { return false }
+        i += std.text.scalar_len(name.byte(i))
+    }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+fn valid_html_rule(rule: HtmlRule) -> bool {
+    if rule.selector.trim_view().is_empty() { return false }
+    match rule.action {
+        .SetAttribute { name, .. } | .RemoveAttribute { name } => valid_html_attribute(name),
+        _ => true,
+    }
+}
+
+pub fn BodyStream.rewrite_html(stream: BodyStream, rules: Vec<HtmlRule>) -> BodyStream needs { Host } fails { CallError } {
+    for rule in rules {
+        if !valid_html_rule(rule) {
+            stream.cancel() catch { _ => fail .Failed }
+            fail .Failed
+        }
+    }
+    let output = call_json<BodyStream>("html.rewrite", std.json.encode(stream), encode_host_json(rules))?
+    if output.id == 0u32 || output.id == stream.id { fail .BadWire }
+    output
+}

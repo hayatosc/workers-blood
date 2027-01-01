@@ -9,6 +9,8 @@ import worker from './worker.ts'
 import mod from './dist/app.wasm'
 import { createPagesFunction } from '../../js/worker.ts'
 import { upgradeWebSocket } from '../../js/websocket.ts'
+import { rewriteHtml } from '../../js/html.ts'
+import { Invocation, json } from '../../js/invocation.ts'
 import { describe, expect, it, vi } from 'vitest'
 
 const head = (path: string) => new Request(`https://app${path}`, { method: 'HEAD' })
@@ -39,6 +41,95 @@ const workflowRequest = (binding: unknown, query: string, method = 'POST') =>
 const gif = Uint8Array.from(atob('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='), (c) =>
   c.charCodeAt(0),
 )
+
+describe('HTMLRewriter streams on workerd', () => {
+  it('matches selectors across UTF-8 splits and runs ordered text and attribute edits', async () => {
+    const ctx = new Invocation({})
+    const bytes = new TextEncoder().encode(
+      '<main><p hidden>茶</p><b>old</b><i>keep</i><u>gone</u><s>old</s></main>',
+    )
+    const source = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const byte of bytes) controller.enqueue(Uint8Array.of(byte))
+        controller.close()
+      },
+    })
+    const signal = new AbortController().signal
+    const { id } = ctx.streams.add(source, signal)
+    const rules = [
+      { selector: 'main > p', action: { op: 'removeAttribute', name: 'hidden' } },
+      { selector: 'p', action: { op: 'setAttribute', name: 'title', value: 'a"b' } },
+      { selector: 'p', action: { op: 'prependText', text: '<' } },
+      { selector: 'p', action: { op: 'appendText', text: '>' } },
+      { selector: 'b', action: { op: 'beforeText', text: '1' } },
+      { selector: 'b', action: { op: 'setText', text: '2<&>' } },
+      { selector: 'b', action: { op: 'afterText', text: '3' } },
+      { selector: 'i', action: { op: 'unwrap' } },
+      { selector: 'u', action: { op: 'remove' } },
+      { selector: 's', action: { op: 'replaceText', text: '🍵' } },
+    ]
+    expect(await rewriteHtml(id, json(rules), ctx)).toEqual(json({ id: 2 }))
+    expect(() => ctx.streams.take(id)).toThrow('Unknown stream')
+    expect(ctx.streams.signal(2)).toBe(signal)
+    expect(await new Response(ctx.streams.take(2)).text()).toBe(
+      '<main><p title="a&quot;b">&lt;茶&gt;</p>1<b>2&lt;&amp;&gt;</b>3keep🍵</main>',
+    )
+  })
+
+  it('yields transformed bytes before the source closes and forwards later source failures', async () => {
+    const ctx = new Invocation({})
+    const started = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>()
+    const source = new ReadableStream<Uint8Array>({ start: started.resolve })
+    const { id } = ctx.streams.add(source)
+    const rules = [{ selector: 'p', action: { op: 'replaceText', text: 'tea' } }]
+    expect(await rewriteHtml(id, json(rules), ctx)).toEqual(json({ id: 2 }))
+    const controller = await started.promise
+    controller.enqueue(new TextEncoder().encode('<p>one</p>'))
+    const first = await ctx.streams.run('stream.read', 2)
+    expect(new TextDecoder().decode(first)).toBe('tea')
+    const pending = ctx.streams.run('stream.read', 2)
+    controller.error(new Error('upstream failed'))
+    await expect(pending).rejects.toThrow('upstream failed')
+    expect(() => ctx.streams.take(2)).toThrow('Unknown stream')
+  })
+
+  it('forwards untouched bytes for empty rules and moves the remaining stream exactly once', async () => {
+    const ctx = new Invocation({})
+    const bytes = Uint8Array.of(0, 255, 1)
+    const source = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(Uint8Array.of(2))
+        controller.enqueue(bytes)
+        controller.close()
+      },
+    })
+    const { id } = ctx.streams.add(source)
+    expect(await ctx.streams.run('stream.read', id)).toEqual(Uint8Array.of(2))
+    expect(await rewriteHtml(id, json([]), ctx)).toEqual(json({ id: 2 }))
+    expect(await ctx.streams.run('stream.read', 2)).toEqual(bytes)
+    expect(await ctx.streams.run('stream.read', 2)).toHaveLength(0)
+    await expect(rewriteHtml(id, json([]), ctx)).rejects.toThrow('Unknown stream')
+  })
+
+  it.each([
+    { selector: '[', action: { op: 'remove' } },
+    { selector: ' ', action: { op: 'remove' } },
+    { selector: '*', action: { op: 'setText', text: '<img>', html: true } },
+    { selector: '*', action: { op: 'setAttribute', name: 'x y', value: 'value' } },
+    { selector: '*', action: { op: 'removeAttribute', name: 'a\uFFFF' } },
+    { selector: '*', action: { op: 'replaceText' } },
+    { selector: '*', action: { op: 'unknown' } },
+  ])('cancels once before parsing when rule %# is rejected', async (invalid) => {
+    const cancel = vi.fn<() => void>()
+    const ctx = new Invocation({})
+    const { id } = ctx.streams.add(new ReadableStream<Uint8Array>({ cancel }))
+    const rules = [{ selector: 'i', action: { op: 'remove' } }, invalid]
+    await expect(rewriteHtml(id, json(rules), ctx)).rejects.toThrow(/Invalid HTML|selector/i)
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(() => ctx.streams.take(id)).toThrow('Unknown stream')
+    expect(() => ctx.streams.take(2)).toThrow('Unknown stream')
+  })
+})
 
 describe('Pages Functions through Blood on workerd', () => {
   const onRequest = createPagesFunction(mod)

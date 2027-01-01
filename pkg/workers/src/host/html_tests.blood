@@ -1,0 +1,39 @@
+namespace workers.host
+
+test "HTMLRewriter transports ordered rules as typed actions" (seed: u64) {
+    let rules: Vec<HtmlRule> = [
+        HtmlRule { selector: ".greet", action: .SetText { text: "<tea>" } },
+        HtmlRule { selector: "a", action: .SetAttribute { name: "title", value: "杯" } },
+        HtmlRule { selector: "div.extra", action: .Unwrap },
+    ]
+    assert std.json.encode(rules) == r#"[{"selector":".greet","action":{"op":"setText","text":"<tea>"}},{"selector":"a","action":{"op":"setAttribute","name":"title","value":"杯"}},{"selector":"div.extra","action":{"op":"unwrap"}}]"#
+    verify.property(seed: seed ^ 984u64, trials: 128) { mut t =>
+        let text = t.utf8(80)
+        let actions: Vec<HtmlAction> = [
+            .SetText { text: text.clone() }, .PrependText { text: text.clone() }, .AppendText { text: text.clone() },
+            .BeforeText { text: text.clone() }, .AfterText { text: text.clone() }, .ReplaceText { text: text.clone() },
+            .SetAttribute { name: "data-status", value: text }, .RemoveAttribute { name: "hidden" }, .Remove, .Unwrap,
+        ]
+        let ordered: Vec<HtmlRule> = []
+        for action in move actions { ordered.push(HtmlRule { selector: "article p", action }) }
+        let bytes = encode_host_json(ordered)
+        let .Ok(decoded) = (try decode_host_json<Vec<HtmlRule>>(bytes.view_of())) else { return false }
+        ordered == decoded
+    }
+}
+
+test "HTMLRewriter rejects malformed actions and attribute names without mutating the text" {
+    for input in [
+        r#"{"op":"setText"}"#, r#"{"op":"setText","text":"x","html":true}"#,
+        r#"{"op":"raw","text":"x"}"#, r#"{"op":"removeAttribute","text":"x"}"#,
+    ] {
+        assert (try std.json.decode<HtmlAction>(input)).is_err()
+    }
+    assert !valid_html_rule(HtmlRule { selector: " \t", action: .Remove })
+    for name in ["", "x y", "a/b", "a>b", "a'b", "a=b", "a\"b", "x\0"] {
+        assert !valid_html_rule(HtmlRule { selector: "*", action: .RemoveAttribute { name: name.clone() } })
+    }
+    for name in ["title", "data-a", "xml:lang", "data-茶", "aria-label"] {
+        assert valid_html_rule(HtmlRule { selector: "*", action: .SetAttribute { name: name.clone(), value: " >/'\"=" } })
+    }
+}

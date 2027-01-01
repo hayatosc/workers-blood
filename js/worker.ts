@@ -23,6 +23,7 @@ import {
 import { EmailDelivery, type EmailMessageLike } from './email.ts'
 import { runAiCall } from './ai.ts'
 import { runImagesCall } from './images.ts'
+import { rewriteHtml } from './html.ts'
 import { runFetchCall } from './fetch.ts'
 import { runKvCall } from './kv.ts'
 import { runCacheCall } from './cache.ts'
@@ -386,6 +387,8 @@ function createImports(
       }
     }
     switch (op) {
+      case 'html.rewrite':
+        return rewriteHtml(args.id, body, invocation)
       case 'scheduled.noRetry':
         if (!invocation.noRetry) throw new Error('Missing scheduled controller')
         invocation.noRetry()
