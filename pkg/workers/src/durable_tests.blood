@@ -197,6 +197,223 @@ test "DurableStorage key pages distinguish the empty cursor from exhaustion" {
     }
 }
 
+@derive(Copy, Eq, Hash, Show)
+enum KeyScan {
+    Idle
+    Reading(u64, bool, u64)
+    Done
+}
+
+@derive(Copy, Eq, Show)
+enum ScanAction {
+    Begin(u64, bool)
+    Read(u32)
+    Pause
+}
+
+@derive(Copy)
+struct ScanModel {
+    stalled: bool = false
+}
+
+impl verify.Model<KeyScan, ScanAction> for ScanModel {
+    fn init(_model: ScanModel, mut out: Vec<KeyScan>) { out.push(.Idle) }
+
+    fn actions(_model: ScanModel, state: KeyScan, mut out: Vec<ScanAction>) {
+        if state == .Idle {
+            for mask in 0u64..16u64 {
+                out.push(.Begin(mask, false))
+                out.push(.Begin(mask, true))
+            }
+            return
+        }
+        out.push(.Pause)
+        if state != .Done {
+            for limit in [1u32, 2u32, 3u32] { out.push(.Read(limit)) }
+        }
+    }
+
+    fn step(model: ScanModel, state: KeyScan, action: ScanAction) -> Option<KeyScan> {
+        match action {
+            .Pause => .Some(state),
+            .Begin(mask, reverse) => .Some(.Reading(mask, reverse, 0u64)),
+            .Read(n) => {
+                let .Reading(mask, reverse, seen) = state else { return .None }
+                if model.stalled { return .Some(state) }
+                let end = seen + n.to_u64()
+                if end >= std.u64.popcount(mask) { return .Some(.Done) }
+                .Some(.Reading(mask, reverse, end))
+            }
+        }
+    }
+
+    fn check(_model: ScanModel, state: KeyScan, mut broken: Vec<verify.FailureId>) {
+        if state is .Reading(mask, _, seen) {
+            if seen > 0u64 && seen >= std.u64.popcount(mask) {
+                broken.push(verify.FailureId.invariant("more_keys", .Custom("more_keys")))
+            }
+        }
+    }
+}
+
+impl verify.Named<ScanAction> for ScanModel {
+    fn action_name(_model: ScanModel, action: ScanAction) -> str { std.text.show(action) }
+}
+
+@derive(Copy, Eq, Show)
+enum ScanPredicate {
+    Active
+    Finished
+}
+
+@derive(Copy, Eq, Show)
+enum ScanLaw { Read }
+
+impl verify.Temporal<KeyScan, ScanAction, ScanPredicate, ScanLaw> for ScanModel {
+    fn holds(_model: ScanModel, p: ScanPredicate, state: KeyScan) -> bool {
+        match p {
+            .Active => state != .Idle && state != .Done,
+            .Finished => state == .Done,
+        }
+    }
+
+    fn law(_model: ScanModel, action: ScanAction) -> Option<ScanLaw> {
+        if action is .Read(_) { .Some(.Read) } else { .None }
+    }
+
+    fn properties(_model: ScanModel, mut props: Vec<verify.Property<ScanPredicate>>, mut fair: Vec<verify.Fairness<ScanLaw>>) {
+        props.push(.LeadsTo { trigger: .Active, response: .Finished })
+        fair.push(.Weak { law: .Read })
+    }
+}
+
+@derive(Copy, Eq)
+enum ScanFault {
+    None
+    Repeat
+    LoseLower
+    LosePrefix
+    StopEarly
+    ReversePage
+}
+
+@derive(Eq)
+struct ScanSnapshot {
+    state: KeyScan = .Idle
+    opts: DurableListOptions = DurableListOptions { limit: 1u32, prefix: "p/", start: .At("p/0"), end: .Some("q") }
+}
+
+struct ScanSut {
+    scan: ScanSnapshot = ScanSnapshot {}
+    page: Option<DurableKeyPage> = .None
+    fault: ScanFault = .None
+}
+
+impl verify.Snapshot<ScanSnapshot> for ScanSut {
+    fn save(sut: ScanSut) -> ScanSnapshot { sut.scan.clone() }
+    fn restore(mut sut: ScanSut, move snap: ScanSnapshot) {
+        sut.scan = snap
+        sut.page = .None
+    }
+}
+
+fn scan_keys() -> [str; 4] { ["p/0", "p/0\0", "p/茶", "p/🍵"] }
+
+fn scan_page(opts: DurableListOptions, mask: u64) -> DurableKeyPage needs { DurableStorage } fails { DurableStorageError } {
+    for extra in ["p/", "pz", "q"] { DurableStorage.put(extra, [])? }
+    let keys = scan_keys()
+    for i in [3u64, 0u64, 2u64, 1u64] {
+        if std.u64.bit(mask, i) { DurableStorage.put(keys[i], [])? }
+    }
+    durable_key_page(opts)?
+}
+
+impl verify.Sut<KeyScan, ScanAction> for ScanSut {
+    fn reset(mut sut: ScanSut) {
+        sut.scan = ScanSnapshot {}
+        sut.page = .None
+    }
+
+    fn apply(mut sut: ScanSut, action: ScanAction) fails { verify.Refused } {
+        sut.page = .None
+        match action {
+            .Pause => return,
+            .Begin(mask, reverse) => {
+                sut.scan.state = .Reading(mask, reverse, 0u64)
+                sut.scan.opts.reverse = reverse
+            }
+            .Read(n) => {
+                let .Reading(mask, reverse, seen) = sut.scan.state else { fail verify.Refused {} }
+                let .Some(limit) = DurableListLimit.check(n) else { fail verify.Refused {} }
+                sut.scan.opts.limit = limit
+                let page = provide { DurableStorage.Memory } {
+                    scan_page(sut.scan.opts, mask) catch { _ => fail verify.Refused {} }
+                }
+                if sut.fault == .StopEarly { page.cursor = .None }
+                if sut.fault == .ReversePage { page.keys.reverse() }
+                if page.cursor is .Some(last) {
+                    let .Some(next) = sut.scan.opts.resume_after(last) else { fail verify.Refused {} }
+                    if sut.fault == .Repeat && !reverse { next.start = .At(last.clone()) }
+                    if sut.fault == .LoseLower && reverse { next.start = .Unbounded }
+                    if sut.fault == .LosePrefix { next.prefix = "" }
+                    sut.scan.opts = next
+                    sut.scan.state = .Reading(mask, reverse, seen + page.keys.len())
+                } else { sut.scan.state = .Done }
+                sut.page = .Some(page)
+            }
+        }
+    }
+
+    fn observe(sut: ScanSut) -> KeyScan { sut.scan.state }
+}
+
+fn scan_output(state: KeyScan, action: ScanAction, sut: ScanSut) -> bool {
+    let .Read(n) = action else { return sut.page.is_none() }
+    let .Reading(mask, reverse, seen) = state else { return false }
+    let .Some(page) = sut.page else { return false }
+    let keys = scan_keys()
+    let expected: Vec<str> = []
+    let offset = 0u64
+    for j in 0u64..4u64 {
+        let i = if reverse { 3u64 - j } else { j }
+        if !std.u64.bit(mask, i) { continue }
+        if offset >= seen && offset < seen + n.to_u64() { expected.push(keys[i].clone()) }
+        offset += 1u64
+    }
+    if page.keys != expected { return false }
+    if seen + n.to_u64() >= offset { return page.cursor.is_none() }
+    page.cursor == .Some(expected[expected.len() - 1u64].clone())
+}
+
+test "DurableStorage key scans refine ordered pages and finish under fair reads" {
+    let spec = verify.spec<ScanModel, KeyScan, ScanAction>(ScanModel {})
+    let space = spec.explore(.{ name: "key_scan", max_states: .Some(68u64), deadlock: true })
+    assert space.states_len() == 68u64
+    assert space.generated_edges() == 297u64
+    spec.liveness(space, .{ name: "finish_scan" })
+    let sut = ScanSut {}
+    spec.refine_out(space, mut sut, .{ name: "key_pages" }, { state => state }, scan_output)
+    let mutants: Vec<(str, ScanFault, verify.FailureKind)> = [
+        ("inclusive_boundary", .Repeat, .ConformDrift),
+        ("lose_start", .LoseLower, .ConformDrift),
+        ("lose_prefix", .LosePrefix, .ConformDrift),
+        ("lose_cursor", .StopEarly, .ConformDrift),
+        ("reverse_page", .ReversePage, .ConformOutput),
+    ]
+    for (name, fault, kind) in mutants {
+        sut.fault = fault
+        let proof = spec.try_refine_out(space, mut sut, .{ name: name.clone() }, { state => state }, scan_output)
+        verify.breaks(name, proof, kind: .Some(kind.clone())).assert_caught()
+    }
+}
+
+test "DurableStorage key scan liveness detects a stalled cursor under repeated reads" {
+    let spec = verify.spec<ScanModel, KeyScan, ScanAction>(ScanModel { stalled: true })
+    let space = spec.explore(.{ name: "stalled_scan", deadlock: true })
+    let proof = spec.try_liveness(space, .{ name: "read_again" })
+    verify.breaks("no_cursor_progress", proof, kind: .Some(.Liveness)).assert_caught()
+}
+
 test "DurableStorage isolates instances and keeps distinct UTF-8 keys" {
     provide { DurableStorage.Memory } {
         DurableStorage.put("job", [])?
