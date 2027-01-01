@@ -397,8 +397,12 @@ export async function runR2(bucket: R2BucketLike, reqBytes: Uint8Array): Promise
     if (/precondition/i.test(msg)) {
       return encodeR2Error(R2_RES_ERR_PRECONDITION_FAILED, msg)
     }
-    if (/no such upload|upload.*not found|10024/i.test(msg)) {
-      return encodeR2Error(R2_RES_ERR_UPLOAD_NOT_FOUND, msg)
+    if (
+      'uploadId' in req &&
+      ((isRecord(err) && (err.code === 10024 || err.code === 'NoSuchUpload')) ||
+        /no\s*such\s*upload|upload.*(?:not found|does not exist)|\b10024\b/i.test(msg))
+    ) {
+      return encodeR2Error(R2_RES_ERR_UPLOAD_NOT_FOUND, req.uploadId)
     }
     return encodeR2Error(R2_RES_ERR_HOST, msg)
   }

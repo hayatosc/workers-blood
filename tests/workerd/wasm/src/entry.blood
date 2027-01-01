@@ -5,7 +5,10 @@ fn r2_request(req: workers.Request) -> workers.Response needs { workers.host.Hos
     if req.method == .Post {
         let upload = workers.r2_begin_multipart("BUCKET", key, .None)?
         let (upload, _part) = workers.R2Multipart.upload_part(move upload, 1u16, req.body)?
+        let id = upload.upload_id.clone()
         workers.R2Multipart.abort(move upload)?
+        let result = try workers.R2.upload_part("BUCKET", key, id, 1u16, req.body)
+        if result != .Err(.UploadNotFound { upload_id: id }) { return workers.Response.internal_error("unexpected upload identity") }
         return workers.Response.no_content()
     }
     let bucket = workers.host.R2Bucket.open("BUCKET")?

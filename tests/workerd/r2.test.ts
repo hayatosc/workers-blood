@@ -4,7 +4,7 @@ import { afterEach, expect, it } from 'vitest'
 
 afterEach(reset)
 
-it('aborts an uploaded part without publishing an object', async () => {
+it('identifies an aborted upload by its original ID without publishing an object', async () => {
   const response = await exports.default.fetch('https://example.com/r2/cancelled.txt', {
     method: 'POST',
     body: 'uncommitted',

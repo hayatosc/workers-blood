@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
-import { WireWriter } from './abi.ts'
+import { WireReader, WireWriter } from './abi.ts'
 import { Invocation, MissingBinding, json } from './invocation.ts'
 import {
   R2_ABI_MAGIC,
@@ -135,6 +135,31 @@ describe('WKR1 R2 wire protocol', () => {
     const result = await runR2({ resumeMultipartUpload }, completionFrame(parts, etag))
     expect(resumeMultipartUpload).not.toHaveBeenCalled()
     expect(result[4]).toBe(R2_RES_ERR_HOST)
+  })
+
+  it.each([
+    new Error('No such upload'),
+    new Error('NoSuchUpload'),
+    Object.assign(new Error('expired'), { code: 10024 }),
+  ])('returns the original upload ID for a missing multipart upload (%s)', async (error) => {
+    const resumeMultipartUpload = vi.fn<() => never>(() => {
+      throw error
+    })
+    const response = new WireReader(await runR2({ resumeMultipartUpload }, completionFrame([1])))
+    expect(response.readU32()).toBe(R2_ABI_MAGIC)
+    expect(response.readU8()).toBe(R2_RES_ERR_UPLOAD_NOT_FOUND)
+    expect(response.readStr()).toBe('upload')
+  })
+
+  it('does not infer missing uploads from unrelated request identifiers', async () => {
+    const head = vi.fn<() => never>(() => {
+      throw new Error('failed to read item 10024')
+    })
+    const frame = new WireWriter()
+    frame.writeU32(R2_ABI_MAGIC)
+    frame.writeU8(R2_OP_HEAD)
+    frame.writeStr('10024')
+    expect((await runR2({ head }, frame.finish()))[4]).toBe(R2_RES_ERR_HOST)
   })
 
   it('requires an upload ID before aborting', async () => {
