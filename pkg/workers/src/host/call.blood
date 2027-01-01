@@ -241,6 +241,54 @@ pub fn BodyStream.json<T: std.Json>(stream: BodyStream, limit: u64) -> T needs {
     std.json.decode<T>(stream.text(limit)?)?
 }
 
+@derive(Copy, Eq, Show)
+pub struct JsonFrameError {
+    pub at: u64
+    pub reason: std.json.FramerError
+}
+
+fn feed_json_values<T: std.Json + std.Storable>(
+    mut framer: std.json.Framer, chunk: [u8],
+    on_value: (move T) -> bool from { on_value }
+) -> bool fails { JsonFrameError, std.json.Bad } {
+    let at = 0u64
+    loop {
+        let tail = chunk[at..chunk.len]
+        match framer.feed_eof(tail, chunk.len == 0u64) {
+            .Value { span, consumed } => {
+                let bytes = framer.value(tail, span)
+                let value = std.json.decode_bytes<T>(bytes) catch { bad => {
+                    bad.at += framer.stream_offset() - bytes.len
+                    fail bad
+                } }
+                if !on_value(move value) { return false }
+                at += consumed
+            },
+            .NeedMore | .Eof => return true,
+            .Invalid { at: offset, reason } => fail JsonFrameError { at: offset, reason },
+        }
+    }
+}
+
+pub fn BodyStream.read_json_values<T: std.Json + std.Storable>(
+    stream: BodyStream, max_value_bytes: u64,
+    on_value: (move T) -> bool from { on_value }
+) -> bool needs { Host } fails { CallError, JsonFrameError, std.json.Bad } {
+    let framer = std.json.Framer.with_options(.{ max_value_bytes: .Some(max_value_bytes) })
+    loop {
+        let chunk = stream.read()?
+        let more = feed_json_values<T>(mut framer, chunk.view_of(), on_value) catch { err => {
+            stream.cancel() catch { _ => fail err }
+            fail err
+        } }
+        if !more {
+            stream.cancel()?
+            return false
+        }
+        if chunk.is_empty() { return true }
+    }
+}
+
 pub fn BodyStream.cancel(stream: BodyStream) needs { Host } fails { CallError } {
     call_empty("stream.cancel", std.json.encode(stream))?
 }

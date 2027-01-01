@@ -30,6 +30,9 @@ const timedFetch = (fetch: (request: Request) => Response | Promise<Response>) =
 const readEvents = (body: ReadableStream<Uint8Array>) =>
   worker.fetch(new Request('https://app/sse/read', { method: 'POST', body }), {})
 
+const readEventLog = (body: ReadableStream<Uint8Array> | string) =>
+  worker.fetch(new Request('https://app/event-log', { method: 'POST', body }), {})
+
 it('propagates the incoming abort through Blood to the subrequest and skips a canceled request', async () => {
   const client = new AbortController()
   const request = () => new Request('https://app/disconnect', { signal: client.signal })
@@ -1083,6 +1086,50 @@ describe('Worker host calls on workerd', () => {
     expect((await submit('[{"name":"n","sequence":9007199254740992}]')).status).toBe(400)
     expect((await submit('[]')).status).toBe(204)
     expect(send).toHaveBeenCalledTimes(2)
+  })
+
+  describe('JSON event log', () => {
+    const row = '{"name":"茶🍵","sequence":18446744073709551615}'
+    const prefix = new TextEncoder().encode(row + '\n')
+
+    it('applies the limit per record and preserves integer sequences', async () => {
+      const body = (row + '\r\n').repeat(100) + row
+      const local = await call('/event-log', { method: 'POST', body })
+      expect(await local.text()).toBe('101 18446744073709551615 true')
+    })
+
+    it('reports schema and truncation errors at stream byte offsets', async () => {
+      const invalid = await readEventLog(row + '\n{"name":false,"sequence":0}')
+      expect(invalid.status).toBe(422)
+      expect(await invalid.text()).toBe(`schema at ${prefix.length + 8}`)
+      const truncated = await readEventLog(row + '\n{')
+      expect(truncated.status).toBe(400)
+      expect(await truncated.text()).toBe(`invalid at ${prefix.length + 1}`)
+    })
+
+    it.each([
+      ['{"name":"end","sequence":2}\n{', 200, '2 2 false'],
+      ['{"name":"' + 'x'.repeat(120), 413, `oversized at ${prefix.length + 128}`],
+      ['!', 400, `invalid at ${prefix.length}`],
+      ['false\n', 422, `schema at ${prefix.length}`],
+    ] as const)('cancels without another read on %s', async (tail, status, text) => {
+      const cancel = vi.fn<() => void>()
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (const byte of prefix) controller.enqueue(Uint8Array.of(byte))
+          controller.enqueue(new TextEncoder().encode(tail))
+        },
+        pull(controller) {
+          controller.error(new Error('Read past the final record'))
+        },
+        cancel,
+      })
+      const response = await readEventLog(stream)
+      expect(response.status).toBe(status)
+      expect(await response.text()).toBe(text)
+      expect(cancel).toHaveBeenCalledOnce()
+      expect(stream.locked).toBe(false)
+    })
   })
 
   it('decodes bounded JSON across UTF-8 splits and keeps encoding and schema errors distinct', async () => {

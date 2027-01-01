@@ -267,6 +267,22 @@ fn asset_policy() -> workers.host.FetchCfProperties fails { workers.host.CallErr
 fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers.Cache, workers.host.Host } fails { workers.host.CallError } {
     match req.path {
         "/service-socket" => service_socket(req)?,
+        "/event-log" => {
+            let .Some(stream) = workers.host.request_body()? else { return workers.Response.bad_request("missing log") }
+            let count = 0u64
+            let last = 0u64
+            let complete = stream.read_json_values<StreamEvent>(128u64) { move event =>
+                count += 1u64
+                last = event.sequence
+                event.name != "end"
+            } catch {
+                workers.host.JsonFrameError { at, reason: .ValueTooLarge } => return workers.Response.text(413u16, "oversized at $at"),
+                workers.host.JsonFrameError { at, .. } => return workers.Response.bad_request("invalid at $at"),
+                std.json.Bad { at, .. } => return workers.Response.text(422u16, "schema at $at"),
+                e => fail e,
+            }
+            workers.Response.ok_text("$count $last $complete")
+        },
         "/revisions" => note_revisions(req) catch {
             std.json.Bad { .. } => workers.Response.text(422u16, "invalid revision"),
             workers.host.KvTooManyKeys { .. } => workers.Response.bad_request("too many keys"),

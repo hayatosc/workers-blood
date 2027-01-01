@@ -1136,6 +1136,115 @@ test "host result lengths separate inline data, retained data and errors" (seed:
     assert (try result_size(-4100, 4096)) == .Ok(4097u64)
 }
 
+@derive(Eq, Show)
+struct JsonValuePlan {
+    values: Vec<u64>
+    width: u64
+    limit: u64
+    stop_after: u64
+}
+
+@derive(Eq, Show)
+struct JsonValueTrace {
+    values: Vec<u64>
+    result: Result<bool, JsonFrameError>
+}
+
+fn draw_json_values(mut t: std.Tape) -> JsonValuePlan {
+    let values: Vec<u64> = []
+    for _ in 0u64..t.pick(10) {
+        values.push(if t.bool() { t.pick(1000) } else { std.u64.MAX - t.pick(1000) })
+    }
+    JsonValuePlan {
+        values, width: t.uint_span(1u64, 36u64), limit: if t.bool() { 20u64 } else { t.pick(21) },
+        stop_after: t.uint_span(1u64, 10u64),
+    }
+}
+
+fn expected_json_values(plan: JsonValuePlan) -> JsonValueTrace {
+    let values: Vec<u64> = []
+    let at = 0u64
+    for n in plan.values {
+        let size = std.json.encode(n).len()
+        if size > plan.limit {
+            let error = JsonFrameError { at: at + plan.limit, reason: .ValueTooLarge }
+            return JsonValueTrace { values, result: .Err(error) }
+        }
+        values.push(n)
+        if values.len() == plan.stop_after { return JsonValueTrace { values, result: .Ok(false) } }
+        at += size + 2u64
+    }
+    JsonValueTrace { values, result: .Ok(true) }
+}
+
+fn observed_json_values(plan: JsonValuePlan) -> JsonValueTrace {
+    let bytes = std.bytes.Bytes.new()
+    for n in plan.values {
+        if bytes.len() > 0u64 { bytes.push_str("\r\n") }
+        bytes.push_str(std.json.encode(n))
+    }
+    let framer = std.json.Framer.with_options(.{ max_value_bytes: .Some(plan.limit) })
+    let values: Vec<u64> = []
+    let at = 0u64
+    loop {
+        let end = std.num.min(at + plan.width, bytes.len())
+        let more = feed_json_values<u64>(mut framer, bytes.view_range(at, end)) { move n =>
+            values.push(n)
+            values.len() < plan.stop_after
+        } catch {
+            JsonFrameError { at: offset, reason } => return JsonValueTrace { values, result: .Err(.{ at: offset, reason }) },
+            std.json.Bad { at: offset, .. } => return JsonValueTrace { values, result: .Err(.{ at: offset, reason: .Syntax }) },
+        }
+        if !more || at == end { return JsonValueTrace { values, result: .Ok(more) } }
+        at = end
+    }
+}
+
+test "JSON value streams preserve order, limits and early stops across arbitrary byte splits" (seed: u64) {
+    verify.compare<JsonValuePlan, JsonValueTrace>(
+        .{ name: "JSON values", seed: seed ^ 977u64, trials: 100 },
+        draw_json_values, observed_json_values, expected_json_values,
+    )
+}
+
+test "JSON value streams notice lost final numbers, ignored stops and per-stream limits" {
+    for name in ["drop_final", "ignore_stop", "cumulative_limit"] {
+        let proof = verify.check_compare<JsonValuePlan, JsonValueTrace>(
+            .{ name: name.clone(), seed: 977, trials: 100 },
+            draw_json_values,
+            { plan =>
+                let seen = observed_json_values(plan)
+                if name == "drop_final" && seen.result == .Ok(true) {
+                    let _ = seen.values.try_pop()
+                }
+                if name == "ignore_stop" && seen.result == .Ok(false) { seen.result = .Ok(true) }
+                if name == "cumulative_limit" && seen.values.len() > 1u64 {
+                    let size = std.json.encode(seen.values[0]).len() + std.json.encode(seen.values[1]).len()
+                    if size > plan.limit { seen.result = .Err(.{ at: plan.limit, reason: .ValueTooLarge }) }
+                }
+                seen
+            },
+            expected_json_values,
+        )
+        verify.breaks(name, proof, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
+@budget(max_heap_allocs: 0)
+fn count_json_numbers(bytes: [u8]) -> u64 {
+    let framer = std.json.Framer.with_options(.{ max_value_bytes: .Some(20u64) })
+    let count = 0u64
+    let _ = feed_json_values<u64>(mut framer, bytes) { move _ =>
+        count += 1u64
+        true
+    } catch { JsonFrameError { .. } | std.json.Bad { .. } => return 0u64 }
+    count
+}
+
+test "JSON value streams decode complete numeric records without allocating" {
+    assert count_json_numbers("1\n2\n18446744073709551615\n") == 3u64
+}
+
 @budget(max_heap_allocs: 0)
 fn reject_retained_chunk() -> bool fails { CallError } {
     let reads = 0u64
