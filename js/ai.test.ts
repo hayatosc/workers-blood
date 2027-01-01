@@ -14,6 +14,115 @@ function mockAi() {
   return { ctx, run, call }
 }
 
+describe('AI Search', () => {
+  const args = { binding: 'SEARCH' }
+  const named = { ...args, instance: 'docs' }
+  const query = { query: 'a' }
+  const messages = [{ role: 'user', content: 'question' }]
+  function mockSearch() {
+    const result = { search_query: 'a', chunks: [] }
+    const search = vi.fn<(input: unknown) => Promise<unknown>>().mockResolvedValue(result)
+    const instance = { search }
+    const get = vi.fn<(name: string) => unknown>().mockReturnValue(instance)
+    const namespace = { get }
+    const ctx = new Invocation({ SEARCH: namespace })
+    return {
+      result,
+      search,
+      get,
+      instance,
+      namespace,
+      call: (input: unknown) => runAiCall('ai.search', named, json(input), ctx),
+    }
+  }
+
+  it('preserves both binding receivers and forwards conversation order', async () => {
+    const { result, search, get, instance, namespace, call } = mockSearch()
+    const input = {
+      messages: [
+        { role: 'developer', content: 'rules' },
+        ...messages,
+        { role: 'assistant', content: 'answer' },
+        { role: 'tool', content: 'citation' },
+      ],
+    }
+    expect(await call(input)).toEqual(json(result))
+    expect(search).toHaveBeenCalledExactlyOnceWith(input)
+    expect(search.mock.contexts[0]).toBe(instance)
+    expect(get.mock.contexts[0]).toBe(namespace)
+  })
+
+  it.each([
+    null,
+    [],
+    {},
+    { ...query, messages },
+    { query: '\u00a0' },
+    { messages: [] },
+    { messages: [{ role: 'assistant', content: 'alone' }] },
+    { messages: [{ role: 'user', content: ' ' }] },
+    { messages: [...messages, { role: 'other', content: '' }] },
+    { messages: [{ role: 'user', content: [] }] },
+    { ...query, ai_search_options: [] },
+  ])('rejects an invalid request %j before resolving an instance', async (input) => {
+    const { call, get } = mockSearch()
+    await expect(call(input)).rejects.toThrow(TypeError)
+    expect(get).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    null,
+    [],
+    { retrieval_type: 'invalid' },
+    { keyword_match_mode: 1 },
+    { fusion_method: 'sum' },
+    { max_num_results: 0 },
+    { max_num_results: 51 },
+    { max_num_results: 2.2 },
+    { context_expansion: -1 },
+    { context_expansion: 4 },
+    { match_threshold: 1.1 },
+    { match_threshold: -0.1 },
+    { filters: [] },
+    { metadata_only: 'true' },
+    { return_on_failure: null },
+    { unknown: true },
+  ])('rejects invalid retrieval options %j before dispatch', async (retrieval) => {
+    const { call, get } = mockSearch()
+    await expect(call({ ...query, ai_search_options: { retrieval } })).rejects.toThrow(TypeError)
+    expect(get).not.toHaveBeenCalled()
+  })
+
+  it('reports missing or incompatible bindings and unsafe data', async () => {
+    const body = json(query)
+    const { call, search, instance, namespace, get } = mockSearch()
+    await expect(runAiCall('ai.search', args, body, new Invocation({}))).rejects.toThrow(
+      MissingBinding,
+    )
+    await expect(
+      runAiCall('ai.search', named, body, new Invocation({ SEARCH: instance })),
+    ).rejects.toThrow(TypeError)
+    await expect(
+      runAiCall('ai.search', args, body, new Invocation({ SEARCH: namespace })),
+    ).rejects.toThrow(TypeError)
+    await expect(
+      runAiCall(
+        'ai.search',
+        { ...args, instance: '  ' },
+        body,
+        new Invocation({ SEARCH: namespace }),
+      ),
+    ).rejects.toThrow(TypeError)
+    await expect(
+      call({ ...query, ai_search_options: { retrieval: { filters: { id: 2 ** 53 } } } }),
+    ).rejects.toThrow(TypeError)
+    expect(get).not.toHaveBeenCalled()
+    search.mockResolvedValueOnce({ chunks: [{ id: 2 ** 53 }] })
+    await expect(call(query)).rejects.toThrow(TypeError)
+    expect(search).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('Workers AI model catalog', () => {
   const args = { binding: 'MODEL' }
   function catalog() {

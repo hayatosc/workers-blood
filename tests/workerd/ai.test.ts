@@ -1,6 +1,89 @@
 import { describe, expect, it, vi } from 'vitest'
 import worker from './worker.ts'
 
+describe('AI Search on workerd with a local binding', () => {
+  const url = 'https://app/ai/search'
+  const item = {
+    key: 'docs/茶.md',
+    timestamp: 1743081600000,
+    metadata: { category: 'guide', published: false },
+  }
+  const chunk = { id: 'found', type: 'text', score: 0.9, item }
+
+  it('preserves typed metadata and ranked passages through the instance binding', async () => {
+    const text = '緑茶🍵'.repeat(1250)
+    const scoring_details = {
+      vector_score: 0.85,
+      keyword_score: 0.7,
+      keyword_rank: 1,
+      vector_rank: 3,
+      reranking_score: 0.9,
+      fusion_method: 'max',
+    }
+    const chunks = [
+      { ...chunk, text, scoring_details },
+      { ...chunk, id: 'second', item: { key: 'tea' }, text: '', score: 0 },
+    ]
+    const search = vi
+      .fn<(input: unknown) => Promise<unknown>>()
+      .mockResolvedValue({ search_query: '緑茶', chunks, extra: 'ignored' })
+    const response = await worker.fetch(new Request(url), { TEST_SEARCH: { search } })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ search_query: '緑茶', chunks })
+    expect(search).toHaveBeenCalledExactlyOnceWith({
+      query: '雪と茶',
+      ai_search_options: { retrieval: {} },
+    })
+  })
+
+  it('sends conversation history and filters to one named instance and accepts metadata-only hits', async () => {
+    const result = { search_query: 'tea', chunks: [chunk] }
+    const search = vi.fn<(input: unknown) => Promise<unknown>>().mockResolvedValue(result)
+    const get = vi.fn<(name: string) => unknown>().mockReturnValue({ search })
+    const response = await worker.fetch(new Request(url + '?instance=docs'), {
+      TEST_SEARCH: { get },
+    })
+    expect(await response.json()).toEqual(result)
+    expect(get).toHaveBeenCalledExactlyOnceWith('docs')
+    expect(search).toHaveBeenCalledExactlyOnceWith({
+      messages: [
+        { role: 'system', content: 'Use the guide.' },
+        { role: 'user', content: 'Where is the tea?' },
+      ],
+      ai_search_options: {
+        retrieval: {
+          retrieval_type: 'hybrid',
+          fusion_method: 'rrf',
+          keyword_match_mode: 'or',
+          max_num_results: 5,
+          context_expansion: 0,
+          match_threshold: 0.5,
+          metadata_only: true,
+          return_on_failure: false,
+          filters: { category: 'guide' },
+        },
+      },
+    })
+  })
+
+  it('separates an empty result from invalid hits and binding failures', async () => {
+    const search = vi
+      .fn<(input: unknown) => Promise<unknown>>()
+      .mockResolvedValueOnce({ search_query: 'x', chunks: [] })
+      .mockResolvedValueOnce({ search_query: 'x', chunks: [{ ...chunk, score: 1.01 }] })
+      .mockResolvedValueOnce({
+        search_query: 'x',
+        chunks: [{ ...chunk, item: { ...item, metadata: { category: 1 } } }],
+      })
+      .mockRejectedValueOnce(new Error('offline'))
+    const run = () => worker.fetch(new Request(url), { TEST_SEARCH: { search } })
+    expect(await (await run()).json()).toEqual({ search_query: 'x', chunks: [] })
+    expect(await (await run()).text()).toContain('BadWire')
+    expect(await (await run()).text()).toContain('BadWire')
+    expect(await (await run()).text()).toContain('Failed')
+  })
+})
+
 describe('Workers AI with a local binding on workerd', () => {
   it('lists models with optional filters and returns typed nested metadata in catalog order', async () => {
     const task = { id: 'task-1', name: 'Text Generation', description: 'Generates text' }

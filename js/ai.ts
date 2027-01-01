@@ -18,6 +18,88 @@ function isAi(value: unknown): value is AiBinding {
   return isRecord(value) && typeof value.run === 'function'
 }
 
+function isSearchNamespace(value: unknown): value is { get(name: string): unknown } {
+  return isRecord(value) && typeof value.get === 'function'
+}
+
+function hasSearch(
+  value: unknown,
+): value is { search(input: Record<string, unknown>): Promise<unknown> } {
+  return isRecord(value) && typeof value.search === 'function'
+}
+
+function searchInstance(ctx: Invocation, args: Record<string, unknown>) {
+  const source = binding(ctx.env, args.binding)
+  if (args.instance === undefined) return source
+  if (typeof args.instance !== 'string' || !args.instance.trim() || !isSearchNamespace(source))
+    throw new TypeError('Invalid AI Search namespace')
+  return source.get(args.instance)
+}
+
+function validMessages(messages: unknown) {
+  if (!Array.isArray(messages)) return false
+  let user = false
+  for (const message of messages) {
+    if (
+      !isRecord(message) ||
+      typeof message.role !== 'string' ||
+      !['system', 'developer', 'user', 'assistant', 'tool'].includes(message.role) ||
+      typeof message.content !== 'string'
+    )
+      return false
+    if (message.role === 'user' && message.content.trim()) user = true
+  }
+  return user
+}
+
+function retrievalField([key, value]: [string, unknown]) {
+  switch (key) {
+    case 'retrieval_type':
+      return value === 'hybrid' || value === 'vector' || value === 'keyword'
+    case 'fusion_method':
+      return value === 'max' || value === 'rrf'
+    case 'keyword_match_mode':
+      return value === 'and' || value === 'or'
+    case 'max_num_results':
+      return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 50
+    case 'context_expansion':
+      return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 3
+    case 'match_threshold':
+      return typeof value === 'number' && value >= 0 && value <= 1
+    case 'metadata_only':
+    case 'return_on_failure':
+      return typeof value === 'boolean'
+    case 'filters':
+      return isRecord(value) && !Array.isArray(value)
+    default:
+      return false
+  }
+}
+
+function searchInput(body: Uint8Array) {
+  const input = decodePlainJson(body)
+  if (!isRecord(input) || Array.isArray(input)) throw new TypeError('Invalid AI Search input')
+  const { query, messages, ai_search_options: options } = input
+  const valid =
+    query === undefined
+      ? validMessages(messages)
+      : typeof query === 'string' && query.trim() && messages === undefined
+  if (!valid) throw new TypeError('Invalid AI Search query')
+  if (options !== undefined) {
+    if (!isRecord(options) || Array.isArray(options))
+      throw new TypeError('Invalid AI Search options')
+    const { retrieval } = options
+    if (
+      retrieval !== undefined &&
+      (!isRecord(retrieval) ||
+        Array.isArray(retrieval) ||
+        !Object.entries(retrieval).every(retrievalField))
+    )
+      throw new TypeError('Invalid AI Search retrieval')
+  }
+  return input
+}
+
 function hasModels(
   value: unknown,
 ): value is { models(query: Record<string, unknown>): Promise<unknown> } {
@@ -204,6 +286,12 @@ export async function runAiCall(
   body: Uint8Array,
   ctx: Invocation,
 ): Promise<Uint8Array> {
+  if (op === 'ai.search') {
+    const input = searchInput(body)
+    const index = searchInstance(ctx, args)
+    if (!hasSearch(index)) throw new TypeError('Invalid AI Search instance')
+    return encodePlainJson(await index.search(input))
+  }
   if (op === 'ai.toMarkdown' || op === 'ai.toMarkdownBatch' || op === 'ai.markdownFormats')
     return convertDocument(op, args, body, ctx)
   if (op === 'ai.models') {

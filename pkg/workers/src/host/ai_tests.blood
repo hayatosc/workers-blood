@@ -1,5 +1,61 @@
 namespace workers.host
 
+test "AI Search leaves defaults to the instance and distinguishes zero and false from absence" {
+    let defaults = search_settings(AiSearchOptions {})?
+    assert std.json.encode(defaults) == r#"{"retrieval":{}}"#
+    let settings = search_settings(AiSearchOptions {
+        context_expansion: .Some(0u8), match_threshold: .Some(SearchThreshold(0.0)),
+        metadata_only: .Some(false), return_on_failure: .Some(false),
+    })?
+    assert std.json.encode(settings) == r#"{"retrieval":{"context_expansion":0,"match_threshold":0.0,"metadata_only":false,"return_on_failure":false}}"#
+    let filters = std.json.decode<std.json.Value>("[]")?
+    assert (try search_settings(AiSearchOptions { filters: .Some(move filters) })) is .Err(.Failed)
+}
+
+test "AI Search preserves valid retrieval settings and text in the host request" (seed: u64) {
+    verify.property(seed: seed ^ 787u64, trials: 96) { mut t =>
+        let limit = t.pick(256).to_u8()
+        let context = t.pick(8).to_u8()
+        if SearchLimit.check(limit).is_some() != (limit > 0u8 && limit <= 50u8) { return false }
+        if SearchContext.check(context).is_some() != (context < 4u8) { return false }
+        let .Some(n) = SearchLimit.check(limit % 50u8 + 1u8) else { return false }
+        let .Some(c) = SearchContext.check(context % 4u8) else { return false }
+        let threshold: f64 = match t.pick(5) { 0 => 0.0, 1 => 0.25, 2 => 0.5, 3 => 0.75, _ => 1.0 }
+        let .Some(score) = SearchThreshold.check(threshold) else { return false }
+        let query = "search-${t.utf8(36)}"
+        let partial = t.bool()
+        let metadata = t.bool()
+        let options = AiSearchOptions {
+            max_num_results: .Some(n), context_expansion: .Some(c), match_threshold: .Some(score),
+            metadata_only: .Some(metadata), return_on_failure: .Some(partial),
+        }
+        let .Ok(settings) = (try search_settings(move options)) else { return false }
+        let data = encode_host_json(SearchRequest { query: .Some(query.clone()), ai_search_options: settings })
+        let .Ok(req) = (try decode_host_json<SearchRequest>(data.view_of())) else { return false }
+        let r = move req.ai_search_options.retrieval
+        req.query == .Some(query) && req.messages.is_none()
+            && r.max_num_results == .Some(limit % 50u8 + 1u8) && r.context_expansion == .Some(context % 4u8)
+            && r.match_threshold is .Some(value) && value == threshold
+            && r.metadata_only == .Some(metadata) && r.return_on_failure == .Some(partial)
+    }
+}
+
+test "AI Search validates normalized scores independently of keyword ranking" {
+    let chunk = SearchChunk<str> {
+        id: "id", kind: "text", score: 1.0, item: SearchItem<str> { key: "article" },
+        scoring_details: .Some(SearchScores { vector_score: .Some(0.0), reranking_score: .Some(1.0) }),
+    }
+    let chunks: Vec<SearchChunk<str>> = [chunk]
+    validate_search_chunks<str>(chunks.view_of())?
+    chunks[0].score = -0.01
+    assert (try validate_search_chunks<str>(chunks.view_of())) is .Err(.BadWire)
+    chunks[0].score = 0.0
+    chunks[0].scoring_details = .Some(SearchScores { vector_score: .Some(1.1) })
+    assert (try validate_search_chunks<str>(chunks.view_of())) is .Err(.BadWire)
+    chunks[0].scoring_details = .Some(SearchScores { reranking_score: .Some(-0.1) })
+    assert (try validate_search_chunks<str>(chunks.view_of())) is .Err(.BadWire)
+}
+
 test "model filters omit absent values and preserve explicit false, zero and empty strings" {
     assert AiPage.check(0u32).is_none()
     assert AiPage.check(std.u32.MAX).is_some()

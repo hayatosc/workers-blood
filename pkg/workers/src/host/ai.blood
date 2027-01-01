@@ -5,6 +5,170 @@ pub struct Ai {
     pub binding: str
 }
 
+@derive(std.Json)
+pub struct AiSearch {
+    pub binding: str
+    @std.Json(omit_empty)
+    pub instance: Option<str> = .None
+}
+
+pub type SearchLimit = u8 where self >= 1u8 && self <= 50u8
+pub type SearchContext = u8 where self <= 3u8
+pub type SearchThreshold = f64 where self >= 0.0 && self <= 1.0
+
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub enum SearchMode { Hybrid, Vector, Keyword }
+
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub enum SearchFusion { Rrf, Max }
+
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub enum KeywordMatch { And, Or }
+
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub enum SearchRole { User, Assistant, System, Developer, Tool }
+
+@derive(std.Json, Eq, Show)
+pub struct SearchMessage {
+    pub role: SearchRole
+    pub content: str
+}
+
+pub struct AiSearchOptions {
+    pub retrieval_type: Option<SearchMode> = .None
+    pub fusion_method: Option<SearchFusion> = .None
+    pub keyword_match_mode: Option<KeywordMatch> = .None
+    pub max_num_results: Option<SearchLimit> = .None
+    pub context_expansion: Option<SearchContext> = .None
+    pub match_threshold: Option<SearchThreshold> = .None
+    pub metadata_only: Option<bool> = .None
+    pub return_on_failure: Option<bool> = .None
+    pub filters: Option<std.json.Value> = .None
+}
+
+@derive(std.Json)
+struct SearchRetrieval {
+    @std.Json(omit_empty)
+    retrieval_type: Option<SearchMode>
+    @std.Json(omit_empty)
+    fusion_method: Option<SearchFusion>
+    @std.Json(omit_empty)
+    keyword_match_mode: Option<KeywordMatch>
+    @std.Json(omit_empty)
+    max_num_results: Option<u8>
+    @std.Json(omit_empty)
+    context_expansion: Option<u8>
+    @std.Json(omit_empty)
+    match_threshold: Option<f64>
+    @std.Json(omit_empty)
+    metadata_only: Option<bool>
+    @std.Json(omit_empty)
+    return_on_failure: Option<bool>
+    @std.Json(omit_empty)
+    filters: Option<std.json.Value>
+}
+
+@derive(std.Json)
+struct SearchSettings {
+    retrieval: SearchRetrieval
+}
+
+@derive(std.Json)
+struct SearchRequest {
+    @std.Json(omit_empty)
+    query: Option<str> = .None
+    @std.Json(omit_empty)
+    messages: Option<Vec<SearchMessage>> = .None
+    ai_search_options: SearchSettings
+}
+
+@derive(std.Json)
+pub struct SearchItem<T> {
+    pub key: str
+    @std.Json(omit_empty)
+    pub timestamp: Option<u64> = .None
+    @std.Json(omit_empty)
+    pub metadata: Option<T> = .None
+}
+
+@derive(std.Json)
+pub struct SearchScores {
+    @std.Json(omit_empty)
+    pub vector_score: Option<f64> = .None
+    @std.Json(omit_empty)
+    pub keyword_score: Option<f64> = .None
+    @std.Json(omit_empty)
+    pub vector_rank: Option<u32> = .None
+    @std.Json(omit_empty)
+    pub keyword_rank: Option<u32> = .None
+    @std.Json(omit_empty)
+    pub reranking_score: Option<f64> = .None
+    @std.Json(omit_empty)
+    pub fusion_method: Option<SearchFusion> = .None
+}
+
+@derive(std.Json)
+pub struct SearchChunk<T> {
+    pub id: str
+    @std.Json(rename: "type")
+    pub kind: str
+    pub score: f64
+    @std.Json(omit_empty)
+    pub text: Option<str> = .None
+    pub item: SearchItem<T>
+    @std.Json(omit_empty)
+    pub scoring_details: Option<SearchScores> = .None
+}
+
+@derive(std.Json)
+pub struct SearchResult<T> {
+    pub search_query: str
+    pub chunks: Vec<SearchChunk<T>>
+}
+
+fn search_settings(move options: AiSearchOptions) -> SearchSettings fails { CallError } {
+    if options.filters is .Some(filter) && !filter.is_object() { fail .Failed }
+    SearchSettings { retrieval: SearchRetrieval {
+        retrieval_type: options.retrieval_type, fusion_method: options.fusion_method,
+        keyword_match_mode: options.keyword_match_mode,
+        max_num_results: match options.max_num_results { .Some(n) => .Some(n), .None => .None },
+        context_expansion: match options.context_expansion { .Some(n) => .Some(n), .None => .None },
+        match_threshold: match options.match_threshold { .Some(n) => .Some(n), .None => .None },
+        metadata_only: options.metadata_only, return_on_failure: options.return_on_failure,
+        filters: move options.filters,
+    } }
+}
+
+fn validate_search_chunks<T>(chunks: [SearchChunk<T>]) fails { CallError } {
+    for chunk in chunks {
+        if SearchThreshold.check(chunk.score).is_none() { fail .BadWire }
+        if chunk.scoring_details is .Some(details) {
+            if details.vector_score is .Some(n) && SearchThreshold.check(n).is_none() { fail .BadWire }
+            if details.reranking_score is .Some(n) && SearchThreshold.check(n).is_none() { fail .BadWire }
+        }
+    }
+}
+
+fn run_search<T: std.Json>(index: AiSearch, request: SearchRequest) -> SearchResult<T> needs { Host } fails { CallError } {
+    let result = call_json<SearchResult<T>>("ai.search", std.json.encode(index), encode_host_json(request))?
+    validate_search_chunks<T>(result.chunks.view_of())?
+    result
+}
+
+pub fn AiSearch.search<T: std.Json>(index: AiSearch, query: str, move options: AiSearchOptions = AiSearchOptions {}) -> SearchResult<T> needs { Host } fails { CallError } {
+    let request = SearchRequest { query: .Some(query.clone()), ai_search_options: search_settings(move options)? }
+    run_search<T>(index, request)?
+}
+
+pub fn AiSearch.search_messages<T: std.Json>(index: AiSearch, move messages: Vec<SearchMessage>, move options: AiSearchOptions = AiSearchOptions {}) -> SearchResult<T> needs { Host } fails { CallError } {
+    let request = SearchRequest { messages: .Some(move messages), ai_search_options: search_settings(move options)? }
+    run_search<T>(index, request)?
+}
+
 pub type AiPage = u32 where self >= 1u32
 
 pub struct AiModelQuery {

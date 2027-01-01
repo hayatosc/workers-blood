@@ -115,6 +115,11 @@ fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs {
         workers.host.finish_fetch(move token, vector_request(req))
         return
     }
+    if req.path == "/ai/search" {
+        let response = search_docs(req) catch { e => workers.Response.internal_error("search failed: $e") }
+        workers.host.finish_fetch(move token, response)
+        return
+    }
     if req.path == "/ai/models" {
         let response = model_catalog(req) catch { e => workers.Response.internal_error("model query failed: $e") }
         workers.host.finish_fetch(move token, response)

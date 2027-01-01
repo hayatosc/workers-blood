@@ -1,5 +1,31 @@
 namespace workerd_test
 
+@derive(std.Json)
+struct SearchMetadata {
+    category: str
+    published: bool
+}
+
+fn search_docs(req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError } {
+    let index = workers.host.AiSearch { binding: "TEST_SEARCH", instance: req.query_param("instance") }
+    if index.instance.is_none() {
+        let result = index.search<SearchMetadata>("雪と茶")?
+        return workers.Response.json(workers.status_ok(), result)
+    }
+    let messages: Vec<workers.host.SearchMessage> = [
+        .{ role: .System, content: "Use the guide." },
+        .{ role: .User, content: "Where is the tea?" },
+    ]
+    let filters = std.json.decode<std.json.Value>(r#"{"category":"guide"}"#) catch { _ => fail .Failed }
+    let options = workers.host.AiSearchOptions {
+        retrieval_type: .Some(.Hybrid), fusion_method: .Some(.Rrf), keyword_match_mode: .Some(.Or),
+        max_num_results: .Some(5u8), context_expansion: .Some(0u8), match_threshold: .Some(workers.host.SearchThreshold(0.5)),
+        metadata_only: .Some(true), return_on_failure: .Some(false), filters: .Some(move filters),
+    }
+    let result = index.search_messages<SearchMetadata>(move messages, move options)?
+    workers.Response.json(workers.status_ok(), result)
+}
+
 fn model_catalog(req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError } {
     let ai = workers.host.Ai { binding: "TEST_AI" }
     if req.query.is_empty() {
