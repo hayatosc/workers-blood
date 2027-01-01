@@ -18,6 +18,84 @@ test "AnalyticsPoint checks total encoded bytes and preserves null column positi
     assert !AnalyticsPoint { index: .Some(key) }.valid()
 }
 
+@derive(Copy, Eq, Show)
+struct AnalyticsCase {
+    index_chars: u64
+    accents: u64
+    cups: u64
+    nulls: u64
+    bits: u64
+}
+
+fn draw_analytics(mut t: std.Tape) -> AnalyticsCase {
+    let cups = t.uint_span(1u64, 4095u64)
+    let edge = 8192u64 - 2u64 * cups
+    let accents = match t.pick(4) {
+        0 => t.pick(edge),
+        1 => edge - 1u64,
+        2 => edge,
+        _ => edge + 1u64,
+    }
+    let bits = match t.pick(8) {
+        0 => 0x7ff0_0000_0000_0000u64,
+        1 => 0xfff8_0000_0000_0001u64,
+        2 => 0x7fef_ffff_ffff_ffffu64,
+        _ => t.pick_any(),
+    }
+    AnalyticsCase { index_chars: t.uint_span(30, 33), accents, cups, nulls: t.uint_span(16, 19), bits }
+}
+
+fn analytics_fits(c: AnalyticsCase) -> bool {
+    let finite = ((c.bits >> 52u64) & 2047u64) != 2047u64
+    finite && c.index_chars * 3u64 <= 96u64 && c.nulls + 2u64 <= 20u64
+        && c.accents * 2u64 + c.cups * 4u64 <= 16384u64
+}
+
+@derive(Copy, Eq)
+enum PointFault {
+    None
+    IndexCharacters
+    DropNulls
+    PerBlob
+    SkipDouble
+}
+
+fn valid_measurement(c: AnalyticsCase, fault: PointFault) -> bool {
+    let index = std.text.repeat(if fault == .IndexCharacters { "x" } else { "茶" }, c.index_chars)
+    let nulls = if fault == .DropNulls { 0u64 } else { c.nulls }
+    let blobs = Vec.filled<Option<str>>(nulls, .None)
+    blobs.push(.Some(std.text.repeat("é", c.accents)))
+    let cups = std.text.repeat("🍵", c.cups)
+    if fault == .PerBlob {
+        let separate = AnalyticsPoint { blobs: [.Some(cups)] }
+        if !separate.valid() { return false }
+        blobs.push(.None)
+    } else { blobs.push(.Some(cups)) }
+    let value = if fault == .SkipDouble { 0.0 } else { std.f64.from_bits(c.bits) }
+    AnalyticsPoint { index: .Some(index), blobs, doubles: [value] }.valid()
+}
+
+test "AnalyticsPoint accepts exactly the UTF-8 and IEEE 754 boundary cases" (seed: u64) {
+    verify.compare<AnalyticsCase, bool>(
+        .{ name: "analytics_point", seed: seed ^ 978u64, trials: 96 },
+        draw_analytics, { c => valid_measurement(c, .None) }, analytics_fits,
+    )
+}
+
+test "AnalyticsPoint detects character counts, dropped nulls, split budgets and omitted measurements" {
+    let mutants: Vec<(str, PointFault)> = [
+        ("index_characters", .IndexCharacters), ("drop_nulls", .DropNulls),
+        ("per_blob", .PerBlob), ("ignore_double", .SkipDouble),
+    ]
+    for (name, fault) in mutants {
+        let proof = verify.check_compare<AnalyticsCase, bool>(
+            .{ name: name.clone(), seed: 978, trials: 96 },
+            draw_analytics, { c => valid_measurement(c, fault) }, analytics_fits,
+        )
+        verify.breaks(name, proof, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
 test "AnalyticsPoint accepts at most twenty columns of each kind independently" (seed: u64) {
     verify.property(seed: seed ^ 670u64, trials: 180) { mut t =>
         let columns = t.pick(25)
