@@ -963,7 +963,7 @@ async function runAiCall(op, args, body, ctx) {
   const { model } = args;
   if (typeof model !== "string" || !model.trim())
     throw new TypeError("Invalid AI model");
-  const input = JSON.parse(decodeWireText(body));
+  const input = decodePlainJson(body);
   if (!isRecord(input) || Array.isArray(input))
     throw new TypeError("Invalid AI input");
   if (input.stream !== undefined && input.stream !== (op === "ai.stream")) {
@@ -991,9 +991,13 @@ async function runAiCall(op, args, body, ctx) {
     });
     return json(ctx.streams.add(stream));
   }
-  if (op !== "ai.run" || result instanceof Response)
+  if (result instanceof Response) {
+    await cancelUnused(result.body);
     throw new TypeError("Invalid AI result");
-  return json(result);
+  }
+  if (op !== "ai.run")
+    throw new TypeError("Invalid AI result");
+  return encodePlainJson(result);
 }
 
 // js/images.ts

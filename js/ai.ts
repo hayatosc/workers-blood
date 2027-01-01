@@ -1,5 +1,12 @@
-import { decodeWireText } from './abi.ts'
-import { binding, cancelUnused, isRecord, json, type Invocation } from './invocation.ts'
+import {
+  binding,
+  cancelUnused,
+  decodePlainJson,
+  encodePlainJson,
+  isRecord,
+  json,
+  type Invocation,
+} from './invocation.ts'
 
 interface AiBinding {
   run(model: string, input: Record<string, unknown>, options?: AiOptions): Promise<unknown>
@@ -61,7 +68,7 @@ export async function runAiCall(
   if (!isAi(ai)) throw new TypeError('Invalid AI binding')
   const { model } = args
   if (typeof model !== 'string' || !model.trim()) throw new TypeError('Invalid AI model')
-  const input: unknown = JSON.parse(decodeWireText(body))
+  const input = decodePlainJson(body)
   if (!isRecord(input) || Array.isArray(input)) throw new TypeError('Invalid AI input')
   if (input.stream !== undefined && input.stream !== (op === 'ai.stream')) {
     throw new TypeError('Invalid AI stream flag')
@@ -88,6 +95,10 @@ export async function runAiCall(
     })
     return json(ctx.streams.add(stream))
   }
-  if (op !== 'ai.run' || result instanceof Response) throw new TypeError('Invalid AI result')
-  return json(result)
+  if (result instanceof Response) {
+    await cancelUnused(result.body)
+    throw new TypeError('Invalid AI result')
+  }
+  if (op !== 'ai.run') throw new TypeError('Invalid AI result')
+  return encodePlainJson(result)
 }

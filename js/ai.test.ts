@@ -108,6 +108,51 @@ describe('Workers AI binding', () => {
     expect(run).not.toHaveBeenCalled()
   })
 
+  it.each(['ai.run', 'ai.stream', 'ai.binary'])('checks numeric inputs before %s', async (op) => {
+    const { run, call } = mockAi()
+    await Promise.all(
+      ['9007199254740993', '-9007199254740992', '1e400'].map(async (number) => {
+        const payload = new TextEncoder().encode(`{"messages":[{"id":${number}}]}`)
+        await expect(call(op, {}, payload)).rejects.toThrow('Invalid JSON number')
+      }),
+    )
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it('keeps safe integers, decimal model outputs and large string IDs intact', async () => {
+    const { run, call } = mockAi()
+    const input = { seed: Number.MAX_SAFE_INTEGER, id: '9007199254740993' }
+    const output = { response: '雪', embedding: [-0.25, 1e-16], tokens: Number.MAX_SAFE_INTEGER }
+    run.mockResolvedValueOnce(output)
+    expect(await call('ai.run', {}, json(input))).toStrictEqual(json(output))
+    expect(run).toHaveBeenCalledWith('test/model', input)
+  })
+
+  it('rejects outputs that would change when converted to JSON without reading getters', async () => {
+    const get = vi.fn<() => string>(() => 'hidden')
+    const accessor = Object.defineProperty({}, 'text', { enumerable: true, get })
+    const invalid = [Infinity, 2 ** 53, undefined, new Date(), Array<number>(1), accessor]
+    await Promise.all(
+      invalid.map(async (item) => {
+        const { run, call } = mockAi()
+        run.mockResolvedValueOnce({ result: item })
+        await expect(call('ai.run')).rejects.toThrow(TypeError)
+      }),
+    )
+    expect(get).not.toHaveBeenCalled()
+  })
+
+  it.each(['ai.run', 'ai.stream', 'ai.binary'])(
+    'releases unexpected Response bodies on %s',
+    async (op) => {
+      const { run, call } = mockAi()
+      const cancel = vi.fn<() => Promise<void>>().mockRejectedValue(new Error('cleanup failed'))
+      run.mockResolvedValueOnce(new Response(new ReadableStream({ cancel })))
+      await expect(call(op)).rejects.toThrow('Invalid AI result')
+      expect(cancel).toHaveBeenCalledTimes(1)
+    },
+  )
+
   it('propagates failures and rejects responses of the wrong kind', async () => {
     const { run, call } = mockAi()
     const cancel = vi.fn<() => Promise<void>>().mockRejectedValue(new Error('cleanup failed'))
