@@ -156,6 +156,46 @@ test "R2 checksums preserve the algorithm names and independent stored fields" {
     assert std.json.encode(R2Checksums {}) == "{}"
 }
 
+test "R2 ETag headers retain quoted commas, empty opaque tags and repeated fields" {
+    let headers = workers.Headers.new()
+    assert R2EtagHeaders.from_headers(headers)?.is_none()
+    headers.append("If-Match", " , \"a,b\", \"\" ")
+    headers.append("IF-MATCH", " W/\"old\", \"new\", , ")
+    headers.append("if-none-match", " W/\"new\", \"old\"")
+    let .Some(tags) = R2EtagHeaders.from_headers(headers)? else { assert false; return }
+    assert tags.evaluate("\"a,b\"") == .Pass
+    assert tags.evaluate("\"\"") == .Pass
+    assert tags.evaluate("\"old\"") == .IfMatchFailed
+    assert tags.evaluate("\"new\"") == .IfNoneMatchFailed
+    assert tags.evaluate("\"a\"") == .IfMatchFailed
+    let condition = R2Conditional { etag_headers: .Some(tags) }
+    assert std.json.decode<R2Conditional>(std.json.encode(condition))? == condition
+    assert !std.json.encode(R2Conditional {}).contains("etag_headers")
+}
+
+test "R2 ETag headers separate quoted asterisks from wildcards and reject malformed lists" {
+    assert etag_contains("  *\t", "\"any\"", false) == .Some(true)
+    assert etag_contains("\"*\"", "\"any\"", true) == .Some(false)
+    assert etag_contains("W/\"*\"", "\"*\"", true) == .Some(true)
+    for field in ["", " ", ",,", "abc", "\"a\"\"b\"", "w/\"a\"", "W/ \"a\"", "\"a b\"", "\"a\tb\"", "\"a", "\"a\", W/", "*, \"a\"", "\"a\", *", "\"a\"b"] {
+        let headers = workers.Headers.new()
+        headers.set("If-None-Match", field)
+        assert (try R2EtagHeaders.from_headers(headers)) is .Err(R2InvalidEtag {})
+    }
+}
+
+test "R2 ETag headers constrain ranges only to one admissible strong tag" {
+    let conditions: Option<R2EtagHeaders> = .Some(R2EtagHeaders { if_match: .Some("*"), if_none_match: .Some("W/\"old\"") })
+    let .Some(tight) = R2EtagHeaders.for_range(" \t\"a,b\" ", conditions) else { assert false; return }
+    assert tight.if_match == .Some("\"a,b\"")
+    assert tight.if_none_match.is_none()
+    assert tight.evaluate("\"a,b\"") == .Pass
+    assert tight.evaluate("\"another\"") == .IfMatchFailed
+    for invalid in ["W/\"tag\"", "*", "one", "\"old\"", "\"one\", \"two\"", "Tue, 15 Nov 1994 08:12:31 GMT", "\"bad tag\""] {
+        assert R2EtagHeaders.for_range(invalid, conditions).is_none()
+    }
+}
+
 test "conditional R2 writes carry metadata and exact timestamps together" (seed: u64) {
     verify.property(seed: seed ^ 605u64, trials: 100) { mut t =>
         let metadata = draw_r2_metadata(mut t)

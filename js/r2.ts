@@ -537,12 +537,27 @@ function conditional(value: unknown) {
   const etagDoesNotMatch = optionalString(value.etag_does_not_match)
   const before = value.uploaded_before_ms
   const after = value.uploaded_after_ms
-  return {
+  const options = {
     ...(etagMatches !== null && { etagMatches }),
     ...(etagDoesNotMatch !== null && { etagDoesNotMatch }),
     ...(before !== null && before !== undefined && { uploadedBefore: r2Date(before) }),
     ...(after !== null && after !== undefined && { uploadedAfter: r2Date(after) }),
   }
+  const fields = value.etag_headers
+  if (fields === undefined || fields === null) {
+    if (!Object.keys(options).length) throw new TypeError('Empty R2 condition')
+    return options
+  }
+  if (!isRecord(fields) || Object.keys(options).length) throw new TypeError('Invalid R2 condition')
+  const match = optionalString(fields.if_match)
+  const excluded = optionalString(fields.if_none_match)
+  if (match === null && excluded === null) throw new TypeError('Empty R2 condition')
+  const headers = new Headers()
+  if (match !== null) headers.set('if-match', match)
+  if (excluded !== null) headers.set('if-none-match', excluded)
+  if (headers.get('if-match') === '' || headers.get('if-none-match') === '')
+    throw new TypeError('Invalid R2 condition')
+  return headers
 }
 
 function byteCount(value: unknown): value is number {
@@ -654,7 +669,6 @@ async function putObject(
     const key = objectKey(args.key)
     const options = putOptions(args.options)
     const onlyIf = guarded ? conditional(args.only_if) : undefined
-    if (onlyIf && !Object.keys(onlyIf).length) throw new TypeError('Empty R2 condition')
     const head = await bucket.put(key, value, onlyIf ? { ...options, onlyIf } : options)
     if (onlyIf && head === null) return json(null)
     const result = json(objectMetadata(head))

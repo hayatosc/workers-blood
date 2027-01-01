@@ -421,6 +421,54 @@ describe('R2Bucket host calls', () => {
     expect(cancel).toHaveBeenCalledOnce()
   })
 
+  it('passes quoted ETag lists to the native Headers overload for reads and writes', async () => {
+    const { bucket, ctx, call } = fixture()
+    const etag_headers = { if_match: '"a,b", "abc"', if_none_match: 'W/"old"' }
+    const only_if = { etag_headers }
+    const onlyIf = new Headers({
+      'if-match': etag_headers.if_match,
+      'if-none-match': etag_headers.if_none_match,
+    })
+    bucket.get.mockResolvedValueOnce(object)
+    expect(await call('r2.get', { only_if })).toEqual(json({ metadata, body: null, range: null }))
+    expect(bucket.get).toHaveBeenCalledExactlyOnceWith(object.key, { onlyIf })
+    bucket.put.mockResolvedValueOnce(null)
+    const body = Uint8Array.of(1)
+    const args = { binding: 'BUCKET', key: object.key, options: { http_metadata: {} }, only_if }
+    expect(await runR2Call('r2.putIf', args, body, ctx)).toEqual(json(null))
+    expect(bucket.put).toHaveBeenCalledExactlyOnceWith(object.key, body, {
+      customMetadata: {},
+      onlyIf,
+    })
+    for (const sent of [bucket.get.mock.calls[0]?.[1], bucket.put.mock.calls[0]?.[2]]) {
+      if (
+        !sent ||
+        typeof sent !== 'object' ||
+        !('onlyIf' in sent) ||
+        !(sent.onlyIf instanceof Headers)
+      )
+        throw new TypeError('Missing conditional headers')
+      expect([...sent.onlyIf]).toEqual([...onlyIf])
+    }
+    expect(bucket.head).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { etag_headers: false },
+    { etag_headers: {} },
+    { etag_headers: { if_match: '  ' } },
+    { etag_headers: { if_none_match: 1 } },
+    { etag_headers: { if_match: '*' }, etag_matches: 'abc' },
+    { etag_headers: { if_none_match: '*' }, uploaded_after_ms: 0 },
+  ])('rejects empty or conflicting ETag headers %# before dispatch', async (only_if) => {
+    const { bucket, ctx, call } = fixture()
+    await expect(call('r2.get', { only_if })).rejects.toThrow(TypeError)
+    const args = { binding: 'BUCKET', key: object.key, options: { http_metadata: {} }, only_if }
+    await expect(runR2Call('r2.putIf', args, new Uint8Array(), ctx)).rejects.toThrow(TypeError)
+    expect(bucket.get).not.toHaveBeenCalled()
+    expect(bucket.put).not.toHaveBeenCalled()
+  })
+
   it('submits metadata and conditions in one write and preserves failures', async () => {
     const { bucket, ctx, call } = fixture()
     const body = Uint8Array.of(0, 255)
