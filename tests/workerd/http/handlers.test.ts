@@ -639,6 +639,15 @@ const renderFrame = async (query: string, body: string) => {
 }
 
 describe('Images through Blood on workerd', () => {
+  it('cancels the unread image when the worker returns early for a missing logo', async () => {
+    const cancel = vi.fn<() => void>()
+    const body = new ReadableStream<Uint8Array>({ cancel }, { highWaterMark: 0 })
+    const request = new Request('https://app/images/watermark', { method: 'POST', body })
+    const response = await worker.fetch(request, { KV: env.KV })
+    expect(response.status).toBe(404)
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
   it('keeps the requested side of a two-color SVG and fills letterboxing with the chosen color', async () => {
     const sides =
       '<rect width="2" height="2" fill="red"/><rect x="2" width="2" height="2" fill="blue"/>'

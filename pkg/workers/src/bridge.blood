@@ -449,6 +449,16 @@ function readerStream(reader, teeBranch = false) {
 class Streams {
   sources = new Map;
   nextId = 1;
+  dispose(preserve) {
+    for (const source of this.sources.values()) {
+      if (source.ended)
+        continue;
+      source.reader?.releaseLock();
+      if (source.stream !== preserve)
+        cancelUnused(source.stream);
+    }
+    this.sources.clear();
+  }
   add(stream, signal) {
     if (stream.locked)
       throw new TypeError("Stream already locked");
@@ -564,8 +574,18 @@ class Invocation {
   publish;
   writer;
   passThrough = false;
+  activeEntries = 0;
   constructor(env) {
     this.env = env;
+  }
+  async runEntry(run) {
+    this.activeEntries++;
+    try {
+      return await run();
+    } finally {
+      if (--this.activeEntries === 0)
+        this.streams.dispose(this.passThrough ? this.request?.body : undefined);
+    }
   }
   save(value) {
     const id = this.values.size + 1;
@@ -5958,7 +5978,7 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
     }
   };
 }
-async function runWithBytes(wasmModule, invocation, ctx, exportName, inputBytes, producer) {
+function runWithBytes(wasmModule, invocation, ctx, exportName, inputBytes, producer) {
   let instanceExports = null;
   let capturedResponse = null;
   let capturedQueueResult = null;
@@ -5970,34 +5990,41 @@ async function runWithBytes(wasmModule, invocation, ctx, exportName, inputBytes,
   }, (bytes) => {
     capturedQueueResult = bytes;
   });
-  const instance = await WebAssembly.instantiate(wasmModule, imports);
-  instanceExports = parseBloodExports(instance.exports);
-  if (instanceExports.__wasm_call_ctors) {
-    instanceExports.__wasm_call_ctors();
-  }
-  const fn = instanceExports.rawExports[exportName];
-  if (!isEntryFn(fn)) {
-    throw new Error(`wasm module does not export ${exportName}`);
-  }
-  const allocSize = Math.max(1, inputBytes.byteLength);
-  const ptr = instanceExports.blood_alloc(allocSize, 16) >>> 0;
-  if (ptr === 0) {
-    throw new Error("wasm allocation failed");
-  }
-  new Uint8Array(instanceExports.memory.buffer, ptr, inputBytes.byteLength).set(inputBytes);
-  const entry = WebAssembly.promising(fn);
-  try {
-    await entry(ptr, inputBytes.byteLength);
-  } catch (err) {
-    throw formatTrap(instanceExports, err);
-  } finally {
-    clients.websockets?.dispose();
-    clients.subscriptions?.dispose();
+  return invocation.runEntry(async () => {
+    const instance = await WebAssembly.instantiate(wasmModule, imports);
+    instanceExports = parseBloodExports(instance.exports);
+    if (instanceExports.__wasm_call_ctors) {
+      instanceExports.__wasm_call_ctors();
+    }
+    const fn = instanceExports.rawExports[exportName];
+    if (!isEntryFn(fn)) {
+      throw new Error(`wasm module does not export ${exportName}`);
+    }
+    const allocSize = Math.max(1, inputBytes.byteLength);
+    const ptr = instanceExports.blood_alloc(allocSize, 16) >>> 0;
+    if (ptr === 0) {
+      throw new Error("wasm allocation failed");
+    }
+    new Uint8Array(instanceExports.memory.buffer, ptr, inputBytes.byteLength).set(inputBytes);
+    const entry = WebAssembly.promising(fn);
+    let failure;
     try {
-      instanceExports.blood_free(ptr, allocSize);
-    } catch {}
-  }
-  return { capturedResponse, capturedQueueResult };
+      await entry(ptr, inputBytes.byteLength);
+    } catch (err) {
+      failure = formatTrap(instanceExports, err);
+    } finally {
+      clients.websockets?.dispose();
+      clients.subscriptions?.dispose();
+      try {
+        instanceExports.blood_free(ptr, allocSize);
+      } catch (err) {
+        failure ??= formatTrap(instanceExports, err);
+      }
+    }
+    if (failure)
+      throw failure;
+    return { capturedResponse, capturedQueueResult };
+  });
 }
 function websocketResponse(wasmModule, env, upgrade) {
   if ("response" in upgrade)

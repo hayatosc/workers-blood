@@ -853,6 +853,80 @@ describe('outbound WebSocket clients', () => {
 })
 
 describe('invocation resources', () => {
+  it.each([true, false])(
+    'releases unused streams when the last shared entry ends, foreground first %s',
+    async (foregroundFirst) => {
+      const ctx = new Invocation({})
+      const cancel = vi.fn<() => void>()
+      const stream = new ReadableStream<Uint8Array>({ cancel })
+      const { id } = ctx.streams.add(stream)
+      const foreground = Promise.withResolvers<void>()
+      const task = Promise.withResolvers<void>()
+      const run = ctx.runEntry(() => foreground.promise)
+      const background = ctx.runEntry(() => task.promise)
+      const [first, last] = foregroundFirst ? [foreground, task] : [task, foreground]
+      first.resolve()
+      await (foregroundFirst ? run : background)
+      expect(cancel).not.toHaveBeenCalled()
+      expect(await ctx.streams.run('stream.used', id)).toEqual(json(false))
+      last.resolve()
+      await Promise.all([run, background])
+      expect(cancel).toHaveBeenCalledOnce()
+      expect(() => ctx.streams.take(id)).toThrow('Unknown stream')
+    },
+  )
+
+  it('releases a partial read on failure without replacing the original error or closing a transferred body', async () => {
+    const ctx = new Invocation({})
+    const error = new Error('handler failed')
+    const cancel = vi.fn<() => Promise<void>>().mockRejectedValue(new Error('cancel failed'))
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(Uint8Array.of(1))
+      },
+      cancel,
+    })
+    const release = vi.fn<() => void>()
+    const response = new ReadableStream<Uint8Array>({ cancel: release })
+    await expect(
+      ctx.runEntry(async () => {
+        const { id } = ctx.streams.add(stream)
+        await ctx.streams.run('stream.read', id)
+        expect(stream.locked).toBe(true)
+        ctx.responseBody = ctx.streams.take(ctx.streams.add(response).id)
+        throw error
+      }),
+    ).rejects.toBe(error)
+    expect(stream.locked).toBe(false)
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(release).not.toHaveBeenCalled()
+    await response.cancel()
+  })
+
+  it('preserves the original body for pass-through while cancelling unused service responses', async () => {
+    const ctx = new Invocation({})
+    const request = new Request('https://app/', { method: 'POST', body: 'forward me' })
+    if (!request.body) throw new TypeError('Missing request body')
+    ctx.request = request
+    ctx.passThrough = true
+    ctx.requestStream = ctx.streams.add(request.body)
+    const cancel = vi.fn<() => void>()
+    ctx.streams.add(new ReadableStream({ cancel }))
+    const error = new Error('pass through')
+    await expect(ctx.runEntry(() => Promise.reject(error))).rejects.toBe(error)
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(await request.text()).toBe('forward me')
+  })
+
+  it('never waits on a slow source cancellation before returning a response', async () => {
+    const ctx = new Invocation({})
+    const pending = Promise.withResolvers<void>()
+    const cancel = vi.fn<() => Promise<void>>(() => pending.promise)
+    ctx.streams.add(new ReadableStream({ cancel }))
+    expect(await ctx.runEntry(() => Promise.resolve('ok'))).toBe('ok')
+    expect(cancel).toHaveBeenCalledOnce()
+    pending.resolve()
+  })
   it('tees only the unread suffix, preserves producer signals and transfers both outputs once', async () => {
     const streams = new Streams()
     const { signal } = new AbortController()

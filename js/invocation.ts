@@ -149,6 +149,15 @@ export class Streams {
   private sources = new Map<number, Source>()
   private nextId = 1
 
+  dispose(preserve?: ReadableStream<Uint8Array> | null) {
+    for (const source of this.sources.values()) {
+      if (source.ended) continue
+      source.reader?.releaseLock()
+      if (source.stream !== preserve) void cancelUnused(source.stream)
+    }
+    this.sources.clear()
+  }
+
   add(stream: ReadableStream<Uint8Array>, signal?: AbortSignal): { id: number } {
     if (stream.locked) throw new TypeError('Stream already locked')
     const id = this.nextId++
@@ -267,8 +276,20 @@ export class Invocation {
   writer?: WritableStreamDefaultWriter<Uint8Array>
   passThrough = false
 
+  private activeEntries = 0
+
   constructor(env: Record<string, unknown>) {
     this.env = env
+  }
+
+  async runEntry<T>(run: () => Promise<T>): Promise<T> {
+    this.activeEntries++
+    try {
+      return await run()
+    } finally {
+      if (--this.activeEntries === 0)
+        this.streams.dispose(this.passThrough ? this.request?.body : undefined)
+    }
   }
 
   save(value: unknown): { id: number } {

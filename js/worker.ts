@@ -785,7 +785,7 @@ function createImports(
   }
 }
 
-async function runWithBytes(
+function runWithBytes(
   wasmModule: WebAssembly.Module,
   invocation: Invocation,
   ctx: ExecutionContextLike | undefined,
@@ -818,41 +818,45 @@ async function runWithBytes(
     },
   )
 
-  const instance = await WebAssembly.instantiate(wasmModule, imports)
-  instanceExports = parseBloodExports(instance.exports)
+  return invocation.runEntry(async () => {
+    const instance = await WebAssembly.instantiate(wasmModule, imports)
+    instanceExports = parseBloodExports(instance.exports)
 
-  if (instanceExports.__wasm_call_ctors) {
-    instanceExports.__wasm_call_ctors()
-  }
-
-  const fn = instanceExports.rawExports[exportName]
-  if (!isEntryFn(fn)) {
-    throw new Error(`wasm module does not export ${exportName}`)
-  }
-
-  const allocSize = Math.max(1, inputBytes.byteLength)
-  const ptr = instanceExports.blood_alloc(allocSize, 16) >>> 0
-  if (ptr === 0) {
-    throw new Error('wasm allocation failed')
-  }
-  new Uint8Array(instanceExports.memory.buffer, ptr, inputBytes.byteLength).set(inputBytes)
-
-  const entry = WebAssembly.promising(fn)
-  try {
-    await entry(ptr, inputBytes.byteLength)
-  } catch (err) {
-    throw formatTrap(instanceExports, err)
-  } finally {
-    clients.websockets?.dispose()
-    clients.subscriptions?.dispose()
-    try {
-      instanceExports.blood_free(ptr, allocSize)
-    } catch {
-      // Instance is discarded after trapping; ignore free errors on teardown.
+    if (instanceExports.__wasm_call_ctors) {
+      instanceExports.__wasm_call_ctors()
     }
-  }
 
-  return { capturedResponse, capturedQueueResult }
+    const fn = instanceExports.rawExports[exportName]
+    if (!isEntryFn(fn)) {
+      throw new Error(`wasm module does not export ${exportName}`)
+    }
+
+    const allocSize = Math.max(1, inputBytes.byteLength)
+    const ptr = instanceExports.blood_alloc(allocSize, 16) >>> 0
+    if (ptr === 0) {
+      throw new Error('wasm allocation failed')
+    }
+    new Uint8Array(instanceExports.memory.buffer, ptr, inputBytes.byteLength).set(inputBytes)
+
+    const entry = WebAssembly.promising(fn)
+    let failure: Error | undefined
+    try {
+      await entry(ptr, inputBytes.byteLength)
+    } catch (err) {
+      failure = formatTrap(instanceExports, err)
+    } finally {
+      clients.websockets?.dispose()
+      clients.subscriptions?.dispose()
+      try {
+        instanceExports.blood_free(ptr, allocSize)
+      } catch (err) {
+        failure ??= formatTrap(instanceExports, err)
+      }
+    }
+
+    if (failure) throw failure
+    return { capturedResponse, capturedQueueResult }
+  })
 }
 
 function websocketResponse(
