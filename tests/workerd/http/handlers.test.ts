@@ -11,7 +11,7 @@ import mod from './app.wasm'
 import { createPagesFunction } from '../../../js/worker.ts'
 import { PIPELINE_MAX_BYTES } from '../../../js/analytics.ts'
 import { upgradeWebSocket } from '../../../js/websocket.ts'
-import { rewriteHtml } from '../../../js/html.ts'
+import { htmlAttribute, rewriteHtml } from '../../../js/html.ts'
 import { Invocation, json, Streams } from '../../../js/invocation.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -279,6 +279,81 @@ const gif = Uint8Array.from(atob('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw
 )
 
 describe('HTMLRewriter streams on workerd', () => {
+  it.each([
+    ['<meta name="title" content="other">', null],
+    ['<meta property="og:title" content=""><meta property="og:title" content="later">', ''],
+    [
+      '<meta property="og:title"><meta property="og:title" content="茶 &amp; 菓子">',
+      '茶 &amp; 菓子',
+    ],
+  ])('returns the first available meta attribute through Blood for %s', async (body, expected) => {
+    const response = await call('/meta', { method: 'POST', body })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toBe(expected)
+  })
+
+  it('stops after a split attribute without waiting for the rest of the page', async () => {
+    const ctx = new Invocation({})
+    const cancel = vi.fn<() => void>()
+    const { id } = ctx.streams.add(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          const bytes = new TextEncoder().encode('<p>skip</p><a href="茶">')
+          for (const byte of bytes) controller.enqueue(Uint8Array.of(byte))
+        },
+        cancel,
+      }),
+    )
+    const args = { id, selector: 'a', name: 'href' }
+    expect(await htmlAttribute(args, ctx)).toEqual(json('茶'))
+    expect(cancel).toHaveBeenCalledOnce()
+    await expect(htmlAttribute(args, ctx)).rejects.toThrow('Unknown stream')
+  })
+
+  it('starts at the unread part of a chunk and keeps a match when cancellation fails', async () => {
+    const ctx = new Invocation({})
+    const prefix = '<a href="old">'
+    const cancel = vi.fn<() => Promise<void>>().mockRejectedValue(new Error('cleanup failed'))
+    const input = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(`${prefix}<a href="new">`))
+      },
+      cancel,
+    })
+    const { id } = ctx.streams.add(input)
+    await ctx.streams.run('stream.readInto', id, prefix.length)
+    expect(await htmlAttribute({ id, selector: 'a', name: 'href' }, ctx)).toEqual(json('new'))
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(input.locked).toBe(false)
+  })
+
+  it.each([
+    { selector: '[', name: 'href' },
+    { selector: 'a', name: 'data key' },
+  ])('releases the input when an attribute query is invalid %#', async (query) => {
+    const ctx = new Invocation({})
+    const cancel = vi.fn<() => void>()
+    const input = new ReadableStream<Uint8Array>({ cancel })
+    const { id } = ctx.streams.add(input)
+    await expect(htmlAttribute({ id, ...query }, ctx)).rejects.toThrow(/Invalid HTML|selector/i)
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(input.locked).toBe(false)
+  })
+
+  it('propagates a failed page read instead of reporting a missing attribute', async () => {
+    const ctx = new Invocation({})
+    const input = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.error(new Error('page read failed'))
+      },
+    })
+    const { id } = ctx.streams.add(input)
+    await expect(htmlAttribute({ id, selector: 'img', name: 'alt' }, ctx)).rejects.toThrow(
+      'page read failed',
+    )
+    expect(input.locked).toBe(false)
+  })
+
   it('defaults only a missing name and leaves unrelated elements intact', async () => {
     await env.KV.put('welcome.html', '<span data-name hidden>old</span><span>plain</span>')
     expect(await (await call('/welcome')).text()).toBe(

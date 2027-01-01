@@ -23,7 +23,7 @@ import {
 import { EmailDelivery, sendEmail, type EmailMessageLike } from './email.ts'
 import { runAiCall } from './ai.ts'
 import { runImagesCall, transformMedia } from './images.ts'
-import { rewriteHtml } from './html.ts'
+import { htmlAttribute, rewriteHtml } from './html.ts'
 import { runFetchCall } from './fetch.ts'
 import { runKvCall } from './kv.ts'
 import { runCacheCall } from './cache.ts'
@@ -424,6 +424,8 @@ function createImports(
     switch (op) {
       case 'media.transform':
         return transformMedia(args, invocation)
+      case 'html.attribute':
+        return htmlAttribute(args, invocation)
       case 'html.rewrite':
         return rewriteHtml(args.id, body, invocation)
       case 'scheduled.noRetry':

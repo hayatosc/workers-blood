@@ -45,6 +45,22 @@ fn valid_html_rule(rule: HtmlRule) -> bool {
     }
 }
 
+@derive(std.Json)
+struct HtmlAttribute {
+    id: u32
+    selector: str
+    name: str
+}
+
+pub fn BodyStream.html_attribute(stream: BodyStream, selector: str, name: str) -> Option<str> needs { Host } fails { CallError } {
+    if is_js_blank(selector) || !valid_html_attribute(name) {
+        stream.cancel() catch { _ => fail .Failed }
+        fail .Failed
+    }
+    let args = HtmlAttribute { id: stream.id, selector: selector.clone(), name: name.clone() }
+    call_json<Option<str>>("html.attribute", std.json.encode(args), [])?
+}
+
 pub fn BodyStream.rewrite_html(stream: BodyStream, rules: Vec<HtmlRule>) -> BodyStream needs { Host } fails { CallError } {
     for rule in rules {
         if !valid_html_rule(rule) {

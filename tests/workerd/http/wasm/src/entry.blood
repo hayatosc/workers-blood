@@ -339,6 +339,11 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
         "/kv" => note_index() catch { e => workers.Response.internal_error("KV listing failed: $e") },
         _ if req.path.starts_with("/kv/") => provide { workers.host.KvHost } { http_fixture.lookup(req) },
         "/health" => workers.Response.ok_text("ok"),
+        "/meta" => {
+            let .Some(input) = workers.host.request_body()? else { return workers.Response.bad_request("missing page") }
+            let title = input.html_attribute("meta[property='og:title']", "content")?
+            workers.Response.json(workers.status_ok(), title)
+        },
         "/disconnect" => {
             let client = workers.host.FetchClient.service("SERVICE")?
             client.cancel_on_disconnect = true

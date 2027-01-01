@@ -114,7 +114,7 @@ interface Source {
   ended?: boolean
 }
 
-function readerStream(
+export function readerStream(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   teeBranch = false,
   prefix?: Uint8Array,

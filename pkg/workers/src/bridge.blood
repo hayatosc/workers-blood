@@ -1966,9 +1966,49 @@ function handler(action) {
     return (element) => element.removeAndKeepContent();
   throw new TypeError("Invalid HTML action");
 }
-async function rewriteHtml(id, body, ctx) {
+function htmlStreamId(id) {
   if (typeof id !== "number" || !Number.isInteger(id) || id < 1 || id > 4294967295)
     throw new TypeError("Invalid HTML stream");
+  return id;
+}
+function transform(source, rewriter) {
+  const response = new Response(source, {
+    headers: { "Content-Type": "text/html; charset=utf-8" }
+  });
+  const output = rewriter.transform(response).body;
+  if (!output)
+    throw new TypeError("Missing HTML transform output");
+  return output;
+}
+async function htmlAttribute(args, ctx) {
+  const reader = ctx.streams.take(htmlStreamId(args.id)).getReader();
+  const source = readerStream(reader);
+  try {
+    const { selector } = args;
+    if (typeof selector !== "string" || !selector.trim())
+      throw new TypeError("Invalid HTML selector");
+    const name = attribute(args.name);
+    let value = null;
+    const rewriter = new HTMLRewriter().on(selector, {
+      element(element) {
+        if (value !== null)
+          return;
+        value = element.getAttribute(name);
+        if (value !== null)
+          reader.cancel().catch(() => {
+            return;
+          });
+      }
+    });
+    await transform(source, rewriter).pipeTo(new WritableStream);
+    return json(value);
+  } catch (error) {
+    await cancelUnused(source);
+    throw error;
+  }
+}
+async function rewriteHtml(stream, body, ctx) {
+  const id = htmlStreamId(stream);
   const signal = ctx.streams.signal(id);
   const source = ctx.streams.take(id);
   try {
@@ -1983,12 +2023,7 @@ async function rewriteHtml(id, body, ctx) {
         throw new TypeError("Invalid HTML rule");
       rewriter.on(rule.selector, { element: handler(rule.action) });
     }
-    const response = new Response(source, {
-      headers: { "Content-Type": "text/html; charset=utf-8" }
-    });
-    const output = rewriter.transform(response).body;
-    if (!output)
-      throw new TypeError("Missing HTML transform output");
+    const output = transform(source, rewriter);
     return json(ctx.streams.add(output, signal));
   } catch (error) {
     await cancelUnused(source);
@@ -5788,6 +5823,8 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
     switch (op) {
       case "media.transform":
         return transformMedia(args, invocation);
+      case "html.attribute":
+        return htmlAttribute(args, invocation);
       case "html.rewrite":
         return rewriteHtml(args.id, body, invocation);
       case "scheduled.noRetry":

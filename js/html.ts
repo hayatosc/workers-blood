@@ -1,8 +1,9 @@
 import { decodeWireText } from './abi.ts'
-import { cancelUnused, isRecord, json, type Invocation } from './invocation.ts'
+import { cancelUnused, isRecord, json, readerStream, type Invocation } from './invocation.ts'
 
 type TextOp = 'setInnerContent' | 'prepend' | 'append' | 'before' | 'after' | 'replace'
 type RewriterElement = Record<TextOp, (text: string, options: { html: false }) => void> & {
+  getAttribute(name: string): string | null
   setAttribute(name: string, value: string): void
   removeAttribute(name: string): void
   remove(): void
@@ -54,13 +55,51 @@ function handler(action: unknown): Handler {
   throw new TypeError('Invalid HTML action')
 }
 
+function htmlStreamId(id: unknown) {
+  if (typeof id !== 'number' || !Number.isInteger(id) || id < 1 || id > 0xffff_ffff)
+    throw new TypeError('Invalid HTML stream')
+  return id
+}
+
+function transform(source: ReadableStream<Uint8Array>, rewriter: HTMLRewriter) {
+  const response = new Response(source, {
+    headers: { 'Content-Type': 'text/html; charset=utf-8' },
+  })
+  const output = rewriter.transform(response).body
+  if (!output) throw new TypeError('Missing HTML transform output')
+  return output
+}
+
+export async function htmlAttribute(args: Record<string, unknown>, ctx: Invocation) {
+  const reader = ctx.streams.take(htmlStreamId(args.id)).getReader()
+  const source = readerStream(reader)
+  try {
+    const { selector } = args
+    if (typeof selector !== 'string' || !selector.trim())
+      throw new TypeError('Invalid HTML selector')
+    const name = attribute(args.name)
+    let value: string | null = null
+    const rewriter = new HTMLRewriter().on(selector, {
+      element(element) {
+        if (value !== null) return
+        value = element.getAttribute(name)
+        if (value !== null) void reader.cancel().catch(() => undefined)
+      },
+    })
+    await transform(source, rewriter).pipeTo(new WritableStream<Uint8Array>())
+    return json(value)
+  } catch (error) {
+    await cancelUnused(source)
+    throw error
+  }
+}
+
 export async function rewriteHtml(
-  id: unknown,
+  stream: unknown,
   body: Uint8Array,
   ctx: Invocation,
 ): Promise<Uint8Array> {
-  if (typeof id !== 'number' || !Number.isInteger(id) || id < 1 || id > 0xffff_ffff)
-    throw new TypeError('Invalid HTML stream')
+  const id = htmlStreamId(stream)
   const signal = ctx.streams.signal(id)
   const source = ctx.streams.take(id)
   try {
@@ -78,11 +117,7 @@ export async function rewriteHtml(
         throw new TypeError('Invalid HTML rule')
       rewriter.on(rule.selector, { element: handler(rule.action) })
     }
-    const response = new Response(source, {
-      headers: { 'Content-Type': 'text/html; charset=utf-8' },
-    })
-    const output = rewriter.transform(response).body
-    if (!output) throw new TypeError('Missing HTML transform output')
+    const output = transform(source, rewriter)
     return json(ctx.streams.add(output, signal))
   } catch (error) {
     await cancelUnused(source)
