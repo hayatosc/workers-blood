@@ -33,6 +33,22 @@ const readEvents = (body: ReadableStream<Uint8Array>) =>
 const readEventLog = (body: ReadableStream<Uint8Array> | string) =>
   worker.fetch(new Request('https://app/event-log', { method: 'POST', body }), {})
 
+async function measuredReads(read: () => Promise<Response>) {
+  const dispatch = vi.spyOn(Streams.prototype, 'run')
+  try {
+    const response = await read()
+    const sizes = dispatch.mock.settledResults
+      .filter((_result, i) => dispatch.mock.calls[i][0].startsWith('stream.read'))
+      .map((result) => {
+        if (result.type !== 'fulfilled') throw new Error('Read did not complete')
+        return result.value.byteLength
+      })
+    return { response, sizes }
+  } finally {
+    dispatch.mockRestore()
+  }
+}
+
 it.each([
   { format: 'NDJSON', prefix: '{"name":"end","sequence":1}\n', read: readEventLog },
   { format: 'SSE', prefix: 'data: [DONE]\n\n', read: readEvents },
@@ -46,17 +62,10 @@ it.each([
     },
     cancel,
   })
-  const dispatch = vi.spyOn(Streams.prototype, 'run')
-  try {
-    const response = await read(body)
-    expect(response.status).toBe(200)
-    const reads = dispatch.mock.calls.filter(([op]) => op.startsWith('stream.read'))
-    expect(reads).toEqual([['stream.readInto', expect.any(Number), 8192]])
-    expect(await dispatch.mock.results[0].value).toHaveLength(8192)
-    expect(cancel).toHaveBeenCalledOnce()
-  } finally {
-    dispatch.mockRestore()
-  }
+  const { response, sizes } = await measuredReads(() => read(body))
+  expect(response.status).toBe(200)
+  expect(sizes).toEqual([8192])
+  expect(cancel).toHaveBeenCalledOnce()
 })
 
 it('retains UTF-8 sequences and stream offsets across the reusable buffer boundary', async () => {
@@ -1330,6 +1339,52 @@ describe('Worker host calls on workerd', () => {
     expect(response.status).toBe(200)
     expect(new Uint8Array(await response.arrayBuffer())).toEqual(frame.slice(5, 9))
   })
+
+  it.each([
+    { prefix: '', status: 413, expected: [17] },
+    { prefix: 'data:', status: 400, expected: [5, 4, 3] },
+    { prefix: 'data:AB', status: 400, expected: [7, 2, 3] },
+  ])(
+    'limits Wasm reads to the frame bytes missing after "$prefix"',
+    async ({ prefix, status, expected }) => {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          if (prefix) controller.enqueue(new TextEncoder().encode(prefix))
+          controller.enqueue(new Uint8Array(1024 * 1024))
+          controller.close()
+        },
+      })
+      const { response, sizes } = await measuredReads(() =>
+        worker.fetch(new Request('https://app/frame', { method: 'POST', body }), {}),
+      )
+      expect(response.status).toBe(status)
+      expect(sizes).toEqual(expected)
+    },
+  )
+
+  it.each(['dat', 'data:AB', 'data:ABCD\r'])(
+    'propagates a failed body read after %s',
+    async (prefix) => {
+      const body = new ReadableStream<Uint8Array>(
+        {
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(prefix))
+          },
+          pull(controller) {
+            controller.error(new Error('disconnected'))
+          },
+        },
+        { highWaterMark: 0 },
+      )
+      const response = await worker.fetch(
+        new Request('https://app/frame', { method: 'POST', body }),
+        {},
+      )
+      expect(response.status).toBe(500)
+      expect(await response.text()).toBe('host failure: CallError.Failed')
+      expect(body.locked).toBe(false)
+    },
+  )
 
   it.each([
     ['data:pa', 400, 'short frame: 2'],
