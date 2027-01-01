@@ -1,7 +1,7 @@
 import { decodeWireText, encodeResponse, readerChunks } from './abi.ts'
 import type { WebSocketConnection } from './websocket.ts'
 import type { Sockets } from './sockets.ts'
-import type { QueueBatchLike } from './queue.ts'
+import type { QueueDelivery } from './queue.ts'
 import type { DurableObjectStateLike } from './worker.ts'
 import type { EmailDelivery } from './email.ts'
 import type { WorkflowRun } from './workflow.ts'
@@ -234,13 +234,11 @@ export class Invocation {
   sockets?: Sockets
   websocket?: WebSocketConnection
   upgrade?: { headers: Headers; initial: Uint8Array } | { response: Response }
-  batch?: QueueBatchLike
+  queue?: QueueDelivery
   email?: EmailDelivery
   durable?: DurableObjectStateLike
   workflow?: WorkflowRun
   analyticsWrites = 0
-  queueHandled = false
-  readonly disposed = new Set<string>()
   request?: Request
   requestStream?: { id: number }
   responseBody?: ReadableStream<Uint8Array>

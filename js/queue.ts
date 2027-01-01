@@ -71,28 +71,47 @@ function encodeMessageBody(body: unknown): Uint8Array {
   return encodePlainJson(body ?? null)
 }
 
-// Only wb_handle_queue_v8 opts in to metadata-only WKQ1: bodies stay on the
-// invocation so cyclic and other structured-clone values never go through JSON.
+type QueueInput = Pick<QueueMessageLike, 'id' | 'timestamp' | 'attempts' | 'body'>
+
+export interface QueueDelivery {
+  batch: QueueBatchLike
+  byId: ReadonlyMap<string, QueueMessageLike>
+  disposed: Set<string>
+  handled: boolean
+}
+
+export function prepareQueueBatch(batch: QueueBatchLike, referencesOnly: boolean) {
+  const { bytes, byId } = queueFrame(batch, referencesOnly)
+  const delivery: QueueDelivery = { batch, byId, disposed: new Set(), handled: false }
+  return { bytes, delivery }
+}
+
 export function encodeQueueBatch(
-  batch: {
-    queue?: string
-    messages?: Array<Pick<QueueMessageLike, 'id' | 'timestamp' | 'attempts' | 'body'>>
-  },
+  batch: { queue?: string; messages?: QueueInput[] },
   referencesOnly = false,
 ): Uint8Array {
+  return queueFrame(batch, referencesOnly).bytes
+}
+
+// Only wb_handle_queue_v8 opts in to metadata-only WKQ1: bodies stay on the
+// invocation so cyclic and other structured-clone values never go through JSON.
+function queueFrame<T extends QueueInput>(
+  batch: { queue?: string; messages?: T[] },
+  referencesOnly: boolean,
+) {
+  const byId = new Map<string, T>()
   const w = new WireWriter()
   w.writeU32(QUEUE_ABI_MAGIC)
   w.writeU8(QUEUE_ABI_KIND_BATCH)
   w.writeStr(batch.queue ?? '')
   const messages = batch.messages ?? []
   if (messages.length > QUEUE_BATCH_MAX_MESSAGES) throw new Error('invalid queue batch size')
-  const ids = new Set<string>()
   w.writeU32(messages.length)
   for (const msg of messages) {
     const { id, attempts = 1 } = msg
-    if (typeof id !== 'string' || !id || ids.has(id))
+    if (typeof id !== 'string' || !id || byId.has(id))
       throw new TypeError('Invalid queue message ID')
-    ids.add(id)
+    byId.set(id, msg)
     const ts = msg.timestamp instanceof Date ? msg.timestamp.getTime() : (msg.timestamp ?? 0)
     if (!Number.isSafeInteger(ts) || ts < 0) throw new TypeError('Invalid queue timestamp')
     if (!Number.isInteger(attempts) || attempts < 1 || attempts > 0xffffffff) {
@@ -104,7 +123,7 @@ export function encodeQueueBatch(
     if (referencesOnly) w.writeU32(0)
     else w.writeBytes(encodeMessageBody(msg.body))
   }
-  return w.finish()
+  return { bytes: w.finish(), byId }
 }
 
 export function decodeQueueResults(bytes: Uint8Array): QueueDisposition[] {
@@ -324,14 +343,15 @@ export async function runQueueCall(
     return json(true)
   }
 
-  const batch = ctx.batch
-  if (!batch) throw new Error('no active queue batch')
+  const delivery = ctx.queue
+  if (!delivery) throw new Error('no active queue batch')
+  const { batch, byId, disposed } = delivery
   if (op === 'queue.batchMetrics') return encodeMetrics(batch.metadata?.metrics)
   if (op === 'queue.ackAll' || op === 'queue.retryAll') {
-    if (ctx.queueHandled) throw new Error('queue batch already handled')
+    if (delivery.handled) throw new Error('queue batch already handled')
     // Reserve the one disposition before invoking the native method, including
     // during synchronous re-entry. A failed native call may be retried.
-    ctx.queueHandled = true
+    delivery.handled = true
     try {
       if (op === 'queue.ackAll') {
         if (!batch.ackAll) throw new Error('missing queue ackAll')
@@ -342,22 +362,24 @@ export async function runQueueCall(
         batch.retryAll(options.delaySeconds === undefined ? undefined : options)
       }
     } catch (error) {
-      ctx.queueHandled = false
+      delivery.handled = false
       throw error
     }
     return json(true)
   }
 
-  const message = batch.messages.find((candidate) => candidate.id === args.id)
+  const { id } = args
+  if (typeof id !== 'string') throw new TypeError('Invalid queue message ID')
+  const message = byId.get(id)
   if (!message) throw new Error('unknown queue message')
   if (op === 'queue.dispose' || op === 'queue.implicit') {
-    if (ctx.queueHandled || ctx.disposed.has(message.id)) throw new Error('Message already handled')
-    ctx.disposed.add(message.id)
+    if (delivery.handled || disposed.has(id)) throw new Error('Message already handled')
+    disposed.add(id)
     if (op === 'queue.implicit') return new Uint8Array()
     try {
       applyQueueDispositions({ messages: [message] }, decodeQueueResults(body))
     } catch (error) {
-      ctx.disposed.delete(message.id)
+      disposed.delete(id)
       throw error
     }
     return new Uint8Array()

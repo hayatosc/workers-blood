@@ -45,7 +45,7 @@ import {
   QUEUE_MESSAGE_MAX_BYTES,
   runQueueCall,
   decodeQueueResults,
-  encodeQueueBatch,
+  prepareQueueBatch,
   type QueueBatchLike,
 } from './queue.ts'
 import { runR2Call, runR2, type R2BucketLike } from './r2.ts'
@@ -1152,24 +1152,24 @@ export function createWorker(wasmModule: WebAssembly.Module): EmailWorkerHandler
     },
 
     async queue(batch, env, ctx) {
-      const batchBytes = encodeQueueBatch(batch, byReference)
+      const { bytes, delivery } = prepareQueueBatch(batch, byReference)
       const invocation = new Invocation(env)
-      invocation.batch = batch
+      invocation.queue = delivery
       const { capturedQueueResult } = await runWithBytes(
         wasmModule,
         invocation,
         ctx,
         byReference ? 'wb_handle_queue_v8' : 'wb_handle_queue',
-        batchBytes,
+        bytes,
       )
       if (!capturedQueueResult) {
-        if (invocation.queueHandled) return
-        if (!invocation.disposed.size) throw new Error('worker returned no queue dispositions')
-        if (invocation.disposed.size !== batch.messages.length)
+        if (delivery.handled) return
+        if (!delivery.disposed.size) throw new Error('worker returned no queue dispositions')
+        if (delivery.disposed.size !== delivery.byId.size)
           throw new Error('Incomplete queue dispositions')
         return
       }
-      if (invocation.queueHandled || invocation.disposed.size) {
+      if (delivery.handled || delivery.disposed.size) {
         throw new Error('Conflicting queue dispositions')
       }
       const dispositions = decodeQueueResults(capturedQueueResult)

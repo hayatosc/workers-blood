@@ -16,6 +16,8 @@ import {
   decodeQueueBatchForTest,
   decodeQueueResults,
   encodeQueueBatch,
+  prepareQueueBatch,
+  type QueueBatchLike,
   runQueueCall,
 } from './queue.ts'
 import { decodeRequest, encodeRequest, encodeResponse, decodeResponse } from './abi.ts'
@@ -225,6 +227,8 @@ describe('WKQ1 queue wire protocol', () => {
   })
 })
 
+const deliveryFor = (batch: QueueBatchLike) => prepareQueueBatch(batch, true).delivery
+
 describe('runQueueCall', () => {
   const empty = new Uint8Array()
   const encoder = new TextEncoder()
@@ -269,14 +273,18 @@ describe('runQueueCall', () => {
       values.map(async (value) => {
         const body = { nested: [value] }
         const ctx = new Invocation({})
-        ctx.batch = {
-          messages: [{ id: 'item', body, ack: vi.fn<() => void>(), retry: vi.fn<() => void>() }],
-        }
-        expect(() => encodeQueueBatch(ctx.batch ?? {})).toThrow(TypeError)
+        const { bytes, delivery } = prepareQueueBatch(
+          {
+            messages: [{ id: 'item', body, ack: vi.fn<() => void>(), retry: vi.fn<() => void>() }],
+          },
+          true,
+        )
+        ctx.queue = delivery
+        expect(() => encodeQueueBatch(delivery.batch)).toThrow(TypeError)
         await expect(runQueueCall('queue.jsonBody', { id: 'item' }, empty, ctx)).rejects.toThrow(
           TypeError,
         )
-        const batch = decodeQueueBatchForTest(encodeQueueBatch(ctx.batch, true))
+        const batch = decodeQueueBatchForTest(bytes)
         expect(batch.messages[0].body).toEqual(empty)
         expect(await runQueueCall('queue.v8Body', { id: 'item' }, empty, ctx)).toEqual(
           json({ id: 1 }),
@@ -390,6 +398,31 @@ describe('runQueueCall', () => {
     expect(sendBatch).toHaveBeenCalledOnce()
   })
 
+  it('indexes IDs once for out-of-order body reads and dispositions across a full batch', async () => {
+    const ctx = new Invocation({})
+    const idRead = vi.fn<(id: string) => string>((id) => id)
+    const ids = Array.from({ length: QUEUE_BATCH_MAX_MESSAGES }, (_, i) => `id-${i}`)
+    const messages = ids.map((id) => ({
+      get id() {
+        return idRead(id)
+      },
+      body: { id },
+      ack: vi.fn<() => void>(),
+      retry: vi.fn<() => void>(),
+    }))
+    const { bytes, delivery } = prepareQueueBatch({ messages }, true)
+    ctx.queue = delivery
+    expect(decodeQueueBatchForTest(bytes).messages.map((item) => item.id)).toEqual(ids)
+    const reversed = ids.toReversed()
+    const rows = await Promise.all(
+      reversed.map((id) => runQueueCall('queue.jsonBody', { id }, empty, ctx)),
+    )
+    expect(rows).toEqual(reversed.map((id) => json({ id })))
+    await Promise.all(ids.map((id) => runQueueCall('queue.implicit', { id }, empty, ctx)))
+    expect(delivery.disposed).toEqual(new Set(ids))
+    expect(idRead).toHaveBeenCalledTimes(ids.length)
+  })
+
   it('checks original types, not the WKQ1 projection, and preserves byte view offsets', async () => {
     const ctx = new Invocation({})
     const bodies = [
@@ -398,14 +431,14 @@ describe('runQueueCall', () => {
       { task: 'hello' },
       new Uint8Array([255]).buffer,
     ]
-    ctx.batch = {
+    ctx.queue = deliveryFor({
       messages: bodies.map((body, i) => ({
         id: String(i),
         body,
         ack: vi.fn<() => void>(),
         retry: vi.fn<() => void>(),
       })),
-    }
+    })
     const get = (op: string, id: string) => runQueueCall(op, { id }, empty, ctx)
     expect(await get('queue.stringBody', '0')).toEqual(json('hello'))
     expect(await get('queue.bytesBody', '1')).toEqual(Uint8Array.of(0, 255))
@@ -420,13 +453,17 @@ describe('runQueueCall', () => {
     const body: unknown[] = []
     body.push(body)
     const ctx = new Invocation({})
-    ctx.batch = {
-      messages: [
-        { id: 'cycle', body, attempts: 4, ack: vi.fn<() => void>(), retry: vi.fn<() => void>() },
-      ],
-    }
-    expect(() => encodeQueueBatch(ctx.batch ?? {})).toThrow(TypeError)
-    const decoded = decodeQueueBatchForTest(encodeQueueBatch(ctx.batch, true))
+    const { bytes, delivery } = prepareQueueBatch(
+      {
+        messages: [
+          { id: 'cycle', body, attempts: 4, ack: vi.fn<() => void>(), retry: vi.fn<() => void>() },
+        ],
+      },
+      true,
+    )
+    ctx.queue = delivery
+    expect(() => encodeQueueBatch(delivery.batch)).toThrow(TypeError)
+    const decoded = decodeQueueBatchForTest(bytes)
     expect(decoded.messages[0]).toEqual({ id: 'cycle', attempts: 4, timestampMs: 0, body: empty })
     const ref = await runQueueCall('queue.v8Body', { id: 'cycle' }, empty, ctx)
     expect(ref).toEqual(json({ id: 1 }))
@@ -478,10 +515,10 @@ describe('runQueueCall', () => {
   it('keeps queue metrics distinct from a missing binding and accepts Date or epoch milliseconds', async () => {
     const snapshot = { backlogCount: 2, backlogBytes: 90, oldestMessageTimestamp: 1234 }
     const ctx = new Invocation({ JOBS: { metrics: () => Promise.resolve(snapshot) } })
-    ctx.batch = {
+    ctx.queue = deliveryFor({
       messages: [],
       metadata: { metrics: { ...snapshot, oldestMessageTimestamp: new Date(1234) } },
-    }
+    })
     const expected = json({
       backlog_count: 2,
       backlog_bytes: 90,
@@ -489,11 +526,11 @@ describe('runQueueCall', () => {
     })
     expect(await runQueueCall('queue.metrics', { binding: 'JOBS' }, empty, ctx)).toEqual(expected)
     expect(await runQueueCall('queue.batchMetrics', {}, empty, ctx)).toEqual(expected)
-    ctx.batch.metadata = { metrics: { backlogCount: 0, backlogBytes: 0 } }
+    ctx.queue.batch.metadata = { metrics: { backlogCount: 0, backlogBytes: 0 } }
     expect(await runQueueCall('queue.batchMetrics', {}, empty, ctx)).toEqual(
       json({ backlog_count: 0, backlog_bytes: 0, oldest_message_timestamp_ms: null }),
     )
-    ctx.batch.metadata = { metrics: { ...snapshot, backlogCount: -1 } }
+    ctx.queue.batch.metadata = { metrics: { ...snapshot, backlogCount: -1 } }
     await expect(runQueueCall('queue.batchMetrics', {}, empty, ctx)).rejects.toThrow(
       'Invalid queue metric',
     )
@@ -526,10 +563,10 @@ describe('runQueueCall', () => {
     const ctx = new Invocation({})
     const ack = vi.fn<() => void>()
     const retry = vi.fn<() => void>()
-    ctx.batch = { messages: [{ id: 'deferred', ack, retry }] }
+    ctx.queue = deliveryFor({ messages: [{ id: 'deferred', ack, retry }] })
     const args = { id: 'deferred' }
     await runQueueCall('queue.implicit', args, empty, ctx)
-    expect(ctx.disposed).toEqual(new Set(['deferred']))
+    expect(ctx.queue.disposed).toEqual(new Set(['deferred']))
     await expect(runQueueCall('queue.implicit', args, empty, ctx)).rejects.toThrow(
       'already handled',
     )
@@ -544,16 +581,16 @@ describe('runQueueCall', () => {
     async (first, second) => {
       const ctx = new Invocation({})
       const calls: string[] = []
-      ctx.batch = {
+      ctx.queue = deliveryFor({
         messages: [],
         ackAll: () => calls.push('queue.ackAll'),
         retryAll: () => calls.push('queue.retryAll'),
-      }
+      })
       const finish = (op: string) => runQueueCall(op, {}, empty, ctx)
       await finish(first)
       await expect(finish(second)).rejects.toThrow('already handled')
       expect(calls).toEqual([first])
-      expect(ctx.queueHandled).toBe(true)
+      expect(ctx.queue.handled).toBe(true)
     },
   )
 
@@ -563,22 +600,22 @@ describe('runQueueCall', () => {
     await expect(ack()).rejects.toThrow('no active queue')
     const retryAll = vi.fn<(options?: { delaySeconds?: number }) => void>()
     let nested: Promise<Uint8Array> | undefined
-    ctx.batch = {
+    ctx.queue = deliveryFor({
       messages: [],
       retryAll,
       ackAll() {
         nested = runQueueCall('queue.retryAll', {}, empty, ctx)
         throw new Error('native failure')
       },
-    }
+    })
     await expect(ack()).rejects.toThrow('native failure')
     await expect(nested).rejects.toThrow('already handled')
     await expect(runQueueCall('queue.retryAll', { delay_sec: -1 }, empty, ctx)).rejects.toThrow(
       'invalid queue delay',
     )
-    expect(ctx.queueHandled).toBe(false)
+    expect(ctx.queue.handled).toBe(false)
     await runQueueCall('queue.retryAll', {}, empty, ctx)
-    expect(ctx.queueHandled).toBe(true)
+    expect(ctx.queue.handled).toBe(true)
     expect(retryAll).toHaveBeenCalledExactlyOnceWith(undefined)
   })
 })

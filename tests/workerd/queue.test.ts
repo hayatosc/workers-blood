@@ -223,8 +223,10 @@ describe('typed queue calls through JSPI', () => {
   it('rejects a truncated WKQ1 envelope even when no dispositions are expected', async () => {
     const legacy = legacyWorker()
     const batch = createMessageBatch('jobs', [])
-    const wire = queueWire.encodeQueueBatch(batch)
-    const broken = vi.spyOn(queueWire, 'encodeQueueBatch').mockReturnValueOnce(wire.slice(0, -1))
+    const { bytes, delivery } = queueWire.prepareQueueBatch(batch, false)
+    const broken = vi
+      .spyOn(queueWire, 'prepareQueueBatch')
+      .mockReturnValueOnce({ bytes: bytes.slice(0, -1), delivery })
     try {
       await expect(legacy.queue(batch, env, createExecutionContext())).rejects.toThrow(
         'invalid queue batch',
@@ -243,13 +245,15 @@ describe('typed queue calls through JSPI', () => {
         { id: 'first', timestamp: new Date(), attempts: 1, body: 'ready' },
         { id: 'last', timestamp: new Date(), attempts: 1, body: '' },
       ])
-      const wire = queueWire.encodeQueueBatch(batch, v8)
+      const { bytes: wire, delivery } = queueWire.prepareQueueBatch(batch, v8)
       new DataView(wire.buffer, wire.byteOffset, wire.byteLength).setUint32(
         wire.length - 8,
         0,
         true,
       )
-      const broken = vi.spyOn(queueWire, 'encodeQueueBatch').mockReturnValueOnce(wire)
+      const broken = vi
+        .spyOn(queueWire, 'prepareQueueBatch')
+        .mockReturnValueOnce({ bytes: wire, delivery })
       const put = vi.spyOn(env.KV, 'put').mockResolvedValue(undefined)
       const ack = vi.spyOn(batch.messages[0], 'ack')
       const retry = vi.spyOn(batch.messages[0], 'retry')

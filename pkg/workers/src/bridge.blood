@@ -532,13 +532,11 @@ class Invocation {
   sockets;
   websocket;
   upgrade;
-  batch;
+  queue;
   email;
   durable;
   workflow;
   analyticsWrites = 0;
-  queueHandled = false;
-  disposed = new Set;
   request;
   requestStream;
   responseBody;
@@ -3496,7 +3494,13 @@ function encodeMessageBody(body) {
     return encoder6.encode(body);
   return encodePlainJson(body ?? null);
 }
-function encodeQueueBatch(batch, referencesOnly = false) {
+function prepareQueueBatch(batch, referencesOnly) {
+  const { bytes, byId } = queueFrame(batch, referencesOnly);
+  const delivery = { batch, byId, disposed: new Set, handled: false };
+  return { bytes, delivery };
+}
+function queueFrame(batch, referencesOnly) {
+  const byId = new Map;
   const w = new WireWriter;
   w.writeU32(QUEUE_ABI_MAGIC);
   w.writeU8(QUEUE_ABI_KIND_BATCH);
@@ -3504,13 +3508,12 @@ function encodeQueueBatch(batch, referencesOnly = false) {
   const messages = batch.messages ?? [];
   if (messages.length > QUEUE_BATCH_MAX_MESSAGES)
     throw new Error("invalid queue batch size");
-  const ids = new Set;
   w.writeU32(messages.length);
   for (const msg of messages) {
     const { id, attempts = 1 } = msg;
-    if (typeof id !== "string" || !id || ids.has(id))
+    if (typeof id !== "string" || !id || byId.has(id))
       throw new TypeError("Invalid queue message ID");
-    ids.add(id);
+    byId.set(id, msg);
     const ts = msg.timestamp instanceof Date ? msg.timestamp.getTime() : msg.timestamp ?? 0;
     if (!Number.isSafeInteger(ts) || ts < 0)
       throw new TypeError("Invalid queue timestamp");
@@ -3525,7 +3528,7 @@ function encodeQueueBatch(batch, referencesOnly = false) {
     else
       w.writeBytes(encodeMessageBody(msg.body));
   }
-  return w.finish();
+  return { bytes: w.finish(), byId };
 }
 function decodeQueueResults(bytes) {
   const r = new WireReader(bytes, "WKQ1");
@@ -3705,15 +3708,16 @@ async function runQueueCall(op, args, body, ctx) {
     }
     return json(true);
   }
-  const batch = ctx.batch;
-  if (!batch)
+  const delivery = ctx.queue;
+  if (!delivery)
     throw new Error("no active queue batch");
+  const { batch, byId, disposed } = delivery;
   if (op === "queue.batchMetrics")
     return encodeMetrics(batch.metadata?.metrics);
   if (op === "queue.ackAll" || op === "queue.retryAll") {
-    if (ctx.queueHandled)
+    if (delivery.handled)
       throw new Error("queue batch already handled");
-    ctx.queueHandled = true;
+    delivery.handled = true;
     try {
       if (op === "queue.ackAll") {
         if (!batch.ackAll)
@@ -3726,24 +3730,27 @@ async function runQueueCall(op, args, body, ctx) {
         batch.retryAll(options.delaySeconds === undefined ? undefined : options);
       }
     } catch (error) {
-      ctx.queueHandled = false;
+      delivery.handled = false;
       throw error;
     }
     return json(true);
   }
-  const message = batch.messages.find((candidate) => candidate.id === args.id);
+  const { id } = args;
+  if (typeof id !== "string")
+    throw new TypeError("Invalid queue message ID");
+  const message = byId.get(id);
   if (!message)
     throw new Error("unknown queue message");
   if (op === "queue.dispose" || op === "queue.implicit") {
-    if (ctx.queueHandled || ctx.disposed.has(message.id))
+    if (delivery.handled || disposed.has(id))
       throw new Error("Message already handled");
-    ctx.disposed.add(message.id);
+    disposed.add(id);
     if (op === "queue.implicit")
       return new Uint8Array;
     try {
       applyQueueDispositions({ messages: [message] }, decodeQueueResults(body));
     } catch (error) {
-      ctx.disposed.delete(message.id);
+      disposed.delete(id);
       throw error;
     }
     return new Uint8Array;
@@ -5730,20 +5737,20 @@ function createWorker(wasmModule) {
       return dispatchFetch(wasmModule, request, new Invocation(env), ctx, streaming ? "wb_handle_stream" : "wb_handle_fetch");
     },
     async queue(batch, env, ctx) {
-      const batchBytes = encodeQueueBatch(batch, byReference);
+      const { bytes, delivery } = prepareQueueBatch(batch, byReference);
       const invocation = new Invocation(env);
-      invocation.batch = batch;
-      const { capturedQueueResult } = await runWithBytes(wasmModule, invocation, ctx, byReference ? "wb_handle_queue_v8" : "wb_handle_queue", batchBytes);
+      invocation.queue = delivery;
+      const { capturedQueueResult } = await runWithBytes(wasmModule, invocation, ctx, byReference ? "wb_handle_queue_v8" : "wb_handle_queue", bytes);
       if (!capturedQueueResult) {
-        if (invocation.queueHandled)
+        if (delivery.handled)
           return;
-        if (!invocation.disposed.size)
+        if (!delivery.disposed.size)
           throw new Error("worker returned no queue dispositions");
-        if (invocation.disposed.size !== batch.messages.length)
+        if (delivery.disposed.size !== delivery.byId.size)
           throw new Error("Incomplete queue dispositions");
         return;
       }
-      if (invocation.queueHandled || invocation.disposed.size) {
+      if (delivery.handled || delivery.disposed.size) {
         throw new Error("Conflicting queue dispositions");
       }
       const dispositions = decodeQueueResults(capturedQueueResult);
