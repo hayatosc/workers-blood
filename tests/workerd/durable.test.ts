@@ -108,6 +108,30 @@ describe('Durable Object storage and RPC', () => {
     )
   })
 
+  it('reads bounded entries with their bytes in both directions through Wasm', async () => {
+    const stub = exports.JobObject.getByName('entries')
+    const report = Uint8Array.from({ length: 5120 }, (_, i) => i % 251)
+    await runInDurableObject(stub, (_instance, state) => {
+      const { kv } = state.storage
+      kv.put('result/a/茶', new Uint8Array())
+      kv.put('result/a/🍵', Uint8Array.of(255, 0))
+      kv.put('result/a/1', report.buffer)
+      kv.put('result/b', { version: 2 })
+    })
+    const read = async (query: string): Promise<unknown> => {
+      const response = await stub.fetch(`https://object/job/entries?${query}`)
+      expect(response.status).toBe(200)
+      return response.json()
+    }
+    const first = { key: 'result/a/1', value: [...report] }
+    const middle = { key: 'result/a/茶', value: [] }
+    const last = { key: 'result/a/🍵', value: [255, 0] }
+    expect(await read('prefix=a/')).toEqual([first, middle, last])
+    expect(await read('prefix=a/&cursor=a/1')).toEqual([middle, last])
+    expect(await read('prefix=a/&reverse=1&cursor=a/🍵')).toEqual([middle, first])
+    expect(await read('prefix=a/&cursor=a/🍵')).toEqual([])
+  })
+
   it('returns an ordered binary snapshot through the Wasm bridge after eviction', async () => {
     const stub = exports.JobObject.getByName('snapshot')
     const report = Uint8Array.from({ length: 8192 }, (_, i) => i % 256)

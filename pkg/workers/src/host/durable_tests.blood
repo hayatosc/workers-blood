@@ -63,6 +63,31 @@ test "DurableStorageHost distinguishes missing and empty values without copying 
     assert std.json.encode(remove) == r#"{"key":"job","expected_len":0,"replacement_len":null}"#
 }
 
+test "DurableStorageHost validates entry counts, key order and bounds before returning values" {
+    let wire: Vec<u8> = [
+        1u8, 0, 0, 0, 97, 1, 0, 0, 0, 255,
+        1, 0, 0, 0, 98, 0, 0, 0, 0,
+        2, 0, 0, 0,
+    ]
+    let opts = workers.DurableListOptions { limit: 2u32 }
+    let entries = decode_durable_entries(wire.view_of(), opts)?
+    assert entries.len() == 2
+    assert entries[0] == workers.DurableEntry { key: "a", value: [255u8] }
+    assert entries[1] == workers.DurableEntry { key: "b", value: [] }
+    assert (try decode_durable_entries(wire.view_of(), workers.DurableListOptions { limit: 1u32 })) == .Err(.BadWire)
+    opts.reverse = true
+    assert (try decode_durable_entries(wire.view_of(), opts)) == .Err(.BadWire)
+    opts.reverse = false
+    opts.end = .Some("b")
+    assert (try decode_durable_entries(wire.view_of(), opts)) == .Err(.BadWire)
+    opts.end = .None
+    wire[14] = 97u8
+    assert (try decode_durable_entries(wire.view_of(), opts)) == .Err(.BadWire)
+    wire[14] = 255u8
+    assert (try decode_durable_entries(wire.view_of(), opts)) == .Err(.BadWire)
+    assert (try decode_durable_entries([255u8, 255, 255, 255], opts)) == .Err(.BadWire)
+}
+
 test "DurableStorageHost decodes one optional byte string per requested key" {
     let wire: Vec<u8> = [0u8, 1, 0, 0, 0, 0, 1, 2, 0, 0, 0, 255, 0]
     let expected: Vec<Option<Vec<u8>>> = [.None, .Some([]), .Some([255u8, 0u8])]

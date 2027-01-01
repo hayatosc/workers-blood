@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
-import { decodeResponse, encodeRequest } from './abi.ts'
+import { decodeResponse, encodeRequest, WireReader } from './abi.ts'
 import { DURABLE_LIST_MAX_LIMIT, encodeDurableAlarm, runDurableCall } from './durable.ts'
 import { runFetchCall } from './fetch.ts'
 import { Invocation, json, MissingBinding } from './invocation.ts'
@@ -346,6 +346,33 @@ describe('SQLite-backed Durable Object storage', () => {
     list.mockReturnValueOnce([])
     expect(await call('listKeys', from)).toEqual(json([]))
     expect(list).toHaveBeenLastCalledWith(from)
+  })
+
+  it('streams binary pairs from the list cursor without reading individual keys', async () => {
+    const { call, list, trace, values } = storageFixture()
+    const opts = { prefix: 'report/', limit: 2, reverse: true }
+    values.set('report/茶', Uint8Array.of(1, 0, 255).buffer)
+    values.set('report/a', empty)
+    const data = await call('listEntries', opts)
+    const reader = new WireReader(data)
+    expect(reader.readStr()).toBe('report/茶')
+    expect(reader.readBytes()).toEqual(Uint8Array.of(1, 0, 255))
+    expect(reader.readStr()).toBe('report/a')
+    expect(reader.readBytes()).toEqual(empty)
+    expect(reader.readU32()).toBe(2)
+    expect(reader.pos).toBe(data.length)
+    expect(list).toHaveBeenCalledExactlyOnceWith(opts)
+    expect(trace).toEqual([])
+  })
+
+  it('allows arbitrary metadata in key-only pages but requires binary entries', async () => {
+    const { call, values } = storageFixture()
+    const opts = { prefix: '', limit: 2, reverse: false }
+    values.set('doc', { key: 'doc' })
+    expect(await call('listKeys', opts)).toEqual(json(['doc']))
+    await expect(call('listEntries', opts)).rejects.toThrow(TypeError)
+    values.set('doc', undefined)
+    await expect(call('listEntries', opts)).rejects.toThrow(TypeError)
   })
 
   it('rejects conflicting ranges before access and stops a cursor on excess keys', async () => {

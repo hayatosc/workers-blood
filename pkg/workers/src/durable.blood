@@ -65,20 +65,40 @@ fn durable_key_in_range(opts: DurableListOptions, key: str) -> bool {
     }
 }
 
+@derive(std.Json, Eq, Show)
+pub struct DurableEntry {
+    pub key: str
+    pub value: Vec<u8>
+}
+
+fn durable_order(opts: DurableListOptions) -> std.Ordering {
+    if opts.reverse { .Greater } else { .Less }
+}
+
 @budget(max_heap_allocs: 0)
 pub fn DurableListOptions.validate_page(opts: DurableListOptions, keys: [str]) fails { DurableStorageError }
     ensures { _ => keys.len() <= opts.limit.to_u64() } {
     if keys.len() > opts.limit.to_u64() { fail .BadWire }
-    let order = if opts.reverse { std.Ordering.Greater } else { std.Ordering.Less }
+    let order = durable_order(opts)
     for i in 0..keys.len() {
         if !durable_key_in_range(opts, keys[i]) { fail .BadWire }
         if i > 0u64 && std.text.cmp(keys[i - 1u64], keys[i]) != order { fail .BadWire }
     }
 }
 
-fn durable_keys(store: Map<str, Vec<u8>>, opts: DurableListOptions) -> Vec<str>
-    ensures { keys => keys.len() <= opts.limit.to_u64() } {
-    let keys = store.keys_view()
+@budget(max_heap_allocs: 0)
+pub fn DurableListOptions.validate_entries(opts: DurableListOptions, entries: [DurableEntry]) fails { DurableStorageError }
+    ensures { _ => entries.len() <= opts.limit.to_u64() } {
+    if entries.len() > opts.limit.to_u64() { fail .BadWire }
+    let order = durable_order(opts)
+    for i in 0..entries.len() {
+        if !durable_key_in_range(opts, entries[i].key) { fail .BadWire }
+        if i > 0u64 && std.text.cmp(entries[i - 1u64].key, entries[i].key) != order { fail .BadWire }
+    }
+}
+
+fn durable_indices(keys: [str], opts: DurableListOptions) -> Vec<u64>
+    ensures { indices => indices.len() <= opts.limit.to_u64() } {
     let indices: Vec<u64> = []
     for i in 0..keys.len() {
         if durable_key_in_range(opts, keys[i]) { indices.push(i) }
@@ -86,8 +106,25 @@ fn durable_keys(store: Map<str, Vec<u8>>, opts: DurableListOptions) -> Vec<str>
     indices.sort_unstable_by { a, b => std.text.cmp(keys[a], keys[b]) }
     if opts.reverse { indices.reverse() }
     if indices.len() > opts.limit.to_u64() { indices.truncate(opts.limit.to_u64()) }
+    indices
+}
+
+fn durable_keys(store: Map<str, Vec<u8>>, opts: DurableListOptions) -> Vec<str>
+    ensures { page => page.len() <= opts.limit.to_u64() } {
+    let keys = store.keys_view()
+    let indices = durable_indices(keys, opts)
     let page = Vec.with_capacity<str>(indices.len())
     for i in indices { page.push(keys[i].clone()) }
+    page
+}
+
+fn durable_entries(store: Map<str, Vec<u8>>, opts: DurableListOptions) -> Vec<DurableEntry>
+    ensures { page => page.len() <= opts.limit.to_u64() } {
+    let keys = store.keys_view()
+    let values = store.values_view()
+    let indices = durable_indices(keys, opts)
+    let page = Vec.with_capacity<DurableEntry>(indices.len())
+    for i in indices { page.push(DurableEntry { key: keys[i].clone(), value: values[i].clone() }) }
     page
 }
 
@@ -115,6 +152,7 @@ pub fn DurableChange.validate_batch(changes: [DurableChange]) fails { DuplicateD
 }
 
 pub service DurableBatch {
+    fn list_entries(opts: DurableListOptions) -> Vec<DurableEntry> fails { DurableStorageError }
     fn get_many(keys: [str]) -> Vec<Option<Vec<u8>>> fails { DurableStorageError }
     fn compare_exchange_many(changes: [DurableChange]) -> bool fails { DurableStorageError, DuplicateDurableKey }
 }
@@ -205,6 +243,10 @@ pub layer DurableStorage.Memory: DurableStorage, DurableBatch {
         provide { DurableStorage.SharedMemory(entries) } { DurableStorage.list_keys(opts)? }
     }
 
+    fn list_entries(opts: DurableListOptions) -> Vec<DurableEntry> fails { DurableStorageError } {
+        provide { DurableStorage.SharedMemory(entries) } { DurableBatch.list_entries(opts)? }
+    }
+
     fn get_many(keys: [str]) -> Vec<Option<Vec<u8>>> fails { DurableStorageError } {
         provide { DurableStorage.SharedMemory(entries) } { DurableBatch.get_many(keys)? }
     }
@@ -234,6 +276,12 @@ pub layer DurableStorage.SharedMemory(entries: std.sync.Shared<std.sync.Mutex<Ma
     fn list_keys(opts: DurableListOptions) -> Vec<str> fails { DurableStorageError } {
         let page = std.sync.Shared.with_mutex(entries) { store => durable_keys(store, opts) }
         opts.validate_page(page.view_of())?
+        page
+    }
+
+    fn list_entries(opts: DurableListOptions) -> Vec<DurableEntry> fails { DurableStorageError } {
+        let page = std.sync.Shared.with_mutex(entries) { store => durable_entries(store, opts) }
+        opts.validate_entries(page.view_of())?
         page
     }
 

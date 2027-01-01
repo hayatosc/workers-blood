@@ -216,6 +216,11 @@ pub fn handle_job_object(req: workers.Request) -> workers.Response needs { worke
         }
         return workers.Response.json(workers.status_ok(), matched)
     }
+    if req.path == "/job/entries" {
+        let .Ok(opts) = result_options(req) else { return workers.Response.bad_request("invalid range") }
+        let entries = workers.DurableBatch.list_entries(opts) catch { e => return workers.Response.internal_error("entries unavailable: $e") }
+        return workers.Response.json(workers.status_ok(), entries)
+    }
     if req.path == "/job/snapshot" {
         let keys = req.json<Vec<str>>() catch {
             std.Malformed { .. } | std.json.Bad { .. } => return workers.Response.bad_request("expected result keys")

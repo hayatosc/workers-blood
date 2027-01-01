@@ -188,10 +188,11 @@ function valueSize(size: unknown): number {
   return size
 }
 
-function listKeys(
+function listStorage(
   kv: NonNullable<DurableStorageLike['kv']>,
   args: Record<string, unknown>,
   body: Uint8Array,
+  includeValues: boolean,
 ): Uint8Array {
   if (!kv.list) throw new MissingBinding('No Durable Object key listing')
   const { prefix, start, start_after: startAfter, end, reverse, limit } = args
@@ -210,6 +211,8 @@ function listKeys(
   )
     throw new TypeError('Invalid Durable Object key range')
   const keys: string[] = []
+  const out = includeValues ? new WireWriter() : undefined
+  let count = 0
   const entries = kv.list({
     prefix,
     reverse,
@@ -223,12 +226,22 @@ function listKeys(
       !Array.isArray(entry) ||
       entry.length !== 2 ||
       typeof entry[0] !== 'string' ||
-      keys.length >= limit
+      count >= limit
     )
       throw new TypeError('Invalid Durable Object key page')
-    keys.push(entry[0])
+    if (out) {
+      const value = storedBytes(entry[1])
+      if (value === undefined) throw new TypeError('Missing Durable Object entry value')
+      out.writeStr(entry[0])
+      out.writeBytes(value)
+    } else {
+      keys.push(entry[0])
+    }
+    count++
   }
-  return json(keys)
+  if (!out) return json(keys)
+  out.writeU32(count)
+  return out.finish()
 }
 
 function getMany(
@@ -305,7 +318,8 @@ function runStorageCall(
   storage: DurableStorageLike | undefined,
 ): Uint8Array {
   if (!storage?.kv) throw new MissingBinding('No active SQLite-backed Durable Object')
-  if (op === 'durable.storage.listKeys') return listKeys(storage.kv, args, body)
+  if (op === 'durable.storage.listKeys' || op === 'durable.storage.listEntries')
+    return listStorage(storage.kv, args, body, op === 'durable.storage.listEntries')
   if (op === 'durable.storage.exchangeMany') return exchange(storage, args.changes, body)
   if (op === 'durable.storage.getMany') return getMany(storage.kv, args.keys, body)
   const { key } = args

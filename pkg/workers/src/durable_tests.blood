@@ -161,16 +161,23 @@ fn draw_key_range(mut t: std.Tape) -> KeyRange {
     KeyRange { present, first, after: t.bool(), end, prefix, reverse: t.bool(), limit }
 }
 
-fn expected_key_page(c: KeyRange) -> Vec<str> {
+@derive(Eq, Show)
+struct StoredPage {
+    keys: Vec<str> = []
+    entries: Vec<DurableEntry> = []
+}
+
+fn expected_key_page(c: KeyRange) -> StoredPage {
     let keys = stored_keys()
-    let out: Vec<str> = []
+    let out = StoredPage {}
     for offset in 0..keys.len() {
         let i = if c.reverse { keys.len() - offset - 1u64 } else { offset }
         if !c.present[i] || i >= c.end { continue }
         if c.first < keys.len() && (i < c.first || (i == c.first && c.after)) { continue }
         if !keys[i].starts_with(c.prefix) { continue }
-        out.push(keys[i].clone())
-        if out.len() == c.limit.to_u64() { break }
+        out.keys.push(keys[i].clone())
+        out.entries.push(DurableEntry { key: keys[i].clone(), value: [i.to_u8(), 255u8] })
+        if out.keys.len() == c.limit.to_u64() { break }
     }
     out
 }
@@ -184,9 +191,10 @@ enum ListFault {
     DropPrefix
     SortAscending
     IgnoreLimit
+    SwapValues
 }
 
-fn read_key_page(c: KeyRange, fault: ListFault) -> Vec<str> {
+fn read_key_page(c: KeyRange, fault: ListFault) -> StoredPage {
     let keys = stored_keys()
     let opts = DurableListOptions {
         limit: c.limit,
@@ -209,15 +217,21 @@ fn read_key_page(c: KeyRange, fault: ListFault) -> Vec<str> {
     provide { DurableStorage.Memory } {
         for i in 0..keys.len() {
             let index = (i * 5u64 + 3u64) % keys.len()
-            if c.present[index] { assert (try DurableStorage.put(keys[index], [])).is_ok() }
+            if c.present[index] { assert (try DurableStorage.put(keys[index], [index.to_u8(), 255u8])).is_ok() }
         }
-        let .Ok(page) = (try DurableStorage.list_keys(opts)) else { assert false; return [] }
-        page
+        let .Ok(names) = (try DurableStorage.list_keys(opts)) else { assert false; return StoredPage {} }
+        let .Ok(entries) = (try DurableBatch.list_entries(opts)) else { assert false; return StoredPage {} }
+        if fault == .SwapValues && entries.len() >= 2 {
+            let first = entries[0].value.clone()
+            entries[0].value = entries[1].value.clone()
+            entries[1].value = first
+        }
+        StoredPage { keys: names, entries }
     }
 }
 
 test "DurableStorage key ranges match UTF-8 order and bound inclusion in either direction" (seed: u64) {
-    verify.compare<KeyRange, Vec<str>>(
+    verify.compare<KeyRange, StoredPage>(
         .{ name: "durable_keys", seed: seed ^ 974u64, trials: 160 },
         draw_key_range, { c => read_key_page(c, .None) }, expected_key_page,
     )
@@ -228,9 +242,10 @@ test "DurableStorage key range checks catch inclusive cursors and dropped filter
         ("include_previous", .IncludePrevious), ("exclude_start", .ExcludeStart),
         ("remove_end", .DropEnd), ("remove_prefix", .DropPrefix),
         ("sort_ascending", .SortAscending), ("ignore_limit", .IgnoreLimit),
+        ("swap_values", .SwapValues),
     ]
     for (name, fault) in faults {
-        let verdict = verify.check_compare<KeyRange, Vec<str>>(
+        let verdict = verify.check_compare<KeyRange, StoredPage>(
             .{ name: name.clone(), seed: 974, trials: 160 },
             draw_key_range, { c => read_key_page(c, fault) }, expected_key_page,
         )

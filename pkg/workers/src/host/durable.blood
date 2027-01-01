@@ -181,10 +181,28 @@ fn decode_stored_bytes(move data: Vec<u8>) -> Option<Vec<u8>> fails { workers.Du
     }
 }
 
-fn read_stored_bytes(mut r: std.bytes.Reader) -> Vec<u8> fails { workers.DurableStorageError } {
+fn read_stored_bytes(mut r: std.bytes.Reader) -> [u8] fails { workers.DurableStorageError } {
     let .Some(n) = r.u32_le() else { fail .BadWire }
     let .Some(bytes) = r.take(n.to_u64()) else { fail .BadWire }
-    bytes.to_vec()
+    bytes
+}
+
+fn decode_durable_entries(data: [u8], opts: workers.DurableListOptions) -> Vec<workers.DurableEntry> fails { workers.DurableStorageError }
+    ensures { page => page.len() <= opts.limit.to_u64() } {
+    if data.len() < 4u64 { fail .BadWire }
+    let end = data.len() - 4u64
+    let count = std.bytes.load_u32_le(data, end).to_u64()
+    if count > opts.limit.to_u64() || count > end / 8u64 { fail .BadWire }
+    let r = std.bytes.Reader.new(data[0..end])
+    let page = Vec.with_capacity<workers.DurableEntry>(count)
+    for _ in 0..count {
+        let key = std.text.from_utf8_slice(read_stored_bytes(mut r)?) catch { _ => fail .BadWire }
+        let value = read_stored_bytes(mut r)?.to_vec()
+        page.push(workers.DurableEntry { key, value })
+    }
+    if !r.is_empty() { fail .BadWire }
+    opts.validate_entries(page.view_of())?
+    page
 }
 
 fn decode_stored_values(data: [u8], count: u64) -> Vec<Option<Vec<u8>>> fails { workers.DurableStorageError }
@@ -194,7 +212,7 @@ fn decode_stored_values(data: [u8], count: u64) -> Vec<Option<Vec<u8>>> fails { 
     let out = Vec.with_capacity<Option<Vec<u8>>>(count)
     for _ in 0..count {
         let .Some(present) = r.bool() else { fail .BadWire }
-        if present { out.push(.Some(read_stored_bytes(mut r)?)) }
+        if present { out.push(.Some(read_stored_bytes(mut r)?.to_vec())) }
         else { out.push(.None) }
     }
     if !r.is_empty() { fail .BadWire }
@@ -298,6 +316,12 @@ pub layer DurableStorageHost: workers.DurableStorage, workers.DurableBatch needs
         let keys = call_json<Vec<str>>("durable.storage.listKeys", args, []) catch { e => fail durable_storage_error(e) }
         opts.validate_page(keys.view_of())?
         keys
+    }
+
+    fn list_entries(opts: workers.DurableListOptions) -> Vec<workers.DurableEntry> fails { workers.DurableStorageError } {
+        let args = std.json.encode(durable_list_args(opts))
+        let data = call("durable.storage.listEntries", args, []) catch { e => fail durable_storage_error(e) }
+        decode_durable_entries(data.view_of(), opts)?
     }
 
     fn get_many(keys: [str]) -> Vec<Option<Vec<u8>>> fails { workers.DurableStorageError } {
