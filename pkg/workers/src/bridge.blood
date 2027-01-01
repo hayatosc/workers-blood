@@ -1399,6 +1399,7 @@ async function runCacheCall(op, args, body, ctx) {
 
 // js/workflow.ts
 var WORKFLOW_MAX_WAIT_MS = 157788000000;
+var WORKFLOW_MAX_RETRIES = 1e4;
 function workflowEvent(event) {
   const schedule = event.schedule;
   return {
@@ -1445,6 +1446,32 @@ function batchError(error, count) {
     code: error.code,
     message: error.message
   };
+}
+function stepConfig({
+  retries,
+  timeout,
+  sensitive
+}) {
+  const config = {};
+  if (retries !== undefined) {
+    if (!isRecord(retries))
+      throw new TypeError("Invalid Workflow retries");
+    const { limit, delay, backoff } = retries;
+    if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 0 || limit > WORKFLOW_MAX_RETRIES || typeof delay !== "number" || !Number.isSafeInteger(delay) || delay < 0 || backoff !== undefined && backoff !== "constant" && backoff !== "linear" && backoff !== "exponential")
+      throw new TypeError("Invalid Workflow retries");
+    config.retries = { limit, delay, ...backoff !== undefined && { backoff } };
+  }
+  if (timeout !== undefined) {
+    if (typeof timeout !== "number" || !Number.isSafeInteger(timeout) || timeout < 1)
+      throw new TypeError("Invalid Workflow step timeout");
+    config.timeout = timeout;
+  }
+  if (sensitive !== undefined) {
+    if (sensitive !== "output")
+      throw new TypeError("Invalid Workflow sensitivity");
+    config.sensitive = sensitive;
+  }
+  return config;
 }
 async function waitForEvent(step, name, request) {
   if (!step.waitForEvent)
@@ -1499,7 +1526,9 @@ async function runWorkflowCall(op, args, body, ctx) {
     const { execute } = workflow;
     if (!execute)
       throw new MissingBinding("Missing wb_handle_workflow_step export");
-    const result = await workflow.step.do(name, (context) => execute(input, context));
+    const callback = (context) => execute(input, context);
+    const config = stepConfig(args);
+    const result = config.retries || config.timeout || config.sensitive ? await workflow.step.do(name, config, callback) : await workflow.step.do(name, callback);
     return encodeRpcJson(result);
   }
   if (op === "workflow.create" || op === "workflow.createBatch" || op === "workflow.get") {

@@ -42,6 +42,19 @@ declare module 'cloudflare:workers' {
   export interface WorkflowStep {
     do<T>(
       name: string,
+      config: {
+        retries?: {
+          limit: number
+          delay: number | string
+          backoff?: 'constant' | 'linear' | 'exponential'
+        }
+        timeout?: number | string
+        sensitive?: 'output'
+      },
+      callback: (ctx: { step: { name: string; count: number }; attempt: number }) => Promise<T>,
+    ): Promise<T>
+    do<T>(
+      name: string,
       callback: (ctx: { step: { name: string; count: number }; attempt: number }) => Promise<T>,
     ): Promise<T>
   }

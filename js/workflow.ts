@@ -3,6 +3,7 @@ import { binding, isRecord, json, MissingBinding, type Invocation } from './invo
 import { decodeRpcJson, encodeRpcJson, type JsonValue } from './rpc.ts'
 
 export const WORKFLOW_MAX_WAIT_MS = 157_788_000_000
+export const WORKFLOW_MAX_RETRIES = 10_000
 
 export interface WorkflowEventLike {
   readonly instanceId: string
@@ -17,10 +18,19 @@ export interface WorkflowStepContextLike {
   readonly attempt: number
 }
 
+export interface WorkflowStepConfigLike {
+  retries?: { limit: number; delay: number; backoff?: 'constant' | 'linear' | 'exponential' }
+  timeout?: number
+  sensitive?: 'output'
+}
+
+type WorkflowCallback = (context: WorkflowStepContextLike) => Promise<JsonValue>
+
 export interface WorkflowStepLike {
   do(
     name: string,
-    callback: (context: WorkflowStepContextLike) => Promise<JsonValue>,
+    ...args:
+      [callback: WorkflowCallback] | [config: WorkflowStepConfigLike, callback: WorkflowCallback]
   ): Promise<unknown>
   waitForEvent?(name: string, options: { type: string; timeout?: number }): Promise<unknown>
   sleep?(name: string, durationMs: number): Promise<void>
@@ -99,6 +109,43 @@ function batchError(error: unknown, count: number) {
   }
 }
 
+function stepConfig({
+  retries,
+  timeout,
+  sensitive,
+}: Record<string, unknown>): WorkflowStepConfigLike {
+  const config: WorkflowStepConfigLike = {}
+  if (retries !== undefined) {
+    if (!isRecord(retries)) throw new TypeError('Invalid Workflow retries')
+    const { limit, delay, backoff } = retries
+    if (
+      typeof limit !== 'number' ||
+      !Number.isInteger(limit) ||
+      limit < 0 ||
+      limit > WORKFLOW_MAX_RETRIES ||
+      typeof delay !== 'number' ||
+      !Number.isSafeInteger(delay) ||
+      delay < 0 ||
+      (backoff !== undefined &&
+        backoff !== 'constant' &&
+        backoff !== 'linear' &&
+        backoff !== 'exponential')
+    )
+      throw new TypeError('Invalid Workflow retries')
+    config.retries = { limit, delay, ...(backoff !== undefined && { backoff }) }
+  }
+  if (timeout !== undefined) {
+    if (typeof timeout !== 'number' || !Number.isSafeInteger(timeout) || timeout < 1)
+      throw new TypeError('Invalid Workflow step timeout')
+    config.timeout = timeout
+  }
+  if (sensitive !== undefined) {
+    if (sensitive !== 'output') throw new TypeError('Invalid Workflow sensitivity')
+    config.sensitive = sensitive
+  }
+  return config
+}
+
 async function waitForEvent(
   step: WorkflowStepLike,
   name: string,
@@ -167,7 +214,12 @@ export async function runWorkflowCall(
     }
     const { execute } = workflow
     if (!execute) throw new MissingBinding('Missing wb_handle_workflow_step export')
-    const result = await workflow.step.do(name, (context) => execute(input, context))
+    const callback: WorkflowCallback = (context) => execute(input, context)
+    const config = stepConfig(args)
+    const result =
+      config.retries || config.timeout || config.sensitive
+        ? await workflow.step.do(name, config, callback)
+        : await workflow.step.do(name, callback)
     return encodeRpcJson(result)
   }
   if (op === 'workflow.create' || op === 'workflow.createBatch' || op === 'workflow.get') {

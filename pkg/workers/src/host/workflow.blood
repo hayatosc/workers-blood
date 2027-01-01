@@ -61,8 +61,80 @@ fn workflow_wait(event_type: str, timeout_ms: Option<WorkflowEventTimeout>) -> W
     WorkflowWait { event_type: event_type.clone(), timeout_ms: timeout }
 }
 
+pub const WORKFLOW_MAX_RETRIES: u32 = 10_000
+pub type WorkflowRetryLimit = u32 where self <= WORKFLOW_MAX_RETRIES
+pub type WorkflowRetryDelay = u64 where self <= 9_007_199_254_740_991u64
+pub type WorkflowStepTimeout = u64 where self > 0u64 && self <= 9_007_199_254_740_991u64
+
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub enum WorkflowBackoff {
+    Constant
+    Linear
+    Exponential
+}
+
+@derive(Copy, Eq, Show)
+pub struct WorkflowRetries {
+    pub limit: WorkflowRetryLimit
+    pub delay_ms: WorkflowRetryDelay
+    pub backoff: Option<WorkflowBackoff> = .None
+}
+
+@derive(Copy)
+pub struct WorkflowStepConfig {
+    pub retries: Option<WorkflowRetries> = .None
+    pub timeout_ms: Option<WorkflowStepTimeout> = .None
+    pub sensitive_output: bool = false
+}
+
+fn workflow_timeout(config: WorkflowStepConfig) -> Option<u64> {
+    match config.timeout_ms {
+        .None => .None,
+        .Some(ms) => .Some(ms),
+    }
+}
+
+impl Eq for WorkflowStepConfig {
+    fn eq(a: WorkflowStepConfig, b: WorkflowStepConfig) -> bool {
+        a.retries == b.retries && workflow_timeout(a) == workflow_timeout(b) && a.sensitive_output == b.sensitive_output
+    }
+}
+
+@derive(std.Json, Copy)
+struct WorkflowRetriesWire {
+    limit: u32
+    delay: u64
+    @std.Json(omit_empty)
+    backoff: Option<WorkflowBackoff>
+}
+
+@derive(std.Json)
+struct WorkflowRunArgs {
+    name: str
+    @std.Json(omit_empty)
+    retries: Option<WorkflowRetriesWire>
+    @std.Json(omit_empty)
+    timeout: Option<u64>
+    @std.Json(omit_empty)
+    sensitive: Option<str>
+}
+
+fn workflow_run_args(name: str, config: WorkflowStepConfig) -> WorkflowRunArgs {
+    let retries: Option<WorkflowRetriesWire> = match config.retries {
+        .None => .None,
+        .Some(r) => .Some(WorkflowRetriesWire { limit: r.limit, delay: r.delay_ms, backoff: r.backoff }),
+    }
+    WorkflowRunArgs {
+        name: name.clone(),
+        retries,
+        timeout: workflow_timeout(config),
+        sensitive: if config.sensitive_output { .Some("output") } else { .None },
+    }
+}
+
 pub service WorkflowSteps {
-    fn execute(name: str, input: Vec<u8>) -> Vec<u8> fails { CallError }
+    fn execute(name: str, input: Vec<u8>, config: WorkflowStepConfig = WorkflowStepConfig {}) -> Vec<u8> fails { CallError }
     fn wait(name: str, event_type: str, timeout_ms: Option<WorkflowEventTimeout>) -> Vec<u8> fails { CallError }
     fn sleep(name: str, duration_ms: WorkflowSleepDuration) fails { CallError }
     fn sleep_until(name: str, timestamp_ms: WorkflowDeadline) fails { CallError }
@@ -75,9 +147,9 @@ fn validate_step_name(name: str) fails { CallError } {
     }
 }
 
-pub fn WorkflowSteps.run<I: std.Json, O: std.Json>(name: str, input: I) -> O needs { WorkflowSteps } fails { CallError } {
+pub fn WorkflowSteps.run<I: std.Json, O: std.Json>(name: str, input: I, config: WorkflowStepConfig = WorkflowStepConfig {}) -> O needs { WorkflowSteps } fails { CallError } {
     validate_step_name(name)?
-    let result = WorkflowSteps.execute(name, encode_host_json(input))?
+    let result = WorkflowSteps.execute(name, encode_host_json(input), config)?
     decode_host_json<O>(result.view_of())?
 }
 
@@ -105,8 +177,8 @@ fn sleep_live(op: str, name: str, ms: u64) needs { Host } fails { CallError } {
 }
 
 pub layer WorkflowSteps.Live: WorkflowSteps needs { Host } {
-    fn execute(name: str, input: Vec<u8>) -> Vec<u8> fails { CallError } {
-        call("workflow.step", std.json.encode(BindingName { name: name.clone() }), input)?
+    fn execute(name: str, input: Vec<u8>, config: WorkflowStepConfig) -> Vec<u8> fails { CallError } {
+        call("workflow.step", std.json.encode(workflow_run_args(name, config)), input)?
     }
 
     fn wait(name: str, event_type: str, timeout_ms: Option<WorkflowEventTimeout>) -> Vec<u8> fails { CallError } {
@@ -133,17 +205,18 @@ enum WorkflowStepKind {
 @derive(Eq)
 pub struct WorkflowReplayStep {
     priv kind: WorkflowStepKind = .Run
+    priv config: WorkflowStepConfig = WorkflowStepConfig {}
     priv name: str
     priv input: Vec<u8>
     priv outcome: Result<Vec<u8>, CallError>
 }
 
-pub fn WorkflowReplayStep.success<I: std.Json, O: std.Json>(name: str, input: I, output: O) -> WorkflowReplayStep {
-    WorkflowReplayStep { name: name.clone(), input: encode_host_json(input), outcome: .Ok(encode_host_json(output)) }
+pub fn WorkflowReplayStep.success<I: std.Json, O: std.Json>(name: str, input: I, output: O, config: WorkflowStepConfig = WorkflowStepConfig {}) -> WorkflowReplayStep {
+    WorkflowReplayStep { config, name: name.clone(), input: encode_host_json(input), outcome: .Ok(encode_host_json(output)) }
 }
 
-pub fn WorkflowReplayStep.failure<I: std.Json>(name: str, input: I, error: CallError) -> WorkflowReplayStep {
-    WorkflowReplayStep { name: name.clone(), input: encode_host_json(input), outcome: .Err(error) }
+pub fn WorkflowReplayStep.failure<I: std.Json>(name: str, input: I, error: CallError, config: WorkflowStepConfig = WorkflowStepConfig {}) -> WorkflowReplayStep {
+    WorkflowReplayStep { config, name: name.clone(), input: encode_host_json(input), outcome: .Err(error) }
 }
 
 pub fn WorkflowReplayStep.signal<T: std.Json>(name: str, event: WorkflowSignal<T>, timeout_ms: Option<WorkflowEventTimeout> = .None) -> WorkflowReplayStep {
@@ -191,10 +264,10 @@ pub fn WorkflowReplay.is_complete(replay: WorkflowReplay) -> bool {
     !replay.mismatched && replay.pending.is_empty()
 }
 
-fn replay_step(mut replay: WorkflowReplay, kind: WorkflowStepKind, name: str, input: Vec<u8>) -> Result<Vec<u8>, CallError> {
+fn replay_step(mut replay: WorkflowReplay, kind: WorkflowStepKind, name: str, input: Vec<u8>, config: WorkflowStepConfig = WorkflowStepConfig {}) -> Result<Vec<u8>, CallError> {
     if !replay.mismatched && !replay.pending.is_empty() {
         let i = replay.pending.len() - 1u64
-        if replay.pending[i].kind == kind && replay.pending[i].name == name && replay.pending[i].input == input {
+        if replay.pending[i].kind == kind && replay.pending[i].config == config && replay.pending[i].name == name && replay.pending[i].input == input {
             if (try replay.pending.pop()) is .Ok(step) { return step.outcome }
         }
     }
@@ -202,8 +275,8 @@ fn replay_step(mut replay: WorkflowReplay, kind: WorkflowStepKind, name: str, in
     .Err(.BadWire)
 }
 
-fn replay_result(history: std.sync.Shared<std.sync.Mutex<WorkflowReplay>>, kind: WorkflowStepKind, name: str, input: Vec<u8>) -> Vec<u8> fails { CallError } {
-    let outcome = std.sync.Shared.with_mutex(history) { mut replay => replay_step(mut replay, kind, name, input) }
+fn replay_result(history: std.sync.Shared<std.sync.Mutex<WorkflowReplay>>, kind: WorkflowStepKind, name: str, input: Vec<u8>, config: WorkflowStepConfig = WorkflowStepConfig {}) -> Vec<u8> fails { CallError } {
+    let outcome = std.sync.Shared.with_mutex(history) { mut replay => replay_step(mut replay, kind, name, input, config) }
     match move outcome {
         .Ok(bytes) => bytes,
         .Err(error) => fail error,
@@ -211,8 +284,8 @@ fn replay_result(history: std.sync.Shared<std.sync.Mutex<WorkflowReplay>>, kind:
 }
 
 pub layer WorkflowSteps.Replay(history: std.sync.Shared<std.sync.Mutex<WorkflowReplay>>): WorkflowSteps {
-    fn execute(name: str, input: Vec<u8>) -> Vec<u8> fails { CallError } {
-        replay_result(history, .Run, name, input)?
+    fn execute(name: str, input: Vec<u8>, config: WorkflowStepConfig) -> Vec<u8> fails { CallError } {
+        replay_result(history, .Run, name, input, config)?
     }
 
     fn wait(name: str, event_type: str, timeout_ms: Option<WorkflowEventTimeout>) -> Vec<u8> fails { CallError } {

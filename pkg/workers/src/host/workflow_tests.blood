@@ -122,6 +122,36 @@ test "Workflow timers keep relative durations and absolute dates within their di
     assert std.sync.Shared.with_mutex(history) { state => state.is_complete() }
 }
 
+fn publish_config() -> WorkflowStepConfig {
+    WorkflowStepConfig {
+        retries: .Some(WorkflowRetries { limit: 0u32, delay_ms: 0u64, backoff: .Some(.Constant) }),
+        timeout_ms: .Some(1u64),
+        sensitive_output: true,
+    }
+}
+
+test "Workflow step policies preserve defaults, zero retries and per-attempt limits" (seed: u64) {
+    verify.property(seed: seed ^ 970u64, trials: 120) { mut t =>
+        let limit = match t.pick(4) {
+            0 => 0u32,
+            1 => 9_999u32,
+            2 => 10_000u32,
+            _ => 10_001u32,
+        }
+        let ms = if t.bool() { 9_007_199_254_740_990u64 + t.pick(3) } else { t.pick(3) }
+        WorkflowRetryLimit.check(limit).is_some() == (limit <= 10_000u32) &&
+            WorkflowRetryDelay.check(ms).is_some() == (ms <= 9_007_199_254_740_991u64) &&
+            WorkflowStepTimeout.check(ms).is_some() == (ms > 0u64 && ms <= 9_007_199_254_740_991u64)
+    }
+    let defaults = workflow_run_args("read", WorkflowStepConfig {})
+    assert std.json.encode(defaults) == r#"{"name":"read"}"#
+    let disabled = workflow_run_args("publish", publish_config())
+    assert std.json.encode(disabled) == r#"{"name":"publish","retries":{"limit":0,"delay":0,"backoff":"constant"},"timeout":1,"sensitive":"output"}"#
+    let retries = WorkflowRetries { limit: 10_000u32, delay_ms: 300u64 }
+    let custom = workflow_run_args("write", WorkflowStepConfig { retries: .Some(retries) })
+    assert std.json.encode(custom) == r#"{"name":"write","retries":{"limit":10000,"delay":300}}"#
+}
+
 @budget(max_heap_allocs: 0)
 fn replay_output(mut history: WorkflowReplay, input: Vec<u8>) -> Result<Vec<u8>, CallError> {
     replay_step(mut history, .Run, "large", input)
@@ -152,6 +182,7 @@ enum ReplayAction {
     Sleep
     SleepUntil
     Publish
+    PublishDefault
     Restart
 }
 
@@ -177,7 +208,7 @@ impl verify.Model<ReplayState, ReplayAction> for ReplayModel {
     }
 
     fn actions(_model: ReplayModel, _state: ReplayState, mut out: Vec<ReplayAction>) {
-        for action in [ReplayAction.ReadOne, .ReadTwo, .Wait, .Sleep, .SleepUntil, .Publish, .Restart] { out.push(action) }
+        for action in [ReplayAction.ReadOne, .ReadTwo, .Wait, .Sleep, .SleepUntil, .Publish, .PublishDefault, .Restart] { out.push(action) }
     }
 
     fn step(_model: ReplayModel, state: ReplayState, action: ReplayAction) -> Option<ReplayState> {
@@ -207,7 +238,7 @@ fn replay_fixture() -> WorkflowReplay {
         WorkflowReplayStep.signal("wait", WorkflowSignal { event_type: "go", timestamp_ms: 42u64, payload: "ready" }),
         WorkflowReplayStep.sleep("time", 1000u64),
         WorkflowReplayStep.sleep_until("time", 1000u64, .Some(.Failed)),
-        WorkflowReplayStep.success("publish", 1u32, "done"),
+        WorkflowReplayStep.success("publish", 1u32, "done", publish_config()),
     ])
 }
 
@@ -221,6 +252,9 @@ enum ReplayFault {
     ReturnStale
     SwapTimers
     IgnoreDeadline
+    RetryDisabled
+    IgnoreTimeout
+    IgnoreSensitivity
 }
 
 fn run_replay_action(action: ReplayAction, fault: ReplayFault) -> str needs { WorkflowSteps } fails { CallError } {
@@ -239,10 +273,18 @@ fn run_replay_action(action: ReplayAction, fault: ReplayFault) -> str needs { Wo
             else { WorkflowSteps.sleep_until("time", 1000u64)? }
             "resumed"
         }
-        .ReadOne | .ReadTwo | .Publish => {
-            let name = if action == .Publish && fault != .IgnoreName { "publish" } else { "read" }
+        .PublishDefault => WorkflowSteps.run<u32, str>("publish", 1u32)?,
+        .Publish => {
+            let name = if fault == .IgnoreName { "read" } else { "publish" }
+            let config = publish_config()
+            if fault == .RetryDisabled { config.retries = .None }
+            if fault == .IgnoreTimeout { config.timeout_ms = .None }
+            if fault == .IgnoreSensitivity { config.sensitive_output = false }
+            WorkflowSteps.run<u32, str>(name, 1u32, config)?
+        }
+        .ReadOne | .ReadTwo => {
             let input = if action == .ReadTwo && fault != .IgnoreInput { 2u32 } else { 1u32 }
-            WorkflowSteps.run<u32, str>(name, input)?
+            WorkflowSteps.run<u32, str>("read", input)?
         }
         .Restart => fail .BadWire,
     }
@@ -316,7 +358,7 @@ fn replay_reply_matches(state: ReplayState, action: ReplayAction, sut: ReplaySut
 test "Workflow replay refines exact history consumption, restart, mismatch and recorded failures" {
     let spec = verify.spec<ReplayModel, ReplayState, ReplayAction>(ReplayModel {})
     let space = spec.explore(.{ name: "replay", max_states: .Some(16u64), deadlock: true })
-    assert space.states_len() == 16u64 && space.generated_edges() == 112u64
+    assert space.states_len() == 16u64 && space.generated_edges() == 128u64
     let sut = ReplaySut { history: replay_fixture() }
     spec.refine_out(space, mut sut, .{ name: "workflow_replay" }, { state => state }, replay_reply_matches)
     let mutants: Vec<(str, ReplayFault, verify.FailureKind)> = [
@@ -327,6 +369,9 @@ test "Workflow replay refines exact history consumption, restart, mismatch and r
         ("return_first_output", .ReturnStale, .ConformOutput),
         ("swap_relative_and_absolute_timers", .SwapTimers, .ConformDrift),
         ("ignore_deadline", .IgnoreDeadline, .ConformDrift),
+        ("treat_zero_retries_as_default", .RetryDisabled, .ConformDrift),
+        ("drop_attempt_timeout", .IgnoreTimeout, .ConformDrift),
+        ("publish_sensitive_output", .IgnoreSensitivity, .ConformDrift),
     ]
     for (name, fault, kind) in mutants {
         sut.fault = fault

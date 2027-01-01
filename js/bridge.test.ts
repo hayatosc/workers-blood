@@ -99,9 +99,11 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
     const run = loaded.createWorkflow(wasmMod)
     const perform = vi
       .fn<WorkflowStepLike['do']>()
-      .mockImplementationOnce((name, callback) =>
-        callback({ step: { name, count: 1 }, attempt: 1 }),
-      )
+      .mockImplementationOnce((...args: Parameters<WorkflowStepLike['do']>) => {
+        const name = args[0]
+        const callback = args.length === 2 ? args[1] : args[2]
+        return callback({ step: { name, count: 1 }, attempt: 1 })
+      })
       .mockResolvedValueOnce({ message: 'from history' })
       .mockResolvedValueOnce({ message: 42 })
     const event = {

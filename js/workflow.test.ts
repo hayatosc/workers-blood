@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { Invocation, json, MissingBinding } from './invocation.ts'
 import {
   runWorkflowCall,
+  WORKFLOW_MAX_RETRIES,
   WORKFLOW_MAX_WAIT_MS,
   workflowEvent,
   type WorkflowRun,
@@ -35,13 +36,59 @@ function setup() {
 }
 
 describe('runWorkflowCall', () => {
-  it('keeps the five-year maximum wait in sync with Blood', () => {
+  it('keeps the maximum wait and retry limits in sync with Blood', () => {
     const source = readFileSync(
       new URL('../pkg/workers/src/host/workflow.blood', import.meta.url),
       'utf8',
     )
     const limit = /pub const WORKFLOW_MAX_WAIT_MS: u64 = ([\d_]+)/u.exec(source)
     expect(Number(limit?.[1].replaceAll('_', ''))).toBe(WORKFLOW_MAX_WAIT_MS)
+    const retries = /pub const WORKFLOW_MAX_RETRIES: u32 = ([\d_]+)/u.exec(source)
+    expect(Number(retries?.[1].replaceAll('_', ''))).toBe(WORKFLOW_MAX_RETRIES)
+  })
+
+  it('forwards step retry policy, per-attempt timeout and sensitivity without overriding defaults', async () => {
+    const ctx = new Invocation({})
+    const perform = vi.fn<WorkflowStepLike['do']>().mockResolvedValue(42)
+    const execute = vi.fn<NonNullable<WorkflowRun['execute']>>()
+    ctx.workflow = { step: { do: perform }, execute }
+    const run = (config: Record<string, unknown>) =>
+      runWorkflowCall('workflow.step', { name: 'load', ...config }, json(false), ctx)
+    await Promise.all([
+      ...[
+        null,
+        false,
+        {},
+        { delay: 1 },
+        { limit: 1 },
+        { limit: 0, delay: false },
+        { limit: 3, delay: 1, backoff: 'fast' },
+        ...[-1, 0.1, WORKFLOW_MAX_RETRIES + 1].map((limit) => ({ limit, delay: 0 })),
+        ...[-1, 0.1, 2 ** 53].map((delay) => ({ limit: 0, delay })),
+      ].map(async (retries) => expect(run({ retries })).rejects.toThrow(TypeError)),
+      ...[0, 0.1, 2 ** 53, '5 minutes'].map(async (timeout) =>
+        expect(run({ timeout })).rejects.toThrow(TypeError),
+      ),
+      expect(run({ sensitive: true })).rejects.toThrow(TypeError),
+    ])
+    expect(perform).not.toHaveBeenCalled()
+    expect(await run({})).toEqual(json(42))
+    expect(perform).toHaveBeenCalledExactlyOnceWith('load', expect.any(Function))
+    const disabled = { retries: { limit: 0, delay: 0 } }
+    await run(disabled)
+    expect(perform).toHaveBeenLastCalledWith('load', disabled, expect.any(Function))
+    await Promise.all(
+      ['constant', 'linear', 'exponential'].map(async (backoff) => {
+        const config = {
+          retries: { limit: WORKFLOW_MAX_RETRIES, delay: 20, backoff },
+          timeout: 1,
+          sensitive: 'output',
+        }
+        await run(config)
+        expect(perform).toHaveBeenCalledWith('load', config, expect.any(Function))
+      }),
+    )
+    expect(execute).not.toHaveBeenCalled()
   })
 
   it('routes relative sleeps and absolute deadlines without a step callback export', async () => {
@@ -144,7 +191,11 @@ describe('runWorkflowCall', () => {
     await expect(start('step')).rejects.toThrow(MissingBinding)
     const perform = vi
       .fn<WorkflowStepLike['do']>()
-      .mockImplementation((name, callback) => callback({ step: { name, count: 3 }, attempt: 2 }))
+      .mockImplementation((...args: Parameters<WorkflowStepLike['do']>) => {
+        const name = args[0]
+        const callback = args.length === 2 ? args[1] : args[2]
+        return callback({ step: { name, count: 3 }, attempt: 2 })
+      })
     const execute = vi.fn<NonNullable<WorkflowRun['execute']>>().mockResolvedValue('result')
     ctx.workflow = { step: { do: perform }, execute }
     const longest = '🍵'.repeat(128)
