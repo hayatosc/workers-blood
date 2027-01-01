@@ -31,6 +31,28 @@ pub struct R2Metadata {
     pub custom_metadata: Map<str, str>
 }
 
+fn r2_expires(ms: i64) -> str {
+    let day = std.i64.div_floor(ms, 86_400_000i64)
+    let millis = std.i64.rem_floor(ms, 86_400_000i64)
+    let utc = std.time.utc(std.time.Timestamp { ns: millis * 1_000_000i64 })
+    utc.date = std.time.civil_from_days(day)
+    std.time.format_civil(utc, "%a, %d %b %Y %T GMT")
+}
+
+fn r2_header_values(http: R2HttpMetadata, f: |str, str| -> () fails E) fails E {
+    if http.content_type is .Some(value) { f("content-type", value)? }
+    if http.content_language is .Some(value) { f("content-language", value)? }
+    if http.content_disposition is .Some(value) { f("content-disposition", value)? }
+    if http.content_encoding is .Some(value) { f("content-encoding", value)? }
+    if http.cache_control is .Some(value) { f("cache-control", value)? }
+}
+
+pub fn R2Metadata.write_http_metadata(metadata: R2Metadata, mut headers: workers.Headers) fails { workers.HeaderError } {
+    r2_header_values(metadata.http_metadata) { _name, value => workers.HeaderValue.validate(value)? }?
+    r2_header_values(metadata.http_metadata) { name, value => headers.set(name, value) }
+    if metadata.http_metadata.cache_expiry_ms is .Some(ms) { headers.set("expires", r2_expires(ms)) }
+}
+
 /// Only get returns a body. Read chunks until empty, or cancel, within this invocation.
 @derive(std.Json)
 pub struct R2ObjectBody {

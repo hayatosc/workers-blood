@@ -127,6 +127,73 @@ fn draw_r2_metadata(mut t: std.Tape) -> R2Metadata {
     }
 }
 
+test "R2Metadata formats Expires like Date.toUTCString across the JavaScript date range" {
+    let samples: Vec<(i64, str)> = [
+        (-8_640_000_000_000_000i64, "Tue, 20 Apr -271821 00:00:00 GMT"),
+        (-1i64, "Wed, 31 Dec 1969 23:59:59 GMT"),
+        (0i64, "Thu, 01 Jan 1970 00:00:00 GMT"),
+        (951_782_400_123i64, "Tue, 29 Feb 2000 00:00:00 GMT"),
+        (1_900_000_000_000i64, "Sun, 17 Mar 2030 17:46:40 GMT"),
+        (8_640_000_000_000_000i64, "Sat, 13 Sep 275760 00:00:00 GMT"),
+    ]
+    for (ms, expected) in samples { assert r2_expires(ms) == expected }
+}
+
+test "R2Metadata only replaces supplied HTTP fields and leaves existing headers intact on failure" (seed: u64) {
+    verify.property(seed: seed ^ 607u64, trials: 120) { mut t =>
+        let object = draw_r2_metadata(mut t)
+        let expiry: Option<str> = match object.http_metadata.cache_expiry_ms {
+            .Some(ms) => .Some(r2_expires(ms)),
+            .None => .None,
+        }
+        let fields: Vec<(str, Option<str>)> = [
+            ("Content-Type", object.http_metadata.content_type.clone()),
+            ("Content-Language", object.http_metadata.content_language.clone()),
+            ("Content-Disposition", object.http_metadata.content_disposition.clone()),
+            ("Content-Encoding", object.http_metadata.content_encoding.clone()),
+            ("Cache-Control", object.http_metadata.cache_control.clone()),
+            ("Expires", expiry),
+        ]
+        let headers = workers.Headers.new()
+        headers.set("ETag", "existing")
+        for (name, _) in fields {
+            headers.append(name, "old")
+            headers.append(name, "second")
+        }
+        if (try object.write_http_metadata(mut headers)).is_err() { return false }
+        let count = 1u64
+        for (name, value) in fields {
+            let expected: Vec<str> = match value {
+                .Some(raw) => [raw.clone()],
+                .None => ["old", "second"],
+            }
+            if headers.get_all(name) != expected { return false }
+            count += expected.len()
+        }
+        if headers.len() != count || headers.get("ETag") != .Some("existing") { return false }
+        let before = headers.entries()
+        object.http_metadata.content_type = .Some("changed")
+        let invalid = match t.pick(3) {
+            0 => "max-age=30\0",
+            1 => "private\r",
+            _ => "no-store\n",
+        }
+        object.http_metadata.cache_control = .Some(invalid.clone())
+        let byte = invalid.byte(invalid.len() - 1u64)
+        let result = try object.write_http_metadata(mut headers)
+        result == .Err(.InvalidValueByte { byte }) && headers.entries() == before
+    }
+}
+
+test "R2Metadata Expires agrees with UTC timestamps for positive and negative fractional seconds" (seed: u64) {
+    verify.property(seed: seed ^ 606u64, trials: 96) { mut t =>
+        let ms = t.int_span(-9_223_372_036_854i64, 9_223_372_036_854i64)
+        let utc = std.time.utc(std.time.Timestamp { ns: ms * 1_000_000i64 })
+        let expected = std.time.format_civil(utc, "%a, %d %b %Y %H:%M:%S GMT")
+        r2_expires(ms) == expected
+    }
+}
+
 test "R2Objects JSON preserves every metadata field and rejects truncated pages" (seed: u64) {
     verify.property(seed: seed ^ 602u64, trials: 160) { mut t =>
         let objects: Vec<R2Metadata> = []

@@ -116,13 +116,18 @@ pub struct HeaderValue {
     priv raw: str
 }
 
-pub fn HeaderValue.parse(s: str) -> HeaderValue fails { HeaderError } {
+@budget(max_heap_allocs: 0)
+pub fn HeaderValue.validate(s: str) fails { HeaderError } {
     for i in 0..s.len() {
         let b = s.byte(i)
         if !is_valid_header_value_byte(b) {
             fail .InvalidValueByte { byte: b }
         }
     }
+}
+
+pub fn HeaderValue.parse(s: str) -> HeaderValue fails { HeaderError } {
+    HeaderValue.validate(s)?
     HeaderValue { raw: s.clone() }
 }
 
