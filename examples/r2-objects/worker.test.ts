@@ -482,6 +482,80 @@ describe('r2-objects Worker on real Cloudflare R2 (Vitest workerd)', () => {
     expect((await call(nested, { method: 'DELETE' })).status).toBe(204)
   })
 
+  it('uses a strong If-Range validator and reapplies ordinary preconditions on a mismatch', async () => {
+    const key = 'resume'
+    const put = await call('/bucket/' + key, { method: 'PUT', body: 'abcdef' })
+    const tag = put.headers.get('etag')
+    if (!tag) throw new Error('Missing ETag')
+    const get = (validator: string, extra?: Record<string, string>) =>
+      call('/download/' + key, { headers: { range: 'bytes=1-3', 'if-range': validator, ...extra } })
+    const partial = await get(tag, { 'if-match': '"a,b", ' + tag, 'if-none-match': '"old"' })
+    expect(partial.status).toBe(206)
+    expect(partial.headers.get('content-range')).toBe('bytes 1-3/6')
+    expect(await partial.text()).toBe('bcd')
+    await Promise.all(
+      ['W/' + tag, '*', '"old"', tag + ', "old"', 'Sun, 06 Nov 1994 08:49:37 GMT'].map(
+        async (stale) => {
+          const full = await get(stale)
+          expect(full.status).toBe(200)
+          expect(full.headers.has('content-range')).toBe(false)
+          expect(await full.text()).toBe('abcdef')
+        },
+      ),
+    )
+    expect((await get('"old"', { 'if-match': '"old"' })).status).toBe(412)
+    expect((await get('"old"', { 'if-none-match': tag })).status).toBe(304)
+    expect((await get(tag, { 'if-none-match': tag })).status).toBe(304)
+    expect((await get(tag, { 'if-match': 'W/' + tag })).status).toBe(412)
+    const staleRange = await get('"old"', { range: 'bytes=100-' })
+    expect(staleRange.status).toBe(200)
+    expect(await staleRange.text()).toBe('abcdef')
+  })
+
+  it.each(['GET', 'HEAD'])('evaluates If-Match before If-None-Match on %s', async (method) => {
+    const put = await call('/bucket/conditions', {
+      method: 'PUT',
+      body: 'ready',
+      headers: { 'cache-control': 'max-age=60' },
+    })
+    const tag = put.headers.get('etag')
+    if (!tag) throw new Error('Missing ETag')
+    const read = (match: string, excluded: string) =>
+      call('/download/conditions', {
+        method,
+        headers: { 'if-match': match, 'if-none-match': excluded },
+      })
+    const fresh = await read('"old", ' + tag, '"*"')
+    expect(fresh.status).toBe(200)
+    expect(await fresh.text()).toBe(method === 'HEAD' ? '' : 'ready')
+    const changed = await read('W/' + tag, tag)
+    expect(changed.status).toBe(412)
+    expect(changed.headers.get('etag')).toBe(tag)
+    expect(await changed.text()).toBe('')
+    const cached = await read('*', '"x,y", W/' + tag)
+    expect(cached.status).toBe(304)
+    expect(cached.headers.get('etag')).toBe(tag)
+    expect(cached.headers.get('cache-control')).toBe('max-age=60')
+    expect(cached.body).toBeNull()
+    expect((await read('invalid', tag)).status).toBe(400)
+  })
+
+  it('passes ETag lists to atomic R2 writes and never treats a quoted star as a wildcard', async () => {
+    const path = '/bucket/conditional-write'
+    const put = (condition: string, body: string) =>
+      call(path, { method: 'PUT', body, headers: { 'if-match': condition } })
+    const stored = await call(path, { method: 'PUT', body: 'initial' })
+    const tag = stored.headers.get('etag')
+    if (!tag) throw new Error('Missing ETag')
+    expect((await put('"*"', 'wrong')).status).toBe(412)
+    expect((await put('W/' + tag, 'weak')).status).toBe(412)
+    expect((await put(tag + ', bad', 'invalid')).status).toBe(400)
+    expect(await (await call(path)).text()).toBe('initial')
+    expect((await put('"old", ' + tag, 'updated')).status).toBe(200)
+    expect((await put('"old", ' + tag, 'stale')).status).toBe(412)
+    expect(await (await call(path)).text()).toBe('updated')
+  })
+
   it('streams the returned byte range and distinguishes conditional misses from failed conditions', async () => {
     const path = '/bucket/ranges.txt'
     const get = (headers: Record<string, string>) => call(path, { headers })
@@ -517,7 +591,9 @@ describe('r2-objects Worker on real Cloudflare R2 (Vitest workerd)', () => {
         expect(await full.text()).toBe('0123456789')
       }),
     )
-    expect((await get({ range: 'bytes=2-4', 'if-range': etag })).status).toBe(200)
+    const resumed = await get({ range: 'bytes=2-4', 'if-range': etag })
+    expect(resumed.status).toBe(206)
+    expect(await resumed.text()).toBe('234')
     const invalid = await get({ range: 'bytes=10-' })
     expect(invalid.status).toBe(416)
     expect(invalid.headers.get('content-range')).toBe('bytes */10')
