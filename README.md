@@ -70,6 +70,9 @@ The [SDK guide](skills/workers-blood/SKILL.md) covers the host-boundary rules. F
 ```sh
 curl -fsSL https://raw.githubusercontent.com/hayatosc/workers-blood/main/create.sh | sh -s -- my-app
 cd my-app
+npm install
+blood pkg lock
+blood pkg fetch
 npm start
 ```
 
