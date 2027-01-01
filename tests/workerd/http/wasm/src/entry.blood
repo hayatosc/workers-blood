@@ -452,6 +452,17 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
             let title = input.html_attribute("meta[property='og:title']", "content")?
             workers.Response.json(workers.status_ok(), title)
         },
+        "/preview" => {
+            let .Some(input) = workers.host.request_body()? else { return workers.Response.bad_request("missing page") }
+            let values = input.html_attributes([
+                workers.host.HtmlAttributeQuery { selector: "meta[property='og:title']", name: "content" },
+                workers.host.HtmlAttributeQuery { selector: "img", name: "src" },
+                workers.host.HtmlAttributeQuery { selector: "link[rel='canonical']", name: "href" },
+                workers.host.HtmlAttributeQuery { selector: "img", name: "alt" },
+                workers.host.HtmlAttributeQuery { selector: "img", name: "src" },
+            ])?
+            workers.Response.json(workers.status_ok(), values)
+        },
         "/disconnect" => {
             let client = workers.host.FetchClient.service("SERVICE")?
             client.cancel_on_disconnect = true

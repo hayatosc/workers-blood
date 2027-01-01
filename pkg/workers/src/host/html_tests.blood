@@ -1,5 +1,84 @@
 namespace workers.host
 
+@derive(Eq, Show)
+struct HtmlBatchCase {
+    count: u64
+    reply: Vec<Option<str>>
+}
+
+fn draw_html_batch(mut t: std.Tape) -> HtmlBatchCase {
+    let count = t.pick(12)
+    let reply: Vec<Option<str>> = []
+    let size = if t.bool() { count } else { t.pick(12) }
+    for _ in 0..size {
+        reply.push(match t.pick(4) {
+            0 => .None, 1 => .Some(""), 2 => .Some("茶 &amp; 🍵"), _ => .Some(t.utf8(64)),
+        })
+    }
+    HtmlBatchCase { count, reply }
+}
+
+@derive(Copy, Eq)
+enum HtmlBatchFault { None, IgnoreCount, Reverse, DropEmpty }
+
+fn read_html_batch(c: HtmlBatchCase, fault: HtmlBatchFault) -> Result<Vec<Option<str>>, CallError> {
+    let bytes = encode_host_json(c.reply)
+    let count = if fault == .IgnoreCount { c.reply.len() } else { c.count }
+    let result = try html_values(bytes.view_of(), count)
+    let .Ok(values) = move result else { return .Err(.BadWire) }
+    if fault == .Reverse { values.reverse() }
+    if fault == .DropEmpty {
+        for i in 0..values.len() {
+            if values[i] == .Some("") { values[i] = .None }
+        }
+    }
+    .Ok(values)
+}
+
+fn expected_html_batch(c: HtmlBatchCase) -> Result<Vec<Option<str>>, CallError> {
+    if c.count != c.reply.len() { return .Err(.BadWire) }
+    .Ok(c.reply.clone())
+}
+
+test "HTML attribute batches require one nullable value per query in order" (seed: u64) {
+    verify.compare<HtmlBatchCase, Result<Vec<Option<str>>, CallError>>(
+        .{ name: "html_attribute_batch", seed: seed ^ 401u64, trials: 96 },
+        draw_html_batch, { c => read_html_batch(c, .None) }, expected_html_batch,
+    )
+}
+
+test "HTML attribute batches detect count, ordering and empty value faults" {
+    let faults: Vec<(str, HtmlBatchFault)> = [
+        ("ignore_count", .IgnoreCount), ("reverse", .Reverse), ("drop_empty", .DropEmpty),
+    ]
+    for (name, fault) in faults {
+        let proof = verify.check_compare<HtmlBatchCase, Result<Vec<Option<str>>, CallError>>(
+            .{ name: name.clone(), seed: 401, trials: 96 },
+            draw_html_batch, { c => read_html_batch(c, fault) }, expected_html_batch,
+        )
+        verify.breaks(name, proof, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
+test "HTML attribute queries validate every selector, name and value" {
+    let queries: Vec<HtmlAttributeQuery> = [
+        HtmlAttributeQuery { selector: "link[rel='alternate']", name: "href" },
+        HtmlAttributeQuery { selector: "img", name: "data-image-🍵" },
+    ]
+    assert valid_html_queries(queries.view_of())
+    let encoded = encode_host_json(queries)
+    assert decode_host_json<Vec<HtmlAttributeQuery>>(encoded.view_of())? == queries
+    queries[1].name = "data x"
+    assert !valid_html_queries(queries.view_of())
+    queries[1].name = "alt"
+    queries[1].selector = "　"
+    assert !valid_html_queries(queries.view_of())
+    for wire in ["null", "[0]", "[{}]", "[false]", "[[1]]", "[\"x\"][]"] {
+        let bytes = std.bytes.of_str(wire)
+        assert (try html_values(bytes.view_of(), 1u64)) == .Err(.BadWire)
+    }
+}
+
 test "HTMLRewriter transports ordered rules as typed actions" (seed: u64) {
     let rules: Vec<HtmlRule> = [
         HtmlRule { selector: ".greet", action: .SetText { text: "<tea>" } },

@@ -430,6 +430,8 @@ function createImports(
         return transformMedia(args, invocation)
       case 'html.attribute':
         return htmlAttribute(args, invocation)
+      case 'html.attributes':
+        return htmlAttribute(args, invocation, body)
       case 'html.rewrite':
         return rewriteHtml(args.id, body, invocation)
       case 'scheduled.noRetry':

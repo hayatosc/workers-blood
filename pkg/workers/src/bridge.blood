@@ -2326,28 +2326,63 @@ function transform(source, rewriter) {
     throw new TypeError("Missing HTML transform output");
   return output;
 }
-async function htmlAttribute(args, ctx) {
+function attributeQueries(queries) {
+  const groups = new Map;
+  for (const [index, query] of queries.entries()) {
+    if (!isRecord(query) || Object.keys(query).length !== 2)
+      throw new TypeError("Invalid HTML attribute query");
+    const { selector } = query;
+    if (typeof selector !== "string" || !selector.trim())
+      throw new TypeError("Invalid HTML selector");
+    const name = attribute(query.name);
+    let names = groups.get(selector);
+    if (!names) {
+      names = new Map;
+      groups.set(selector, names);
+    }
+    const indexes = names.get(name);
+    if (indexes)
+      indexes.push(index);
+    else
+      names.set(name, [index]);
+  }
+  return groups;
+}
+async function htmlAttribute(args, ctx, body) {
   const reader = ctx.streams.take(htmlStreamId(args.id)).getReader();
   const source = readerStream(reader);
   try {
-    const { selector } = args;
-    if (typeof selector !== "string" || !selector.trim())
-      throw new TypeError("Invalid HTML selector");
-    const name = attribute(args.name);
-    let value = null;
-    const rewriter = new HTMLRewriter().on(selector, {
-      element(element) {
-        if (value !== null)
-          return;
-        value = element.getAttribute(name);
-        if (value !== null)
-          reader.cancel().catch(() => {
-            return;
-          });
-      }
-    });
+    const queries = body ? JSON.parse(decodeWireText(body)) : [{ selector: args.selector, name: args.name }];
+    if (!Array.isArray(queries))
+      throw new TypeError("Invalid HTML attribute queries");
+    if (!queries.length) {
+      cancelUnused(source);
+      return json([]);
+    }
+    const rewriter = new HTMLRewriter;
+    const values = Array.from(queries, () => null);
+    let remaining = queries.length;
+    for (const [selector, names] of attributeQueries(queries)) {
+      rewriter.on(selector, {
+        element(element) {
+          for (const [name, indexes] of names) {
+            const value = element.getAttribute(name);
+            if (value === null)
+              continue;
+            for (const index of indexes)
+              values[index] = value;
+            names.delete(name);
+            remaining -= indexes.length;
+            if (!remaining)
+              reader.cancel().catch(() => {
+                return;
+              });
+          }
+        }
+      });
+    }
     await transform(source, rewriter).pipeTo(new WritableStream);
-    return json(value);
+    return json(body ? values : values[0]);
   } catch (error) {
     cancelUnused(source);
     throw error;
@@ -6196,6 +6231,8 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
         return transformMedia(args, invocation);
       case "html.attribute":
         return htmlAttribute(args, invocation);
+      case "html.attributes":
+        return htmlAttribute(args, invocation, body);
       case "html.rewrite":
         return rewriteHtml(args.id, body, invocation);
       case "scheduled.noRetry":

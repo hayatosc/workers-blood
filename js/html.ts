@@ -70,24 +70,62 @@ function transform(source: ReadableStream<Uint8Array>, rewriter: HTMLRewriter) {
   return output
 }
 
-export async function htmlAttribute(args: Record<string, unknown>, ctx: Invocation) {
+function attributeQueries(queries: unknown[]) {
+  const groups = new Map<string, Map<string, number[]>>()
+  for (const [index, query] of queries.entries()) {
+    if (!isRecord(query) || Object.keys(query).length !== 2)
+      throw new TypeError('Invalid HTML attribute query')
+    const { selector } = query
+    if (typeof selector !== 'string' || !selector.trim())
+      throw new TypeError('Invalid HTML selector')
+    const name = attribute(query.name)
+    let names = groups.get(selector)
+    if (!names) {
+      names = new Map()
+      groups.set(selector, names)
+    }
+    const indexes = names.get(name)
+    if (indexes) indexes.push(index)
+    else names.set(name, [index])
+  }
+  return groups
+}
+
+export async function htmlAttribute(
+  args: Record<string, unknown>,
+  ctx: Invocation,
+  body?: Uint8Array,
+) {
   const reader = ctx.streams.take(htmlStreamId(args.id)).getReader()
   const source = readerStream(reader)
   try {
-    const { selector } = args
-    if (typeof selector !== 'string' || !selector.trim())
-      throw new TypeError('Invalid HTML selector')
-    const name = attribute(args.name)
-    let value: string | null = null
-    const rewriter = new HTMLRewriter().on(selector, {
-      element(element) {
-        if (value !== null) return
-        value = element.getAttribute(name)
-        if (value !== null) void reader.cancel().catch(() => undefined)
-      },
-    })
+    const queries: unknown = body
+      ? JSON.parse(decodeWireText(body))
+      : [{ selector: args.selector, name: args.name }]
+    if (!Array.isArray(queries)) throw new TypeError('Invalid HTML attribute queries')
+    if (!queries.length) {
+      void cancelUnused(source)
+      return json([])
+    }
+    const rewriter = new HTMLRewriter()
+    const values: (string | null)[] = Array.from(queries, () => null)
+    let remaining = queries.length
+    for (const [selector, names] of attributeQueries(queries)) {
+      rewriter.on(selector, {
+        element(element) {
+          for (const [name, indexes] of names) {
+            const value = element.getAttribute(name)
+            if (value === null) continue
+            for (const index of indexes) values[index] = value
+            names.delete(name)
+            remaining -= indexes.length
+            if (!remaining) void reader.cancel().catch(() => undefined)
+          }
+        },
+      })
+    }
     await transform(source, rewriter).pipeTo(new WritableStream<Uint8Array>())
-    return json(value)
+    return json(body ? values : values[0])
   } catch (error) {
     void cancelUnused(source)
     throw error

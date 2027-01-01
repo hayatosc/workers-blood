@@ -61,6 +61,42 @@ pub fn BodyStream.html_attribute(stream: BodyStream, selector: str, name: str) -
     call_json<Option<str>>("html.attribute", std.json.encode(args), [])?
 }
 
+@derive(std.Json, Eq, Show)
+@std.Json(deny_unknown_fields)
+pub struct HtmlAttributeQuery {
+    pub selector: str
+    pub name: str
+}
+
+@budget(max_heap_allocs: 0)
+fn valid_html_queries(queries: [HtmlAttributeQuery]) -> bool {
+    for query in queries {
+        if is_js_blank(query.selector) || !valid_html_attribute(query.name) { return false }
+    }
+    true
+}
+
+fn html_values(bytes: [u8], count: u64) -> Vec<Option<str>> fails { CallError }
+    ensures { values => values.len() == count } {
+    let values = decode_host_json<Vec<Option<str>>>(bytes)?
+    if values.len() != count { fail .BadWire }
+    values
+}
+
+pub fn BodyStream.html_attributes(stream: BodyStream, queries: Vec<HtmlAttributeQuery>) -> Vec<Option<str>> needs { Host } fails { CallError }
+    ensures { values => values.len() == queries.len() } {
+    if !valid_html_queries(queries.view_of()) {
+        stream.discard() ?? ()
+        fail .Failed
+    }
+    if queries.is_empty() {
+        stream.discard()?
+        return []
+    }
+    let bytes = call("html.attributes", std.json.encode(stream), encode_host_json(queries))?
+    html_values(bytes.view_of(), queries.len())?
+}
+
 pub fn BodyStream.rewrite_html(stream: BodyStream, rules: Vec<HtmlRule>) -> BodyStream needs { Host } fails { CallError } {
     for rule in rules {
         if !valid_html_rule(rule) {

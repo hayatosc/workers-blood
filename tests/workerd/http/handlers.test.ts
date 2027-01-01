@@ -605,6 +605,71 @@ describe('HTMLRewriter streams on workerd', () => {
     expect(await response.json()).toBe(expected)
   })
 
+  it('keeps the first value of each requested attribute in query order through Blood', async () => {
+    const body = [
+      '<img alt=""><img src="/tea.png" alt="other">',
+      '<meta property="og:title"><meta property="og:title" content="茶 &amp; 水">',
+      '<img src="/water.png">',
+    ].join('')
+    const response = await call('/preview', { method: 'POST', body })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual(['茶 &amp; 水', '/tea.png', null, '', '/tea.png'])
+  })
+
+  it('stops after the last requested attribute even when the page stays open', async () => {
+    const cancel = vi.fn<() => void>()
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const bytes = new TextEncoder().encode(
+          '<link rel="canonical" href="/"><img src="/fruit"><meta property="og:title" content="果物"><img alt="🍎">',
+        )
+        for (const byte of bytes) controller.enqueue(Uint8Array.of(byte))
+      },
+      cancel,
+    })
+    const response = await worker.fetch(
+      new Request('https://app/preview', { method: 'POST', body }),
+      {},
+    )
+    expect(await response.json()).toEqual(['果物', '/fruit', '/', '🍎', '/fruit'])
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    null,
+    [
+      { selector: 'img', name: 'alt' },
+      { selector: 'a', name: 'bad name' },
+    ],
+    [
+      { selector: 'img', name: 'alt' },
+      { selector: '[', name: 'src' },
+    ],
+    [{ selector: 'img', name: 'alt', extra: true }],
+  ])('releases the entire input when a query list is invalid %#', async (queries) => {
+    const ctx = new Invocation({})
+    const cancel = vi.fn<() => void>()
+    const input = new ReadableStream<Uint8Array>({ cancel })
+    const { id } = ctx.streams.add(input)
+    await expect(htmlAttribute({ id }, ctx, json(queries))).rejects.toThrow(
+      /Invalid HTML|selector/i,
+    )
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(input.locked).toBe(false)
+  })
+
+  it('discards the page without reading if no attributes are requested', async () => {
+    const ctx = new Invocation({})
+    const cancel = vi.fn<() => void>()
+    const pull = vi.fn<() => void>()
+    const input = new ReadableStream<Uint8Array>({ pull, cancel }, { highWaterMark: 0 })
+    const { id } = ctx.streams.add(input)
+    expect(await htmlAttribute({ id }, ctx, json([]))).toEqual(json([]))
+    expect(pull).not.toHaveBeenCalled()
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(input.locked).toBe(false)
+  })
+
   it('stops after a split attribute without waiting for the rest of the page', async () => {
     const ctx = new Invocation({})
     const cancel = vi.fn<() => void>()
