@@ -346,11 +346,32 @@ pub struct Workflow {
     pub binding: str
 }
 
+pub const WORKFLOW_MAX_RETENTION_MS: u64 = 2_592_000_000
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct WorkflowRetention {
+    @std.Json(omit_empty)
+    pub success_ms: Option<u64> = .None
+    @std.Json(omit_empty)
+    pub error_ms: Option<u64> = .None
+}
+
+@budget(max_heap_allocs: 0)
+fn validate_retention(retention: Option<WorkflowRetention>) fails { CallError } {
+    if retention is .Some(r) {
+        if (r.success_ms ?? 0u64) > WORKFLOW_MAX_RETENTION_MS || (r.error_ms ?? 0u64) > WORKFLOW_MAX_RETENTION_MS {
+            fail .Failed
+        }
+    }
+}
+
 @derive(std.Json)
 pub struct WorkflowCreate<T> {
     @std.Json(omit_empty)
     pub id: Option<str> = .None
     pub params: T
+    @std.Json(omit_empty)
+    pub retention: Option<WorkflowRetention> = .None
 }
 
 @derive(std.Json)
@@ -416,10 +437,12 @@ pub struct WorkflowBatchResult {
 }
 
 pub fn Workflow.create<T: std.Json>(workflow: Workflow, options: WorkflowCreate<T>) -> WorkflowInstance needs { Host } fails { CallError } {
+    validate_retention(options.retention)?
     call_json<WorkflowInstance>("workflow.create", std.json.encode(workflow), encode_host_json(options))?
 }
 
 pub fn Workflow.create_batch<T: std.Json>(workflow: Workflow, instances: Vec<WorkflowCreate<T>>) -> WorkflowBatchResult needs { Host } fails { CallError } {
+    for instance in instances { validate_retention(instance.retention)? }
     call_json<WorkflowBatchResult>("workflow.createBatch", std.json.encode(workflow), encode_host_json(instances))?
 }
 

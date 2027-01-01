@@ -93,14 +93,17 @@ fn workflow(req: workers.Request) -> workers.Response needs { workers.host.Host 
     let action = req.query_param("action") ?? "status"
     let .Ok(name) = (try req.query_param_decoded("name")) else { return workers.Response.bad_request("invalid name") }
     let params = http_fixture.GreetingInput { name: name ?? "Blood" }
+    let retention: Option<workers.host.WorkflowRetention> = if req.query_param("retention") == .Some("1") {
+        .Some(workers.host.WorkflowRetention { success_ms: .Some(86_400_000u64), error_ms: .Some(172_800_000u64) })
+    } else { .None }
     if req.method == .Post && action == "create" {
         if req.query_param("wait") == .Some("1") { params.wait_for_name = .Some(true) }
-        let instance = flow.create(workers.host.WorkflowCreate { id, params })?
+        let instance = flow.create(workers.host.WorkflowCreate { id, params, retention })?
         return workers.Response.ok_text(instance.id)
     }
     if req.method == .Post && action == "batch" {
         let batch = flow.create_batch([
-            workers.host.WorkflowCreate { id, params: params.clone() },
+            workers.host.WorkflowCreate { id, params: params.clone(), retention },
             workers.host.WorkflowCreate { params },
         ])?
         return workers.Response.json(workers.status_ok(), batch.errors)

@@ -468,8 +468,54 @@ test "WorkflowCreate omits generated IDs and preserves typed parameters" (seed: 
         let options = WorkflowCreate { params: params.clone() }
         let wire = std.json.encode(options)
         let .Ok(decoded) = (try std.json.decode<WorkflowCreate<WorkflowTestPayload>>(wire)) else { return false }
-        !wire.contains("\"id\":") && decoded.id.is_none() && decoded.params == params
+        !wire.contains("\"id\":") && !wire.contains("\"retention\":") && decoded.id.is_none() &&
+            decoded.retention.is_none() && decoded.params == params
     }
+}
+
+fn draw_retention_ms(mut t: std.Tape) -> Option<u64> {
+    match t.pick(6) {
+        0 => .None,
+        1 => .Some(0u64),
+        2 => .Some(WORKFLOW_MAX_RETENTION_MS),
+        3 => .Some(WORKFLOW_MAX_RETENTION_MS + 1u64),
+        _ => .Some(t.pick(4_000_000_000u64)),
+    }
+}
+
+fn draw_retention(mut t: std.Tape) -> WorkflowRetention {
+    WorkflowRetention { success_ms: draw_retention_ms(mut t), error_ms: draw_retention_ms(mut t) }
+}
+
+fn retention_wire(policy: WorkflowRetention) -> Option<WorkflowRetention> {
+    if (try validate_retention(.Some(policy))).is_err() { return .None }
+    let wire = encode_host_json(WorkflowCreate { params: true, retention: .Some(policy) })
+    let .Ok(request) = (try decode_host_json<WorkflowCreate<bool>>(wire.view_of())) else { return .None }
+    request.retention
+}
+
+fn allowed_retention(policy: WorkflowRetention) -> Option<WorkflowRetention> {
+    for duration in [policy.success_ms, policy.error_ms] {
+        if duration is .Some(ms) && ms > 30u64 * 24u64 * 60u64 * 60u64 * 1000u64 { return .None }
+    }
+    .Some(policy)
+}
+
+test "Workflow creation preserves independent success and error retention up to thirty days" (seed: u64) {
+    verify.compare<WorkflowRetention, Option<WorkflowRetention>>(
+        .{ name: "workflow_retention", seed: seed ^ 972u64, trials: 96 },
+        draw_retention, retention_wire, allowed_retention,
+    )
+}
+
+test "Workflow retention detects swapped outcomes" {
+    let result = verify.check_compare<WorkflowRetention, Option<WorkflowRetention>>(
+        .{ name: "swapped_retention", seed: 972, trials: 96 },
+        draw_retention,
+        { r => retention_wire(WorkflowRetention { success_ms: r.error_ms, error_ms: r.success_ms }) },
+        allowed_retention,
+    )
+    verify.breaks("swapped_retention", result, kind: .Some(.DiffDiverge)).assert_caught()
 }
 
 test "Workflow restarts preserve the binding handle, exact step kind and one-based occurrence" (seed: u64) {

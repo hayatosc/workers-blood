@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { Invocation, json, MissingBinding } from './invocation.ts'
 import {
   runWorkflowCall,
+  WORKFLOW_MAX_RETENTION_MS,
   WORKFLOW_MAX_RETRIES,
   WORKFLOW_MAX_WAIT_MS,
   workflowEvent,
@@ -36,7 +37,7 @@ function setup() {
 }
 
 describe('runWorkflowCall', () => {
-  it('keeps the maximum wait and retry limits in sync with Blood', () => {
+  it('keeps Workflow limits in sync with Blood', () => {
     const source = readFileSync(
       new URL('../pkg/workers/src/host/workflow.blood', import.meta.url),
       'utf8',
@@ -45,6 +46,49 @@ describe('runWorkflowCall', () => {
     expect(Number(limit?.[1].replaceAll('_', ''))).toBe(WORKFLOW_MAX_WAIT_MS)
     const retries = /pub const WORKFLOW_MAX_RETRIES: u32 = ([\d_]+)/u.exec(source)
     expect(Number(retries?.[1].replaceAll('_', ''))).toBe(WORKFLOW_MAX_RETRIES)
+    const retention = /pub const WORKFLOW_MAX_RETENTION_MS: u64 = ([\d_]+)/u.exec(source)
+    expect(Number(retention?.[1].replaceAll('_', ''))).toBe(WORKFLOW_MAX_RETENTION_MS)
+  })
+
+  it('preserves individual retention settings without changing unset defaults', async () => {
+    const { flow, instance, run } = setup()
+    await run('create', binding, json({ retention: { success_ms: 0, error_ms: 86_400_000 } }))
+    expect(flow.create).toHaveBeenCalledExactlyOnceWith({
+      retention: { successRetention: 0, errorRetention: 86_400_000 },
+    })
+    flow.createBatch.mockResolvedValue({
+      created: [instance, { ...instance, id: 'other' }],
+      errors: [],
+    })
+    await run(
+      'createBatch',
+      binding,
+      json([{ retention: {} }, { retention: { error_ms: WORKFLOW_MAX_RETENTION_MS } }]),
+    )
+    expect(flow.createBatch).toHaveBeenCalledExactlyOnceWith({
+      instances: [{}, { retention: { errorRetention: WORKFLOW_MAX_RETENTION_MS } }],
+    })
+  })
+
+  it('validates every retention policy before creating a single instance', async () => {
+    const { flow, run } = setup()
+    const invalid = [-1, 1.5, null, '1 day', WORKFLOW_MAX_RETENTION_MS + 1]
+    const policies = [
+      null,
+      [],
+      true,
+      ...invalid.flatMap((ms) => [{ success_ms: ms }, { error_ms: ms }]),
+    ]
+    await Promise.all(
+      policies.map(async (retention) => {
+        await expect(run('create', binding, json({ retention }))).rejects.toThrow(TypeError)
+        await expect(run('createBatch', binding, json([{}, { retention }]))).rejects.toThrow(
+          TypeError,
+        )
+      }),
+    )
+    expect(flow.create).not.toHaveBeenCalled()
+    expect(flow.createBatch).not.toHaveBeenCalled()
   })
 
   it('forwards step retry policy, per-attempt timeout and sensitivity without overriding defaults', async () => {

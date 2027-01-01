@@ -521,7 +521,9 @@ describe('Images through Blood on workerd', () => {
 
 describe('Workflows through Blood on workerd', () => {
   it('creates and reads a local Workflow through the exported binding', async () => {
-    const created = await call('/workflow?action=create&name=Cloudflare', { method: 'POST' })
+    const created = await call('/workflow?action=create&name=Cloudflare&retention=1', {
+      method: 'POST',
+    })
     expect(created.status).toBe(200)
     const id = await created.text()
     await expect
@@ -609,9 +611,14 @@ describe('Workflows through Blood on workerd', () => {
     expect(await (await workflowRequest(flow, `${query}&action=create`)).text()).toBe('job')
     const params = { name: 'Tokyo' }
     expect(flow.create).toHaveBeenCalledWith({ id: 'job', params })
-    expect(await (await workflowRequest(flow, `${query}&action=batch`)).json()).toEqual(errors)
+    const retention = { successRetention: 86_400_000, errorRetention: 172_800_000 }
+    await workflowRequest(flow, `${query}&action=create&retention=1`)
+    expect(flow.create).toHaveBeenLastCalledWith({ id: 'job', params, retention })
+    expect(await (await workflowRequest(flow, `${query}&action=batch&retention=1`)).json()).toEqual(
+      errors,
+    )
     expect(flow.createBatch).toHaveBeenCalledWith({
-      instances: [{ id: 'job', params }, { params }],
+      instances: [{ id: 'job', params, retention }, { params }],
     })
     const output = { message: 'x'.repeat(8193) }
     const error = { name: 'Failure', message: 'failed' }

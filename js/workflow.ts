@@ -4,6 +4,7 @@ import { decodeRpcJson, encodeRpcJson, type JsonValue } from './rpc.ts'
 
 export const WORKFLOW_MAX_WAIT_MS = 157_788_000_000
 export const WORKFLOW_MAX_RETRIES = 10_000
+export const WORKFLOW_MAX_RETENTION_MS = 2_592_000_000
 
 export interface WorkflowEventLike {
   readonly instanceId: string
@@ -74,11 +75,35 @@ function stepName(name: unknown) {
   return name
 }
 
+function retentionOptions(value: unknown) {
+  if (value === undefined) return {}
+  if (!isRecord(value) || Array.isArray(value)) throw new TypeError('Invalid workflow retention')
+  const { success_ms: successRetention, error_ms: errorRetention } = value
+  for (const duration of [successRetention, errorRetention]) {
+    if (
+      duration !== undefined &&
+      (typeof duration !== 'number' ||
+        !Number.isInteger(duration) ||
+        duration < 0 ||
+        duration > WORKFLOW_MAX_RETENTION_MS)
+    )
+      throw new TypeError('Invalid workflow retention duration')
+  }
+  if (successRetention === undefined && errorRetention === undefined) return {}
+  return {
+    retention: {
+      ...(successRetention !== undefined && { successRetention }),
+      ...(errorRetention !== undefined && { errorRetention }),
+    },
+  }
+}
+
 function createOptions(value: unknown) {
   if (!isRecord(value) || Array.isArray(value)) throw new TypeError('Invalid workflow options')
   return {
     ...(value.id !== undefined && { id: workflowName(value.id) }),
     ...(value.params !== undefined && { params: value.params }),
+    ...retentionOptions(value.retention),
   }
 }
 

@@ -2064,6 +2064,7 @@ async function runCacheCall(op, args, body, ctx, defer) {
 // js/workflow.ts
 var WORKFLOW_MAX_WAIT_MS = 157788000000;
 var WORKFLOW_MAX_RETRIES = 1e4;
+var WORKFLOW_MAX_RETENTION_MS = 2592000000;
 function workflowEvent(event) {
   const schedule = event.schedule;
   return {
@@ -2090,12 +2091,32 @@ function stepName(name) {
       throw new TypeError("Invalid Workflow step name");
   return name;
 }
+function retentionOptions(value) {
+  if (value === undefined)
+    return {};
+  if (!isRecord(value) || Array.isArray(value))
+    throw new TypeError("Invalid workflow retention");
+  const { success_ms: successRetention, error_ms: errorRetention } = value;
+  for (const duration of [successRetention, errorRetention]) {
+    if (duration !== undefined && (typeof duration !== "number" || !Number.isInteger(duration) || duration < 0 || duration > WORKFLOW_MAX_RETENTION_MS))
+      throw new TypeError("Invalid workflow retention duration");
+  }
+  if (successRetention === undefined && errorRetention === undefined)
+    return {};
+  return {
+    retention: {
+      ...successRetention !== undefined && { successRetention },
+      ...errorRetention !== undefined && { errorRetention }
+    }
+  };
+}
 function createOptions(value) {
   if (!isRecord(value) || Array.isArray(value))
     throw new TypeError("Invalid workflow options");
   return {
     ...value.id !== undefined && { id: workflowName(value.id) },
-    ...value.params !== undefined && { params: value.params }
+    ...value.params !== undefined && { params: value.params },
+    ...retentionOptions(value.retention)
   };
 }
 function checkedInstance(instance, expectedId) {
