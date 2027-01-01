@@ -19,6 +19,25 @@ test "R2 listing limits survive JSON exactly in the supported range" (seed: u64)
     }
 }
 
+test "R2 listing boundaries use decoded key bytes independently of opaque cursors" (seed: u64) {
+    verify.property(seed: seed ^ 617u64, trials: 128) { mut t =>
+        let marker = match t.pick(6) {
+            0 => "",
+            1 => std.text.repeat("é", 512),
+            2 => { let key = std.text.repeat("é", 512); key.push("a"); key },
+            3 => "a +/%00\0茶",
+            _ => t.utf8(1200),
+        }
+        let cursor: Option<str> = if t.bool() { .Some("a+/=") } else { .None }
+        let opts = R2ListOptions { start_after: .Some(marker.clone()), cursor, include: .None }
+        let result = try r2_list_args("R2", opts)
+        if (try workers.R2Key.parse(marker)).is_err() { return result is .Err(.Failed) }
+        let .Ok(args) = result else { return false }
+        let .Ok(decoded) = (try std.json.decode<R2ListArgs>(std.json.encode(args))) else { return false }
+        decoded.options == opts
+    }
+}
+
 test "R2 listings allow compact objects and default to including both metadata sets" {
     assert std.json.decode<R2ListOptions>("{}")?.include == .All
     for (include, name) in [(R2ListInclude.All, "all"), (.Custom, "custom"), (.Http, "http"), (.None, "none")] {

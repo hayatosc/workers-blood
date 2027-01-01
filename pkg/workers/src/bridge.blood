@@ -3511,6 +3511,7 @@ function listOptions(options) {
   const prefix = optionalString(options.prefix);
   const delimiter = optionalString(options.delimiter);
   const cursor = optionalString(options.cursor);
+  const startAfter = optionalString(options.start_after);
   const { limit } = options;
   if (limit !== null && limit !== undefined && (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 1000)) {
     throw new TypeError("Invalid R2 list limit");
@@ -3520,6 +3521,7 @@ function listOptions(options) {
     ...prefix && { prefix },
     ...delimiter && { delimiter },
     ...cursor && { cursor },
+    ...startAfter !== null && { startAfter: objectKey(startAfter) },
     ...limit && { limit }
   };
 }

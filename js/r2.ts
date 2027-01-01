@@ -676,6 +676,7 @@ function listOptions(options: unknown) {
   const prefix = optionalString(options.prefix)
   const delimiter = optionalString(options.delimiter)
   const cursor = optionalString(options.cursor)
+  const startAfter = optionalString(options.start_after)
   const { limit } = options
   if (
     limit !== null &&
@@ -689,6 +690,7 @@ function listOptions(options: unknown) {
     ...(prefix && { prefix }),
     ...(delimiter && { delimiter }),
     ...(cursor && { cursor }),
+    ...(startAfter !== null && { startAfter: objectKey(startAfter) }),
     ...(limit && { limit }),
   }
 }

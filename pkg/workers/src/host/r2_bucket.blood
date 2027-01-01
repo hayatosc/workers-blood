@@ -147,6 +147,8 @@ pub struct R2ListOptions {
     pub prefix: Option<str> = .None
     pub delimiter: Option<str> = .None
     pub cursor: Option<str> = .None
+    @std.Json(omit_empty)
+    pub start_after: Option<str> = .None
     pub limit: Option<u32> = .None
     pub include: R2ListInclude = .All
 }
@@ -274,6 +276,7 @@ pub fn R2Bucket.delete_many(bucket: R2Bucket, keys: [workers.R2Key]) needs { Hos
 }
 
 fn r2_list_args(binding: str, options: R2ListOptions) -> R2ListArgs fails { CallError } {
+    if options.start_after is .Some(key) && (key.is_empty() || key.len() > workers.R2_KEY_MAX_BYTES) { fail .Failed }
     if options.limit is .Some(n) {
         if R2ListLimit.check(n).is_none() { fail .Failed }
     }

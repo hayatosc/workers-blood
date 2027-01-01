@@ -852,6 +852,29 @@ describe('R2Bucket host calls', () => {
     },
   )
 
+  it.each(['notes/%2F +茶', 'é'.repeat(512)])(
+    'passes a literal exclusive start key with the opaque cursor %#',
+    async (key) => {
+      const { bucket, call } = fixture()
+      bucket.list.mockResolvedValueOnce({ objects: [], truncated: false, delimitedPrefixes: [] })
+      await call('r2.list', { start_after: key, cursor: 'a+/=', include: 'none' })
+      expect(bucket.list).toHaveBeenCalledExactlyOnceWith({
+        startAfter: key,
+        cursor: 'a+/=',
+        include: [],
+      })
+    },
+  )
+
+  it.each(['', 'é'.repeat(512) + 'a', 1])(
+    'rejects an invalid exclusive start key %#',
+    async (start_after) => {
+      const { bucket, call } = fixture()
+      await expect(call('r2.list', { start_after })).rejects.toThrow(TypeError)
+      expect(bucket.list).not.toHaveBeenCalled()
+    },
+  )
+
   it('requests metadata in listings and preserves prefixes and opaque cursors', async () => {
     const { bucket, call } = fixture()
     const options = { prefix: 'notes/', delimiter: '/', cursor: 'abc+=', limit: 2 }
