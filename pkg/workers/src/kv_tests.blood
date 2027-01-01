@@ -204,6 +204,7 @@ enum KvSlot {
 struct KvModelState {
     a: KvSlot = .Empty
     b: KvSlot = .Empty
+    bulk_matches: bool = true
 }
 
 @derive(Copy, Eq, Hash, Show)
@@ -321,6 +322,9 @@ enum KvMutation {
     DropTtl
     RetainTtl
     AliasKeys
+    BulkWrongOrder
+    BulkIgnoreExpiry
+    BulkDropRepeat
 }
 
 struct RealKvSut {
@@ -351,6 +355,23 @@ fn observe_real_slot(sut: RealKvSut, key: KvKey) -> KvSlot {
     .Stored { value: bytes[0], expires: expiration != 0 }
 }
 
+fn kv_slot_text(slot: KvSlot) -> Option<str> {
+    match slot {
+        .Empty => .None,
+        .Stored { value, .. } => .Some(std.text.from_utf8_lossy([value])),
+    }
+}
+
+fn observe_kv_batch(sut: RealKvSut, a: KvSlot, b: KvSlot) -> bool {
+    let store = sut.store.clone()
+    let keys: Vec<KvKey> = [sut.b.clone(), sut.a.clone(), sut.b.clone()]
+    if sut.mutation == .BulkWrongOrder { keys.swap(0, 1) }
+    if sut.mutation == .BulkDropRepeat { keys.truncate(2) }
+    let now = if sut.mutation == .BulkIgnoreExpiry { 0u64 } else { sut.now_ns }
+    let .Ok(values) = (try store.get_text_batch("KV", keys, now)) else { return false }
+    values == [kv_slot_text(b), kv_slot_text(a), kv_slot_text(b)]
+}
+
 impl verify.Sut<KvModelState, KvAction> for RealKvSut {
     fn reset(mut sut: RealKvSut) {
         sut.store = MemKvStore.new()
@@ -376,11 +397,13 @@ impl verify.Sut<KvModelState, KvAction> for RealKvSut {
     }
 
     fn observe(sut: RealKvSut) -> KvModelState {
-        KvModelState { a: observe_real_slot(sut, sut.a), b: observe_real_slot(sut, sut.b) }
+        let a = observe_real_slot(sut, sut.a)
+        let b = observe_real_slot(sut, sut.b)
+        KvModelState { a, b, bulk_matches: observe_kv_batch(sut, a, b) }
     }
 }
 
-test "KV reads and listings conform to both slots and expiring writes eventually clear" {
+test "KV single reads, batches and listings conform to both slots and expiring writes eventually clear" {
     let sp = verify.spec<KvModel, KvModelState, KvAction>(KvModel {})
     let space = sp.explore(.{ name: "kv_ttl_model", max_states: .Some(10u64), deadlock: true })
     assert space.states_len() == 9u64
@@ -394,12 +417,105 @@ test "KV reads and listings conform to both slots and expiring writes eventually
         ("drop_ttl", .DropTtl),
         ("retain_ttl_on_overwrite", .RetainTtl),
         ("alias_keys", .AliasKeys),
+        ("reorder_batch", .BulkWrongOrder),
+        ("keep_expired_batch_values", .BulkIgnoreExpiry),
+        ("drop_repeated_batch_key", .BulkDropRepeat),
     ]
     for (name, mutation) in mutants {
         let bad = real_kv_sut(mutation)?
         let proof = sp.try_conform(space, mut bad, .{ name: name.clone() })
-        verify.breaks(name, proof, kind: .Some(.ConformDrift)).assert_caught()
+        let kind: verify.FailureKind = if mutation == .BulkDropRepeat { .ConformReset } else { .ConformDrift }
+        verify.breaks(name, proof, kind: .Some(kind)).assert_caught()
     }
+}
+
+test "KvBulk projects generated keys onto live text values without advancing the clock" (seed: u64) {
+    let a = KvKey.parse("雪")?
+    let b = KvKey.parse("empty")?
+    let c = KvKey.parse("bytes")?
+    let d = KvKey.parse("missing")?
+    verify.property(seed: seed ^ 706u64, trials: 128) { mut t =>
+        let text = t.utf8(120)
+        let bytes = t.bytes(96)
+        let now = t.uint_span(59, 61)
+        let count = match t.pick(4) {
+            0 => 0u64,
+            1 => 100u64,
+            _ => t.uint_span(1, 99),
+        }
+        let keys: Vec<KvKey> = []
+        let expected: Vec<Option<str>> = []
+        for _i in 0..count {
+            match t.pick(4) {
+                0 => {
+                    keys.push(a.clone())
+                    expected.push(if now < 60u64 { .Some(text.clone()) } else { .None })
+                }
+                1 => { keys.push(b.clone()); expected.push(.Some("")) },
+                2 => { keys.push(c.clone()); expected.push(.Some(std.text.from_utf8_lossy(bytes))) },
+                _ => { keys.push(d.clone()); expected.push(.None) },
+            }
+        }
+        let opts = KvGetOptions { cache_ttl: if t.bool() { 0u64 } else { 30u64 } }
+        provide { std.sys.Clock.Test, Kv.Memory } {
+            std.sys.Clock.Test.set_step(std.time.seconds(60))
+            if (try kv_put_text("KV", a, text, .Some(60u64))).is_err() { return false }
+            if (try Kv.put("KV", b, [], .None)).is_err() { return false }
+            if (try Kv.put("KV", c, bytes, .None)).is_err() { return false }
+            if (try kv_put_text("OTHER", d, "elsewhere", .None)).is_err() { return false }
+            std.sys.Clock.Test.advance(std.time.seconds(now.to_i64()))
+            let actual: Option<Vec<Option<str>>> = try KvBulk.get_text("KV", keys, opts)
+            actual == .Some(expected) && std.sys.Clock.Test.reading() == now * 1_000_000_000u64
+        }
+    }
+}
+
+@derive(Eq, Show)
+enum KvJsonRead {
+    Values(Vec<Option<Option<u64>>>)
+    InvalidJson
+}
+
+@derive(Show)
+struct KvJsonCase {
+    number: u64
+    invalid: str
+    names: Vec<str>
+}
+
+fn draw_kv_json_case(mut t: std.Tape) -> KvJsonCase {
+    let names: Vec<str> = []
+    let choices = ["missing", "null", "zero", "number", "number", "invalid"]
+    for _i in 0..t.pick(16) { names.push(choices[t.pick(choices.len())].clone()) }
+    let bad = ["", "false", "1 2", "18446744073709551616", "{}", "-1"]
+    KvJsonCase { number: t.pick_any(), invalid: bad[t.pick(bad.len())].clone(), names }
+}
+
+fn read_kv_json_case(c: KvJsonCase, bulk: bool) -> KvJsonRead {
+    provide { std.sys.Clock.Test, Kv.Memory } {
+        try {
+            let values = [("zero", "0"), ("number", " ${c.number}\n"), ("invalid", c.invalid.clone()), ("null", "null")]
+            for (name, text) in values { kv_put_text("KV", KvKey.parse(name)?, text, .None)? }
+            let keys: Vec<KvKey> = []
+            for name in c.names { keys.push(KvKey.parse(name)?) }
+            if bulk { return .Values(kv_get_json_batch<Option<u64>>("KV", keys)?) }
+            let out: Vec<Option<Option<u64>>> = []
+            for key in keys { out.push(kv_get_json<Option<u64>>("KV", key)?) }
+            .Values(out)
+        } catch {
+            std.json.Bad { .. } => .InvalidJson,
+            _ => { assert false; .InvalidJson },
+        }
+    }
+}
+
+test "typed KV batches agree with individual JSON reads for valid UTF-8" (seed: u64) {
+    verify.compare<KvJsonCase, KvJsonRead>(
+        .{ name: "kv_json_batch", seed: seed ^ 707u64, trials: 128 },
+        draw_kv_json_case,
+        { c => read_kv_json_case(c, true) },
+        { c => read_kv_json_case(c, false) },
+    )
 }
 
 test "KV liveness rejects a model that never expires keys" {
