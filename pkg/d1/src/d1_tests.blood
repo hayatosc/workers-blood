@@ -1,5 +1,115 @@
 namespace workers.d1
 
+@derive(sql.Row, sql.Params, Eq, Show)
+struct ImportRow {
+    id: i64
+    @sql.Row(column: "select")
+    label: str
+    count: Option<i64>
+}
+
+fn draw_import(mut t: std.Tape) -> Vec<ImportRow> {
+    let sizes = [0u64, 1u64, 32u64, 33u64, 34u64, 65u64, 66u64, 67u64, t.pick(120u64)]
+    let n = sizes[t.pick(sizes.len())]
+    let rows = Vec.with_capacity<ImportRow>(n)
+    for i in 0u64..n {
+        let count: Option<i64> = if t.bool() { .Some(t.int_span(-100, 100)) } else { .None }
+        rows.push(ImportRow { id: i.to_i64(), label: t.utf8(10), count })
+    }
+    rows
+}
+
+fn recorded_import(rows: Vec<ImportRow>) -> Result<Vec<sql.BatchOp>, sql.Error> {
+    provide { sql.Recorder(.Sqlite) } {
+        let columns = ["id", "select", "count"]
+        let result = try sql.insert_many_chunked<ImportRow>("order", columns, rows.view_of(), 100u64) { row, mut params =>
+            params.push(.Int(row.id))
+            params.push(.Text(row.label.clone()))
+            params.push(match row.count { .Some(n) => .Int(n), .None => .Null })
+        }
+        if result is .Err(err) { return .Err(err) }
+        let ops: Vec<sql.BatchOp> = []
+        let calls = sql.RecorderCtrl.calls()
+        for call in move calls {
+            match move call {
+                .Exec { sql: s, params } | .TxExec { sql: s, params, .. } =>
+                    ops.push(sql.BatchOp { kind: .Exec, sql: s, params }),
+                _ => (),
+            }
+        }
+        .Ok(ops)
+    }
+}
+
+fn planned_import(rows: Vec<ImportRow>, fault: str = "") -> Result<Vec<sql.BatchOp>, sql.Error> {
+    let ops = insert_ops<ImportRow>("order", rows.view_of()) catch { e => return .Err(e) }
+    if !ops.is_empty() {
+        if fault == "lose_tail" { let _ = ops.pop() ?? return .Err(.Internal) }
+        if fault == "lose_value" { let _ = ops[0].params.pop() ?? return .Err(.Internal) }
+        if fault == "wrong_column" { ops[0].sql = "INSERT INTO other VALUES (?, ?, ?)" }
+    }
+    .Ok(ops)
+}
+
+test "D1 inserts match the standard SQLite bulk encoder across statement boundaries" (seed: u64) {
+    verify.compare<Vec<ImportRow>, Result<Vec<sql.BatchOp>, sql.Error>>(
+        .{ name: "insert_many", seed, trials: 32 },
+        draw_import, { rows => planned_import(rows) }, recorded_import,
+    )
+}
+
+test "D1 inserts detect a lost statement, missing parameter and changed target" {
+    for name in ["lose_tail", "lose_value", "wrong_column"] {
+        let verdict = verify.check_compare<Vec<ImportRow>, Result<Vec<sql.BatchOp>, sql.Error>>(
+            .{ name: name.clone(), seed: 551, trials: 16 },
+            draw_import, { rows => planned_import(rows, name) }, recorded_import,
+        )
+        verify.breaks(name, verdict, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
+test "D1 inserts use every legal row width and reject invalid columns before a database call" {
+    for width in 1u64..=100u64 {
+        let n = insert_capacity(width)?
+        assert n * width <= 100u64 && (n + 1u64) * width > 100u64
+    }
+    for width in [0u64, 101u64, std.u64.MAX] { assert (try insert_capacity(width)) is .Err(.Usage) }
+    assert (try insert_prefix("t", ["a", "A"])) is .Err(.Usage)
+    assert (try insert_prefix("t", ["a b"])) is .Err(.Usage)
+    provide { sql.Recorder(.Sqlite) } {
+        assert insert_many<ImportRow>("t", [])? == 0i64
+        assert (try insert_many<ImportRow>("bad.table", [])) is .Err(.Usage)
+        assert sql.RecorderCtrl.call_count() == 0u64
+    }
+}
+
+test "D1 inserts return the actual changes and reject missing or invalid counters" {
+    let ok: Vec<sql.BatchOut> = [.Exec { changes: 2 }, .Exec { changes: 0 }, .Exec { changes: 1 }]
+    assert insert_count(ok.view_of(), 3u64)? == 3i64
+    assert (try insert_count(ok.view_of(), 2u64)) is .Err(.Internal)
+    assert (try insert_count([.Exec { changes: -1 }], 1u64)) is .Err(.Internal)
+    assert (try insert_count([.Exec { changes: std.i64.MAX }, .Exec { changes: 1 }], 2u64)) is .Err(.Internal)
+    assert (try insert_count([.Rows { rows: sql.Rows { columns: [], items: [] } }], 1u64)) is .Err(.Internal)
+}
+
+test "D1 inserts split before the parameter limit and keep SQL identifiers separate from values" {
+    let rows: Vec<ImportRow> = []
+    for i in 0u64..67u64 {
+        rows.push(ImportRow { id: i.to_i64(), label: "お茶 '$i?", count: if i == 66u64 { .None } else { .Some(0i64) } })
+    }
+    let ops = insert_ops<ImportRow>("order", rows.view_of())?
+    assert ops.len() == 3u64
+    assert ops[0].params.len() == 99u64 && ops[1].params.len() == 99u64
+    assert ops[2].sql == r#"INSERT INTO "order" ("id", "select", "count") VALUES (?, ?, ?)"#
+    assert ops[2].params == [.Int(66i64), .Text("お茶 '66?"), .Null]
+    provide { sql.Recorder(.Sqlite) } {
+        sql.RecorderCtrl.push_exec(33i64)
+        sql.RecorderCtrl.push_exec(33i64)
+        sql.RecorderCtrl.push_exec(1i64)
+        assert insert_many<ImportRow>("order", rows.view_of())? == 67i64
+    }
+}
+
 test "D1 sessions preserve explicit constraints and opaque bookmarks" (seed: u64) {
     let primary = std.json.decode<SessionArgs>(session_args("DB", .FirstPrimary)?)?
     assert primary.constraint == "first-primary"

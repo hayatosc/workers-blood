@@ -9,6 +9,59 @@ const call = (path: string, init?: RequestInit) =>
 
 afterEach(reset)
 
+describe('typed inserts on D1 and Durable Object SQLite', () => {
+  it('binds rows in order and submits a single batch only after validating every statement', async () => {
+    const prepare = vi.fn<(query: string) => { bind(...params: unknown[]): unknown[] }>(() => ({
+      bind: (...params) => params,
+    }))
+    const batch = vi
+      .fn<(statements: unknown[][]) => Promise<unknown[]>>()
+      .mockResolvedValue([33, 33, 33, 2].map((changes) => ({ success: true, meta: { changes } })))
+    const rows = Array.from({ length: 101 }, (_, i) => ({
+      id: i + 1,
+      label: '茶' + String(i),
+      done: 0,
+    }))
+    const submit = (records: typeof rows) =>
+      worker.fetch(
+        new Request('https://app/todos/import', { method: 'POST', body: JSON.stringify(records) }),
+        { DB: { prepare, batch } },
+      )
+    expect(await (await submit([])).json()).toBe(0)
+    expect((await submit([...rows, { ...rows[0], id: 2 ** 53 }])).status).toBe(400)
+    expect(prepare).not.toHaveBeenCalled()
+    expect(batch).not.toHaveBeenCalled()
+    expect(await (await submit(rows)).json()).toBe(101)
+    expect(batch).toHaveBeenCalledOnce()
+    const [statements] = batch.mock.calls[0]
+    expect(statements.map((values) => values.length)).toEqual([99, 99, 99, 6])
+    expect(statements.flat()).toEqual(rows.flatMap(({ id, label, done }) => [id, label, done]))
+  })
+
+  it.each(['', '?session', '?list=imports'])(
+    'rolls back earlier statements on a late duplicate and retries the entire batch %s',
+    async (query) => {
+      expect((await call('/init' + query, { method: 'POST' })).status).toBe(200)
+      const rows = Array.from({ length: 67 }, (_, i) => ({
+        id: i + 1,
+        label: "お茶 '? " + String(i),
+        done: i % 2,
+      }))
+      const submit = (data: typeof rows) =>
+        call('/todos/import' + query, { method: 'POST', body: JSON.stringify(data) })
+      const failed = await submit([...rows.slice(0, -1), rows[0]])
+      expect(failed.status).toBe(409)
+      expect(await (await call('/todos' + query)).json()).toEqual({ todos: [] })
+      const success = await submit(rows)
+      expect(success.status).toBe(201)
+      expect(await success.json()).toBe(rows.length)
+      expect(await (await call('/todos' + query)).json()).toEqual({
+        todos: rows.map(({ id, label, done }) => ({ id, title: label, done })),
+      })
+    },
+  )
+})
+
 describe('D1 execution metadata', () => {
   it.each(['', '?session', '?batch', '?batch&session'])(
     'returns statistics and typed rows from a single D1 execution %s',

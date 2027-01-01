@@ -104,6 +104,77 @@ pub fn batch(binding: str, queries: [sql.Query]) -> Vec<ExecResult> needs { work
     decode_d1_batch(resp.view_of(), queries.len())?
 }
 
+@budget(max_heap_allocs: 0)
+fn insert_capacity(width: u64) -> u64 fails { sql.Error }
+    ensures { n => n > 0u64 && n * width <= D1_MAX_PARAMS && (n + 1u64) * width > D1_MAX_PARAMS } {
+    if width == 0u64 || width > D1_MAX_PARAMS { fail .Usage }
+    D1_MAX_PARAMS / width
+}
+
+fn insert_prefix(table: str, columns: [str]) -> str fails { sql.Error } {
+    let builder = sql.begin(columns.len() + 1u64, 32u64)
+    builder.lit("INSERT INTO ")
+    builder.push_ident(table)
+    builder.lit(" (")
+    for i in 0u64..columns.len() {
+        for j in 0u64..i {
+            if std.text.eq_ignore_ascii_case(columns[i], columns[j]) { fail .Usage }
+        }
+        if i > 0u64 { builder.lit(", ") }
+        builder.push_ident(columns[i])
+    }
+    builder.lit(") VALUES ")
+    let (prefix, _) = builder.finish().build(.Sqlite)?
+    prefix
+}
+
+fn insert_ops<T: sql.Row + sql.Params>(table: str, rows: [T]) -> Vec<sql.BatchOp> fails { sql.Error } {
+    let columns = sql.Row.columns<T>()
+    let width = sql.Params.param_count<T>()
+    if width != columns.len() { fail .Usage }
+    let capacity = insert_capacity(width)?
+    let prefix = insert_prefix(table, columns.view_of())?
+    if rows.len() == 0u64 { return [] }
+    let group = "(?${std.text.repeat(", ?", width - 1u64)})"
+    let ops = Vec.with_capacity<sql.BatchOp>((rows.len() - 1u64) / capacity + 1u64)
+    let start = 0u64
+    while start < rows.len() {
+        let count = std.num.min(rows.len() - start, capacity)
+        let params = Vec.with_capacity<sql.Val>(count * width)
+        for i in start..start + count {
+            let values = sql.Params.encode_params<T>(rows[i])?
+            if values.len() != width { fail .Usage }
+            params.append_move(move values)
+        }
+        let rest = std.text.repeat(", $group", count - 1u64)
+        ops.push(sql.BatchOp { kind: .Exec, sql: "$prefix$group$rest", params })
+        start += count
+    }
+    ops
+}
+
+@budget(max_heap_allocs: 0)
+fn insert_count(results: [sql.BatchOut], expected: u64) -> i64 fails { sql.Error }
+    ensures { total => total >= 0i64 } {
+    if results.len() != expected { fail .Internal }
+    let total = 0i64
+    for result in results {
+        let .Exec { changes } = result else { fail .Internal }
+        if changes < 0i64 || changes > std.i64.MAX - total { fail .Internal }
+        total += changes
+    }
+    total
+}
+
+pub fn insert_many<T: sql.Row + sql.Params>(table: str, rows: [T]) -> i64 needs { sql.Db } fails { sql.Error }
+    ensures { total => total >= 0i64 } {
+    let ops = insert_ops<T>(table, rows)?
+    if ops.is_empty() { return 0i64 }
+    if sql.Db.dialect() != .Sqlite { fail .Usage }
+    let results = sql.Db.run_batch(.Auto, ops.view_of())?
+    insert_count(results.view_of(), ops.len())?
+}
+
 pub fn batch_results(binding: str, queries: [sql.Query]) -> Vec<BatchResult> needs { workers.host.Host } fails { sql.Error } {
     if queries.len() == 0u64 { return [] }
     let req = encode_d1_batch(queries, .Rows)?

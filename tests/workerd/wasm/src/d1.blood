@@ -54,7 +54,37 @@ fn handle_todos(req: workers.Request) -> workers.Response needs { workers.host.H
     todo_response(req, false)
 }
 
+@derive(sql.Row, sql.Params, std.Json)
+struct ImportedTodo {
+    id: i64
+    @sql.Row(column: "title")
+    label: str
+    done: i64
+}
+
+fn import_todos(req: workers.Request, durable: bool) -> workers.Response needs { workers.host.Host, sql.Db } {
+    let rows = req.json<Vec<ImportedTodo>>() catch {
+        std.Malformed { .. } | std.json.Bad { .. } => return workers.Response.bad_request("invalid import"),
+    }
+    return try {
+        let count = if !durable && req.query_param("session").is_some() {
+            let session = workers.d1.with_session("DB", .FirstPrimary)?
+            provide { workers.d1.SessionLive(session) } {
+                workers.d1.insert_many<ImportedTodo>("todos", rows.view_of())?
+            }
+        } else {
+            workers.d1.insert_many<ImportedTodo>("todos", rows.view_of())?
+        }
+        workers.Response.json(workers.status_created(), count)
+    } catch {
+        sql.Error.Usage => workers.Response.bad_request("invalid insert"),
+        sql.Error.UniqueViolation => workers.Response.text(409, "duplicate id"),
+        e => workers.Response.internal_error("import failed: $e"),
+    }
+}
+
 fn todo_response(req: workers.Request, durable: bool) -> workers.Response needs { workers.host.Host, sql.Db } {
+    if req.path == "/todos/import" && req.method == .Post { return import_todos(req, durable) }
     if req.path != "/todos/stats" && (durable || req.path != "/todos/exec") { return d1_todos.handle(req) }
     if !(req.method is .Post) { return workers.Response.method_not_allowed() }
     let title = d1_todos.parse_title(req) catch { resp => return resp }
