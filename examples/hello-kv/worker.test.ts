@@ -487,6 +487,88 @@ describe('hello-kv Worker on workerd (Vitest)', () => {
     expect((await call('/namespace/not-present?type=text')).status).toBe(404)
   })
 
+  it('decodes the keys selector while keeping escaped commas inside each key', async () => {
+    await env.KV.put('a,b', 'first')
+    await env.KV.put('two words', 'second')
+    const response = await call('/namespace?%6beys=a%2Cb,two+words,a%2cb&type=text')
+    expect(await response.json()).toEqual(['first', 'second', 'first'])
+  })
+
+  it.each([
+    'keys=a&%6beys=b',
+    'keys=a&type=text&typ%65=json',
+    'keys=a&cache_ttl=30&cache%5fttl=31',
+    'keys=a,,b',
+    'keys=a,',
+    'keys=a,%ff',
+    'keys=a&type=unknown',
+  ])('rejects ambiguous or malformed bulk selectors before reading %s', async (query) => {
+    const read = vi.fn<typeof unavailable>(unavailable)
+    const KV = {
+      get: read,
+      getWithMetadata: read,
+      list: read,
+      put: unavailable,
+      delete: unavailable,
+    }
+    const response = await worker.fetch(new Request(`https://app/namespace?${query}`), { KV })
+    expect(response.status).toBe(400)
+    expect(read).not.toHaveBeenCalled()
+  })
+
+  it('reads ordered text without decoding unrelated metadata on workerd', async () => {
+    const key = '雪,tea+'
+    const value = '葉'.repeat(2048)
+    await env.KV.put(key, value, { metadata: { label: 42 } })
+    await env.KV.put('empty', '')
+    await env.KV.put('raw', Uint8Array.of(65, 255, 66, 0xe2, 0x82))
+    const encoded = encodeURIComponent(key)
+    const response = await call(
+      `/namespace?keys=empty,${encoded},missing,raw,${encoded}&type=text&cache_ttl=30`,
+    )
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual(['', value, null, 'A\uFFFDB\uFFFD', value])
+  })
+
+  it('decodes JSON in Blood and fails the whole batch on invalid data', async () => {
+    await env.KV.put('item', '{"id":18446744073709551615,"name":"雪"}')
+    await env.KV.put('disabled', 'false')
+    await env.KV.put('nothing', 'null')
+    await env.KV.put('invalid', '{')
+    const response = await call('/namespace?keys=missing,disabled,item,disabled,nothing&type=json')
+    expect(response.status).toBe(200)
+    expect(await response.text()).toBe(
+      '[null,false,{"id":18446744073709551615,"name":"雪"},false,null]',
+    )
+    const bad = await call('/namespace?keys=item,invalid&type=json')
+    expect(bad.status).toBe(422)
+    expect(await bad.text()).toBe('KV value is not valid JSON')
+  })
+
+  it('reports an oversized expanded batch before returning any values', async () => {
+    const value = '雪'.repeat(88_000)
+    const get = vi
+      .fn<() => Promise<Map<string, string>>>()
+      .mockResolvedValue(new Map([['x', value]]))
+    const KV = { get, list: unavailable, put: unavailable, delete: unavailable }
+    const keys = Array.from({ length: 100 }, () => 'x').join(',')
+    const response = await worker.fetch(
+      new Request(`https://app/namespace?keys=${keys}&type=text`),
+      { KV },
+    )
+    expect(response.status).toBe(413)
+    expect(await response.text()).toBe('KV batch exceeds 25 MiB')
+    expect(get).toHaveBeenCalledOnce()
+  })
+
+  it('counts duplicate keys toward the bulk limit', async () => {
+    const keys = Array.from({ length: 100 }, () => 'one')
+    await env.KV.put('one', '1')
+    const path = `/namespace?type=text&keys=${keys.join(',')}`
+    expect(await (await call(path)).json()).toEqual(keys.map(() => '1'))
+    expect((await call(`${path},one`)).status).toBe(400)
+  })
+
   it('writes typed metadata with expiration and reads single and bulk text entries', async () => {
     const label = 'cafe & "tea"'
     const put = await call(`/namespace/tagged?label=${encodeURIComponent(label)}&ttl=120`, {

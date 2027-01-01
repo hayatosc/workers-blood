@@ -27,7 +27,11 @@ For example, `PUT /namespace/tagged?label=drinks` with body `tea` returns `204`.
 ]
 ```
 
-For keys containing spaces, non-ASCII characters or punctuation, encode each key separately. For example, `PUT /kv/tea+%20%E9%9B%AA` stores `tea+ 雪`. Read it with `GET /namespace?keys=tea%2B+%E9%9B%AA`. In a path, `+` is literal; in a query, `+` represents a space. Use `%2C` for a comma inside a bulk key. Invalid escapes return `400` without writing.
+Use `GET /namespace?keys=tagged,absent,tagged&type=text` to return `["tea",null,"tea"]` without reading metadata. For keys containing JSON, use `type=json`. A missing key and a stored JSON null both appear as `null` in this response. If any stored value is invalid JSON, the entire request returns `422`.
+
+All three modes accept up to 100 keys, counting duplicates. Supply `keys`, `type` and `cache_ttl` at most once each. Unknown bulk types return `400`. If the values returned by the binding exceed 25 MiB after expanding duplicates, the example returns `413`.
+
+For keys containing spaces, non-ASCII characters or punctuation, encode each key separately. For example, `PUT /kv/tea+%20%E9%9B%AA` stores `tea+ 雪`. Read it with `GET /namespace?keys=tea%2B+%E9%9B%AA`. In a path, `+` is literal and in a query, `+` represents a space. Use `%2C` for a comma inside a bulk key. Invalid escapes return `400` without writing.
 
 For an interactive server, the example's `bun run dev` script runs `cf dev` after building. This requires a [compatible development server](https://developers.cloudflare.com/workers/vite-plugin/existing-worker/) in the example project. The checkout includes `cf` and the Vitest plugin, not a standalone dev server.
 

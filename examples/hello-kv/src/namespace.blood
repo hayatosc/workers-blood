@@ -60,24 +60,25 @@ pub fn receive_email(move message: workers.host.IncomingEmail) -> workers.host.E
     message.accept()
 }
 
-pub fn handle_with_namespace(req: workers.Request) -> workers.Response needs { workers.Env, workers.Kv, workers.KvNamespace, workers.host.Host } {
+pub fn handle_with_namespace(req: workers.Request) -> workers.Response needs { workers.Env, workers.Kv, workers.KvNamespace, workers.KvBulk, workers.host.Host } {
     if req.path != "/namespace" && !req.path.starts_with("/namespace/") { return handle(req) }
     namespace_request(req) catch {
         workers.host.KvMetadataTooLarge { .. } => workers.Response.bad_request("KV metadata exceeds 1024 bytes"),
         workers.host.KvTooManyKeys { .. } => workers.Response.bad_request("KV bulk reads accept at most 100 keys"),
         workers.KvError.InvalidKey { reason } => workers.Response.bad_request(reason),
+        workers.DuplicateQueryParam { key } => workers.Response.bad_request("expected one $key"),
         std.Malformed { .. } => workers.Response.bad_request("invalid URL encoding in query"),
         workers.KvError.InvalidTtl { .. } => workers.Response.bad_request("expiration must be a Unix timestamp at least 60 seconds in the future"),
-        workers.KvError.ValueTooLarge { .. } => workers.Response.text(413u16, "KV value exceeds 25 MiB"),
+        workers.KvError.ValueTooLarge { .. } => workers.Response.text(413u16, if req.path == "/namespace" { "KV batch exceeds 25 MiB" } else { "KV value exceeds 25 MiB" }),
         workers.KvError.MalformedUtf8 => workers.Response.bad_request("not a text value"),
         workers.KvError.BindingNotFound { .. } => workers.Response.internal_error("KV binding not found"),
         workers.KvError.HostFailure { .. } => workers.Response.internal_error("KV operation failed"),
     }
 }
 
-fn namespace_request(req: workers.Request) -> workers.Response needs { workers.KvNamespace, workers.host.Host } fails { workers.KvError, workers.host.KvMetadataTooLarge, workers.host.KvTooManyKeys, std.Malformed } {
+fn namespace_request(req: workers.Request) -> workers.Response needs { workers.KvNamespace, workers.KvBulk, workers.host.Host } fails { workers.KvError, workers.host.KvMetadataTooLarge, workers.host.KvTooManyKeys, std.Malformed, workers.DuplicateQueryParam } {
     workers.KvNamespace.check_binding("KV")?
-    let cache_input = req.query_param_decoded("cache_ttl")? ?? "0"
+    let cache_input = req.query_param_unique("cache_ttl")? ?? "0"
     let cache_ttl = std.num.parse_u64(cache_input) catch {
         std.Malformed { .. } | std.Overflow { .. } => return workers.Response.bad_request("invalid cache TTL")
     }
@@ -87,14 +88,26 @@ fn namespace_request(req: workers.Request) -> workers.Response needs { workers.K
     let get = workers.KvGetOptions { cache_ttl }
     if req.path == "/namespace" {
         if req.method != .Get { return workers.Response.method_not_allowed() }
-        if req.query_param("keys") is .Some(raw) {
+        let kind = req.query_param_unique("type")?
+        if req.query_param_unique_raw("keys")? is .Some(raw) {
             let keys: Vec<workers.KvKey> = []
-            for part in raw.split(",") {
+            for part in raw.splitn(",", workers.host.KV_BULK_MAX_KEYS + 1u64) {
                 let name = ""
-                std.url.decode_component(part, mut name) catch {
-                    std.Malformed { .. } => return workers.Response.bad_request("invalid key")
-                }
+                std.url.decode_component(part, mut name)?
                 keys.push(workers.KvKey.parse(name)?)
+            }
+            if kind == .Some("text") {
+                return workers.Response.json(workers.status_ok(), workers.KvBulk.get_text("KV", keys, get)?)
+            }
+            if kind == .Some("json") {
+                let values = workers.kv_get_json_batch<std.json.Value>("KV", keys, get) catch {
+                    std.json.Bad { .. } => return workers.Response.text(422u16, "KV value is not valid JSON"),
+                    e => fail e,
+                }
+                return workers.Response.json(workers.status_ok(), values)
+            }
+            if kind.is_some() && kind != .Some("metadata") {
+                return workers.Response.bad_request("expected text, json or metadata")
             }
             let values = workers.host.kv_get_strings_with_metadata<LabelMetadata>("KV", keys, get)?
             return workers.Response.json(workers.status_ok(), values)
@@ -110,7 +123,7 @@ fn namespace_request(req: workers.Request) -> workers.Response needs { workers.K
             opts.limit = workers.KvListLimit.check(n)
             if opts.limit.is_none() { return workers.Response.bad_request("invalid limit") }
         }
-        if req.query_param_decoded("type")? == .Some("metadata") {
+        if kind == .Some("metadata") {
             let page = workers.host.kv_list_with_metadata<LabelMetadata>("KV", opts)?
             return workers.Response.json(workers.status_ok(), page)
         }

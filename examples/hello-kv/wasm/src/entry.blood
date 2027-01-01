@@ -28,7 +28,7 @@ fn inference(path: str, input: Prompt) -> workers.host.StreamingResponse needs {
     workers.host.StreamingResponse { head, body: .Some(stream) }
 }
 
-fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs { workers.Env, workers.Kv, workers.KvNamespace, workers.host.Host } {
+fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs { workers.Env, workers.Kv, workers.KvNamespace, workers.KvBulk, workers.host.Host } {
     if req.path.starts_with("/download/") {
         if req.method != .Get && req.method != .Head {
             workers.host.finish_fetch(move token, workers.Response.method_not_allowed())
