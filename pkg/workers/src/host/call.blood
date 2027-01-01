@@ -226,13 +226,16 @@ pub fn BodyStream.read_into(stream: BodyStream, mut out: [u8], timeout_ms: Fetch
     inline_size(rc, out.len)?
 }
 
-fn cancel_failed_chunk(cancel: () -> Result<(), CallError> from { cancel }) {
-    let _ = cancel()
+@derive(Copy, Eq)
+enum ChunkCleanup { Cancel, Discard }
+
+fn discard_failed_chunk(cleanup: |ChunkCleanup| -> Result<(), CallError> from { cleanup }) {
+    let _ = cleanup(.Discard)
 }
 
 fn consume_chunks(
     read: |mut [u8]| -> i32 from { read },
-    cancel: () -> Result<(), CallError> from { cancel },
+    cleanup: |ChunkCleanup| -> Result<(), CallError> from { cleanup },
     on_chunk: |[u8]| -> bool from { on_chunk } fails E,
 ) -> bool fails { CallError, E } {
     let buffer: [u8; 8192] = [0u8; 8192]
@@ -241,11 +244,11 @@ fn consume_chunks(
         let count = inline_size(rc, buffer.len())?
         if count == 0u64 { return true }
         let more = {
-            errdefer cancel_failed_chunk(cancel)
+            errdefer discard_failed_chunk(cleanup)
             on_chunk(buffer[0..count])?
         }
         if !more {
-            if cancel() is .Err(err) { fail err }
+            if cleanup(.Cancel) is .Err(err) { fail err }
             return false
         }
     }
@@ -258,7 +261,10 @@ pub fn BodyStream.read_chunks(
     let args = std.json.encode(stream)
     consume_chunks(
         { mut out => read_stream_into(args, mut out) },
-        { => try call_empty("stream.cancel", args) },
+        { action =>
+            let op = match action { .Cancel => "stream.cancel", .Discard => "stream.discard" }
+            try call_empty(op, args)
+        },
         on_chunk,
     )?
 }
@@ -431,7 +437,7 @@ pub fn BodyStream.collect(stream: BodyStream, limit: u64) -> Vec<u8> needs { Hos
         match op {
             .Read => Host.call("stream.read", args, [], mut out),
             .Take => Host.take_result(mut out),
-            .Cancel => Host.call("stream.cancel", args, [], mut out),
+            .Cancel => Host.call("stream.discard", args, [], mut out),
         }
     }?
 }

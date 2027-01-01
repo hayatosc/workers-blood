@@ -1559,6 +1559,7 @@ fn draw_chunk_plan(mut t: std.Tape) -> ChunkPlan {
 struct ChunkTrace {
     reads: u64
     cancels: u64
+    discards: u64
     count: u64
     outcome: Result<bool, CallError>
 }
@@ -1570,26 +1571,29 @@ fn expected_chunks(plan: ChunkPlan) -> ChunkTrace {
         count += 1u64
         bytes += chunk.len()
         if bytes > plan.source.limit {
-            let outcome: Result<bool, CallError> = if plan.callback_error { .Err(.BadWire) }
-                else if plan.cancel_error { .Err(.Failed) } else { .Ok(false) }
-            return ChunkTrace { reads: count, cancels: 1u64, count, outcome }
+            if plan.callback_error {
+                return ChunkTrace { reads: count, cancels: 0u64, discards: 1u64, count, outcome: .Err(.BadWire) }
+            }
+            let outcome: Result<bool, CallError> = if plan.cancel_error { .Err(.Failed) } else { .Ok(false) }
+            return ChunkTrace { reads: count, cancels: 1u64, discards: 0u64, count, outcome }
         }
     }
     let outcome: Result<bool, CallError> = match expected_empty_reply(plan.source.terminal) {
         .Some(err) => .Err(err),
         .None => .Ok(true),
     }
-    ChunkTrace { reads: count + 1u64, cancels: 0u64, count, outcome }
+    ChunkTrace { reads: count + 1u64, cancels: 0u64, discards: 0u64, count, outcome }
 }
 
 @derive(Copy, Eq)
-enum ChunkFault { None, ShortRead, IgnoreStop, LoseCancel, MaskError }
+enum ChunkFault { None, ShortRead, IgnoreStop, LoseCancel, MaskError, WaitOnError, DiscardOnStop }
 
 @budget(max_heap_allocs: 0)
 fn run_chunks(plan: ChunkPlan, fault: ChunkFault = .None) -> ChunkTrace {
     let reads = 0u64
     let count = 0u64
     let cancels = 0u64
+    let discards = 0u64
     let bytes = 0u64
     let outcome = try consume_chunks({ mut out =>
         let index = reads
@@ -1598,8 +1602,13 @@ fn run_chunks(plan: ChunkPlan, fault: ChunkFault = .None) -> ChunkTrace {
         let chunk = plan.source.chunks[index]
         for i in 0u64..chunk.len() { out[i] = chunk[i] }
         chunk.len().to_i32() - (if fault == .ShortRead { 1 } else { 0 })
-    }, { =>
-        if fault != .LoseCancel { cancels += 1u64 }
+    }, { action =>
+        if fault == .LoseCancel { return .Ok(()) }
+        if fault == .DiscardOnStop || (action == .Discard && fault != .WaitOnError) {
+            discards += 1u64
+            return .Ok(())
+        }
+        cancels += 1u64
         if plan.cancel_error { return .Err(.Failed) }
         .Ok(())
     }, { data =>
@@ -1610,7 +1619,7 @@ fn run_chunks(plan: ChunkPlan, fault: ChunkFault = .None) -> ChunkTrace {
         if plan.callback_error && fault != .MaskError { fail CallError.BadWire }
         false
     })
-    ChunkTrace { reads, cancels, count, outcome }
+    ChunkTrace { reads, cancels, discards, count, outcome }
 }
 
 test "chunk callbacks deliver the exact bytes once and cancel only on early exit" (seed: u64) {
@@ -1624,6 +1633,7 @@ test "chunk callback checks detect short reads, extra pulls, missing cancellatio
     let faults: Vec<(str, ChunkFault)> = [
         ("short_read", .ShortRead), ("ignore_stop", .IgnoreStop),
         ("lose_cancel", .LoseCancel), ("mask_error", .MaskError),
+        ("wait_on_error", .WaitOnError), ("discard_on_stop", .DiscardOnStop),
     ]
     for (name, fault) in faults {
         let verdict = verify.check_compare<ChunkPlan, ChunkTrace>(

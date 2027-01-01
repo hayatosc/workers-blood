@@ -1909,6 +1909,33 @@ describe('Worker host calls on workerd', () => {
     expect(await response.text()).toBe(text)
   })
 
+  it.each([
+    { path: '/revisions', input: 'x'.repeat(65_537), status: 413 },
+    { path: '/event-log', input: '!', status: 400 },
+    { path: '/event-log', input: 'false\n', status: 422 },
+  ])(
+    'returns $status from $path while input cleanup is still pending',
+    async ({ path, input, status }) => {
+      const cleanup = Promise.withResolvers<void>()
+      const cancel = vi.fn<() => Promise<void>>(() => cleanup.promise)
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(input))
+        },
+        cancel,
+      })
+      try {
+        const request = new Request('https://app' + path, { method: 'POST', body })
+        const response = await worker.fetch(request, {})
+        expect(response.status).toBe(status)
+        expect(cancel).toHaveBeenCalledOnce()
+        expect(body.locked).toBe(false)
+      } finally {
+        cleanup.resolve()
+      }
+    },
+  )
+
   describe('JSON event log', () => {
     const row = '{"name":"茶🍵","sequence":18446744073709551615}'
     const prefix = new TextEncoder().encode(row + '\n')
