@@ -6,7 +6,7 @@ import { createServer, type Server, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createSecureContext, createServer as tlsServer, TLSSocket } from 'node:tls'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest'
 import { bridgeBloodPath, extractEmbeddedJs, repoRoot } from '../scripts/gen-bridge.ts'
 
 const servers: Server[] = []
@@ -105,7 +105,7 @@ beforeAll(async () => {
     join(dir, 'entry.mjs'),
     `${bridge}\nimport app from './app.wasm'; export default createWorker(app);`,
   )
-  copyFileSync(join(repoRoot, 'tests/workerd/http/app.wasm'), join(dir, 'app.wasm'))
+  copyFileSync(inject('wasm')['http-host'], join(dir, 'app.wasm'))
   writeFileSync(
     join(dir, 'network.capnp'),
     `using Workerd = import "/workerd/workerd.capnp";

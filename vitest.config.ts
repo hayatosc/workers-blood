@@ -1,9 +1,23 @@
 import { cloudflareTest } from '@cloudflare/vitest-plugin'
 import { defineConfig } from 'vitest/config'
 
+const globalSetup = './tests/workerd/build.ts'
+const bridgeTests = 'js/bridge.test.ts'
+const networkTests = 'js/network.test.ts'
+const examples = ['hello-kv', 'http-api', 'd1-todos', 'queue-fetch', 'r2-objects']
+
 export default defineConfig({
   test: {
     projects: [
+      {
+        test: {
+          name: 'js',
+          include: ['js/**/*.test.ts'],
+          exclude: [bridgeTests, networkTests],
+        },
+      },
+      { test: { name: 'js-bridge', globalSetup, include: [bridgeTests] } },
+      { test: { name: 'js-network', globalSetup, include: [networkTests] } },
       {
         plugins: [
           cloudflareTest({
@@ -17,39 +31,8 @@ export default defineConfig({
         ],
         test: {
           name: 'workerd',
-          globalSetup: './tests/workerd/build.ts',
+          globalSetup,
           include: ['tests/workerd/*.test.ts'],
-        },
-      },
-      {
-        test: {
-          name: 'js',
-          globalSetup: './tests/workerd/build.ts',
-          include: ['js/**/*.test.ts'],
-        },
-      },
-      {
-        plugins: [
-          cloudflareTest({
-            remoteBindings: false,
-            config: './examples/hello-kv/cloudflare.config.ts',
-          }),
-        ],
-        test: {
-          name: 'hello-kv',
-          include: ['examples/hello-kv/worker.test.ts', 'tests/integration/hello-kv.test.ts'],
-        },
-      },
-      {
-        plugins: [
-          cloudflareTest({
-            remoteBindings: false,
-            config: './examples/http-api/cloudflare.config.ts',
-          }),
-        ],
-        test: {
-          name: 'http-api',
-          include: ['examples/http-api/worker.test.ts', 'tests/integration/http-api.test.ts'],
         },
       },
       {
@@ -66,46 +49,23 @@ export default defineConfig({
         ],
         test: {
           name: 'http-host',
-          globalSetup: './tests/workerd/build.ts',
+          globalSetup,
           include: ['tests/workerd/http/*.test.ts'],
         },
       },
-      {
+      ...examples.map((name) => ({
         plugins: [
           cloudflareTest({
             remoteBindings: false,
-            config: './examples/d1-todos/cloudflare.config.ts',
+            config: `./examples/${name}/cloudflare.config.ts`,
           }),
         ],
         test: {
-          name: 'd1-todos',
-          include: ['examples/d1-todos/worker.test.ts', 'tests/integration/d1-todos.test.ts'],
+          name,
+          globalSetup,
+          include: [`examples/${name}/worker.test.ts`, `tests/integration/${name}.test.ts`],
         },
-      },
-      {
-        plugins: [
-          cloudflareTest({
-            remoteBindings: false,
-            config: './examples/queue-fetch/cloudflare.config.ts',
-          }),
-        ],
-        test: {
-          name: 'queue-fetch',
-          include: ['examples/queue-fetch/worker.test.ts', 'tests/integration/queue-fetch.test.ts'],
-        },
-      },
-      {
-        plugins: [
-          cloudflareTest({
-            remoteBindings: false,
-            config: './examples/r2-objects/cloudflare.config.ts',
-          }),
-        ],
-        test: {
-          name: 'r2-objects',
-          include: ['examples/r2-objects/worker.test.ts', 'tests/integration/r2-objects.test.ts'],
-        },
-      },
+      })),
     ],
   },
 })

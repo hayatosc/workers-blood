@@ -1,5 +1,12 @@
 import { execFileSync } from 'node:child_process'
+import { resolve } from 'node:path'
 import type { TestProject } from 'vitest/node'
+
+declare module 'vitest' {
+  interface ProvidedContext {
+    wasm: Record<string, string>
+  }
+}
 
 function build(entry: string, output: string) {
   execFileSync(
@@ -7,13 +14,26 @@ function build(entry: string, output: string) {
     ['build', entry, '--target', 'wasm32-unknown-unknown', '--emit', 'cdylib', '-o', output],
     { stdio: 'inherit' },
   )
+  return resolve(output)
 }
 
-export default function setup(project: TestProject) {
-  if (project.name === 'workerd' || project.name === 'js') {
-    build('workerd_test.wb_handle_fetch', 'tests/workerd/app.wasm')
-  }
-  if (project.name === 'http-host' || project.name === 'js') {
-    build('http_fixture.wasm.wb_handle_stream', 'tests/workerd/http/app.wasm')
-  }
+function buildFixture(target: string) {
+  if (target === 'workerd') return build('workerd_test.wb_handle_fetch', 'tests/workerd/app.wasm')
+  if (target === 'http-host')
+    return build('http_fixture.wasm.wb_handle_stream', 'tests/workerd/http/app.wasm')
+  const dir = resolve('examples', target)
+  execFileSync('bun', ['run', 'build'], { cwd: dir, stdio: 'inherit' })
+  return resolve(dir, 'dist/app.wasm')
+}
+
+function targets(name: string) {
+  if (name === 'js-bridge') return ['hello-kv', 'http-host', 'workerd']
+  if (name === 'js-network') return ['http-host']
+  return [name]
+}
+
+export default function setup({ name, vitest }: TestProject) {
+  const wasm = { ...vitest.getProvidedContext().wasm }
+  for (const target of targets(name)) wasm[target] ??= buildFixture(target)
+  vitest.provide('wasm', wasm)
 }

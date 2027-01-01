@@ -36,8 +36,5 @@ jobs:
       - name: Run hk checks (bun fmt/lint/check, no-lint-disable, arbitre, blood)
         run: hk check --all
 
-      - name: Build Wasm examples
-        run: bun run build:examples
-
-      - name: Run Vitest (JS unit + Cloudflare workerd)
+      - name: Build Wasm examples and run Vitest (JS unit + Cloudflare workerd)
         run: bun run test

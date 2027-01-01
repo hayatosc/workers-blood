@@ -10,7 +10,7 @@
 - `js/`: Zero-dependency ESM JSPI bridge. `worker.ts` dispatches Wasm exports and host operations, `invocation.ts` owns per-invocation handles, and binding-specific modules implement the calls. Tests live next to the modules.
 - `examples/`: Five examples (`hello-kv`, `http-api`, `d1-todos`, `queue-fetch`, `r2-objects`), each with a Blood package, a `wasm/` cdylib entry and a `workerd` usage test.
 - `tests/integration/`: Regression tests for the applications exercise their public interfaces outside the examples.
-- `tests/workerd/`: Vitest builds dedicated Wasm Workers for buffered and streaming SDK integration tests. Keep test-only endpoints, binding doubles and edge cases out of the examples.
+- `tests/workerd/`: Vitest builds the examples and dedicated Wasm Workers needed by the selected tests. Keep test-only endpoints, binding doubles and edge cases out of the examples.
 
 ## Tooling & Environment
 
@@ -47,7 +47,6 @@ blood test
 bun fmt --check
 bun lint --max-warnings=0
 bun check
-bun run build:examples
 bun run test
 arbitre
 hk check --all

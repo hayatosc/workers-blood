@@ -1,12 +1,10 @@
 import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, inject, it, vi } from 'vitest'
 import {
   bridgeBloodPath,
   bundleBridgeJs,
   extractEmbeddedJs,
   renderBridgeBlood,
-  repoRoot,
 } from '../scripts/gen-bridge.ts'
 import type {
   createDurableObjectAlarm,
@@ -50,10 +48,11 @@ function isBridgeModule(value: unknown): value is BridgeModule {
   )
 }
 
+const wasm = inject('wasm')
 const wasmPaths = {
-  hello: 'examples/hello-kv/dist/app.wasm',
-  http: 'tests/workerd/http/app.wasm',
-  durable: 'tests/workerd/app.wasm',
+  hello: wasm['hello-kv'],
+  http: wasm['http-host'],
+  durable: wasm.workerd,
 }
 
 async function loadBridge(handler: keyof typeof wasmPaths = 'hello') {
@@ -65,7 +64,7 @@ async function loadBridge(handler: keyof typeof wasmPaths = 'hello') {
     throw new Error('Missing bridge export')
   }
 
-  const wasmBytes = readFileSync(resolve(repoRoot, wasmPaths[handler]))
+  const wasmBytes = readFileSync(wasmPaths[handler])
   const wasmMod = await WebAssembly.compile(wasmBytes)
   return { loaded, wasmMod }
 }
