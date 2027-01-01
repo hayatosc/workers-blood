@@ -93,8 +93,9 @@ export async function runFetchCall(
       if (
         typeof key !== 'string' ||
         typeof delta !== 'number' ||
-        !Number.isSafeInteger(delta) ||
-        delta < 1
+        !Number.isInteger(delta) ||
+        delta < 1 ||
+        delta > 0xffffffff
       )
         throw new TypeError('Invalid rate limit arguments')
       const result = await limiter.limit({ key, delta })

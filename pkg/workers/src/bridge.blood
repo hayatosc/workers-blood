@@ -1188,7 +1188,7 @@ async function runFetchCall(op, args, body, ctx) {
       const { key, delta } = args;
       if (!isRateLimiter(limiter))
         throw new TypeError("Invalid rate limiter");
-      if (typeof key !== "string" || typeof delta !== "number" || !Number.isSafeInteger(delta) || delta < 1)
+      if (typeof key !== "string" || typeof delta !== "number" || !Number.isInteger(delta) || delta < 1 || delta > 4294967295)
         throw new TypeError("Invalid rate limit arguments");
       const result = await limiter.limit({ key, delta });
       if (!isRecord(result) || typeof result.success !== "boolean")
