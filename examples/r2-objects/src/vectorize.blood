@@ -6,7 +6,8 @@ struct VectorLabel {
 }
 
 fn vector_request(req: workers.Request) -> workers.Response needs { workers.host.Host } {
-    if req.method != .Post { return workers.Response.method_not_allowed() }
+    let method: workers.Method = if req.path == "/vectors/describe" { .Get } else { .Post }
+    if req.method != method { return workers.Response.method_not_allowed() }
     vector_operation(req) catch {
         workers.host.CallError.MissingBinding => workers.Response.internal_error("missing INDEX binding"),
         workers.host.CallError.Failed | workers.host.CallError.BadWire | workers.host.CallError.Timeout => workers.Response.internal_error("Vectorize operation failed"),
@@ -17,6 +18,7 @@ fn vector_request(req: workers.Request) -> workers.Response needs { workers.host
 
 fn vector_operation(req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError, workers.host.VectorizeInvalid, std.json.Bad, std.Malformed } {
     let ok = workers.status_ok()
+    if req.path == "/vectors/describe" { return workers.Response.json(ok, workers.host.vectorize_describe("INDEX")?) }
     let query = workers.host.VectorizeQuery<VectorLabel> {
         top_k: 5, return_values: true, return_metadata: .All,
         r#namespace: req.query_param("namespace"),

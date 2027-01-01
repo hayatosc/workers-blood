@@ -750,6 +750,44 @@ it('aborts a failed multipart completion and reports the original failure', asyn
   expect(abort).toHaveBeenCalledOnce()
 })
 
+it('reads Vectorize index progress through Blood without sending a vector', async () => {
+  const path = 'https://app/vectors/describe'
+  const describeIndex = vi
+    .fn<() => Promise<unknown>>()
+    .mockResolvedValueOnce({ dimensions: 768, vectorCount: 0 })
+    .mockResolvedValueOnce({
+      dimensions: 768,
+      vectorCount: 83,
+      metric: 'cosine',
+      processedUpToDatetime: '2024-07-22T18:25:44.442097Z',
+      processedUpToMutation: '0000aaaa-11bb-22cc-33dd-444444eeeeee',
+    })
+    .mockResolvedValueOnce({ dimensions: 1537, vectorCount: 2 })
+    .mockRejectedValueOnce(new Error('index unavailable'))
+  const bindings = { INDEX: { describe: describeIndex } }
+  const get = () => worker.fetch(new Request(path), bindings)
+  expect((await worker.fetch(new Request(path, { method: 'POST' }), bindings)).status).toBe(405)
+  expect(await (await worker.fetch(new Request(path), {})).text()).toBe('missing INDEX binding')
+  expect(describeIndex).not.toHaveBeenCalled()
+  expect(await (await get()).json()).toEqual({
+    dimensions: 768,
+    vector_count: 0,
+    metric: null,
+    processed_up_to_datetime: null,
+    processed_up_to_mutation: null,
+  })
+  expect(await (await get()).json()).toEqual({
+    dimensions: 768,
+    vector_count: 83,
+    metric: 'cosine',
+    processed_up_to_datetime: '2024-07-22T18:25:44.442097Z',
+    processed_up_to_mutation: '0000aaaa-11bb-22cc-33dd-444444eeeeee',
+  })
+  expect((await get()).status).toBe(500)
+  expect((await get()).status).toBe(500)
+  expect(describeIndex).toHaveBeenCalledTimes(4)
+})
+
 it('round-trips Vectorize V2 through Wasm with an invocation-local binding', async () => {
   const vector = {
     id: 'a',
