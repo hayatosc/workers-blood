@@ -1,0 +1,8 @@
+namespace my_worker.entrypoint
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        std.sys.write_text("build/worker.mjs", workers.worker_js("./app.wasm"))?
+    }
+    0
+}

@@ -1,0 +1,5 @@
+.blood/
+.cloudflare/
+.wrangler/
+build/
+node_modules/

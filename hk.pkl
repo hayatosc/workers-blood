@@ -9,7 +9,7 @@ steps {
     exclude = List("examples/**/dist/**", "mise.toml", "skills/**", "README.md", "AGENTS.md")
   }
   ["bun-lint"] = (Builtins.bun_lint) {
-    check = "bun lint --max-warnings=0 {{files}}"
+    check = "bun lint --max-warnings=0 --no-warn-ignored {{files}}"
   }
   ["bun-check"] = Builtins.bun_check
   ["no-lint-disable"] {

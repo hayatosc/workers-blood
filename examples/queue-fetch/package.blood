@@ -2,7 +2,6 @@
 /// `Queue` producer, and linear `QueueMessage` consumer.
 Package {
     name: "queue_fetch"
-    src: "src"
     caps: []
     deps: [
         Dep { name: "workers", allow_ffi: true, caps: [] }

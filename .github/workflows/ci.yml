@@ -38,3 +38,13 @@ jobs:
 
       - name: Build Wasm examples and run Vitest (JS unit + Cloudflare workerd)
         run: bun run test
+
+      - name: Verify the worker template
+        run: |
+          cd "$RUNNER_TEMP"
+          sh "$GITHUB_WORKSPACE/create.sh" my-app
+          cd my-app
+          npm install --no-audit --no-fund --no-update-notifier
+          blood pkg lock
+          blood pkg fetch
+          npm run build

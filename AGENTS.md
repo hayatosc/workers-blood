@@ -1,44 +1,61 @@
 # AGENTS.md
 
-## Project Overview
+## Project overview
 
 `workers-blood` is a Cloudflare Workers SDK and standardized JSPI WebAssembly bridge for the Blood programming language (`wasm32-unknown-unknown`).
 
-- `pkg/workers` (`workers`): Core HTTP and binding services, including `KvNamespace`, `Cache`, `R2`, `DurableStorage`, `DurableBatch`, `DurableAlarm`, `Fetcher`, `ExecutionContext`, `Queue` and their native test layers. `pkg/workers/src/host` (`workers.host`) contains JSPI layers, structured `std.Log` output, streaming and event dispatch, Pages Functions, Email Workers, sockets, WebSockets, Durable Objects, service RPC, Workflows, Images, Media Transformations, Cloudflare Stream, Workers AI, AI Search, Vectorize, Basin Pipelines and Analytics.
-- `pkg/d1` (`workers.d1`): Opt-in `sql.Db` adapters sharing `WKD1`. D1 uses `Live` or `SessionLive` with atomic prepared batches and session bookmarks. SQLite-backed Durable Objects use `DurableLive` with synchronous transactions.
-- `pkg/http` (`workers.http`): Opt-in adapter for Blood's official `pkg/http` (`http.App`, `http.Call`, `@derive(http.Api)`, server-sent events and buffered HTTP/2 on Workers TCP sockets).
-- `js/`: Zero-dependency ESM JSPI bridge. `worker.ts` dispatches Wasm exports and host operations, `invocation.ts` owns per-invocation handles, and binding-specific modules implement the calls. Tests live next to the modules.
-- `examples/`: Five examples (`hello-kv`, `http-api`, `d1-todos`, `queue-fetch`, `r2-objects`), each with a Blood package, a `wasm/` cdylib entry and a `workerd` usage test.
-- `tests/integration/`: Regression tests for the applications exercise their public interfaces outside the examples.
-- `tests/workerd/`: Vitest builds the examples and dedicated Wasm Workers needed by the selected tests. Keep test-only endpoints, binding doubles and edge cases out of the examples.
+| Path | Ownership |
+| --- | --- |
+| `pkg/workers` (`workers`) | Core HTTP primitives, `KvNamespace`, `Cache`, `R2`, `DurableStorage`, `DurableBatch`, `DurableAlarm`, `Fetcher`, `ExecutionContext`, `Queue` and native memory layers. `src/host` (`workers.host`) owns JSPI host layers, structured `std.Log` output, event dispatch, streaming, Pages, Email Workers, sockets, WebSockets, Durable Objects, service RPC, Workflows, Images, Media Transformations, Cloudflare Stream, Workers AI, AI Search, Vectorize, Basin Pipelines and Analytics. |
+| `pkg/d1` (`workers.d1`) | Opt-in `sql.Db` adapters sharing `WKD1`. D1 uses `Live` or `SessionLive` with atomic prepared batches and session bookmarks; SQLite-backed Durable Objects use `DurableLive` with synchronous transactions. |
+| `pkg/http` (`workers.http`) | Opt-in adapter for Blood's official `http` package: `http.App`, `@derive(http.Api)`, server-sent events and buffered HTTP/2 on Workers TCP sockets. |
+| `js/` | Zero-dependency ESM JSPI bridge. `worker.ts` dispatches Wasm exports and host operations; `invocation.ts` owns per-invocation handles; binding-specific modules implement operations. Tests live beside modules. |
+| `examples/` | Five runnable applications (`hello-kv`, `http-api`, `d1-todos`, `queue-fetch`, `r2-objects`). Each keeps the application in flat root `.blood` files; the small `wasm/` cdylib entry stays separate so the root package remains native-testable. |
+| `tests/integration/` | Regression tests for example-facing behavior outside the examples. |
+| `tests/workerd/` | Vitest and dedicated Wasm Workers for bridge, binding and edge-case coverage. Keep test-only endpoints, binding doubles and edge cases here, not in examples. |
+| `_templates/cloudflare/worker-blood/` | Minimal consumer project template. Keep the root flat; `entrypoint/` stays separate only for Blood's linker and capability boundary. It leaves tool, SDK and JavaScript dependency versions floating so the copy can use current releases. |
+| `create.sh` | POSIX project creation script. It only copies the template and stamps `compatibilityDate`. When run outside a checkout it downloads the template from `main`; when run in a checkout it uses the adjacent template so changes can be verified before merge. |
 
-## Tooling & Environment
+## Toolchain
 
-- This project uses `mise` for tools, agent skills, and setup (`mise trust && mise bootstrap`); run `mise doctor` before adding a version manager, an `.envrc`, or a Makefile target.
-- `mise.toml` pins the JSPI-capable Node.js runtime used by the embedded bridge test. Local `mise bootstrap` updates the Blood toolchain and the upstream `blood` skill. CI uses the locked versions. Keep `workspace.blood` and `package.lock` aligned with the compiler in `mise.lock`. The repository's own SDK guide is `skills/workers-blood/SKILL.md`.
-- Use **Bun** (`bun run ...`, `bunx cf ...`) and **Cloudflare `cf` CLI** (`cloudflare.config.ts`); do not use `npm`/`npx` or `wrangler`.
+- Use `mise` for tools, skills and setup: `mise trust && mise bootstrap`. Run `mise doctor` before adding another version manager, an `.envrc` or a Makefile target.
+- `mise.toml` pins the JSPI-capable Node.js runtime. Local `mise bootstrap` updates the Blood toolchain and upstream `blood` skill; CI uses the locked tool versions. Keep `workspace.blood`, `package.lock` and the compiler in `mise.lock` aligned.
+- Use Bun (`bun run ...`, `bunx cf ...`) and the Cloudflare `cf` CLI (`cloudflare.config.ts`). Do not use npm or npx, and do not invoke wrangler directly; `cf` may use its installed dev-server delegate internally.
+- After changing `js/*.ts`, run `bun run gen:bridge`. Never edit `pkg/workers/src/bridge.blood` manually.
 
-## Architectural Invariants
+## Architectural invariants
 
-- Keep `pkg/workers` at `caps: []` with zero external runtime dependencies and `ffi: Ffi { symbols: ["wb_*"] }`. Restrict `common: Link { ld_flags: ["--allow-undefined"] }` to Wasm entry manifests in `examples/*/wasm/`, `tests/workerd/wasm/` and `tests/workerd/http/wasm/`. This flag breaks native `blood test` in library packages.
-- Keep no root `package.blood` alongside `workspace.blood` so workspace `grants` do not conflict with a root capability ceiling.
-- Keep binary wire protocols (`WKB1`, `WKD1`, `WKQ1`, `WKR1`) in sync between Blood and `js/*.ts`, enforced by the constant-sync tests in `js/*.test.ts`.
-- Keep `pkg/workers/src/bridge.blood` (generated by `bun run gen:bridge` from `js/worker.ts`) in sync with `js/*.ts`; enforced by `js/bridge.test.ts` and `hk.pkl`'s `bridge-sync` step. Do not add a `main()` to `pkg/workers` (which would leak capability requirements to consumers).
-- Preserve linear types (`ResponseToken`, `QueueMessage<T>`, `R2Multipart`, `IncomingEmail`), refinement types (`StatusCode`, `KvTtl`, `QueueDelay`), validated keys (`KvKey`, `R2Key`), and `std.SecureMap` header storage.
-- Do not duplicate Blood standard library types or bypass `pkg/verify` checks (`verify.property`, `verify.compare`, `verify.Model`, `Spec.conform`, `verify.breaks`).
-- Do not add inline lint/type/format suppression comments (`eslint-disable`, `oxlint-disable`, `biome-ignore`, `@ts-ignore`, `@ts-expect-error`, `@ts-nocheck`, `prettier-ignore`); `bunfig.toml` disables inline configs (`inlineConfig = false`) and `hk.pkl`'s `no-lint-disable` step rejects them.
+- Keep `pkg/workers` at `caps: []` with zero external runtime dependencies and `ffi: Ffi { symbols: ["wb_*"] }`.
+- Restrict `common: Link { ld_flags: ["--allow-undefined"] }` to Wasm entry manifests in `examples/*/wasm/`, `tests/workerd/wasm/`, `tests/workerd/http/wasm/` and `_templates/cloudflare/worker-blood/package.blood`; it breaks native `blood test` in library packages.
+- Keep no root `package.blood` beside `workspace.blood`; workspace grants must not conflict with a root capability ceiling.
+- Do not add a `main()` to `pkg/workers`; that would leak capability requirements to consumers.
+- Keep binary wire protocols (`WKB1`, `WKD1`, `WKQ1`, `WKR1`) synchronized between Blood and `js/*.ts`. The constant-sync tests in `js/*.test.ts` enforce this.
+- Keep generated `pkg/workers/src/bridge.blood` synchronized with `js/*.ts`. `js/bridge.test.ts` and `hk.pkl`'s `bridge-sync` step enforce this.
+- Preserve linear types (`ResponseToken`, `ResponseWriter`, `QueueMessage<T>`, `R2Multipart`, `IncomingEmail`, `WebSocketClient`, `WorkflowSubscription`), refinement types (`StatusCode`, `KvTtl`, `QueueDelay`), validated keys (`KvKey`, `R2Key`) and `std.SecureMap` header storage.
+- Do not duplicate Blood standard-library types or bypass `pkg/verify` checks (`verify.property`, `verify.compare`, `verify.Model`, `Spec.conform`, `verify.breaks`).
+- Do not add inline lint, type or format suppression comments (`eslint-disable`, `oxlint-disable`, `biome-ignore`, `@ts-ignore`, `@ts-expect-error`, `@ts-nocheck`, `prettier-ignore`). `bunfig.toml` disables inline configs and `hk.pkl`'s `no-lint-disable` step rejects them.
 
-## Documentation maintenance
+## Working rules
 
-Update the relevant English documentation in the same change as a user-visible implementation change. Check the public Blood signatures, `js/worker.ts` dispatch, example configs and tests before describing behavior.
+- Treat public Blood signatures, `js/worker.ts`, example configs and tests as the source of truth. Read them before changing behavior or documentation.
+- Keep examples realistic and small. Move regression-only surfaces into `tests/integration/` or `tests/workerd/`.
+- Model invocation-local resources honestly. Do not persist JavaScript handles across events; persist bookmarks, IDs or plain data instead.
+- Fix root causes rather than weakening validation, adding suppression comments or special-casing tests.
+- Update the relevant English documentation in the same change as a user-visible implementation change. Check changed commands and links. Keep test counts, commit hashes and other run-specific results out of documentation.
 
-- `README.md`: library purpose, installation, minimal Worker and integration requirements.
-- `skills/workers-blood/SKILL.md`: API selection, required effects and exports, limits, ownership and failure behavior. Link to runnable examples rather than copying entire handlers.
-- `AGENTS.md`: package boundaries, tooling, invariants and verification steps when those change.
+## Documentation map
 
-Check changed commands and links. Keep test counts, commit hashes and other run-specific results out of the guides.
+| File | Maintain when |
+| --- | --- |
+| `README.md` | Library positioning, installation, quick start, feature coverage, examples or architecture change. |
+| `skills/workers-blood/SKILL.md` | Package selection, entrypoint shape or host-boundary rules change. Keep it concise; do not duplicate API behavior that source, examples or tests already express. |
+| `AGENTS.md` | Package boundaries, tooling, invariants, documentation ownership or verification steps change. |
+
+Link to runnable examples instead of copying complete handlers into prose.
 
 ## Verification
+
+Use targeted checks while iterating, then run the full gate before finishing a code change:
 
 ```sh
 blood check
@@ -51,3 +68,5 @@ bun run test
 arbitre
 hk check --all
 ```
+
+`hk check --all` is the canonical final gate for implementation changes. Build examples before Vitest when a test loads compiled Wasm. For documentation-only changes, review links and commands instead of re-running unrelated runtime tests. After changing `_templates/cloudflare/worker-blood` or `create.sh`, create a project outside this repository with `sh "$PWD/create.sh"`, install its npm and Blood dependencies, and verify `npm run build`; run `npm start` when entrypoint or Cloudflare configuration changes.
