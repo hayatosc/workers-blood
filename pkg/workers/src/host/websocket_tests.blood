@@ -87,6 +87,281 @@ test "WebSocketSession.Memory counts empty messages toward the backlog" {
     assert receive_message(mut session, 0u32) == .Err(.Failed)
 }
 
+@derive(Copy, Eq, Hash, Show)
+enum InboxEnd { Open, Close, Error, Drained }
+
+@derive(Copy, Eq, Hash, Show)
+struct InboxState {
+    count: u64 = 0u64
+    first_binary: bool = false
+    end: InboxEnd = .Open
+}
+
+@derive(Copy, Eq, Show)
+enum InboxAction { Feed(bool), Close, Error, Send, Read(bool) }
+
+@derive(Copy)
+struct InboxModel {
+    stalled: bool = false
+}
+
+impl verify.Model<InboxState, InboxAction> for InboxModel {
+    fn init(_model: InboxModel, mut out: Vec<InboxState>) {
+        out.push(InboxState {})
+    }
+
+    fn actions(_model: InboxModel, state: InboxState, mut out: Vec<InboxAction>) {
+        out.push(.Feed(state.first_binary != (state.count % 2u64 == 1u64)))
+        if state.count == 0u64 { out.push(.Feed(true)) }
+        out.push(.Close)
+        out.push(.Error)
+        out.push(.Send)
+        out.push(.Read(false))
+        out.push(.Read(true))
+    }
+
+    fn step(model: InboxModel, state: InboxState, action: InboxAction) -> Option<InboxState> {
+        let next = state
+        match action {
+            .Feed(binary) if state.end == .Open => {
+                if state.count == 128u64 { next.end = .Error }
+                else {
+                    if state.count == 0u64 { next.first_binary = binary }
+                    next.count += 1u64
+                }
+            }
+            .Close if state.end == .Open => next.end = .Close,
+            .Error if state.end == .Open => next.end = .Error,
+            .Read(_) if state.count > 0u64 => {
+                next.count -= 1u64
+                next.first_binary = next.count > 0u64 && !state.first_binary
+            }
+            .Read(_) if state.end != .Open && !model.stalled => next.end = .Drained,
+            _ => (),
+        }
+        .Some(next)
+    }
+
+    fn check(_model: InboxModel, state: InboxState, mut broken: Vec<verify.FailureId>) {
+        if state.count > 128u64 || (state.count == 0u64 && state.first_binary) {
+            broken.push(verify.FailureId.invariant("bounded_inbox", .Custom("bounded_inbox")))
+        }
+        if state.end == .Drained && state.count != 0u64 {
+            broken.push(verify.FailureId.invariant("drained_inbox", .Custom("drained_inbox")))
+        }
+    }
+}
+
+impl verify.Named<InboxAction> for InboxModel {
+    fn action_name(_model: InboxModel, action: InboxAction) -> str { std.text.show(action) }
+}
+
+@derive(Copy, Eq, Show)
+enum InboxPredicate { Ending, Drained }
+
+@derive(Copy, Eq, Show)
+enum InboxLaw { Read }
+
+impl verify.Temporal<InboxState, InboxAction, InboxPredicate, InboxLaw> for InboxModel {
+    fn holds(_model: InboxModel, predicate: InboxPredicate, state: InboxState) -> bool {
+        match predicate {
+            .Ending => state.end == .Close || state.end == .Error,
+            .Drained => state.end == .Drained,
+        }
+    }
+
+    fn law(_model: InboxModel, action: InboxAction) -> Option<InboxLaw> {
+        if action is .Read(_) { .Some(.Read) } else { .None }
+    }
+
+    fn properties(_model: InboxModel, mut props: Vec<verify.Property<InboxPredicate>>, mut fair: Vec<verify.Fairness<InboxLaw>>) {
+        props.push(.LeadsTo { trigger: .Ending, response: .Drained })
+        fair.push(.Weak { law: .Read })
+    }
+}
+
+fn inbox_data(binary: bool) -> WebSocketEvent {
+    if binary { .Binary { data: [0, 255] } } else { .Text { text: "茶" } }
+}
+
+fn inbox_close() -> WebSocketEvent {
+    .Close { info: WebSocketClose { code: 4001u16, reason: "done", was_clean: true } }
+}
+
+@derive(Eq)
+enum InboxReply {
+    Feed(bool)
+    Sent(Result<(), CallError>)
+    Read(Result<WebSocketEvent, CallError>)
+}
+
+fn expected_inbox_reply(state: InboxState, action: InboxAction) -> InboxReply {
+    match action {
+        .Feed(_) => .Feed(state.end == .Open && state.count < 128u64),
+        .Close | .Error => .Feed(state.end == .Open),
+        .Send => .Sent(if state.end == .Open { .Ok(()) } else { .Err(.Failed) }),
+        .Read(_) if state.count > 0u64 => .Read(.Ok(inbox_data(state.first_binary))),
+        .Read(timed) => .Read(match state.end {
+            .Open => if timed { .Err(.Timeout) } else { .Err(.BadWire) },
+            .Error => .Ok(.Error),
+            .Close => .Ok(inbox_close()),
+            .Drained => .Err(.Failed),
+        }),
+    }
+}
+
+@derive(Copy, Eq)
+enum InboxFault { None, LosePending, ReplayEnd, EarlyOverflow, Reopen, SwapTimeout, Reverse, DropSend }
+
+struct InboxSut {
+    observed: InboxState = InboxState {}
+    reply: Option<(InboxReply, Vec<WebSocketOutput>)> = .None
+    fault: InboxFault = .None
+}
+
+impl verify.Snapshot<InboxState> for InboxSut {
+    fn save(sut: InboxSut) -> InboxState { sut.observed }
+
+    fn restore(mut sut: InboxSut, move snapshot: InboxState) {
+        sut.observed = snapshot
+        sut.reply = .None
+    }
+}
+
+fn restore_inbox(state: InboxState) -> MemWebSocketSession {
+    let session = MemWebSocketSession.new()
+    let binary = state.first_binary
+    for _i in 0..state.count {
+        session.inbox.push_back(inbox_data(binary))
+        session.bytes += if binary { 2u64 } else { 3u64 }
+        binary = !binary
+    }
+    match state.end {
+        .Close => session.inbox.push_back(inbox_close()),
+        .Error => session.inbox.push_back(.Error),
+        _ => (),
+    }
+    session.ended = state.end != .Open
+    session
+}
+
+fn project_inbox(mut session: MemWebSocketSession) -> Option<InboxState> {
+    let state = InboxState {}
+    let bytes = 0u64
+    while session.inbox.pop_front() is .Some(frame) {
+        if state.end != .Open { return .None }
+        match frame {
+            .Close { .. } if frame == inbox_close() => state.end = .Close,
+            .Error => state.end = .Error,
+            _ => {
+                let binary = frame is .Binary { .. }
+                if state.count == 0u64 { state.first_binary = binary }
+                if frame != inbox_data(state.first_binary != (state.count % 2u64 == 1u64)) { return .None }
+                bytes += if binary { 2u64 } else { 3u64 }
+                state.count += 1u64
+            }
+        }
+    }
+    if bytes != session.bytes { return .None }
+    if session.ended && state.end == .Open { state.end = .Drained }
+    if !session.ended && state.end != .Open { return .None }
+    .Some(state)
+}
+
+fn apply_inbox_action(log: std.sync.Shared<std.sync.Mutex<MemWebSocketSession>>, action: InboxAction, fault: InboxFault) -> InboxReply needs { WebSocketSession } {
+    match action {
+        .Send => .Sent(try WebSocketSession.send_text("client")),
+        .Read(timed) => {
+            let wait: WebSocketWait = if timed && fault != .SwapTimeout { 1u32 } else { 0u32 }
+            let result = try WebSocketSession.receive(wait)
+            if fault == .ReplayEnd && result is .Ok(.Close { .. }) {
+                std.sync.Shared.with_mutex(log) { mut session => session.inbox.push_back(inbox_close()) }
+            }
+            .Read(result)
+        }
+        .Close | .Error | .Feed(_) => {
+            let accepted = std.sync.Shared.with_mutex(log) { mut session =>
+                if fault == .LosePending && action == .Close {
+                    session.inbox.clear()
+                    session.bytes = 0u64
+                }
+                match action {
+                    .Close => session.feed(inbox_close()),
+                    .Feed(binary) => {
+                        if fault == .EarlyOverflow && session.inbox.len() == 127u64 {
+                            let _ = session.feed(.Error)
+                            return false
+                        }
+                        session.feed(inbox_data(binary))
+                    }
+                    _ => session.feed(.Error),
+                }
+            }
+            .Feed(accepted)
+        }
+    }
+}
+
+impl verify.Sut<InboxState, InboxAction> for InboxSut {
+    fn reset(mut sut: InboxSut) {
+        sut.observed = InboxState {}
+        sut.reply = .None
+    }
+
+    fn apply(mut sut: InboxSut, action: InboxAction) fails { verify.Refused } {
+        let session = restore_inbox(sut.observed)
+        if sut.fault == .Reopen && sut.observed.end == .Drained { session.ended = false }
+        if sut.fault == .Reverse && action is .Read(_) && sut.observed.count == 2u64 && sut.observed.end == .Open {
+            if session.inbox.pop_back() is .Some(frame) { session.inbox.push_front(move frame) }
+        }
+        let log = std.sync.Shared.new_mutex<MemWebSocketSession>(move session)
+        defer std.sync.Shared.release_mutex(move log)
+        let reply = provide { WebSocketSession.Memory(log) } { apply_inbox_action(log, action, sut.fault) }
+        let (next, sent) = std.sync.Shared.with_mutex(log) { mut s => (project_inbox(mut s), s.drain()) }
+        let .Some(observed) = next else { fail verify.Refused {} }
+        sut.observed = observed
+        sut.reply = .Some((reply, if sut.fault == .DropSend { [] } else { sent }))
+    }
+
+    fn observe(sut: InboxSut) -> InboxState { sut.observed }
+}
+
+fn inbox_reply_matches(state: InboxState, action: InboxAction, sut: InboxSut) -> bool {
+    let sent: Vec<WebSocketOutput> = if action == .Send && state.end == .Open { [.Text("client")] } else { [] }
+    sut.reply == .Some((expected_inbox_reply(state, action), sent))
+}
+
+test "WebSocketSession.Memory refines alternating backlogs through the 128-message limit" {
+    let spec = verify.spec<InboxModel, InboxState, InboxAction>(InboxModel {})
+    let space = spec.explore(.{ name: "session_inbox", max_states: .Some(772u64), deadlock: true })
+    assert space.states_len() == 772u64
+    assert space.generated_edges() == 4636u64
+    spec.liveness(space, .{ name: "session_terminal_delivery" })
+    let sut = InboxSut {}
+    spec.refine_out(space, mut sut, .{ name: "inbox_memory" }, { state => state }, inbox_reply_matches)
+    let mutants: Vec<(str, InboxFault, verify.FailureKind)> = [
+        ("discard_queued_on_close", .LosePending, .ConformDrift),
+        ("duplicate_terminal", .ReplayEnd, .ConformDrift),
+        ("reject_last_message", .EarlyOverflow, .ConformDrift),
+        ("reopen_drained_inbox", .Reopen, .ConformDrift),
+        ("ignore_read_deadline", .SwapTimeout, .ConformOutput),
+        ("swap_queued_frames", .Reverse, .ConformDrift),
+        ("discard_successful_send", .DropSend, .ConformOutput),
+    ]
+    for (name, fault, kind) in mutants {
+        sut.fault = fault
+        let proof = spec.try_refine_out(space, mut sut, .{ name: name.clone() }, { state => state }, inbox_reply_matches)
+        verify.breaks(name, proof, kind: .Some(kind.clone())).assert_caught()
+    }
+}
+
+test "WebSocketSession liveness detects a terminal event left in the inbox forever" {
+    let spec = verify.spec<InboxModel, InboxState, InboxAction>(InboxModel { stalled: true })
+    let space = spec.explore(.{ name: "stalled_delivery", deadlock: true })
+    let proof = spec.try_liveness(space, .{ name: "missing_terminal" })
+    verify.breaks("never_deliver_terminal", proof, kind: .Some(.Liveness)).assert_caught()
+}
+
 test "WebSocket close codes exclude reserved wire values" {
     for i in 0..65536 {
         let allowed = match i {
