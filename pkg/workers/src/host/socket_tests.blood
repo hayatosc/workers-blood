@@ -34,32 +34,31 @@ fn draw_reader_plan(mut t: std.Tape) -> ReaderPlan {
     ReaderPlan { data, cuts: t.draw<u64>(), steps }
 }
 
+fn expected_frame(data: Vec<u8>, at: u64, action: ReaderAction) -> ReaderOutcome {
+    let end = at
+    match action {
+        .Exact(n) => {
+            if n > data.len() - at { return .Short(data.len() - at) }
+            end += n
+        },
+        .Until(delimiter, limit) => {
+            while end < data.len() {
+                end += 1u64
+                if data[end - 1u64] == delimiter { break }
+            }
+            if end - at > limit { return .Oversized(limit + 1u64) }
+        },
+    }
+    .Data(data.slice(at, end))
+}
+
 fn expected_reader(plan: ReaderPlan) -> Vec<ReaderOutcome> {
     let results: Vec<ReaderOutcome> = []
     let at = 0u64
     for action in plan.steps {
-        let end = at
-        match action {
-            .Exact(n) => {
-                if n > plan.data.len() - at {
-                    results.push(.Short(plan.data.len() - at))
-                    continue
-                }
-                end += n
-            },
-            .Until(delimiter, limit) => {
-                while end < plan.data.len() {
-                    end += 1u64
-                    if plan.data[end - 1u64] == delimiter { break }
-                }
-                if end - at > limit {
-                    results.push(.Oversized(limit + 1u64))
-                    continue
-                }
-            },
-        }
-        results.push(.Data(plan.data.slice(at, end)))
-        at = end
+        let result = expected_frame(plan.data, at, action)
+        if result is .Data(bytes) { at += bytes.len() }
+        results.push(move result)
     }
     results
 }
@@ -133,6 +132,155 @@ test "stream reader detects discarding bytes that belong to the next frame" {
         draw_reader_plan, { plan => run_reader(plan, .DiscardTail) }, expected_reader,
     )
     verify.breaks("discard_tail", lost, kind: .Some(.DiffDiverge)).assert_caught()
+}
+
+@derive(Copy, Eq, Hash, Show)
+struct ReaderPosition {
+    consumed: u64 = 0u64
+    pulls: u64 = 0u64
+}
+
+@derive(Copy, Eq, Show)
+struct TimedRead {
+    action: ReaderAction
+    budget: u64
+}
+
+fn reader_input() -> Vec<u8> { [1u8, 0, 2, 3] }
+
+fn predict_read(pos: ReaderPosition, step: TimedRead) -> (ReaderPosition, ReaderOutcome) {
+    let data = reader_input()
+    let result = expected_frame(data, pos.consumed, step.action)
+    let next = pos
+    let needed = match result {
+        .Short(_) => data.len() + 1u64,
+        .Oversized(size) => pos.consumed + size,
+        .Data(bytes) => {
+            next.consumed += bytes.len()
+            match step.action {
+                .Until(delimiter, _) if bytes.is_empty() || bytes[bytes.len() - 1u64] != delimiter => data.len() + 1u64,
+                _ => next.consumed,
+            }
+        },
+        .Failed(_) => pos.pulls,
+    }
+    next.pulls = std.num.max(pos.pulls, needed)
+    if next.pulls > pos.pulls + step.budget {
+        return (ReaderPosition { consumed: pos.consumed, pulls: pos.pulls + step.budget }, .Failed(.Timeout))
+    }
+    (next, result)
+}
+
+@derive(Copy)
+struct ReadModel {}
+
+impl verify.Model<ReaderPosition, TimedRead> for ReadModel {
+    fn init(_model: ReadModel, mut out: Vec<ReaderPosition>) { out.push(ReaderPosition {}) }
+
+    fn actions(_model: ReadModel, _pos: ReaderPosition, mut out: Vec<TimedRead>) {
+        for budget in 0u64..6u64 {
+            for n in 0u64..6u64 { out.push(TimedRead { action: .Exact(n), budget }) }
+            for limit in 0u64..5u64 {
+                out.push(TimedRead { action: .Until(0u8, limit), budget })
+                out.push(TimedRead { action: .Until(4u8, limit), budget })
+            }
+        }
+    }
+
+    fn step(_model: ReadModel, pos: ReaderPosition, step: TimedRead) -> Option<ReaderPosition> {
+        .Some(predict_read(pos, step).0)
+    }
+}
+
+impl verify.Named<TimedRead> for ReadModel {
+    fn action_name(_model: ReadModel, step: TimedRead) -> str { std.text.show(step) }
+}
+
+@derive(Eq)
+struct ReaderSnapshot {
+    pending: Vec<u8> = []
+    start: u64 = 0u64
+    ended: bool = false
+    pulls: u64 = 0u64
+}
+
+@derive(Copy, Eq)
+enum ReadFault { None, DropPartial, IgnoreTimeout, ForgetEof }
+
+struct ReaderSut {
+    reader: StreamReader
+    pulls: u64 = 0u64
+    outcome: ReaderOutcome = .Data([])
+    fault: ReadFault = .None
+}
+
+impl verify.Snapshot<ReaderSnapshot> for ReaderSut {
+    fn save(sut: ReaderSut) -> ReaderSnapshot {
+        ReaderSnapshot { pending: sut.reader.pending.clone(), start: sut.reader.start, ended: sut.reader.ended, pulls: sut.pulls }
+    }
+
+    fn restore(mut sut: ReaderSut, move snapshot: ReaderSnapshot) {
+        sut.reader.pending = move snapshot.pending
+        sut.reader.start = snapshot.start
+        sut.reader.ended = snapshot.ended
+        sut.pulls = snapshot.pulls
+        sut.outcome = .Data([])
+    }
+}
+
+impl verify.Sut<ReaderPosition, TimedRead> for ReaderSut {
+    fn reset(mut sut: ReaderSut) { sut.restore(ReaderSnapshot {}) }
+
+    fn apply(mut sut: ReaderSut, step: TimedRead) fails { verify.Refused } {
+        let data = reader_input()
+        let pulls = sut.pulls
+        let deadline = pulls + step.budget
+        let ignore = sut.fault == .IgnoreTimeout
+        sut.outcome = run_reader_step(mut sut.reader, step.action) { mut buffer, capacity =>
+            if pulls > data.len() || capacity == 0u64 { return .Err(.Failed) }
+            if !ignore && pulls == deadline { return .Err(.Timeout) }
+            if pulls < data.len() { buffer.push(data[pulls]) }
+            pulls += 1u64
+            .Ok(())
+        }
+        sut.pulls = pulls
+        if sut.fault == .DropPartial && sut.outcome == .Failed(.Timeout) {
+            sut.reader.pending.clear()
+            sut.reader.start = 0u64
+        }
+        if sut.fault == .ForgetEof { sut.reader.ended = false }
+    }
+
+    fn observe(sut: ReaderSut) -> ReaderPosition {
+        let bytes = std.num.min(sut.pulls, reader_input().len())
+        ReaderPosition { consumed: bytes - sut.reader.available(), pulls: sut.pulls }
+    }
+}
+
+fn read_matches(pos: ReaderPosition, step: TimedRead, sut: ReaderSut) -> bool {
+    let (next, reply) = predict_read(pos, step)
+    let data = reader_input()
+    sut.outcome == reply && sut.reader.ended == (next.pulls > data.len())
+        && sut.reader.pending.slice(sut.reader.start, sut.reader.pending.len()) == data.slice(next.consumed, std.num.min(next.pulls, data.len()))
+}
+
+test "stream reader refines every timeout and retry position including buffered EOF" {
+    let spec = verify.spec<ReadModel, ReaderPosition, TimedRead>(ReadModel {})
+    let space = spec.explore(.{ name: "reader", max_states: .Some(20u64), deadlock: true })
+    assert space.states_len() == 20u64
+    assert space.generated_edges() == 1920u64
+    let sut = ReaderSut { reader: BodyStream { id: 1u32 }.reader() }
+    spec.refine_out(space, mut sut, .{ name: "read_retries" }, { pos => pos }, read_matches)
+    let faults: Vec<(str, ReadFault, verify.FailureKind)> = [
+        ("drop_partial", .DropPartial, .ConformDrift),
+        ("ignore_timeout", .IgnoreTimeout, .ConformDrift),
+        ("forget_eof", .ForgetEof, .ConformOutput),
+    ]
+    for (name, fault, kind) in faults {
+        sut.fault = fault
+        let proof = spec.try_refine_out(space, mut sut, .{ name: name.clone() }, { pos => pos }, read_matches)
+        verify.breaks(name, proof, kind: .Some(kind.clone())).assert_caught()
+    }
 }
 
 @budget(max_heap_allocs: 0)
