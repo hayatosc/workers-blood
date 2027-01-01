@@ -214,6 +214,26 @@ describe('Pages Functions through Blood on workerd', () => {
     expect(await mismatch.text()).toContain('BadWire')
   })
 
+  it.each([null, undefined, '', 'ja-JP'])(
+    'keeps a nullable Pages field %o distinct from an invalid value',
+    async (locale) => {
+      const request = new Request('https://app/pages/tea/a/b')
+      const response = await onRequest({ ...context, request, data: { locale } })
+      expect(response.status).toBe(200)
+      expect(await response.json()).toMatchObject({ locale: locale ?? null })
+    },
+  )
+
+  it.each([NaN, Infinity, new Date(0), { toJSON: () => 'ja-JP' }])(
+    'rejects a Pages field %o that would turn into a valid locale',
+    async (locale) => {
+      const request = new Request('https://app/pages/tea/a/b')
+      const response = await onRequest({ ...context, request, data: { locale } })
+      expect(response.status).toBe(500)
+      expect(await response.text()).toContain('CallError.Failed')
+    },
+  )
+
   it('forwards headers, query and a binary upload once to the next function', async () => {
     const bytes = new Uint8Array(65537).fill(255)
     bytes[4096] = 0

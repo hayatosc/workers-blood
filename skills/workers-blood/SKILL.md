@@ -41,7 +41,7 @@ Use `workers.worker_js("./app.wasm")` for the default ESM entry or `workers.brid
 
 For a [Pages Function](https://developers.cloudflare.com/pages/functions/api-reference/), `workers.pages_function_js(wasm_import_path)` generates a named `onRequest` export. Use `createPagesFunction(wasmModule)` to compose a custom Pages entry. Both use the same Wasm fetch exports as a Worker.
 
-Read `pages_route<P>()` as a `PagesRoute<P>` with `function_path` and typed `params`. Use `str` for `[user]` and `Vec<str>` for `[[path]]`. `pages_data<T>(name)` reads one JSON field from middleware data and returns `.None` for missing or null values. To call `context.next(request)`, use `FetchClient.pages_next()` with `.fetch(req)` or `.stream(req, request_body()?)` in a streaming handler. The Pages APIs require a Pages context and fail with `.MissingBinding` outside it.
+Read `pages_route<P>()` as a `PagesRoute<P>` with `function_path` and typed `params`. Use `str` for `[user]` and `Vec<str>` for `[[path]]`. `pages_data<T>(name)` reads one middleware field as plain JSON with safe JavaScript integers. Missing, undefined and null values return `.None`. A value that would change during JSON conversion fails the call. To call `context.next(request)`, use `FetchClient.pages_next()` with `.fetch(req)` or `.stream(req, request_body()?)` in a streaming handler. The Pages APIs require a Pages context and fail with `.MissingBinding` outside it.
 
 | Wasm export | Dispatch and lifetime |
 | --- | --- |

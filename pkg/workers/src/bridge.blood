@@ -3932,7 +3932,7 @@ function createImports(wasmModule, invocation, ctx, background, producer, getExp
           const { name } = args;
           if (typeof name !== "string")
             throw new TypeError("Invalid Pages field");
-          return json(isRecord(data) && Object.hasOwn(data, name) ? data[name] ?? null : null);
+          return encodePlainJson(isRecord(data) && Object.hasOwn(data, name) ? data[name] ?? null : null);
         }
         if (op === "pages.next" && !background)
           return json(invocation.save({ fetch: (request) => ctx.next(request) }));

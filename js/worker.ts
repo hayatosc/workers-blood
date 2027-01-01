@@ -12,7 +12,7 @@ import {
   encodeResponse,
   startResponse,
 } from './abi.ts'
-import { Invocation, isRecord, json, MissingBinding } from './invocation.ts'
+import { encodePlainJson, Invocation, isRecord, json, MissingBinding } from './invocation.ts'
 import { RpcStub, decodeRpcJson, encodeRpcJson, openService, type JsonValue } from './rpc.ts'
 import {
   encodeDurableAlarm,
@@ -379,7 +379,9 @@ function createImports(
           const { data } = ctx
           const { name } = args
           if (typeof name !== 'string') throw new TypeError('Invalid Pages field')
-          return json(isRecord(data) && Object.hasOwn(data, name) ? (data[name] ?? null) : null)
+          return encodePlainJson(
+            isRecord(data) && Object.hasOwn(data, name) ? (data[name] ?? null) : null,
+          )
         }
         if (op === 'pages.next' && !background)
           return json(invocation.save({ fetch: (request: Request) => ctx.next(request) }))
