@@ -1,4 +1,4 @@
-import { json, type Invocation } from './invocation.ts'
+import { binding, decodePlainJson, isRecord, json, type Invocation } from './invocation.ts'
 
 export interface EmailMessageLike {
   readonly from: string
@@ -18,6 +18,109 @@ function singleLine(value: unknown): value is string {
     !value.includes('\n') &&
     !value.includes('\0')
   )
+}
+
+const maxRecipients = 50
+const maxSubjectChars = 998
+const maxMessageBytes = 25 * 1024 * 1024
+
+function emailField(value: unknown): value is string {
+  return singleLine(value) && value.trim().length > 0
+}
+
+function address(value: unknown) {
+  if (!isRecord(value) || typeof value.email !== 'string')
+    throw new TypeError('Invalid email address')
+  const { email, name } = value
+  const at = email.indexOf('@')
+  if (at < 1 || at === email.length - 1 || at !== email.lastIndexOf('@') || /[,;<>]/u.test(email))
+    throw new TypeError('Invalid email address')
+  for (let i = 0; i < email.length; i++) {
+    const code = email.charCodeAt(i)
+    if (code <= 32 || code === 127) throw new TypeError('Invalid email address')
+  }
+  if (name === undefined) return email
+  if (!emailField(name)) throw new TypeError('Invalid email display name')
+  return { email, name }
+}
+
+function emailParts(value: unknown) {
+  if (!isRecord(value)) throw new TypeError('Invalid email body')
+  const { format, text, html } = value
+  switch (format) {
+    case 'text':
+      if (typeof text === 'string' && text && html === undefined) return { text }
+      break
+    case 'html':
+      if (typeof html === 'string' && html && text === undefined) return { html }
+      break
+    case 'alternative':
+      if (typeof text === 'string' && typeof html === 'string' && (text || html))
+        return { text, html }
+  }
+  throw new TypeError('Invalid email body')
+}
+
+function emailContent(value: unknown, wireBytes: number) {
+  if (!isRecord(value)) throw new TypeError('Invalid email content')
+  const { subject, sender, reply_to: replyTo } = value
+  if (
+    !emailField(subject) ||
+    subject.length > maxSubjectChars * 2 ||
+    Array.from(subject).length > maxSubjectChars
+  )
+    throw new TypeError('Invalid email subject')
+  const parts = emailParts(value.body)
+  if (wireBytes > maxMessageBytes) {
+    const encoder = new TextEncoder()
+    if (encoder.encode(parts.text).length + encoder.encode(parts.html).length > maxMessageBytes)
+      throw new TypeError('Email body too large')
+  }
+  return {
+    from: address(sender),
+    subject,
+    ...parts,
+    ...(replyTo !== undefined && { replyTo: address(replyTo) }),
+  }
+}
+
+function outgoingEmail(body: Uint8Array) {
+  const message: unknown = decodePlainJson(body)
+  if (!isRecord(message)) throw new TypeError('Invalid outgoing email')
+  const { to, cc, bcc } = message
+  if (!Array.isArray(to) || !Array.isArray(cc) || !Array.isArray(bcc))
+    throw new TypeError('Invalid email recipients')
+  const count = to.length + cc.length + bcc.length
+  if (!count || count > maxRecipients) throw new TypeError('Invalid email recipient count')
+  return {
+    ...emailContent(message.content, body.byteLength),
+    ...(to.length && { to: to.map(address) }),
+    ...(cc.length && { cc: cc.map(address) }),
+    ...(bcc.length && { bcc: bcc.map(address) }),
+  }
+}
+
+function isEmailSender(
+  value: unknown,
+): value is { send(message: ReturnType<typeof outgoingEmail>): Promise<unknown> } {
+  return isRecord(value) && typeof value.send === 'function'
+}
+
+export async function sendEmail(ctx: Invocation, name: unknown, body: Uint8Array) {
+  const message = outgoingEmail(body)
+  const sender = binding(ctx.env, name)
+  if (!isEmailSender(sender)) throw new TypeError('Invalid email binding')
+  let result: unknown
+  try {
+    result = await sender.send(message)
+  } catch (error) {
+    if (isRecord(error) && typeof error.code === 'string' && /^E_[A-Z0-9_]+$/u.test(error.code))
+      return json({ code: error.code })
+    throw error
+  }
+  if (!isRecord(result) || !emailField(result.messageId))
+    throw new TypeError('Invalid email receipt')
+  return json({ message_id: result.messageId })
 }
 
 export class EmailDelivery {

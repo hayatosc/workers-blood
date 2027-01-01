@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { EmailDelivery, type EmailMessageLike } from './email.ts'
-import { Invocation, json } from './invocation.ts'
+import { EmailDelivery, sendEmail, type EmailMessageLike } from './email.ts'
+import { Invocation, json, MissingBinding } from './invocation.ts'
 
 function fixture(overrides: Partial<EmailMessageLike> = {}) {
   const ctx = new Invocation({})
@@ -30,6 +30,113 @@ function fixture(overrides: Partial<EmailMessageLike> = {}) {
   const call = (op: string, args: Record<string, unknown> = {}) => delivery.run(op, args, ctx)
   return { ctx, delivery, read, setReject, forward, call }
 }
+
+function outbox() {
+  const send = vi.fn<(value: unknown) => Promise<unknown>>().mockResolvedValue({ messageId: 'm-1' })
+  const ctx = new Invocation({ EMAIL: { send } })
+  return { send, submit: (value: unknown) => sendEmail(ctx, 'EMAIL', json(value)) }
+}
+
+describe('Email Sending binding', () => {
+  const alice = { email: 'alice+orders@example.net', name: 'Alice' }
+  const owner = { email: 'owner@example.org' }
+  const content = {
+    sender: { email: 'reports@example.org', name: 'レポート' },
+    subject: 'Summary 🍵',
+    reply_to: owner,
+    body: { format: 'alternative', text: 'one\ntwo', html: '<p>one</p><p>two</p>' },
+  }
+  const message = { content, to: [alice, owner], cc: [alice], bcc: [owner] }
+
+  it('preserves mixed address forms and content without opening an inbound delivery', async () => {
+    const { send, submit } = outbox()
+    expect(await submit(message)).toEqual(json({ message_id: 'm-1' }))
+    expect(send).toHaveBeenCalledExactlyOnceWith({
+      from: content.sender,
+      subject: content.subject,
+      replyTo: owner.email,
+      text: content.body.text,
+      html: content.body.html,
+      to: [alice, owner.email],
+      cc: [alice],
+      bcc: [owner.email],
+    })
+  })
+
+  it.each(['text', 'html'])('omits unused destinations and sends only %s', async (format) => {
+    const { send, submit } = outbox()
+    const subject = '🍵'.repeat(998)
+    const bcc = Array.from({ length: 50 }, (_, i) => ({ email: 'box+' + i + '@example.net' }))
+    const body = { format, [format]: '☕' }
+    await submit({ content: { sender: owner, subject, body }, to: [], cc: [], bcc })
+    expect(send).toHaveBeenCalledExactlyOnceWith({
+      from: owner.email,
+      subject,
+      [format]: '☕',
+      bcc: bcc.map((a) => a.email),
+    })
+  })
+
+  it.each([
+    { to: [], cc: [], bcc: [] },
+    { cc: Array.from({ length: 48 }, () => ({ ...alice })) },
+    { bcc: [{ email: 'alice@example.net,other@example.net' }] },
+    { cc: [{ ...owner, name: '' }] },
+    { to: [{ ...owner, name: 'A\nBcc: injected' }] },
+    { to: [{ email: 'a@b@c' }] },
+    { cc: 'user@example.net' },
+    { bcc: [null] },
+    { content: { ...content, sender: { email: 'a@\0b' } } },
+    { content: { ...content, reply_to: { email: 'a@b\r' } } },
+    { content: { ...content, subject: '茶'.repeat(999) } },
+    { content: { ...content, subject: 'a\r\nx: y' } },
+    { content: { ...content, body: { format: 'text', text: '' } } },
+    { content: { ...content, body: { format: 'html', html: 'a', text: 'b' } } },
+    { content: { ...content, body: { format: 'alternative', text: 'a' } } },
+    { content: { ...content, body: { format: 'raw' } } },
+  ])('rejects malformed structured mail before dispatch %#', async (override) => {
+    const { send, submit } = outbox()
+    await expect(submit({ ...message, ...override })).rejects.toThrow(TypeError)
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('counts UTF-8 bytes across both alternatives without charging JSON framing', async () => {
+    const { send, submit } = outbox()
+    const text = 'a'.repeat(25 * 1024 * 1024 - 3)
+    const submitParts = (html: string) =>
+      submit({ ...message, content: { ...content, body: { format: 'alternative', text, html } } })
+    expect(await submitParts('茶')).toEqual(json({ message_id: 'm-1' }))
+    await expect(submitParts('🍵')).rejects.toThrow('too large')
+    expect(send).toHaveBeenCalledOnce()
+  })
+
+  it('returns only the service code, never retries and propagates transport failures', async () => {
+    const { send, submit } = outbox()
+    const limited = Object.assign(new Error(owner.email), { code: 'E_RATE_LIMIT_EXCEEDED' })
+    const failed = new Error('unavailable')
+    send.mockRejectedValueOnce(limited).mockRejectedValueOnce(failed)
+    expect(await submit(message)).toEqual(json({ code: limited.code }))
+    await expect(submit(message)).rejects.toBe(failed)
+    expect(send).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([null, {}, { messageId: 0 }, { messageId: ' ' }, { messageId: 'id\n' }])(
+    'does not retry a submission with a malformed receipt %#',
+    async (receipt) => {
+      const { send, submit } = outbox()
+      send.mockResolvedValueOnce(receipt)
+      await expect(submit(message)).rejects.toThrow('receipt')
+      expect(send).toHaveBeenCalledOnce()
+    },
+  )
+
+  it('separates absent and malformed bindings from invalid JSON', async () => {
+    const ctx = new Invocation({ EMPTY: {} })
+    await expect(sendEmail(ctx, 'EMAIL', json(message))).rejects.toBeInstanceOf(MissingBinding)
+    await expect(sendEmail(ctx, 'EMPTY', json(message))).rejects.toThrow('binding')
+    await expect(sendEmail(ctx, 'EMAIL', Uint8Array.of(255))).rejects.toThrow(TypeError)
+  })
+})
 
 describe('Email Worker deliveries', () => {
   it('allows a null reverse path and opens raw MIME bytes at most once', async () => {

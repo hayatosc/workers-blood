@@ -20,7 +20,7 @@ import {
   type DurableAlarmInfoLike,
   type DurableStorageLike,
 } from './durable.ts'
-import { EmailDelivery, type EmailMessageLike } from './email.ts'
+import { EmailDelivery, sendEmail, type EmailMessageLike } from './email.ts'
 import { runAiCall } from './ai.ts'
 import { runImagesCall } from './images.ts'
 import { rewriteHtml } from './html.ts'
@@ -305,6 +305,7 @@ function createImports(
       throw new Error('Not a foreground fetch')
     switch (op.split('.')[0]) {
       case 'email':
+        if (op === 'email.send') return sendEmail(invocation, args.name, body)
         if (background || !invocation.email) throw new Error('No active email delivery')
         return invocation.email.run(op, args, invocation)
       case 'd1':

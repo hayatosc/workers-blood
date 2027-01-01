@@ -78,6 +78,22 @@ test "outgoing email counts all recipients and Unicode subject characters indepe
     assert (try message.validate()) == .Err(.InvalidAddress)
 }
 
+test "email receipts distinguish a message ID, a service error code and malformed acknowledgements" {
+    assert email_send_result(r#"{"message_id":"<m-7@example.com>"}"#)? == "<m-7@example.com>"
+    for code in ["E_RECIPIENT_NOT_ALLOWED", "E_RATE_LIMIT_EXCEEDED", "E_DAILY_LIMIT_EXCEEDED", "E_FUTURE_2"] {
+        let encoded = "{\"code\":\"$code\"}"
+        assert (try email_send_result(encoded)) == .Err(.Rejected { code: code.clone() })
+    }
+    for invalid in [
+        "{}", "null", "false", r#"{"message_id":""}"#, r#"{"message_id":"bad\nvalue"}"#,
+        r#"{"message_id":"m1","code":"E_FAILED"}"#, r#"{"message_id":1}"#,
+        r#"{"code":"E_"}"#, r#"{"code":"E_Email"}"#, r#"{"code":"E_DENIED user@example.net"}"#,
+        r#"{"code":"E_DENIED","message":"private"}"#,
+    ] {
+        assert (try email_send_result(invalid)) == .Err(.Transport(.BadWire))
+    }
+}
+
 test "email envelopes preserve null reverse paths, availability and exact MIME sizes" (seed: u64) {
     verify.property(seed: seed ^ 861u64, trials: 120) { mut t =>
         let sender = if t.bool() { "" } else { "from+${t.pick(32)}@example.org" }

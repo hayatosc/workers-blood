@@ -104,6 +104,40 @@ pub service EmailSender {
     fn send(binding: str, message: OutgoingEmail) -> str fails { EmailSendError }
 }
 
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct EmailSendReply {
+    message_id: Option<str> = .None
+    code: Option<str> = .None
+}
+
+fn email_error_code(code: str) -> bool {
+    if !code.starts_with("E_") || code.len() < 3 { return false }
+    for i in 2..code.len() {
+        let b = code.byte(i)
+        if (b < 'A' || b > 'Z') && !std.text.is_ascii_digit(b) && b != '_' { return false }
+    }
+    true
+}
+
+fn email_send_result(bytes: [u8]) -> str fails { EmailSendError } {
+    let reply = decode_host_json<EmailSendReply>(bytes) catch { err => fail .Transport(err) }
+    match (reply.message_id, reply.code) {
+        (.Some(id), .None) if !id.trim_view().is_empty() && email_line(id) => id,
+        (.None, .Some(code)) if email_error_code(code) => fail .Rejected { code },
+        _ => fail .Transport(.BadWire),
+    }
+}
+
+pub layer EmailSender.Live: EmailSender needs { Host } {
+    fn send(binding: str, message: OutgoingEmail) -> str fails { EmailSendError } {
+        message.validate()?
+        let args = std.json.encode(BindingName { name: binding.clone() })
+        let bytes = call_bytes("email.send", args, std.json.encode(message)) catch { err => fail .Transport(err) }
+        email_send_result(bytes)?
+    }
+}
+
 @derive(Eq)
 pub struct SentEmail {
     pub message_id: str
