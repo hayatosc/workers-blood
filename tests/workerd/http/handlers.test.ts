@@ -714,6 +714,65 @@ const renderFrame = async (query: string, body: string) => {
   return new Uint8Array(await response.arrayBuffer())
 }
 
+describe('Media Transformations through Blood with an injected binding', () => {
+  it.each([
+    { mode: 'video', type: 'video/mp4', options: { time: '2s', duration: '5s', audio: false } },
+    { mode: 'frame', type: 'image/jpeg', options: { time: '2s', format: 'jpg' } },
+    { mode: 'audio', type: 'audio/mp4', options: { time: '0s', format: 'm4a' } },
+    {
+      mode: 'spritesheet',
+      type: 'image/jpeg',
+      options: { time: '2s', duration: '60s', imageCount: 8 },
+    },
+  ])(
+    'forwards $mode options and returns the streamed result with headers',
+    async ({ mode, type, options }) => {
+      const bytes = Uint8Array.from({ length: 131073 }, (_, i) => i % 251)
+      const request = new Request(`https://app/media?mode=${mode}`, { method: 'POST', body: bytes })
+      const response = vi.fn<() => Promise<Response>>(() =>
+        Promise.resolve(
+          new Response(request.body, {
+            status: 201,
+            headers: { 'content-type': type, 'x-asset': 'preview' },
+          }),
+        ),
+      )
+      const output = vi.fn<(options: unknown) => unknown>(() => ({ response }))
+      const transform = vi.fn<(resize: unknown) => unknown>(() => ({ output }))
+      const input = vi.fn<(stream: ReadableStream<Uint8Array>) => unknown>(() => ({
+        transform,
+        output,
+      }))
+      const result = await worker.fetch(request, { MEDIA: { input } })
+      expect(input).toHaveBeenCalledExactlyOnceWith(request.body)
+      expect(transform.mock.calls).toEqual(
+        mode === 'audio' ? [] : [[{ width: 640, height: 360, fit: 'cover' }]],
+      )
+      expect(output).toHaveBeenCalledExactlyOnceWith({ mode, ...options })
+      expect(response).toHaveBeenCalledOnce()
+      expect(result.status).toBe(201)
+      expect(result.headers.get('content-type')).toBe(type)
+      expect(result.headers.get('x-asset')).toBe('preview')
+      expect(await result.arrayBuffer()).toEqual(bytes.buffer)
+    },
+  )
+
+  it('preserves a media error through a failed input cancellation', async () => {
+    const cancel = vi.fn<() => Promise<void>>().mockRejectedValue(new Error('already closed'))
+    const body = new ReadableStream<Uint8Array>({ cancel })
+    const request = new Request('https://app/media?mode=audio', { method: 'POST', body })
+    const response = vi
+      .fn<() => Promise<Response>>()
+      .mockRejectedValue(Object.assign(new Error('Unsupported input'), { code: 9102 }))
+    const result = await worker.fetch(request, {
+      MEDIA: { input: () => ({ output: () => ({ response }) }) },
+    })
+    expect(result.status).toBe(422)
+    expect(await result.text()).toBe('9102 Unsupported input')
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+})
+
 describe('Images through Blood on workerd', () => {
   it('cancels the unread image when the worker returns early for a missing logo', async () => {
     const cancel = vi.fn<() => void>()

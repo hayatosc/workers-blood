@@ -1,5 +1,82 @@
 namespace workers.host
 
+test "Media Transformations enforce dimensions, start time and duration at construction" {
+    for i in 0u64..=65535u64 {
+        let valid_size = i >= 10u64 && i <= 2000u64
+        assert MediaDimension.check(i.to_u16()).is_some() == valid_size
+        assert MediaStart.check(i.to_u16()).is_some() == (i <= 600u64)
+    }
+    for i in 0u64..=255u64 {
+        assert MediaDuration.check(i.to_u8()).is_some() == (i >= 1u64 && i <= 60u64)
+    }
+    assert MediaFrameCount.check(0u32).is_none()
+    assert MediaFrameCount.check(1u32).is_some()
+}
+
+test "Media settings preserve explicit audio choices, dimensions and optional duration" (seed: u64) {
+    let formats: Vec<MediaFrameFormat> = [.Jpeg, .Png]
+    let fits: Vec<MediaFit> = [.Contain, .Cover, .ScaleDown]
+    assert std.json.encode(formats) == r#"["jpg","png"]"#
+    assert std.json.encode(fits) == r#"["contain","cover","scale-down"]"#
+    verify.property(seed: seed ^ 986u64, trials: 96) { mut t =>
+        let start = t.uint_span(0, 600).to_u16()
+        let .Some(time) = MediaStart.check(start) else { return false }
+        let w = t.uint_span(10, 2000).to_u16()
+        let h = t.uint_span(10, 2000).to_u16()
+        let fit = fits[t.pick(fits.len())]
+        let size = MediaTransform {
+            width: MediaDimension.check(w), height: MediaDimension.check(h), fit: .Some(fit), time_sec: time,
+        }
+        let raw = t.uint_span(0, 60).to_u8()
+        let duration_sec = MediaDuration.check(raw)
+        let seconds: Option<u8> = if raw == 0u8 { .None } else { .Some(raw) }
+        let audio = t.bool()
+        let count = t.uint_span(1, 4294967295).to_u32()
+        let .Some(image_count) = MediaFrameCount.check(count) else { return false }
+        let format = formats[t.pick(formats.len())]
+        let modes: Vec<(MediaOutput, MediaRequest)> = [
+            (.Video { duration_sec, audio }, .Video { duration: seconds, audio }),
+            (.Audio { duration_sec }, .Audio { duration: seconds }),
+            (.Frame(format), .Frame { format }),
+            (.Spritesheet { duration_sec, image_count }, .Spritesheet { duration: seconds, count }),
+        ]
+        for (output, expected) in modes {
+            let args = media_args(Media { binding: "VIDEO" }, BodyStream { id: 7u32 }, output, size)
+            let .Ok(saved) = (try std.json.decode<MediaArgs>(std.json.encode(args))) else { return false }
+            if saved.binding != "VIDEO" || saved.stream != 7u32 || saved.time_sec != start ||
+                saved.width != .Some(w) || saved.height != .Some(h) || saved.fit != .Some(fit) ||
+                saved.output != expected { return false }
+        }
+        true
+    }
+}
+
+test "Media results keep service errors distinct from stale body handles and invalid replies" {
+    let input = BodyStream { id: 3u32 }
+    for id in 0u32..8u32 {
+        let reply = workers.encode_response(workers.Response.ok_text("$id"))
+        let result = media_result(input, move reply) catch {
+            CallError.BadWire => { assert id > 0u32 && id <= 3u32; continue },
+            err => fail err,
+        }
+        assert id == 0u32 || id > 3u32
+        assert result.body == (if id == 0u32 { Option.None } else { .Some(BodyStream { id }) })
+        assert result.head.body.is_empty()
+    }
+    for invalid in ["", "{}", "null", r#"{"code":9301,"message":false}"#] {
+        let _ = media_result(input, std.bytes.of_str(invalid)) catch {
+            CallError.BadWire => continue,
+            err => fail err,
+        }
+        assert false
+    }
+    let _ = media_result(input, std.bytes.of_str(r#"{"code":9301,"message":"input"}"#)) catch {
+        MediaError { code, message } => { assert code == 9301i64 && message == "input"; return },
+        err => fail err,
+    }
+    assert false
+}
+
 test "Images numeric controls accept exactly the supported integer ranges" {
     assert ImageDimension.check(0u32).is_none()
     assert ImageDimension.check(1u32).is_some()

@@ -265,3 +265,104 @@ pub fn Images.transform(images: Images, source: BodyStream, transforms: [ImageTr
 pub fn Images.compose(images: Images, source: BodyStream, operations: [ImageOperation], output: ImageOutput) -> StreamingResponse needs { Host } fails { CallError, ImagesError } {
     image_output("images.compose", image_transform_args<ImageCommand>(images, source, image_commands(operations), output))?
 }
+
+pub struct Media {
+    pub binding: str
+}
+
+pub type MediaDimension = u16 where self >= 10u16 && self <= 2000u16
+pub type MediaStart = u16 where self <= 600u16
+pub type MediaDuration = u8 where self >= 1u8 && self <= 60u8
+pub type MediaFrameCount = u32 where self > 0u32
+
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "kebab-case")
+pub enum MediaFit { ScaleDown, Contain, Cover }
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum MediaFrameFormat {
+    @std.Json(rename: "jpg") Jpeg,
+    @std.Json(rename: "png") Png,
+}
+
+@derive(Copy)
+pub struct MediaTransform {
+    pub time_sec: MediaStart = 0u16
+    pub width: Option<MediaDimension> = .None
+    pub height: Option<MediaDimension> = .None
+    pub fit: Option<MediaFit> = .None
+}
+
+@derive(Copy)
+pub enum MediaOutput {
+    Video { duration_sec: Option<MediaDuration>, audio: bool }
+    Frame(MediaFrameFormat)
+    Spritesheet { duration_sec: Option<MediaDuration>, image_count: MediaFrameCount }
+    Audio { duration_sec: Option<MediaDuration> }
+}
+
+@derive(std.Json, Eq, Show)
+@std.Json(deny_unknown_fields)
+pub struct MediaError {
+    pub code: i64
+    pub message: str
+}
+
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(tag: "mode", rename_all: "camelCase")
+enum MediaRequest {
+    Video { duration: Option<u8>, audio: bool }
+    Frame { format: MediaFrameFormat }
+    Spritesheet { duration: Option<u8>, count: u32 }
+    Audio { duration: Option<u8> }
+}
+
+@derive(std.Json)
+struct MediaArgs {
+    binding: str
+    stream: u32
+    time_sec: u16
+    @std.Json(omit_empty)
+    width: Option<u16>
+    @std.Json(omit_empty)
+    height: Option<u16>
+    @std.Json(omit_empty)
+    fit: Option<MediaFit>
+    output: MediaRequest
+}
+
+fn media_seconds(duration: Option<MediaDuration>) -> Option<u8> {
+    match duration { .Some(n) => .Some(n), .None => .None }
+}
+
+@budget(max_heap_allocs: 0)
+fn media_request(output: MediaOutput) -> MediaRequest {
+    match output {
+        .Video { duration_sec, audio } => .Video { duration: media_seconds(duration_sec), audio },
+        .Frame(format) => .Frame { format },
+        .Spritesheet { duration_sec, image_count } => .Spritesheet { duration: media_seconds(duration_sec), count: image_count },
+        .Audio { duration_sec } => .Audio { duration: media_seconds(duration_sec) },
+    }
+}
+
+fn media_args(media: Media, source: BodyStream, output: MediaOutput, transform: MediaTransform) -> MediaArgs {
+    MediaArgs {
+        binding: media.binding.clone(), stream: source.id, time_sec: transform.time_sec,
+        width: match transform.width { .Some(w) => .Some(w), .None => .None },
+        height: match transform.height { .Some(h) => .Some(h), .None => .None },
+        fit: transform.fit, output: media_request(output),
+    }
+}
+
+fn media_result(source: BodyStream, move bytes: Vec<u8>) -> StreamingResponse fails { CallError, MediaError } {
+    if source.id == 0u32 { fail .BadWire }
+    if !bytes.is_empty() && bytes[0] == '{' { fail decode_host_json<MediaError>(bytes.view_of())? }
+    let response = decode_streaming_response(bytes)?
+    if response.body is .Some(body) && body.id <= source.id { fail .BadWire }
+    response
+}
+
+pub fn Media.transform(media: Media, source: BodyStream, output: MediaOutput, transform: MediaTransform = MediaTransform {}) -> StreamingResponse needs { Host } fails { CallError, MediaError } {
+    let args = media_args(media, source, output, transform)
+    media_result(source, call("media.transform", std.json.encode(args), [])?)?
+}

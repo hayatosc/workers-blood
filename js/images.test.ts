@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { runImagesCall } from './images.ts'
+import { runImagesCall, transformMedia } from './images.ts'
 import { Invocation, MissingBinding, json } from './invocation.ts'
 
 type Inspect = (stream: ReadableStream<Uint8Array>) => Promise<unknown>
@@ -13,6 +13,111 @@ function upload(binding: unknown) {
     runImagesCall(op, { binding: 'IMAGES', stream: id, ...args }, ctx)
   return { ctx, id, source, cancel, call }
 }
+
+function media(binding: unknown) {
+  const ctx = new Invocation({ MEDIA: binding })
+  const cancel = vi.fn<() => void>()
+  const source = new ReadableStream<Uint8Array>({ cancel })
+  ctx.streams.add(source)
+  return { ctx, source, cancel }
+}
+
+describe('Media binding', () => {
+  const args = {
+    stream: 1,
+    binding: 'MEDIA',
+    time_sec: 600,
+    width: 10,
+    height: 2000,
+    fit: 'scale-down',
+    output: { mode: 'frame', format: 'png' },
+  }
+
+  it('passes the original stream once and returns a fresh unread response handle', async () => {
+    const pull = vi.fn<() => void>()
+    const stream = new ReadableStream<Uint8Array>({ pull }, { highWaterMark: 0 })
+    const response = vi.fn<() => Promise<Response>>().mockResolvedValue(new Response(stream))
+    const output = vi.fn<(options: unknown) => unknown>(() => ({ response }))
+    const transform = vi.fn<(options: unknown) => unknown>(() => ({ output }))
+    const input = vi.fn<(body: ReadableStream) => unknown>(() => ({ transform }))
+    const { ctx, source } = media({ input })
+    await transformMedia(args, ctx)
+    expect(input).toHaveBeenCalledExactlyOnceWith(source)
+    expect(transform).toHaveBeenCalledExactlyOnceWith({
+      width: 10,
+      height: 2000,
+      fit: 'scale-down',
+    })
+    expect(output).toHaveBeenCalledExactlyOnceWith({ mode: 'frame', format: 'png', time: '600s' })
+    expect(response).toHaveBeenCalledOnce()
+    expect(pull).not.toHaveBeenCalled()
+    await expect(transformMedia(args, ctx)).rejects.toThrow('Unknown stream')
+    expect(ctx.streams.take(2)).toBe(stream)
+    await stream.cancel()
+    await source.cancel()
+  })
+
+  it.each([
+    { width: 9 },
+    { height: 2001 },
+    { fit: 'pad' },
+    { time_sec: -1 },
+    { time_sec: 601 },
+    { output: { mode: 'video', audio: false, duration: 0 } },
+    { output: { mode: 'audio', duration: 61 } },
+    { output: { mode: 'frame', format: 'webp' } },
+    { output: { mode: 'frame', format: 'jpg', duration: 5 } },
+    { output: { mode: 'spritesheet', count: 0, duration: 20 } },
+    { output: { mode: 'audio', audio: false, duration: 30 } },
+  ])('rejects invalid media settings before calling input %#', async (invalid) => {
+    const input = vi.fn<() => void>()
+    const { ctx, cancel } = media({ input })
+    await expect(transformMedia({ ...args, ...invalid }, ctx)).rejects.toThrow(TypeError)
+    expect(input).not.toHaveBeenCalled()
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
+  it.each(['input', 'transform', 'output', 'response'])(
+    'preserves service errors from %s',
+    async (stage) => {
+      const error = { code: 9102, message: 'Unsupported video' }
+      const check = (method: string) => {
+        if (method === stage) throw Object.assign(new Error(error.message), { code: error.code })
+      }
+      const response = () => check('response')
+      const output = () => {
+        check('output')
+        return { response }
+      }
+      const transform = () => {
+        check('transform')
+        return { output }
+      }
+      const input = () => {
+        check('input')
+        return { transform }
+      }
+      const { ctx, cancel } = media({ input })
+      expect(await transformMedia(args, ctx)).toEqual(json(error))
+      expect(cancel).toHaveBeenCalledOnce()
+      expect(() => ctx.streams.take(1)).toThrow('Unknown stream')
+    },
+  )
+
+  it('keeps deadlines and missing bindings distinct from media errors', async () => {
+    const timeout = new DOMException('expired', 'TimeoutError')
+    const slow = media({
+      input: () => {
+        throw timeout
+      },
+    })
+    await expect(transformMedia(args, slow.ctx)).rejects.toBe(timeout)
+    expect(slow.cancel).toHaveBeenCalledOnce()
+    const missing = media(undefined)
+    await expect(transformMedia(args, missing.ctx)).rejects.toBeInstanceOf(MissingBinding)
+    expect(missing.cancel).toHaveBeenCalledOnce()
+  })
+})
 
 describe('Images binding', () => {
   it('forwards the original stream once and normalizes raster fields', async () => {

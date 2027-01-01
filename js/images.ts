@@ -1,4 +1,4 @@
-import { binding, cancelUnused, isRecord, json, type Invocation } from './invocation.ts'
+import { binding, cancelUnused, hasMethod, isRecord, json, type Invocation } from './invocation.ts'
 
 interface ImagesBinding {
   info?(stream: ReadableStream<Uint8Array>): Promise<unknown>
@@ -216,6 +216,78 @@ export async function runImagesCall(
     if (isRecord(error) && positiveU32(error.code)) {
       return json({ result: null, error: { code: error.code } })
     }
+    throw error
+  }
+}
+
+function mediaDimension(value: unknown) {
+  return positiveInteger(value) && value >= 10 && value <= 2000
+}
+
+function mediaTransform({ width, height, fit }: Record<string, unknown>) {
+  if (
+    (width !== undefined && !mediaDimension(width)) ||
+    (height !== undefined && !mediaDimension(height)) ||
+    (fit !== undefined && fit !== 'contain' && fit !== 'cover' && fit !== 'scale-down')
+  )
+    throw new TypeError('Invalid media dimensions or fit')
+  if (width === undefined && height === undefined && fit === undefined) return undefined
+  return {
+    ...(width !== undefined && { width }),
+    ...(height !== undefined && { height }),
+    ...(fit !== undefined && { fit }),
+  }
+}
+
+function mediaOutput(output: unknown, start: unknown) {
+  if (
+    !isRecord(output) ||
+    typeof start !== 'number' ||
+    !Number.isInteger(start) ||
+    start < 0 ||
+    start > 600
+  )
+    throw new TypeError('Invalid media output')
+  const { mode, duration, audio, format, count } = output
+  const time = `${start}s`
+  const fields = Object.keys(output).length
+  if (mode === 'frame' && fields === 2 && (format === 'jpg' || format === 'png'))
+    return { mode, time, format }
+  if (duration !== null && (!positiveInteger(duration) || duration > 60))
+    throw new TypeError('Invalid media duration')
+  const range = { time, ...(duration !== null && { duration: `${duration}s` }) }
+  if (mode === 'video' && fields === 3 && typeof audio === 'boolean')
+    return { mode, ...range, audio }
+  if (mode === 'spritesheet' && fields === 3 && positiveU32(count))
+    return { mode, ...range, imageCount: count }
+  if (mode === 'audio' && fields === 2) return { mode, ...range, format: 'm4a' }
+  throw new TypeError('Invalid media output')
+}
+
+export async function transformMedia(args: Record<string, unknown>, ctx: Invocation) {
+  if (!positiveU32(args.stream)) throw new TypeError('Invalid media stream')
+  const source = ctx.streams.take(args.stream)
+  try {
+    const media = binding(ctx.env, args.binding)
+    if (!hasMethod(media, 'input')) throw new TypeError('Invalid Media binding')
+    const resize = mediaTransform(args)
+    const output = mediaOutput(args.output, args.time_sec)
+    let pipeline = media.input(source)
+    if (resize) {
+      if (!hasMethod(pipeline, 'transform')) throw new TypeError('Invalid Media transformer')
+      pipeline = pipeline.transform(resize)
+    }
+    if (!hasMethod(pipeline, 'output')) throw new TypeError('Invalid Media generator')
+    const result = pipeline.output(output)
+    if (!hasMethod(result, 'response')) throw new TypeError('Invalid Media result')
+    const response = await result.response()
+    if (!(response instanceof Response)) throw new TypeError('Invalid Media response')
+    return await ctx.streams.encodeResponse(response)
+  } catch (error) {
+    await cancelUnused(source)
+    if (error instanceof DOMException) throw error
+    if (isRecord(error) && Number.isSafeInteger(error.code) && typeof error.message === 'string')
+      return json({ code: error.code, message: error.message })
     throw error
   }
 }

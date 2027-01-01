@@ -688,6 +688,18 @@ fn welcome_page(req: workers.Request) -> workers.host.StreamingResponse needs { 
     workers.host.StreamingResponse { head, body: .Some(body) }
 }
 
+fn media_response(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError, workers.host.MediaError } {
+    let .Some(input) = workers.host.request_body()? else { return buffered(workers.Response.bad_request("missing media")) }
+    let media = workers.host.Media { binding: "MEDIA" }
+    let crop = workers.host.MediaTransform { time_sec: 2u16, width: .Some(640u16), height: .Some(360u16), fit: .Some(.Cover) }
+    match req.query_param("mode") ?? "video" {
+        "frame" => media.transform(input, .Frame(.Jpeg), crop)?,
+        "spritesheet" => media.transform(input, .Spritesheet { duration_sec: .Some(60u8), image_count: 8u32 }, crop)?,
+        "audio" => media.transform(input, .Audio { duration_sec: .None })?,
+        _ => media.transform(input, .Video { duration_sec: .Some(5u8), audio: false }, crop)?,
+    }
+}
+
 fn image_response(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError, workers.host.ImagesError } {
     if req.method != .Post { return buffered(workers.Response.method_not_allowed()) }
     let width: Option<workers.host.ImageDimension> = if req.path == "/images/resize" {
@@ -791,6 +803,14 @@ fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs {
         let response = welcome_page(req) catch {
             workers.host.CallError.MissingBinding => buffered(workers.Response.text(503u16, "template store unavailable")),
             err => buffered(workers.Response.internal_error("template error: $err")),
+        }
+        response.finish(move token)
+        return
+    }
+    if req.path == "/media" {
+        let response = media_response(req) catch {
+            workers.host.MediaError { code, message } => buffered(workers.Response.text(422u16, "$code $message")),
+            err => buffered(workers.Response.internal_error("media error: $err")),
         }
         response.finish(move token)
         return
