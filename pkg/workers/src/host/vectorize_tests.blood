@@ -5,6 +5,35 @@ struct VectorizeTestMetadata {
     label: str
 }
 
+test "Vectorize describe checks dimensions and exact counts while retaining progress markers" (seed: u64) {
+    verify.property(seed: seed ^ 1044u64, trials: 128) { mut t =>
+        let dimensions: u32 = match t.pick(6) {
+            0 => 0u32, 1 => 1u32, 2 => 1536u32, 3 => 1537u32, _ => t.uint_span(1, 3072).to_u32(),
+        }
+        let vector_count: u64 = match t.pick(5) {
+            0 => 0u64, 1 => 9_007_199_254_740_991u64, 2 => 9_007_199_254_740_992u64, _ => t.pick_any(),
+        }
+        let info = VectorizeIndexInfo {
+            dimensions, vector_count,
+            metric: if t.bool() { .Some("cosine") } else { .None },
+            processed_up_to_datetime: if t.bool() { .Some("2024-07-22T18:25:44.442097Z") } else { .None },
+            processed_up_to_mutation: if t.bool() { .Some(t.utf8(80)) } else { .None },
+        }
+        let result = try decode_vectorize_info(std.json.encode(info))
+        if dimensions < 1u32 || dimensions > 1536u32 || vector_count >= 9_007_199_254_740_992u64 { return result is .Err(.BadWire) }
+        result == .Ok(info)
+    }
+}
+
+test "Vectorize describe requires counts but accepts a fresh index without any mutation" {
+    let fresh = decode_vectorize_info(r#"{"vector_count":0,"dimensions":768}"#)?
+    assert fresh.vector_count == 0u64 && fresh.dimensions == 768u32
+    assert fresh.processed_up_to_mutation.is_none() && fresh.processed_up_to_datetime.is_none()
+    for invalid in [r#"{"dimensions":10}"#, r#"{"vector_count":1}"#, r#"{"dimensions":8,"vector_count":-1}"#, r#"{"dimensions":1,"vector_count":1.5}"#] {
+        assert (try decode_vectorize_info(invalid)) is .Err(.BadWire)
+    }
+}
+
 test "vectorize_vectors checks IDs, dimensions and batch limits" {
     let v = VectorizeVector<VectorizeTestMetadata> { id: "a", values: [1.25, -2.5] }
     vectorize_vectors([v.clone()])?

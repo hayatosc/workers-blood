@@ -41,6 +41,73 @@ function setup() {
 }
 
 describe('runVectorizeCall', () => {
+  it.each([
+    {
+      date: '2024-07-22T18:25:44.442097Z',
+      mutation: '0000aaaa-11bb-22cc-33dd-444444eeeeee',
+      metric: 'cosine',
+    },
+    { date: 0, mutation: Number.MAX_SAFE_INTEGER, metric: undefined },
+    { date: undefined, mutation: null, metric: null },
+  ])('preserves index progress without rounding %#', async ({ date, mutation, metric }) => {
+    const describeIndex = vi.fn<() => Promise<unknown>>().mockResolvedValue({
+      dimensions: 1536,
+      vectorCount: 0,
+      metric,
+      processedUpToDatetime: date,
+      processedUpToMutation: mutation,
+    })
+    const ctx = new Invocation({ INDEX: { describe: describeIndex } })
+    const raw = await runVectorizeCall(
+      'vectorize.describe',
+      { binding: 'INDEX' },
+      new Uint8Array(),
+      ctx,
+    )
+    expect(raw).toEqual(
+      json({
+        dimensions: 1536,
+        vector_count: 0,
+        metric: metric ?? null,
+        processed_up_to_datetime: date?.toString() ?? null,
+        processed_up_to_mutation: mutation?.toString() ?? null,
+      }),
+    )
+    expect(describeIndex).toHaveBeenCalledExactlyOnceWith()
+  })
+
+  it.each([
+    { dimensions: 0 },
+    { dimensions: 1537 },
+    { dimensions: 1.5 },
+    { vectorCount: -1 },
+    { vectorCount: 2 ** 53 },
+    { vectorCount: '1' },
+    { metric: true },
+    { processedUpToDatetime: new Date() },
+    { processedUpToMutation: 2 ** 53 },
+    { processedUpToMutation: {} },
+  ])('rejects an invalid Vectorize description %#', async (invalid) => {
+    const info = { vectorCount: 12, dimensions: 8, ...invalid }
+    const ctx = new Invocation({ INDEX: { describe: () => Promise.resolve(info) } })
+    await expect(
+      runVectorizeCall('vectorize.describe', { binding: 'INDEX' }, new Uint8Array(), ctx),
+    ).rejects.toThrow(TypeError)
+  })
+
+  it('requires a bodyless describe operation and preserves binding errors', async () => {
+    const describeIndex = vi.fn<() => Promise<unknown>>().mockRejectedValue(new Error('index busy'))
+    const ctx = new Invocation({ INDEX: { describe: describeIndex }, OTHER: {} })
+    const info = (binding: string, body = new Uint8Array()) =>
+      runVectorizeCall('vectorize.describe', { binding }, body, ctx)
+    await expect(info('missing')).rejects.toThrow(MissingBinding)
+    await expect(info('OTHER')).rejects.toThrow('binding')
+    await expect(info('INDEX', Uint8Array.of(0))).rejects.toThrow('body')
+    expect(describeIndex).not.toHaveBeenCalled()
+    await expect(info('INDEX')).rejects.toThrow('index busy')
+    expect(describeIndex).toHaveBeenCalledOnce()
+  })
+
   it('uses V2 mutation IDs, omits unset options and normalizes typed arrays', async () => {
     const { index, run } = setup()
     const metadata = { title: 'Book', data: { tags: ['red', 'blue'] }, count: 2, valid: true }

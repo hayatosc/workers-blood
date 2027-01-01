@@ -1861,6 +1861,32 @@ function queryOptions(args) {
   }
   return options;
 }
+function canDescribe(value) {
+  return isRecord(value) && typeof value.describe === "function";
+}
+function progress(value) {
+  if (value === undefined || value === null)
+    return null;
+  if (typeof value === "string")
+    return value;
+  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0)
+    return String(value);
+  return invalid("progress");
+}
+function indexInfo(value) {
+  if (!object(value))
+    invalid("index info");
+  const { dimensions, vectorCount, metric, processedUpToDatetime, processedUpToMutation } = value;
+  if (typeof dimensions !== "number" || !Number.isInteger(dimensions) || dimensions < 1 || dimensions > 1536 || typeof vectorCount !== "number" || !Number.isSafeInteger(vectorCount) || vectorCount < 0 || metric !== undefined && metric !== null && typeof metric !== "string")
+    invalid("index info");
+  return json({
+    dimensions,
+    vector_count: vectorCount,
+    metric: metric ?? null,
+    processed_up_to_datetime: progress(processedUpToDatetime),
+    processed_up_to_mutation: progress(processedUpToMutation)
+  });
+}
 function mutation(value) {
   if (!object(value) || typeof value.mutationId !== "string" || !value.mutationId)
     invalid("mutation");
@@ -1884,6 +1910,13 @@ function matches(value, limit) {
 }
 async function runVectorizeCall(op, args, body, ctx) {
   const index = binding(ctx.env, args.binding);
+  if (op === "vectorize.describe") {
+    if (!canDescribe(index))
+      invalid("binding");
+    if (body.byteLength)
+      invalid("describe body");
+    return indexInfo(await index.describe());
+  }
   if (!isVectorize(index))
     invalid("binding");
   const payload = JSON.parse(decodeWireText(body));

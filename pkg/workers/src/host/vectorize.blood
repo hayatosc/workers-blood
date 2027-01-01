@@ -54,6 +54,27 @@ struct VectorizeBinding {
     binding: str
 }
 
+@derive(std.Json, Eq)
+pub struct VectorizeIndexInfo {
+    pub dimensions: u32
+    pub vector_count: u64
+    pub metric: Option<str> = .None
+    pub processed_up_to_datetime: Option<str> = .None
+    pub processed_up_to_mutation: Option<str> = .None
+}
+
+fn decode_vectorize_info(bytes: [u8]) -> VectorizeIndexInfo fails { CallError }
+    ensures { info => info.dimensions > 0u32 && info.dimensions <= 1536u32 && info.vector_count <= 9_007_199_254_740_991u64 } {
+    let info = decode_host_json<VectorizeIndexInfo>(bytes)?
+    if info.dimensions == 0u32 || info.dimensions > 1536u32 || info.vector_count > 9_007_199_254_740_991u64 { fail .BadWire }
+    info
+}
+
+pub fn vectorize_describe(binding: str) -> VectorizeIndexInfo needs { Host } fails { CallError } {
+    let args = std.json.encode(VectorizeBinding { binding: binding.clone() })
+    decode_vectorize_info(call("vectorize.describe", args, [])?)?
+}
+
 @derive(Copy, Eq, Show)
 pub enum VectorizeInvalid { Id, Namespace, Values, Batch, Metadata, TopK, Filter }
 

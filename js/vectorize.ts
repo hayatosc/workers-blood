@@ -157,6 +157,40 @@ function queryOptions(args: Fields): QueryOptions {
   return options
 }
 
+function canDescribe(value: unknown): value is { describe(): Promise<unknown> } {
+  return isRecord(value) && typeof value.describe === 'function'
+}
+
+function progress(value: unknown): string | null {
+  if (value === undefined || value === null) return null
+  if (typeof value === 'string') return value
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return String(value)
+  return invalid('progress')
+}
+
+function indexInfo(value: unknown) {
+  if (!object(value)) invalid('index info')
+  const { dimensions, vectorCount, metric, processedUpToDatetime, processedUpToMutation } = value
+  if (
+    typeof dimensions !== 'number' ||
+    !Number.isInteger(dimensions) ||
+    dimensions < 1 ||
+    dimensions > 1536 ||
+    typeof vectorCount !== 'number' ||
+    !Number.isSafeInteger(vectorCount) ||
+    vectorCount < 0 ||
+    (metric !== undefined && metric !== null && typeof metric !== 'string')
+  )
+    invalid('index info')
+  return json({
+    dimensions,
+    vector_count: vectorCount,
+    metric: metric ?? null,
+    processed_up_to_datetime: progress(processedUpToDatetime),
+    processed_up_to_mutation: progress(processedUpToMutation),
+  })
+}
+
 function mutation(value: unknown): Uint8Array {
   if (!object(value) || typeof value.mutationId !== 'string' || !value.mutationId)
     invalid('mutation')
@@ -191,6 +225,11 @@ export async function runVectorizeCall(
   ctx: Invocation,
 ): Promise<Uint8Array> {
   const index = binding(ctx.env, args.binding)
+  if (op === 'vectorize.describe') {
+    if (!canDescribe(index)) invalid('binding')
+    if (body.byteLength) invalid('describe body')
+    return indexInfo(await index.describe())
+  }
   if (!isVectorize(index)) invalid('binding')
   const payload: unknown = JSON.parse(decodeWireText(body))
   switch (op) {
