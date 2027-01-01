@@ -945,20 +945,22 @@ function isAi(value) {
 function isAiStream(value) {
   return value instanceof ReadableStream;
 }
-function aiOptions(options) {
+function aiOptions(options, raw) {
+  const base = raw ? { returnRawResponse: true } : undefined;
   if (options === undefined)
-    return;
+    return base;
   if (!isRecord(options) || Array.isArray(options))
     throw new TypeError("Invalid AI options");
   const { gateway } = options;
   if (gateway === undefined)
-    return;
+    return base;
   if (!isRecord(gateway))
     throw new TypeError("Invalid AI gateway");
   const { id, skip_cache, cache_ttl, cache_key, collect_log, metadata } = gateway;
   if (typeof id !== "string" || !id.trim() || skip_cache !== undefined && typeof skip_cache !== "boolean" || cache_ttl !== undefined && (typeof cache_ttl !== "number" || !Number.isSafeInteger(cache_ttl) || cache_ttl < 0) || cache_key !== undefined && typeof cache_key !== "string" || collect_log !== undefined && typeof collect_log !== "boolean" || metadata !== undefined && (!isRecord(metadata) || Array.isArray(metadata) || Object.values(metadata).some((v) => typeof v !== "string")))
     throw new TypeError("Invalid AI gateway options");
   return {
+    ...base,
     gateway: {
       id,
       ...skip_cache !== undefined && { skipCache: skip_cache },
@@ -970,7 +972,7 @@ function aiOptions(options) {
   };
 }
 async function runAiCall(op, args, body, ctx) {
-  if (op !== "ai.run" && op !== "ai.stream" && op !== "ai.binary") {
+  if (op !== "ai.run" && op !== "ai.stream" && op !== "ai.binary" && op !== "ai.raw") {
     throw new TypeError(`Unknown AI operation: ${op}`);
   }
   const ai = binding(ctx.env, args.binding);
@@ -982,15 +984,15 @@ async function runAiCall(op, args, body, ctx) {
   const input = decodePlainJson(body);
   if (!isRecord(input) || Array.isArray(input))
     throw new TypeError("Invalid AI input");
-  if (input.stream !== undefined && input.stream !== (op === "ai.stream")) {
+  if (input.stream !== undefined && (typeof input.stream !== "boolean" || op !== "ai.raw" && input.stream !== (op === "ai.stream"))) {
     throw new TypeError("Invalid AI stream flag");
   }
   if (op === "ai.stream")
     input.stream = true;
-  const options = aiOptions(args.options);
+  const options = aiOptions(args.options, op === "ai.raw");
   const result = options ? await ai.run(model, input, options) : await ai.run(model, input);
   if (isAiStream(result)) {
-    if (op !== "ai.run" && !result.locked)
+    if ((op === "ai.stream" || op === "ai.binary") && !result.locked)
       return json(ctx.streams.add(result));
     await cancelUnused(result);
     throw new TypeError("Unexpected AI stream");
@@ -1008,6 +1010,8 @@ async function runAiCall(op, args, body, ctx) {
     return json(ctx.streams.add(stream));
   }
   if (result instanceof Response) {
+    if (op === "ai.raw")
+      return ctx.streams.encodeResponse(result);
     await cancelUnused(result.body);
     throw new TypeError("Invalid AI result");
   }

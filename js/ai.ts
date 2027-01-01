@@ -20,11 +20,12 @@ function isAiStream(value: unknown): value is ReadableStream<Uint8Array> {
   return value instanceof ReadableStream
 }
 
-function aiOptions(options: unknown) {
-  if (options === undefined) return undefined
+function aiOptions(options: unknown, raw: boolean) {
+  const base = raw ? { returnRawResponse: true } : undefined
+  if (options === undefined) return base
   if (!isRecord(options) || Array.isArray(options)) throw new TypeError('Invalid AI options')
   const { gateway } = options
-  if (gateway === undefined) return undefined
+  if (gateway === undefined) return base
   if (!isRecord(gateway)) throw new TypeError('Invalid AI gateway')
   const { id, skip_cache, cache_ttl, cache_key, collect_log, metadata } = gateway
   if (
@@ -42,6 +43,7 @@ function aiOptions(options: unknown) {
   )
     throw new TypeError('Invalid AI gateway options')
   return {
+    ...base,
     gateway: {
       id,
       ...(skip_cache !== undefined && { skipCache: skip_cache }),
@@ -61,7 +63,7 @@ export async function runAiCall(
   body: Uint8Array,
   ctx: Invocation,
 ): Promise<Uint8Array> {
-  if (op !== 'ai.run' && op !== 'ai.stream' && op !== 'ai.binary') {
+  if (op !== 'ai.run' && op !== 'ai.stream' && op !== 'ai.binary' && op !== 'ai.raw') {
     throw new TypeError(`Unknown AI operation: ${op}`)
   }
   const ai = binding(ctx.env, args.binding)
@@ -70,14 +72,19 @@ export async function runAiCall(
   if (typeof model !== 'string' || !model.trim()) throw new TypeError('Invalid AI model')
   const input = decodePlainJson(body)
   if (!isRecord(input) || Array.isArray(input)) throw new TypeError('Invalid AI input')
-  if (input.stream !== undefined && input.stream !== (op === 'ai.stream')) {
+  if (
+    input.stream !== undefined &&
+    (typeof input.stream !== 'boolean' ||
+      (op !== 'ai.raw' && input.stream !== (op === 'ai.stream')))
+  ) {
     throw new TypeError('Invalid AI stream flag')
   }
   if (op === 'ai.stream') input.stream = true
-  const options = aiOptions(args.options)
+  const options = aiOptions(args.options, op === 'ai.raw')
   const result = options ? await ai.run(model, input, options) : await ai.run(model, input)
   if (isAiStream(result)) {
-    if (op !== 'ai.run' && !result.locked) return json(ctx.streams.add(result))
+    if ((op === 'ai.stream' || op === 'ai.binary') && !result.locked)
+      return json(ctx.streams.add(result))
     await cancelUnused(result)
     throw new TypeError('Unexpected AI stream')
   }
@@ -96,6 +103,7 @@ export async function runAiCall(
     return json(ctx.streams.add(stream))
   }
   if (result instanceof Response) {
+    if (op === 'ai.raw') return ctx.streams.encodeResponse(result)
     await cancelUnused(result.body)
     throw new TypeError('Invalid AI result')
   }

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { decodeResponse, encodeResponse } from './abi.ts'
 import { runAiCall } from './ai.ts'
 import { Invocation, MissingBinding, json } from './invocation.ts'
 
@@ -89,6 +90,58 @@ describe('Workers AI binding', () => {
     expect(await ctx.streams.run('stream.read', 3)).toEqual(Uint8Array.of(255))
   })
 
+  it('returns raw errors with their headers and a cancellable body handle', async () => {
+    const { ctx, run, call } = mockAi()
+    const cancel = vi.fn<() => void>()
+    const response = new Response(new ReadableStream({ cancel }), {
+      status: 429,
+      statusText: 'Limit',
+      headers: { 'retry-after': '30', 'cf-aig-log-id': 'job' },
+    })
+    run.mockResolvedValueOnce(response)
+    const input = { prompt: 'tea', stream: true }
+    const options = { gateway: { id: 'test', collect_log: false } }
+    const bytes = await call('ai.raw', { options }, json(input))
+    expect(run).toHaveBeenCalledWith('test/model', input, {
+      gateway: { id: 'test', collectLog: false },
+      returnRawResponse: true,
+    })
+    const head = decodeResponse(bytes)
+    expect(head.status).toBe(429)
+    expect(head.statusText).toBe('Limit')
+    expect(head.headers.get('retry-after')).toBe('30')
+    expect(head.headers.get('cf-aig-log-id')).toBe('job')
+    expect(await head.text()).toBe('1')
+    expect(response.bodyUsed).toBe(false)
+    await ctx.streams.run('stream.cancel', 1)
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
+  it('returns a zero handle for empty responses and preserves binary bytes', async () => {
+    const { ctx, run, call } = mockAi()
+    const empty = new Response(null, { status: 204 })
+    const data = Uint8Array.of(255, 0, 127)
+    run.mockResolvedValueOnce(empty).mockResolvedValueOnce(new Response(data))
+    expect(await call('ai.raw', { options: {} })).toStrictEqual(await encodeResponse(empty, 0))
+    const head = decodeResponse(await call('ai.raw'))
+    expect(await head.text()).toBe('1')
+    expect(await ctx.streams.run('stream.read', 1)).toStrictEqual(data)
+    expect(run).toHaveBeenCalledWith('test/model', { prompt: 'hi' }, { returnRawResponse: true })
+  })
+
+  it('checks raw stream flags and releases stream results without a response head', async () => {
+    const { run, call } = mockAi()
+    await expect(call('ai.raw', {}, json({ stream: 'true' }))).rejects.toThrow('stream flag')
+    expect(run).not.toHaveBeenCalled()
+    const cancel = vi.fn<() => void>()
+    run
+      .mockResolvedValueOnce(new ReadableStream({ cancel }))
+      .mockResolvedValueOnce({ response: 'text' })
+    await expect(call('ai.raw')).rejects.toThrow('Unexpected AI stream')
+    expect(cancel).toHaveBeenCalledOnce()
+    await expect(call('ai.raw')).rejects.toThrow('Invalid AI result')
+  })
+
   it('rejects invalid calls before invoking a model', async () => {
     const { run, call } = mockAi()
     await expect(call('ai.other')).rejects.toThrow('Unknown AI operation')
@@ -108,16 +161,19 @@ describe('Workers AI binding', () => {
     expect(run).not.toHaveBeenCalled()
   })
 
-  it.each(['ai.run', 'ai.stream', 'ai.binary'])('checks numeric inputs before %s', async (op) => {
-    const { run, call } = mockAi()
-    await Promise.all(
-      ['9007199254740993', '-9007199254740992', '1e400'].map(async (number) => {
-        const payload = new TextEncoder().encode(`{"messages":[{"id":${number}}]}`)
-        await expect(call(op, {}, payload)).rejects.toThrow('Invalid JSON number')
-      }),
-    )
-    expect(run).not.toHaveBeenCalled()
-  })
+  it.each(['ai.run', 'ai.stream', 'ai.binary', 'ai.raw'])(
+    'checks numeric inputs before %s',
+    async (op) => {
+      const { run, call } = mockAi()
+      await Promise.all(
+        ['9007199254740993', '-9007199254740992', '1e400'].map(async (number) => {
+          const payload = new TextEncoder().encode(`{"messages":[{"id":${number}}]}`)
+          await expect(call(op, {}, payload)).rejects.toThrow('Invalid JSON number')
+        }),
+      )
+      expect(run).not.toHaveBeenCalled()
+    },
+  )
 
   it('keeps safe integers, decimal model outputs and large string IDs intact', async () => {
     const { run, call } = mockAi()
