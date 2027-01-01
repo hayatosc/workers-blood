@@ -35,6 +35,123 @@ test "AnalyticsEngine.Memory records snapshots and shares the invocation budget 
     }
 }
 
+@derive(Copy, Eq, Show)
+enum DatasetAction {
+    WriteA
+    WriteB
+    Invalid
+}
+
+@derive(Copy)
+struct AnalyticsBudget {}
+
+impl verify.Model<u64, DatasetAction> for AnalyticsBudget {
+    fn init(_model: AnalyticsBudget, mut out: Vec<u64>) { out.push(250u64) }
+
+    fn actions(_model: AnalyticsBudget, _left: u64, mut out: Vec<DatasetAction>) {
+        out.push(.WriteA)
+        out.push(.WriteB)
+        out.push(.Invalid)
+    }
+
+    fn step(_model: AnalyticsBudget, left: u64, action: DatasetAction) -> Option<u64> {
+        if left == 0u64 || action == .Invalid { return .Some(left) }
+        .Some(left - 1u64)
+    }
+}
+
+impl verify.Named<DatasetAction> for AnalyticsBudget {
+    fn action_name(_model: AnalyticsBudget, action: DatasetAction) -> str { std.text.show(action) }
+}
+
+@derive(Copy, Eq)
+enum DatasetFault {
+    None
+    RefundOnDrain
+    AcceptInvalid
+    SkipLast
+    WrongDataset
+    HideFailure
+}
+
+struct DatasetSut {
+    log: MemAnalyticsLog = MemAnalyticsLog.new()
+    result: Result<(), CallError> = .Ok(())
+    records: Vec<AnalyticsWrite> = []
+    fault: DatasetFault = .None
+}
+
+impl verify.Snapshot<u64> for DatasetSut {
+    fn save(sut: DatasetSut) -> u64 { sut.observe() }
+
+    fn restore(mut sut: DatasetSut, move left: u64) {
+        sut.log = MemAnalyticsLog { remaining: left, pending: [] }
+        sut.result = .Ok(())
+        sut.records = []
+    }
+}
+
+impl verify.Sut<u64, DatasetAction> for DatasetSut {
+    fn reset(mut sut: DatasetSut) {
+        sut.log = MemAnalyticsLog.new()
+        sut.result = .Ok(())
+        sut.records = []
+    }
+
+    fn apply(mut sut: DatasetSut, action: DatasetAction) fails { verify.Refused } {
+        let state = std.sync.Shared.new_mutex<MemAnalyticsLog>(sut.log.clone())
+        defer std.sync.Shared.release_mutex(move state)
+        let dataset = if action == .WriteB && sut.fault != .WrongDataset { "B" } else { "A" }
+        let invalid = action == .Invalid && sut.fault != .AcceptInvalid
+        let value = if invalid { std.f64.NAN } else { 1.5 }
+        if sut.fault == .SkipLast && sut.observe() == 1u64 {
+            sut.result = .Err(.Failed)
+        } else {
+            sut.result = provide { AnalyticsEngine.Memory(state) } {
+                try AnalyticsEngine.write(dataset, AnalyticsPoint { doubles: [value] })
+            }
+        }
+        if sut.fault == .HideFailure { sut.result = .Ok(()) }
+        sut.records = std.sync.Shared.with_mutex(state) { mut log => log.drain() }
+        sut.log = std.sync.Shared.with_mutex(state) { log => log.clone() }
+        if sut.fault == .RefundOnDrain {
+            sut.log = MemAnalyticsLog.new()
+        }
+    }
+
+    fn observe(sut: DatasetSut) -> u64 {
+        sut.log.remaining()
+    }
+}
+
+fn analytics_write_matches(left: u64, action: DatasetAction, sut: DatasetSut) -> bool {
+    if left == 0u64 || action == .Invalid { return sut.result == .Err(.Failed) && sut.records.is_empty() }
+    let dataset = if action == .WriteB { "B" } else { "A" }
+    sut.result.is_ok() && sut.records.len() == 1u64
+        && sut.records[0].binding == dataset && sut.records[0].point.doubles == [1.5]
+}
+
+test "AnalyticsEngine.Memory refines every remaining write count across two datasets" {
+    let spec = verify.spec<AnalyticsBudget, u64, DatasetAction>(AnalyticsBudget {})
+    let space = spec.explore(.{ name: "analytics_budget", max_states: .Some(251u64), deadlock: true })
+    assert space.states_len() == 251u64
+    assert space.generated_edges() == 753u64
+    let sut = DatasetSut {}
+    spec.refine_out(space, mut sut, .{ name: "analytics_write" }, { left => left }, analytics_write_matches)
+    let mutants: Vec<(str, DatasetFault, verify.FailureKind)> = [
+        ("refund_after_drain", .RefundOnDrain, .ConformDrift),
+        ("write_nonfinite", .AcceptInvalid, .ConformDrift),
+        ("reject_last_slot", .SkipLast, .ConformDrift),
+        ("wrong_dataset", .WrongDataset, .ConformOutput),
+        ("hide_rejection", .HideFailure, .ConformOutput),
+    ]
+    for (name, fault, kind) in mutants {
+        sut.fault = fault
+        let result = spec.try_refine_out(space, mut sut, .{ name: name.clone() }, { left => left }, analytics_write_matches)
+        verify.breaks(name, result, kind: .Some(kind.clone())).assert_caught()
+    }
+}
+
 test "AnalyticsPoint rejects non-finite doubles before JSON encoding" {
     for value in [std.f64.NAN, std.f64.INFINITY, std.f64.NEG_INFINITY] {
         let point = AnalyticsPoint { doubles: [1.0, value, 2.0] }
