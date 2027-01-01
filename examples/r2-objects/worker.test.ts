@@ -840,11 +840,29 @@ it('round-trips Vectorize V2 through Wasm with an invocation-local binding', asy
     returnMetadata: 'all',
     returnValues: true,
   }
-  const params = '?namespace=books&label=science'
+  await Promise.all(
+    ['namespace=x&%6Eamespace=y', 'namespace=%FF', 'label=x&l%61bel=y', 'label=%zz'].map(
+      async (params) => {
+        expect((await post('query?' + params, vector.values)).status).toBe(400)
+        expect((await post('query-by-id?' + params, 'a')).status).toBe(400)
+      },
+    ),
+  )
+  expect(index.query).not.toHaveBeenCalled()
+  expect(index.queryById).not.toHaveBeenCalled()
+  const params = '?namespace=b%6Foks&l%61bel=scien%63e'
   expect(await (await post(`query${params}`, vector.values)).json()).toEqual(result)
   expect(index.query).toHaveBeenCalledWith(vector.values, options)
   expect(await (await post(`query-by-id${params}`, 'a')).json()).toEqual(result)
   expect(index.queryById).toHaveBeenCalledWith('a', options)
+  const unicode =
+    '?namespace=' + encodeURIComponent('books+茶') + '&label=' + encodeURIComponent('語 & 文')
+  expect((await post('query' + unicode, vector.values)).status).toBe(200)
+  expect(index.query).toHaveBeenLastCalledWith(vector.values, {
+    ...options,
+    namespace: 'books+茶',
+    filter: { label: '語 & 文' },
+  })
   expect(await (await post('delete', ['a'])).json()).toEqual({ mutation_id: 'delete' })
   expect(index.deleteByIds).toHaveBeenCalledWith(['a'])
 })

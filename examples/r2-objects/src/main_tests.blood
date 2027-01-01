@@ -13,6 +13,18 @@ fn req_with(method: workers.Method, path: str, body: str, headers: workers.Heade
     }
 }
 
+test "Vectorize query options preserve decoded namespaces and reject ambiguous filters" {
+    let req = workers.Request.new(.Post, "https://app/vectors/query?namespace=a%2Bb&l%61bel=%E8%8C%B6%26%25")?
+    let options = vector_options(req)?
+    assert options.r#namespace == .Some("a+b")
+    let .Some(filter) = options.filter else { assert false; return }
+    assert filter.label == "茶&%"
+    let duplicate = workers.Request.new(.Post, "https://app/vectors/query-by-id?label=a&%6cabel=b")?
+    assert (try vector_options(duplicate)) is .Err(.Filter)
+    let repeated = workers.Request.new(.Post, "https://app/vectors/query?name%73pace=a&namespace=a")?
+    assert (try vector_options(repeated)) is .Err(.Namespace)
+}
+
 test "R2 upload headers accept one digest and reject all pairs including repeated fields" {
     let fields = [
         ("X-MD5", workers.host.R2ChecksumAlgorithm.Md5, 32u64),
