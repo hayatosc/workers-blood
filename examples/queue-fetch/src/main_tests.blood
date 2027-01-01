@@ -90,6 +90,32 @@ test "handle_queue acks normal messages into KV and retries retry: messages" {
     }
 }
 
+test "job WebSocket sessions keep request and reply frames independent without a host" (seed: u64) {
+    verify.property(seed: seed ^ 822u64, trials: 128) { mut t =>
+        let text: Option<str> = if t.bool() { .Some(t.utf8(100)) } else { .None }
+        let data = t.bytes(190)
+        let reply = t.utf8(100)
+        let bytes = t.bytes(190)
+        let kind = t.pick(4)
+        let socket = workers.host.MemWebSocketSession.new(if kind == 0 { .Some("wrong") } else { .Some("jobs.v1") })
+        if kind == 2 && !socket.feed(.Text { text: reply.clone() }) { return false }
+        if kind == 3 && !socket.feed(.Binary { data: bytes.clone() }) { return false }
+        let state = std.sync.Shared.new_mutex<workers.host.MemWebSocketSession>(move socket)
+        defer std.sync.Shared.release_mutex(move state)
+        let result = provide { workers.host.WebSocketSession.Memory(state) } { try send_job_frame(text, data.view_of()) }
+        let frames = std.sync.Shared.with_mutex(state) { mut s => s.drain() }
+        let expected: workers.host.WebSocketOutput = match text {
+            .None => .Binary(data),
+            .Some(message) => .Text(message.clone()),
+        }
+        if kind == 0 { return result is .Err(.BadWire) && frames.is_empty() }
+        if frames != [expected] { return false }
+        if kind == 1 { return result is .Err(.Timeout) }
+        let .Ok(response) = result else { return false }
+        response.status == 200u16 && response.body == (if kind == 2 { std.bytes.of_str(reply) } else { bytes })
+    }
+}
+
 test "job broadcasts reject malformed requests before contacting any peer" {
     let socket = workers.host.MemWebSocket.new(0u64, .Some(["news"]))?
     let group = std.sync.Shared.new_mutex<Vec<workers.host.MemWebSocket>>([socket])

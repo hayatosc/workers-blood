@@ -9,12 +9,45 @@ pub fn wb_handle_fetch(req_bytes: [u8]) {
         workers.host.QueueHost,
     } {
         workers.host.dispatch_stream(req_bytes) { req, move token =>
+            if req.path == "/job/exchange" {
+                let response = exchange_job(req) catch {
+                    workers.host.CallError.Timeout => workers.Response.text(504u16, "job socket timed out"),
+                    e => workers.Response.text(502u16, "job socket failed: $e"),
+                }
+                workers.host.finish_fetch(move token, response)
+                return
+            }
             if req.path == "/job/ws" {
                 forward_job_socket(req, move token)
                 return
             }
             workers.host.finish_fetch(move token, queue_fetch.handle_with_batch(req))
         }
+    }
+}
+
+fn exchange_job(req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError } {
+    if req.method != .Post { return workers.Response.method_not_allowed() }
+    let name = match queue_fetch.job_name(req) {
+        .Ok(name) => name,
+        .Err(reason) => return workers.Response.bad_request(reason),
+    }
+    let text = match queue_fetch.job_frame_text(req) {
+        .Ok(text) => text,
+        .Err(response) => return response,
+    }
+    let target = workers.Request.new(.Get, "https://job/job/ws?protocol=jobs.v1") catch { _ => fail .Failed }
+    target.headers.set("sec-websocket-protocol", "jobs.v1")
+    let client = workers.host.FetchClient.durable_object("JOB_OBJECT", name)?
+    let socket = client.connect_websocket(target)?
+    let result = provide { workers.host.WebSocketSession.Live(socket) } { try queue_fetch.send_job_frame(text, req.body.view_of()) }
+    workers.host.WebSocketClient.close(move socket) catch { err => {
+        if result is .Err(e) { fail e }
+        fail err
+    } }
+    match move result {
+        .Ok(response) => response,
+        .Err(e) => fail e,
     }
 }
 
