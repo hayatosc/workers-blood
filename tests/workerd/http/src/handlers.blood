@@ -32,6 +32,19 @@ pub fn updates(move token: workers.host.ResponseToken) needs { workers.host.Host
     stream.finish()
 }
 
+pub fn read_updates(body: workers.host.BodyStream) -> workers.Response needs { workers.host.Host } {
+    let data: Vec<str> = []
+    let complete = workers.http.read_sse(body) { event =>
+        if event.data == "[DONE]" { return false }
+        data.push("${event.event}:${event.id}:${event.data}")
+        true
+    } catch {
+        http.BadReply { .. } => return workers.Response.bad_request("invalid event"),
+        err => return workers.Response.text(502u16, "read failed: $err"),
+    }
+    workers.Response.json(200u16, data).with_header("x-complete", "$complete")
+}
+
 @derive(std.Json, Copy)
 pub struct TraceResponse {
     pub status: u16

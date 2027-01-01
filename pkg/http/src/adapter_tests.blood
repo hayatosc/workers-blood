@@ -296,3 +296,34 @@ test "event framing detects a lost ID reset" {
     )
     verify.breaks("sse_lost_reset", result, kind: .Some(.DiffDiverge)).assert_caught()
 }
+
+test "event consumption is independent of every byte split and stops before reading again" {
+    let first = "id: 8\r\nevent: delta\r\ndata: 茶🍵\r\n\r"
+    let wire = "$first\n: beat\n\ndata: 後\n\ndata: partial"
+    let bytes: [u8] = wire
+    let delta = http.SseEvent { event: "delta", id: "8", data: "茶🍵" }
+    let next = http.SseEvent { id: "8", data: "後" }
+    for cut in 1u64..bytes.len() {
+        for stop in [false, true] {
+            let reads = 0u64
+            let seen: Vec<http.SseEvent> = []
+            let complete = consume_sse({ =>
+                reads += 1u64
+                if reads == 1u64 { return .Ok(bytes[0..cut].to_vec()) }
+                if reads == 2u64 { return .Ok(bytes[cut..bytes.len()].to_vec()) }
+                .Ok([])
+            }, { event =>
+                seen.push(event.clone())
+                !stop
+            })?
+            assert complete == !stop
+            if stop {
+                assert seen == [delta.clone()]
+                assert reads == (if cut < first.len() { 2u64 } else { 1u64 })
+            } else {
+                assert seen == [delta.clone(), next.clone()]
+                assert reads == 3u64
+            }
+        }
+    }
+}

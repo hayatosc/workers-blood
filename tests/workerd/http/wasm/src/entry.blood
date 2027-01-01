@@ -260,6 +260,10 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
         },
         "/version" => workers.Response.json(workers.status_ok(), workers.host.version_metadata("VERSION")?),
         "/limited" => provide { workers.host.RateLimiter.Live } { http_fixture.limited(req)? },
+        "/sse/read" => {
+            let .Some(body) = workers.host.request_body()? else { return workers.Response.bad_request("missing stream") }
+            http_fixture.read_updates(body)
+        }
         "/task" => {
             let body = workers.host.request_body()?
             workers.host.wait_until_json<Option<workers.host.BodyStream>>(body) catch { err => {

@@ -27,6 +27,9 @@ const call = (path: string, init?: RequestInit) =>
 const timedFetch = (fetch: (request: Request) => Response | Promise<Response>) =>
   worker.fetch(new Request('https://app/timed'), { SERVICE: { fetch } })
 
+const readEvents = (body: ReadableStream<Uint8Array>) =>
+  worker.fetch(new Request('https://app/sse/read', { method: 'POST', body }), {})
+
 it('propagates the incoming abort through Blood to the subrequest and skips a canceled request', async () => {
   const client = new AbortController()
   const request = () => new Request('https://app/disconnect', { signal: client.signal })
@@ -1364,6 +1367,58 @@ describe('Worker host calls on workerd', () => {
     expect(await response.text()).toBe(
       'event: update\nid: 42\nretry: 1500\ndata: 雪\ndata: 🌱\n\n: keepalive\n\nid: \ndata: done\n\n',
     )
+  })
+
+  it('reads server-sent events across UTF-8 and CRLF splits without dispatching partial data', async () => {
+    const wire =
+      '\uFEFFid: 42\r\nevent: update\r\ndata: 茶🍵\r\ndata: hot\r\n\r\n: beat\n\ndata: ok\n\ndata: incomplete'
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const byte of new TextEncoder().encode(wire)) controller.enqueue(Uint8Array.of(byte))
+        controller.close()
+      },
+    })
+    const response = await readEvents(body)
+    expect(response.headers.get('x-complete')).toBe('true')
+    expect(await response.json()).toEqual(['update:42:茶🍵\nhot', 'message:42:ok'])
+    expect(body.locked).toBe(false)
+  })
+
+  it('stops inside the current event chunk and cancels the open body once', async () => {
+    const cancel = vi.fn<() => void>()
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          new TextEncoder().encode('data: ok\n\ndata: [DONE]\n\ndata: ignored\n\n'),
+        )
+      },
+      cancel,
+    })
+    const response = await readEvents(body)
+    expect(response.headers.get('x-complete')).toBe('false')
+    expect(await response.json()).toEqual(['message::ok'])
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(body.locked).toBe(false)
+  })
+
+  it('keeps event decoding errors separate from failed reads and cancellation', async () => {
+    const cancel = vi.fn<() => Promise<void>>().mockRejectedValue(new Error('cancel failed'))
+    const invalid = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(Uint8Array.of(...new TextEncoder().encode('data: '), 255, 10, 10))
+      },
+      cancel,
+    })
+    expect((await readEvents(invalid)).status).toBe(400)
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(invalid.locked).toBe(false)
+    const broken = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.error(new Error('read failed'))
+      },
+    })
+    expect((await readEvents(broken)).status).toBe(502)
+    expect(broken.locked).toBe(false)
   })
 
   it('publishes an exact Content-Length for a split fixed-length response', async () => {

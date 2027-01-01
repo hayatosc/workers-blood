@@ -179,3 +179,29 @@ pub fn SseWriter.finish(move stream: SseWriter) {
     let SseWriter { writer } = stream
     writer.finish()
 }
+
+fn consume_sse(
+    read: () -> Result<Vec<u8>, workers.host.CallError> from { read },
+    on_event: http.SseEvent -> bool from { on_event }
+) -> bool fails { workers.host.CallError, http.BadReply } {
+    let parser = http.SseParser.new()
+    loop {
+        let chunk = match read() { .Ok(bytes) => bytes, .Err(err) => fail err }
+        if chunk.is_empty() { return true }
+        let data = std.bytes.Bytes.from_vec(move chunk)
+        if !parser.feed(data, 0u64, data.len(), on_event)? { return false }
+    }
+}
+
+pub fn read_sse(stream: workers.host.BodyStream, on_event: http.SseEvent -> bool from { on_event }) -> bool needs { workers.host.Host } fails { workers.host.CallError, http.BadReply } {
+    let complete = consume_sse({ => try stream.read() }, on_event) catch {
+        http.BadReply { at } => {
+            let invalid = http.BadReply { at }
+            stream.cancel() catch { _ => fail invalid }
+            fail invalid
+        }
+        err => fail err,
+    }
+    if !complete { stream.cancel()? }
+    complete
+}
