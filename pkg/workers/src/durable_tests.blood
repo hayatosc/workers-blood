@@ -64,6 +64,19 @@ test "DurableStorage key limits fit a positive workerd signed index" {
     }
 }
 
+test "DurableStorage bounds the selection buffer by page size in either direction" {
+    let keys: Vec<str> = []
+    for i in 0u64..4096u64 { keys.push("reports/$i") }
+    let opts = DurableListOptions { limit: 4u32, prefix: "reports/" }
+    let first = durable_indices(keys.view_of(), opts)
+    assert first == [0u64, 1u64, 10u64, 100u64]
+    assert first.cap() <= 8u64
+    opts.reverse = true
+    let last = durable_indices(keys.view_of(), opts)
+    assert last == [999u64, 998u64, 997u64, 996u64]
+    assert last.cap() <= 8u64
+}
+
 fn stored_keys() -> Vec<str> {
     let private_use = std.text.from_scalar(0xe000u32)
     ["", "a", "a\0b", "a/", "a/0", "a/茶", "a/$private_use", "a/🍵", "aa", "b", "茶", "🍵"]

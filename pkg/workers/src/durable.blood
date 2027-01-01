@@ -97,15 +97,31 @@ pub fn DurableListOptions.validate_entries(opts: DurableListOptions, entries: [D
     }
 }
 
-fn durable_indices(keys: [str], opts: DurableListOptions) -> Vec<u64>
-    ensures { indices => indices.len() <= opts.limit.to_u64() } {
-    let indices: Vec<u64> = []
-    for i in 0..keys.len() {
-        if durable_key_in_range(opts, keys[i]) { indices.push(i) }
-    }
+@budget(max_heap_allocs: 0)
+fn retain_durable_page(mut indices: Vec<u64>, keys: [str], opts: DurableListOptions) {
     indices.sort_unstable_by { a, b => std.text.cmp(keys[a], keys[b]) }
     if opts.reverse { indices.reverse() }
     if indices.len() > opts.limit.to_u64() { indices.truncate(opts.limit.to_u64()) }
+}
+
+@budget(max_heap_allocs: 1)
+fn durable_indices(keys: [str], opts: DurableListOptions) -> Vec<u64>
+    ensures { indices => indices.len() <= opts.limit.to_u64() } {
+    let limit = opts.limit.to_u64()
+    let indices: Vec<u64> = []
+    let cutoff: Option<u64> = .None
+    let order = durable_order(opts)
+    for i in 0..keys.len() {
+        if !durable_key_in_range(opts, keys[i]) { continue }
+        if cutoff is .Some(last) && std.text.cmp(keys[i], keys[last]) != order { continue }
+        if indices.is_empty() { indices.reserve(std.num.min(keys.len(), 2u64 * limit)) }
+        indices.push(i)
+        if indices.len() == 2u64 * limit {
+            retain_durable_page(mut indices, keys, opts)
+            cutoff = .Some(indices[limit - 1u64])
+        }
+    }
+    if cutoff.is_none() || indices.len() > limit { retain_durable_page(mut indices, keys, opts) }
     indices
 }
 
