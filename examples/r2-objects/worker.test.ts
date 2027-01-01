@@ -144,6 +144,24 @@ describe('r2-objects Worker on real Cloudflare R2 (Vitest workerd)', () => {
     },
   )
 
+  it('rejects duplicate R2 selectors after decoding query names', async () => {
+    await env.BUCKET.put('report', 'data')
+    const paths = [
+      '/objects?prefix=a&pr%65fix=b',
+      '/bucket?prefix=&prefix=a',
+      '/bucket?delimiter=/&d%65limiter=-',
+      '/bucket?cursor=&cu%72sor=next',
+      '/bucket?%6cimit=2&limit=2',
+      '/bucket/report?metadata&%6Detadata=1',
+    ]
+    const replies = await Promise.all(paths.map((path) => call(path)))
+    expect(replies.map(({ status }) => status)).toEqual(paths.map(() => 400))
+    const head = await call('/bucket/report?m%65tadata')
+    expect(await head.json()).toMatchObject({ key: 'report', size: 4 })
+    const page = await call('/bucket?pr%65fix=rep&%6Cimit=1')
+    expect(await page.json()).toMatchObject({ objects: [{ key: 'report' }] })
+  })
+
   it('rejects invalid encoded paths and listing fields rather than using raw names', async () => {
     expect((await call('/bucket/%FF', { method: 'PUT', body: 'text' })).status).toBe(400)
     expect((await call('/objects/%zz', { method: 'DELETE' })).status).toBe(400)

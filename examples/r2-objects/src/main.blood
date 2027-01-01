@@ -39,7 +39,8 @@ pub fn handle(req: workers.Request) -> workers.Response needs { workers.R2 } {
     }
 
     if req.method == .Get && req.path == "/objects" {
-        let prefix = req.query_param_decoded("prefix") catch {
+        let prefix = req.query_param_unique("prefix") catch {
+            workers.DuplicateQueryParam { .. } => return workers.Response.bad_request("expected one prefix"),
             std.Malformed { .. } => return workers.Response.bad_request("invalid URL encoding in query")
         }
         return try {

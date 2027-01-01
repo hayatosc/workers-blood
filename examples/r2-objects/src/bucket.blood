@@ -4,6 +4,7 @@ pub fn handle_with_bucket(req: workers.Request) -> workers.Response needs { work
     if req.path.starts_with("/vectors/") { return vector_request(req) }
     if req.path != "/bucket" && !req.path.starts_with("/bucket/") { return handle(req) }
     bucket_request(req) catch {
+        workers.DuplicateQueryParam { key } => workers.Response.bad_request("expected one $key"),
         std.Malformed { .. } => workers.Response.bad_request("invalid URL encoding in query"),
         workers.host.CallError.MissingBinding => workers.Response.internal_error("missing BUCKET binding"),
         workers.host.CallError.Failed => workers.Response.internal_error("R2 operation failed"),
@@ -32,7 +33,7 @@ fn upload_checksum(headers: workers.Headers) -> Option<workers.host.R2Checksum> 
     checksum
 }
 
-fn bucket_request(req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError, std.Malformed } {
+fn bucket_request(req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError, std.Malformed, workers.DuplicateQueryParam } {
     if req.method == .Delete && has_write_precondition(req.headers) {
         return workers.Response.bad_request("R2 does not support conditional deletes")
     }
@@ -55,11 +56,11 @@ fn bucket_request(req: workers.Request) -> workers.Response needs { workers.host
         }
         if req.method != .Get { return workers.Response.method_not_allowed() }
         let options = workers.host.R2ListOptions {
-            prefix: req.query_param_decoded("prefix")?,
-            delimiter: req.query_param_decoded("delimiter")?,
-            cursor: req.query_param_decoded("cursor")?,
+            prefix: req.query_param_unique("prefix")?,
+            delimiter: req.query_param_unique("delimiter")?,
+            cursor: req.query_param_unique("cursor")?,
         }
-        if req.query_param_decoded("limit")? is .Some(raw) {
+        if req.query_param_unique("limit")? is .Some(raw) {
             let n = std.num.parse_u32(raw) catch {
                 std.Malformed { .. } | std.Overflow { .. } => return workers.Response.bad_request("invalid limit")
             }
@@ -78,10 +79,7 @@ fn bucket_request(req: workers.Request) -> workers.Response needs { workers.host
         let checksum = upload_checksum(req.headers) catch {
             InvalidChecksum {} => return workers.Response.bad_request("expected one hexadecimal checksum"),
         }
-        let source = req.query_param_unique("from") catch {
-            workers.DuplicateQueryParam { .. } => return workers.Response.bad_request("expected one copy source"),
-            e => fail e,
-        }
+        let source = req.query_param_unique("from")?
         let saved: Option<workers.host.R2Metadata> = if source is .Some(name) {
             if !req.body.is_empty() { return workers.Response.bad_request("copy requests cannot include a body") }
             let source_key = workers.R2Key.parse(name) catch { e => return r2_err_response(e) }
@@ -128,7 +126,7 @@ fn bucket_request(req: workers.Request) -> workers.Response needs { workers.host
         return workers.Response.with_header(move resp, "etag", head.http_etag)
     }
     if req.method == .Get {
-        if req.query_param("metadata").is_some() {
+        if req.query_param_unique("metadata")?.is_some() {
             return match bucket.head(key)? {
                 .Some(head) => workers.Response.json(workers.status_ok(), head),
                 .None => workers.Response.not_found("object not found"),
