@@ -550,6 +550,22 @@ describe('invocation resources', () => {
     },
   )
 
+  it('removes and cancels a response stream when the response head cannot be encoded', async () => {
+    const ctx = new Invocation({})
+    const cancel = vi.fn<() => Promise<void>>().mockRejectedValue(new Error('cleanup failed'))
+    const response = new Response(new ReadableStream({ cancel }))
+    vi.spyOn(response, 'headers', 'get').mockImplementation(() => {
+      throw new Error('unavailable headers')
+    })
+    const { id: target } = ctx.save({ fetch: () => response })
+    const req = await encodeRequest(new Request('https://app/'))
+    await expect(
+      runFetchCall('fetch.stream', { target, redirect: 'manual' }, req, ctx),
+    ).rejects.toThrow('unavailable headers')
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(() => ctx.streams.take(1)).toThrow('Unknown stream')
+  })
+
   it('rejects unknown response encoding before taking a request body', async () => {
     const ctx = new Invocation({})
     const fetch = vi.fn<() => Promise<Response>>()

@@ -75,7 +75,6 @@ export async function runCacheCall(
   if (op === 'cache.delete') return json(await cache.delete(request, { ignoreMethod }))
   const response = await cache.match(request, { ignoreMethod })
   if (!response) return json(false)
-  if (op === 'cache.stream')
-    return encodeResponse(response, response.body ? ctx.streams.add(response.body).id : 0)
+  if (op === 'cache.stream') return ctx.streams.encodeResponse(response)
   return encodeResponse(response)
 }

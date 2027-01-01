@@ -369,6 +369,22 @@ class Streams {
     this.sources.set(id, { stream, signal });
     return { id };
   }
+  async encodeResponse(response, encoding) {
+    const body = response.body;
+    let id = 0;
+    try {
+      if (response.bodyUsed)
+        throw new TypeError("Response body already consumed");
+      if (body)
+        id = this.add(body).id;
+      return await encodeResponse(response, id, response.statusText, encoding);
+    } catch (error) {
+      if (id)
+        this.sources.delete(id);
+      await cancelUnused(body);
+      throw error;
+    }
+  }
   get(id) {
     const source = this.sources.get(id);
     if (!source)
@@ -1305,8 +1321,9 @@ async function runFetchCall(op, args, body, ctx) {
         await cancelUnused(response ? response.body : input);
         throw error;
       }
-      const id = op === "fetch.stream" ? response.body ? ctx.streams.add(response.body).id : 0 : undefined;
-      return encodeResponse(response, id, response.statusText, encoding);
+      if (op === "fetch.stream")
+        return ctx.streams.encodeResponse(response, encoding);
+      return encodeResponse(response, undefined, response.statusText, encoding);
     }
     default:
       throw new Error("Unknown host operation");
@@ -1544,7 +1561,7 @@ async function runCacheCall(op, args, body, ctx, defer) {
   if (!response)
     return json(false);
   if (op === "cache.stream")
-    return encodeResponse(response, response.body ? ctx.streams.add(response.body).id : 0);
+    return ctx.streams.encodeResponse(response);
   return encodeResponse(response);
 }
 

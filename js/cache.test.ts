@@ -36,6 +36,28 @@ async function putBody(value = Uint8Array.of(0, 255)) {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('runCacheCall', () => {
+  it('rejects a partially consumed hit without exposing its remaining bytes', async () => {
+    const { cache } = stubCaches()
+    const event = new Invocation({})
+    const cancel = vi.fn<() => void>()
+    const hit = new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(Uint8Array.of(1))
+        },
+        cancel,
+      }),
+    )
+    const reader = hit.body?.getReader()
+    await reader?.read()
+    reader?.releaseLock()
+    cache.match.mockResolvedValueOnce(hit)
+    const req = await encodeRequest(new Request(url))
+    await expect(runCacheCall('cache.stream', {}, req, event)).rejects.toThrow('consumed')
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(() => event.streams.take(1)).toThrow('Unknown stream')
+  })
+
   it('transfers a stream to both the named cache and client without waiting for the write', async () => {
     const { open, named } = stubCaches()
     const tasks: (() => Promise<unknown>)[] = []

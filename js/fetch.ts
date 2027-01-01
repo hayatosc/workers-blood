@@ -179,9 +179,8 @@ export async function runFetchCall(
         await cancelUnused(response ? response.body : input)
         throw error
       }
-      const id =
-        op === 'fetch.stream' ? (response.body ? ctx.streams.add(response.body).id : 0) : undefined
-      return encodeResponse(response, id, response.statusText, encoding)
+      if (op === 'fetch.stream') return ctx.streams.encodeResponse(response, encoding)
+      return encodeResponse(response, undefined, response.statusText, encoding)
     }
     default:
       throw new Error('Unknown host operation')

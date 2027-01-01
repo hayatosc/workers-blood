@@ -1,4 +1,4 @@
-import { decodeWireText } from './abi.ts'
+import { decodeWireText, encodeResponse } from './abi.ts'
 import type { WebSocketConnection } from './websocket.ts'
 import type { Sockets } from './sockets.ts'
 import type { QueueBatchLike } from './queue.ts'
@@ -112,6 +112,23 @@ export class Streams {
     const id = this.nextId++
     this.sources.set(id, { stream, signal })
     return { id }
+  }
+
+  async encodeResponse(
+    response: Response,
+    encoding?: ResponseInit['encodeBody'],
+  ): Promise<Uint8Array> {
+    const body = response.body
+    let id = 0
+    try {
+      if (response.bodyUsed) throw new TypeError('Response body already consumed')
+      if (body) id = this.add(body).id
+      return await encodeResponse(response, id, response.statusText, encoding)
+    } catch (error) {
+      if (id) this.sources.delete(id)
+      await cancelUnused(body)
+      throw error
+    }
   }
 
   private get(id: number): Source {
