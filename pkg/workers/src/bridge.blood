@@ -355,6 +355,9 @@ async function cancelUnused(stream) {
       return;
     });
 }
+function readerChunks(reader) {
+  return { [Symbol.asyncIterator]: () => ({ next: () => reader.read() }) };
+}
 
 class Streams {
   sources = new Map;
@@ -437,14 +440,14 @@ class Streams {
           return new Uint8Array;
         const reader = source.reader ??= source.stream.getReader();
         try {
-          const chunk = await reader.read();
-          if (chunk.done) {
-            reader.releaseLock();
-            source.reader = undefined;
-            source.ended = true;
-            return new Uint8Array;
+          for await (const chunk of readerChunks(reader)) {
+            if (chunk.byteLength)
+              return chunk;
           }
-          return chunk.value.length ? chunk.value : this.run(op, id);
+          reader.releaseLock();
+          source.reader = undefined;
+          source.ended = true;
+          return new Uint8Array;
         } catch (error) {
           this.sources.delete(id);
           reader.releaseLock();

@@ -336,6 +336,65 @@ describe('invocation resources', () => {
     await Promise.all(cases)
   })
 
+  it('skips a long empty prefix in one read and transfers the remaining bytes without read-ahead', async () => {
+    const streams = new Streams()
+    const dispatch = vi.spyOn(streams, 'run')
+    const prefix = 16_384
+    let pulls = 0
+    const input = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          pulls++
+          if (pulls <= prefix) controller.enqueue(empty)
+          else if (pulls === prefix + 1) controller.enqueue(Uint8Array.of(42))
+          else {
+            controller.enqueue(Uint8Array.of(255, 0))
+            controller.close()
+          }
+        },
+      },
+      { highWaterMark: 0 },
+    )
+    const { id } = streams.add(input)
+    expect(await streams.run('stream.read', id)).toEqual(Uint8Array.of(42))
+    expect(dispatch).toHaveBeenCalledOnce()
+    expect(pulls).toBe(prefix + 1)
+    expect(input.locked).toBe(true)
+    expect(await streams.run('stream.used', id)).toEqual(json(true))
+    const response = new Response(streams.take(id))
+    expect(await response.arrayBuffer()).toStrictEqual(Uint8Array.of(255, 0).buffer)
+    expect(pulls).toBe(prefix + 2)
+    expect(input.locked).toBe(false)
+  })
+
+  it.each(['eof', 'failure'])(
+    'releases the stream at %s after only empty chunks',
+    async (outcome) => {
+      const streams = new Streams()
+      let pulls = 0
+      const source = new ReadableStream<Uint8Array>(
+        {
+          pull(c) {
+            if (++pulls <= 4096) c.enqueue(empty)
+            else if (outcome === 'eof') c.close()
+            else c.error(new Error('failed after empty prefix'))
+          },
+        },
+        { highWaterMark: 0 },
+      )
+      const { id } = streams.add(source)
+      const read = () =>
+        streams
+          .run('stream.read', id)
+          .catch((error: unknown) => (error instanceof Error ? error.message : error))
+      const first = await read()
+      expect(first).toEqual(outcome === 'eof' ? empty : 'failed after empty prefix')
+      expect(source.locked).toBe(false)
+      expect(await read()).toEqual(outcome === 'eof' ? empty : 'Unknown stream')
+      expect(pulls).toBe(4097)
+    },
+  )
+
   it('transfers the unread suffix to a fresh response and forwards cancellation', async () => {
     const streams = new Streams()
     const cancel = vi.fn<() => void>()

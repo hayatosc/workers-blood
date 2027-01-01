@@ -99,6 +99,10 @@ interface Source {
   ended?: boolean
 }
 
+function readerChunks(reader: ReadableStreamDefaultReader<Uint8Array>) {
+  return { [Symbol.asyncIterator]: () => ({ next: () => reader.read() }) }
+}
+
 export class Streams {
   private sources = new Map<number, Source>()
   private nextId = 1
@@ -184,14 +188,13 @@ export class Streams {
         if (source.ended) return new Uint8Array()
         const reader = (source.reader ??= source.stream.getReader())
         try {
-          const chunk = await reader.read()
-          if (chunk.done) {
-            reader.releaseLock()
-            source.reader = undefined
-            source.ended = true
-            return new Uint8Array()
+          for await (const chunk of readerChunks(reader)) {
+            if (chunk.byteLength) return chunk
           }
-          return chunk.value.length ? chunk.value : this.run(op, id)
+          reader.releaseLock()
+          source.reader = undefined
+          source.ended = true
+          return new Uint8Array()
         } catch (error) {
           this.sources.delete(id)
           reader.releaseLock()
