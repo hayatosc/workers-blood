@@ -3952,6 +3952,8 @@ var D1_ERR_SYNTAX = 4;
 var D1_ERR_BUSY = 5;
 var D1_ERR_USAGE = 6;
 var D1_ERR_INTERNAL = 7;
+var D1_ERR_CONNECTION = 8;
+var D1_ERR_TIMEOUT = 9;
 function supportsSessions(value) {
   return isRecord(value) && typeof value.withSession === "function";
 }
@@ -4088,7 +4090,17 @@ function extractErrorMessage(err) {
   return err instanceof Error ? err.message : String(err);
 }
 function classifyD1Error(err) {
-  const msg = extractErrorMessage(err);
+  if (err instanceof DOMException && err.name === "TimeoutError")
+    return D1_ERR_TIMEOUT;
+  const msg = extractErrorMessage(err).trim().replace(/^D1_ERROR:\s*/i, "");
+  if (/^D1_TYPE_ERROR:/i.test(msg))
+    return D1_ERR_USAGE;
+  if (/^D1 DB is overloaded\./i.test(msg))
+    return D1_ERR_BUSY;
+  if (/^D1 DB (?:storage operation exceeded timeout|exceeded its CPU time limit)\b/i.test(msg))
+    return D1_ERR_TIMEOUT;
+  if (/^(?:Network connection lost|Replica disconnected from primary|Cannot resolve D1 DB due to transient issue on remote node|D1 DB reset because its code was updated)\.?$/i.test(msg))
+    return D1_ERR_CONNECTION;
   if (/UNIQUE constraint failed/i.test(msg))
     return D1_ERR_UNIQUE;
   if (/FOREIGN KEY constraint failed/i.test(msg))

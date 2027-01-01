@@ -5,11 +5,13 @@ import { describe, expect, it, vi } from 'vitest'
 import { WireReader } from './abi.ts'
 import {
   D1_ERR_BUSY,
+  D1_ERR_CONNECTION,
   D1_ERR_CONSTRAINT,
   D1_ERR_FOREIGN_KEY,
   D1_ERR_INTERNAL,
   D1_ERR_OK,
   D1_ERR_SYNTAX,
+  D1_ERR_TIMEOUT,
   D1_ERR_UNIQUE,
   D1_ERR_USAGE,
   D1_KIND_BATCH,
@@ -582,6 +584,8 @@ describe('WKD1 D1 wire contract', () => {
     expect(D1_ERR_BUSY).toBe(parseBloodConst(src, 'D1_ERR_BUSY'))
     expect(D1_ERR_USAGE).toBe(parseBloodConst(src, 'D1_ERR_USAGE'))
     expect(D1_ERR_INTERNAL).toBe(parseBloodConst(src, 'D1_ERR_INTERNAL'))
+    expect(D1_ERR_CONNECTION).toBe(parseBloodConst(src, 'D1_ERR_CONNECTION'))
+    expect(D1_ERR_TIMEOUT).toBe(parseBloodConst(src, 'D1_ERR_TIMEOUT'))
   })
 
   it('checks UTF-8 statement length and bind count per statement before preparing a batch', async () => {
@@ -963,7 +967,28 @@ describe('WKD1 D1 wire contract', () => {
     expect(db.prepare).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['Replica disconnected from primary.', D1_ERR_CONNECTION],
+    ['Cannot resolve D1 DB due to transient issue on remote node.', D1_ERR_CONNECTION],
+    ['D1 DB reset because its code was updated.', D1_ERR_CONNECTION],
+    ['D1 DB exceeded its CPU time limit and was reset.', D1_ERR_TIMEOUT],
+    ['D1 DB is overloaded. Too many requests queued.', D1_ERR_BUSY],
+    ['D1_TYPE_ERROR: unsupported type', D1_ERR_USAGE],
+    ['Exceeded maximum DB size.', D1_ERR_INTERNAL],
+    ['Unknown timeout', D1_ERR_INTERNAL],
+    ['DB failed while processing "Network connection lost."', D1_ERR_INTERNAL],
+  ] as const)(
+    'preserves the failure category for direct and nested D1 replies %s',
+    (message, code) => {
+      const cause = new Error('D1_ERROR: ' + message)
+      expect(classifyD1Error(message)).toBe(code)
+      expect(classifyD1Error(cause)).toBe(code)
+      expect(classifyD1Error(new Error('D1_ERROR', { cause }))).toBe(code)
+    },
+  )
+
   it('classifies SQLite/D1 errors consistently', () => {
+    expect(classifyD1Error(new DOMException('expired', 'TimeoutError'))).toBe(D1_ERR_TIMEOUT)
     expect(classifyD1Error(new Error('UNIQUE constraint failed: todos.id'))).toBe(D1_ERR_UNIQUE)
     expect(classifyD1Error(new Error('FOREIGN KEY constraint failed'))).toBe(D1_ERR_FOREIGN_KEY)
     expect(classifyD1Error(new Error('CHECK constraint failed'))).toBe(D1_ERR_CONSTRAINT)

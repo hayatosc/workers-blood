@@ -307,10 +307,34 @@ test "WKD1 exec response and error codes decode accurately" {
     assert map_d1_error(D1_ERR_BUSY) == .Busy
     assert map_d1_error(D1_ERR_USAGE) == .Usage
     assert map_d1_error(D1_ERR_INTERNAL) == .Internal
+    assert map_d1_error(D1_ERR_CONNECTION) == .Connection
+    assert map_d1_error(D1_ERR_TIMEOUT) == .Timeout
 
     let err_frame: [u8; 1] = [D1_ERR_UNIQUE]
     let res = try decode_d1_response(.Exec, err_frame)
     assert res.is_err()
+}
+
+test "D1 scripts and all WKD1 decoders retain every failure status without truncation" {
+    script_status(0)?
+    assert (try script_status(-2)) is .Err(.Connection)
+    assert (try script_status(-3)) is .Err(.Timeout)
+    for invalid in [std.i32.MIN, -275, -274, -266, -10, -9, -1, 1, std.i32.MAX] {
+        assert (try script_status(invalid)) is .Err(.Internal)
+    }
+    for n in 1u64..=255u64 {
+        let code = n.to_u8()
+        let expected: Option<sql.Error> = .Some(map_d1_error(code))
+        if n > 9u64 { assert expected == .Some(sql.Error.Internal) }
+        assert (try script_status(-10 - n.to_i32())).err() == expected
+        assert (try decode_d1_exec_result([code])).err() == expected
+        assert (try decode_d1_batch([code], 2u64)).err() == expected
+        assert (try decode_d1_stats([code])).err() == expected
+        assert (try decode_d1_batch_stats([code], 2u64)).err() == expected
+        for kind in [sql.BatchKind.Exec, .Returning, .Query] {
+            assert (try decode_d1_response(kind, [code])).err() == expected
+        }
+    }
 }
 
 fn draw_exec_field(mut t: std.Tape, mut frame: std.bytes.Bytes) -> Option<i64> {

@@ -22,15 +22,20 @@ pub const D1_ERR_SYNTAX: u8 = 4u8
 pub const D1_ERR_BUSY: u8 = 5u8
 pub const D1_ERR_USAGE: u8 = 6u8
 pub const D1_ERR_INTERNAL: u8 = 7u8
+pub const D1_ERR_CONNECTION: u8 = 8u8
+pub const D1_ERR_TIMEOUT: u8 = 9u8
 
+@budget(max_heap_allocs: 0)
 pub fn map_d1_error(code: u8) -> sql.Error {
     match code {
-        1u8 => .UniqueViolation,
-        2u8 => .ForeignKeyViolation,
-        3u8 => .Constraint,
-        4u8 => .Syntax { at: 0u64 },
-        5u8 => .Busy,
-        6u8 => .Usage,
+        D1_ERR_UNIQUE => .UniqueViolation,
+        D1_ERR_FOREIGN_KEY => .ForeignKeyViolation,
+        D1_ERR_CONSTRAINT => .Constraint,
+        D1_ERR_SYNTAX => .Syntax { at: 0u64 },
+        D1_ERR_BUSY => .Busy,
+        D1_ERR_USAGE => .Usage,
+        D1_ERR_CONNECTION => .Connection,
+        D1_ERR_TIMEOUT => .Timeout,
         _ => .Internal,
     }
 }

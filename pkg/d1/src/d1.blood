@@ -12,10 +12,7 @@ fn sql_call_error(e: workers.host.CallError) -> sql.Error {
 fn call_d1_host(binding: str, req: [u8]) -> Vec<u8> needs { workers.host.Host } fails { sql.Error } {
     let buf: Vec<u8> = Vec.filled<u8>(4096, 0u8)
     let rc = workers.host.Host.d1_run(binding, req, mut buf.items.slice_mut(0, buf.len()))
-    workers.host.receive_result(rc, move buf) catch {
-        workers.host.CallError.MissingBinding => fail .Connection,
-        _ => fail .Internal,
-    }
+    workers.host.receive_result(rc, move buf) catch { e => fail sql_call_error(e) }
 }
 
 /// Metadata from one D1 statement. Missing or imprecise values are None, not zero.
@@ -220,6 +217,16 @@ pub fn batch_results(binding: str, queries: [sql.Query]) -> Vec<BatchResult> nee
     decode_d1_batch_results(resp.view_of(), queries.len())?
 }
 
+@budget(max_heap_allocs: 0)
+fn script_status(rc: i32) fails { sql.Error }
+    ensures { _ => rc == 0 } {
+    if rc == 0 { return }
+    if rc == -2 { fail .Connection }
+    if rc == -3 { fail .Timeout }
+    if rc <= -10 && rc >= -265 { fail map_d1_error((-10 - rc).to_u8()) }
+    fail .Internal
+}
+
 /// Cloudflare D1 layer implementing Blood's standard `sql.Db` service.
 ///
 /// D1 does not support interactive multi-statement transactions across async round trips,
@@ -246,13 +253,7 @@ pub layer Live(binding: str): sql.Db needs { workers.host.Host } {
     }
 
     fn exec_script(s: str) fails { sql.Error } {
-        let rc = workers.host.Host.d1_exec_script(binding, s)
-        if rc == 0 { return () }
-        if rc == -2 { fail .Connection }
-        if rc <= -10 {
-            fail map_d1_error((0 - (rc + 10)).to_u8())
-        }
-        fail .Internal
+        script_status(workers.host.Host.d1_exec_script(binding, s))?
     }
 
     fn begin(_mode: sql.TxMode) -> u64 fails { sql.Error } {

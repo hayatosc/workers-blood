@@ -16,7 +16,7 @@
 //
 // Response:
 //   status: u8 (0 = Ok, 1 = UniqueViolation, 2 = ForeignKeyViolation, 3 = Constraint,
-//               4 = Syntax, 5 = Busy, 6 = Usage, 7 = Internal)
+//               4 = Syntax, 5 = Busy, 6 = Usage, 7 = Internal, 8 = Connection, 9 = Timeout)
 //   When status == 0 and kind == Exec:
 //     changes: i64 LE
 //   When status == 0 and kind == ExecResult:
@@ -57,6 +57,8 @@ export const D1_ERR_SYNTAX = 4
 export const D1_ERR_BUSY = 5
 export const D1_ERR_USAGE = 6
 export const D1_ERR_INTERNAL = 7
+export const D1_ERR_CONNECTION = 8
+export const D1_ERR_TIMEOUT = 9
 
 export type D1Param = null | number | string | Uint8Array
 
@@ -254,7 +256,20 @@ function extractErrorMessage(err: unknown): string {
 }
 
 export function classifyD1Error(err: unknown): number {
+  if (err instanceof DOMException && err.name === 'TimeoutError') return D1_ERR_TIMEOUT
   const msg = extractErrorMessage(err)
+    .trim()
+    .replace(/^D1_ERROR:\s*/i, '')
+  if (/^D1_TYPE_ERROR:/i.test(msg)) return D1_ERR_USAGE
+  if (/^D1 DB is overloaded\./i.test(msg)) return D1_ERR_BUSY
+  if (/^D1 DB (?:storage operation exceeded timeout|exceeded its CPU time limit)\b/i.test(msg))
+    return D1_ERR_TIMEOUT
+  if (
+    /^(?:Network connection lost|Replica disconnected from primary|Cannot resolve D1 DB due to transient issue on remote node|D1 DB reset because its code was updated)\.?$/i.test(
+      msg,
+    )
+  )
+    return D1_ERR_CONNECTION
   if (/UNIQUE constraint failed/i.test(msg)) return D1_ERR_UNIQUE
   if (/FOREIGN KEY constraint failed/i.test(msg)) return D1_ERR_FOREIGN_KEY
   if (/constraint failed/i.test(msg)) return D1_ERR_CONSTRAINT

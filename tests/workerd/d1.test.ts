@@ -85,6 +85,39 @@ describe('typed inserts on D1 and Durable Object SQLite', () => {
 })
 
 describe('D1 execution metadata', () => {
+  it.each([
+    ['Network connection lost.', 'Connection'],
+    ['D1 DB storage operation exceeded timeout which caused object to be reset.', 'Timeout'],
+    ['D1 DB is overloaded. Requests queued for too long.', 'Busy'],
+  ])(
+    'preserves the D1 %s failure through the statement, batch and script paths',
+    async (message, expected) => {
+      const error = new Error('D1_ERROR: ' + message)
+      const run = vi.fn<() => Promise<unknown>>().mockRejectedValue(error)
+      const batch = vi
+        .fn<() => Promise<unknown>>()
+        .mockResolvedValue([{ success: false, error: message }])
+      const exec = vi.fn<() => Promise<unknown>>().mockRejectedValue(error)
+      const prepare = () => ({ bind: () => ({ run }) })
+      const session = { prepare, batch, getBookmark: () => null }
+      const DB = { prepare, exec, withSession: () => session }
+      const submit = (path: string, data: unknown) =>
+        worker.fetch(
+          new Request('https://app' + path, { method: 'POST', body: JSON.stringify(data) }),
+          { DB },
+        )
+      const results = [
+        await submit('/todos/exec', { title: 'once' }),
+        await submit('/todos/import?session', [{ id: 1, label: 'item', done: 0 }]),
+        await submit('/init', {}),
+      ]
+      for (const response of results) expect(response.status).toBe(500)
+      const messages = await Promise.all(results.map((response) => response.text()))
+      for (const text of messages) expect(text).toContain('Error.' + expected)
+      for (const op of [run, batch, exec]) expect(op).toHaveBeenCalledOnce()
+    },
+  )
+
   it.each(['', '?session', '?batch', '?batch&session'])(
     'returns statistics and typed rows from a single D1 execution %s',
     async (query) => {
