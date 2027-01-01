@@ -14,6 +14,159 @@ import { WebSocketClients } from './websocket.ts'
 
 const empty = new Uint8Array()
 
+function multipartFile(body: { id: number }, size: number, filename = 'part.bin', mime_type = '') {
+  return { name: 'file', value: { kind: 'file', body, size, filename, mime_type } }
+}
+async function sendMultipart(
+  ctx: Invocation,
+  entries: unknown[],
+  fetch: (request: Request) => Promise<Response>,
+) {
+  const { id: target } = ctx.save({ fetch })
+  const req = await encodeRequest(
+    new Request('https://files.example/upload', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'text/plain',
+        'Content-Length': '420',
+        'X-Client': 'Blood',
+      },
+    }),
+  )
+  return runFetchCall(
+    'fetch.stream',
+    { target, redirect: 'manual', stream: 0, form: { entries } },
+    req,
+    ctx,
+  )
+}
+
+describe('multipart fetch', () => {
+  it('normalizes newlines, escapes field names and filenames and sends a fresh boundary', async () => {
+    const ctx = new Invocation({})
+    const body = ctx.streams.add(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(empty)
+          controller.enqueue(new TextEncoder().encode('a\nb'))
+          controller.close()
+        },
+      }),
+    )
+    const form = [
+      { name: 'a\nb"', value: { kind: 'text', value: '雪\rx\ny\r\nz' } },
+      multipartFile(body, 3, 'a"b\rc\nd'),
+    ]
+    await sendMultipart(ctx, form, async (req) => {
+      expect(req.headers.get('content-length')).toBeNull()
+      expect(req.headers.get('x-client')).toBe('Blood')
+      const boundary = req.headers.get('content-type')?.split('boundary=')[1]
+      expect(boundary).toBeTruthy()
+      expect(await req.text()).toBe(
+        [
+          '--' + boundary,
+          'Content-Disposition: form-data; name="a%0D%0Ab%22"',
+          '',
+          '雪',
+          'x',
+          'y',
+          'z',
+          '--' + boundary,
+          'Content-Disposition: form-data; name="file"; filename="a%22b%0Dc%0Ad"',
+          'Content-Type: application/octet-stream',
+          '',
+          'a\nb',
+          '--' + boundary + '--',
+          '',
+        ].join('\r\n'),
+      )
+      return new Response(null)
+    })
+    expect(() => ctx.streams.take(body.id)).toThrow('Unknown stream')
+  })
+
+  it('cancels a pending read and every unstarted file when the receiver stops', async () => {
+    const ctx = new Invocation({})
+    const pulled = Promise.withResolvers<void>()
+    const cancel = vi.fn<() => void>()
+    const release = vi.fn<() => void>()
+    const first = new ReadableStream<Uint8Array>(
+      {
+        pull() {
+          pulled.resolve()
+        },
+        cancel,
+      },
+      { highWaterMark: 0 },
+    )
+    const next = new ReadableStream<Uint8Array>({ cancel: release }, { highWaterMark: 0 })
+    const fields = [
+      multipartFile(ctx.streams.add(first), 1),
+      multipartFile(ctx.streams.add(next), 3),
+    ]
+    await sendMultipart(ctx, fields, async (req) => {
+      if (!req.body) throw new TypeError('Missing form')
+      const reader = req.body.getReader()
+      await reader.read()
+      const pending = reader.read()
+      await pulled.promise
+      expect(first.locked).toBe(true)
+      expect(next.locked).toBe(false)
+      await reader.cancel()
+      expect(await pending).toEqual({ done: true, value: undefined })
+      reader.releaseLock()
+      return new Response(null)
+    })
+    expect(first.locked).toBe(false)
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(release).toHaveBeenCalledOnce()
+  })
+
+  it.each([1, 3])(
+    'rejects a size of %i for a two-byte file and releases the later file',
+    async (size) => {
+      const ctx = new Invocation({})
+      const first = ctx.streams.add(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(Uint8Array.of(0, 255))
+            controller.close()
+          },
+        }),
+      )
+      const cancel = vi.fn<() => void>()
+      const next = ctx.streams.add(new ReadableStream<Uint8Array>({ cancel }))
+      await expect(
+        sendMultipart(ctx, [multipartFile(first, size), multipartFile(next, 0)], async (req) => {
+          await req.arrayBuffer()
+          return new Response(null)
+        }),
+      ).rejects.toThrow(/Short form file|Oversized form file/)
+      expect(cancel).toHaveBeenCalledOnce()
+    },
+  )
+
+  it('checks all file handles and metadata before transferring any stream', async () => {
+    const ctx = new Invocation({})
+    const source = new ReadableStream<Uint8Array>()
+    const body = ctx.streams.add(source)
+    const fetch = vi.fn<(req: Request) => Promise<Response>>()
+    await expect(
+      sendMultipart(ctx, [multipartFile(body, 0), multipartFile(body, 0)], fetch),
+    ).rejects.toThrow(TypeError)
+    await expect(
+      sendMultipart(ctx, [multipartFile(body, 0), multipartFile({ id: 400 }, 0)], fetch),
+    ).rejects.toThrow('Unknown stream')
+    await expect(
+      sendMultipart(ctx, [multipartFile(body, 0, 'a', 'text/plain\r\nx: 1')], fetch),
+    ).rejects.toThrow(TypeError)
+    await expect(sendMultipart(ctx, [multipartFile(body, -1)], fetch)).rejects.toThrow(TypeError)
+    expect(fetch).not.toHaveBeenCalled()
+    expect(ctx.streams.take(body.id)).toBe(source)
+    await source.cancel()
+  })
+})
+
 describe('fetch cache modes', () => {
   const invalidCf = [
     null,

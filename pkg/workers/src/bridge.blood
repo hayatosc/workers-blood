@@ -1944,6 +1944,122 @@ function formEntries(ctx, form) {
   }));
   return { entries };
 }
+function formLineBreaks(value) {
+  return value.replace(/\r\n|\r|\n/g, `\r
+`);
+}
+function formParameter(value) {
+  return value.replaceAll("\r", "%0D").replaceAll(`
+`, "%0A").replaceAll('"', "%22");
+}
+function multipartBody(parts, files) {
+  let pos = 0;
+  let reader;
+  let stopped = false;
+  async function stop(reason) {
+    stopped = true;
+    const current = reader;
+    const pending = Array.from(files.values(), cancelUnused);
+    files.clear();
+    if (current)
+      pending.push(current.cancel(reason).catch(() => {
+        return;
+      }).finally(() => current.releaseLock()));
+    await Promise.all(pending);
+  }
+  return new ReadableStream({
+    async pull(controller) {
+      try {
+        const part = parts[pos];
+        if (typeof part === "string") {
+          pos++;
+          controller.enqueue(encoder3.encode(part));
+          if (pos === parts.length)
+            controller.close();
+          return;
+        }
+        if (!reader) {
+          const file = files.get(part.id);
+          if (!file)
+            throw new TypeError("Missing form stream");
+          reader = file.getReader();
+          files.delete(part.id);
+        }
+        for await (const chunk of readerChunks(reader)) {
+          if (stopped)
+            return;
+          if (!chunk.byteLength)
+            continue;
+          if (chunk.byteLength > part.size)
+            throw new TypeError("Oversized form file");
+          part.size -= chunk.byteLength;
+          controller.enqueue(chunk);
+          return;
+        }
+        if (stopped)
+          return;
+        reader.releaseLock();
+        reader = undefined;
+        if (part.size !== 0)
+          throw new TypeError("Short form file");
+        pos++;
+        controller.enqueue(encoder3.encode(`\r
+`));
+      } catch (error) {
+        if (stopped)
+          return;
+        controller.error(error);
+        await stop(error);
+      }
+    },
+    cancel: stop
+  }, { highWaterMark: 0 });
+}
+function encodeForm(ctx, form) {
+  if (!isRecord(form) || !Array.isArray(form.entries))
+    throw new TypeError("Invalid form entries");
+  const boundary = "----workers-blood-" + crypto.randomUUID();
+  const parts = [];
+  const ids = new Set;
+  const signals = [];
+  for (const entry of form.entries) {
+    if (!isRecord(entry) || typeof entry.name !== "string" || !isRecord(entry.value))
+      throw new TypeError("Invalid form field");
+    const header = `--${boundary}\r
+Content-Disposition: form-data; name="${formParameter(formLineBreaks(entry.name))}"`;
+    const item = entry.value;
+    if (item.kind === "text" && typeof item.value === "string") {
+      parts.push(header + `\r
+\r
+` + formLineBreaks(item.value) + `\r
+`);
+      continue;
+    }
+    const { filename, mime_type, size, body } = item;
+    if (item.kind !== "file" || typeof filename !== "string" || typeof mime_type !== "string" || /[^ -~]/.test(mime_type) || typeof size !== "number" || !Number.isSafeInteger(size) || size < 0 || !isRecord(body) || typeof body.id !== "number" || !Number.isSafeInteger(body.id) || ids.has(body.id))
+      throw new TypeError("Invalid form file");
+    const id = body.id;
+    ids.add(id);
+    const signal = ctx.streams.signal(id);
+    if (signal)
+      signals.push(signal);
+    const type = mime_type || "application/octet-stream";
+    parts.push(`${header}; filename="${formParameter(filename)}"\r
+Content-Type: ${type}\r
+\r
+`, { id, size });
+  }
+  parts.push(`--${boundary}--\r
+`);
+  const files = new Map;
+  for (const id of ids)
+    files.set(id, ctx.streams.take(id));
+  return {
+    input: multipartBody(parts, files),
+    signal: signals.length ? AbortSignal.any(signals) : undefined,
+    contentType: `multipart/form-data; boundary=${boundary}`
+  };
+}
 async function readFormStream(ctx, args) {
   const { id, limit, content_type } = args;
   if (typeof id !== "number" || typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 0 || typeof content_type !== "string")
@@ -2101,16 +2217,27 @@ async function runFetchCall(op, args, body, ctx) {
       const req = decodeRequest(body, "strict");
       let input;
       let producer;
-      const { stream } = args;
-      if (stream !== undefined && stream !== 0) {
-        if (typeof stream !== "number" || !Number.isSafeInteger(stream) || stream < 1)
-          throw new TypeError("Invalid fetch stream");
+      const { stream, form } = args;
+      const hasStream = stream !== undefined && stream !== 0;
+      if (hasStream || form !== undefined) {
         if (req.method === "GET" || req.method === "HEAD")
           throw new TypeError(`${req.method} cannot have a body`);
-        if (req.body)
+        if (req.body || hasStream && form !== undefined)
           throw new Error("Duplicate request body");
-        producer = ctx.streams.signal(stream);
-        input = ctx.streams.take(stream);
+        if (form !== undefined) {
+          const encoded = encodeForm(ctx, form);
+          input = encoded.input;
+          producer = encoded.signal;
+          const headers = new Headers(req.headers);
+          headers.set("content-type", encoded.contentType);
+          headers.delete("content-length");
+          init.headers = headers;
+        } else {
+          if (typeof stream !== "number" || !Number.isSafeInteger(stream) || stream < 1)
+            throw new TypeError("Invalid fetch stream");
+          producer = ctx.streams.signal(stream);
+          input = ctx.streams.take(stream);
+        }
         init.body = input;
         init.duplex = "half";
       }

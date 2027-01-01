@@ -599,6 +599,14 @@ fn form_response(req: workers.Request) -> workers.host.StreamingResponse needs {
         workers.host.BodyTooLarge { size } => return buffered(workers.Response.text(413u16, "$size")),
         e => fail e,
     }
+    if req.query_param("forward").is_some() {
+        let client = workers.host.FetchClient.service("SERVICE")?
+        let target = workers.Request.new(.Post, "https://files.example/submit") catch { _ => fail .Failed }
+        target.headers.set("content-type", "application/x-www-form-urlencoded")
+        target.headers.set("x-origin", "form")
+        form.entries.push(.{ name: "tag", value: .Text { value: "reviewed" } })
+        return client.send_form(target, move form)?
+    }
     if form.get("upload") is .Some(.File { body, mime_type, .. }) {
         let head = workers.Response.bytes(workers.status_ok(), mime_type, [])
         return workers.host.StreamingResponse { head, body: .Some(body) }

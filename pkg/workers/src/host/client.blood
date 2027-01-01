@@ -135,9 +135,11 @@ struct FetchArgs {
     cache: Option<FetchCacheMode> = .None
     @std.Json(omit_empty)
     cf: Option<FetchCfProperties> = .None
+    @std.Json(omit_empty)
+    form: Option<FormData> = .None
 }
 
-fn fetch_args(client: FetchClient, stream: Option<BodyStream>, move cf: Option<FetchCfProperties> = .None) -> str {
+fn fetch_args(client: FetchClient, stream: Option<BodyStream>, move cf: Option<FetchCfProperties> = .None, move form: Option<FormData> = .None) -> str {
     let redirect = match client.redirect {
         .Follow => "follow",
         .Manual => "manual",
@@ -152,7 +154,7 @@ fn fetch_args(client: FetchClient, stream: Option<BodyStream>, move cf: Option<F
     let cancel_on_disconnect: Option<bool> = if client.cancel_on_disconnect { .Some(true) } else { .None }
     std.json.encode(FetchArgs {
         target: client.target, redirect, stream: id, encode_response_body: encoding,
-        timeout_ms, cancel_on_disconnect, cache: client.cache, cf,
+        timeout_ms, cancel_on_disconnect, cache: client.cache, cf, form,
     })
 }
 
@@ -194,5 +196,12 @@ fn decode_streaming_response(bytes: Vec<u8>) -> StreamingResponse fails { CallEr
 
 pub fn FetchClient.stream(client: FetchClient, req: workers.Request, body: Option<BodyStream> = .None, move cf: Option<FetchCfProperties> = .None) -> StreamingResponse needs { Host } fails { CallError } {
     let bytes = call("fetch.stream", fetch_args(client, body, move cf), workers.encode_request(req))?
+    decode_streaming_response(bytes)?
+}
+
+pub fn FetchClient.send_form(client: FetchClient, req: workers.Request, move form: FormData, move cf: Option<FetchCfProperties> = .None) -> StreamingResponse needs { Host } fails { CallError } {
+    if req.method == .Get || req.method == .Head || !req.body.is_empty() { fail .Failed }
+    let args = fetch_args(client, .None, move cf, .Some(move form))
+    let bytes = call("fetch.stream", args, workers.encode_request(req))?
     decode_streaming_response(bytes)?
 }

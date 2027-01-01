@@ -60,6 +60,16 @@ fn tag_reference(form: FormData) -> FormLookup {
     FormLookup { first, all }
 }
 
+test "multipart fetch preserves ordered field data without assigning a second request body" (seed: u64) {
+    verify.property(seed: seed ^ 795u64, trials: 128) { mut t =>
+        let form = draw_form(mut t)
+        let client = FetchClient.with_binding(JsValue { id: 7u32 }, .Manual)
+        let wire = fetch_args(client, .None, .None, .Some(form.clone()))
+        let .Ok(args) = (try std.json.decode<FetchArgs>(wire)) else { return false }
+        args.stream == 0u32 && args.target == 7u32 && args.redirect == "manual" && args.form == .Some(form)
+    }
+}
+
 test "form lookups preserve mixed file and text entries in submission order" (seed: u64) {
     verify.compare<FormData, FormLookup>(
         .{ name: "ordered_form_fields", seed: seed ^ 652u64, trials: 120 },

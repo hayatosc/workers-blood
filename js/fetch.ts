@@ -1,4 +1,4 @@
-import { decodeRequest, encodeResponse } from './abi.ts'
+import { decodeRequest, encodeResponse, readerChunks } from './abi.ts'
 import {
   binding,
   bodyBytes,
@@ -146,6 +146,127 @@ function formEntries(ctx: Invocation, form: FormData) {
           },
   }))
   return { entries }
+}
+
+type FormPart = string | { id: number; size: number }
+
+function formLineBreaks(value: string) {
+  return value.replace(/\r\n|\r|\n/g, '\r\n')
+}
+
+function formParameter(value: string) {
+  return value.replaceAll('\r', '%0D').replaceAll('\n', '%0A').replaceAll('"', '%22')
+}
+
+function multipartBody(parts: FormPart[], files: Map<number, ReadableStream<Uint8Array>>) {
+  let pos = 0
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+  let stopped = false
+  async function stop(reason: unknown) {
+    stopped = true
+    const current = reader
+    const pending = Array.from(files.values(), cancelUnused)
+    files.clear()
+    if (current)
+      pending.push(
+        current
+          .cancel(reason)
+          .catch(() => undefined)
+          .finally(() => current.releaseLock()),
+      )
+    await Promise.all(pending)
+  }
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        try {
+          const part = parts[pos]
+          if (typeof part === 'string') {
+            pos++
+            controller.enqueue(encoder.encode(part))
+            if (pos === parts.length) controller.close()
+            return
+          }
+          if (!reader) {
+            const file = files.get(part.id)
+            if (!file) throw new TypeError('Missing form stream')
+            reader = file.getReader()
+            files.delete(part.id)
+          }
+          for await (const chunk of readerChunks(reader)) {
+            if (stopped) return
+            if (!chunk.byteLength) continue
+            if (chunk.byteLength > part.size) throw new TypeError('Oversized form file')
+            part.size -= chunk.byteLength
+            controller.enqueue(chunk)
+            return
+          }
+          if (stopped) return
+          reader.releaseLock()
+          reader = undefined
+          if (part.size !== 0) throw new TypeError('Short form file')
+          pos++
+          controller.enqueue(encoder.encode('\r\n'))
+        } catch (error) {
+          if (stopped) return
+          controller.error(error)
+          await stop(error)
+        }
+      },
+      cancel: stop,
+    },
+    { highWaterMark: 0 },
+  )
+}
+
+function encodeForm(ctx: Invocation, form: unknown) {
+  if (!isRecord(form) || !Array.isArray(form.entries)) throw new TypeError('Invalid form entries')
+  const boundary = '----workers-blood-' + crypto.randomUUID()
+  const parts: FormPart[] = []
+  const ids = new Set<number>()
+  const signals: AbortSignal[] = []
+  for (const entry of form.entries) {
+    if (!isRecord(entry) || typeof entry.name !== 'string' || !isRecord(entry.value))
+      throw new TypeError('Invalid form field')
+    const header = `--${boundary}\r\nContent-Disposition: form-data; name="${formParameter(formLineBreaks(entry.name))}"`
+    const item = entry.value
+    if (item.kind === 'text' && typeof item.value === 'string') {
+      parts.push(header + '\r\n\r\n' + formLineBreaks(item.value) + '\r\n')
+      continue
+    }
+    const { filename, mime_type, size, body } = item
+    if (
+      item.kind !== 'file' ||
+      typeof filename !== 'string' ||
+      typeof mime_type !== 'string' ||
+      /[^ -~]/.test(mime_type) ||
+      typeof size !== 'number' ||
+      !Number.isSafeInteger(size) ||
+      size < 0 ||
+      !isRecord(body) ||
+      typeof body.id !== 'number' ||
+      !Number.isSafeInteger(body.id) ||
+      ids.has(body.id)
+    )
+      throw new TypeError('Invalid form file')
+    const id = body.id
+    ids.add(id)
+    const signal = ctx.streams.signal(id)
+    if (signal) signals.push(signal)
+    const type = mime_type || 'application/octet-stream'
+    parts.push(
+      `${header}; filename="${formParameter(filename)}"\r\nContent-Type: ${type}\r\n\r\n`,
+      { id, size },
+    )
+  }
+  parts.push(`--${boundary}--\r\n`)
+  const files = new Map<number, ReadableStream<Uint8Array>>()
+  for (const id of ids) files.set(id, ctx.streams.take(id))
+  return {
+    input: multipartBody(parts, files),
+    signal: signals.length ? AbortSignal.any(signals) : undefined,
+    contentType: `multipart/form-data; boundary=${boundary}`,
+  }
 }
 
 async function readFormStream(ctx: Invocation, args: Record<string, unknown>) {
@@ -329,15 +450,26 @@ export async function runFetchCall(
       const req = decodeRequest(body, 'strict')
       let input: ReadableStream<Uint8Array> | undefined
       let producer: AbortSignal | undefined
-      const { stream } = args
-      if (stream !== undefined && stream !== 0) {
-        if (typeof stream !== 'number' || !Number.isSafeInteger(stream) || stream < 1)
-          throw new TypeError('Invalid fetch stream')
+      const { stream, form } = args
+      const hasStream = stream !== undefined && stream !== 0
+      if (hasStream || form !== undefined) {
         if (req.method === 'GET' || req.method === 'HEAD')
           throw new TypeError(`${req.method} cannot have a body`)
-        if (req.body) throw new Error('Duplicate request body')
-        producer = ctx.streams.signal(stream)
-        input = ctx.streams.take(stream)
+        if (req.body || (hasStream && form !== undefined)) throw new Error('Duplicate request body')
+        if (form !== undefined) {
+          const encoded = encodeForm(ctx, form)
+          input = encoded.input
+          producer = encoded.signal
+          const headers = new Headers(req.headers)
+          headers.set('content-type', encoded.contentType)
+          headers.delete('content-length')
+          init.headers = headers
+        } else {
+          if (typeof stream !== 'number' || !Number.isSafeInteger(stream) || stream < 1)
+            throw new TypeError('Invalid fetch stream')
+          producer = ctx.streams.signal(stream)
+          input = ctx.streams.take(stream)
+        }
         init.body = input
         init.duplex = 'half'
       }

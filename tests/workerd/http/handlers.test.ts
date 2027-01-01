@@ -346,6 +346,38 @@ describe('HTMLRewriter streams on workerd', () => {
 })
 
 describe('bounded form submission', () => {
+  it('forwards repeated fields and files to a service as a new multipart request', async () => {
+    const body = new FormData()
+    const data = Uint8Array.from({ length: 4097 }, (_, i) => i % 256)
+    body.append('tag', 'first')
+    body.append('file', new Blob([data], { type: 'application/pdf' }), 'document.pdf')
+    body.append('tag', '次')
+    body.append('file', new Blob([]), 'empty.bin')
+    const request = new Request('https://app/form?forward=1', { method: 'POST', body })
+    const fetch = vi.fn<(req: Request) => Promise<Response>>().mockImplementation(async (req) => {
+      expect(req.url).toBe('https://files.example/submit')
+      expect(req.headers.get('x-origin')).toBe('form')
+      expect(req.headers.get('content-type')).toMatch(/^multipart\/form-data; boundary=/)
+      expect(req.headers.get('content-type')).not.toBe(request.headers.get('content-type'))
+      const form = await req.formData()
+      expect(Array.from(form.keys())).toEqual(['tag', 'file', 'tag', 'file', 'tag'])
+      expect(form.getAll('tag')).toEqual(['first', '次', 'reviewed'])
+      const [first, second] = form.getAll('file')
+      if (typeof first === 'string' || typeof second === 'string')
+        throw new TypeError('Expected file fields')
+      expect(first.name).toBe('document.pdf')
+      expect(first.type).toBe('application/pdf')
+      expect(new Uint8Array(await first.arrayBuffer())).toEqual(data)
+      expect(second.name).toBe('empty.bin')
+      expect(second.size).toBe(0)
+      return new Response('received', { status: 201 })
+    })
+    const response = await worker.fetch(request, { SERVICE: { fetch } })
+    expect(await response.text()).toBe('received')
+    expect(response.status).toBe(201)
+    expect(fetch).toHaveBeenCalledOnce()
+  })
+
   it('transfers a multipart file to the response as a stream', async () => {
     const bytes = Uint8Array.from({ length: 5120 }, (_, index) => index % 256)
     const body = new FormData()
