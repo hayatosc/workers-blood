@@ -144,6 +144,9 @@ export async function runFetchCall(
       const redirect = args.redirect
       if (redirect !== 'error' && redirect !== 'follow' && redirect !== 'manual')
         throw new TypeError('Invalid redirect')
+      const encoding = args.encode_response_body
+      if (encoding !== undefined && encoding !== 'automatic' && encoding !== 'manual')
+        throw new TypeError('Invalid response body encoding')
       const init: RequestInit & { duplex?: string } = {
         redirect: redirect === 'error' ? 'manual' : redirect,
       }
@@ -165,7 +168,10 @@ export async function runFetchCall(
       try {
         const request = new Request(req, init)
         if (input) input = request.body ?? input
-        response = await target.fetch(request)
+        response =
+          encoding === 'manual'
+            ? await target.fetch(request, { encodeResponseBody: encoding })
+            : await target.fetch(request)
         init.signal?.throwIfAborted()
         if (redirect === 'error' && [301, 302, 303, 307, 308].includes(response.status))
           throw new Error('Unexpected redirect')
@@ -173,9 +179,9 @@ export async function runFetchCall(
         await cancelUnused(response ? response.body : input)
         throw error
       }
-      if (op === 'fetch.stream')
-        return encodeResponse(response, response.body ? ctx.streams.add(response.body).id : 0)
-      return encodeResponse(response)
+      const id =
+        op === 'fetch.stream' ? (response.body ? ctx.streams.add(response.body).id : 0) : undefined
+      return encodeResponse(response, id, response.statusText, encoding)
     }
     default:
       throw new Error('Unknown host operation')

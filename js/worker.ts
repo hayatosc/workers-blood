@@ -75,7 +75,7 @@ export interface PagesContextLike extends ExecutionContextLike {
   readonly functionPath: string
   readonly params: Record<string, string | readonly string[] | undefined>
   readonly data?: unknown
-  next(input: Request): Promise<Response>
+  next(input: Request, init?: RequestInit): Promise<Response>
 }
 
 function isPagesContext(ctx?: ExecutionContextLike): ctx is PagesContextLike {
@@ -384,7 +384,7 @@ function createImports(
           )
         }
         if (op === 'pages.next' && !background)
-          return json(invocation.save({ fetch: (request: Request) => ctx.next(request) }))
+          return json(invocation.save({ fetch: ctx.next.bind(ctx) }))
         throw new Error('Invalid Pages operation')
       }
     }

@@ -491,6 +491,21 @@ describe('invocation resources', () => {
     },
   )
 
+  it('rejects unknown response encoding before taking a request body', async () => {
+    const ctx = new Invocation({})
+    const fetch = vi.fn<() => Promise<Response>>()
+    const target = ctx.save({ fetch }).id
+    const source = new ReadableStream<Uint8Array>()
+    const stream = ctx.streams.add(source).id
+    const req = await encodeRequest(new Request('https://example.com/', { method: 'POST' }))
+    const args = { target, stream, redirect: 'follow', encode_response_body: 'gzip' }
+    await expect(runFetchCall('fetch.stream', args, req, ctx)).rejects.toThrow(
+      'Invalid response body encoding',
+    )
+    expect(fetch).not.toHaveBeenCalled()
+    expect(ctx.streams.take(stream)).toBe(source)
+  })
+
   it('forwards redirect policy and fails on redirects in error mode', async () => {
     const ctx = new Invocation({})
     const fetch = vi.fn<(req: Request) => Response>((req) =>

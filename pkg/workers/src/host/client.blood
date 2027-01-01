@@ -11,6 +11,7 @@ pub enum Redirect {
 pub struct FetchClient {
     priv target: u32
     pub redirect: Redirect
+    pub encode_response_body: workers.BodyEncoding = .Automatic
 }
 
 pub fn FetchClient.global(redirect: Redirect) -> FetchClient {
@@ -78,6 +79,8 @@ struct FetchArgs {
     target: u32
     redirect: str
     stream: u32
+    @std.Json(omit_empty)
+    encode_response_body: Option<workers.BodyEncoding> = .None
 }
 
 fn fetch_args(client: FetchClient, stream: Option<BodyStream>) -> str {
@@ -87,7 +90,11 @@ fn fetch_args(client: FetchClient, stream: Option<BodyStream>) -> str {
         .Error => "error",
     }
     let id = match stream { .Some(s) => s.id, .None => 0u32 }
-    std.json.encode(FetchArgs { target: client.target, redirect, stream: id })
+    let encoding: Option<workers.BodyEncoding> = match client.encode_response_body {
+        .Automatic => .None,
+        .Manual => .Some(.Manual),
+    }
+    std.json.encode(FetchArgs { target: client.target, redirect, stream: id, encode_response_body: encoding })
 }
 
 pub fn FetchClient.fetch(client: FetchClient, req: workers.Request) -> workers.Response needs { Host } fails { CallError } {

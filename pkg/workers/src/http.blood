@@ -352,7 +352,8 @@ pub fn Request.query_params_decoded(req: Request, key: str) -> Vec<str> fails { 
     }
 }
 
-@derive(Copy, Eq, Show)
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "kebab-case")
 pub enum BodyEncoding { Automatic, Manual }
 
 pub struct Response {

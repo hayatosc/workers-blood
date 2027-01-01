@@ -1,5 +1,8 @@
 import { env, exports } from 'cloudflare:workers'
 import { describe, expect, it, vi } from 'vitest'
+import { ABI_KIND_RESPONSE_MANUAL, decodeResponse, encodeRequest } from '../../js/abi.ts'
+import { runFetchCall } from '../../js/fetch.ts'
+import { Invocation } from '../../js/invocation.ts'
 import worker from './worker.ts'
 
 const call = (path: string, init?: RequestInit) =>
@@ -204,6 +207,41 @@ describe('r2-objects Worker on real Cloudflare R2 (Vitest workerd)', () => {
     expect(unchanged.headers.has('content-encoding')).toBe(false)
     expect(unchanged.headers.has('content-type')).toBe(false)
   })
+
+  it.each(['fetch.send', 'fetch.stream'])(
+    'keeps an encoded range intact through %s',
+    async (op) => {
+      const path = '/bucket/range.gz'
+      const source: ReadableStream<ArrayBuffer | ArrayBufferView> = new Blob(['hello']).stream()
+      const body = await new Response(
+        source.pipeThrough(new CompressionStream('gzip')),
+      ).arrayBuffer()
+      const put = await call(path, { method: 'PUT', headers: { 'content-encoding': 'gzip' }, body })
+      expect(put.status).toBe(200)
+      const ctx = new Invocation({})
+      const req = await encodeRequest(
+        new Request('https://app/download/range.gz', { headers: { range: 'bytes=0-1' } }),
+      )
+      const target = ctx.save(exports.default).id
+      const frame = await runFetchCall(
+        op,
+        { target, redirect: 'manual', encode_response_body: 'manual' },
+        req,
+        ctx,
+      )
+      expect(frame[4]).toBe(ABI_KIND_RESPONSE_MANUAL)
+      const response = decodeResponse(frame)
+      expect(response.status).toBe(206)
+      expect(response.headers.get('content-encoding')).toBe('gzip')
+      const result =
+        op === 'fetch.stream'
+          ? new Response(
+              ctx.streams.take(Number(new TextDecoder().decode(await response.arrayBuffer()))),
+            )
+          : response
+      expect(new Uint8Array(await result.arrayBuffer())).toEqual(Uint8Array.of(31, 139))
+    },
+  )
 
   it('downloads large objects and ranges without the preview limit', async () => {
     const key = 'large/雪 + notes'

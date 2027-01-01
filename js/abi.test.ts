@@ -279,6 +279,20 @@ describe('WKB1 ABI contract', () => {
     expect(decodeResponse(legacy).statusText).toBe('')
   })
 
+  it('includes a status text field for manual encoding even when empty', async () => {
+    const empty = await encodeResponse(created(''), undefined, '', 'manual')
+    expect(empty).toEqual(
+      buildResponseBytes(201, [], undefined, ABI_MAGIC, ABI_KIND_RESPONSE_MANUAL),
+    )
+    const withText = await encodeResponse(created('File'), 7, undefined, 'manual')
+    const expected = await encodeResponse(created('File'), 7)
+    expected[4] = ABI_KIND_RESPONSE_MANUAL
+    expect(withText).toEqual(expected)
+    const decoded = decodeResponse(withText)
+    expect(decoded.statusText).toBe('File')
+    expect(await decoded.text()).toBe('7')
+  })
+
   it('passes manual body encoding to buffered, streamed, HEAD and chunked Workers responses only on request', async () => {
     const headers: Array<[string, string]> = [['content-encoding', 'gzip']]
     const bytes = Uint8Array.of(31, 139, 8, 0)

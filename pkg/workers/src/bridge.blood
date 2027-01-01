@@ -265,12 +265,13 @@ function decodeRequest(bytes, mode = "legacy") {
     body: !omitBody && body.byteLength ? body : undefined
   });
 }
-async function encodeResponse(response, streamId, statusText = response.statusText) {
+async function encodeResponse(response, streamId, statusText = response.statusText, encodeBody = "automatic") {
   const w = new HttpWriter;
   w.writeU32(ABI_MAGIC);
-  w.writeU8(statusText ? ABI_KIND_RESPONSE_TEXT : ABI_KIND_RESPONSE);
+  const manual = encodeBody === "manual";
+  w.writeU8(manual ? ABI_KIND_RESPONSE_MANUAL : statusText ? ABI_KIND_RESPONSE_TEXT : ABI_KIND_RESPONSE);
   w.writeU16(response.status);
-  if (statusText)
+  if (manual || statusText)
     w.writeStr(statusText);
   w.writeHeaders(response.headers);
   if (streamId !== undefined)
@@ -1263,6 +1264,9 @@ async function runFetchCall(op, args, body, ctx) {
       const redirect = args.redirect;
       if (redirect !== "error" && redirect !== "follow" && redirect !== "manual")
         throw new TypeError("Invalid redirect");
+      const encoding = args.encode_response_body;
+      if (encoding !== undefined && encoding !== "automatic" && encoding !== "manual")
+        throw new TypeError("Invalid response body encoding");
       const init = {
         redirect: redirect === "error" ? "manual" : redirect
       };
@@ -1286,7 +1290,7 @@ async function runFetchCall(op, args, body, ctx) {
         const request = new Request(req, init);
         if (input)
           input = request.body ?? input;
-        response = await target.fetch(request);
+        response = encoding === "manual" ? await target.fetch(request, { encodeResponseBody: encoding }) : await target.fetch(request);
         init.signal?.throwIfAborted();
         if (redirect === "error" && [301, 302, 303, 307, 308].includes(response.status))
           throw new Error("Unexpected redirect");
@@ -1294,9 +1298,8 @@ async function runFetchCall(op, args, body, ctx) {
         await cancelUnused(response ? response.body : input);
         throw error;
       }
-      if (op === "fetch.stream")
-        return encodeResponse(response, response.body ? ctx.streams.add(response.body).id : 0);
-      return encodeResponse(response);
+      const id = op === "fetch.stream" ? response.body ? ctx.streams.add(response.body).id : 0 : undefined;
+      return encodeResponse(response, id, response.statusText, encoding);
     }
     default:
       throw new Error("Unknown host operation");
@@ -3956,7 +3959,7 @@ function createImports(wasmModule, invocation, ctx, background, producer, getExp
           return encodePlainJson(isRecord(data) && Object.hasOwn(data, name) ? data[name] ?? null : null);
         }
         if (op === "pages.next" && !background)
-          return json(invocation.save({ fetch: (request) => ctx.next(request) }));
+          return json(invocation.save({ fetch: ctx.next.bind(ctx) }));
         throw new Error("Invalid Pages operation");
       }
     }

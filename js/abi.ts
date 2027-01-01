@@ -298,12 +298,16 @@ export async function encodeResponse(
   response: Response,
   streamId?: number,
   statusText = response.statusText,
+  encodeBody: ResponseInit['encodeBody'] = 'automatic',
 ): Promise<Uint8Array> {
   const w = new HttpWriter()
   w.writeU32(ABI_MAGIC)
-  w.writeU8(statusText ? ABI_KIND_RESPONSE_TEXT : ABI_KIND_RESPONSE)
+  const manual = encodeBody === 'manual'
+  w.writeU8(
+    manual ? ABI_KIND_RESPONSE_MANUAL : statusText ? ABI_KIND_RESPONSE_TEXT : ABI_KIND_RESPONSE,
+  )
   w.writeU16(response.status)
-  if (statusText) w.writeStr(statusText)
+  if (manual || statusText) w.writeStr(statusText)
   w.writeHeaders(response.headers)
   if (streamId !== undefined) w.writeStr(String(streamId))
   else if (response.body) w.writeBytes(new Uint8Array(await response.arrayBuffer()))
