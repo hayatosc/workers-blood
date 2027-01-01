@@ -206,6 +206,16 @@ pub fn BodyStream.collect(stream: BodyStream, limit: u64) -> Vec<u8> needs { Hos
     }?
 }
 
+pub fn BodyStream.text(stream: BodyStream, limit: u64) -> str needs { Host } fails { CallError, BodyTooLarge, std.Malformed }
+    ensures { text => text.len() <= limit } {
+    let bytes = stream.collect(limit)?
+    Vec.into_str(move bytes)?
+}
+
+pub fn BodyStream.json<T: std.Json>(stream: BodyStream, limit: u64) -> T needs { Host } fails { CallError, BodyTooLarge, std.Malformed, std.json.Bad } {
+    std.json.decode<T>(stream.text(limit)?)?
+}
+
 pub fn BodyStream.cancel(stream: BodyStream) needs { Host } fails { CallError } {
     call_empty("stream.cancel", std.json.encode(stream))?
 }

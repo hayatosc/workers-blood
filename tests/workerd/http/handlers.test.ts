@@ -9,6 +9,7 @@ import { env, exports } from 'cloudflare:workers'
 import worker from './worker.ts'
 import mod from './app.wasm'
 import { createPagesFunction } from '../../../js/worker.ts'
+import { PIPELINE_MAX_BYTES } from '../../../js/analytics.ts'
 import { upgradeWebSocket } from '../../../js/websocket.ts'
 import { rewriteHtml } from '../../../js/html.ts'
 import { Invocation, json } from '../../../js/invocation.ts'
@@ -718,6 +719,36 @@ describe('Worker host calls on workerd', () => {
     expect((await submit('[{"name":"n","sequence":9007199254740992}]')).status).toBe(400)
     expect((await submit('[]')).status).toBe(204)
     expect(send).toHaveBeenCalledTimes(2)
+  })
+
+  it('decodes bounded JSON across UTF-8 splits and keeps encoding and schema errors distinct', async () => {
+    const send = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+    const submit = (body: ReadableStream<Uint8Array> | Uint8Array<ArrayBuffer> | string) =>
+      worker.fetch(new Request('https://app/events', { method: 'POST', body }), {
+        EVENTS: { send },
+      })
+    const records = [{ name: '茶🍵', sequence: 1 }]
+    const encoded = new TextEncoder().encode(JSON.stringify(records))
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const byte of encoded) controller.enqueue(Uint8Array.of(byte))
+        controller.close()
+      },
+    })
+    expect((await submit(stream)).status).toBe(204)
+    expect(await (await submit(Uint8Array.of(0xff))).text()).toBe('expected UTF-8')
+    expect(await (await submit('[{}]')).text()).toBe('expected events')
+    const cancel = vi.fn<() => void>()
+    const oversized = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(PIPELINE_MAX_BYTES + 1))
+      },
+      cancel,
+    })
+    expect((await submit(oversized)).status).toBe(413)
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(oversized.locked).toBe(false)
+    expect(send).toHaveBeenCalledExactlyOnceWith(records)
   })
 
   it('writes Analytics Engine points and reads typed Analytics SQL results without replay', async () => {

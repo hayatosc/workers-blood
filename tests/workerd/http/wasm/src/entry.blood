@@ -178,12 +178,12 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
         "/country" => workers.Response.ok_text(workers.host.incoming_properties<Incoming>()?.country),
         "/events" if req.method == .Post => provide { workers.host.Pipeline.Live } {
             let .Some(stream) = workers.host.request_body()? else { return workers.Response.bad_request("missing events") }
-            let bytes = stream.collect(workers.host.PIPELINE_MAX_BYTES) catch {
+            let events = stream.json<Vec<StreamEvent>>(workers.host.PIPELINE_MAX_BYTES) catch {
                 workers.host.BodyTooLarge { .. } => return workers.Response.text(413u16, "batch too large"),
+                std.Malformed { .. } => return workers.Response.bad_request("expected UTF-8"),
+                std.json.Bad { .. } => return workers.Response.bad_request("expected events"),
                 e => fail e,
             }
-            if !std.bytes.is_valid_utf8(bytes.view_of()) { return workers.Response.bad_request("expected UTF-8") }
-            let .Ok(events) = (try std.json.decode_bytes<Vec<StreamEvent>>(bytes.view_of())) else { return workers.Response.bad_request("expected events") }
             workers.host.Pipeline.send<StreamEvent>("EVENTS", events) catch {
                 workers.host.PipelineInvalid.TooLarge { .. } => return workers.Response.text(413u16, "batch too large"),
                 workers.host.PipelineInvalid.Record { index } => return workers.Response.bad_request("invalid event $index"),
