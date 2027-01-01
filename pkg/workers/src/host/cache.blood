@@ -22,17 +22,42 @@ fn decode_cache_match(result: Vec<u8>) -> workers.Response fails { workers.Cache
     workers.decode_response(result.view_of()) catch { _ => fail .BadWire }
 }
 
-fn put_cache_response(name: Option<str>, req: workers.Request, head: workers.Response, source: Option<BodyStream>) needs { Host } fails { workers.CacheError } {
+fn cache_packet(name: Option<str>, req: workers.Request, head: workers.Response, source: Option<BodyStream>) -> (str, Vec<u8>) needs { Host } fails { workers.CacheError } {
     workers.validate_cache_put(req, head) catch { err => {
         if source is .Some(stream) {
             stream.cancel() catch { _ => fail err }
         }
         fail err
     } }
+    let stream = match source {
+        .Some(s) if s.id == 0u32 => fail .BadWire,
+        .Some(s) => s.id,
+        .None => 0u32,
+    }
     let (request_len, body) = workers.encode_cache_put(req, head)
-    let stream = match source { .Some(s) => s.id, .None => 0u32 }
     let args = CacheArgs { name: name.clone(), request_len, stream }
-    call_ack("cache.put", std.json.encode(args), body.view_of()) catch { e => fail cache_error(e) }
+    (std.json.encode(args), body)
+}
+
+fn put_cache_response(name: Option<str>, req: workers.Request, head: workers.Response, source: Option<BodyStream>) needs { Host } fails { workers.CacheError } {
+    let (args, body) = cache_packet(name, req, head, source)?
+    call_ack("cache.put", args, body.view_of()) catch { e => fail cache_error(e) }
+}
+
+@budget(max_heap_allocs: 0)
+fn validate_cache_transfer(source: Option<BodyStream>, client: Option<BodyStream>) fails { workers.CacheError } {
+    if source is .Some(first) {
+        let .Some(next) = client else { fail .BadWire }
+        if first.id == 0u32 || next.id == 0u32 || next.id == first.id { fail .BadWire }
+    } else if client.is_some() { fail .BadWire }
+}
+
+pub fn cache_put_and_forward(name: Option<str>, req: workers.Request, move resp: StreamingResponse) -> StreamingResponse needs { Host } fails { workers.CacheError } {
+    let (args, body) = cache_packet(name, req, resp.head, resp.body)?
+    let client = call_json<Option<BodyStream>>("cache.defer", args, body) catch { e => fail cache_error(e) }
+    validate_cache_transfer(resp.body, client)?
+    resp.body = client
+    resp
 }
 
 pub fn cache_put_stream(name: Option<str>, req: workers.Request, resp: StreamingResponse) needs { Host } fails { workers.CacheError } {

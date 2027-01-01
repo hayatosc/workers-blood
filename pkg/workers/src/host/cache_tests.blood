@@ -1,5 +1,23 @@
 namespace workers.host
 
+test "CacheHost requires a distinct client stream only for streamed writes" (seed: u64) {
+    verify.property(seed: seed ^ 991u64, trials: 96) { mut t =>
+        let first = t.uint_span(1u64, 4_294_967_295u64).to_u32()
+        let second = if first == std.u32.MAX { 1u32 } else { first + 1u32 }
+        let values: Vec<Option<BodyStream>> = [
+            .None, .Some(BodyStream { id: 0u32 }), .Some(BodyStream { id: first }), .Some(BodyStream { id: second }),
+        ]
+        for i in 0u64..4u64 {
+            for j in 0u64..4u64 {
+                let ok = (i == 0u64 && j == 0u64) || (i == 2u64 && j == 3u64) || (i == 3u64 && j == 2u64)
+                let expected: Result<(), workers.CacheError> = if ok { .Ok(()) } else { .Err(.BadWire) }
+                if (try validate_cache_transfer(values[i], values[j])) != expected { return false }
+            }
+        }
+        true
+    }
+}
+
 test "CacheHost encodes the namespace, method option and put boundary for JS" {
     let put = std.json.encode(CacheArgs { name: .None, request_len: 123 })
     assert put.contains("\"name\":null")

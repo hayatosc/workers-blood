@@ -1458,12 +1458,14 @@ async function cacheFor(name) {
     throw new Error("Default cache unavailable");
   return storage.default;
 }
-async function runCacheCall(op, args, body, ctx) {
-  if (op === "cache.put") {
+async function runCacheCall(op, args, body, ctx, defer) {
+  if (op === "cache.put" || op === "cache.defer") {
     const { request_len: split, stream } = args;
     if (stream !== undefined && (typeof stream !== "number" || !Number.isSafeInteger(stream) || stream < 0))
       throw new TypeError("Invalid cache stream");
+    const signal = stream && op === "cache.defer" ? ctx.streams.signal(stream) : undefined;
     let input = stream ? ctx.streams.take(stream) : undefined;
+    let client = null;
     try {
       if (typeof split !== "number" || !Number.isSafeInteger(split) || split <= 0 || split >= body.length) {
         throw new TypeError("Invalid cache request length");
@@ -1473,10 +1475,30 @@ async function runCacheCall(op, args, body, ctx) {
       if (input)
         input = response.body ?? input;
       const cache = await cacheFor(args.name);
+      if (op === "cache.defer") {
+        const copy = input ? response.clone() : response;
+        if (input) {
+          client = response.body;
+          input = copy.body ?? undefined;
+          if (!client || !input)
+            throw new TypeError("Missing cloned cache stream");
+        }
+        const registered = defer?.(async () => {
+          try {
+            await cache.put(request, copy);
+          } catch (error) {
+            await cancelUnused(copy.body);
+            throw error;
+          }
+        });
+        if (registered !== 0)
+          throw new Error("Cache write registration failed");
+        return json(client ? ctx.streams.add(client, signal) : null);
+      }
       await cache.put(request, response);
       return json(true);
     } catch (error) {
-      await cancelUnused(input);
+      await Promise.all([cancelUnused(input), cancelUnused(client)]);
       throw error;
     }
   }
@@ -3870,7 +3892,7 @@ function createImports(wasmModule, invocation, ctx, background, producer, getExp
       case "analytics":
         return runAnalyticsCall(op, args, invocation);
       case "cache":
-        return runCacheCall(op, args, body, invocation);
+        return runCacheCall(op, args, body, invocation, defer);
       case "workflow":
         return runWorkflowCall(op, args, body, invocation);
       case "vectorize":

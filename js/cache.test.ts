@@ -36,6 +36,92 @@ async function putBody(value = Uint8Array.of(0, 255)) {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('runCacheCall', () => {
+  it('transfers a stream to both the named cache and client without waiting for the write', async () => {
+    const { open, named } = stubCaches()
+    const tasks: (() => Promise<unknown>)[] = []
+    const { args, body } = await putBody(new Uint8Array())
+    const event = new Invocation({})
+    const signal = new AbortController().signal
+    const data = new Uint8Array([0, 0xff, 1])
+    const source = new Response(data).body
+    if (!source) throw new Error('Missing source stream')
+    const { id: stream } = event.streams.add(source, signal)
+    const result = await runCacheCall(
+      'cache.defer',
+      { ...args, stream, name: 'items' },
+      body,
+      event,
+      (task) => {
+        tasks.push(task)
+        return 0
+      },
+    )
+    expect(open).toHaveBeenCalledWith('items')
+    expect(result).toEqual(json({ id: 2 }))
+    expect(() => event.streams.take(stream)).toThrow('Unknown stream')
+    expect(event.streams.signal(2)).toBe(signal)
+    expect(tasks).toHaveLength(1)
+    expect(named.put).not.toHaveBeenCalled()
+    expect(await new Response(event.streams.take(2)).bytes()).toEqual(data)
+    await tasks[0]()
+    const [key, stored] = named.put.mock.calls[0]
+    expect(key).toMatchObject({ url, method: 'GET' })
+    expect(stored.status).toBe(201)
+    expect(stored.headers.get('cache-control')).toBe('public')
+    expect(await stored.bytes()).toEqual(data)
+  })
+
+  it('keeps buffered bytes in the original response without creating a client stream', async () => {
+    const { cache } = stubCaches()
+    const { args, body } = await putBody()
+    const event = new Invocation({})
+    const tasks: Promise<unknown>[] = []
+    expect(
+      await runCacheCall('cache.defer', args, body, event, (task) => {
+        tasks.push(task())
+        return 0
+      }),
+    ).toEqual(json(null))
+    await Promise.all(tasks)
+    expect(await cache.put.mock.calls[0][1].bytes()).toEqual(Uint8Array.of(0, 255))
+    expect(() => event.streams.take(1)).toThrow('Unknown stream')
+  })
+
+  it('cancels both copies on registration failure before writing to cache', async () => {
+    const { cache } = stubCaches()
+    const { args, body } = await putBody(new Uint8Array())
+    const cancel = vi.fn<() => Promise<void>>().mockRejectedValue(new Error('cleanup failed'))
+    const event = new Invocation({})
+    const { id: stream } = event.streams.add(new ReadableStream<Uint8Array>({ cancel }))
+    await expect(
+      runCacheCall('cache.defer', { ...args, stream }, body, event, () => -1),
+    ).rejects.toThrow('Cache write registration failed')
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(cache.put).not.toHaveBeenCalled()
+    expect(() => event.streams.take(stream)).toThrow('Unknown stream')
+    expect(() => event.streams.take(2)).toThrow('Unknown stream')
+  })
+
+  it('reports a rejected write to the registered task without destroying the client branch', async () => {
+    const { cache } = stubCaches()
+    const { args, body } = await putBody(new Uint8Array())
+    const event = new Invocation({})
+    const tasks: Promise<unknown>[] = []
+    const source = new Response('tea').body
+    if (!source) throw new Error('Missing source stream')
+    const { id: stream } = event.streams.add(source)
+    cache.put.mockRejectedValue(new Error('storage unavailable'))
+    await runCacheCall('cache.defer', { ...args, stream }, body, event, (task) => {
+      tasks.push(task())
+      return 0
+    })
+    await Promise.all([
+      expect(tasks[0]).rejects.toThrow('storage unavailable'),
+      expect(new Response(event.streams.take(2)).text()).resolves.toBe('tea'),
+    ])
+    expect(cache.put.mock.calls[0][1].bodyUsed).toBe(true)
+  })
+
   it('puts both WKB1 envelopes in the default cache', async () => {
     const { cache, open } = stubCaches()
     const { body, args } = await putBody()

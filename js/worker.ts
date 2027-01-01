@@ -322,7 +322,7 @@ function createImports(
       case 'analytics':
         return runAnalyticsCall(op, args, invocation)
       case 'cache':
-        return runCacheCall(op, args, body, invocation)
+        return runCacheCall(op, args, body, invocation, defer)
       case 'workflow':
         return runWorkflowCall(op, args, body, invocation)
       case 'vectorize':
