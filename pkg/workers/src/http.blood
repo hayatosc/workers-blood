@@ -202,9 +202,13 @@ pub fn Headers.delete(mut h: Headers, name: str) -> bool {
     h.items.remove(std.text.ascii_lower_str(name)).is_some()
 }
 
+@budget(max_heap_allocs: 1)
+pub fn Headers.get_all_view(h: Headers, name: str) -> Option<view Vec<str>> from { h } {
+    h.items.get_view_str(std.text.ascii_lower_str(name))
+}
+
 pub fn Headers.get(h: Headers, name: str) -> Option<str> {
-    let key = std.text.ascii_lower_str(name)
-    match h.items.get_view(key) {
+    match h.get_all_view(name) {
         .Some(vals) => {
             if vals.len() > 0 { .Some(vals[0].clone()) } else { .None }
         }
@@ -213,9 +217,8 @@ pub fn Headers.get(h: Headers, name: str) -> Option<str> {
 }
 
 pub fn Headers.get_all(h: Headers, name: str) -> Vec<str> {
-    let key = std.text.ascii_lower_str(name)
-    match h.items.get_cloned(key) {
-        .Some(vals) => vals,
+    match h.get_all_view(name) {
+        .Some(vals) => vals.to_owned(),
         .None => [],
     }
 }

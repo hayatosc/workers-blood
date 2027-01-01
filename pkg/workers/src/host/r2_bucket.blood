@@ -389,8 +389,7 @@ pub struct R2EtagHeaders {
 }
 
 fn etag_field(headers: workers.Headers, name: str) -> Option<str> fails { R2InvalidEtag } {
-    let values = headers.get_all(name)
-    if values.is_empty() { return .None }
+    let .Some(values) = headers.get_all_view(name) else { return .None }
     let field = std.text.join(values, ", ")
     if workers.etag_contains(field, "", false).is_none() { fail R2InvalidEtag {} }
     .Some(field)
@@ -529,7 +528,7 @@ struct R2ReadConditions {
 }
 
 fn r2_date_field(headers: workers.Headers, name: str) -> Option<i64> {
-    let values = headers.get_all(name)
+    let .Some(values) = headers.get_all_view(name) else { return .None }
     if values.len() != 1u64 { return .None }
     workers.http_date_seconds(values[0])
 }

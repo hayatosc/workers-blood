@@ -43,13 +43,13 @@ struct CacheKey {
 }
 
 fn cache_not_modified(request: Headers, stored: Headers) -> bool {
-    let conditions = request.get_all("if-none-match")
-    if !conditions.is_empty() {
+    if request.get_all_view("if-none-match") is .Some(conditions) {
         let .Some(tag) = stored.get("etag") else { return false }
         let current: view str = if tag.starts_with("W/") { tag[2..] } else { tag[..] }
+        if conditions.len() == 1u64 { return etag_contains(conditions[0], current, true) == .Some(true) }
         return etag_contains(std.text.join(conditions, ", "), current, true) == .Some(true)
     }
-    let since = request.get_all("if-modified-since")
+    let .Some(since) = request.get_all_view("if-modified-since") else { return false }
     if since.len() != 1u64 { return false }
     let .Some(modified) = stored.get("last-modified") else { return false }
     let .Some(limit) = http_date_seconds(since[0]) else { return false }
@@ -109,7 +109,7 @@ fn cache_response(req: Request, move resp: Response) -> Response {
     if cache_not_modified(req.headers, resp.headers) {
         return Response.new(304u16, resp.headers, [])
     }
-    let ranges = req.headers.get_all("range")
+    let .Some(ranges) = req.headers.get_all_view("range") else { return resp }
     if ranges.len() != 1u64 { return resp }
     let .Some(length) = resp.headers.get("content-length") else { return resp }
     let size = resp.body.len()
@@ -205,8 +205,10 @@ fn CacheFreshness.age(fresh: CacheFreshness, now: u64) -> Option<u64> {
 
 fn cache_freshness(headers: Headers, now: u64) -> Option<CacheFreshness> {
     let policy = CachePolicy {}
-    for line in headers.get_all("cache-control") {
-        if !policy.read(line) { return .None }
+    if headers.get_all_view("cache-control") is .Some(lines) {
+        for line in lines {
+            if !policy.read(line) { return .None }
+        }
     }
     if !policy.strip_cookie && headers.has("set-cookie") { return .None }
     let date = cache_time(headers.get("date")) ?? now
