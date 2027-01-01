@@ -152,10 +152,27 @@ export class Streams {
     )
   }
 
-  async run(op: string, id: unknown): Promise<Uint8Array> {
+  async run(op: string, id: unknown, format?: unknown): Promise<Uint8Array> {
     if (typeof id !== 'number') throw new TypeError('Invalid stream id')
     const source = this.get(id)
     switch (op) {
+      case 'stream.compress':
+      case 'stream.decompress': {
+        const input = this.take(id)
+        try {
+          if (format !== 'gzip' && format !== 'deflate' && format !== 'deflate-raw')
+            throw new TypeError('Invalid compression format')
+          const codec =
+            op === 'stream.compress'
+              ? new CompressionStream(format)
+              : new DecompressionStream(format)
+          const bytes: ReadableStream<ArrayBuffer | ArrayBufferView> = input
+          return json(this.add(bytes.pipeThrough(codec), source.signal))
+        } catch (error) {
+          await cancelUnused(input)
+          throw error
+        }
+      }
       case 'stream.used':
         return json(Boolean(source.reader || source.ended))
       case 'stream.cancel':

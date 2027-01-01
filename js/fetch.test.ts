@@ -1,3 +1,11 @@
+import {
+  deflateRawSync,
+  deflateSync,
+  gzipSync,
+  gunzipSync,
+  inflateRawSync,
+  inflateSync,
+} from 'node:zlib'
 import { describe, expect, it, vi } from 'vitest'
 import { decodeRequest, decodeResponse, encodeRequest } from './abi.ts'
 import { runFetchCall } from './fetch.ts'
@@ -186,6 +194,97 @@ describe('invocation resources', () => {
       const result = await runFetchCall('value.json', next, empty, ctx)
       expect(result).toEqual(json('雪'))
       expect(ctx.value(value.id)).toBe(original)
+    },
+  )
+
+  it.each([
+    { format: 'gzip', encode: gzipSync, decode: gunzipSync },
+    { format: 'deflate', encode: deflateSync, decode: inflateSync },
+    { format: 'deflate-raw', encode: deflateRawSync, decode: inflateRawSync },
+  ])(
+    'transfers remaining bytes through $format and decodes independently produced data',
+    async ({ format, encode, decode }) => {
+      const streams = new Streams()
+      const { signal } = new AbortController()
+      const bytes = Uint8Array.from({ length: 65539 }, (_, i) => i % 251)
+      const source = new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(Uint8Array.of(7))
+          c.enqueue(bytes.subarray(0, 15))
+          c.enqueue(bytes.subarray(15))
+          c.close()
+        },
+      })
+      const { id } = streams.add(source, signal)
+      expect(await streams.run('stream.read', id)).toEqual(Uint8Array.of(7))
+      expect(await streams.run('stream.compress', id, format)).toEqual(json({ id: 2 }))
+      expect(() => streams.take(id)).toThrow('Unknown stream')
+      expect(streams.signal(2)).toBe(signal)
+      const compressed = await new Response(streams.take(2)).arrayBuffer()
+      expect(decode(compressed).equals(bytes)).toBe(true)
+      expect(source.locked).toBe(false)
+      const data = encode(bytes)
+      const input = streams.add(
+        new ReadableStream<Uint8Array>({
+          start(c) {
+            c.enqueue(data.subarray(0, 1))
+            c.enqueue(data.subarray(1))
+            c.close()
+          },
+        }),
+        signal,
+      )
+      expect(await streams.run('stream.decompress', input.id, format)).toEqual(json({ id: 4 }))
+      expect(streams.signal(4)).toBe(signal)
+      const result = await new Response(streams.take(4)).arrayBuffer()
+      expect(Buffer.from(result).equals(bytes)).toBe(true)
+    },
+  )
+
+  it.each(['stream.compress', 'stream.decompress'])(
+    'cancels invalid %s setup and leaves no output handle',
+    async (op) => {
+      const streams = new Streams()
+      const cancel = vi.fn<() => void>()
+      const { id } = streams.add(new ReadableStream<Uint8Array>({ cancel }))
+      await expect(streams.run(op, id, 'zip')).rejects.toThrow('Invalid compression format')
+      expect(cancel).toHaveBeenCalledOnce()
+      expect(() => streams.take(id)).toThrow('Unknown stream')
+      expect(() => streams.take(2)).toThrow('Unknown stream')
+    },
+  )
+
+  it('propagates invalid gzip data as a stream error and releases both handles', async () => {
+    const streams = new Streams()
+    const { id } = streams.add(
+      new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(Uint8Array.of(1, 2, 3))
+          c.close()
+        },
+      }),
+    )
+    await streams.run('stream.decompress', id, 'gzip')
+    await expect(streams.run('stream.read', 2)).rejects.toMatchObject({
+      name: 'TypeError',
+      code: 'Z_DATA_ERROR',
+    })
+    expect(() => streams.take(id)).toThrow('Unknown stream')
+    expect(() => streams.take(2)).toThrow('Unknown stream')
+  })
+
+  it.each(['stream.compress', 'stream.decompress'])(
+    'cancels the upstream source when %s output is discarded',
+    async (op) => {
+      const streams = new Streams()
+      const cancel = vi.fn<() => void>()
+      const source = new ReadableStream<Uint8Array>({ cancel })
+      const { id } = streams.add(source)
+      await streams.run(op, id, 'gzip')
+      await streams.run('stream.cancel', 2)
+      await vi.waitFor(() => expect(source.locked).toBe(false))
+      expect(cancel).toHaveBeenCalledOnce()
+      expect(() => streams.take(2)).toThrow('Unknown stream')
     },
   )
 

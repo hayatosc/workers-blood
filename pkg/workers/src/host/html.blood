@@ -53,6 +53,5 @@ pub fn BodyStream.rewrite_html(stream: BodyStream, rules: Vec<HtmlRule>) -> Body
         }
     }
     let output = call_json<BodyStream>("html.rewrite", std.json.encode(stream), encode_host_json(rules))?
-    if output.id == 0u32 || output.id == stream.id { fail .BadWire }
-    output
+    transformed_stream(stream, output)?
 }

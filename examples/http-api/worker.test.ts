@@ -184,6 +184,31 @@ describe('HTMLRewriter streams on workerd', () => {
   })
 })
 
+describe('Compression Streams on workerd', () => {
+  it.each(['gzip', 'deflate', 'deflate-raw'])(
+    'round trips a binary stream through %s',
+    async (format) => {
+      const bytes = Uint8Array.from({ length: 1048593 }, (_, i) => (i * 17) % 256)
+      const source = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(bytes.subarray(0, 4097))
+          controller.enqueue(bytes.subarray(4097))
+          controller.close()
+        },
+      })
+      const { streams } = new Invocation({})
+      const input = streams.add(source)
+      expect(await streams.run('stream.compress', input.id, format)).toEqual(json({ id: 2 }))
+      expect(await streams.run('stream.decompress', 2, format)).toEqual(json({ id: 3 }))
+      const result = await new Response(streams.take(3)).arrayBuffer()
+      expect(result.byteLength).toBe(bytes.byteLength)
+      expect(result).toEqual(bytes.buffer)
+      expect(() => streams.take(input.id)).toThrow('Unknown stream')
+      expect(() => streams.take(2)).toThrow('Unknown stream')
+    },
+  )
+})
+
 describe('Pages Functions through Blood on workerd', () => {
   const onRequest = createPagesFunction(mod)
   const context = {

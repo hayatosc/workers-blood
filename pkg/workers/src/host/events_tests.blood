@@ -849,6 +849,29 @@ test "stream collection traces detect length, transfer and cleanup changes" {
     }
 }
 
+test "stream compression formats and fresh handles survive the host boundary" (seed: u64) {
+    verify.property(seed: seed ^ 975u64, trials: 120) { mut t =>
+        let source = BodyStream { id: t.uint_span(1u64, 4294967295u64).to_u32() }
+        let output = BodyStream { id: if source.id == std.u32.MAX { 1u32 } else { source.id + 1u32 } }
+        let empty = BodyStream { id: 0u32 }
+        if (try transformed_stream(source, source)) != .Err(.BadWire) { return false }
+        if (try transformed_stream(empty, output)) != .Err(.BadWire) { return false }
+        if (try transformed_stream(source, empty)) != .Err(.BadWire) { return false }
+        if (try transformed_stream(source, output)) != .Ok(output) { return false }
+        let formats: Vec<(CompressionFormat, str)> = [
+            (.Gzip, "gzip"), (.Deflate, "deflate"), (.DeflateRaw, "deflate-raw"),
+        ]
+        for (format, name) in formats {
+            let args = std.json.encode(StreamCodecArgs { id: source.id, format })
+            if !args.contains("\"format\":\"$name\"") { return false }
+            let .Ok(parsed) = (try std.json.decode<StreamCodecArgs>(args)) else { return false }
+            if parsed.id != source.id || parsed.format != format { return false }
+        }
+        true
+    }
+    assert (try std.json.decode<CompressionFormat>(r#""zip""#)).is_err()
+}
+
 @derive(std.Json, Copy, Eq)
 struct TaskHandles {
     value: JsValue

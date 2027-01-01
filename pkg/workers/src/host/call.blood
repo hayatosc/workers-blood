@@ -102,6 +102,37 @@ pub struct BodyStream {
     pub id: u32
 }
 
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "kebab-case")
+pub enum CompressionFormat { Gzip, Deflate, DeflateRaw }
+
+@derive(std.Json, Copy)
+struct StreamCodecArgs {
+    id: u32
+    format: CompressionFormat
+}
+
+@budget(max_heap_allocs: 0)
+fn transformed_stream(source: BodyStream, output: BodyStream) -> BodyStream fails { CallError }
+    ensures { result => result.id != 0u32 && result.id != source.id && result.id == output.id } {
+    if source.id == 0u32 || output.id == 0u32 || output.id == source.id { fail .BadWire }
+    output
+}
+
+fn stream_codec(op: str, stream: BodyStream, format: CompressionFormat) -> BodyStream needs { Host } fails { CallError } {
+    let args = StreamCodecArgs { id: stream.id, format }
+    let output = call_json<BodyStream>(op, std.json.encode(args), [])?
+    transformed_stream(stream, output)?
+}
+
+pub fn BodyStream.compress(stream: BodyStream, format: CompressionFormat) -> BodyStream needs { Host } fails { CallError } {
+    stream_codec("stream.compress", stream, format)?
+}
+
+pub fn BodyStream.decompress(stream: BodyStream, format: CompressionFormat) -> BodyStream needs { Host } fails { CallError } {
+    stream_codec("stream.decompress", stream, format)?
+}
+
 pub fn BodyStream.generate<T: std.Json>(payload: T) -> BodyStream needs { Host } fails { CallError } {
     call_json<BodyStream>("body.generate", "{}", encode_host_json(payload))?
 }

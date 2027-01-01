@@ -48,7 +48,7 @@ fn put_cache_response(name: Option<str>, req: workers.Request, head: workers.Res
 fn validate_cache_transfer(source: Option<BodyStream>, client: Option<BodyStream>) fails { workers.CacheError } {
     if source is .Some(first) {
         let .Some(next) = client else { fail .BadWire }
-        if first.id == 0u32 || next.id == 0u32 || next.id == first.id { fail .BadWire }
+        let _ = transformed_stream(first, next) catch { _ => fail .BadWire }
     } else if client.is_some() { fail .BadWire }
 }
 

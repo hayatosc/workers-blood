@@ -398,11 +398,25 @@ class Streams {
       }
     }, { highWaterMark: 0 });
   }
-  async run(op, id) {
+  async run(op, id, format) {
     if (typeof id !== "number")
       throw new TypeError("Invalid stream id");
     const source = this.get(id);
     switch (op) {
+      case "stream.compress":
+      case "stream.decompress": {
+        const input = this.take(id);
+        try {
+          if (format !== "gzip" && format !== "deflate" && format !== "deflate-raw")
+            throw new TypeError("Invalid compression format");
+          const codec = op === "stream.compress" ? new CompressionStream(format) : new DecompressionStream(format);
+          const bytes = input;
+          return json(this.add(bytes.pipeThrough(codec), source.signal));
+        } catch (error) {
+          await cancelUnused(input);
+          throw error;
+        }
+      }
       case "stream.used":
         return json(Boolean(source.reader || source.ended));
       case "stream.cancel":
@@ -3921,7 +3935,7 @@ function createImports(wasmModule, invocation, ctx, background, producer, getExp
           throw new Error("Missing WebSocket connection");
         return invocation.websocket.run(op, args, body);
       case "stream":
-        return invocation.streams.run(op, args.id);
+        return invocation.streams.run(op, args.id, args.format);
       case "pages": {
         if (!invocation.request || !isPagesContext(ctx))
           throw new MissingBinding("Missing Pages context");
