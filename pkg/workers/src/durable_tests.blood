@@ -822,6 +822,85 @@ test "DurableStorage.SharedMemory concurrent histories are linearizable across c
     }
 }
 
+fn storage_completion(client: u16, start: u64, finish: u64, slot: u64, op: StorageOp, reply: StorageReply) -> verify.Call<StorageObservation> {
+    let action = StorageAction { slot, op }
+    verify.Call.completed(client, start, finish, 0u64, StorageObservation { action, reply })
+}
+
+test "DurableStorage histories allow overlapping replies and one late effect of an interrupted write" {
+    let winner = storage_completion(0, 1, 6, 0, .Exchange(.Missing, .A), .Matched(true))
+    let loser = storage_completion(1, 2, 3, 0, .Exchange(.Missing, .B), .Matched(false))
+    let read = storage_completion(1, 4, 5, 0, .Read, .Read(.A))
+    verify.spec<StorageHistory, StorageState, StorageObservation>(StorageHistory {})
+        .linearizable([winner, loser, read], .{ name: "late_create_response" })
+    let pending = verify.Call.indeterminate(0u16, 1u64, 0u64, StorageObservation {
+        action: StorageAction { slot: 0, op: .Put(.A) }, reply: .Written,
+    })
+    let missing = storage_completion(1, 2, 3, 0, .Read, .Read(.Missing))
+    verify.spec<StorageHistory, StorageState, StorageObservation>(StorageHistory {})
+        .linearizable([pending, missing, read], .{ name: "interrupted_write" })
+    let again = storage_completion(1, 6, 7, 0, .Read, .Read(.Missing))
+    let proof = verify.spec<StorageHistory, StorageState, StorageObservation>(StorageHistory {})
+        .try_linearizable([pending, missing, read, again], .{ name: "vanishing_write" })
+    verify.breaks("vanishing_write", proof, kind: .Some(.Linearizability)).assert_caught()
+}
+
+test "DurableStorage detects duplicate winners, stale reads and impossible writes in concurrent histories" {
+    let first = storage_completion(0, 1, 6, 0, .Exchange(.Missing, .A), .Matched(true))
+    let second = storage_completion(1, 2, 3, 0, .Exchange(.Missing, .B), .Matched(true))
+    let empty = storage_completion(0, 1, 2, 0, .Put(.Empty), .Written)
+    let remove = storage_completion(1, 3, 6, 0, .Delete, .Deleted(true))
+    let other_remove = storage_completion(2, 4, 5, 0, .Delete, .Deleted(true))
+    let failed = storage_completion(1, 3, 4, 0, .Exchange(.A, .B), .Matched(false))
+    let mutants: Vec<(str, Vec<verify.Call<StorageObservation>>)> = [
+        ("duplicate_create", [first, second]),
+        ("duplicate_delete", [empty, remove, other_remove]),
+        ("stale_after_delete", [empty, remove, storage_completion(2, 7, 8, 0, .Read, .Read(.Empty))]),
+        ("empty_as_absent", [empty, storage_completion(1, 3, 4, 0, .Read, .Read(.Missing))]),
+        ("failed_exchange_writes", [empty, failed, storage_completion(2, 5, 6, 0, .Read, .Read(.B))]),
+        ("read_adjacent_key", [first, storage_completion(1, 7, 8, 1, .Read, .Read(.A))]),
+        ("read_before_invoke", [
+            storage_completion(0, 1, 2, 0, .Read, .Read(.A)),
+            storage_completion(1, 3, 4, 0, .Put(.A), .Written),
+        ]),
+    ]
+    for (name, calls) in move mutants {
+        let spec = verify.spec<StorageHistory, StorageState, StorageObservation>(StorageHistory {})
+        let proof = spec.try_linearizable(move calls, .{ name: name.clone() })
+        verify.breaks(name, proof, kind: .Some(.Linearizability)).assert_caught()
+    }
+}
+
+test "DurableStorage admits exactly the real-time winners of two create-if-absent calls" {
+    let valid = 0u64
+    let invalid = 0u64
+    for (a_start, a_end, b_start, b_end) in [(1u64, 2u64, 3u64, 4u64), (3, 4, 1, 2), (1, 4, 2, 3)] {
+        for a in [false, true] {
+            for b in [false, true] {
+                for seen in [StoredValue.Missing, .Empty, .A, .B] {
+                    let calls: Vec<verify.Call<StorageObservation>> = [
+                        storage_completion(0, a_start, a_end, 0, .Exchange(.Missing, .Empty), .Matched(a)),
+                        storage_completion(1, b_start, b_end, 0, .Exchange(.Missing, .B), .Matched(b)),
+                        storage_completion(2, 5, 6, 0, .Read, .Read(seen)),
+                    ]
+                    let spec = verify.spec<StorageHistory, StorageState, StorageObservation>(StorageHistory {})
+                    let proof = spec.try_linearizable(move calls, .{ name: "exclusive_create" })
+                    let a_wins = a_start < b_end && a && !b && seen == .Empty
+                    let b_wins = b_start < a_end && b && !a && seen == .B
+                    if a_wins || b_wins {
+                        proof.assert_proved()
+                        valid += 1
+                    } else {
+                        verify.breaks("invalid_create", proof, kind: .Some(.Linearizability)).assert_caught()
+                        invalid += 1
+                    }
+                }
+            }
+        }
+    }
+    assert valid == 4u64 && invalid == 44u64
+}
+
 @derive(Copy, Eq, Show)
 enum AlarmAction {
     Advance(u64)
