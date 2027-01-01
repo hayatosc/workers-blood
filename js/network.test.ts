@@ -160,10 +160,13 @@ describe('generated bridge on local workerd', () => {
     expect(databaseConnections).toBe(1)
   })
 
-  it.each(['plain', 'tls', 'starttls', 'close-write'])('exchanges data over %s', async (mode) => {
-    const response = await fetch(`${base}/socket?mode=${mode}`)
-    expect(await response.text()).toBe('ping')
-  })
+  it.each(['plain', 'tls', 'starttls', 'close-write', 'framed'])(
+    'exchanges data over %s',
+    async (mode) => {
+      const response = await fetch(`${base}/socket?mode=${mode}`)
+      expect(await response.text()).toBe('ping')
+    },
+  )
   it('can send after closing the read half', async () => {
     const before = received.length
     const response = await fetch(`${base}/socket?mode=close-read`)

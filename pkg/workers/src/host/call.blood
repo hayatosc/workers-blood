@@ -179,6 +179,108 @@ pub fn BodyStream.read(stream: BodyStream) -> Vec<u8> needs { Host } fails { Cal
 }
 
 @derive(Copy)
+enum ByteSource {
+    Body(BodyStream)
+    Tcp(Socket)
+}
+
+fn ByteSource.read(source: ByteSource) -> Vec<u8> needs { Host } fails { CallError } {
+    match source {
+        .Body(stream) => stream.read()?,
+        .Tcp(socket) => socket.read()?,
+    }
+}
+
+pub struct StreamReader {
+    priv source: ByteSource
+    priv pending: Vec<u8> = []
+    priv start: u64 = 0u64
+    priv ended: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub struct UnexpectedEof {
+    pub available: u64
+}
+
+pub fn BodyStream.reader(stream: BodyStream) -> StreamReader {
+    StreamReader { source: .Body(stream) }
+}
+
+pub fn Socket.reader(socket: Socket) -> StreamReader {
+    StreamReader { source: .Tcp(socket) }
+}
+
+fn StreamReader.available(reader: StreamReader) -> u64 {
+    reader.pending.len() - reader.start
+}
+
+fn StreamReader.fill(mut reader: StreamReader, read: () -> Result<Vec<u8>, CallError> from { read }) -> bool fails { CallError } {
+    if reader.ended { return false }
+    let chunk = match read() { .Ok(data) => data, .Err(err) => fail err }
+    if chunk.is_empty() {
+        reader.ended = true
+        return false
+    }
+    reader.pending.consume(reader.start)
+    reader.start = 0u64
+    reader.pending.append_move(move chunk)
+    true
+}
+
+fn StreamReader.take(mut reader: StreamReader, count: u64) -> Vec<u8>
+    ensures { data => data.len() == count } {
+    if count == reader.available() {
+        reader.pending.consume(reader.start)
+        reader.start = 0u64
+        return std.mem.take(mut reader.pending)
+    }
+    let start = reader.start
+    reader.start += count
+    reader.pending.slice(start, reader.start)
+}
+
+pub fn StreamReader.read(mut reader: StreamReader) -> Vec<u8> needs { Host } fails { CallError } {
+    let source = reader.source
+    if reader.available() == 0u64 && !reader.fill({ => try source.read() })? { return [] }
+    reader.take(reader.available())
+}
+
+fn read_exact_from(mut reader: StreamReader, count: u64, read: () -> Result<Vec<u8>, CallError> from { read }) -> Vec<u8> fails { CallError, UnexpectedEof }
+    ensures { bytes => bytes.len() == count } {
+    while reader.available() < count {
+        if !reader.fill(read)? { fail UnexpectedEof { available: reader.available() } }
+    }
+    reader.take(count)
+}
+
+pub fn StreamReader.read_exact(mut reader: StreamReader, count: u64) -> Vec<u8> needs { Host } fails { CallError, UnexpectedEof }
+    ensures { bytes => bytes.len() == count } {
+    let source = reader.source
+    read_exact_from(mut reader, count, { => try source.read() })?
+}
+
+fn read_until_from(mut reader: StreamReader, delimiter: u8, limit: u64, read: () -> Result<Vec<u8>, CallError> from { read }) -> Vec<u8> fails { CallError, BodyTooLarge }
+    ensures { bytes => bytes.len() <= limit } {
+    let scanned = 0u64
+    loop {
+        let bytes = reader.pending[reader.start..reader.pending.len()]
+        let end = std.num.min(bytes.len, limit)
+        let index = std.bytes.find_byte(bytes, scanned, end, delimiter)
+        if index < end { return reader.take(index + 1u64) }
+        if bytes.len > limit { fail BodyTooLarge { size: limit + 1u64 } }
+        scanned = end
+        if !reader.fill(read)? { return reader.take(scanned) }
+    }
+}
+
+pub fn StreamReader.read_until(mut reader: StreamReader, delimiter: u8, limit: u64) -> Vec<u8> needs { Host } fails { CallError, BodyTooLarge }
+    ensures { bytes => bytes.len() <= limit } {
+    let source = reader.source
+    read_until_from(mut reader, delimiter, limit, { => try source.read() })?
+}
+
+@derive(Copy)
 pub struct BodyTooLarge {
     pub size: u64
 }

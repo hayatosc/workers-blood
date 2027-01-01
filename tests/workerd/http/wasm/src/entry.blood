@@ -26,6 +26,24 @@ fn cache(req: workers.Request) -> workers.Response needs { workers.Cache } fails
     workers.Cache.match_request(name, req, opts)?
 }
 
+fn read_frame(mut reader: workers.host.StreamReader) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError } {
+    let header = reader.read_until(':', 16u64) catch {
+        workers.host.BodyTooLarge { .. } => return workers.Response.text(413u16, "long header"),
+        e => fail e,
+    }
+    if header != std.bytes.of_str("data:") { return workers.Response.bad_request("invalid header") }
+    let data = reader.read_exact(4u64) catch {
+        workers.host.UnexpectedEof { available } => return workers.Response.bad_request("short frame: $available"),
+        e => fail e,
+    }
+    let end = reader.read_until('\n', 2u64) catch {
+        workers.host.BodyTooLarge { .. } => return workers.Response.bad_request("long frame"),
+        e => fail e,
+    }
+    if end != std.bytes.of_str("\r\n") || !reader.read()?.is_empty() { return workers.Response.bad_request("invalid trailer") }
+    workers.Response.bytes(200u16, "application/octet-stream", move data)
+}
+
 fn socket_echo(req: workers.Request) -> workers.Response needs { workers.Env, workers.host.Host } fails { workers.host.CallError } {
     let mode = req.query_param("mode") ?? "plain"
     let transport: workers.SecureTransport = match mode {
@@ -42,7 +60,9 @@ fn socket_echo(req: workers.Request) -> workers.Response needs { workers.Env, wo
     let socket = workers.host.Socket.connect(address, workers.SocketOptions { secure_transport: transport, allow_half_open: true })?
     if transport == .StartTls {
         let _ = socket.write(std.bytes.of_str("STARTTLS"))?
-        if socket.read()? != std.bytes.of_str("READY") { fail .Failed }
+        let reader = socket.reader()
+        let ready = reader.read_exact(5u64) catch { workers.host.UnexpectedEof { .. } => fail .Failed, e => fail e }
+        if ready != std.bytes.of_str("READY") { fail .Failed }
         socket = socket.start_tls()?
     }
     let _ = socket.remote_addr()?
@@ -57,6 +77,13 @@ fn socket_echo(req: workers.Request) -> workers.Response needs { workers.Env, wo
         fail .Failed
     }
     socket.set_write_deadline(0)?
+    if mode == "framed" {
+        let _ = socket.write(std.bytes.of_str("data:ping\r\n"))?
+        let reader = socket.reader()
+        let response = read_frame(mut reader)?
+        socket.close()?
+        return response
+    }
     if mode == "close-read" { socket.close_read()? }
     let _ = socket.write(std.bytes.of_str("ping"))?
     if mode == "close-read" {
@@ -64,7 +91,8 @@ fn socket_echo(req: workers.Request) -> workers.Response needs { workers.Env, wo
         return workers.Response.no_content()
     }
     if mode == "close-write" { socket.close_write()? }
-    let bytes = socket.read()?
+    let reader = socket.reader()
+    let bytes = reader.read_exact(4u64) catch { workers.host.UnexpectedEof { .. } => fail .Failed, e => fail e }
     socket.close()?
     workers.Response.bytes(200, "text/plain", move bytes)
 }
@@ -267,6 +295,11 @@ fn asset_policy() -> workers.host.FetchCfProperties fails { workers.host.CallErr
 fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers.Cache, workers.host.Host } fails { workers.host.CallError } {
     match req.path {
         "/service-socket" => service_socket(req)?,
+        "/frame" => {
+            let .Some(stream) = workers.host.request_body()? else { return workers.Response.bad_request("missing body") }
+            let reader = stream.reader()
+            read_frame(mut reader)?
+        },
         "/event-log" => {
             let .Some(stream) = workers.host.request_body()? else { return workers.Response.bad_request("missing log") }
             let count = 0u64

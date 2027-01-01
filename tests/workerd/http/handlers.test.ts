@@ -1088,6 +1088,32 @@ describe('Worker host calls on workerd', () => {
     expect(send).toHaveBeenCalledTimes(2)
   })
 
+  it.each([1, 3, 5, 16])('reads a fixed binary frame in chunks of %i bytes', async (width) => {
+    const frame = Uint8Array.of(100, 97, 116, 97, 58, 0, 10, 255, 58, 13, 10)
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let i = 0; i < frame.length; i += width) controller.enqueue(frame.slice(i, i + width))
+        controller.close()
+      },
+    })
+    const response = await worker.fetch(
+      new Request('https://app/frame', { method: 'POST', body }),
+      {},
+    )
+    expect(response.status).toBe(200)
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(frame.slice(5, 9))
+  })
+
+  it.each([
+    ['data:pa', 400, 'short frame: 2'],
+    ['data:ping\r\nextra', 400, 'invalid trailer'],
+    ['x'.repeat(17), 413, 'long header'],
+  ] as const)('rejects a malformed frame %s', async (body, status, text) => {
+    const response = await call('/frame', { method: 'POST', body })
+    expect(response.status).toBe(status)
+    expect(await response.text()).toBe(text)
+  })
+
   describe('JSON event log', () => {
     const row = '{"name":"茶🍵","sequence":18446744073709551615}'
     const prefix = new TextEncoder().encode(row + '\n')
