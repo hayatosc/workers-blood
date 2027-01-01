@@ -231,6 +231,38 @@ test "decoded query parameters preserve raw access and distinguish empty, absent
     assert (try req.query_params_decoded("name")).is_err()
 }
 
+@derive(Eq, Show)
+enum UniqueParam {
+    Value(Option<str>)
+    Repeated(str)
+    Malformed(u64)
+}
+
+fn unique_param(req: Request, key: str) -> UniqueParam {
+    let value = req.query_param_unique(key) catch {
+        DuplicateQueryParam { key: repeated } => return .Repeated(repeated),
+        std.Malformed { at } => return .Malformed(at),
+    }
+    .Value(value)
+}
+
+test "unique query fields compare decoded names and stop at the first error" {
+    let req = Request.new(.Get, "https://example.com/")?
+    for start in ["?", ""] {
+        req.query = "${start}name=one&&%6Eame=two&broken=%FF"
+        assert unique_param(req, "name") == .Repeated("name")
+        req.query = "${start}a+b=&a%20b="
+        assert unique_param(req, "a b") == .Repeated("a b")
+        req.query = "${start}name&other&other"
+        assert unique_param(req, "name") == .Value(.Some(""))
+        assert unique_param(req, "missing") == .Value(.None)
+        req.query = "${start}name=one&bad=%&name=two"
+        assert unique_param(req, "name") == .Malformed(13u64)
+        req.query = "${start}name=one&bad=%ff"
+        assert unique_param(req, "name") == .Malformed(13u64)
+    }
+}
+
 test "decoded query fields round-trip ordered form values and repeated keys" (seed: u64) {
     verify.property(seed: seed ^ 203u64, trials: 120) { mut t =>
         let key = match t.pick(4) {
@@ -256,7 +288,10 @@ test "decoded query fields round-trip ordered form values and repeated keys" (se
         let .Ok(values) = (try req.query_params_decoded(key)) else { return false }
         let .Ok(first) = (try req.query_param_decoded(key)) else { return false }
         let head: Option<str> = if expected.is_empty() { .None } else { .Some(expected[0].clone()) }
-        values == expected && first == head
+        let unique = if expected.len() > 1u64 {
+            UniqueParam.Repeated(key.clone())
+        } else { UniqueParam.Value(head.clone()) }
+        values == expected && first == head && unique_param(req, key) == unique
     }
 }
 
