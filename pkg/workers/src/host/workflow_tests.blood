@@ -566,3 +566,29 @@ test "WorkflowBatchResult preserves instance handles and per-entry errors" {
     assert batch.created[0].id == "one" && batch.created[0].handle == 5u32
     assert batch.errors[0].index == 1u32 && batch.errors[0].code == 10415u32 && batch.errors[0].id.is_none()
 }
+
+test "all Workflow batch sizes encode one copy of the parameters with generated IDs" {
+    assert WorkflowBatchSize.check(0u64).is_none()
+    assert WorkflowBatchSize.check(101u64).is_none()
+    assert WorkflowBatchSize.check(std.u64.MAX).is_none()
+    let params = WorkflowTestPayload { label: std.text.repeat("雪", 1000u64) }
+    let single = std.json.encode(params)
+    for n in 1u64..101u64 {
+        let .Some(count) = WorkflowBatchSize.check(n) else { assert false; return }
+        let body = encode_copies(count, params.clone(), .None)?
+        assert std.text.from_utf8(body)? == "{\"count\":$n,\"params\":$single}"
+    }
+}
+
+test "generated Workflow batches preserve shared settings and reject invalid retention" (seed: u64) {
+    verify.property(seed: seed ^ 973u64, trials: 96) { mut t =>
+        let .Some(count) = WorkflowBatchSize.check(t.uint_span(1u64, 100u64)) else { return false }
+        let policy = draw_retention(mut t)
+        let params = WorkflowTestPayload { label: t.utf8(80) }
+        let encoded = try encode_copies(count, params.clone(), .Some(policy))
+        if allowed_retention(policy).is_none() { return encoded == .Err(.Failed) }
+        let .Ok(wire) = encoded else { return false }
+        let .Ok(decoded) = (try decode_host_json<WorkflowCopies<WorkflowTestPayload>>(wire.view_of())) else { return false }
+        decoded.count == count && decoded.params == params && decoded.retention == .Some(policy)
+    }
+}

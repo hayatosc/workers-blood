@@ -112,6 +112,11 @@ async function openWebSocket() {
 const workflowRequest = (binding: unknown, query: string, method = 'POST') =>
   worker.fetch(new Request(`https://app/workflow?${query}`, { method }), { GREETINGS: binding })
 
+const workflowStatus = async (id: string) => {
+  const result: unknown = await (await call(`/workflow?id=${id}`)).json()
+  return result
+}
+
 const gif = Uint8Array.from(atob('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='), (c) =>
   c.charCodeAt(0),
 )
@@ -527,12 +532,29 @@ describe('Workflows through Blood on workerd', () => {
     expect(created.status).toBe(200)
     const id = await created.text()
     await expect
-      .poll(async () => {
-        const status = await call(`/workflow?id=${id}`)
-        const result: unknown = await status.json()
-        return result
-      })
+      .poll(() => workflowStatus(id))
       .toMatchObject({ status: 'complete', output: { message: 'Hello, Cloudflare!' } })
+  })
+
+  it('starts multiple local instances with generated IDs and shared input', async () => {
+    const created = await call('/workflow?action=many&name=Team&retention=1', { method: 'POST' })
+    expect(created.status).toBe(200)
+    const ids: unknown = await created.json()
+    if (!Array.isArray(ids) || !ids.every((id: unknown) => typeof id === 'string')) {
+      throw new TypeError('Expected generated Workflow IDs')
+    }
+    expect(ids).toHaveLength(2)
+    expect(new Set(ids).size).toBe(2)
+    await Promise.all(
+      ids.map(async (id) => {
+        await expect
+          .poll(() => workflowStatus(id))
+          .toMatchObject({
+            status: 'complete',
+            output: { message: 'Hello, Team!' },
+          })
+      }),
+    )
   })
 
   it.each([2, 3])(

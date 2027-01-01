@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { Invocation, json, MissingBinding } from './invocation.ts'
 import {
   runWorkflowCall,
+  WORKFLOW_MAX_BATCH,
   WORKFLOW_MAX_RETENTION_MS,
   WORKFLOW_MAX_RETRIES,
   WORKFLOW_MAX_WAIT_MS,
@@ -48,6 +49,8 @@ describe('runWorkflowCall', () => {
     expect(Number(retries?.[1].replaceAll('_', ''))).toBe(WORKFLOW_MAX_RETRIES)
     const retention = /pub const WORKFLOW_MAX_RETENTION_MS: u64 = ([\d_]+)/u.exec(source)
     expect(Number(retention?.[1].replaceAll('_', ''))).toBe(WORKFLOW_MAX_RETENTION_MS)
+    const batch = /pub const WORKFLOW_MAX_BATCH: u64 = ([\d_]+)/u.exec(source)
+    expect(Number(batch?.[1].replaceAll('_', ''))).toBe(WORKFLOW_MAX_BATCH)
   })
 
   it('preserves individual retention settings without changing unset defaults', async () => {
@@ -358,6 +361,40 @@ describe('runWorkflowCall', () => {
     }
     instance.status.mockResolvedValueOnce(failed)
     expect(await status()).toEqual(json(failed))
+  })
+
+  it('sends shared parameters once and keeps generated IDs and partial failures', async () => {
+    const { flow, instance, run } = setup()
+    const params = { label: '共有' }
+    const errors = [{ index: 0, id: 'other', code: 10002, message: 'invalid' }]
+    flow.createBatch.mockResolvedValue({ created: [instance], errors })
+    const options = { count: 2, params, retention: { success_ms: 1234 } }
+    expect(await run('createBatch', binding, json(options))).toEqual(
+      json({ created: [{ id: 'task_1', handle: 1 }], errors }),
+    )
+    expect(flow.createBatch).toHaveBeenCalledExactlyOnceWith({
+      count: 2,
+      params,
+      retention: { successRetention: 1234 },
+    })
+    await run('pause', { handle: 1 })
+    expect(instance.pause).toHaveBeenCalledOnce()
+    await expect(run('createBatch', binding, json({ count: 1 }))).rejects.toThrow('batch result')
+  })
+
+  it('rejects invalid batch counts and mixed request forms before creating instances', async () => {
+    const { flow, run } = setup()
+    const invalid = [
+      ...[null, 0, 1.5, '2', WORKFLOW_MAX_BATCH + 1].map((count) => ({ count })),
+      { count: 1, id: 'fixed' },
+      { count: 2, instances: [{}, {}] },
+    ]
+    await Promise.all(
+      invalid.map((item) =>
+        expect(run('createBatch', binding, json(item))).rejects.toThrow(TypeError),
+      ),
+    )
+    expect(flow.createBatch).not.toHaveBeenCalled()
   })
 
   it('uses the instances batch form and keeps partial failures and usable handles', async () => {

@@ -2065,6 +2065,7 @@ async function runCacheCall(op, args, body, ctx, defer) {
 var WORKFLOW_MAX_WAIT_MS = 157788000000;
 var WORKFLOW_MAX_RETRIES = 1e4;
 var WORKFLOW_MAX_RETENTION_MS = 2592000000;
+var WORKFLOW_MAX_BATCH = 100;
 function workflowEvent(event) {
   const schedule = event.schedule;
   return {
@@ -2118,6 +2119,20 @@ function createOptions(value) {
     ...value.params !== undefined && { params: value.params },
     ...retentionOptions(value.retention)
   };
+}
+function batchOptions(value) {
+  if (Array.isArray(value)) {
+    const count = value.length;
+    if (count < 1 || count > WORKFLOW_MAX_BATCH)
+      throw new TypeError("Invalid workflow batch");
+    return { count, request: { instances: value.map(createOptions) } };
+  }
+  if (!isRecord(value) || value.id !== undefined || value.instances !== undefined)
+    throw new TypeError("Invalid workflow batch");
+  const { count } = value;
+  if (typeof count !== "number" || !Number.isInteger(count) || count < 1 || count > WORKFLOW_MAX_BATCH)
+    throw new TypeError("Invalid workflow batch size");
+  return { count, request: { count, ...createOptions(value) } };
 }
 function checkedInstance(instance, expectedId) {
   if (!isRecord(instance) || !hasMethod(instance, "status"))
@@ -2232,13 +2247,13 @@ async function runWorkflowCall(op, args, body, ctx) {
       const request = createOptions(options);
       return json(saveInstance(ctx, checkedInstance(await workflow.create(request), request.id)));
     }
-    if (!hasMethod(workflow, "createBatch") || !Array.isArray(options) || options.length < 1 || options.length > 100)
+    if (!hasMethod(workflow, "createBatch"))
       throw new TypeError("Invalid workflow batch");
-    const instances = options.map(createOptions);
-    const result = await workflow.createBatch({ instances });
-    if (!isRecord(result) || !Array.isArray(result.created) || !Array.isArray(result.errors) || result.created.length + result.errors.length !== instances.length)
+    const { count, request } = batchOptions(options);
+    const result = await workflow.createBatch(request);
+    if (!isRecord(result) || !Array.isArray(result.created) || !Array.isArray(result.errors) || result.created.length + result.errors.length !== count)
       throw new TypeError("Invalid workflow batch result");
-    const errors = result.errors.map((error) => batchError(error, instances.length));
+    const errors = result.errors.map((error) => batchError(error, count));
     if (new Set(errors.map((error) => error.index)).size !== errors.length)
       throw new TypeError("Duplicate workflow batch error index");
     const created = result.created.map((item) => checkedInstance(item));

@@ -347,6 +347,8 @@ pub struct Workflow {
 }
 
 pub const WORKFLOW_MAX_RETENTION_MS: u64 = 2_592_000_000
+pub const WORKFLOW_MAX_BATCH: u64 = 100
+pub type WorkflowBatchSize = u64 where self >= 1u64 && self <= WORKFLOW_MAX_BATCH
 
 @derive(std.Json, Copy, Eq, Show)
 pub struct WorkflowRetention {
@@ -372,6 +374,14 @@ pub struct WorkflowCreate<T> {
     pub params: T
     @std.Json(omit_empty)
     pub retention: Option<WorkflowRetention> = .None
+}
+
+@derive(std.Json, Copy)
+struct WorkflowCopies<T> {
+    count: u64
+    params: T
+    @std.Json(omit_empty)
+    retention: Option<WorkflowRetention>
 }
 
 @derive(std.Json)
@@ -442,8 +452,19 @@ pub fn Workflow.create<T: std.Json>(workflow: Workflow, options: WorkflowCreate<
 }
 
 pub fn Workflow.create_batch<T: std.Json>(workflow: Workflow, instances: Vec<WorkflowCreate<T>>) -> WorkflowBatchResult needs { Host } fails { CallError } {
+    if WorkflowBatchSize.check(instances.len()).is_none() { fail .Failed }
     for instance in instances { validate_retention(instance.retention)? }
     call_json<WorkflowBatchResult>("workflow.createBatch", std.json.encode(workflow), encode_host_json(instances))?
+}
+
+fn encode_copies<T: std.Json>(count: WorkflowBatchSize, move params: T, retention: Option<WorkflowRetention>) -> Vec<u8> fails { CallError } {
+    validate_retention(retention)?
+    encode_host_json(WorkflowCopies { count, params, retention })
+}
+
+pub fn Workflow.create_many<T: std.Json>(workflow: Workflow, count: WorkflowBatchSize, move params: T, retention: Option<WorkflowRetention> = .None) -> WorkflowBatchResult needs { Host } fails { CallError } {
+    let body = encode_copies(count, move params, retention)?
+    call_json<WorkflowBatchResult>("workflow.createBatch", std.json.encode(workflow), body)?
 }
 
 pub fn Workflow.get(workflow: Workflow, id: str) -> WorkflowInstance needs { Host } fails { CallError } {
