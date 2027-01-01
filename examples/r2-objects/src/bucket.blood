@@ -1,7 +1,6 @@
 namespace r2_objects
 
 pub fn handle_with_bucket(req: workers.Request) -> workers.Response needs { workers.host.Host, workers.R2 } {
-    if req.path.starts_with("/vectors/") { return vector_request(req) }
     if req.path != "/bucket" && !req.path.starts_with("/bucket/") { return handle(req) }
     bucket_request(req) catch {
         workers.DuplicateQueryParam { key } => workers.Response.bad_request("expected one $key"),

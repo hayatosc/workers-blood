@@ -1,0 +1,28 @@
+namespace workerd_test
+
+fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs { workers.host.Host } {
+    if req.path.starts_with("/vectors/") {
+        workers.host.finish_fetch(move token, vector_request(req))
+        return
+    }
+    if req.method == .Post && (req.path == "/ai" || req.path == "/ai/stream" || req.path == "/ai/binary" || req.path == "/ai/raw") {
+        let input = req.json<Prompt>() catch { std.Malformed { .. } | std.json.Bad { .. } => {
+            workers.host.finish_fetch(move token, workers.Response.bad_request("invalid prompt"))
+            return
+        } }
+        let result = inference(req.path, input) catch { e => {
+            workers.host.finish_fetch(move token, workers.Response.internal_error("AI error: $e"))
+            return
+        } }
+        result.finish(move token)
+        return
+    }
+    workers.host.finish_fetch(move token, workers.Response.not_found("unknown test route"))
+}
+
+@export("wb_handle_fetch")
+pub fn wb_handle_fetch(bytes: [u8]) {
+    provide { workers.host.Host } {
+        workers.host.dispatch_stream(bytes, respond)
+    }
+}

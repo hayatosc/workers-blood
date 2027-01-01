@@ -1,6 +1,7 @@
 Workspace {
     members: [
         "pkg/*"
+        "tests/workerd/wasm"
         "examples/hello-kv"
         "examples/hello-kv/wasm"
         "examples/http-api"

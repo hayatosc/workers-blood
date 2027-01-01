@@ -1,4 +1,4 @@
-namespace r2_objects
+namespace workerd_test
 
 @derive(std.Json)
 struct VectorLabel {
