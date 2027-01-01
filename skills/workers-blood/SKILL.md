@@ -7,7 +7,7 @@ description: Build and test Cloudflare Workers in Blood with workers-blood. Use 
 
 ## Choose the package and effect
 
-Follow the [installation instructions](../../README.md#use-the-sdk-in-another-project). Keep the bridge and the Blood packages on the same revision.
+Follow the [installation instructions](../../README.md#install). Keep the bridge and the Blood packages on the same revision.
 
 - `workers` has `caps: []` and uses `wb_*` FFI. Request only the services a handler needs, such as `workers.Kv` and `workers.Cache`. Supply `workers.host.Host` and the matching host layers at the Wasm boundary.
 - Use `workers.host` directly for runtime-specific operations. The unqualified host APIs below live in this namespace and need `Host`. A JS handle is local to its invocation, not an identifier to put in KV or send to another Worker. When an operation returns `CallError`, distinguish `.MissingBinding`, `.Timeout`, `.BadWire` and `.Failed` from ordinary misses.
@@ -190,4 +190,4 @@ let head = workers.R2Multipart.complete(move mp, [p1, p2])?
 
 ## Verify changes
 
-Use the [repository checks](../../README.md#development-and-verification). Regenerate the bridge after runtime changes, build the affected Wasm example before running its tests, and distinguish injected test doubles from local Cloudflare bindings. For public API changes, update this guide and the relevant README example or prerequisite in the same change.
+Use the [repository checks](../../AGENTS.md#verification). Regenerate the bridge after runtime changes, build the affected Wasm example before running its tests, and distinguish injected test doubles from local Cloudflare bindings. For public API changes, update this guide and any affected installation instructions in the same change.

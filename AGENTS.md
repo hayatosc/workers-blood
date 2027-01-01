@@ -31,7 +31,7 @@
 
 Update the relevant English documentation in the same change as a user-visible implementation change. Check the public Blood signatures, `js/worker.ts` dispatch, example configs and tests before describing behavior.
 
-- `README.md`: onboarding, package installation, example routes and binding prerequisites. Distinguish local bindings from test doubles and live services.
+- `README.md`: library purpose, installation, minimal Worker and integration requirements.
 - `skills/workers-blood/SKILL.md`: API selection, required effects and exports, limits, ownership and failure behavior. Link to runnable examples rather than copying entire handlers.
 - `AGENTS.md`: package boundaries, tooling, invariants and verification steps when those change.
 
