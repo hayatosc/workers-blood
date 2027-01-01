@@ -13,6 +13,29 @@ fn req_with(method: workers.Method, path: str, body: str, headers: workers.Heade
     }
 }
 
+test "R2 upload headers accept one digest and reject all pairs including repeated fields" {
+    let fields = [
+        ("X-MD5", workers.host.R2ChecksumAlgorithm.Md5, 32u64),
+        ("X-Sha1", .Sha1, 40u64), ("X-Sha256", .Sha256, 64u64),
+        ("X-Sha384", .Sha384, 96u64), ("X-Sha512", .Sha512, 128u64),
+    ]
+    let headers = workers.Headers.new()
+    headers.set("x-author", "Ada")
+    assert upload_checksum(headers)?.is_none()
+    for (name, algorithm, width) in fields {
+        let hex = std.text.repeat("F", width)
+        let single = headers.clone()
+        single.append(name, hex)
+        let .Some(checksum) = upload_checksum(single)? else { assert false; return }
+        assert checksum.algorithm == algorithm && checksum.hex == hex
+        for (other, _algorithm, length) in fields {
+            let pair = single.clone()
+            pair.append(std.text.ascii_lower_str(other), std.text.repeat("a", length))
+            assert (try upload_checksum(pair)) is .Err(InvalidChecksum {})
+        }
+    }
+}
+
 test "r2_objects CRUD, ETag preconditions, and linear multipart on R2.Memory" {
     provide { workers.R2.Memory } {
         let h = workers.Headers.new()

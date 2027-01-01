@@ -20,6 +20,26 @@ fn etag_value(header: Option<str>) -> Option<str> {
     .Some(value.clone())
 }
 
+@derive(Copy)
+struct InvalidChecksum {}
+
+fn upload_checksum(headers: workers.Headers) -> Option<workers.host.R2Checksum> fails { InvalidChecksum } {
+    let checksum: Option<workers.host.R2Checksum> = .None
+    headers.for_each { name, value =>
+        let algorithm: workers.host.R2ChecksumAlgorithm = match name {
+            "x-md5" => .Md5,
+            "x-sha1" => .Sha1,
+            "x-sha256" => .Sha256,
+            "x-sha384" => .Sha384,
+            "x-sha512" => .Sha512,
+            _ => return,
+        }
+        if checksum.is_some() || !algorithm.accepts(value) { fail InvalidChecksum {} }
+        checksum = .Some(workers.host.R2Checksum { algorithm, hex: value.clone() })
+    }?
+    checksum
+}
+
 fn bucket_request(req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError, std.Malformed } {
     let bucket = workers.host.R2Bucket.open("BUCKET")?
     if req.path == "/bucket" {
@@ -57,6 +77,9 @@ fn bucket_request(req: workers.Request) -> workers.Response needs { workers.host
     let key = workers.R2Key.from_path(req.path[8..req.path.len()].clone()) catch { e => return r2_err_response(e) }
     let only_if = conditions(req)
     if req.method == .Put {
+        let checksum = upload_checksum(req.headers) catch {
+            InvalidChecksum {} => return workers.Response.bad_request("expected one hexadecimal checksum"),
+        }
         let source = req.query_param_unique("from") catch {
             workers.DuplicateQueryParam { .. } => return workers.Response.bad_request("expected one copy source"),
             e => fail e,
@@ -68,7 +91,7 @@ fn bucket_request(req: workers.Request) -> workers.Response needs { workers.host
             let options = workers.host.R2BucketPutOptions {
                 http_metadata: obj.metadata.http_metadata.clone(),
                 custom_metadata: obj.metadata.custom_metadata.clone(),
-                md5: req.header("x-md5"),
+                checksum,
             }
             match only_if {
                 .None => .Some(bucket.put_stream(key, obj.body, options)?),
@@ -91,7 +114,7 @@ fn bucket_request(req: workers.Request) -> workers.Response needs { workers.host
                     cache_control: req.header("cache-control"),
                     cache_expiry_ms: expiry,
                 },
-                md5: req.header("x-md5"),
+                checksum,
             }
             match req.header("x-author") {
                 .Some(author) => options.custom_metadata.insert("author", author),

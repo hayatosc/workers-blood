@@ -360,6 +360,52 @@ describe('r2-objects Worker on real Cloudflare R2 (Vitest workerd)', () => {
     })
   })
 
+  it.each(['SHA-1', 'SHA-256', 'SHA-384', 'SHA-512'])(
+    'verifies %s on a conditional upload and a streamed copy',
+    async (algorithm) => {
+      const field = algorithm.replace('-', '').toLowerCase()
+      const key = 'digest/' + field
+      const path = '/bucket/' + key
+      const body = Uint8Array.of(255, 0, 1, 99, 33)
+      const hash = new Uint8Array(await crypto.subtle.digest(algorithm, body))
+      const hex = Array.from(hash, (b) => b.toString(16).padStart(2, '0')).join('')
+      const headers = { ['x-' + field]: hex.toUpperCase(), 'if-none-match': '*' }
+      const put = await call(path, { method: 'PUT', headers, body })
+      expect(put.status).toBe(200)
+      const expected = { checksums: { [field]: hex } }
+      expect(await put.json()).toMatchObject(expected)
+      expect(await (await call(path + '?metadata')).json()).toMatchObject(expected)
+      expect(await (await call('/bucket?prefix=' + encodeURIComponent(key))).json()).toMatchObject({
+        objects: [expected],
+      })
+      const copy = await call('/bucket/copy-' + field + '?from=' + encodeURIComponent(key), {
+        method: 'PUT',
+        headers,
+      })
+      expect(copy.status).toBe(200)
+      expect(await copy.json()).toMatchObject(expected)
+      expect(await (await call('/bucket/copy-' + field)).arrayBuffer()).toStrictEqual(body.buffer)
+      const mismatch = await call(path, {
+        method: 'PUT',
+        headers: { ['x-' + field]: hex },
+        body: 'other',
+      })
+      expect(mismatch.ok).toBe(false)
+      expect(await (await call(path)).arrayBuffer()).toStrictEqual(body.buffer)
+    },
+  )
+
+  it.each<Record<string, string>>([
+    { 'x-sha256': 'f'.repeat(63) },
+    { 'x-sha256': 'g'.repeat(64) },
+    { 'x-md5': '' },
+    { 'x-md5': '0'.repeat(32), 'x-sha1': '1'.repeat(40) },
+  ])('rejects digest headers %# before fetching a copy source', async (headers) => {
+    const response = await call('/bucket/invalid-copy?from=absent', { method: 'PUT', headers })
+    expect(response.status).toBe(400)
+    expect(await env.BUCKET.head('invalid-copy')).toBeNull()
+  })
+
   it('round-trips bucket metadata, MD5, streamed bytes and a delimited listing', async () => {
     const path = '/bucket/notes/a.txt'
     expect((await call(path)).status).toBe(404)
@@ -386,6 +432,7 @@ describe('r2-objects Worker on real Cloudflare R2 (Vitest workerd)', () => {
       key: 'notes/a.txt',
       size: 5,
       etag: '5d41402abc4b2a76b9719d911017c592',
+      checksums: { md5: '5d41402abc4b2a76b9719d911017c592' },
       http_etag: '"5d41402abc4b2a76b9719d911017c592"',
       http_metadata: {
         content_type: 'text/plain',
