@@ -49,6 +49,12 @@ pub fn QueueMessage.with_meta<T>(id: str, timestamp_ms: u64, attempts: u32, move
     QueueMessage { id: id.clone(), timestamp_ms, attempts, body, _sealed: 0u8 }
 }
 
+pub fn QueueMessage.decode_json<T: std.Json>(move msg: QueueMessage<Vec<u8>>) -> QueueMessage<Result<T, std.json.Bad>> {
+    let QueueMessage { id, timestamp_ms, attempts, body, _sealed } = msg
+    let decoded = try std.json.decode_bytes<T>(body.view_of())
+    QueueMessage { id, timestamp_ms, attempts, body: decoded, _sealed }
+}
+
 pub fn QueueMessage.ack<T>(move msg: QueueMessage<T>) -> QueueDisposition {
     let QueueMessage { id: _, timestamp_ms: _, attempts: _, body: _, _sealed: _ } = msg
     .Acked

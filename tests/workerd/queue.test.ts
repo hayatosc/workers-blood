@@ -141,6 +141,27 @@ function legacyWorker() {
 }
 
 describe('typed queue calls through JSPI', () => {
+  it('processes JSON objects and byte payloads while retrying a malformed order independently', async () => {
+    const batch = createMessageBatch('orders', [
+      { id: 'a', timestamp: new Date(1001), attempts: 1, body: { number: 12 } },
+      { id: 'b', timestamp: new Date(2002), attempts: 4, body: { number: 'wrong' } },
+      {
+        id: 'c',
+        timestamp: new Date(3003),
+        attempts: 2,
+        body: new TextEncoder().encode('{"number":18446744073709551615}').buffer,
+      },
+    ])
+    const ctx = createExecutionContext()
+    await legacyWorker().queue(batch, env, ctx)
+    const result = await getQueueResult(batch, ctx)
+    expect(result.explicitAcks).toEqual(['a', 'c'])
+    expect(result.retryMessages).toEqual([{ msgId: 'b' }])
+    expect(await env.KV.get('order:a')).toBe('12/1001/1')
+    expect(await env.KV.get('order:b')).toBeNull()
+    expect(await env.KV.get('order:c')).toBe('18446744073709551615/3003/2')
+  })
+
   it('processes queue batches via linear QueueMessage handler (ack + retry)', async () => {
     const batch = createMessageBatch('jobs', [
       { id: 'm-ack', timestamp: new Date(1700000000000), attempts: 1, body: 'hello-queue' },

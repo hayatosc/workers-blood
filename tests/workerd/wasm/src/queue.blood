@@ -1,12 +1,26 @@
 namespace workerd_test
 
+@derive(std.Json, Copy)
+struct QueueOrder {
+    number: u64
+}
+
+fn record_order(move delivery: workers.QueueMessage<Result<QueueOrder, std.json.Bad>>) -> workers.QueueDisposition needs { workers.Kv } {
+    let .Ok(order) = delivery.body else { return delivery.retry_default() }
+    let .Ok(key) = (try workers.KvKey.parse("order:${delivery.id}")) else { return delivery.retry_default() }
+    let value = "${order.number}/${delivery.timestamp_ms}/${delivery.attempts}"
+    if (try workers.kv_put_text("KV", key, value, .None)).is_err() { return delivery.retry(30u64) }
+    delivery.ack()
+}
+
 @export("wb_handle_queue")
 pub fn wb_handle_queue(batch_bytes: [u8]) {
     provide {
         workers.host.Host,
         workers.host.KvHost,
     } {
-        workers.host.dispatch_queue(batch_bytes) { _queue, move msg =>
+        workers.host.dispatch_queue(batch_bytes) { queue, move msg =>
+            if queue == "orders" { return record_order(msg.decode_json<QueueOrder>()) }
             integration.process_message(move msg) catch { e => {
                 workers.host.fail_event("queue storage failed: $e")
                 .Retried { delay_sec: 10u64 }

@@ -30,6 +30,57 @@ test "consuming a full queue batch allocates only the results and their WKQ1 fra
     }
 }
 
+@budget(max_heap_allocs: 0)
+fn decode_queue_number(move msg: QueueMessage<Vec<u8>>) -> QueueMessage<Result<u64, std.json.Bad>> {
+    msg.decode_json<u64>()
+}
+
+test "decoding numeric queue bodies moves the delivery without copying a full message" {
+    let bytes = Vec.filled<u8>(QUEUE_MESSAGE_MAX_BYTES, 32u8)
+    bytes[0] = 55u8
+    let raw = QueueMessage.new<Vec<u8>>("delivery-with-a-long-id", move bytes)
+    let msg = decode_queue_number(move raw)
+    assert msg.body == .Ok(7u64)
+    assert msg.ack() == .Acked
+}
+
+@derive(std.Json, Eq)
+struct QueueChange {
+    name: str
+    revision: u64
+}
+
+test "JSON deliveries keep identity and retry decisions on success and failure" (seed: u64) {
+    verify.property(seed: seed ^ 522u64, trials: 128) { mut t =>
+        let id = "id-${t.utf8(30)}"
+        let sent = t.uint_span(0, 9_007_199_254_740_991u64)
+        let attempts = t.uint_span(1, 4_294_967_295u64).to_u32()
+        let change = QueueChange { name: t.utf8(48), revision: t.pick_any() }
+        let valid = t.bool()
+        let body: Vec<u8> = if valid {
+            std.bytes.of_str(std.json.encode(change))
+        } else {
+            match t.pick(4) {
+                0 => std.bytes.of_str(r#"{"name":"a","revision":false}"#),
+                1 => std.bytes.of_str("${std.json.encode(change)} null"),
+                2 => std.bytes.of_str("null"),
+                _ => [255u8],
+            }
+        }
+        let raw = QueueMessage.with_meta<Vec<u8>>(id, sent, attempts, move body)
+        let msg = raw.decode_json<QueueChange>()
+        let same = msg.id == id && msg.timestamp_ms == sent && msg.attempts == attempts
+        if msg.body is .Ok(value) {
+            let matches = valid && value == change
+            let result = msg.ack()
+            same && matches && result == .Acked
+        } else {
+            let result = msg.retry_default()
+            same && !valid && result == .RetriedWithDefaultDelay
+        }
+    }
+}
+
 test "generated messages retain metadata and consume exactly one disposition" (seed: u64) {
     verify.property(seed: seed ^ 514u64, trials: 160) { mut tape =>
         let .Some(delay) = QueueDelay.check(tape.uint_span(0, QUEUE_MAX_DELAY_SEC)) else { return false }
@@ -225,6 +276,7 @@ enum DeliveryMutation {
     None
     ResetAttempts
     AckRetry
+    AckInvalid
     RetryAck
     OverrideDefault
     DropZero
@@ -255,17 +307,18 @@ impl verify.Sut<QueueState, QueueAction> for DeliverySut {
         let .Pending { attempts } = sut.observed else { fail verify.Refused {} }
         let message = RawQueueMessage {
             id: "job", timestamp_ms: 1700000000000u64, attempts,
-            body: if action == .Ack { [1u8] } else if action == .RetryDefault { [2u8] } else { [0u8] },
+            body: std.bytes.of_str(if action == .Ack { "true" } else if action == .RetryDefault { "null" } else { "false" }),
         }
         let bytes = encode_queue_batch(RawQueueBatch { queue: "jobs", messages: [message] })
         let batch = decode_queue_batch(bytes.view_of()) catch { _ => fail verify.Refused {} }
         let received = 0u32
         let mutation = sut.mutation
-        let decisions = batch.consume { _name, move msg =>
+        let decisions = batch.consume { _name, move raw =>
+            let msg = raw.decode_json<bool>()
             received = if mutation == .ResetAttempts { 1u32 } else { msg.attempts }
-            let ack = msg.body == [1u8]
+            let ack = msg.body == .Ok(true) || (msg.body.is_err() && mutation == .AckInvalid)
             if mutation == .AckRetry || (ack && mutation != .RetryAck) { return msg.ack() }
-            if mutation == .DropZero || (msg.body == [2u8] && mutation != .OverrideDefault) { return msg.retry_default() }
+            if mutation == .DropZero || (msg.body.is_err() && mutation != .OverrideDefault) { return msg.retry_default() }
             msg.retry(0u64)
         }
         let reply = encode_queue_results(decisions.view_of())
@@ -288,6 +341,7 @@ test "WKQ1 conformance detects lost delivery attempts and swapped dispositions" 
     let mutations: Vec<(str, DeliveryMutation)> = [
         ("reset_attempts", .ResetAttempts),
         ("ack_instead_of_retry", .AckRetry),
+        ("ack_invalid_json", .AckInvalid),
         ("retry_instead_of_ack", .RetryAck),
         ("override_default_retry_delay", .OverrideDefault),
         ("drop_zero_retry_delay", .DropZero),
