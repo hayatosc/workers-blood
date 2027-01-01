@@ -1415,6 +1415,18 @@ describe('Worker host calls on workerd', () => {
   })
 
   it.each([
+    ['/service', 'no-store'],
+    ['/stream', 'no-cache'],
+  ])('passes the fetch cache mode through Blood on %s', async (path, cache) => {
+    const request = new Request(`https://app${path}?cache=${cache}`)
+    const fetch = vi.fn<(req: Request) => Response>((req) => new Response(req.cache))
+    const response = await worker.fetch(request, { SERVICE: { fetch } })
+    expect(response.status).toBe(200)
+    expect(await response.text()).toBe(cache)
+    expect(fetch).toHaveBeenCalledOnce()
+  })
+
+  it.each([
     ['/service', 'Added'],
     ['/service', 'Created here'],
     ['/stream', 'Added'],

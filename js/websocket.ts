@@ -1,5 +1,5 @@
 import { decodeRequest, decodeWireText } from './abi.ts'
-import { fetchCancellation, fetchTarget, withFetchSignal } from './fetch.ts'
+import { fetchCancellation, fetchRequestInit, fetchTarget, withFetchSignal } from './fetch.ts'
 import { cancelUnused, json, MissingBinding, type Invocation } from './invocation.ts'
 import { RpcStub } from './rpc.ts'
 import type { DurableObjectStateLike } from './worker.ts'
@@ -233,16 +233,12 @@ export class WebSocketClients {
 
   private async open(args: Record<string, unknown>, body: Uint8Array, ctx: Invocation) {
     const target = fetchTarget(ctx, args.target)
-    const { redirect } = args
-    if (redirect !== 'error' && redirect !== 'manual' && redirect !== 'follow')
-      throw new TypeError('Invalid redirect')
+    const init = fetchRequestInit(args)
     const request = decodeRequest(body, 'strict')
     if (request.method !== 'GET' || request.body) throw new TypeError('Invalid WebSocket request')
     request.headers.set('upgrade', 'websocket')
     return withFetchSignal(fetchCancellation(ctx, args), undefined, async (signal) => {
-      const response = await target.fetch(
-        new Request(request, { redirect: redirect === 'follow' ? 'follow' : 'manual', signal }),
-      )
+      const response = await target.fetch(new Request(request, { ...init, signal }))
       if (!(response instanceof Response)) throw new TypeError('Invalid WebSocket response')
       const socket = response.webSocket
       if (!socket || response.status !== 101) {

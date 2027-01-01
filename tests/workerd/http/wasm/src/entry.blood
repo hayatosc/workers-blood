@@ -378,6 +378,7 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
         "/redirect" => redirect(req)?,
         "/service" => {
             let client = workers.host.FetchClient.service("SERVICE")?
+            if req.query_param("cache") == .Some("no-store") { client.cache = .Some(.NoStore) }
             if req.query_param("body") is .Some(text) {
                 return client.fetch(req.clone().with_body(std.bytes.of_str(text))) catch {
                     workers.host.CallError.Failed => workers.Response.bad_request("invalid upstream request"),
@@ -478,6 +479,7 @@ fn stream(req: workers.Request) -> workers.host.StreamingResponse needs { worker
         return client.stream(out, .Some(body))?
     }
     let client = workers.host.FetchClient.service("SERVICE", .Follow)?
+    if mode == .Some("no-cache") { client.cache = .Some(.NoCache) }
     let upstream = client.stream(req, source)?
     if mode == .Some("1") {
         workers.host.cache_put_stream(.None, req, upstream) catch { _ => fail .Failed }

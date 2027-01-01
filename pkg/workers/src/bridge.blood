@@ -1636,6 +1636,16 @@ function isSecretBinding(value) {
 function isFetcher(value) {
   return (isRecord(value) || typeof value === "function") && "fetch" in value && typeof value.fetch === "function";
 }
+function fetchRequestInit({ redirect, cache }) {
+  if (redirect !== "error" && redirect !== "follow" && redirect !== "manual")
+    throw new TypeError("Invalid redirect");
+  if (cache !== undefined && cache !== "no-store" && cache !== "no-cache")
+    throw new TypeError("Invalid fetch cache mode");
+  return {
+    redirect: redirect === "error" ? "manual" : redirect,
+    ...cache !== undefined && { cache }
+  };
+}
 function fetchTarget(ctx, id) {
   const target = id === 0 ? globalThis : ctx.value(id);
   if (!isFetcher(target))
@@ -1807,16 +1817,11 @@ async function runFetchCall(op, args, body, ctx) {
     case "fetch.send":
     case "fetch.stream": {
       const target = fetchTarget(ctx, args.target);
-      const redirect = args.redirect;
-      if (redirect !== "error" && redirect !== "follow" && redirect !== "manual")
-        throw new TypeError("Invalid redirect");
+      const init = fetchRequestInit(args);
       const encoding = args.encode_response_body;
       if (encoding !== undefined && encoding !== "automatic" && encoding !== "manual")
         throw new TypeError("Invalid response body encoding");
       const cancellation = fetchCancellation(ctx, args);
-      const init = {
-        redirect: redirect === "error" ? "manual" : redirect
-      };
       const req = decodeRequest(body, "strict");
       let input;
       let producer;
@@ -1844,7 +1849,7 @@ async function runFetchCall(op, args, body, ctx) {
             cancelUnused(response.body);
             signal.throwIfAborted();
           }
-          if (redirect === "error" && [301, 302, 303, 307, 308].includes(response.status))
+          if (args.redirect === "error" && [301, 302, 303, 307, 308].includes(response.status))
             throw new Error("Unexpected redirect");
           if (op === "fetch.stream")
             return ctx.streams.encodeResponse(response, encoding);
@@ -4775,15 +4780,13 @@ class WebSocketClients {
   next = 1;
   async open(args, body, ctx) {
     const target = fetchTarget(ctx, args.target);
-    const { redirect } = args;
-    if (redirect !== "error" && redirect !== "manual" && redirect !== "follow")
-      throw new TypeError("Invalid redirect");
+    const init = fetchRequestInit(args);
     const request = decodeRequest(body, "strict");
     if (request.method !== "GET" || request.body)
       throw new TypeError("Invalid WebSocket request");
     request.headers.set("upgrade", "websocket");
     return withFetchSignal(fetchCancellation(ctx, args), undefined, async (signal) => {
-      const response = await target.fetch(new Request(request, { redirect: redirect === "follow" ? "follow" : "manual", signal }));
+      const response = await target.fetch(new Request(request, { ...init, signal }));
       if (!(response instanceof Response))
         throw new TypeError("Invalid WebSocket response");
       const socket = response.webSocket;

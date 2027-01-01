@@ -14,6 +14,28 @@ import { WebSocketClients } from './websocket.ts'
 
 const empty = new Uint8Array()
 
+describe('fetch cache modes', () => {
+  it('rejects unsupported cache modes without taking the upload or calling the target', async () => {
+    const ctx = new Invocation({})
+    const fetch = vi.fn<() => Promise<Response>>()
+    const { id: target } = ctx.save({ fetch })
+    const source = new ReadableStream<Uint8Array>()
+    const { id: stream } = ctx.streams.add(source)
+    const body = await encodeRequest(new Request('https://app/', { method: 'POST' }))
+    const invalid = ['default', 'force-cache', 'only-if-cached', 'reload', false, null]
+    await Promise.all(
+      invalid.map((cache) => {
+        const args = { target, stream, redirect: 'manual', cache }
+        return expect(runFetchCall('fetch.stream', args, body, ctx)).rejects.toThrow(
+          'Invalid fetch cache mode',
+        )
+      }),
+    )
+    expect(fetch).not.toHaveBeenCalled()
+    expect(ctx.streams.take(stream)).toBe(source)
+  })
+})
+
 describe('fetch timeouts', () => {
   beforeEach(() => {
     vi.useFakeTimers()
@@ -459,6 +481,16 @@ function websocketClient() {
 }
 
 describe('outbound WebSocket clients', () => {
+  it('passes the cache mode to the upgrade request', async () => {
+    const { target, run, fetch } = websocketClient()
+    const req = await encodeRequest(
+      new Request('https://service/ws', { headers: { 'sec-websocket-protocol': 'echo' } }),
+    )
+    await run('open', { target, redirect: 'manual', cache: 'no-store' }, req.slice())
+    expect(fetch.mock.calls[0][0].cache).toBe('no-store')
+    await run('close', { id: 1, code: 1000 })
+  })
+
   it('observes a disconnect while opening an outbound WebSocket without a deadline', async () => {
     const { target, ctx, fetch, run } = websocketClient()
     const controller = new AbortController()

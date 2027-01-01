@@ -73,6 +73,17 @@ function isFetcher(value: unknown): value is Pick<typeof globalThis, 'fetch'> {
   )
 }
 
+export function fetchRequestInit({ redirect, cache }: Record<string, unknown>): RequestInit {
+  if (redirect !== 'error' && redirect !== 'follow' && redirect !== 'manual')
+    throw new TypeError('Invalid redirect')
+  if (cache !== undefined && cache !== 'no-store' && cache !== 'no-cache')
+    throw new TypeError('Invalid fetch cache mode')
+  return {
+    redirect: redirect === 'error' ? 'manual' : redirect,
+    ...(cache !== undefined && { cache }),
+  }
+}
+
 export function fetchTarget(ctx: Invocation, id: unknown) {
   const target = id === 0 ? globalThis : ctx.value(id)
   if (!isFetcher(target)) throw new TypeError('Missing fetch method')
@@ -272,16 +283,11 @@ export async function runFetchCall(
     case 'fetch.send':
     case 'fetch.stream': {
       const target = fetchTarget(ctx, args.target)
-      const redirect = args.redirect
-      if (redirect !== 'error' && redirect !== 'follow' && redirect !== 'manual')
-        throw new TypeError('Invalid redirect')
+      const init: RequestInit & { duplex?: string } = fetchRequestInit(args)
       const encoding = args.encode_response_body
       if (encoding !== undefined && encoding !== 'automatic' && encoding !== 'manual')
         throw new TypeError('Invalid response body encoding')
       const cancellation = fetchCancellation(ctx, args)
-      const init: RequestInit & { duplex?: string } = {
-        redirect: redirect === 'error' ? 'manual' : redirect,
-      }
       const req = decodeRequest(body, 'strict')
       let input: ReadableStream<Uint8Array> | undefined
       let producer: AbortSignal | undefined
@@ -310,7 +316,7 @@ export async function runFetchCall(
             void cancelUnused(response.body)
             signal.throwIfAborted()
           }
-          if (redirect === 'error' && [301, 302, 303, 307, 308].includes(response.status))
+          if (args.redirect === 'error' && [301, 302, 303, 307, 308].includes(response.status))
             throw new Error('Unexpected redirect')
           if (op === 'fetch.stream') return ctx.streams.encodeResponse(response, encoding)
           return encodeResponse(

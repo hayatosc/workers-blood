@@ -1370,17 +1370,21 @@ test "manual fetch preserves target, redirect, stream and response encoding inde
         let client = if target == 0u32 { FetchClient.global(redirect) } else { FetchClient.with_binding(JsValue { id: target }, redirect) }
         let source: Option<BodyStream> = if stream == 0u32 { .None } else { .Some(BodyStream { id: stream }) }
         let automatic = fetch_args(client, source)
-        if automatic.contains("encode_response_body") || automatic.contains("timeout_ms") || automatic.contains("cancel_on_disconnect") { return false }
+        if automatic.contains("encode_response_body") || automatic.contains("timeout_ms") || automatic.contains("cancel_on_disconnect") || automatic.contains("cache") { return false }
         let ms = t.uint_span(1u64, 2147483647u64).to_u32()
         let .Some(timeout) = FetchTimeout.check(ms) else { return false }
         client.timeout_ms = timeout
         client.cancel_on_disconnect = t.bool()
+        client.cache = if t.bool() { .Some(.NoCache) } else { .Some(.NoStore) }
         client.encode_response_body = .Manual
         let manual = fetch_args(client, source)
         if !manual.contains("\"encode_response_body\":\"manual\"") { return false }
+        let cache = if client.cache == .Some(.NoCache) { "no-cache" } else { "no-store" }
+        if !manual.contains("\"cache\":\"$cache\"") { return false }
         let .Ok(a) = (try std.json.decode<FetchArgs>(automatic)) else { return false }
         let .Ok(b) = (try std.json.decode<FetchArgs>(manual)) else { return false }
         a.target == target && a.target == b.target && a.stream == stream && a.stream == b.stream
+            && a.cache.is_none() && b.cache == client.cache
             && a.timeout_ms.is_none() && b.timeout_ms == .Some(ms)
             && a.cancel_on_disconnect.is_none() && (b.cancel_on_disconnect ?? false) == client.cancel_on_disconnect
             && a.redirect == b.redirect && a.encode_response_body.is_none() && b.encode_response_body == .Some(.Manual)

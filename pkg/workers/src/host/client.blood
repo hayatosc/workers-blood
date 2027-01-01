@@ -9,6 +9,10 @@ pub enum Redirect {
 
 pub type FetchTimeout = u32 where self <= 2_147_483_647u32
 
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "kebab-case")
+pub enum FetchCacheMode { NoStore, NoCache }
+
 @derive(Copy)
 pub struct FetchClient {
     priv target: u32
@@ -16,6 +20,7 @@ pub struct FetchClient {
     pub encode_response_body: workers.BodyEncoding = .Automatic
     pub timeout_ms: FetchTimeout = 0u32
     pub cancel_on_disconnect: bool = false
+    pub cache: Option<FetchCacheMode> = .None
 }
 
 pub fn FetchClient.global(redirect: Redirect) -> FetchClient {
@@ -89,6 +94,8 @@ struct FetchArgs {
     timeout_ms: Option<u32> = .None
     @std.Json(omit_empty)
     cancel_on_disconnect: Option<bool> = .None
+    @std.Json(omit_empty)
+    cache: Option<FetchCacheMode> = .None
 }
 
 fn fetch_args(client: FetchClient, stream: Option<BodyStream>) -> str {
@@ -104,7 +111,10 @@ fn fetch_args(client: FetchClient, stream: Option<BodyStream>) -> str {
     }
     let timeout_ms: Option<u32> = if client.timeout_ms == 0u32 { .None } else { .Some(client.timeout_ms) }
     let cancel_on_disconnect: Option<bool> = if client.cancel_on_disconnect { .Some(true) } else { .None }
-    std.json.encode(FetchArgs { target: client.target, redirect, stream: id, encode_response_body: encoding, timeout_ms, cancel_on_disconnect })
+    std.json.encode(FetchArgs {
+        target: client.target, redirect, stream: id, encode_response_body: encoding,
+        timeout_ms, cancel_on_disconnect, cache: client.cache,
+    })
 }
 
 pub fn FetchClient.fetch(client: FetchClient, req: workers.Request) -> workers.Response needs { Host } fails { CallError } {
