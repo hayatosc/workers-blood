@@ -341,6 +341,26 @@ fn buffered(move head: workers.Response) -> workers.host.StreamingResponse {
     workers.host.StreamingResponse { head, body: .None }
 }
 
+fn gzip_response(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError } {
+    if req.method != .Post { return buffered(workers.Response.method_not_allowed()) }
+    let .Some(input) = workers.host.request_body()? else { return buffered(workers.Response.bad_request("missing body")) }
+    if req.path == "/gzip" {
+        let head = workers.Response.bytes(workers.status_ok(), "application/gzip", [])
+            .with_header("cache-control", "no-store")
+        let body = input.compress(.Gzip)?
+        return workers.host.StreamingResponse { head, body: .Some(body) }
+    }
+    let decoded = input.decompress(.Gzip)?
+    let bytes = decoded.collect(1_048_576u64) catch {
+        workers.host.BodyTooLarge { .. } => return buffered(workers.Response.text(413u16, "expanded body exceeds 1 MiB")),
+        workers.host.CallError.Failed => return buffered(workers.Response.bad_request("invalid gzip body")),
+        err => fail err,
+    }
+    let response = workers.Response.bytes(workers.status_ok(), "application/octet-stream", move bytes)
+        .with_header("cache-control", "no-store")
+    buffered(move response)
+}
+
 fn welcome_page(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError } {
     if req.method != .Get && req.method != .Head { return buffered(workers.Response.method_not_allowed()) }
     let name = (req.query_param_unique("name") catch {
@@ -413,6 +433,13 @@ fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs {
         let response = pages(req) catch {
             workers.host.CallError.MissingBinding => buffered(workers.Response.not_found("missing Pages context")),
             err => buffered(workers.Response.internal_error("Pages error: $err")),
+        }
+        response.finish(move token)
+        return
+    }
+    if req.path == "/gzip" || req.path == "/gunzip" {
+        let response = gzip_response(req) catch {
+            err => buffered(workers.Response.internal_error("compression error: $err")),
         }
         response.finish(move token)
         return

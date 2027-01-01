@@ -187,7 +187,68 @@ describe('HTMLRewriter streams on workerd', () => {
   })
 })
 
+async function gzipPayload(size: number) {
+  const bytes = Uint8Array.from({ length: size }, (_, i) => (i * 17) % 256)
+  const archive = await call('/gzip', { method: 'POST', body: bytes })
+  expect(archive.status).toBe(200)
+  expect(archive.headers.get('content-type')).toBe('application/gzip')
+  expect(archive.headers.get('cache-control')).toBe('no-store')
+  expect(archive.headers.has('content-encoding')).toBe(false)
+  const compressed = new Uint8Array(await archive.arrayBuffer())
+  expect(compressed.subarray(0, 3)).toEqual(Uint8Array.of(31, 139, 8))
+  return { bytes, compressed }
+}
+
 describe('Compression Streams on workerd', () => {
+  it('returns a gzip file through Blood and accepts exactly 1 MiB of decoded binary data', async () => {
+    const { bytes, compressed } = await gzipPayload(1_048_576)
+    const result = await call('/gunzip', { method: 'POST', body: compressed })
+    expect(result.status).toBe(200)
+    expect(result.headers.get('content-type')).toBe('application/octet-stream')
+    expect(result.headers.get('cache-control')).toBe('no-store')
+    expect(await result.arrayBuffer()).toStrictEqual(bytes.buffer)
+  })
+
+  it('accepts a valid empty gzip member split across the header and trailer', async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(Uint8Array.of(31, 139, 8))
+        controller.enqueue(Uint8Array.of(0, 0, 0, 0, 0, 0, 3, 3, 0, 0))
+        controller.enqueue(new Uint8Array(7))
+        controller.close()
+      },
+    })
+    const result = await call('/gunzip', { method: 'POST', body })
+    expect(result.status).toBe(200)
+    expect(await result.arrayBuffer()).toStrictEqual(new ArrayBuffer(0))
+  })
+
+  it('rejects a small archive expanding one byte past the limit without a partial response', async () => {
+    const { compressed } = await gzipPayload(1_048_577)
+    expect(compressed.byteLength).toBeLessThan(8192)
+    const result = await call('/gunzip', { method: 'POST', body: compressed })
+    expect(result.status).toBe(413)
+    expect(await result.text()).toBe('expanded body exceeds 1 MiB')
+  })
+
+  it('rejects damaged gzip data through Blood before returning decoded bytes', async () => {
+    const { compressed } = await gzipPayload(4097)
+    const damaged = compressed.slice()
+    damaged[damaged.length - 8] ^= 1
+    await Promise.all(
+      [Uint8Array.of(1, 2, 3), compressed.slice(0, -5), damaged].map(async (body) => {
+        const result = await call('/gunzip', { method: 'POST', body })
+        expect(result.status).toBe(400)
+        expect(await result.text()).toBe('invalid gzip body')
+      }),
+    )
+  })
+
+  it.each(['/gzip', '/gunzip'])('requires a POST body for %s', async (path) => {
+    expect((await call(path)).status).toBe(405)
+    expect((await call(path, { method: 'POST' })).status).toBe(400)
+  })
+
   it.each(['gzip', 'deflate', 'deflate-raw'])(
     'round trips a binary stream through %s',
     async (format) => {
