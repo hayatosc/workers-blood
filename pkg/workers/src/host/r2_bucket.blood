@@ -518,3 +518,114 @@ pub fn R2Bucket.get_with_options(bucket: R2Bucket, key: workers.R2Key, options: 
     let args = R2GetArgs { binding: bucket.binding.clone(), key: key.as_str(), options: options.clone() }
     decode_r2_get(call("r2.get", std.json.encode(args), [])?)?
 }
+
+fn r2_tag_condition(tags: Option<R2EtagHeaders>) -> Option<R2Conditional> {
+    if tags.is_none() { return .None }
+    .Some(R2Conditional { etag_headers: tags.clone() })
+}
+
+fn r2_buffered(move head: workers.Response) -> StreamingResponse {
+    StreamingResponse { head, body: .None }
+}
+
+fn r2_object_headers(metadata: R2Metadata) -> workers.Headers fails { CallError } {
+    let headers = workers.Headers.new()
+    headers.try_set("etag", metadata.http_etag) catch { _ => fail .BadWire }
+    metadata.write_http_metadata(mut headers) catch { _ => fail .BadWire }
+    headers
+}
+
+fn r2_object_head(metadata: R2Metadata, returned: Option<R2ReturnedRange>) -> workers.Response fails { CallError } {
+    let headers = r2_object_headers(metadata)?
+    if !headers.has("content-type") { headers.set("content-type", "application/octet-stream") }
+    let encode_body: workers.BodyEncoding = if headers.has("content-encoding") { .Manual } else { .Automatic }
+    headers.set("accept-ranges", "bytes")
+    let size = metadata.size
+    if returned is .Some(slice) {
+        validate_returned_range(slice, size)?
+        if slice.length == 0u64 && size > 0u64 { fail .BadWire }
+        if slice.length < size {
+            let start = slice.offset
+            let end = start + slice.length - 1
+            headers.set("content-range", "bytes $start-$end/$size")
+            headers.set("content-length", "${slice.length}")
+            return workers.Response { status: 206, headers, body: [], encode_body }
+        }
+    }
+    headers.set("content-length", "$size")
+    workers.Response { status: workers.status_ok(), headers, body: [], encode_body }
+}
+
+fn select_r2_object(req: workers.Request, bucket: R2Bucket, key: workers.R2Key, tags: Option<R2EtagHeaders>) -> R2GetResult needs { Host } fails { CallError, R2InvalidRange } {
+    let options = R2GetOptions { only_if: r2_tag_condition(tags) }
+    let .Some(value) = req.header("range") else { return bucket.get_with_options(key, options)? }
+    if req.header("if-range") is .Some(validator) {
+        let guard = R2EtagHeaders.for_range(validator, tags)
+        if guard.is_none() { return bucket.get_with_options(key, options)? }
+        let guarded = R2GetOptions {
+            only_if: r2_tag_condition(guard), range: .Some(R2Range.from_header(value)),
+        }
+        let result = bucket.get_with_options(key, guarded)?
+        if result is .PreconditionFailed { .. } { return bucket.get_with_options(key, options)? }
+        return result
+    }
+    options.range = .Some(R2Range.from_header(value))
+    bucket.get_with_options(key, options)?
+}
+
+fn r2_failed_condition(metadata: R2Metadata, check: R2EtagCheck) -> workers.Response fails { CallError } {
+    let headers = workers.Headers.new()
+    headers.try_set("etag", metadata.http_etag) catch { _ => fail .BadWire }
+    let status: workers.StatusCode = match check {
+        .Pass => fail .BadWire,
+        .IfMatchFailed => 412u16,
+        .IfNoneMatchFailed => {
+            let stored = r2_object_headers(metadata)?
+            for name in ["cache-control", "expires"] {
+                if stored.get(name) is .Some(value) { headers.set(name, value) }
+            }
+            304u16
+        },
+    }
+    workers.Response { status, headers, body: [] }
+}
+
+pub fn R2Bucket.download(bucket: R2Bucket, key: workers.R2Key, req: workers.Request) -> StreamingResponse needs { Host } fails { CallError } {
+    if req.method != .Get && req.method != .Head {
+        return r2_buffered(workers.Response.method_not_allowed().with_header("allow", "GET, HEAD"))
+    }
+    let tags = R2EtagHeaders.from_headers(req.headers) catch {
+        R2InvalidEtag {} => return r2_buffered(workers.Response.bad_request("invalid ETag condition")),
+    }
+    if req.method == .Head {
+        let .Some(head) = bucket.head(key)? else { return r2_buffered(workers.Response.not_found("object not found")) }
+        if tags is .Some(guard) {
+            let check = guard.evaluate(head.http_etag)
+            if check != .Pass { return r2_buffered(r2_failed_condition(head, check)?) }
+        }
+        return r2_buffered(r2_object_head(head, .None)?)
+    }
+    let result = select_r2_object(req, bucket, key, tags) catch {
+        R2InvalidRange {} => {
+            let .Some(head) = bucket.head(key)? else { return r2_buffered(workers.Response.not_found("object not found")) }
+            let size = head.size
+            let resp = workers.Response.text(416, "range not satisfiable")
+            return r2_buffered(workers.Response.with_header(move resp, "content-range", "bytes */$size"))
+        }
+        e => fail e,
+    }
+    match move result {
+        .NotFound => r2_buffered(workers.Response.not_found("object not found")),
+        .PreconditionFailed { metadata } => {
+            let .Some(guard) = tags else { fail .BadWire }
+            r2_buffered(r2_failed_condition(metadata, guard.evaluate(metadata.http_etag))?)
+        }
+        .Found { object, range: returned } => {
+            let head = r2_object_head(object.metadata, returned) catch { e => {
+                object.body.discard() ?? ()
+                fail e
+            } }
+            StreamingResponse { head, body: .Some(object.body) }
+        },
+    }
+}

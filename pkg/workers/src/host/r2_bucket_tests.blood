@@ -857,6 +857,49 @@ fn fits_object(input: ReturnedRangeCase) -> bool {
     end <= input.size
 }
 
+fn download_headers(c: ReturnedRangeCase) -> Option<(u16, str, Option<str>)> {
+    let metadata = R2Metadata { key: "item", version: "v", size: c.size, etag: "t", http_etag: "\"t\"", uploaded_ms: 0 }
+    let range = R2ReturnedRange { offset: c.offset, length: c.length }
+    let .Ok(head) = (try r2_object_head(metadata, .Some(range))) else { return .None }
+    assert head.headers.get("etag") == .Some("\"t\"")
+    assert head.headers.get("accept-ranges") == .Some("bytes")
+    assert head.headers.get("content-type") == .Some("application/octet-stream")
+    let length = head.headers.get("content-length") ?? ""
+    let status: u16 = head.status
+    .Some((status, length, head.headers.get("content-range")))
+}
+
+fn expected_download_headers(c: ReturnedRangeCase) -> Option<(u16, str, Option<str>)> {
+    if !fits_object(c) { return .None }
+    if c.size == c.length { return .Some((200u16, "${c.size}", .None)) }
+    if c.length == 0u64 { return .None }
+    let last = c.offset + (c.length - 1u64)
+    .Some((206u16, "${c.length}", .Some("bytes ${c.offset}-$last/${c.size}")))
+}
+
+test "R2 downloads describe only nonempty partial ranges as 206" (seed: u64) {
+    verify.compare<ReturnedRangeCase, Option<(u16, str, Option<str>)>>(
+        .{ name: "r2_download_headers", seed: seed ^ 1609u64, trials: 128 },
+        draw_returned_range, download_headers, expected_download_headers,
+    )
+}
+
+test "R2 downloads detect an exclusive range end and an incorrect full length" {
+    for swap in [true, false] {
+        let name = if swap { "full_length" } else { "exclusive_end" }
+        let proof = verify.check_compare<ReturnedRangeCase, Option<(u16, str, Option<str>)>>(
+            .{ name: name.clone(), seed: 1609u64, trials: 256 },
+            draw_returned_range, { c =>
+                let result = download_headers(c)
+                let .Some((206u16, length, field)) = result else { return result }
+                if swap { return .Some((206u16, "${c.size}", field.clone())) }
+                .Some((206u16, length.clone(), .Some("bytes ${c.offset}-${c.offset + c.length}/${c.size}")))
+            }, expected_download_headers,
+        )
+        verify.breaks(name, proof, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
 test "R2 returned ranges fit their objects without overflowing at the end" (seed: u64) {
     verify.compare<ReturnedRangeCase, bool>(
         .{ name: "r2_returned_range", seed: seed ^ 609u64, trials: 120 },

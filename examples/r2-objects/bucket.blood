@@ -90,7 +90,9 @@ fn bucket_request(req: workers.Request) -> workers.Response needs { workers.host
         let tags = workers.host.R2EtagHeaders.from_headers(req.headers) catch {
             workers.host.R2InvalidEtag {} => return workers.Response.bad_request("invalid ETag condition"),
         }
-        let only_if = conditions(tags)
+        let only_if: Option<workers.host.R2Conditional> = if tags.is_some() {
+            .Some(workers.host.R2Conditional { etag_headers: tags })
+        } else { .None }
         let checksum = upload_checksum(req.headers) catch {
             InvalidChecksum {} => return workers.Response.bad_request("expected one hexadecimal checksum"),
         }
@@ -147,7 +149,7 @@ fn bucket_request(req: workers.Request) -> workers.Response needs { workers.host
                 .None => workers.Response.not_found("object not found"),
             }
         }
-        let response = read_object(req, bucket, key)?
+        let response = bucket.download(key, req)?
         let .Some(body) = response.body else { return response.head }
         response.head.body = body.collect(1024u64 * 1024u64) catch {
             workers.host.BodyTooLarge { .. } => return workers.Response.text(413, "object exceeds preview limit"),
@@ -162,115 +164,10 @@ fn bucket_request(req: workers.Request) -> workers.Response needs { workers.host
     workers.Response.method_not_allowed()
 }
 
-fn conditions(tags: Option<workers.host.R2EtagHeaders>) -> Option<workers.host.R2Conditional> {
-    if tags.is_none() { return .None }
-    .Some(workers.host.R2Conditional { etag_headers: tags.clone() })
-}
-
-fn buffered(move head: workers.Response) -> workers.host.StreamingResponse {
-    workers.host.StreamingResponse { head, body: .None }
-}
-
-fn object_headers(metadata: workers.host.R2Metadata) -> workers.Headers fails { workers.host.CallError } {
-    let headers = workers.Headers.new()
-    headers.try_set("etag", metadata.http_etag) catch { _ => fail .BadWire }
-    metadata.write_http_metadata(mut headers) catch { _ => fail .BadWire }
-    headers
-}
-
-fn object_head(metadata: workers.host.R2Metadata, returned: Option<workers.host.R2ReturnedRange>) -> workers.Response fails { workers.host.CallError } {
-    let headers = object_headers(metadata)?
-    if !headers.has("content-type") { headers.set("content-type", "application/octet-stream") }
-    let encode_body: workers.BodyEncoding = if headers.has("content-encoding") { .Manual } else { .Automatic }
-    headers.set("accept-ranges", "bytes")
-    let size = metadata.size
-    if returned is .Some(slice) {
-        if slice.length > 0 && slice.length < size {
-            let start = slice.offset
-            let end = start + slice.length - 1
-            headers.set("content-range", "bytes $start-$end/$size")
-            headers.set("content-length", "${slice.length}")
-            return workers.Response { status: 206, headers, body: [], encode_body }
-        }
-    }
-    headers.set("content-length", "$size")
-    workers.Response { status: workers.status_ok(), headers, body: [], encode_body }
-}
-
-fn select_object(req: workers.Request, bucket: workers.host.R2Bucket, key: workers.R2Key, tags: Option<workers.host.R2EtagHeaders>) -> workers.host.R2GetResult needs { workers.host.Host } fails { workers.host.CallError, workers.host.R2InvalidRange } {
-    let options = workers.host.R2GetOptions { only_if: conditions(tags) }
-    let .Some(value) = req.header("range") else { return bucket.get_with_options(key, options)? }
-    if req.header("if-range") is .Some(validator) {
-        let guard = workers.host.R2EtagHeaders.for_range(validator, tags)
-        if guard.is_none() { return bucket.get_with_options(key, options)? }
-        let guarded = workers.host.R2GetOptions {
-            only_if: conditions(guard), range: .Some(workers.host.R2Range.from_header(value)),
-        }
-        let result = bucket.get_with_options(key, guarded)?
-        if result is .PreconditionFailed { .. } { return bucket.get_with_options(key, options)? }
-        return result
-    }
-    options.range = .Some(workers.host.R2Range.from_header(value))
-    bucket.get_with_options(key, options)?
-}
-
-fn failed_condition(metadata: workers.host.R2Metadata, check: workers.host.R2EtagCheck) -> workers.Response fails { workers.host.CallError } {
-    let headers = workers.Headers.new()
-    headers.try_set("etag", metadata.http_etag) catch { _ => fail .BadWire }
-    let status: workers.StatusCode = match check {
-        .Pass => fail .BadWire,
-        .IfMatchFailed => 412u16,
-        .IfNoneMatchFailed => {
-            let stored = object_headers(metadata)?
-            for name in ["cache-control", "expires"] {
-                if stored.get(name) is .Some(value) { headers.set(name, value) }
-            }
-            304u16
-        },
-    }
-    workers.Response { status, headers, body: [] }
-}
-
-fn read_object(req: workers.Request, bucket: workers.host.R2Bucket, key: workers.R2Key) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError } {
-    let tags = workers.host.R2EtagHeaders.from_headers(req.headers) catch {
-        workers.host.R2InvalidEtag {} => return buffered(workers.Response.bad_request("invalid ETag condition")),
-    }
-    if req.method == .Head {
-        let .Some(head) = bucket.head(key)? else { return buffered(workers.Response.not_found("object not found")) }
-        if tags is .Some(guard) {
-            let check = guard.evaluate(head.http_etag)
-            if check != .Pass { return buffered(failed_condition(head, check)?) }
-        }
-        return buffered(object_head(head, .None)?)
-    }
-    let result = select_object(req, bucket, key, tags) catch {
-        workers.host.R2InvalidRange {} => {
-            let .Some(head) = bucket.head(key)? else { return buffered(workers.Response.not_found("object not found")) }
-            let size = head.size
-            let resp = workers.Response.text(416, "range not satisfiable")
-            return buffered(workers.Response.with_header(move resp, "content-range", "bytes */$size"))
-        }
-        e => fail e,
-    }
-    match result {
-        .NotFound => buffered(workers.Response.not_found("object not found")),
-        .PreconditionFailed { metadata } => {
-            let .Some(guard) = tags else { fail .BadWire }
-            buffered(failed_condition(metadata, guard.evaluate(metadata.http_etag))?)
-        }
-        .Found { object, range: returned } => {
-            let head = object_head(object.metadata, returned) catch { e => {
-                object.body.cancel() catch { _ => fail e }
-                fail e
-            } }
-            workers.host.StreamingResponse { head, body: .Some(object.body) }
-        },
-    }
-}
-
 pub fn download(req: workers.Request, path: str) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError } {
-    if req.method != .Get && req.method != .Head { return buffered(workers.Response.method_not_allowed()) }
-    let key = workers.R2Key.from_path(path) catch { e => return buffered(r2_err_response(e)) }
+    let key = workers.R2Key.from_path(path) catch { e =>
+        return workers.host.StreamingResponse { head: r2_err_response(e), body: .None }
+    }
     let bucket = workers.host.R2Bucket.open("BUCKET")?
-    read_object(req, bucket, key)?
+    bucket.download(key, req)?
 }
