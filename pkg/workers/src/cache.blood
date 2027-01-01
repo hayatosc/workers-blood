@@ -155,30 +155,195 @@ fn cache_response(req: Request, move resp: Response) -> Response {
     resp
 }
 
+@derive(Copy)
+struct CachePolicy {
+    shared: Option<u64> = .None
+    max_age: Option<u64> = .None
+    strip_cookie: bool = false
+}
+
+@budget(max_heap_allocs: 0)
+fn CachePolicy.directive(mut policy: CachePolicy, item: str) -> bool {
+    let eq = std.text.find_byte_in(item, 0, item.len(), '=')
+    let head: view str = item[0..eq]
+    let name = head.trim_view()
+    if std.text.eq_ignore_ascii_case(name, "no-store") || std.text.eq_ignore_ascii_case(name, "no-cache") { return false }
+    let rest: view str = item[std.num.min(eq + 1u64, item.len())..]
+    let raw = rest.trim_view()
+    let value: view str = if raw.len() >= 2u64 && raw.byte(0) == '"' && raw.byte(raw.len() - 1u64) == '"' {
+        raw[1..raw.len() - 1u64]
+    } else { raw }
+    if std.text.eq_ignore_ascii_case(name, "private") {
+        if !std.text.eq_ignore_ascii_case(value, "set-cookie") { return false }
+        policy.strip_cookie = true
+    }
+    if std.text.eq_ignore_ascii_case(name, "max-age") && policy.max_age.is_none() {
+        policy.max_age = .Some(range_number(value) ?? 0u64)
+    }
+    if std.text.eq_ignore_ascii_case(name, "s-maxage") && policy.shared.is_none() {
+        policy.shared = .Some(range_number(value) ?? 0u64)
+    }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+fn CachePolicy.read(mut policy: CachePolicy, line: str) -> bool {
+    let start = 0u64
+    let quoted = false
+    let escaped = false
+    for i in 0..line.len() {
+        let byte = line.byte(i)
+        if escaped { escaped = false; continue }
+        if quoted && byte == '\\' { escaped = true; continue }
+        if byte == '"' { quoted = !quoted; continue }
+        if !quoted && byte == ',' {
+            let item: view str = line[start..i]
+            if !policy.directive(item) { return false }
+            start = i + 1u64
+        }
+    }
+    let tail: view str = line[start..]
+    !quoted && policy.directive(tail)
+}
+
+const CACHE_SECOND: u64 = 1_000_000_000u64
+
+fn cache_time(header: Option<str>) -> Option<u64> {
+    let .Some(value) = header else { return .None }
+    let .Some(dt) = cache_date(value) else { return .None }
+    let days = std.time.days_from_civil(dt.date)
+    if days < 0i64 { return .Some(0u64) }
+    let seconds = days.to_u64() * 86_400u64 + dt.time.hour.to_u64() * 3600u64
+        + dt.time.minute.to_u64() * 60u64 + dt.time.second.to_u64()
+    .Some(seconds.saturating_mul(CACHE_SECOND))
+}
+
+@derive(Copy)
+struct CacheFreshness {
+    stored_ns: u64
+    initial_age_ns: u64
+    lifetime_ns: u64
+}
+
+@budget(max_heap_allocs: 0)
+fn CacheFreshness.age(fresh: CacheFreshness, now: u64) -> Option<u64> {
+    let age = fresh.initial_age_ns.saturating_add(now.saturating_sub(fresh.stored_ns))
+    if age >= fresh.lifetime_ns { return .None }
+    .Some(age / CACHE_SECOND)
+}
+
+fn cache_freshness(headers: Headers, now: u64) -> Option<CacheFreshness> {
+    let policy = CachePolicy {}
+    for line in headers.get_all("cache-control") {
+        if !policy.read(line) { return .None }
+    }
+    if !policy.strip_cookie && headers.has("set-cookie") { return .None }
+    let date = cache_time(headers.get("date")) ?? now
+    let lifetime_ns = if policy.shared is .Some(shared) { shared.saturating_mul(CACHE_SECOND) }
+        else if policy.max_age is .Some(max_age) { max_age.saturating_mul(CACHE_SECOND) }
+        else {
+            let .Some(end) = cache_time(headers.get("expires")) else { return .None }
+            end.saturating_sub(date)
+        }
+    let age = match headers.get("age") {
+        .None => 0u64,
+        .Some(text) => range_number(text.trim_view()) ?? 0u64,
+    }
+    let initial_age_ns = std.num.max(now.saturating_sub(date), age.saturating_mul(CACHE_SECOND))
+    if initial_age_ns >= lifetime_ns { return .None }
+    .Some(CacheFreshness { stored_ns: now, initial_age_ns, lifetime_ns })
+}
+
+struct CachedResponse {
+    response: Response
+    freshness: Option<CacheFreshness> = .None
+}
+
+fn cache_entries() -> std.sync.Shared<std.sync.Mutex<Map<CacheKey, CachedResponse>>> {
+    std.sync.Shared.new_mutex<Map<CacheKey, CachedResponse>>(Map.new<CacheKey, CachedResponse>())
+}
+
+fn store_response(
+    entries: std.sync.Shared<std.sync.Mutex<Map<CacheKey, CachedResponse>>>,
+    name: Option<str>, req: Request, resp: Response, now: Option<u64>,
+) fails { CacheError } {
+    validate_cache_put(req, resp)?
+    let freshness: Option<CacheFreshness> = .None
+    if now is .Some(time) {
+        freshness = cache_freshness(resp.headers, time)
+        if freshness.is_none() { return }
+    }
+    let response = resp.clone()
+    if freshness.is_some() { let _ = response.headers.delete("set-cookie") }
+    let key = CacheKey { name: name.clone(), url: req.url.clone() }
+    std.sync.Shared.with_mutex(entries) { mut store =>
+        store.insert(key, CachedResponse { response, freshness })
+    }
+}
+
+fn cache_lookup_key(name: Option<str>, req: Request, opts: CacheQueryOptions) -> CacheKey fails { CacheError } {
+    if !opts.ignore_method && req.method != .Get { fail .NotFound }
+    CacheKey { name: name.clone(), url: req.url.clone() }
+}
+
+fn match_cached(
+    entries: std.sync.Shared<std.sync.Mutex<Map<CacheKey, CachedResponse>>>,
+    name: Option<str>, req: Request, opts: CacheQueryOptions, now: u64,
+) -> Response fails { CacheError } {
+    let key = cache_lookup_key(name, req, opts)?
+    let hit: Option<Response> = std.sync.Shared.with_mutex(entries) { mut store =>
+        let .Some(record) = store.get_view(key) else { return .None }
+        let .Some(fresh) = record.freshness else { return .Some(record.response.clone()) }
+        let .Some(age) = fresh.age(now) else {
+            let _ = store.remove(key)
+            return .None
+        }
+        let response = record.response.clone()
+        response.headers.set("age", "$age")
+        .Some(response)
+    }
+    let .Some(resp) = hit else { fail .NotFound }
+    cache_response(req, move resp)
+}
+
+fn delete_cached(
+    entries: std.sync.Shared<std.sync.Mutex<Map<CacheKey, CachedResponse>>>,
+    name: Option<str>, req: Request, opts: CacheQueryOptions, now: u64,
+) fails { CacheError } {
+    let key = cache_lookup_key(name, req, opts)?
+    let removed = std.sync.Shared.with_mutex(entries) { mut store => store.remove(key) }
+    let .Some(record) = move removed else { fail .NotFound }
+    if record.freshness is .Some(fresh) && fresh.age(now).is_none() { fail .NotFound }
+}
+
 pub layer Cache.Memory: Cache {
-    let entries: std.sync.Shared<std.sync.Mutex<Map<CacheKey, Response>>> = std.sync.Shared.new_mutex<Map<CacheKey, Response>>(Map.new<CacheKey, Response>())
+    let entries: std.sync.Shared<std.sync.Mutex<Map<CacheKey, CachedResponse>>> = cache_entries()
 
     fn put(name: Option<str>, req: Request, resp: Response) fails { CacheError } {
-        validate_cache_put(req, resp)?
-        std.sync.Shared.with_mutex(entries) { mut store =>
-            store.insert(CacheKey { name: name.clone(), url: req.url.clone() }, resp.clone())
-        }
+        store_response(entries, name, req, resp, .None)?
     }
 
     fn match_request(name: Option<str>, req: Request, opts: CacheQueryOptions) -> Response fails { CacheError } {
-        if !opts.ignore_method && req.method != .Get { fail .NotFound }
-        let hit = std.sync.Shared.with_mutex(entries) { mut store =>
-            store.lookup(CacheKey { name: name.clone(), url: req.url.clone() })
-        }
-        let .Some(resp) = hit else { fail .NotFound }
-        cache_response(req, move resp)
+        match_cached(entries, name, req, opts, 0u64)?
     }
 
     fn delete(name: Option<str>, req: Request, opts: CacheQueryOptions) fails { CacheError } {
-        if !opts.ignore_method && req.method != .Get { fail .NotFound }
-        let removed = std.sync.Shared.with_mutex(entries) { mut store =>
-            store.remove(CacheKey { name: name.clone(), url: req.url.clone() })
-        }
-        if removed.is_none() { fail .NotFound }
+        delete_cached(entries, name, req, opts, 0u64)?
+    }
+}
+
+pub layer Cache.TimedMemory: Cache needs { std.sys.Clock.TestControl } {
+    let entries: std.sync.Shared<std.sync.Mutex<Map<CacheKey, CachedResponse>>> = cache_entries()
+
+    fn put(name: Option<str>, req: Request, resp: Response) fails { CacheError } {
+        store_response(entries, name, req, resp, .Some(std.sys.Clock.Test.reading()))?
+    }
+
+    fn match_request(name: Option<str>, req: Request, opts: CacheQueryOptions) -> Response fails { CacheError } {
+        match_cached(entries, name, req, opts, std.sys.Clock.Test.reading())?
+    }
+
+    fn delete(name: Option<str>, req: Request, opts: CacheQueryOptions) fails { CacheError } {
+        delete_cached(entries, name, req, opts, std.sys.Clock.Test.reading())?
     }
 }

@@ -11,6 +11,175 @@ fn cache_request(method: Method) -> Request {
     }
 }
 
+test "Cache.TimedMemory expires before validation or byte selection without ticking on reads" {
+    provide { std.sys.Clock.Test, Cache.TimedMemory } {
+        std.sys.Clock.Test.set_step(std.time.seconds(10i64))
+        let req = cache_request(.Get)
+        let opts = CacheQueryOptions {}
+        let resp = Response.ok_text("fresh")
+            .with_header("etag", "W/\"v1\"")
+            .with_header("content-length", "5")
+            .with_header("cache-control", "public, max-age=60")
+            .with_header("age", "20")
+        Cache.put(.None, req, resp)?
+        let check = req.clone()
+        check.headers.set("if-none-match", "\"v1\"")
+        let range = req.clone()
+        range.headers.set("range", "bytes=1-2")
+        std.sys.Clock.Test.advance(std.time.millis(39_999i64))
+        assert Cache.match_request(.None, check, opts)?.status == 304u16
+        assert Cache.match_request(.None, range, opts)?.status == 206u16
+        assert Cache.match_request(.None, req, opts)?.headers.get("age") == .Some("59")
+        assert std.sys.Clock.Test.reading() == 39_999_000_000u64
+        std.sys.Clock.Test.advance(std.time.millis(1i64))
+        assert (try Cache.match_request(.None, check, opts)).err() == .Some(.NotFound)
+        assert (try Cache.match_request(.None, range, opts)).err() == .Some(.NotFound)
+        assert (try Cache.delete(.None, req, opts)).err() == .Some(.NotFound)
+    }
+}
+
+test "Cache.TimedMemory keeps fresh values across non-cacheable writes and strips allowed cookies" {
+    provide { std.sys.Clock.Test, Cache.TimedMemory } {
+        let req = cache_request(.Get)
+        let opts = CacheQueryOptions {}
+        let original = Response.ok_text("kept").with_header("cache-control", "max-age=10")
+        Cache.put(.None, req, original)?
+        for policy in ["private", "no-cache", "max-age=20, NO-STORE", "max-age=0", "max-age=-1",
+                       "max-age=20, s-maxage=0", "public", "ignored=\"broken, max-age=20"] {
+            Cache.put(.None, req, Response.ok_text("ignored").with_header("cache-control", policy))?
+        }
+        let cookie = Response.ok_text("other")
+            .with_header("cache-control", "max-age=60")
+            .with_header("set-cookie", "flavor=green")
+        Cache.put(.None, req, cookie)?
+        assert Cache.match_request(.None, req, opts)?.body == original.body
+        cookie.headers.append("cache-control", "private=Set-Cookie")
+        Cache.put(.Some("assets"), req, cookie)?
+        let hit = Cache.match_request(.Some("assets"), req, opts)?
+        assert !hit.headers.has("set-cookie") && hit.body == cookie.body
+        assert cookie.headers.has("set-cookie")
+        std.sys.Clock.Test.advance(std.time.seconds(10))
+        assert (try Cache.delete(.None, req, opts)) == .Err(.NotFound)
+        Cache.delete(.Some("assets"), req, opts)?
+    }
+}
+
+test "Cache.TimedMemory handles quoted extensions, repeated fields, Expires and age without wrap" {
+    provide { std.sys.Clock.Test, Cache.TimedMemory } {
+        let req = cache_request(.Get)
+        let opts = CacheQueryOptions {}
+        let resp = Response.ok_text("cached")
+            .with_header("expires", "Thu, 01 Jan 1970 00:00:04 GMT")
+        std.sys.Clock.Test.advance(std.time.millis(2500))
+        Cache.put(.None, req, resp)?
+        resp.headers.set("cache-control", "extension=\"a\\\",no-cache,s-maxage=0\", max-age=0")
+        resp.headers.append("Cache-Control", " S-MAXAGE = \"3\" , s-maxage=1")
+        Cache.put(.Some("long"), req, resp)?
+        std.sys.Clock.Test.advance(std.time.millis(1500))
+        assert (try Cache.match_request(.None, req, opts)).err() == .Some(.NotFound)
+        assert Cache.match_request(.Some("long"), req, opts)?.headers.get("age") == .Some("1")
+        std.sys.Clock.Test.advance(std.time.millis(1500))
+        assert (try Cache.match_request(.Some("long"), req, opts)).err() == .Some(.NotFound)
+        resp.headers.set("cache-control", "max-age=18446744073709551616")
+        Cache.put(.None, req, resp)?
+        std.sys.Clock.Test.advance(std.time.seconds(1))
+        assert Cache.match_request(.None, req, opts)?.headers.get("age") == .Some("1")
+    }
+}
+
+@derive(Eq, Show)
+struct FreshnessCase {
+    shared: Option<u64>
+    max_age: Option<u64>
+    lifetime: u64
+    age: u64
+    date: u64
+    stored: u64
+    wait_ms: u64
+}
+
+fn expected_lifetime(c: FreshnessCase) -> u64 {
+    c.shared ?? (c.max_age ?? c.lifetime)
+}
+
+fn draw_freshness(mut t: std.Tape) -> FreshnessCase {
+    let c = FreshnessCase {
+        shared: if t.bool() { .Some(t.pick(101)) } else { .None },
+        max_age: if t.bool() { .Some(t.pick(101)) } else { .None },
+        lifetime: t.pick(101), age: t.pick(21), date: t.pick(500),
+        stored: t.pick(21), wait_ms: 0u64,
+    }
+    let left = expected_lifetime(c).saturating_sub(std.num.max(c.age, c.stored)) * 1000u64
+    c.wait_ms = match t.pick(5) {
+        0 => 0u64,
+        1 => left.saturating_sub(1u64),
+        2 => left,
+        3 => left + 1u64,
+        _ => t.pick(100001),
+    }
+    c
+}
+
+fn expected_cache_age(c: FreshnessCase) -> Option<str> {
+    let elapsed = std.num.max(c.age, c.stored) * 1000u64 + c.wait_ms
+    if elapsed >= expected_lifetime(c) * 1000u64 { return .None }
+    .Some("${elapsed / 1000u64}")
+}
+
+fn cache_test_date(seconds: u64) -> str {
+    let timestamp = std.time.Timestamp { ns: seconds.to_i64() * 1_000_000_000i64 }
+    std.time.format_civil(std.time.utc(timestamp), "%a, %d %b %Y %T GMT")
+}
+
+@derive(Copy, Eq)
+enum FreshnessFault { None, IgnoreShared, DropAge, ResetDate, LateExpiry }
+
+fn timed_cache_age(c: FreshnessCase, fault: FreshnessFault) -> Option<str> {
+    let req = cache_request(.Get)
+    let resp = Response.ok_text("item")
+        .with_header("expires", cache_test_date(c.date + c.lifetime))
+    if fault != .ResetDate { resp.headers.set("date", cache_test_date(c.date)) }
+    if fault != .DropAge { resp.headers.set("age", "${c.age}") }
+    if c.max_age is .Some(n) { resp.headers.append("cache-control", "max-age=$n") }
+    if c.shared is .Some(n) && fault != .IgnoreShared { resp.headers.append("cache-control", "s-maxage=$n") }
+    provide { std.sys.Clock.Test, Cache.TimedMemory } {
+        std.sys.Clock.Test.advance(std.time.seconds((c.date + c.stored).to_i64()))
+        assert (try Cache.put(.None, req, resp)).is_ok()
+        let elapsed = std.num.max(c.age, c.stored) * 1000u64 + c.wait_ms
+        let ms = if fault == .LateExpiry && elapsed == expected_lifetime(c) * 1000u64 {
+            c.wait_ms.saturating_sub(1u64)
+        } else { c.wait_ms }
+        std.sys.Clock.Test.advance(std.time.millis(ms.to_i64()))
+        let result = try Cache.match_request(.None, req, CacheQueryOptions {})
+        match move result {
+            .Ok(hit) => hit.headers.get("age"),
+            .Err(.NotFound) => .None,
+            _ => { assert false; .None },
+        }
+    }
+}
+
+test "Cache.TimedMemory agrees with explicit shared lifetimes and initial response age" (seed: u64) {
+    verify.compare<FreshnessCase, Option<str>>(
+        .{ name: "cache_age", seed: seed ^ 431u64, trials: 96 },
+        draw_freshness, { c => timed_cache_age(c, .None) }, expected_cache_age,
+    )
+}
+
+test "Cache.TimedMemory detects precedence, apparent age and expiry faults" {
+    let faults: Vec<(str, FreshnessFault)> = [
+        ("skip_shared", .IgnoreShared), ("ignore_age", .DropAge),
+        ("ignore_date", .ResetDate), ("late_expiry", .LateExpiry),
+    ]
+    for (name, fault) in faults {
+        let verdict = verify.check_compare<FreshnessCase, Option<str>>(
+            .{ name: name.clone(), seed: 431u64, trials: 128 },
+            draw_freshness, { c => timed_cache_age(c, fault) }, expected_cache_age,
+        )
+        verify.breaks(name, verdict, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
 test "Cache.Memory isolates named caches, replaces entries and reports misses" {
     provide { Cache.Memory } {
         let req = cache_request(.Get)
