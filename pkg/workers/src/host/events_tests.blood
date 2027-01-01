@@ -220,6 +220,251 @@ test "RateLimiter.Memory reuses an existing counter without copying a long key" 
     assert check_existing_rate_key(mut limits, key)
 }
 
+@derive(Copy, Eq, Hash, Show)
+struct RateState {
+    used: u64 = 0u64
+    sibling: u64 = 0u64
+    separate: u64 = 0u64
+}
+
+@derive(Copy, Eq, Show)
+enum RateAction {
+    Read
+    Write
+    Alias
+    OtherKey
+    OtherNamespace
+    Missing
+    NextWindow
+}
+
+@derive(Copy)
+struct RateModel {
+    frozen: bool = false
+}
+
+impl verify.Model<RateState, RateAction> for RateModel {
+    fn init(_model: RateModel, mut out: Vec<RateState>) { out.push(RateState {}) }
+
+    fn actions(_model: RateModel, _state: RateState, mut out: Vec<RateAction>) {
+        out.push(.Read)
+        out.push(.Write)
+        out.push(.Alias)
+        out.push(.OtherKey)
+        out.push(.OtherNamespace)
+        out.push(.Missing)
+        out.push(.NextWindow)
+    }
+
+    fn step(model: RateModel, state: RateState, action: RateAction) -> Option<RateState> {
+        let next = state
+        match action {
+            .Read => { if state.used < 3u64 { next.used += 1u64 } },
+            .Write => { if state.used < 3u64 { next.used += 3u64 } },
+            .Alias => { if state.used < 5u64 { next.used += 2u64 } },
+            .OtherKey => { if state.sibling < 3u64 { next.sibling += 1u64 } },
+            .OtherNamespace => { if state.separate == 0u64 { next.separate = 1u64 } },
+            .Missing => {},
+            .NextWindow => { if !model.frozen { next = RateState { used: 1u64, separate: 1u64 } } },
+        }
+        .Some(next)
+    }
+}
+
+impl verify.Named<RateAction> for RateModel {
+    fn action_name(_model: RateModel, action: RateAction) -> str { std.text.show(action) }
+}
+
+@derive(Copy, Eq, Show)
+enum RatePredicate { Denied, Available }
+
+@derive(Copy, Eq, Show)
+enum RateLaw { Advance }
+
+impl verify.Temporal<RateState, RateAction, RatePredicate, RateLaw> for RateModel {
+    fn holds(_model: RateModel, p: RatePredicate, state: RateState) -> bool {
+        match p {
+            .Denied => state.used >= 3u64,
+            .Available => state.used < 3u64,
+        }
+    }
+
+    fn law(_model: RateModel, action: RateAction) -> Option<RateLaw> {
+        if action == .NextWindow { .Some(.Advance) } else { .None }
+    }
+
+    fn properties(_model: RateModel, mut props: Vec<verify.Property<RatePredicate>>, mut fair: Vec<verify.Fairness<RateLaw>>) {
+        props.push(.LeadsTo { trigger: .Denied, response: .Available })
+        fair.push(.Weak { law: .Advance })
+    }
+}
+
+@derive(Copy, Eq)
+enum RateFault {
+    None
+    CountOne
+    CheckAfter
+    ForgetKey
+    SplitAlias
+    ShareNamespace
+    DenyMissing
+    HoldClock
+}
+
+fn configured_rates() -> MemRateLimits {
+    let limits = MemRateLimits.new()
+    limits.bind("A", RateLimitRule { namespace_id: 1u64, period: .TenSeconds, limit: 3u32 })
+    limits.bind("ALIAS", RateLimitRule { namespace_id: 1u64, period: .TenSeconds, limit: 5u32 })
+    limits.bind("B", RateLimitRule { namespace_id: 2u64, period: .TenSeconds, limit: 1u32 })
+    limits
+}
+
+struct RateWindowState {
+    limits: MemRateLimits = configured_rates()
+    now_ns: u64 = 0u64
+}
+
+struct RateSut {
+    window: RateWindowState = RateWindowState {}
+    fault: RateFault = .None
+    decision: Result<bool, CallError> = .Ok(false)
+}
+
+fn seed_rate(mut limits: MemRateLimits, binding: str, key: str, used: u64) {
+    if used == 0u64 { return }
+    let .Some(weight) = RateLimitDelta.check(used.to_u32()) else { assert false; return }
+    assert rate_check(mut limits, binding, key, weight, 0u64) == .Ok(true)
+}
+
+impl verify.Snapshot<RateState> for RateSut {
+    fn save(sut: RateSut) -> RateState { sut.observe() }
+
+    fn restore(mut sut: RateSut, move previous: RateState) {
+        sut.reset()
+        seed_rate(mut sut.window.limits, "A", "x", previous.used)
+        seed_rate(mut sut.window.limits, "A", "y", previous.sibling)
+        seed_rate(mut sut.window.limits, "B", "x", previous.separate)
+    }
+}
+
+fn consumed(limits: MemRateLimits, id: u64, key: str) -> u64 {
+    let .Some(window) = limits.windows.get_view(RateWindow { namespace_id: id, period: .TenSeconds }) else { return 0u64 }
+    window.counts.get_cloned_str(key) ?? 0u64
+}
+
+impl verify.Sut<RateState, RateAction> for RateSut {
+    fn reset(mut sut: RateSut) {
+        sut.window = RateWindowState {}
+        sut.decision = .Ok(false)
+        if sut.fault == .SplitAlias {
+            sut.window.limits.bind("ALIAS", RateLimitRule { namespace_id: 3u64, period: .TenSeconds, limit: 5u32 })
+        }
+        if sut.fault == .ShareNamespace {
+            sut.window.limits.bind("B", RateLimitRule { namespace_id: 1u64, period: .TenSeconds, limit: 1u32 })
+        }
+    }
+
+    fn apply(mut sut: RateSut, action: RateAction) fails { verify.Refused } {
+        if action == .NextWindow && sut.fault != .HoldClock {
+            sut.window.now_ns += 10_000_000_000u64
+        }
+        let time = sut.window.now_ns
+        let weight: RateLimitDelta = if sut.fault == .CountOne { 1u32 } else { 3u32 }
+        let sibling = if sut.fault == .ForgetKey { "x" } else { "y" }
+        sut.decision = match action {
+            .Read => rate_check(mut sut.window.limits, "A", "x", 1u32, time),
+            .Write => rate_check(mut sut.window.limits, "A", "x", weight, time),
+            .Alias => rate_check(mut sut.window.limits, "ALIAS", "x", 2u32, time),
+            .OtherKey => rate_check(mut sut.window.limits, "A", sibling, 1u32, time),
+            .OtherNamespace => rate_check(mut sut.window.limits, "B", "x", 1u32, time),
+            .Missing => rate_check(mut sut.window.limits, "MISSING", "x", 1u32, time),
+            .NextWindow => {
+                let a = rate_check(mut sut.window.limits, "A", "x", 1u32, time)
+                let b = rate_check(mut sut.window.limits, "B", "x", 1u32, time)
+                .Ok(a == .Ok(true) && b == .Ok(true))
+            },
+        }
+        if sut.fault == .DenyMissing && sut.decision.is_err() { sut.decision = .Ok(false) }
+        if sut.fault == .CheckAfter && action == .Write && sut.observe().used > 3u64 {
+            sut.decision = .Ok(false)
+        }
+    }
+
+    fn observe(sut: RateSut) -> RateState {
+        RateState {
+            used: consumed(sut.window.limits, 1u64, "x"),
+            sibling: consumed(sut.window.limits, 1u64, "y"),
+            separate: consumed(sut.window.limits, 2u64, "x"),
+        }
+    }
+}
+
+fn rate_output(state: RateState, action: RateAction, sut: RateSut) -> bool {
+    let expected: Result<bool, CallError> = match action {
+        .Read | .Write => .Ok(state.used < 3u64),
+        .Alias => .Ok(state.used < 5u64),
+        .OtherKey => .Ok(state.sibling < 3u64),
+        .OtherNamespace => .Ok(state.separate == 0u64),
+        .Missing => .Err(.MissingBinding),
+        .NextWindow => .Ok(true),
+    }
+    sut.decision == expected
+}
+
+test "RateLimiter.Memory refines all admissions and denials as fixed windows advance" {
+    let spec = verify.spec<RateModel, RateState, RateAction>(RateModel {})
+    let space = spec.explore(.{ name: "rate_windows", max_states: .Some(56u64), deadlock: true })
+    assert space.states_len() == 56u64
+    assert space.generated_edges() == 392u64
+    spec.liveness(space, .{ name: "quota_reopens" })
+    let sut = RateSut {}
+    spec.refine_out(space, mut sut, .{ name: "rate_decision" }, { state => state }, rate_output)
+    let mutants: Vec<(str, RateFault, verify.FailureKind)> = [
+        ("lose_weight", .CountOne, .ConformDrift),
+        ("deny_after_charge", .CheckAfter, .ConformOutput),
+        ("merge_keys", .ForgetKey, .ConformDrift),
+        ("isolate_alias", .SplitAlias, .ConformDrift),
+        ("merge_namespaces", .ShareNamespace, .ConformDrift),
+        ("hide_missing_limiter", .DenyMissing, .ConformOutput),
+        ("no_window_rollover", .HoldClock, .ConformDrift),
+    ]
+    for (name, fault, kind) in mutants {
+        sut.fault = fault
+        let result = spec.try_refine_out(space, mut sut, .{ name: name.clone() }, { state => state }, rate_output)
+        verify.breaks(name, result, kind: .Some(kind.clone())).assert_caught()
+    }
+}
+
+test "RateLimiter liveness detects a quota that never reopens despite clock progress" {
+    let spec = verify.spec<RateModel, RateState, RateAction>(RateModel { frozen: true })
+    let space = spec.explore(.{ name: "frozen_rate", deadlock: true })
+    let proof = spec.try_liveness(space, .{ name: "stuck_quota" })
+    verify.breaks("no_quota_refresh", proof, kind: .Some(.Liveness)).assert_caught()
+}
+
+test "RateLimiter.Memory matches weighted admission at both sides of a window edge" (seed: u64) {
+    verify.property(seed: seed ^ 520u64, trials: 128) { mut t =>
+        let short = t.pick(2) == 0u64
+        let period: RateLimitPeriod = if short { .TenSeconds } else { .Minute }
+        let seconds = if short { 10u64 } else { 60u64 }
+        let start = t.uint_span(0u64, 300_000_000u64) * seconds
+        let boundary = (start + seconds) * 1_000_000_000u64
+        let before = boundary - t.uint_span(1u64, seconds * 1_000_000_000u64)
+        let raw = t.uint_span(1u64, 4294967295u64).to_u32()
+        let .Some(limit) = std.NonZeroU32.new(raw) else { return false }
+        let .Some(cost) = RateLimitDelta.check(t.uint_span(1u64, 4294967295u64).to_u32()) else { return false }
+        let key = t.ascii(60)
+        let limits = MemRateLimits.new()
+        limits.bind("A", RateLimitRule { namespace_id: 1u64, period, limit })
+        if rate_check(mut limits, "A", key, cost, before) != .Ok(true) { return false }
+        let allowed = cost < raw
+        if rate_check(mut limits, "A", key, cost, boundary - 1u64) != .Ok(allowed) { return false }
+        let used = if allowed { cost.to_u64() * 2u64 } else { cost.to_u64() }
+        if rate_check(mut limits, "A", key, 1u32, boundary - 1u64) != .Ok(used < raw.to_u64()) { return false }
+        rate_check(mut limits, "A", key, 1u32, boundary) == .Ok(true)
+    }
+}
+
 fn draw_reply_code(mut t: std.Tape) -> i32 {
     match t.pick(10) {
         0 => std.i32.MIN,
