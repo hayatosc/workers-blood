@@ -1,8 +1,61 @@
 import { describe, expect, it, vi } from 'vitest'
-import { runImagesCall, transformMedia } from './images.ts'
-import { Invocation, MissingBinding, json } from './invocation.ts'
+import { runImagesCall, runVideoCall, transformMedia } from './images.ts'
+import { Invocation, MissingBinding, decodePlainJson, json } from './invocation.ts'
 
 type Inspect = (stream: ReadableStream<Uint8Array>) => Promise<unknown>
+
+describe('Stream library', () => {
+  it('forwards nanosecond bounds to a callable RPC target and disposes it', async () => {
+    const dispose = vi.fn<() => void>()
+    const list = vi.fn<(query: unknown) => Promise<unknown>>().mockResolvedValue([])
+    const videos = Object.assign(vi.fn(), { list, [Symbol.dispose]: dispose })
+    const ctx = new Invocation({ STREAM: { videos } })
+    const query = {
+      limit: 2,
+      after: '2026-02-01T01:02:03.000000001Z',
+      afterComp: 'gt',
+      before: '2026-02-01T01:02:03.000000003Z',
+      beforeComp: 'lte',
+    }
+    expect(await runVideoCall('video.list', { binding: 'STREAM', query }, ctx)).toEqual(
+      json({ result: [], error: null }),
+    )
+    expect(list).toHaveBeenCalledExactlyOnceWith(query)
+    expect(dispose).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    { query: [] },
+    { query: { limit: 0 } },
+    { query: { afterComp: 'gte' } },
+    { query: { before: 'time', beforeComp: '==' } },
+    { query: { extra: true } },
+  ])('rejects malformed video filters before listing videos %#', async ({ query }) => {
+    const list = vi.fn<() => Promise<unknown>>()
+    const ctx = new Invocation({ STREAM: { videos: { list } } })
+    await expect(runVideoCall('video.list', { binding: 'STREAM', query }, ctx)).rejects.toThrow(
+      /Invalid Stream/,
+    )
+    expect(list).not.toHaveBeenCalled()
+  })
+
+  it('releases the video handle on both typed and transport errors', async () => {
+    const error = { name: 'RateLimitedError', message: 'slow down', code: 10007, statusCode: 429 }
+    const dispose = vi.fn<() => void>()
+    const details = vi
+      .fn<() => Promise<unknown>>()
+      .mockRejectedValueOnce(Object.assign(new Error(error.message), error))
+      .mockRejectedValueOnce(new Error('unavailable'))
+    const video = vi.fn<(id: string) => unknown>(() => ({ details, [Symbol.dispose]: dispose }))
+    const ctx = new Invocation({ STREAM: { video } })
+    const args = { binding: 'STREAM', id: 'one' }
+    const reply = await runVideoCall('video.details', args, ctx)
+    expect(decodePlainJson(reply)).toEqual({ result: null, error })
+    await expect(runVideoCall('video.details', args, ctx)).rejects.toThrow('unavailable')
+    expect(video).toHaveBeenCalledWith('one')
+    expect(dispose).toHaveBeenCalledTimes(2)
+  })
+})
 
 function upload(binding: unknown) {
   const ctx = new Invocation({ IMAGES: binding })

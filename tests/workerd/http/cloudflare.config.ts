@@ -12,6 +12,7 @@ export default defineConfig({
     env: {
       KV: bindings.kv(),
       IMAGES: bindings.images(),
+      STREAM: bindings.stream(),
       LIMIT: bindings.rateLimit({ namespace: '1001', simple: { limit: 3, period: 60 } }),
       VERSION: bindings.versionMetadata(),
       CATALOG: bindings.json({ locale: 'ja-JP', page_size: 12, featured: ['tea', 'tools'] }),

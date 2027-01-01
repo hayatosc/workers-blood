@@ -302,6 +302,18 @@ fn asset_policy() -> workers.host.FetchCfProperties fails { workers.host.CallErr
     cf
 }
 
+fn stream_library(req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError, workers.host.StreamError } {
+    let library = workers.host.Stream { binding: "STREAM" }
+    if req.query_param("id") is .Some(id) {
+        let video = library.video(id)?
+        return workers.Response.json(workers.status_ok(), video.details()?)
+    }
+    let before = req.query_param_decoded("before") catch { _ => fail .Failed }
+    let after = req.query_param_decoded("after") catch { _ => fail .Failed }
+    let query = workers.host.StreamVideoQuery { before, after, limit: .Some(1u32) }
+    workers.Response.json(workers.status_ok(), library.videos(move query)?)
+}
+
 fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers.Cache, workers.host.Host } fails { workers.host.CallError } {
     match req.path {
         "/service-socket" => service_socket(req)?,
@@ -339,6 +351,13 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
         "/kv" => note_index() catch { e => workers.Response.internal_error("KV listing failed: $e") },
         _ if req.path.starts_with("/kv/") => provide { workers.host.KvHost } { http_fixture.lookup(req) },
         "/health" => workers.Response.ok_text("ok"),
+        "/videos" => stream_library(req) catch {
+            workers.host.StreamError { status_code, name, .. } => {
+                let .Some(code) = workers.StatusCode.check(status_code) else { fail .BadWire }
+                workers.Response.text(code, name)
+            },
+            e => fail e,
+        },
         "/meta" => {
             let .Some(input) = workers.host.request_body()? else { return workers.Response.bad_request("missing page") }
             let title = input.html_attribute("meta[property='og:title']", "content")?

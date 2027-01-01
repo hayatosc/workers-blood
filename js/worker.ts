@@ -22,7 +22,7 @@ import {
 } from './durable.ts'
 import { EmailDelivery, sendEmail, type EmailMessageLike } from './email.ts'
 import { runAiCall } from './ai.ts'
-import { runImagesCall, transformMedia } from './images.ts'
+import { runImagesCall, runVideoCall, transformMedia } from './images.ts'
 import { htmlAttribute, rewriteHtml } from './html.ts'
 import { runFetchCall } from './fetch.ts'
 import { runKvCall } from './kv.ts'
@@ -324,6 +324,8 @@ function createImports(
         return runAiCall(op, args, body, invocation)
       case 'images':
         return runImagesCall(op, args, invocation)
+      case 'video':
+        return runVideoCall(op, args, invocation)
       case 'kv':
         return runKvCall(op, args, body, invocation)
       case 'r2':

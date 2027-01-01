@@ -1,5 +1,71 @@
 namespace workers.host
 
+test "Stream queries preserve comparisons and nanosecond boundaries without moving the instant" (seed: u64) {
+    let ops: Vec<StreamComparison> = [.Eq, .Gt, .Gte, .Lt, .Lte]
+    assert std.json.encode(ops) == r#"["eq","gt","gte","lt","lte"]"#
+    assert std.json.encode(StreamVideoQuery {}) == "{}"
+    assert !valid_video_query(StreamVideoQuery { limit: .Some(0u32) })
+    assert !valid_video_query(StreamVideoQuery { before_comp: .Some(.Eq) })
+    assert !valid_video_query(StreamVideoQuery { after_comp: .Some(.Lte) })
+    assert !valid_video_query(StreamVideoQuery { before: .Some("2026-02-29T12:00:00Z") })
+    assert !valid_video_query(StreamVideoQuery { after: .Some("not a timestamp") })
+    verify.property(seed: seed ^ 989u64, trials: 100) { mut t =>
+        let before = std.time.format_rfc3339(std.time.Timestamp { ns: t.draw<i64>() })
+        let after = "2026-06-15T14:30:09.000000009+09:00"
+        let left = ops[t.pick(ops.len())]
+        let right = ops[t.pick(ops.len())]
+        let limit = t.uint_span(1, 4294967295).to_u32()
+        let query = StreamVideoQuery {
+            limit: .Some(limit), before: .Some(before.clone()), before_comp: .Some(left),
+            after: .Some(after.clone()), after_comp: .Some(right),
+        }
+        if !valid_video_query(query) { return false }
+        let .Ok(wire) = (try std.json.decode<StreamVideoQuery>(std.json.encode(query))) else { return false }
+        wire.limit == .Some(limit) && wire.before == .Some(before) && wire.after == .Some(after)
+            && wire.before_comp == .Some(left) && wire.after_comp == .Some(right)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+fn take_video_result(move reply: StreamReply<Vec<u8>>) -> Vec<u8> fails { StreamError, CallError } {
+    stream_result(move reply)?
+}
+
+test "Stream replies transfer the result or return exactly one typed service error" {
+    let library = Stream { binding: "VIDEO" }
+    assert (try library.video(" \n")) is .Err(CallError.Failed)
+    assert library.video("one")?.id == "one"
+    let data = Vec.filled<u8>(65536u64, 42u8)
+    let ok = StreamReply<Vec<u8>> { result: .Some(data), error: .None }
+    assert take_video_result(move ok)?.len() == 65536u64
+    let missing = StreamError { name: "NotFoundError", code: 10003i64, status_code: 404u16, message: "missing" }
+    let invalid = [
+        StreamReply<u32> { result: .None, error: .None },
+        StreamReply<u32> { result: .Some(2u32), error: .Some(missing) },
+    ]
+    for bad in move invalid {
+        let _ = stream_result(move bad) catch {
+            CallError.BadWire => continue,
+            e => fail e,
+        }
+        assert false
+    }
+    for status in [399u16, 400u16, 404u16, 429u16, 599u16, 600u16] {
+        let err = StreamError { name: "NotFoundError", code: 10003i64, status_code: status, message: "missing" }
+        let reply = StreamReply<u32> { result: .None, error: .Some(err.clone()) }
+        let _ = stream_result(move reply) catch {
+            CallError.BadWire => { assert status == 399u16 || status == 600u16; continue },
+            StreamError { code, status_code, message, name } => {
+                assert status_code == status && status >= 400u16 && status < 600u16
+                assert code == err.code && name == err.name && message == err.message
+                continue
+            },
+            e => fail e,
+        }
+        assert false
+    }
+}
+
 test "Media Transformations enforce dimensions, start time and duration at construction" {
     for i in 0u64..=65535u64 {
         let valid_size = i >= 10u64 && i <= 2000u64

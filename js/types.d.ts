@@ -170,6 +170,12 @@ declare module 'cloudflare:workers' {
     JOBS: QueueTest
     NAMES: QueueTest
     BUCKET: R2Test
+    STREAM: {
+      upload(
+        body: ReadableStream<Uint8Array>,
+        options: { meta: Record<string, string> },
+      ): Promise<{ id: string; created: string }>
+    }
     [key: string]: unknown
   }
   export const env: TestEnv

@@ -346,7 +346,7 @@ function isRecord(value) {
   return typeof value === "object" && value !== null;
 }
 function hasMethod(value, key) {
-  return isRecord(value) && typeof value[key] === "function";
+  return (isRecord(value) || typeof value === "function") && typeof Reflect.get(value, key) === "function";
 }
 function checkNumber(value, kind) {
   if (!Number.isFinite(value) || Number.isInteger(value) && !Number.isSafeInteger(value))
@@ -1923,6 +1923,61 @@ async function transformMedia(args, ctx) {
     if (isRecord(error) && Number.isSafeInteger(error.code) && typeof error.message === "string")
       return json({ code: error.code, message: error.message });
     throw error;
+  }
+}
+function videoQuery(input) {
+  if (!isRecord(input) || Array.isArray(input))
+    throw new TypeError("Invalid Stream query");
+  for (const [key, value] of Object.entries(input)) {
+    if (key === "limit" && positiveU32(value))
+      continue;
+    if (typeof value !== "string")
+      throw new TypeError("Invalid Stream query");
+    if ((key === "before" || key === "after") && value.trim())
+      continue;
+    if ((key === "beforeComp" && input.before !== undefined || key === "afterComp" && input.after !== undefined) && ["eq", "gt", "gte", "lt", "lte"].includes(value))
+      continue;
+    throw new TypeError("Invalid Stream filter");
+  }
+  return input;
+}
+async function withVideoHandle(handle, run) {
+  const target = await handle;
+  try {
+    return await run(target);
+  } finally {
+    if (isDisposable(target))
+      target[Symbol.dispose]();
+  }
+}
+async function runVideoCall(op, args, ctx) {
+  const library = binding(ctx.env, args.binding);
+  if (!isRecord(library))
+    throw new TypeError("Invalid Stream binding");
+  try {
+    if (op === "video.list") {
+      const query = videoQuery(args.query);
+      return await withVideoHandle(library.videos, async (videos) => {
+        if (!hasMethod(videos, "list"))
+          throw new TypeError("Invalid Stream videos");
+        const result = await videos.list(query);
+        if (!Array.isArray(result))
+          throw new TypeError("Invalid Stream list");
+        return json({ result, error: null });
+      });
+    }
+    if (op !== "video.details" || !hasMethod(library, "video") || typeof args.id !== "string" || !args.id.trim())
+      throw new TypeError("Invalid Stream video request");
+    return await withVideoHandle(library.video(args.id), async (video) => {
+      if (!hasMethod(video, "details"))
+        throw new TypeError("Invalid Stream video");
+      return json({ result: await video.details(), error: null });
+    });
+  } catch (error) {
+    if (!isRecord(error) || typeof error.name !== "string" || typeof error.message !== "string" || !Number.isSafeInteger(error.code) || !Number.isSafeInteger(error.statusCode))
+      throw error;
+    const { name, code, statusCode, message } = error;
+    return json({ result: null, error: { name, code, statusCode, message } });
   }
 }
 
@@ -5747,6 +5802,8 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
         return runAiCall(op, args, body, invocation);
       case "images":
         return runImagesCall(op, args, invocation);
+      case "video":
+        return runVideoCall(op, args, invocation);
       case "kv":
         return runKvCall(op, args, body, invocation);
       case "r2":

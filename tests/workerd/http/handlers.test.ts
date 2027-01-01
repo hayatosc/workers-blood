@@ -278,6 +278,43 @@ const gif = Uint8Array.from(atob('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw
   c.charCodeAt(0),
 )
 
+describe('Stream video library on workerd', () => {
+  it('reads a video by id and lists it at an inclusive timestamp boundary', async () => {
+    const meta = { title: 'お茶', series: 'season 2' }
+    const video = await env.STREAM.upload(new Blob(['video']).stream(), { meta })
+    const details = await call(`/videos?id=${video.id}`)
+    expect(details.status).toBe(200)
+    const item: unknown = await details.json()
+    expect(item).toMatchObject({
+      id: video.id,
+      meta,
+      readyToStream: true,
+      created: video.created,
+      size: 5,
+      status: { state: 'ready' },
+    })
+    expect(item).toHaveProperty('hlsPlaybackUrl', expect.stringContaining(video.id))
+    expect(item).toHaveProperty('dashPlaybackUrl', expect.stringContaining(video.id))
+    const time = encodeURIComponent(video.created)
+    expect(await (await call(`/videos?after=${time}`)).json()).toEqual([item])
+    expect(await (await call(`/videos?before=${time}`)).json()).toEqual([])
+  })
+
+  it('keeps structured service errors separate from an unavailable binding', async () => {
+    const problem = Object.assign(new Error('missing video'), {
+      name: 'NotFoundError',
+      code: 10003,
+      statusCode: 404,
+    })
+    const details = vi.fn<() => Promise<unknown>>().mockRejectedValue(problem)
+    const request = new Request('https://app/videos?id=missing')
+    const response = await worker.fetch(request, { STREAM: { video: () => ({ details }) } })
+    expect(response.status).toBe(404)
+    expect(await response.text()).toBe('NotFoundError')
+    expect((await worker.fetch(request, {})).status).toBe(500)
+  })
+})
+
 describe('HTMLRewriter streams on workerd', () => {
   it.each([
     ['<meta name="title" content="other">', null],

@@ -366,3 +366,175 @@ pub fn Media.transform(media: Media, source: BodyStream, output: MediaOutput, tr
     let args = media_args(media, source, output, transform)
     media_result(source, call("media.transform", std.json.encode(args), [])?)?
 }
+
+pub struct Stream {
+    pub binding: str
+}
+
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct StreamError {
+    pub name: str
+    pub code: i64
+    pub status_code: u16
+    pub message: str
+}
+
+@derive(std.Json)
+struct StreamReply<T> {
+    result: Option<T>
+    error: Option<StreamError>
+}
+
+fn stream_result<T>(move reply: StreamReply<T>) -> T fails { CallError, StreamError } {
+    if reply.error is .Some(err) {
+        if reply.result.is_some() || is_js_blank(err.name) || err.status_code < 400u16 || err.status_code > 599u16 { fail .BadWire }
+        fail err
+    }
+    let .Some(result) = reply.result else { fail .BadWire }
+    result
+}
+
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub enum StreamComparison { Eq, Gt, Gte, Lt, Lte }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct StreamVideoQuery {
+    @std.Json(omit_empty)
+    pub limit: Option<u32> = .None
+    @std.Json(omit_empty)
+    pub before: Option<str> = .None
+    @std.Json(omit_empty)
+    pub before_comp: Option<StreamComparison> = .None
+    @std.Json(omit_empty)
+    pub after: Option<str> = .None
+    @std.Json(omit_empty)
+    pub after_comp: Option<StreamComparison> = .None
+}
+
+@budget(max_heap_allocs: 0)
+fn valid_video_boundary(time: Option<str>, op: Option<StreamComparison>) -> bool {
+    let .Some(value) = time else { return op.is_none() }
+    (try std.time.parse_rfc3339(value)).is_ok()
+}
+
+@budget(max_heap_allocs: 0)
+fn valid_video_query(query: StreamVideoQuery) -> bool {
+    query.limit != .Some(0u32) && valid_video_boundary(query.before, query.before_comp)
+        && valid_video_boundary(query.after, query.after_comp)
+}
+
+@derive(std.Json)
+struct VideoListArgs {
+    binding: str
+    query: StreamVideoQuery
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct StreamVideoStatus {
+    pub state: str
+    @std.Json(omit_empty)
+    pub step: Option<str> = .None
+    @std.Json(omit_empty)
+    pub pct_complete: Option<str> = .None
+    pub error_reason_code: str
+    pub error_reason_text: str
+}
+
+@derive(std.Json, Copy)
+pub struct StreamVideoInput {
+    pub width: u32
+    pub height: u32
+}
+
+@derive(std.Json)
+pub struct StreamPublicDetails {
+    pub title: Option<str>
+    pub share_link: Option<str>
+    pub channel_link: Option<str>
+    pub logo: Option<str>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct StreamWatermark {
+    pub id: str
+    pub size: u64
+    pub width: u32
+    pub height: u32
+    pub created: str
+    pub downloaded_from: Option<str>
+    pub name: str
+    pub opacity: f64
+    pub padding: f64
+    pub scale: f64
+    pub position: str
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct StreamVideo {
+    pub id: str
+    pub creator: Option<str>
+    pub thumbnail: str
+    pub thumbnail_timestamp_pct: f64
+    pub ready_to_stream: bool
+    pub ready_to_stream_at: Option<str>
+    pub status: StreamVideoStatus
+    pub meta: Map<str, str>
+    pub created: str
+    pub modified: str
+    pub scheduled_deletion: Option<str>
+    pub size: u64
+    @std.Json(omit_empty)
+    pub preview: Option<str> = .None
+    pub allowed_origins: Vec<str>
+    @std.Json(rename: "requireSignedURLs")
+    pub require_signed_urls: Option<bool>
+    pub uploaded: Option<str>
+    pub upload_expiry: Option<str>
+    pub max_size_bytes: Option<u64>
+    pub max_duration_seconds: Option<u64>
+    pub duration: f64
+    pub input: StreamVideoInput
+    pub hls_playback_url: str
+    pub dash_playback_url: str
+    pub watermark: Option<StreamWatermark>
+    @std.Json(omit_empty)
+    pub live_input_id: Option<str> = .None
+    pub clipped_from_id: Option<str>
+    pub public_details: Option<StreamPublicDetails>
+    pub customer_code: str
+}
+
+@derive(std.Json)
+pub struct StreamVideoRef {
+    priv binding: str
+    pub id: str
+}
+
+pub fn Stream.video(library: Stream, id: str) -> StreamVideoRef fails { CallError } {
+    if is_js_blank(id) { fail .Failed }
+    StreamVideoRef { binding: library.binding.clone(), id: id.clone() }
+}
+
+pub fn StreamVideoRef.details(video: StreamVideoRef) -> StreamVideo needs { Host } fails { CallError, StreamError } {
+    let reply = call_json<StreamReply<StreamVideo>>("video.details", std.json.encode(video), [])?
+    let item = stream_result(move reply)?
+    if item.id != video.id { fail .BadWire }
+    item
+}
+
+pub fn Stream.videos(library: Stream, move query: StreamVideoQuery = StreamVideoQuery {}) -> Vec<StreamVideo> needs { Host } fails { CallError, StreamError } {
+    if !valid_video_query(query) { fail .Failed }
+    let limit = query.limit
+    let args = VideoListArgs { binding: library.binding.clone(), query }
+    let reply = call_json<StreamReply<Vec<StreamVideo>>>("video.list", std.json.encode(args), [])?
+    let items = stream_result(move reply)?
+    if limit is .Some(n) && items.len() > n.to_u64() { fail .BadWire }
+    for item in items { if is_js_blank(item.id) { fail .BadWire } }
+    items
+}

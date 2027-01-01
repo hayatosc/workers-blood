@@ -28,7 +28,10 @@ export function hasMethod<K extends string>(
   value: unknown,
   key: K,
 ): value is Record<string, unknown> & Record<K, (...args: unknown[]) => unknown> {
-  return isRecord(value) && typeof value[key] === 'function'
+  return (
+    (isRecord(value) || typeof value === 'function') &&
+    typeof Reflect.get(value, key) === 'function'
+  )
 }
 
 function checkNumber(value: number, kind: JsonKind) {
