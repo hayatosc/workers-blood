@@ -110,6 +110,7 @@ interface DurableListOptions {
 
 export interface DurableStorageLike {
   readonly sql?: DurableSqlLike
+  sync?(): Promise<void>
   getCurrentBookmark?(): Promise<string>
   getBookmarkForTime?(timestamp: number): Promise<string>
   getAlarm?(): Promise<number | null>
@@ -321,6 +322,13 @@ function runStorageCall(
   body: Uint8Array,
   storage: DurableStorageLike | undefined,
 ): Uint8Array {
+  if (op === 'durable.storage.databaseSize') {
+    if (body.length) throw new TypeError('Unexpected database size payload')
+    const size = storage?.sql?.databaseSize
+    if (size === undefined) throw new MissingBinding('No SQLite database size API')
+    if (!Number.isSafeInteger(size) || size < 0) throw new TypeError('Invalid SQLite database size')
+    return json(size)
+  }
   if (!storage?.kv) throw new MissingBinding('No active SQLite-backed Durable Object')
   if (op === 'durable.storage.listKeys' || op === 'durable.storage.listEntries')
     return listStorage(storage.kv, args, body, op === 'durable.storage.listEntries')
@@ -372,6 +380,13 @@ export async function runDurableCall(
   ctx: Invocation,
 ): Promise<Uint8Array> {
   if (op.startsWith('durable.alarm.')) return runAlarmCall(op, args, body, ctx.durable?.storage)
+  if (op === 'durable.storage.sync') {
+    if (body.length) throw new TypeError('Unexpected storage sync payload')
+    const storage = ctx.durable?.storage
+    if (!storage?.sync) throw new MissingBinding('No Durable Object storage sync API')
+    await storage.sync()
+    return new Uint8Array()
+  }
   if (op.startsWith('durable.storage.')) return runStorageCall(op, args, body, ctx.durable?.storage)
   if (op === 'durable.bookmark.current' || op === 'durable.bookmark.forTime') {
     if (body.length) throw new TypeError('Unexpected bookmark payload')

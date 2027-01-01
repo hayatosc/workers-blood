@@ -156,6 +156,17 @@ pub fn wb_handle_durable(req_bytes: [u8]) {
                 workers.host.finish_fetch(move token, todo_response(req, true))
                 return
             }
+            if req.path == "/job/size" {
+                let response = try {
+                    workers.host.durable_storage_sync()?
+                    workers.Response.json(200u16, workers.host.durable_database_size()?)
+                } catch {
+                    workers.host.CallError.MissingBinding => workers.Response.text(503u16, "storage unavailable"),
+                    e => workers.Response.internal_error("storage failed: $e"),
+                }
+                workers.host.finish_fetch(move token, response)
+                return
+            }
             if req.path == "/job/bookmark" {
                 let response = bookmark(req) catch {
                     workers.host.CallError.MissingBinding => workers.Response.text(503u16, "bookmarks unavailable"),

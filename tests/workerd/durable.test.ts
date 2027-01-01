@@ -25,6 +25,18 @@ async function describeJob(query: string): Promise<unknown> {
 }
 
 describe('Durable Object storage and RPC', () => {
+  it('syncs storage and reads the SQLite size without running a query', async () => {
+    const stub = exports.JobObject.getByName('size')
+    const expected = await runInDurableObject(stub, (_instance, state) => {
+      state.storage.kv.put('payload', new Uint8Array(32_768))
+      return state.storage.sql.databaseSize
+    })
+    expect(expected).toBeGreaterThan(0)
+    const response = await stub.fetch('https://object/job/size')
+    expect(response.status).toBe(200)
+    expect(await response.json()).toBe(expected)
+  })
+
   it('returns ordered SQLite bookmarks across eviction', async () => {
     const stub = exports.JobObject.getByName('bookmarks')
     const current = async () => {

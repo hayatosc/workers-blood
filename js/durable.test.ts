@@ -630,6 +630,57 @@ describe('SQLite-backed Durable Object storage', () => {
   })
 })
 
+describe('Durable Object storage sync and database size', () => {
+  const id = { toString: () => text }
+
+  it('waits for pending writes and propagates a failed sync without retrying', async () => {
+    const ctx = new Invocation({})
+    const pending = Promise.withResolvers<void>()
+    const sync = vi
+      .fn<() => Promise<void>>()
+      .mockReturnValueOnce(pending.promise)
+      .mockRejectedValueOnce(new Error('write failed'))
+    ctx.durable = { id, storage: { sync } }
+    const result = runDurableCall('durable.storage.sync', {}, empty, ctx)
+    await Promise.resolve()
+    expect(await Promise.race([result, Promise.resolve('waiting')])).toBe('waiting')
+    pending.resolve()
+    expect(await result).toEqual(empty)
+    await expect(runDurableCall('durable.storage.sync', {}, empty, ctx)).rejects.toThrow(
+      'write failed',
+    )
+    expect(sync.mock.contexts).toEqual([ctx.durable.storage, ctx.durable.storage])
+  })
+
+  it.each([0, 2 ** 33, Number.MAX_SAFE_INTEGER])(
+    'returns exactly %i bytes without SQL',
+    async (databaseSize) => {
+      const ctx = new Invocation({})
+      const exec = vi.fn<() => never>()
+      ctx.durable = { id, storage: { sql: { databaseSize, exec } } }
+      expect(await runDurableCall('durable.storage.databaseSize', {}, empty, ctx)).toEqual(
+        json(databaseSize),
+      )
+      expect(exec).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([-1, 1.25, 2 ** 53])('rejects invalid database sizes %s', async (databaseSize) => {
+    const ctx = new Invocation({})
+    ctx.durable = { id, storage: { sql: { databaseSize, exec: vi.fn<() => never>() } } }
+    await expect(runDurableCall('durable.storage.databaseSize', {}, empty, ctx)).rejects.toThrow(
+      TypeError,
+    )
+  })
+
+  it.each(['sync', 'databaseSize'])('requires active storage for %s', async (method) => {
+    const op = `durable.storage.${method}`
+    const ctx = new Invocation({})
+    await expect(runDurableCall(op, {}, empty, ctx)).rejects.toThrow(MissingBinding)
+    await expect(runDurableCall(op, {}, Uint8Array.of(0), ctx)).rejects.toThrow(TypeError)
+  })
+})
+
 const currentBookmark = (ctx: Invocation) =>
   runDurableCall('durable.bookmark.current', {}, empty, ctx)
 const lookupBookmark = (ctx: Invocation, time_ms: unknown) =>
