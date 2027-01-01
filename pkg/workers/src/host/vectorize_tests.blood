@@ -76,6 +76,27 @@ test "vectorize_vectors and vectorize_query_args measure compact JSON bytes" {
     assert (try vectorize_vectors([v])).is_err()
 }
 
+fn filter_query(text: str) -> VectorizeQuery<std.json.Value> fails { std.json.Bad } {
+    VectorizeQuery<std.json.Value> { filter: .Some(std.json.decode<std.json.Value>(text)?) }
+}
+
+test "VectorizeQuery.validate rejects ambiguous keys, unsafe numbers and malformed predicates before dispatch" {
+    let path = std.text.repeat("雪", 512)
+    let query = filter_query("{\"${path}\":1,\"owner.name\":{\"$$ne\":null}}")?
+    query.validate()?
+    let _ = vectorize_query_args("INDEX", query)?
+    for invalid in [
+        "{}", "null", "[]", r#"{"":1}"#, r#"{"a.":1}"#, r#"{".a":1}"#, r#"{"a..b":1}"#,
+        r#"{"a.$b":true}"#, r#"{"$x":1}"#, r#"{"a|b":1}"#, r#"{"a\"b":1}"#, "{\"${path}雪\":1}",
+        r#"{"x":1,"\u0078":2}"#, r#"{"x":9007199254740992}"#, r#"{"x":{"$in":[-9007199254740993]}}"#,
+        r#"{"x":[]}"#, r#"{"x":{}}"#, r#"{"x":{"$ne":null,"$lt":1}}"#, r#"{"x":{"$lte":1,"$gt":0,"$eq":0}}"#,
+    ] {
+        let bad = filter_query(invalid)?
+        assert (try bad.validate()) is .Err(.Filter)
+        assert (try vectorize_query_args("INDEX", bad)) is .Err(.Filter)
+    }
+}
+
 test "VectorizeMatches decodes omitted values and rejects mismatched metadata" {
     let text = r#"{"count":1,"matches":[{"id":"a","score":0.25}]}"#
     let result = std.json.decode<VectorizeMatches<VectorizeTestMetadata>>(text)?

@@ -113,14 +113,79 @@ fn vectorize_ids(ids: Vec<str>) fails { VectorizeInvalid } {
     for id in ids { vectorize_id(id)? }
 }
 
-fn vectorize_query_args<F: std.Json + std.Clone>(binding: str, query: VectorizeQuery<F>) -> str fails { VectorizeInvalid } {
+fn vectorize_key(key: str) -> bool {
+    !key.is_empty() && !key.starts_with("$") && !key.contains("\"") && !key.contains(".")
+}
+
+fn vectorize_ordered(value: std.json.DocNode) -> bool {
+    if value.is_str() { return true }
+    let .Some(n) = value.as_f64() else { return false }
+    std.f64.abs(n) <= 9_007_199_254_740_991.0
+}
+
+fn vectorize_scalar(value: std.json.DocNode) -> bool {
+    value.is_null() || value.is_bool() || vectorize_ordered(value)
+}
+
+fn vectorize_condition(value: std.json.DocNode) -> bool {
+    if !value.is_object() { return vectorize_scalar(value) }
+    if value.len() == 0 || value.len() > 2 { return false }
+    let lower = false
+    let upper = false
+    let ops = value.fields()
+    loop {
+        let .Some(op) = ops.next(value) else { break }
+        if op.key_eq(r#"$eq"#) || op.key_eq(r#"$ne"#) {
+            return value.len() == 1 && vectorize_scalar(op.value)
+        }
+        if op.key_eq(r#"$in"#) || op.key_eq(r#"$nin"#) {
+            if value.len() != 1 || !op.value.is_array() { return false }
+            let items = op.value.elems()
+            loop {
+                let .Some(item) = items.next(op.value) else { break }
+                if !vectorize_scalar(item) { return false }
+            }
+            return true
+        }
+        if !vectorize_ordered(op.value) { return false }
+        if !lower && (op.key_eq(r#"$gt"#) || op.key_eq(r#"$gte"#)) { lower = true }
+        else if !upper && (op.key_eq(r#"$lt"#) || op.key_eq(r#"$lte"#)) { upper = true }
+        else { return false }
+    }
+    true
+}
+
+fn vectorize_filter(encoded: str) -> bool {
+    if encoded.len() >= 2048 { return false }
+    let .Ok(doc) = (try std.json.Doc.parse(encoded)) else { return false }
+    let root = doc.root()
+    if !root.is_object() || root.len() == 0 { return false }
+    let fields = root.fields()
+    let seen = std.Set.new<str>()
+    loop {
+        let .Some(field) = fields.next(root) else { break }
+        let key = field.key_str()
+        if std.text.char_count(key) > 512 || key.contains("|") { return false }
+        for part in key.split_views(".") {
+            if !vectorize_key(part) { return false }
+        }
+        if root.len() > 1 && !seen.insert(move key) { return false }
+        if !vectorize_condition(field.value) { return false }
+    }
+    true
+}
+
+pub fn VectorizeQuery.validate<F: std.Json>(query: VectorizeQuery<F>) fails { VectorizeInvalid } {
     let limit: u32 = if query.return_values || query.return_metadata == .All { 50 } else { 100 }
     if query.top_k == 0 || query.top_k > limit { fail .TopK }
     vectorize_namespace(query.r#namespace)?
     if query.filter is .Some(filter) {
-        let encoded = std.json.encode(filter)
-        if encoded.len() >= 2048 || encoded == "{}" || !encoded.starts_with("{") { fail .Filter }
+        if !vectorize_filter(std.json.encode(filter)) { fail .Filter }
     }
+}
+
+fn vectorize_query_args<F: std.Json + std.Clone>(binding: str, query: VectorizeQuery<F>) -> str fails { VectorizeInvalid } {
+    query.validate()?
     let level = match query.return_metadata { .None => "none", .Indexed => "indexed", .All => "all" }
     std.json.encode(VectorizeQueryArgs<F> {
         binding: binding.clone(), top_k: query.top_k, return_values: query.return_values,
