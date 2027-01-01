@@ -1,5 +1,30 @@
 namespace http_api
 
+test "weighted requests share a decoded key and regain admission at the minute boundary" {
+    let rules = workers.host.MemRateLimits.new()
+    rules.bind("LIMIT", workers.host.RateLimitRule { namespace_id: 1001u64, period: .Minute, limit: 3u32 })
+    let state = std.sync.Shared.new_mutex<workers.host.MemRateLimits>(move rules)
+    defer std.sync.Shared.release_mutex(move state)
+    let read = workers.Request.new(.Get, "https://app/limited?key=sea")?
+    let write = workers.Request.new(.Post, "https://app/limited?key=s%65a")?
+    let other = workers.Request.new(.Get, "https://app/limited?key=sun")?
+    provide { std.sys.Clock.Test, workers.host.RateLimiter.Memory(state) } {
+        for query in ["key=sea&k%65y=sun", "key=%ff"] {
+            let bad = workers.Request.new(.Post, "https://app/limited?$query")?
+            assert limited(bad)?.status == 400u16
+        }
+        std.sys.Clock.Test.advance(std.time.seconds(59))
+        assert limited(read)?.status == 200u16
+        assert limited(write)?.status == 200u16
+        let denied = limited(read)?
+        assert denied.status == 429u16
+        assert denied.headers.get("cache-control") == .Some("no-store")
+        assert limited(other)?.status == 200u16
+        std.sys.Clock.Test.advance(std.time.seconds(1))
+        assert limited(read)?.status == 200u16
+    }
+}
+
 test "shared asset caching requires an anonymous GET and an explicit public lifetime" {
     let req = workers.Request.new(.Get, "https://app/stream?cache=defer")?
     assert shared_asset_request(req)

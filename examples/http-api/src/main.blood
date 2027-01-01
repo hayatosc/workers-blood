@@ -79,6 +79,19 @@ pub fn build_greeting(step: workers.host.WorkflowStep<GreetingInput>) -> Result<
     .Ok(GreetingResult { message: "Hello, ${step.input.name}!" })
 }
 
+pub fn limited(req: workers.Request) -> workers.Response needs { workers.host.RateLimiter } fails { workers.host.CallError } {
+    let key = (req.query_param_unique("key") catch {
+        std.Malformed { .. } | workers.DuplicateQueryParam { .. } => return workers.Response.bad_request("invalid key")
+    }) ?? "guest"
+    let weight: workers.host.RateLimitDelta = if req.method == .Post { 3u32 } else { 1u32 }
+    let response = if workers.host.RateLimiter.limit("LIMIT", key, weight)? {
+        workers.Response.ok_text("allowed")
+    } else {
+        workers.Response.text(429u16, "rate limited")
+    }
+    response.with_header("Cache-Control", "no-store")
+}
+
 pub fn shared_asset_request(req: workers.Request) -> bool {
     req.method == .Get && !req.headers.has("authorization") && !req.headers.has("cookie")
         && !req.headers.has("range") && !req.headers.has("cache-control")

@@ -186,15 +186,7 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
             workers.Response.json(workers.status_ok(), result)
         },
         "/version" => workers.Response.json(workers.status_ok(), workers.host.version_metadata("VERSION")?),
-        "/limited" => {
-            let key = req.query_param("key") ?? "guest"
-            let allowed = if req.method == .Post {
-                workers.host.rate_limit("LIMIT", key, 3u32)?
-            } else {
-                workers.host.rate_limit("LIMIT", key)?
-            }
-            if allowed { workers.Response.ok_text("allowed") } else { workers.Response.text(429u16, "rate limited") }
-        },
+        "/limited" => provide { workers.host.RateLimiter.Live } { http_api.limited(req)? },
         "/task" => {
             let body = workers.host.request_body()?
             workers.host.wait_until_json<Option<workers.host.BodyStream>>(body) catch { err => {

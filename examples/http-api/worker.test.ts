@@ -514,8 +514,13 @@ describe('http-api (@derive(http.Api)) Worker on workerd (Vitest)', () => {
   })
 
   it('checks weighted native rate limits by key and distinguishes denial from binding errors', async () => {
-    expect((await call('/limited?key=account-a', { method: 'POST' })).status).toBe(200)
-    expect((await call('/limited?key=account-a')).status).toBe(429)
+    expect((await call('/limited?key=account-a&k%65y=b', { method: 'POST' })).status).toBe(400)
+    expect((await call('/limited?key=%ff')).status).toBe(400)
+    expect((await call('/limited?key=account-a')).status).toBe(200)
+    expect((await call('/limited?key=account-%61', { method: 'POST' })).status).toBe(200)
+    const denied = await call('/limited?key=account-a')
+    expect(denied.status).toBe(429)
+    expect(denied.headers.get('cache-control')).toBe('no-store')
     expect((await call('/limited?key=account-b')).status).toBe(200)
     const missing = await worker.fetch(new Request('https://app/limited'), {})
     expect(missing.status).toBe(500)
