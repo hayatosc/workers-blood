@@ -45,6 +45,103 @@ afterEach(() => {
   connect.mockReset()
 })
 
+describe('TCP read-ahead', () => {
+  it('pauses at the byte threshold, resumes in order and releases the original reader', async () => {
+    const peer = new Peer()
+    let chunks = 0
+    peer.readable = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          chunks++
+          controller.enqueue(Uint8Array.of(chunks, 255))
+          if (chunks === 4) controller.close()
+        },
+        cancel: peer.cancel,
+      },
+      { highWaterMark: 0 },
+    )
+    const sockets = await dial(peer)
+    const args = { ...handle, size: 4 }
+    expect(await sockets.run('socket.read_ahead', args, empty)).toEqual(json(true))
+    await expect.poll(() => chunks).toBe(2)
+    await expect(sockets.run('socket.read_ahead', args, empty)).rejects.toThrow('read-ahead')
+    await expect(sockets.run('socket.start_tls', handle, empty)).rejects.toThrow('read-ahead')
+    expect(await sockets.run('socket.read', handle, empty)).toEqual(Uint8Array.of(1, 255))
+    await expect.poll(() => chunks).toBe(3)
+    expect(await sockets.run('socket.read', handle, empty)).toEqual(Uint8Array.of(2, 255))
+    expect(await sockets.run('socket.read', handle, empty)).toEqual(Uint8Array.of(3, 255))
+    expect(await sockets.run('socket.read', handle, empty)).toEqual(Uint8Array.of(4, 255))
+    expect(await sockets.run('socket.read', handle, empty)).toHaveLength(0)
+    expect(peer.readable.locked).toBe(false)
+    await sockets.run('socket.close', handle, empty)
+    expect(peer.cancel).not.toHaveBeenCalled()
+  })
+
+  it('stops pending pulls when a buffered TCP handler returns', async () => {
+    const peer = new Peer()
+    const sockets = new Sockets()
+    await sockets.accept(peer, async () => {
+      await sockets.run('socket.read_ahead', { ...handle, size: 8 }, empty)
+      await sockets.run('socket.write', handle, data)
+    })
+    expect(peer.cancel).toHaveBeenCalledOnce()
+    expect(peer.readable.locked || peer.writable.locked).toBe(false)
+  })
+
+  it('keeps buffered reads available after closing the write side', async () => {
+    const peer = new Peer()
+    const sockets = await dial(peer)
+    await sockets.run('socket.read_ahead', { ...handle, size: 1 }, empty)
+    peer.incoming.enqueue(data)
+    await sockets.run('socket.close_write', handle, empty)
+    expect(await sockets.run('socket.read', handle, empty)).toEqual(data)
+    await sockets.run('socket.close', handle, empty)
+    expect(peer.cancel).toHaveBeenCalledOnce()
+    expect(peer.readable.locked).toBe(false)
+  })
+
+  it('propagates a failed buffered read and releases both reader locks', async () => {
+    const peer = new Peer()
+    const sockets = await dial(peer)
+    await sockets.run('socket.read_ahead', { ...handle, size: 32 }, empty)
+    peer.incoming.error(new Error('read failed'))
+    await expect(sockets.run('socket.read', handle, empty)).rejects.toThrow('read failed')
+    expect(peer.readable.locked).toBe(false)
+    await sockets.run('socket.close', handle, empty)
+    expect(peer.writable.locked).toBe(false)
+    expect(peer.close).toHaveBeenCalledOnce()
+  })
+
+  it('preserves the handler error if cancelling a read-ahead source also fails', async () => {
+    const peer = new Peer()
+    peer.cancel.mockImplementationOnce(() => {
+      throw new Error('cancel failed')
+    })
+    const sockets = new Sockets()
+    await expect(
+      sockets.accept(peer, async () => {
+        await sockets.run('socket.read_ahead', { ...handle, size: 8 }, empty)
+        throw new Error('handler failed')
+      }),
+    ).rejects.toThrow('handler failed')
+    expect(peer.cancel).toHaveBeenCalledOnce()
+    expect(peer.readable.locked || peer.writable.locked).toBe(false)
+  })
+
+  it.each([0, 2 ** 32, 1.5, -1])(
+    'rejects a byte threshold of %s before consuming input',
+    async (size) => {
+      const peer = new Peer()
+      const sockets = await dial(peer)
+      await expect(sockets.run('socket.read_ahead', { ...handle, size }, empty)).rejects.toThrow(
+        TypeError,
+      )
+      await sockets.run('socket.close', handle, empty)
+      expect(peer.cancel).not.toHaveBeenCalled()
+    },
+  )
+})
+
 describe('Hyperdrive', () => {
   const args = { name: 'STORE' }
   const params = {
@@ -230,6 +327,9 @@ describe('Sockets', () => {
     peer.incoming.close()
     await sockets.accept(peer, async (event) => {
       expect(event).toEqual(json({ id: 1, protocol: 'udp' }))
+      await expect(
+        sockets.run('socket.read_ahead', { ...handle, size: 32 }, empty),
+      ).rejects.toThrow('read-ahead')
       await expect(sockets.run('socket.read', handle, empty)).rejects.toThrow('protocol mismatch')
       const receive = () => sockets.run('socket.receive', handle, empty)
       expect(await receive()).toEqual(Uint8Array.of(1))

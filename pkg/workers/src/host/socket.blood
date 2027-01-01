@@ -152,6 +152,18 @@ pub fn RpcService.connect(service: RpcService, address: str, options: workers.So
     open_socket(address, options, .Some(service.handle.id))?
 }
 
+pub type SocketBufferSize = u32 where self > 0u32
+
+@derive(Copy, std.Json)
+struct ReadAhead {
+    id: u32
+    size: u32
+}
+
+pub fn Socket.read_ahead(socket: Socket, size: SocketBufferSize) needs { Host } fails { CallError } {
+    call_ack("socket.read_ahead", std.json.encode(ReadAhead { id: socket.id, size }))?
+}
+
 /// Read one non-empty chunk, or an empty vector at EOF.
 pub fn Socket.read(socket: Socket) -> Vec<u8> needs { Host } fails { CallError } {
     call("socket.read", std.json.encode(socket), [])?

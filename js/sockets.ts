@@ -81,6 +81,7 @@ class Connection {
   readonly output = new SocketSide()
   private reader: ReadableStreamDefaultReader<Uint8Array>
   private writer: WritableStreamDefaultWriter<Uint8Array>
+  private buffered = false
   private reading?: Promise<Uint8Array>
   private readQueue = Promise.resolve()
 
@@ -106,6 +107,38 @@ class Connection {
       return packet
     }
     return value.length ? value : this.chunk()
+  }
+
+  readAhead(highWaterMark: number): void {
+    if (this.inbound === 'udp' || this.input.closed || this.reading || this.buffered)
+      throw new Error('Socket cannot start read-ahead')
+    const reader = this.reader
+    const stream = new ReadableStream<Uint8Array>(
+      {
+        async pull(controller) {
+          try {
+            const result = await reader.read()
+            if (result.done) {
+              reader.releaseLock()
+              controller.close()
+            } else if (result.value.byteLength) controller.enqueue(result.value)
+          } catch (error) {
+            reader.releaseLock()
+            throw error
+          }
+        },
+        async cancel(reason: unknown) {
+          try {
+            await reader.cancel(reason)
+          } finally {
+            reader.releaseLock()
+          }
+        },
+      },
+      { highWaterMark, size: (chunk) => chunk.byteLength },
+    )
+    this.reader = stream.getReader()
+    this.buffered = true
   }
 
   read(): Promise<Uint8Array> {
@@ -156,6 +189,7 @@ class Connection {
 
   startTls(): Socket {
     if (this.inbound) throw new Error('Cannot upgrade an inbound socket')
+    if (this.buffered) throw new Error('Cannot upgrade a socket with read-ahead enabled')
     if (this.input.closed || this.output.closed) throw new Error('Socket side closed')
     if (this.reading) throw new Error('Consume the pending read before upgrading TLS')
     // The runtime takes ownership of the unlocked plaintext streams during the upgrade.
@@ -174,18 +208,19 @@ class Connection {
     }
   }
 
-  release(): void {
+  async release(): Promise<void> {
+    const pending = this.reading || (this.buffered && this.socket.readable.locked)
+    const cancellation = pending && !this.input.closed ? this.reader.cancel() : undefined
     this.input.close()
     this.output.close()
     this.reader.releaseLock()
     this.writer.releaseLock()
+    await cancellation
   }
 
   async close(): Promise<void> {
-    const cancellation = this.reading && !this.input.closed ? this.reader.cancel() : undefined
-    this.release()
     try {
-      await cancellation
+      await this.release()
     } finally {
       await this.socket.close()
     }
@@ -265,12 +300,16 @@ export class Sockets {
     const protocol = socket.protocol ?? 'tcp'
     if (protocol !== 'tcp' && protocol !== 'udp') throw new TypeError('Invalid socket protocol')
     const id = await this.register(socket, undefined, protocol)
+    let completed = false
     try {
       await handle(json({ id, protocol }))
+      completed = true
     } finally {
       const connection = this.connections.get(id)
       this.connections.delete(id)
-      connection?.release()
+      const release = connection?.release()
+      if (completed) await release
+      else await release?.catch(() => undefined)
     }
   }
 
@@ -290,6 +329,13 @@ export class Sockets {
     if (!connection) throw new Error('Unknown socket')
     const { socket, input, output } = connection
     switch (op) {
+      case 'socket.read_ahead': {
+        const size = args.size
+        if (typeof size !== 'number' || !Number.isInteger(size) || size <= 0 || size > 0xffffffff)
+          throw new TypeError('Invalid socket read-ahead size')
+        connection.readAhead(size)
+        break
+      }
       case 'socket.read':
       case 'socket.receive':
         if ((op === 'socket.receive') !== (connection.inbound === 'udp'))

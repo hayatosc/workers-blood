@@ -256,6 +256,9 @@ test "Socket.connect encodes the TCP options for the host" {
 test "Socket handles, deadlines and optional addresses use the host JSON shape" {
     let socket = std.json.decode<Socket>(r#"{"id":7}"#)?
     assert std.json.encode(socket) == r#"{"id":7}"#
+    assert SocketBufferSize.check(0u32).is_none()
+    let .Some(size) = SocketBufferSize.check(std.u32.MAX) else { assert false; return }
+    assert std.json.encode(ReadAhead { id: socket.id, size }) == r#"{"id":7,"size":4294967295}"#
     let args = SocketDeadline { id: socket.id, deadline: 1700000000123u64 }
     assert std.json.encode(args) == r#"{"id":7,"deadline":1700000000123}"#
     assert std.json.decode<Option<str>>("null")?.is_none()
