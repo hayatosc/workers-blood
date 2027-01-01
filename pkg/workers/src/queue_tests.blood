@@ -333,6 +333,78 @@ test "Queue.Memory records sent messages with delay" {
     assert std.text.from_utf8(msgs[1].body)? == "job-2"
 }
 
+test "Queue.Memory applies item, batch and inherited delays in precedence order" {
+    let delays: Vec<Option<QueueDelay>> = [.None, .Some(0u64), .Some(23u64), .Some(86400u64)]
+    let items: Vec<QueueBatchItem> = []
+    for i in 0u64..delays.len() {
+        items.push(QueueBatchItem { body: [i.to_u8(), 255u8], delay: delays[i] })
+    }
+    for delay in delays {
+        let state = std.sync.Shared.new_mutex(MemQueueLog.new())
+        defer std.sync.Shared.release_mutex(move state)
+        provide { Queue.Memory(state) } {
+            QueueBatch.send_bytes("JOBS", items.view_of(), delay)?
+        }
+        let sent = std.sync.Shared.with_mutex(state) { log => log.messages() }
+        assert sent.len() == 4u64
+        for i in 0u64..sent.len() {
+            let chosen = if i == 0u64 { delay } else { delays[i] }
+            assert sent[i].binding == "JOBS" && sent[i].body == items[i].body
+            assert sent[i].inherits_delay == chosen.is_none()
+            assert sent[i].delay_sec == (chosen ?? 0u64)
+        }
+    }
+}
+
+test "Queue.Memory rejects an invalid batch without appending any part of it" {
+    let state = std.sync.Shared.new_mutex(MemQueueLog.new())
+    defer std.sync.Shared.release_mutex(move state)
+    let full = QueueBatchItem { body: Vec.filled<u8>(128000u64, 42u8) }
+    let over = QueueBatchItem { body: Vec.filled<u8>(128001u64, 43u8) }
+    let one = QueueBatchItem { body: [1u8] }
+    provide { Queue.Memory(state) } {
+        Queue.send("OLD", [7u8], .None)?
+        assert (try QueueBatch.send_bytes("Q", [], .None)) == .Err(.InvalidBatchCount { count: 0 })
+        let many = Vec.filled<QueueBatchItem>(101u64, one.clone())
+        assert (try QueueBatch.send_bytes("Q", many.view_of(), .None)) == .Err(.InvalidBatchCount { count: 101 })
+        assert (try QueueBatch.send_bytes("Q", [one.clone(), over], .None)) == .Err(.MessageTooLarge { size: 128001 })
+        assert (try QueueBatch.send_bytes("Q", [full.clone(), full, one], .None)) == .Err(.BatchTooLarge { size: 256001 })
+    }
+    let sent = std.sync.Shared.with_mutex(state) { log => log.messages() }
+    assert sent == [SentQueueMessage { binding: "OLD", body: [7u8], delay_sec: 0, inherits_delay: true }]
+}
+
+fn submit_queue_batch(state: std.sync.Shared<std.sync.Mutex<MemQueueLog>>, items: [QueueBatchItem]) -> Result<(), QueueError> {
+    provide { Queue.Memory(state) } {
+        try QueueBatch.send_bytes("Q", items, .None)
+    }
+}
+
+@timeout(ms: 10000)
+test "concurrent Queue.Memory batches remain contiguous in submission order" {
+    let state = std.sync.Shared.new_mutex(MemQueueLog.new())
+    defer std.sync.Shared.release_mutex(move state)
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let clients = std.num.max(1u64, std.num.min(4u64, std.tasks.Tasks.carrier_limit()))
+        let gate = std.sync.Barrier.new(clients)
+        let replies = std.tasks.run_workers(clients) { client =>
+            let items: Vec<QueueBatchItem> = []
+            for i in 0u64..100u64 { items.push(QueueBatchItem { body: [client.to_u8(), i.to_u8()] }) }
+            let _ = gate.wait()
+            submit_queue_batch(state, items.view_of())
+        }
+        for result in replies { assert result.is_ok() }
+        let sent = std.sync.Shared.with_mutex(state) { log => log.messages() }
+        assert sent.len() == clients * 100u64
+        let seen = std.Set.new<u8>()
+        for i in 0u64..clients {
+            let client = sent[i * 100u64].body[0]
+            assert client.to_u64() < clients && seen.insert(client)
+            for j in 0u64..100u64 { assert sent[i * 100u64 + j].body == [client, j.to_u8()] }
+        }
+    }
+}
+
 fn draw_retry_seconds(mut tape: std.Tape) -> u64 {
     match tape.pick(7) {
         0 => 0u64,

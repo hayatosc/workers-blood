@@ -202,6 +202,31 @@ test "queue batch framing detects omission of a zero override" {
     verify.breaks("queue_drop_zero_override", mutant, kind: .Some(.DiffDiverge)).assert_caught()
 }
 
+test "portable byte batches match typed producer payloads and delay options" (seed: u64) {
+    verify.property(seed: seed ^ 807u64, trials: 64) { mut t =>
+        let items: Vec<workers.QueueBatchItem> = []
+        let requests: Vec<QueueSendRequest> = []
+        let count = t.pick(18)
+        for _i in 0u64..count {
+            let body = t.bytes(128)
+            let delay: Option<workers.QueueDelay> = match t.pick(4) {
+                0 => .None,
+                1 => .Some(0u64),
+                2 => .Some(86400u64),
+                _ => workers.QueueDelay.check(t.pick(86401)),
+            }
+            let request = QueueSendRequest.bytes(body)
+            request.delay = delay
+            requests.push(request)
+            items.push(workers.QueueBatchItem { body, delay })
+        }
+        let delay = workers.QueueDelay.check(t.pick(86401))
+        let portable = try queue_bytes_payload("Q", items.view_of(), delay)
+        let typed = try queue_batch_payload("Q", requests, delay)
+        portable == typed
+    }
+}
+
 test "queue sends with and without metrics share the same single and batch framing" (seed: u64) {
     verify.property(seed: seed ^ 806u64, trials: 128) { mut t =>
         let bytes = t.bytes(128)

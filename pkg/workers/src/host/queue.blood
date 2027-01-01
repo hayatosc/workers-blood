@@ -1,9 +1,14 @@
 /// JSPI host layer for Cloudflare Queues producer and linear consumer batch dispatch.
 namespace workers.host
 
-pub layer QueueHost: workers.Queue needs { Host } {
+pub layer QueueHost: workers.Queue, workers.QueueBatch needs { Host } {
     fn send(binding: str, body: Vec<u8>, delay: Option<workers.QueueDelay>) fails { workers.QueueError } {
         queue_send_one(binding, "bytes", body, delay)?
+    }
+
+    fn send_bytes(binding: str, items: [workers.QueueBatchItem], delay: Option<workers.QueueDelay>) fails { workers.QueueError } {
+        let (args, body) = queue_bytes_payload(binding, items, delay)?
+        queue_call("queue.sendBatch", binding, args, body)?
     }
 }
 
@@ -133,6 +138,18 @@ fn queue_delay_sec(delay: Option<workers.QueueDelay>) -> Option<u64> {
         .Some(d) => .Some(d),
         .None => .None,
     }
+}
+
+fn queue_bytes_payload(binding: str, items: [workers.QueueBatchItem], delay: Option<workers.QueueDelay>) -> (str, Vec<u8>) fails { workers.QueueError } {
+    let size = workers.validate_queue_batch(items)?
+    let body = std.bytes.Bytes.with_capacity(size)
+    let messages = Vec.with_capacity<QueueItemArgs>(items.len())
+    for item in items {
+        messages.push(QueueItemArgs { content_type: "bytes", size: item.body.len(), delay_sec: queue_delay_sec(item.delay) })
+        body.push_bytes(item.body.view_of())
+    }
+    let args = QueueSendArgs { binding: binding.clone(), messages, delay_sec: queue_delay_sec(delay) }
+    (std.json.encode(args), std.bytes.Bytes.into_vec(move body))
 }
 
 fn encode_queue_requests(binding: str, requests: Vec<QueueSendRequest>, delay: Option<workers.QueueDelay>, mut body: std.bytes.Bytes) -> QueueSendArgs fails { workers.QueueError } {

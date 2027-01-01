@@ -424,6 +424,26 @@ describe('typed queue calls through JSPI', () => {
     await expect.poll(deliveredJobs, { timeout: 4000 }).toEqual(['from V8', 'from V8', 'second'])
   })
 
+  it('submits a portable binary batch once without individual sends', async () => {
+    const sendBatch = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+    const submit = (items: number[][]) =>
+      worker.fetch(
+        new Request('https://app/enqueue/bytes', { method: 'POST', body: JSON.stringify(items) }),
+        { JOBS: { sendBatch } },
+      )
+    expect((await submit([])).status).toBe(400)
+    expect(sendBatch).not.toHaveBeenCalled()
+    expect((await submit([[0, 255], [128], [1, 2, 3]])).status).toBe(204)
+    expect(sendBatch).toHaveBeenCalledExactlyOnceWith(
+      [
+        { body: Uint8Array.of(0, 255), contentType: 'bytes' },
+        { body: Uint8Array.of(128), contentType: 'bytes' },
+        { body: Uint8Array.of(1, 2, 3), contentType: 'bytes' },
+      ],
+      { delaySeconds: 7 },
+    )
+  })
+
   it('issues one mixed batch with independent and inherited delays', async () => {
     const sendBatch = vi
       .fn<(messages: unknown[], options: unknown) => Promise<void>>()

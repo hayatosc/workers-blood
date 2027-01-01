@@ -15,8 +15,19 @@ pub fn audit(req: workers.Request) -> workers.Response needs { workers.Execution
     workers.Response.text(202u16, "queued")
 }
 
-pub fn enqueue(req: workers.Request) -> workers.Response needs { workers.host.Host } {
+pub fn enqueue(req: workers.Request) -> workers.Response needs { workers.host.Host, workers.QueueBatch } {
     if req.method == .Post {
+        if req.path == "/enqueue/bytes" {
+            let parsed: Option<Vec<Vec<u8>>> = try req.json<Vec<Vec<u8>>>()
+            let .Some(values) = parsed else { return workers.Response.bad_request("expected byte arrays") }
+            let items = Vec.with_capacity<workers.QueueBatchItem>(values.len())
+            for body in move values { items.push(workers.QueueBatchItem { body }) }
+            workers.QueueBatch.send_bytes("JOBS", items.view_of(), .Some(7u64)) catch {
+                workers.QueueError.InvalidBatchCount { .. } => return workers.Response.bad_request("invalid batch size"),
+                e => return workers.Response.internal_error("queue send failed: $e"),
+            }
+            return workers.Response.no_content()
+        }
         let .Ok(task) = (try std.text.from_utf8(req.body)) else { return workers.Response.bad_request("expected text") }
         return try {
             let jobs = workers.host.QueueProducer.open("JOBS")?

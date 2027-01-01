@@ -87,6 +87,29 @@ pub service Queue {
     fn send(binding: str, body: Vec<u8>, delay: Option<QueueDelay>) fails { QueueError }
 }
 
+pub struct QueueBatchItem {
+    pub body: Vec<u8>
+    pub delay: Option<QueueDelay> = .None
+}
+
+@budget(max_heap_allocs: 0)
+pub fn validate_queue_batch(items: [QueueBatchItem]) -> u64 fails { QueueError }
+    ensures { size => items.len() >= 1u64 && items.len() <= QUEUE_BATCH_MAX_MESSAGES && size <= QUEUE_BATCH_MAX_BYTES } {
+    let count = items.len()
+    if count == 0u64 || count > QUEUE_BATCH_MAX_MESSAGES { fail .InvalidBatchCount { count } }
+    let size = 0u64
+    for item in items {
+        validate_queue_message_len(item.body.len())?
+        size += item.body.len()
+    }
+    if size > QUEUE_BATCH_MAX_BYTES { fail .BatchTooLarge { size } }
+    size
+}
+
+pub service QueueBatch {
+    fn send_bytes(binding: str, items: [QueueBatchItem], delay: Option<QueueDelay>) fails { QueueError }
+}
+
 @derive(Eq, Show)
 pub struct SentQueueMessage {
     pub binding: str
@@ -107,15 +130,26 @@ pub fn MemQueueLog.messages(log: MemQueueLog) -> Vec<SentQueueMessage> {
     log.sent.clone()
 }
 
-pub layer Queue.Memory(state: std.sync.Shared<std.sync.Mutex<MemQueueLog>>): Queue {
+fn MemQueueLog.record(mut log: MemQueueLog, binding: str, body: Vec<u8>, delay: Option<QueueDelay>) {
+    let delay_sec: u64 = match delay { .Some(d) => d, .None => 0u64 }
+    log.sent.push(SentQueueMessage { binding: binding.clone(), body: body.clone(), delay_sec, inherits_delay: delay.is_none() })
+}
+
+pub layer Queue.Memory(state: std.sync.Shared<std.sync.Mutex<MemQueueLog>>): Queue, QueueBatch {
     fn send(binding: str, body: Vec<u8>, delay: Option<QueueDelay>) fails { QueueError } {
         validate_queue_message_len(body.len())?
-        let delay_sec: u64 = match delay {
-            .Some(d) => d,
-            .None => 0u64,
-        }
         std.sync.Shared.with_mutex(state) { mut log =>
-            log.sent.push(SentQueueMessage { binding: binding.clone(), body: body.clone(), delay_sec, inherits_delay: delay.is_none() })
+            log.record(binding, body, delay)
+        }
+    }
+
+    fn send_bytes(binding: str, items: [QueueBatchItem], delay: Option<QueueDelay>) fails { QueueError } {
+        let _ = validate_queue_batch(items)?
+        std.sync.Shared.with_mutex(state) { mut log =>
+            for item in items {
+                let effective = if item.delay.is_some() { item.delay } else { delay }
+                log.record(binding, item.body, effective)
+            }
         }
     }
 }
