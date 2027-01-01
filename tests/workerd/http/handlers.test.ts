@@ -590,6 +590,50 @@ describe('Images through Blood on workerd', () => {
     expect(await invalid.text()).toMatch(/^Images error \d+$/)
   })
 
+  it('returns the requested canvas and format from the local Images binding', async () => {
+    await env.KV.put('logo', gif)
+    const response = await call('/images/watermark', { method: 'POST', body: gif })
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toBe('image/png')
+    const inspected = await call('/images/info', { method: 'POST', body: response.body })
+    expect(await inspected.json()).toMatchObject({ format: 'image/png', width: 16, height: 16 })
+  })
+
+  it('places the transformed KV watermark between the base resize and final rotation', async () => {
+    await env.KV.put('logo', 'watermark')
+    const output = vi.fn<(options: unknown) => Promise<unknown>>().mockResolvedValue({
+      contentType: () => 'image/png',
+      image: () => new Response(Uint8Array.of(0, 128, 255)).body,
+    })
+    const rotate = vi.fn<(step: unknown) => unknown>(() => ({ output }))
+    const draw = vi.fn<(layer: unknown, options: unknown) => unknown>(() => ({ transform: rotate }))
+    const resize = vi.fn<(step: unknown) => unknown>(() => ({ draw }))
+    const layer = {}
+    const scale = vi.fn<(step: unknown) => unknown>(() => layer)
+    const input = vi
+      .fn<(stream: ReadableStream<Uint8Array>) => unknown>()
+      .mockReturnValueOnce({ transform: resize })
+      .mockReturnValueOnce({ transform: scale })
+    const response = await worker.fetch(
+      new Request('https://app/images/watermark', { method: 'POST', body: 'photo' }),
+      { KV: env.KV, IMAGES: { input } },
+    )
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(Uint8Array.of(0, 128, 255))
+    expect(input).toHaveBeenCalledTimes(2)
+    expect(await new Response(input.mock.calls[0]?.[0]).text()).toBe('photo')
+    expect(await new Response(input.mock.calls[1]?.[0]).text()).toBe('watermark')
+    expect(resize).toHaveBeenCalledExactlyOnceWith({ width: 16, fit: 'contain' })
+    expect(scale).toHaveBeenCalledExactlyOnceWith({ width: 4 })
+    expect(draw).toHaveBeenCalledExactlyOnceWith(layer, {
+      right: 1,
+      bottom: 0,
+      opacity: 0.75,
+      composite: 'over',
+    })
+    expect(rotate).toHaveBeenCalledExactlyOnceWith({ rotate: 90 })
+    expect(output).toHaveBeenCalledExactlyOnceWith({ format: 'image/png' })
+  })
+
   it('pipes a resized WebP back to the metadata endpoint', async () => {
     const resized = await call('/images/resize?width=16', { method: 'POST', body: gif })
     expect(resized.status).toBe(200)

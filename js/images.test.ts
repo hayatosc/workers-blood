@@ -79,6 +79,125 @@ describe('Images binding', () => {
   })
 })
 
+describe('composed images', () => {
+  it('moves each source once and chains draw handles across layers', async () => {
+    const stream = new Response(Uint8Array.of(200, 0, 1)).body
+    const output = vi.fn<() => Promise<unknown>>().mockResolvedValue({
+      contentType: () => 'image/avif',
+      image: () => stream,
+    })
+    const last = vi.fn<(layer: unknown, options: unknown) => unknown>(() => ({ output }))
+    const first = vi.fn<(layer: unknown, options: unknown) => unknown>(() => ({ draw: last }))
+    const logo = { name: 'logo' }
+    const pattern = { name: 'pattern' }
+    const input = vi
+      .fn<(stream: ReadableStream) => unknown>()
+      .mockReturnValueOnce({ draw: first })
+      .mockReturnValueOnce(pattern)
+      .mockReturnValueOnce(logo)
+    const { call, source, ctx } = upload({ input })
+    const tile = new ReadableStream<Uint8Array>()
+    const mark = new ReadableStream<Uint8Array>()
+    const { id: a } = ctx.streams.add(tile)
+    const { id: b } = ctx.streams.add(mark)
+    const reply = await call('images.compose', {
+      transforms: [
+        { op: 'draw', stream: a, transforms: [], options: { repeat: 'both', opacity: 0 } },
+        {
+          op: 'draw',
+          stream: b,
+          transforms: [],
+          options: { left: 0, top: -1, repeat: 'y', composite: 'xor' },
+        },
+      ],
+      format: 'image/avif',
+    })
+    expect(input.mock.calls.map(([s]) => s)).toEqual([source, tile, mark])
+    expect(first).toHaveBeenCalledExactlyOnceWith(pattern, { repeat: true, opacity: 0 })
+    expect(last).toHaveBeenCalledExactlyOnceWith(logo, {
+      left: 0,
+      top: -1,
+      repeat: 'y',
+      composite: 'xor',
+    })
+    expect(reply).toEqual(
+      json({ result: { content_type: 'image/avif', body: { id: 4 } }, error: null }),
+    )
+    for (const id of [1, a, b]) expect(() => ctx.streams.take(id)).toThrow('Unknown stream')
+    expect(ctx.streams.take(4)).toBe(stream)
+  })
+
+  it.each([
+    { left: 0, right: 0 },
+    { top: 1, bottom: 2 },
+    { left: 1.5 },
+    { bottom: 2147483648 },
+    { opacity: NaN },
+    { opacity: -0.1 },
+    { opacity: 1.1 },
+    { repeat: 'xy' },
+    { composite: 'unknown' },
+  ])('rejects invalid draw options %j before calling the binding', async (options) => {
+    const input = vi.fn<() => unknown>()
+    const { call, ctx, cancel } = upload({ input })
+    const release = vi.fn<() => void>()
+    const { id } = ctx.streams.add(new ReadableStream({ cancel: release }))
+    await expect(
+      call('images.compose', {
+        transforms: [{ op: 'draw', stream: id, transforms: [], options }],
+        format: 'image/png',
+      }),
+    ).rejects.toThrow(TypeError)
+    expect(input).not.toHaveBeenCalled()
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(release).toHaveBeenCalledOnce()
+  })
+
+  it('rejects a reused source and cancels earlier layers without consuming unrelated streams', async () => {
+    const input = vi.fn<() => unknown>()
+    const { call, ctx, id, cancel } = upload({ input })
+    const release = vi.fn<() => void>()
+    const layer = ctx.streams.add(new ReadableStream({ cancel: release }))
+    const other = new ReadableStream<Uint8Array>()
+    const unused = ctx.streams.add(other)
+    await expect(
+      call('images.compose', {
+        transforms: [layer.id, id].map((stream) => ({
+          op: 'draw',
+          stream,
+          transforms: [],
+          options: {},
+        })),
+        format: 'image/png',
+      }),
+    ).rejects.toThrow('Unknown stream')
+    expect(input).not.toHaveBeenCalled()
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(release).toHaveBeenCalledOnce()
+    expect(ctx.streams.take(unused.id)).toBe(other)
+  })
+
+  it('releases all supplied streams when drawing fails and preserves the service code', async () => {
+    const draw = vi.fn<() => never>(() => {
+      throw Object.assign(new Error('draw failed'), { code: 9413 })
+    })
+    const { call, ctx, cancel } = upload({ input: () => ({ draw }) })
+    const release = vi.fn<() => Promise<void>>().mockRejectedValue(new Error('cancel failed'))
+    const transforms = Array.from({ length: 2 }, () => ({
+      op: 'draw',
+      stream: ctx.streams.add(new ReadableStream({ cancel: release })).id,
+      transforms: [],
+      options: {},
+    }))
+    expect(await call('images.compose', { transforms, format: 'image/png' })).toEqual(
+      json({ result: null, error: { code: 9413 } }),
+    )
+    expect(draw).toHaveBeenCalledOnce()
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(release).toHaveBeenCalledTimes(2)
+  })
+})
+
 describe('streamed image transforms', () => {
   const args = {
     transforms: [{ rotate: 90 }, { width: 320, fit: 'scale-down' }],

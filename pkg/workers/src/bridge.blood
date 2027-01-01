@@ -1460,6 +1460,7 @@ function imageInfo(value) {
 }
 var fits = new Set(["scale-down", "contain", "cover", "crop", "pad", "squeeze"]);
 var formats = new Set(["image/avif", "image/webp", "image/png", "image/jpeg", "image/gif"]);
+var composites = new Set(["over", "in", "atop", "out", "xor", "lighter"]);
 function imageStep(value) {
   if (!isRecord(value) || Array.isArray(value))
     throw new TypeError("Invalid image transform");
@@ -1474,6 +1475,47 @@ function imageStep(value) {
     ...rotate !== undefined && { rotate }
   };
 }
+function drawOptions(value) {
+  if (!isRecord(value) || Array.isArray(value))
+    throw new TypeError("Invalid image placement");
+  const { left, right, top, bottom, opacity, repeat, composite } = value;
+  if (left !== undefined && right !== undefined || top !== undefined && bottom !== undefined || opacity !== undefined && (typeof opacity !== "number" || !Number.isFinite(opacity) || opacity < 0 || opacity > 1) || repeat !== undefined && repeat !== "both" && repeat !== "x" && repeat !== "y" || composite !== undefined && (typeof composite !== "string" || !composites.has(composite))) {
+    throw new TypeError("Invalid image placement");
+  }
+  const offsets = {};
+  for (const [edge, pixels] of Object.entries({ left, right, top, bottom })) {
+    if (pixels === undefined)
+      continue;
+    if (typeof pixels !== "number" || !Number.isInteger(pixels) || pixels < -2147483648 || pixels > 2147483647)
+      throw new TypeError("Invalid image offset");
+    offsets[edge] = pixels;
+  }
+  return {
+    ...offsets,
+    ...opacity !== undefined && { opacity },
+    ...repeat !== undefined && { repeat: repeat === "both" ? true : repeat },
+    ...composite !== undefined && { composite }
+  };
+}
+function composition(steps, ctx, overlays) {
+  if (!Array.isArray(steps))
+    throw new TypeError("Invalid image operations");
+  return steps.map((step) => {
+    if (!isRecord(step))
+      throw new TypeError("Invalid image operation");
+    if (step.op === "transform")
+      return { step: imageStep(step.step) };
+    if (step.op !== "draw" || !positiveU32(step.stream) || !Array.isArray(step.transforms))
+      throw new TypeError("Invalid image overlay");
+    const source = ctx.streams.take(step.stream);
+    overlays.push(source);
+    return {
+      source,
+      transforms: step.transforms.map(imageStep),
+      options: drawOptions(step.options)
+    };
+  });
+}
 function outputOptions(args) {
   const { format, quality, anim } = args;
   if (typeof format !== "string" || !formats.has(format) || quality !== undefined && (!positiveInteger(quality) || quality > 100) || anim !== undefined && typeof anim !== "boolean") {
@@ -1485,15 +1527,23 @@ function outputOptions(args) {
     ...anim !== undefined && { anim }
   };
 }
-async function transformImage(images, source, args, ctx) {
+async function transformImage(images, source, args, ctx, commands) {
   if (typeof images.input !== "function" || !Array.isArray(args.transforms)) {
     throw new TypeError("Invalid Images input");
   }
-  const steps = args.transforms.map(imageStep);
+  const steps = commands ?? args.transforms.map((step) => ({ step: imageStep(step) }));
   const options = outputOptions(args);
   let pipeline = images.input(source);
-  for (const step of steps)
-    pipeline = pipeline.transform(step);
+  for (const command of steps) {
+    if (command.step)
+      pipeline = pipeline.transform(command.step);
+    else {
+      let overlay = images.input(command.source);
+      for (const step of command.transforms)
+        overlay = overlay.transform(step);
+      pipeline = pipeline.draw(overlay, command.options);
+    }
+  }
   const result = await pipeline.output(options);
   const contentType = result.contentType();
   const stream = result.image();
@@ -1506,17 +1556,19 @@ async function transformImage(images, source, args, ctx) {
   return { content_type: contentType, body: ctx.streams.add(stream) };
 }
 async function runImagesCall(op, args, ctx) {
-  if (op !== "images.info" && op !== "images.transform")
+  if (op !== "images.info" && op !== "images.transform" && op !== "images.compose")
     throw new TypeError(`Unknown Images operation: ${op}`);
   if (!positiveU32(args.stream))
     throw new TypeError("Invalid image stream");
   const source = ctx.streams.take(args.stream);
+  const overlays = [];
   try {
+    const commands = op === "images.compose" ? composition(args.transforms, ctx, overlays) : undefined;
     const images = binding(ctx.env, args.binding);
     if (!isImages(images))
       throw new TypeError("Invalid Images binding");
-    if (op === "images.transform") {
-      const result = await transformImage(images, source, args, ctx);
+    if (op !== "images.info") {
+      const result = await transformImage(images, source, args, ctx, commands);
       return json({ result, error: null });
     }
     if (typeof images.info !== "function")
@@ -1524,7 +1576,7 @@ async function runImagesCall(op, args, ctx) {
     const result = imageInfo(await images.info(source));
     return json({ result, error: null });
   } catch (error) {
-    await cancelUnused(source);
+    await Promise.all([cancelUnused(source), ...overlays.map(cancelUnused)]);
     if (error instanceof DOMException)
       throw error;
     if (isRecord(error) && positiveU32(error.code)) {

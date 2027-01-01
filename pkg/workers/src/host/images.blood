@@ -50,6 +50,7 @@ pub fn Images.info(images: Images, source: BodyStream) -> ImageInfo needs { Host
 pub type ImageDimension = u32 where self > 0u32
 pub type ImageRotation = u16 where self == 0u16 || self == 90u16 || self == 180u16 || self == 270u16
 pub type ImageQuality = u8 where self >= 1u8 && self <= 100u8
+pub type ImageOpacity = f64 where self >= 0.0 && self <= 1.0
 
 @derive(std.Json, Copy, Eq, Show)
 @std.Json(rename_all: "kebab-case")
@@ -79,6 +80,35 @@ pub struct ImageOutput {
     pub anim: Option<bool> = .None
 }
 
+@derive(Copy, Eq, Show)
+pub enum ImageHorizontal { Left(i32), Center, Right(i32) }
+
+@derive(Copy, Eq, Show)
+pub enum ImageVertical { Top(i32), Center, Bottom(i32) }
+
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub enum ImageRepeat { Both, X, Y }
+
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub enum ImageComposite { Over, In, Atop, Out, Xor, Lighter }
+
+pub struct ImageOverlay {
+    pub source: BodyStream
+    pub transforms: Vec<ImageTransform> = []
+    pub horizontal: ImageHorizontal = .Center
+    pub vertical: ImageVertical = .Center
+    pub opacity: Option<ImageOpacity> = .None
+    pub repeat: Option<ImageRepeat> = .None
+    pub composite: Option<ImageComposite> = .None
+}
+
+pub enum ImageOperation {
+    Transform(ImageTransform)
+    Draw(ImageOverlay)
+}
+
 @derive(std.Json, Copy, Eq, Show)
 struct ImageStep {
     @std.Json(omit_empty)
@@ -91,11 +121,36 @@ struct ImageStep {
     rotate: Option<u16>
 }
 
+@derive(std.Json, Copy)
+struct ImageDrawOptions {
+    @std.Json(omit_empty)
+    left: Option<i32>
+    @std.Json(omit_empty)
+    right: Option<i32>
+    @std.Json(omit_empty)
+    top: Option<i32>
+    @std.Json(omit_empty)
+    bottom: Option<i32>
+    @std.Json(omit_empty)
+    opacity: Option<f64>
+    @std.Json(omit_empty)
+    repeat: Option<ImageRepeat>
+    @std.Json(omit_empty)
+    composite: Option<ImageComposite>
+}
+
 @derive(std.Json)
-struct ImageTransformArgs {
+@std.Json(tag: "op", rename_all: "camelCase")
+enum ImageCommand {
+    Transform { step: ImageStep }
+    Draw { stream: u32, transforms: Vec<ImageStep>, options: ImageDrawOptions }
+}
+
+@derive(std.Json)
+struct ImageTransformArgs<T> {
     binding: str
     stream: u32
-    transforms: Vec<ImageStep>
+    transforms: Vec<T>
     format: ImageFormat
     @std.Json(omit_empty)
     quality: Option<u8>
@@ -109,28 +164,65 @@ struct ImageResult {
     body: BodyStream
 }
 
-fn image_transform_args(images: Images, source: BodyStream, transforms: [ImageTransform], output: ImageOutput) -> str {
-    let steps = Vec.with_capacity<ImageStep>(transforms.len())
-    for step in transforms {
-        steps.push(ImageStep {
-            width: match step.width { .Some(n) => .Some(n), .None => .None },
-            height: match step.height { .Some(n) => .Some(n), .None => .None },
-            fit: step.fit,
-            rotate: match step.rotate { .Some(n) => .Some(n), .None => .None },
-        })
+fn image_step(step: ImageTransform) -> ImageStep {
+    ImageStep {
+        width: match step.width { .Some(n) => .Some(n), .None => .None },
+        height: match step.height { .Some(n) => .Some(n), .None => .None },
+        fit: step.fit,
+        rotate: match step.rotate { .Some(n) => .Some(n), .None => .None },
     }
-    std.json.encode(ImageTransformArgs {
-        binding: images.binding.clone(), stream: source.id, transforms: steps,
+}
+
+fn image_steps(transforms: [ImageTransform]) -> Vec<ImageStep> {
+    let steps = Vec.with_capacity<ImageStep>(transforms.len())
+    for step in transforms { steps.push(image_step(step)) }
+    steps
+}
+
+fn image_draw_options(layer: ImageOverlay) -> ImageDrawOptions {
+    ImageDrawOptions {
+        left: match layer.horizontal { .Left(n) => .Some(n), _ => .None },
+        right: match layer.horizontal { .Right(n) => .Some(n), _ => .None },
+        top: match layer.vertical { .Top(n) => .Some(n), _ => .None },
+        bottom: match layer.vertical { .Bottom(n) => .Some(n), _ => .None },
+        opacity: match layer.opacity { .Some(n) => .Some(n), .None => .None },
+        repeat: layer.repeat, composite: layer.composite,
+    }
+}
+
+fn image_commands(operations: [ImageOperation]) -> Vec<ImageCommand> {
+    let commands = Vec.with_capacity<ImageCommand>(operations.len())
+    for op in operations {
+        match op {
+            .Transform(step) => commands.push(.Transform { step: image_step(step) }),
+            .Draw(layer) => commands.push(.Draw {
+                stream: layer.source.id, transforms: image_steps(layer.transforms), options: image_draw_options(layer),
+            }),
+        }
+    }
+    commands
+}
+
+fn image_transform_args<T: std.Json>(images: Images, source: BodyStream, move steps: Vec<T>, output: ImageOutput) -> str {
+    std.json.encode(ImageTransformArgs<T> {
+        binding: images.binding.clone(), stream: source.id, transforms: move steps,
         format: output.format, anim: output.anim,
         quality: match output.quality { .Some(n) => .Some(n), .None => .None },
     })
 }
 
-pub fn Images.transform(images: Images, source: BodyStream, transforms: [ImageTransform], output: ImageOutput) -> StreamingResponse needs { Host } fails { CallError, ImagesError } {
-    let args = image_transform_args(images, source, transforms, output)
-    let reply = call_json<ImageReply<ImageResult>>("images.transform", args, [])?
+fn image_output(op: str, args: str) -> StreamingResponse needs { Host } fails { CallError, ImagesError } {
+    let reply = call_json<ImageReply<ImageResult>>(op, args, [])?
     let result = image_result(move reply)?
     if result.body.id == 0u32 { fail .BadWire }
     let head = workers.Response.bytes(workers.status_ok(), result.content_type, [])
     StreamingResponse { head, body: .Some(result.body) }
+}
+
+pub fn Images.transform(images: Images, source: BodyStream, transforms: [ImageTransform], output: ImageOutput) -> StreamingResponse needs { Host } fails { CallError, ImagesError } {
+    image_output("images.transform", image_transform_args<ImageStep>(images, source, image_steps(transforms), output))?
+}
+
+pub fn Images.compose(images: Images, source: BodyStream, operations: [ImageOperation], output: ImageOutput) -> StreamingResponse needs { Host } fails { CallError, ImagesError } {
+    image_output("images.compose", image_transform_args<ImageCommand>(images, source, image_commands(operations), output))?
 }

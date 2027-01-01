@@ -11,6 +11,52 @@ test "Images numeric controls accept exactly the supported integer ranges" {
     }
 }
 
+test "image opacity accepts only finite values in the closed unit interval" (seed: u64) {
+    assert ImageOpacity.check(0.0).is_some() && ImageOpacity.check(1.0).is_some()
+    for invalid in [std.f64.NAN, std.f64.NEG_INFINITY, std.f64.INFINITY, -0.01, 1.01] {
+        assert ImageOpacity.check(invalid).is_none()
+    }
+    verify.property(seed: seed ^ 603u64, trials: 128) { mut t =>
+        let value = std.f64.from_bits(t.draw<u64>())
+        let accepted = std.f64.is_finite(value) && value >= 0.0 && value <= 1.0
+        ImageOpacity.check(value).is_some() == accepted
+    }
+}
+
+test "image draw options encode zero offsets, centered axes and opacity without conflating them" (seed: u64) {
+    let layer = ImageOverlay { source: BodyStream { id: 3u32 } }
+    assert std.json.encode(image_draw_options(layer)) == "{}"
+    let repeats: Vec<ImageRepeat> = [.Both, .X, .Y]
+    assert std.json.encode(repeats) == r#"["both","x","y"]"#
+    let modes: Vec<ImageComposite> = [.Over, .In, .Atop, .Out, .Xor, .Lighter]
+    assert std.json.encode(modes) == r#"["over","in","atop","out","xor","lighter"]"#
+    verify.property(seed: seed ^ 604u64, trials: 100) { mut t =>
+        let x = if t.bool() { 0i32 } else { t.draw<i32>() }
+        let y = if t.bool() { 0i32 } else { t.draw<i32>() }
+        let hx = t.pick(3)
+        let vy = t.pick(3)
+        let opacity: f64 = if t.bool() { 0.0 } else { 0.875 }
+        let overlay = ImageOverlay {
+            source: BodyStream { id: 2u32 },
+            horizontal: match hx { 0 => .Left(x), 1 => .Right(x), _ => .Center },
+            vertical: match vy { 0 => .Top(y), 1 => .Bottom(y), _ => .Center },
+            opacity: ImageOpacity.check(opacity),
+        }
+        let steps: Vec<ImageOperation> = [.Draw(overlay)]
+        let raw = image_transform_args<ImageCommand>(
+            Images { binding: "IMAGES" }, BodyStream { id: 1u32 }, image_commands(steps), ImageOutput { format: .Png },
+        )
+        let .Ok(args) = (try std.json.decode<ImageTransformArgs<ImageCommand>>(raw)) else { return false }
+        if args.transforms.len() != 1u64 { return false }
+        let .Draw { stream, options, transforms } = args.transforms[0] else { return false }
+        stream == 2u32 && transforms.is_empty() && options.opacity == .Some(opacity) &&
+            options.left == (if hx == 0 { .Some(x) } else { .None }) &&
+            options.right == (if hx == 1 { .Some(x) } else { .None }) &&
+            options.top == (if vy == 0 { .Some(y) } else { .None }) &&
+            options.bottom == (if vy == 1 { .Some(y) } else { .None })
+    }
+}
+
 test "Images sends native MIME types and ordered transformation options" (seed: u64) {
     let formats: Vec<ImageFormat> = [.Jpeg, .Png, .Webp, .Avif, .Gif]
     assert std.json.encode(formats) == "[\"image/jpeg\",\"image/png\",\"image/webp\",\"image/avif\",\"image/gif\"]"
@@ -26,8 +72,8 @@ test "Images sends native MIME types and ordered transformation options" (seed: 
         let source = BodyStream { id }
         let steps = [ImageTransform { rotate: ImageRotation.check(90u16) }, ImageTransform { width: .Some(width), fit: .Some(.ScaleDown) }]
         let output = ImageOutput { format: .Webp, quality: .Some(quality), anim: .Some(false) }
-        let raw = image_transform_args(images, source, steps, output)
-        let .Ok(args) = (try std.json.decode<ImageTransformArgs>(raw)) else { return false }
+        let raw = image_transform_args<ImageStep>(images, source, image_steps(steps), output)
+        let .Ok(args) = (try std.json.decode<ImageTransformArgs<ImageStep>>(raw)) else { return false }
         args.binding == images.binding && args.stream == id && args.format == .Webp &&
             args.quality == .Some(q) && args.anim == .Some(false) && args.transforms == [
                 ImageStep { width: .None, height: .None, fit: .None, rotate: .Some(90u16) },
