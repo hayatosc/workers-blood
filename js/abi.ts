@@ -2,12 +2,13 @@
 //
 // Magic: 0x31424B57 ("WKB1") little-endian u32.
 // Request (kind = 1): method, url, path, query, headers[], body.
-// Response (kind = 2 or 3): status (u16 LE), status text (kind 3 only), headers[], body.
+// Response (kind = 2, 3 or 4): status (u16 LE), status text (kinds 3 and 4), headers[], body.
 
 export const ABI_MAGIC = 0x31424b57
 export const ABI_KIND_REQUEST = 1
 export const ABI_KIND_RESPONSE = 2
 export const ABI_KIND_RESPONSE_TEXT = 3
+export const ABI_KIND_RESPONSE_MANUAL = 4
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
@@ -203,14 +204,18 @@ function readResponse(bytes: Uint8Array) {
     throw new Error(`ABI bad magic: 0x${magic.toString(16)}`)
   }
   const kind = r.readU8()
-  if (kind !== ABI_KIND_RESPONSE && kind !== ABI_KIND_RESPONSE_TEXT) {
+  if (
+    kind !== ABI_KIND_RESPONSE &&
+    kind !== ABI_KIND_RESPONSE_TEXT &&
+    kind !== ABI_KIND_RESPONSE_MANUAL
+  ) {
     throw new Error(`ABI bad kind: ${kind}`)
   }
   const status = r.readU16()
   if (status < 100 || status > 599) {
     throw new Error(`ABI invalid HTTP status: ${status}`)
   }
-  const statusText = kind === ABI_KIND_RESPONSE_TEXT ? r.readStr() : undefined
+  const statusText = kind === ABI_KIND_RESPONSE ? undefined : r.readStr()
   const headers = readHeaders(r)
   const body = r.readBytes()
   if (r.pos !== bytes.byteLength) {
@@ -218,7 +223,13 @@ function readResponse(bytes: Uint8Array) {
   }
   // Status codes 204, 205, and 304 must not carry a body per the Fetch specification.
   const nullBody = status === 204 || status === 205 || status === 304
-  return { body: nullBody ? null : body, init: { status, statusText, headers } }
+  const init = {
+    status,
+    statusText,
+    headers,
+    ...(kind === ABI_KIND_RESPONSE_MANUAL && { encodeBody: 'manual' as const }),
+  }
+  return { body: nullBody ? null : body, init }
 }
 
 export function decodeResponse(

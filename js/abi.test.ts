@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   ABI_KIND_REQUEST,
   ABI_KIND_RESPONSE,
+  ABI_KIND_RESPONSE_MANUAL,
   ABI_KIND_RESPONSE_TEXT,
   ABI_MAGIC,
   WireReader,
@@ -13,6 +14,7 @@ import {
   decodeResponse,
   encodeRequest,
   encodeResponse,
+  startResponse,
 } from './abi.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -33,12 +35,12 @@ function buildResponseBytes(
 ): Uint8Array {
   const enc = new TextEncoder()
   const parts: Uint8Array[] = []
-  const header = new Uint8Array(11)
+  const header = new Uint8Array(kind === ABI_KIND_RESPONSE_MANUAL ? 15 : 11)
   const hv = new DataView(header.buffer)
   hv.setUint32(0, magic, true)
   hv.setUint8(4, kind)
   hv.setUint16(5, status, true)
-  hv.setUint32(7, headers.length, true)
+  hv.setUint32(header.byteLength - 4, headers.length, true)
   parts.push(header)
 
   for (const [k, v] of headers) {
@@ -169,6 +171,7 @@ describe('WKB1 ABI contract', () => {
     expect(ABI_KIND_REQUEST).toBe(parseBloodConst(src, 'ABI_KIND_REQUEST'))
     expect(ABI_KIND_RESPONSE).toBe(parseBloodConst(src, 'ABI_KIND_RESPONSE'))
     expect(ABI_KIND_RESPONSE_TEXT).toBe(parseBloodConst(src, 'ABI_KIND_RESPONSE_TEXT'))
+    expect(ABI_KIND_RESPONSE_MANUAL).toBe(parseBloodConst(src, 'ABI_KIND_RESPONSE_MANUAL'))
   })
 
   it('encodes Request fields in little-endian WKB1 layout', async () => {
@@ -274,6 +277,53 @@ describe('WKB1 ABI contract', () => {
     expect(await encodeResponse(created(''))).toEqual(legacy)
     expect(await encodeResponse(created('Added'), undefined, '')).toEqual(legacy)
     expect(decodeResponse(legacy).statusText).toBe('')
+  })
+
+  it('passes manual body encoding to buffered, streamed, HEAD and chunked Workers responses only on request', async () => {
+    const headers: Array<[string, string]> = [['content-encoding', 'gzip']]
+    const bytes = Uint8Array.of(31, 139, 8, 0)
+    const head = buildResponseBytes(200, headers, undefined, ABI_MAGIC, ABI_KIND_RESPONSE_MANUAL)
+    const manual = buildResponseBytes(200, headers, bytes, ABI_MAGIC, ABI_KIND_RESPONSE_MANUAL)
+    const text = await encodeResponse(created('Already encoded'))
+    const modes: ResponseInit['encodeBody'][] = []
+    class ObservedResponse extends Response {
+      constructor(body?: BodyInit | null, init?: ResponseInit) {
+        super(body, init)
+        modes.push(init?.encodeBody)
+      }
+    }
+    vi.stubGlobal('Response', ObservedResponse)
+    try {
+      expect(decodeResponse(buildResponseBytes(200, headers)).body).not.toBeNull()
+      expect(decodeResponse(text).statusText).toBe('Already encoded')
+      text[4] = ABI_KIND_RESPONSE_MANUAL
+      expect(decodeResponse(text).statusText).toBe('Already encoded')
+      const buffered = decodeResponse(manual)
+      expect(buffered.headers.get('content-encoding')).toBe('gzip')
+      expect(await buffered.arrayBuffer()).toEqual(bytes.buffer)
+      const stream = new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(bytes)
+          c.close()
+        },
+      })
+      expect(await decodeResponse(head, stream).arrayBuffer()).toEqual(bytes.buffer)
+      expect(decodeResponse(manual, undefined, true).body).toBeNull()
+      const { response, writer } = startResponse(head)
+      await writer.close()
+      expect(await response.text()).toBe('')
+      expect(modes).toEqual([
+        undefined,
+        undefined,
+        'manual',
+        'manual',
+        'manual',
+        'manual',
+        'manual',
+      ])
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('rejects bad magic, bad kind, invalid status, truncated frames, and trailing bytes', () => {

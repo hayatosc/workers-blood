@@ -347,11 +347,15 @@ pub fn Request.query_params_decoded(req: Request, key: str) -> Vec<str> fails { 
     }
 }
 
+@derive(Copy, Eq, Show)
+pub enum BodyEncoding { Automatic, Manual }
+
 pub struct Response {
     pub status: StatusCode
     pub headers: Headers
     pub body: Vec<u8>
     pub status_text: str = ""
+    pub encode_body: BodyEncoding = .Automatic
 }
 
 pub fn Response.new(status: StatusCode, headers: Headers, move body: Vec<u8>) -> Response {

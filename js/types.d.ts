@@ -19,6 +19,10 @@ interface Response {
   readonly webSocket?: WebSocket | null
 }
 
+interface ResponseInit {
+  encodeBody?: 'automatic' | 'manual'
+}
+
 declare namespace WebAssembly {
   // Standardized JSPI APIs supported in Cloudflare workerd and Node 24+.
   interface Suspending {

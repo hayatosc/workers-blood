@@ -113,6 +113,7 @@ test "WKB1 cache boundaries match both standalone frames and their predicted byt
         }
         let resp = Response {
             status: 200u16, status_text: if t.bool() { t.utf8(40) } else { "" },
+            encode_body: if t.bool() { .Manual } else { .Automatic },
             headers: draw_abi_headers(mut t), body: t.bytes(256),
         }
         let (split, bytes) = encode_cache_put(req, resp)
@@ -148,6 +149,32 @@ test "abi request round-trips under property testing" (seed: u64) {
     }
 }
 
+test "WKB1 reserves manual encoding for kind four and rejects every unknown response kind" {
+    let frame: Vec<u8> = [0x57, 0x4b, 0x42, 0x31, 0, 200, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let response = Response.new(status_ok(), Headers.new(), [])
+    frame[4] = 2u8
+    assert std.bytes.eq(encode_response(response).view_of(), frame.view_of()[0..15])
+    response.encode_body = .Manual
+    frame[4] = 4u8
+    assert encode_response(response) == frame
+    for byte in 0u64..256u64 {
+        let kind = byte.to_u8()
+        frame[4] = kind
+        let length = if kind == 2u8 { 15u64 } else { 19u64 }
+        match (try decode_response(frame.view_of()[0..length])) {
+            .Ok(decoded) => {
+                assert kind == 2u8 || kind == 3u8 || kind == 4u8
+                assert (decoded.encode_body == .Manual) == (kind == 4u8)
+                assert decoded.status == 200u16 && decoded.body.is_empty() && decoded.status_text.is_empty()
+            },
+            .Err(err) => {
+                assert kind != 2u8 && kind != 3u8 && kind != 4u8
+                assert err == .BadKind { got: kind }
+            },
+        }
+    }
+}
+
 test "abi response round-trips under property testing" (seed: u64) {
     verify.property(seed: seed ^ 202u64, trials: 120) { mut t =>
         let raw_status = t.uint_span(100, 599).to_u16()
@@ -160,14 +187,16 @@ test "abi response round-trips under property testing" (seed: u64) {
         let resp = Response.new(status, headers, body.clone())
         let text = if t.bool() { t.ascii(40) } else { "" }
         resp.status_text = text.clone()
+        let manual = t.bool()
+        if manual { resp.encode_body = .Manual }
         let encoded = encode_response(resp)
-        let kind = if text.is_empty() { ABI_KIND_RESPONSE } else { ABI_KIND_RESPONSE_TEXT }
+        let kind = if manual { ABI_KIND_RESPONSE_MANUAL } else if text.is_empty() { ABI_KIND_RESPONSE } else { ABI_KIND_RESPONSE_TEXT }
         if encoded[4] != kind { return false }
         let cut = t.pick(encoded.len())
         if (try decode_response(encoded.view_of()[0..cut])).is_ok() { return false }
         let .Ok(decoded) = (try decode_response(encoded.view_of())) else { return false }
         decoded.status == status && decoded.status_text == text && decoded.body == body
-            && decoded.headers.entries() == headers.entries()
+            && decoded.headers.entries() == headers.entries() && decoded.encode_body == resp.encode_body
     }
 }
 
@@ -197,6 +226,7 @@ test "WKB1 body boundaries report exact length, payload and trailing offsets" (s
     } else {
         let response = Response.new(status_ok(), headers, body.clone())
         response.status_text = t.utf8(32)
+        if t.bool() { response.encode_body = .Manual }
         encode_response(response)
     }
     let start = frame.len() - body.len()

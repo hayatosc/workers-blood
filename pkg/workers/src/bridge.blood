@@ -10,6 +10,7 @@ var ABI_MAGIC = 826428247;
 var ABI_KIND_REQUEST = 1;
 var ABI_KIND_RESPONSE = 2;
 var ABI_KIND_RESPONSE_TEXT = 3;
+var ABI_KIND_RESPONSE_MANUAL = 4;
 var encoder = new TextEncoder;
 var decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 function decodeWireText(bytes) {
@@ -187,21 +188,27 @@ function readResponse(bytes) {
     throw new Error(`ABI bad magic: 0x${magic.toString(16)}`);
   }
   const kind = r.readU8();
-  if (kind !== ABI_KIND_RESPONSE && kind !== ABI_KIND_RESPONSE_TEXT) {
+  if (kind !== ABI_KIND_RESPONSE && kind !== ABI_KIND_RESPONSE_TEXT && kind !== ABI_KIND_RESPONSE_MANUAL) {
     throw new Error(`ABI bad kind: ${kind}`);
   }
   const status = r.readU16();
   if (status < 100 || status > 599) {
     throw new Error(`ABI invalid HTTP status: ${status}`);
   }
-  const statusText = kind === ABI_KIND_RESPONSE_TEXT ? r.readStr() : undefined;
+  const statusText = kind === ABI_KIND_RESPONSE ? undefined : r.readStr();
   const headers = readHeaders(r);
   const body = r.readBytes();
   if (r.pos !== bytes.byteLength) {
     throw new Error(`ABI trailing bytes: ${bytes.byteLength - r.pos}`);
   }
   const nullBody = status === 204 || status === 205 || status === 304;
-  return { body: nullBody ? null : body, init: { status, statusText, headers } };
+  const init = {
+    status,
+    statusText,
+    headers,
+    ...kind === ABI_KIND_RESPONSE_MANUAL && { encodeBody: "manual" }
+  };
+  return { body: nullBody ? null : body, init };
 }
 function decodeResponse(bytes, stream, headOnly = false) {
   const { body, init } = readResponse(bytes);
