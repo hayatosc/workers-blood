@@ -533,6 +533,21 @@ fn shared_asset(req: workers.Request) -> workers.host.StreamingResponse needs { 
 }
 
 fn stream(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host, workers.Env } fails { workers.host.CallError } {
+    if req.path == "/tee" {
+        let .Some(body) = workers.host.request_body()? else { return buffered(workers.Response.bad_request("missing stream")) }
+        let (client, copy) = body.tee()?
+        if req.query_param("skip").is_some() {
+            copy.cancel()?
+        } else {
+            workers.host.wait_until_json<Option<workers.host.BodyStream>>(.Some(copy)) catch { err => {
+                let _ = try copy.cancel()
+                let _ = try client.cancel()
+                fail err
+            } }
+        }
+        let head = workers.Response.bytes(workers.status_ok(), "application/octet-stream", [])
+        return .{ head, body: .Some(client) }
+    }
     if req.path == "/dispatch" {
         let tenant = req.query_param_unique("tenant") catch {
             std.Malformed { .. } => return buffered(workers.Response.bad_request("invalid tenant")),
@@ -783,7 +798,7 @@ fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs {
         workers.host.upgrade_websocket<u64>(move token, 0u64, protocol)
         return
     }
-    if req.path == "/stream" || req.path == "/upload" || req.path == "/dispatch" {
+    if req.path == "/stream" || req.path == "/upload" || req.path == "/dispatch" || req.path == "/tee" {
         let response = stream(req) catch { e => {
             workers.host.finish_fetch(move token, workers.Response.internal_error("upstream error: $e"))
             return

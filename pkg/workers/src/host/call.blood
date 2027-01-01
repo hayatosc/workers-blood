@@ -152,6 +152,25 @@ fn transformed_stream(source: BodyStream, output: BodyStream) -> BodyStream fail
     output
 }
 
+@derive(std.Json, Copy, Eq, Show)
+struct StreamBranches {
+    first: BodyStream
+    second: BodyStream
+}
+
+@budget(max_heap_allocs: 0)
+fn stream_branches(source: BodyStream, outputs: StreamBranches) -> StreamBranches fails { CallError }
+    ensures { pair => source.id > 0u32 && pair.first.id > source.id && pair.second.id > pair.first.id } {
+    if source.id == 0u32 || outputs.first.id <= source.id || outputs.second.id <= outputs.first.id { fail .BadWire }
+    outputs
+}
+
+pub fn BodyStream.tee(stream: BodyStream) -> (BodyStream, BodyStream) needs { Host } fails { CallError } {
+    let result = call_json<StreamBranches>("stream.tee", std.json.encode(stream), [])?
+    let pair = stream_branches(stream, result)?
+    (pair.first, pair.second)
+}
+
 fn stream_codec(op: str, stream: BodyStream, format: CompressionFormat) -> BodyStream needs { Host } fails { CallError } {
     let args = StreamCodecArgs { id: stream.id, format }
     let output = call_json<BodyStream>(op, std.json.encode(args), [])?

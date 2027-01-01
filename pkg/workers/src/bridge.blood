@@ -409,6 +409,42 @@ async function cancelUnused(stream) {
       return;
     });
 }
+function readerStream(reader, teeBranch = false) {
+  let cancelled = false;
+  return new ReadableStream({
+    async pull(controller) {
+      try {
+        const chunk = await reader.read();
+        if (cancelled)
+          return;
+        if (chunk.done) {
+          reader.releaseLock();
+          controller.close();
+        } else
+          controller.enqueue(chunk.value);
+      } catch (error) {
+        if (cancelled)
+          return;
+        reader.releaseLock();
+        throw error;
+      }
+    },
+    async cancel(reason) {
+      cancelled = true;
+      try {
+        const pending = reader.cancel(reason);
+        if (teeBranch)
+          pending.catch(() => {
+            return;
+          });
+        else
+          await pending;
+      } finally {
+        reader.releaseLock();
+      }
+    }
+  }, { highWaterMark: 0 });
+}
 
 class Streams {
   sources = new Map;
@@ -450,37 +486,19 @@ class Streams {
     this.sources.delete(id);
     if (source.ended)
       return new ReadableStream({ start: (c) => c.close() });
-    const reader = source.reader;
-    if (!reader)
-      return source.stream;
-    return new ReadableStream({
-      async pull(controller) {
-        try {
-          const chunk = await reader.read();
-          if (chunk.done) {
-            reader.releaseLock();
-            controller.close();
-          } else
-            controller.enqueue(chunk.value);
-        } catch (error) {
-          reader.releaseLock();
-          throw error;
-        }
-      },
-      async cancel(reason) {
-        try {
-          await reader.cancel(reason);
-        } finally {
-          reader.releaseLock();
-        }
-      }
-    }, { highWaterMark: 0 });
+    return source.reader ? readerStream(source.reader) : source.stream;
   }
   async run(op, id, format) {
     if (typeof id !== "number")
       throw new TypeError("Invalid stream id");
     const source = this.get(id);
     switch (op) {
+      case "stream.tee": {
+        const [left, right] = this.take(id).tee();
+        const first = this.add(readerStream(left.getReader(), true), source.signal);
+        const second = this.add(readerStream(right.getReader(), true), source.signal);
+        return json({ first, second });
+      }
       case "stream.compress":
       case "stream.decompress": {
         const input = this.take(id);

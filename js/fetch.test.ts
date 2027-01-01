@@ -853,6 +853,83 @@ describe('outbound WebSocket clients', () => {
 })
 
 describe('invocation resources', () => {
+  it('tees only the unread suffix, preserves producer signals and transfers both outputs once', async () => {
+    const streams = new Streams()
+    const { signal } = new AbortController()
+    const original = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(Uint8Array.of(1))
+        controller.enqueue(Uint8Array.of(2, 3))
+        controller.enqueue(Uint8Array.of(4))
+        controller.close()
+      },
+    })
+    const { id } = streams.add(original, signal)
+    expect(await streams.run('stream.read', id)).toEqual(Uint8Array.of(1))
+    expect(await streams.run('stream.tee', id)).toEqual(
+      json({ first: { id: 2 }, second: { id: 3 } }),
+    )
+    expect(() => streams.take(id)).toThrow('Unknown stream')
+    expect(streams.signal(2)).toBe(signal)
+    expect(streams.signal(3)).toBe(signal)
+    const outputs = await Promise.all(
+      [2, 3].map(async (n) => new Uint8Array(await new Response(streams.take(n)).arrayBuffer())),
+    )
+    expect(outputs).toEqual([Uint8Array.of(2, 3, 4), Uint8Array.of(2, 3, 4)])
+    expect(original.locked).toBe(false)
+    expect(() => streams.take(2)).toThrow('Unknown stream')
+    expect(() => streams.take(3)).toThrow('Unknown stream')
+  })
+
+  it('tees an ended input into two empty streams', async () => {
+    const streams = new Streams()
+    const { id } = streams.add(
+      new ReadableStream({
+        start(controller) {
+          controller.close()
+        },
+      }),
+    )
+    expect(await streams.run('stream.read', id)).toEqual(empty)
+    await streams.run('stream.tee', id)
+    expect(await streams.run('stream.read', 2)).toEqual(empty)
+    expect(await streams.run('stream.read', 3)).toEqual(empty)
+  })
+
+  it('cancels a tee branch without waiting for its peer to read', async () => {
+    const streams = new Streams()
+    const cancel = vi.fn<() => void>()
+    const { id } = streams.add(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(Uint8Array.of(1, 2, 3))
+        },
+        cancel,
+      }),
+    )
+    await streams.run('stream.tee', id)
+    await streams.run('stream.cancel', 2)
+    expect(cancel).not.toHaveBeenCalled()
+    expect(await streams.run('stream.read', 3)).toEqual(Uint8Array.of(1, 2, 3))
+    await streams.run('stream.cancel', 3)
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
+  it('propagates source errors through both tee branches', async () => {
+    const streams = new Streams()
+    const error = new Error('producer failed')
+    const { id } = streams.add(
+      new ReadableStream({
+        pull() {
+          throw error
+        },
+      }),
+    )
+    await streams.run('stream.tee', id)
+    await Promise.all([2, 3].map((n) => expect(streams.run('stream.read', n)).rejects.toBe(error)))
+    expect(() => streams.take(2)).toThrow('Unknown stream')
+    expect(() => streams.take(3)).toThrow('Unknown stream')
+  })
   it('reads the current secret without caching, JSON quoting or saving a JS handle', async () => {
     const get = vi
       .fn<() => Promise<string>>()

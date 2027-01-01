@@ -1578,6 +1578,33 @@ test "manual fetch preserves target, redirect, stream and response encoding inde
     }
 }
 
+test "a stream tee requires two distinct fresh handles in allocation order" {
+    for input in 0u32..8u32 {
+        for first in 0u32..8u32 {
+            for second in 0u32..8u32 {
+                let pair = StreamBranches { first: .{ id: first }, second: .{ id: second } }
+                let checked = try stream_branches(BodyStream { id: input }, pair)
+                if input > 0u32 && first > input && second > first { assert checked == .Ok(pair) }
+                else { assert checked == .Err(.BadWire) }
+            }
+        }
+    }
+}
+
+test "stream branches round trip through JSON throughout the handle range" (seed: u64) {
+    verify.property(seed: seed ^ 796u64, trials: 128) { mut t =>
+        let input = t.uint_span(1u64, 4294967293u64)
+        let first = t.uint_span(input + 1u64, 4294967294u64)
+        let second = t.uint_span(first + 1u64, 4294967295u64)
+        let source = BodyStream { id: input.to_u32() }
+        let pair = StreamBranches { first: .{ id: first.to_u32() }, second: .{ id: second.to_u32() } }
+        let .Ok(decoded) = (try std.json.decode<StreamBranches>(std.json.encode(pair))) else { return false }
+        if (try stream_branches(source, decoded)) != .Ok(pair) { return false }
+        let aliased = StreamBranches { first: decoded.first, second: decoded.first }
+        (try stream_branches(source, aliased)) == .Err(.BadWire)
+    }
+}
+
 test "stream compression formats and fresh handles survive the host boundary" (seed: u64) {
     verify.property(seed: seed ^ 975u64, trials: 120) { mut t =>
         let source = BodyStream { id: t.uint_span(1u64, 4294967295u64).to_u32() }

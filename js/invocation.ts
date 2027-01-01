@@ -112,6 +112,39 @@ interface Source {
   ended?: boolean
 }
 
+function readerStream(reader: ReadableStreamDefaultReader<Uint8Array>, teeBranch = false) {
+  let cancelled = false
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        try {
+          const chunk = await reader.read()
+          if (cancelled) return
+          if (chunk.done) {
+            reader.releaseLock()
+            controller.close()
+          } else controller.enqueue(chunk.value)
+        } catch (error) {
+          if (cancelled) return
+          reader.releaseLock()
+          throw error
+        }
+      },
+      async cancel(reason: unknown) {
+        cancelled = true
+        try {
+          const pending = reader.cancel(reason)
+          if (teeBranch) void pending.catch(() => undefined)
+          else await pending
+        } finally {
+          reader.releaseLock()
+        }
+      },
+    },
+    { highWaterMark: 0 },
+  )
+}
+
 export class Streams {
   private sources = new Map<number, Source>()
   private nextId = 1
@@ -154,38 +187,19 @@ export class Streams {
     const source = this.get(id)
     this.sources.delete(id)
     if (source.ended) return new ReadableStream<Uint8Array>({ start: (c) => c.close() })
-    const reader = source.reader
-    if (!reader) return source.stream
-    return new ReadableStream<Uint8Array>(
-      {
-        async pull(controller) {
-          try {
-            const chunk = await reader.read()
-            if (chunk.done) {
-              reader.releaseLock()
-              controller.close()
-            } else controller.enqueue(chunk.value)
-          } catch (error) {
-            reader.releaseLock()
-            throw error
-          }
-        },
-        async cancel(reason: unknown) {
-          try {
-            await reader.cancel(reason)
-          } finally {
-            reader.releaseLock()
-          }
-        },
-      },
-      { highWaterMark: 0 },
-    )
+    return source.reader ? readerStream(source.reader) : source.stream
   }
 
   async run(op: string, id: unknown, format?: unknown): Promise<Uint8Array> {
     if (typeof id !== 'number') throw new TypeError('Invalid stream id')
     const source = this.get(id)
     switch (op) {
+      case 'stream.tee': {
+        const [left, right] = this.take(id).tee()
+        const first = this.add(readerStream(left.getReader(), true), source.signal)
+        const second = this.add(readerStream(right.getReader(), true), source.signal)
+        return json({ first, second })
+      }
       case 'stream.compress':
       case 'stream.decompress': {
         const input = this.take(id)

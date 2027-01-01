@@ -345,6 +345,37 @@ describe('HTMLRewriter streams on workerd', () => {
   })
 })
 
+describe('request body tee', () => {
+  it('forwards bytes to the response and a background KV task in the same invocation', async () => {
+    const ctx = createExecutionContext()
+    const bytes = Uint8Array.from({ length: 65536 }, (_, i) => i % 253)
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes.slice(0, 1))
+        controller.enqueue(bytes.slice(1, 4097))
+        controller.enqueue(bytes.slice(4097))
+        controller.close()
+      },
+    })
+    const response = await worker.fetch(
+      new Request('https://app/tee', { method: 'POST', body }),
+      env,
+      ctx,
+    )
+    expect(response.status).toBe(200)
+    const [result] = await Promise.all([response.arrayBuffer(), waitOnExecutionContext(ctx)])
+    expect(new Uint8Array(result)).toEqual(bytes)
+    expect(await env.KV.get('last-task', 'arrayBuffer')).toEqual(bytes.buffer)
+  })
+
+  it('can cancel one branch before sending the other to the client', async () => {
+    const bytes = Uint8Array.from({ length: 128 * 1024 + 1 }, (_, i) => i % 239)
+    const response = await call('/tee?skip=1', { method: 'POST', body: bytes })
+    expect(response.status).toBe(200)
+    expect(await response.arrayBuffer()).toEqual(bytes.buffer)
+  })
+})
+
 describe('bounded form submission', () => {
   it('forwards repeated fields and files to a service as a new multipart request', async () => {
     const body = new FormData()
