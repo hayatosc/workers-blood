@@ -567,6 +567,72 @@ test "WorkflowBatchResult preserves instance handles and per-entry errors" {
     assert batch.errors[0].index == 1u32 && batch.errors[0].code == 10415u32 && batch.errors[0].id.is_none()
 }
 
+fn workflow_batch(failed: [bool]) -> WorkflowBatchResult {
+    let batch = WorkflowBatchResult { created: [], errors: [] }
+    for i in 0u64..failed.len() {
+        if failed[i] {
+            batch.errors.push(WorkflowBatchError {
+                index: i.to_u32(), id: .Some("job-$i"), code: 10405u32, message: "exists",
+            })
+        } else {
+            batch.created.push(WorkflowInstance { id: "job-$i", handle: i.to_u32() + 1u32 })
+        }
+    }
+    batch.errors.reverse()
+    batch
+}
+
+fn ordered_batch(failed: Vec<bool>, reverse: bool) -> bool {
+    let batch = workflow_batch(failed.view_of())
+    if reverse { batch.created.reverse() }
+    let .Ok(entries) = (try batch.into_results()) else { return false }
+    if entries.len() != failed.len() { return false }
+    for i in 0u64..entries.len() {
+        match entries[i] {
+            .Ok(instance) => {
+                if failed[i] || instance.id != "job-$i" || instance.handle != i.to_u32() + 1u32 { return false }
+            }
+            .Err(error) => {
+                if !failed[i] || error.index != i.to_u32() || error.id != .Some("job-$i") { return false }
+            }
+        }
+    }
+    true
+}
+
+fn draw_workflow_batch(mut t: std.Tape) -> Vec<bool> {
+    let failed: Vec<bool> = []
+    for _ in 0u64..t.uint_span(1u64, WORKFLOW_MAX_BATCH) { failed.push(t.bool()) }
+    failed
+}
+
+test "Workflow batches recover input order from created handles and unsorted errors" (seed: u64) {
+    verify.property(seed: seed ^ 974u64, trials: 64) { mut t =>
+        ordered_batch(draw_workflow_batch(mut t), false)
+    }
+}
+
+test "Workflow batches cover every outcome of eight jobs and detect reordered handles" {
+    for mask in 0u64..256u64 {
+        let failed: Vec<bool> = []
+        for index in 0u64..8u64 { failed.push((mask & (1u64 << index)) != 0u64) }
+        assert ordered_batch(failed, false)
+    }
+    let result = verify.check_compare<Vec<bool>, bool>(
+        .{ name: "workflow_handle_order", seed: 974, trials: 64 },
+        draw_workflow_batch, { failed => ordered_batch(failed, true) }, { _ => true },
+    )
+    verify.breaks("workflow_handle_order", result, kind: .Some(.DiffDiverge)).assert_caught()
+}
+
+test "Workflow batches refuse duplicate or out-of-range error indices" {
+    for invalid in [1u32, 2u32, std.u32.MAX] {
+        let batch = workflow_batch([true, true])
+        batch.errors[1].index = invalid
+        assert (try batch.into_results()) is .Err(.BadWire)
+    }
+}
+
 test "all Workflow batch sizes encode one copy of the parameters with generated IDs" {
     assert WorkflowBatchSize.check(0u64).is_none()
     assert WorkflowBatchSize.check(101u64).is_none()

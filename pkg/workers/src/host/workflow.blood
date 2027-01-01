@@ -446,6 +446,34 @@ pub struct WorkflowBatchResult {
     pub errors: Vec<WorkflowBatchError>
 }
 
+@budget(max_heap_allocs: 2)
+pub fn WorkflowBatchResult.into_results(move batch: WorkflowBatchResult) -> Vec<Result<WorkflowInstance, WorkflowBatchError>> fails { CallError } {
+    let .Some(count) = WorkflowBatchSize.check(batch.created.len() + batch.errors.len()) else { fail .BadWire }
+    order_workflows(move batch, count)?
+}
+
+fn order_workflows(move batch: WorkflowBatchResult, count: WorkflowBatchSize) -> Vec<Result<WorkflowInstance, WorkflowBatchError>> fails { CallError }
+    ensures { out => out.len() == count } {
+    let errors: Vec<Option<WorkflowBatchError>> = Vec.filled(count, .None)
+    for error in move batch.errors {
+        let index = error.index.to_u64()
+        if index >= count || errors[index].is_some() { fail .BadWire }
+        errors[index] = .Some(error)
+    }
+    batch.created.reverse()
+    let out: Vec<Result<WorkflowInstance, WorkflowBatchError>> = Vec.with_capacity(count)
+    for entry in move errors {
+        match move entry {
+            .Some(error) => out.push(.Err(error)),
+            .None => {
+                let .Some(instance) = batch.created.try_pop() else { fail .BadWire }
+                out.push(.Ok(instance))
+            }
+        }
+    }
+    out
+}
+
 pub fn Workflow.create<T: std.Json>(workflow: Workflow, options: WorkflowCreate<T>) -> WorkflowInstance needs { Host } fails { CallError } {
     validate_retention(options.retention)?
     call_json<WorkflowInstance>("workflow.create", std.json.encode(workflow), encode_host_json(options))?

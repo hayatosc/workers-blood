@@ -104,7 +104,12 @@ fn workflow(req: workers.Request) -> workers.Response needs { workers.host.Host 
     if req.method == .Post && action == "many" {
         let batch = flow.create_many(2u64, move params, retention)?
         let ids: Vec<str> = []
-        for instance in move batch.created { ids.push(move instance.id) }
+        for result in move batch.into_results()? {
+            match move result {
+                .Ok(instance) => ids.push(move instance.id),
+                .Err(error) => return workers.Response.json(422u16, error),
+            }
+        }
         return workers.Response.json(200u16, ids)
     }
     if req.method == .Post && action == "batch" {

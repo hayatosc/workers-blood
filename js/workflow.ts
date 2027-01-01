@@ -295,9 +295,20 @@ export async function runWorkflowCall(
     )
       throw new TypeError('Invalid workflow batch result')
     const errors = result.errors.map((error: unknown) => batchError(error, count))
-    if (new Set(errors.map((error) => error.index)).size !== errors.length)
-      throw new TypeError('Duplicate workflow batch error index')
-    const created = result.created.map((item: unknown) => checkedInstance(item))
+    const failed = new Set<number>()
+    for (const error of errors) {
+      if (failed.has(error.index)) throw new TypeError('Duplicate workflow batch error index')
+      failed.add(error.index)
+      const expected = request.instances?.[error.index].id
+      if (expected !== undefined && error.id !== undefined && expected !== error.id)
+        throw new TypeError('Unexpected workflow batch error ID')
+    }
+    const successful = request.instances?.filter((_, index) => !failed.has(index))
+    const created = result.created.map((item: unknown, index) =>
+      checkedInstance(item, successful?.[index].id),
+    )
+    if (new Set(created.map((item) => item.id)).size !== created.length)
+      throw new TypeError('Duplicate created workflow ID')
     return json({ created: created.map((item) => saveInstance(ctx, item)), errors })
   }
 

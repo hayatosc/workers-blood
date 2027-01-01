@@ -414,6 +414,30 @@ describe('runWorkflowCall', () => {
     await expect(run('createBatch', binding, json(instances))).rejects.toThrow('batch result')
   })
 
+  it('matches created IDs to the successful positions even when errors arrive out of order', async () => {
+    const { instance, flow, run } = setup()
+    const request = json([{ id: 'first' }, { id: 'task_1' }, { id: 'third' }, { id: 'last' }])
+    const last = { ...instance, id: 'last' }
+    const errors = [
+      { index: 2, id: 'third', code: 10405, message: 'exists' },
+      { index: 0, id: 'first', code: 10405, message: 'exists' },
+    ]
+    flow.createBatch.mockResolvedValueOnce({ created: [last, instance], errors })
+    await expect(run('createBatch', binding, request)).rejects.toThrow(
+      'Unexpected workflow instance ID',
+    )
+    flow.createBatch.mockResolvedValueOnce({ created: [instance, last], errors })
+    expect(await run('createBatch', binding, request)).toEqual(
+      json({
+        created: [
+          { id: 'task_1', handle: 1 },
+          { id: 'last', handle: 2 },
+        ],
+        errors,
+      }),
+    )
+  })
+
   it('registers no handles for an invalid instance, mismatched ID or malformed batch', async () => {
     const { instance, flow, run } = setup()
     await expect(run('get', binding, text('other'))).rejects.toThrow(
@@ -425,6 +449,17 @@ describe('runWorkflowCall', () => {
     const request = json([{}, {}])
     flow.createBatch.mockResolvedValueOnce({ created: [instance, { id: 'another' }], errors: [] })
     await expect(run('createBatch', binding, request)).rejects.toThrow('Invalid workflow instance')
+    flow.createBatch.mockResolvedValueOnce({ created: [instance, instance], errors: [] })
+    await expect(run('createBatch', binding, request)).rejects.toThrow(
+      'Duplicate created workflow ID',
+    )
+    flow.createBatch.mockResolvedValueOnce({
+      created: [instance],
+      errors: [{ index: 0, id: 'other', code: 10405, message: 'exists' }],
+    })
+    await expect(run('createBatch', binding, json([{ id: 'first' }, {}]))).rejects.toThrow(
+      'Unexpected workflow batch error ID',
+    )
     await expect(run('pause', { handle: 1 })).rejects.toThrow('Unknown value')
     expect(instance.pause).not.toHaveBeenCalled()
     expect(await run('get', binding, text('task_1'))).toEqual(json({ id: 'task_1', handle: 1 }))
