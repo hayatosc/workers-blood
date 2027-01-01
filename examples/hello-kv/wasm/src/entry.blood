@@ -12,9 +12,10 @@ struct Answer {
 
 fn inference(path: str, input: Prompt) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError } {
     let ai = workers.host.Ai { binding: "TEST_AI" }
-    if path == "/ai" {
+    if path == "/ai" || path == "/ai/raw" {
         let gateway = workers.host.AiGatewayOptions { id: "test", skip_cache: .Some(false), cache_ttl: .Some(60u32) }
         let options = workers.host.AiRunOptions { gateway: .Some(gateway) }
+        if path == "/ai/raw" { return ai.run_raw<Prompt>("test/text", input, options)? }
         let answer = ai.run<Prompt, Answer>("test/text", input, options)?
         return workers.host.StreamingResponse { head: workers.Response.ok_text(answer.response), body: .None }
     }
@@ -40,7 +41,7 @@ fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs {
         result.finish(move token)
         return
     }
-    if req.method == .Post && (req.path == "/ai" || req.path == "/ai/stream" || req.path == "/ai/binary") {
+    if req.method == .Post && (req.path == "/ai" || req.path == "/ai/stream" || req.path == "/ai/binary" || req.path == "/ai/raw") {
         let input = req.json<Prompt>() catch { std.Malformed { .. } | std.json.Bad { .. } => {
             workers.host.finish_fetch(move token, workers.Response.bad_request("invalid prompt"))
             return

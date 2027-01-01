@@ -191,6 +191,66 @@ describe('Workers AI with a local binding on workerd', () => {
     expect(run).toHaveBeenCalledWith('test/image', { prompt })
   })
 
+  it('forwards a raw 429, a bodyless 204 and a large binary response without repeating inference', async () => {
+    const data = Uint8Array.from({ length: 1024 * 1024 + 3 }, (_, i) => i * 37 + 13)
+    const run = vi
+      .fn<() => Promise<Response>>()
+      .mockResolvedValueOnce(
+        new Response('slow down', {
+          status: 429,
+          statusText: 'Limit',
+          headers: { 'retry-after': '45', 'cf-aig-log-id': 'job' },
+        }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response(data))
+    const invoke = () => worker.fetch(request('/ai/raw'), { TEST_AI: { run } })
+    const limited = await invoke()
+    expect(limited.status).toBe(429)
+    expect(limited.statusText).toBe('Limit')
+    expect(limited.headers.get('retry-after')).toBe('45')
+    expect(limited.headers.get('cf-aig-log-id')).toBe('job')
+    expect(await limited.text()).toBe('slow down')
+    const empty = await invoke()
+    expect(empty.status).toBe(204)
+    expect(empty.body).toBeNull()
+    expect(await (await invoke()).arrayBuffer()).toStrictEqual(data.buffer)
+    expect(run).toHaveBeenCalledTimes(3)
+    expect(run).toHaveBeenCalledWith(
+      'test/text',
+      { prompt },
+      {
+        returnRawResponse: true,
+        gateway: { id: 'test', skipCache: false, cacheTtl: 60 },
+      },
+    )
+  })
+
+  it('keeps raw log IDs and bodies paired across overlapping requests to one binding', async () => {
+    const prompts = ['a', 'b', 'c', 'd', 'e', 'f']
+    const allStarted = Promise.withResolvers<void>()
+    let started = 0
+    const ai = {
+      aiGatewayLogId: 'shared',
+      async run(_model: string, input: { prompt: string }) {
+        if (++started === prompts.length) allStarted.resolve()
+        await allStarted.promise
+        return new Response(input.prompt, { headers: { 'cf-aig-log-id': 'id-' + input.prompt } })
+      },
+    }
+    await Promise.all(
+      prompts.map(async (text) => {
+        const req = new Request('https://example.com/ai/raw', {
+          method: 'POST',
+          body: JSON.stringify({ prompt: text }),
+        })
+        const response = await worker.fetch(req, { TEST_AI: ai })
+        expect(response.headers.get('cf-aig-log-id')).toBe('id-' + text)
+        expect(await response.text()).toBe(text)
+      }),
+    )
+  })
+
   it('distinguishes missing bindings, failed inference, and malformed typed output', async () => {
     const missing = await worker.fetch(request(), {})
     expect(missing.status).toBe(500)
