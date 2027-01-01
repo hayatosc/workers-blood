@@ -682,7 +682,7 @@ describe('HTMLRewriter streams on workerd', () => {
       { selector: 'u', action: { op: 'remove' } },
       { selector: 's', action: { op: 'replaceText', text: '🍵' } },
     ]
-    expect(await rewriteHtml(id, json(rules), ctx)).toEqual(json({ id: 2 }))
+    expect(rewriteHtml(id, json(rules), ctx)).toEqual(json({ id: 2 }))
     expect(() => ctx.streams.take(id)).toThrow('Unknown stream')
     expect(ctx.streams.signal(2)).toBe(signal)
     expect(await new Response(ctx.streams.take(2)).text()).toBe(
@@ -696,7 +696,7 @@ describe('HTMLRewriter streams on workerd', () => {
     const source = new ReadableStream<Uint8Array>({ start: started.resolve })
     const { id } = ctx.streams.add(source)
     const rules = [{ selector: 'p', action: { op: 'replaceText', text: 'tea' } }]
-    expect(await rewriteHtml(id, json(rules), ctx)).toEqual(json({ id: 2 }))
+    expect(rewriteHtml(id, json(rules), ctx)).toEqual(json({ id: 2 }))
     const controller = await started.promise
     controller.enqueue(new TextEncoder().encode('<p>one</p>'))
     const first = await ctx.streams.run('stream.read', 2)
@@ -719,10 +719,10 @@ describe('HTMLRewriter streams on workerd', () => {
     })
     const { id } = ctx.streams.add(source)
     expect(await ctx.streams.run('stream.read', id)).toEqual(Uint8Array.of(2))
-    expect(await rewriteHtml(id, json([]), ctx)).toEqual(json({ id: 2 }))
+    expect(rewriteHtml(id, json([]), ctx)).toEqual(json({ id: 2 }))
     expect(await ctx.streams.run('stream.read', 2)).toEqual(bytes)
     expect(await ctx.streams.run('stream.read', 2)).toHaveLength(0)
-    await expect(rewriteHtml(id, json([]), ctx)).rejects.toThrow('Unknown stream')
+    expect(() => rewriteHtml(id, json([]), ctx)).toThrow('Unknown stream')
   })
 
   it.each([
@@ -733,12 +733,12 @@ describe('HTMLRewriter streams on workerd', () => {
     { selector: '*', action: { op: 'removeAttribute', name: 'a\uFFFF' } },
     { selector: '*', action: { op: 'replaceText' } },
     { selector: '*', action: { op: 'unknown' } },
-  ])('cancels once before parsing when rule %# is rejected', async (invalid) => {
+  ])('cancels once before parsing when rule %# is rejected', (invalid) => {
     const cancel = vi.fn<() => void>()
     const ctx = new Invocation({})
     const { id } = ctx.streams.add(new ReadableStream<Uint8Array>({ cancel }))
     const rules = [{ selector: 'i', action: { op: 'remove' } }, invalid]
-    await expect(rewriteHtml(id, json(rules), ctx)).rejects.toThrow(/Invalid HTML|selector/i)
+    expect(() => rewriteHtml(id, json(rules), ctx)).toThrow(/Invalid HTML|selector/i)
     expect(cancel).toHaveBeenCalledOnce()
     expect(() => ctx.streams.take(id)).toThrow('Unknown stream')
     expect(() => ctx.streams.take(2)).toThrow('Unknown stream')
@@ -2762,20 +2762,27 @@ describe('Worker host calls on workerd', () => {
     ['GET', 206, 'Accept'],
     ['GET', 200, 'Origin, *'],
   ] as const)('cancels a rejected cache stream for %s %i Vary %s', async (method, status, vary) => {
-    const cancel = vi.fn<() => void>()
+    const cleanup = Promise.withResolvers<void>()
+    const cancel = vi.fn<() => Promise<void>>(() => cleanup.promise)
     const upstream = new ReadableStream<Uint8Array>({ cancel })
-    const response = await worker.fetch(
-      new Request('https://example.com/stream?cache=1', { method }),
-      {
-        SERVICE: { fetch: () => new Response(upstream, { status, headers: { vary } }) },
-      },
-    )
-    expect(response.status).toBe(500)
-    expect(cancel).toHaveBeenCalledOnce()
+    try {
+      const response = await worker.fetch(
+        new Request('https://example.com/stream?cache=1', { method }),
+        {
+          SERVICE: { fetch: () => new Response(upstream, { status, headers: { vary } }) },
+        },
+      )
+      expect(response.status).toBe(500)
+      expect(cancel).toHaveBeenCalledOnce()
+      expect(upstream.locked).toBe(false)
+    } finally {
+      cleanup.resolve()
+    }
   })
 
   it('cancels the upstream body if the cache rejects the write before reading', async () => {
-    const cancel = vi.fn<() => void>()
+    const cleanup = Promise.withResolvers<void>()
+    const cancel = vi.fn<() => Promise<void>>(() => cleanup.promise)
     const upstream = new ReadableStream<Uint8Array>({ cancel })
     const put = vi.fn<Cache['put']>().mockRejectedValue(new Error('cache unavailable'))
     vi.stubGlobal('caches', { default: { put } })
@@ -2786,7 +2793,9 @@ describe('Worker host calls on workerd', () => {
       expect(response.status).toBe(500)
       expect(put).toHaveBeenCalledOnce()
       expect(cancel).toHaveBeenCalledOnce()
+      expect(upstream.locked).toBe(false)
     } finally {
+      cleanup.resolve()
       vi.unstubAllGlobals()
     }
   })

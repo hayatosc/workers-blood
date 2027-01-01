@@ -88,7 +88,8 @@ describe('multipart fetch', () => {
   it('cancels a pending read and every unstarted file when the receiver stops', async () => {
     const ctx = new Invocation({})
     const pulled = Promise.withResolvers<void>()
-    const cancel = vi.fn<() => void>()
+    const cleanup = Promise.withResolvers<void>()
+    const cancel = vi.fn<() => Promise<void>>(() => cleanup.promise)
     const release = vi.fn<() => void>()
     const first = new ReadableStream<Uint8Array>(
       {
@@ -112,8 +113,11 @@ describe('multipart fetch', () => {
       await pulled.promise
       expect(first.locked).toBe(true)
       expect(next.locked).toBe(false)
-      await reader.cancel()
+      const canceled = reader.cancel()
       expect(await pending).toEqual({ done: true, value: undefined })
+      expect(first.locked).toBe(false)
+      cleanup.resolve()
+      await canceled
       reader.releaseLock()
       return new Response(null)
     })
@@ -514,6 +518,26 @@ describe('request form data', () => {
     expect(pull).toHaveBeenCalledTimes(2)
     expect(stream.locked).toBe(false)
     expect(() => ctx.streams.take(id)).toThrow('Unknown stream')
+  })
+
+  it('returns an overflow without waiting for an unconsumed sibling', async () => {
+    const ctx = new Invocation({})
+    const cancel = vi.fn<() => void>()
+    const [form, sibling] = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(Uint8Array.of(1, 2, 3))
+      },
+      cancel,
+    }).tee()
+    const { id } = ctx.streams.add(form)
+    try {
+      expect(await submit(ctx, id, 2)).toEqual(json({ kind: 'tooLarge', size: 3 }))
+      expect(form.locked).toBe(false)
+      expect(cancel).not.toHaveBeenCalled()
+    } finally {
+      await sibling.cancel()
+    }
+    expect(cancel).toHaveBeenCalledOnce()
   })
 
   it('propagates a source failure separately from malformed form data', async () => {
@@ -1767,6 +1791,31 @@ describe('invocation resources', () => {
     await owner?.cancel()
     owner?.releaseLock()
     expect(cancel).toHaveBeenCalledOnce()
+  })
+
+  it('returns a failed upload while its unconsumed sibling stays readable', async () => {
+    const error = new Error('destination failed')
+    const ctx = new Invocation({})
+    const [upload, sibling] = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(Uint8Array.of(65))
+      },
+    }).tee()
+    const { id: stream } = ctx.streams.add(upload)
+    expect(await ctx.streams.run('stream.read', stream)).toEqual(Uint8Array.of(65))
+    const { id: target } = ctx.save({ fetch: () => Promise.reject(error) })
+    const req = await encodeRequest(new Request('https://app/upload', { method: 'POST' }))
+    const reader = sibling.getReader()
+    try {
+      await expect(
+        runFetchCall('fetch.stream', { target, stream, redirect: 'manual' }, req, ctx),
+      ).rejects.toBe(error)
+      expect(upload.locked).toBe(false)
+      expect(await reader.read()).toEqual({ done: false, value: Uint8Array.of(65) })
+    } finally {
+      await reader.cancel()
+      reader.releaseLock()
+    }
   })
 
   it('cancels transferred uploads when the destination rejects before reading', async () => {

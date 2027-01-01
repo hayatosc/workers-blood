@@ -846,7 +846,7 @@ describe('R2Bucket host calls', () => {
 
   it('cancels unused upload streams on failed conditions, invalid options and storage errors', async () => {
     const { bucket, ctx } = fixture()
-    const cancel = vi.fn<() => void>()
+    const cancel = vi.fn<() => Promise<void>>(() => new Promise<void>(() => {}))
     const put = (only_if: unknown) => {
       const { id: stream } = ctx.streams.add(new ReadableStream<Uint8Array>({ cancel }))
       const args = {

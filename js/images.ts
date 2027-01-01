@@ -192,7 +192,7 @@ async function transformImage(
   if (!(stream instanceof ReadableStream) || stream.locked)
     throw new TypeError('Invalid image output stream')
   if (!isImageType(contentType)) {
-    await cancelUnused(stream)
+    void cancelUnused(stream)
     throw new TypeError('Invalid image content type')
   }
   return { content_type: contentType, body: ctx.streams.add(stream) }
@@ -221,7 +221,8 @@ export async function runImagesCall(
     const result = imageInfo(await images.info(source))
     return json({ result, error: null })
   } catch (error) {
-    await Promise.all([cancelUnused(source), ...overlays.map(cancelUnused)])
+    void cancelUnused(source)
+    for (const overlay of overlays) void cancelUnused(overlay)
     if (error instanceof DOMException) throw error
     if (isRecord(error) && positiveU32(error.code)) {
       return json({ result: null, error: { code: error.code } })
@@ -294,7 +295,7 @@ export async function transformMedia(args: Record<string, unknown>, ctx: Invocat
     if (!(response instanceof Response)) throw new TypeError('Invalid Media response')
     return await ctx.streams.encodeResponse(response)
   } catch (error) {
-    await cancelUnused(source)
+    void cancelUnused(source)
     if (error instanceof DOMException) throw error
     if (isRecord(error) && Number.isSafeInteger(error.code) && typeof error.message === 'string')
       return json({ code: error.code, message: error.message })

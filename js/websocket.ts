@@ -242,7 +242,7 @@ export class WebSocketClients {
       if (!(response instanceof Response)) throw new TypeError('Invalid WebSocket response')
       const socket = response.webSocket
       if (!socket || response.status !== 101) {
-        await cancelUnused(response.body)
+        void cancelUnused(response.body)
         throw new Error('WebSocket upgrade rejected')
       }
       const connection = new ClientConnection(socket)

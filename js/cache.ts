@@ -52,7 +52,7 @@ export async function runCacheCall(
           try {
             await cache.put(request, copy)
           } catch (error) {
-            await cancelUnused(copy.body)
+            void cancelUnused(copy.body)
             throw error
           }
         })
@@ -62,7 +62,8 @@ export async function runCacheCall(
       await cache.put(request, response)
       return json(true)
     } catch (error) {
-      await Promise.all([cancelUnused(input), cancelUnused(client)])
+      void cancelUnused(input)
+      void cancelUnused(client)
       throw error
     }
   }

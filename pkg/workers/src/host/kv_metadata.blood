@@ -41,7 +41,7 @@ pub fn kv_get_reader_with_metadata<T: std.Json>(binding: str, key: workers.KvKey
     let reply = kv_call<Option<KvStreamReply>>(binding, "kv.stream_metadata", std.json.encode(args), [])?
     let .Some(hit) = reply else { return .None }
     let reader = decode_kv_reader<T>(hit) catch { std.json.Bad { .. } => {
-        hit.value.cancel() catch { _ => fail .HostFailure { code: -4 } }
+        hit.value.discard() ?? ()
         fail .HostFailure { code: -4 }
     } }
     .Some(reader)
@@ -83,7 +83,7 @@ pub fn kv_put_json_with_metadata<V: std.Json, M: std.Json>(binding: str, key: wo
 
 pub fn kv_put_reader_with_metadata<T: std.Json>(binding: str, key: workers.KvKey, stream: BodyStream, metadata: T, opts: workers.KvPutOptions = workers.KvPutOptions {}) needs { Host } fails { workers.KvError, KvMetadataTooLarge } {
     let encoded = kv_encode_metadata<T>(metadata) catch { err => {
-        stream.cancel() catch { _ => fail err }
+        stream.discard() ?? ()
         fail err
     } }
     kv_write_reader(binding, key, stream, opts, .Some(encoded))?

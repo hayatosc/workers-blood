@@ -155,12 +155,13 @@ export function readerStream(
           throw error
         }
       },
-      async cancel(reason: unknown) {
+      cancel(reason: unknown) {
         cancelled = true
         try {
           const cancellation = reader.cancel(reason)
-          if (teeBranch) void cancellation.catch(() => undefined)
-          else await cancellation
+          if (!teeBranch) return cancellation
+          void cancellation.catch(() => undefined)
+          return undefined
         } finally {
           reader.releaseLock()
         }
@@ -210,7 +211,7 @@ export class Streams {
       return await encodeResponse(response, id, response.statusText, encoding)
     } catch (error) {
       if (id) this.sources.delete(id)
-      await cancelUnused(body)
+      void cancelUnused(body)
       throw error
     }
   }
@@ -311,7 +312,7 @@ export class Streams {
           const bytes: ReadableStream<ArrayBuffer | ArrayBufferView> = input
           return json(this.add(bytes.pipeThrough(codec), source.signal))
         } catch (error) {
-          await cancelUnused(input)
+          void cancelUnused(input)
           throw error
         }
       }

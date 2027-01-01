@@ -89,16 +89,12 @@ export async function htmlAttribute(args: Record<string, unknown>, ctx: Invocati
     await transform(source, rewriter).pipeTo(new WritableStream<Uint8Array>())
     return json(value)
   } catch (error) {
-    await cancelUnused(source)
+    void cancelUnused(source)
     throw error
   }
 }
 
-export async function rewriteHtml(
-  stream: unknown,
-  body: Uint8Array,
-  ctx: Invocation,
-): Promise<Uint8Array> {
+export function rewriteHtml(stream: unknown, body: Uint8Array, ctx: Invocation): Uint8Array {
   const id = htmlStreamId(stream)
   const signal = ctx.streams.signal(id)
   const source = ctx.streams.takeForTransform(id)
@@ -120,7 +116,7 @@ export async function rewriteHtml(
     const output = transform(source, rewriter)
     return json(ctx.streams.add(output, signal))
   } catch (error) {
-    await cancelUnused(source)
+    void cancelUnused(source)
     throw error
   }
 }

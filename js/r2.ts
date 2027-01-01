@@ -398,7 +398,7 @@ export async function runR2(
           w.writeStr(part.etag)
           return w.finish()
         } catch (error) {
-          if (value instanceof ReadableStream) await cancelUnused(value)
+          if (value instanceof ReadableStream) void cancelUnused(value)
           throw error
         }
       }
@@ -757,7 +757,7 @@ async function putObject(
     stored = true
     return result
   } finally {
-    if (!stored && value instanceof ReadableStream) await cancelUnused(value)
+    if (!stored && value instanceof ReadableStream) void cancelUnused(value)
   }
 }
 
@@ -869,7 +869,7 @@ export async function runR2Call(
         stream = ctx.streams.add(obj.body)
         return json({ metadata, body: stream, ...(options && { range: actual }) })
       } finally {
-        if (!stream) await cancelUnused(obj.body)
+        if (!stream) void cancelUnused(obj.body)
       }
     }
     case 'r2.delete':

@@ -168,13 +168,10 @@ function multipartBody(parts: FormPart[], files: Map<number, ReadableStream<Uint
     const current = reader
     const pending = Array.from(files.values(), cancelUnused)
     files.clear()
-    if (current)
-      pending.push(
-        current
-          .cancel(reason)
-          .catch(() => undefined)
-          .finally(() => current.releaseLock()),
-      )
+    if (current) {
+      pending.push(current.cancel(reason).catch(() => undefined))
+      current.releaseLock()
+    }
     await Promise.all(pending)
   }
   return new ReadableStream<Uint8Array>(
@@ -309,7 +306,7 @@ async function readFormStream(ctx: Invocation, args: Record<string, unknown>) {
     if (size > limit) return json({ kind: 'tooLarge', size })
     return json(form && { kind: 'parsed', form: formEntries(ctx, form) })
   } finally {
-    await reader.cancel().catch(() => undefined)
+    void reader.cancel().catch(() => undefined)
     reader.releaseLock()
   }
 }
@@ -492,12 +489,7 @@ export async function runFetchCall(
           )
         })
       } catch (error) {
-        const cleanup = cancelUnused(response ? response.body : input)
-        if (
-          !cancellation.client?.aborted &&
-          !(error instanceof DOMException && error.name === 'TimeoutError')
-        )
-          await cleanup
+        void cancelUnused(response ? response.body : input)
         throw error
       }
     }

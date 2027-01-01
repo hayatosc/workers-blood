@@ -30,11 +30,11 @@ fn stream_part_request(key: workers.R2Key, upload_id: str, part_number: u16, str
 pub fn r2_upload_part_stream(binding: str, key: workers.R2Key, upload_id: str, part_number: u16, body: BodyStream) -> workers.R2UploadedPart needs { Host } fails { workers.R2Error }
     ensures { part => part.part_number == part_number } {
     let req = stream_part_request(key, upload_id, part_number, body.id) catch { err => {
-        body.cancel() catch { _ => fail err }
+        body.discard() ?? ()
         fail err
     } }
     let reply = r2_rpc(binding, req) catch { err => {
-        if err is .BindingNotFound { .. } { body.cancel() catch { _ => fail err } }
+        if err is .BindingNotFound { .. } { body.discard() ?? () }
         fail err
     } }
     uploaded_part(move reply, part_number)?

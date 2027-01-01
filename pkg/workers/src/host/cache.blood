@@ -25,7 +25,7 @@ fn decode_cache_match(result: Vec<u8>) -> workers.Response fails { workers.Cache
 fn cache_packet(name: Option<str>, req: workers.Request, head: workers.Response, source: Option<BodyStream>) -> (str, Vec<u8>) needs { Host } fails { workers.CacheError } {
     workers.validate_cache_put(req, head) catch { err => {
         if source is .Some(stream) {
-            stream.cancel() catch { _ => fail err }
+            stream.discard() ?? ()
         }
         fail err
     } }

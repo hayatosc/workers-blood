@@ -152,7 +152,7 @@ export async function runKvCall(
     try {
       encoded = JSON.stringify(plainJson(metadata))
     } catch (error) {
-      await cancelUnused(value)
+      void cancelUnused(value)
       throw error
     }
     return json({ value: ctx.streams.add(value), metadata_json: encoded })

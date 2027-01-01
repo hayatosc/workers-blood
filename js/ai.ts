@@ -201,7 +201,7 @@ async function runSearchItems(
     !Number.isSafeInteger(size) ||
     size < 0
   ) {
-    await cancelUnused(stream)
+    void cancelUnused(stream)
     throw new TypeError('Invalid AI Search document metadata')
   }
   return json({ filename, mime_type: contentType, size, body: ctx.streams.add(stream) })
@@ -262,7 +262,7 @@ async function uploadSearchItem(args: Record<string, unknown>, body: Uint8Array,
       : await items[method](name, content)
     return encodePlainJson(result)
   } finally {
-    await cancelUnused(source)
+    void cancelUnused(source)
   }
 }
 
@@ -283,13 +283,9 @@ function modelFilter([key, value]: [string, unknown]) {
   }
 }
 
-async function registerAiStream(
-  stream: ReadableStream<Uint8Array>,
-  expected: boolean,
-  ctx: Invocation,
-) {
+function registerAiStream(stream: ReadableStream<Uint8Array>, expected: boolean, ctx: Invocation) {
   if (expected && !stream.locked) return json(ctx.streams.add(stream))
-  await cancelUnused(stream)
+  void cancelUnused(stream)
   throw new TypeError('Unexpected AI stream')
 }
 
@@ -501,7 +497,7 @@ export async function runAiCall(
   }
   if (result instanceof Response) {
     if (op === 'ai.raw') return ctx.streams.encodeResponse(result)
-    await cancelUnused(result.body)
+    void cancelUnused(result.body)
     throw new TypeError('Invalid AI result')
   }
   if (op !== 'ai.run') throw new TypeError('Invalid AI result')

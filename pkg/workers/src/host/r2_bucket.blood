@@ -256,7 +256,7 @@ pub fn R2Bucket.put_if(bucket: R2Bucket, key: workers.R2Key, body: Vec<u8>, cond
 
 fn R2Bucket.stream_args(bucket: R2Bucket, key: workers.R2Key, body: BodyStream, options: R2BucketPutOptions, move only_if: Option<R2Conditional> = .None) -> R2PutArgs needs { Host } fails { CallError } {
     let args = bucket.put_args(key, options, move only_if) catch { err => {
-        body.cancel() catch { _ => fail err }
+        body.discard() ?? ()
         fail err
     } }
     args.stream = .Some(body.id)

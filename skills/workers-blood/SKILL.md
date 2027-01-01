@@ -146,7 +146,7 @@ For [bulk reads](https://developers.cloudflare.com/kv/api/read-key-value-pairs/)
 
 All bulk reads preserve input order, duplicates and misses. An empty batch still validates the cache TTL. A batch of more than 100 keys raises `workers.host.KvTooManyKeys`. Cloudflare limits the response to 25 MB. The bridge and memory layer return `KvError.ValueTooLarge` if the sum of returned UTF-8 values exceeds 25 MiB, counting repeated keys. Binding failures still surface as `KvError.HostFailure`.
 
-Both KV reader writes buffer up to 25 MiB before calling `put`. They cancel the input when local validation rejects the expiration or metadata. A failed cancellation preserves the original error.
+Both KV reader writes buffer up to 25 MiB before calling `put`. Invalid expiration or metadata discards the input and returns the validation error immediately.
 
 Use `kv_get_reader_with_metadata<T>` to read a binary value and its metadata in one call. A miss returns `.None`. On a hit, consume, forward or cancel the stream in `entry.value`, even if the optional `entry.metadata` is absent. A metadata schema mismatch cancels the stream and fails the call.
 

@@ -94,7 +94,7 @@ fn kv_put_bytes(binding: str, key: workers.KvKey, value: Vec<u8>, opts: workers.
 
 fn kv_write_reader(binding: str, key: workers.KvKey, stream: BodyStream, opts: workers.KvPutOptions, metadata_json: Option<str>) needs { Host } fails { workers.KvError } {
     let args = kv_put_args(binding, key, opts, metadata_json) catch { err => {
-        stream.cancel() catch { _ => fail err }
+        stream.discard() ?? ()
         fail err
     } }
     kv_ack("kv.put", args, kv_read_all(stream)?)?
