@@ -44,6 +44,5 @@ jobs:
           template_dir="$RUNNER_TEMP/worker-blood-template"
           cp -R _templates/cloudflare/worker-blood "$template_dir"
           cd "$template_dir"
-          mise trust
-          mise bootstrap
+          bun run setup
           bun run build

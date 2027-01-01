@@ -70,12 +70,11 @@ The [SDK guide](skills/workers-blood/SKILL.md) covers the host-boundary rules. F
 ```sh
 bunx degit hayatosc/workers-blood/_templates/cloudflare/worker-blood my-app
 cd my-app
-mise trust
-mise bootstrap
-mise run start
+bun run setup
+bun start
 ```
 
-The [worker-blood template](_templates/cloudflare/worker-blood) keeps the Worker in `main.blood`. `mise run start` and `mise run deploy` compile `build/app.wasm` and write `build/worker.mjs` before starting `cf`. Edit the Worker name in `cloudflare.config.ts` before deploying.
+The [worker-blood template](_templates/cloudflare/worker-blood) keeps the Worker in `main.blood`. `bun start` and `bun run deploy` compile `build/app.wasm` and write `build/worker.mjs` before starting `cf`. Edit the Worker name in `cloudflare.config.ts` before deploying.
 
 ## Install the SDK
 

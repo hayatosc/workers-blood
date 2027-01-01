@@ -68,4 +68,4 @@ arbitre
 hk check --all
 ```
 
-`hk check --all` is the canonical final gate for implementation changes. Build examples before Vitest when a test loads compiled Wasm. For documentation-only changes, review links and commands instead of re-running unrelated runtime tests. After changing `_templates/cloudflare/worker-blood`, copy it outside this repository, run `mise bootstrap` and verify `mise run build`; run `mise run start` when entrypoint or Cloudflare configuration changes.
+`hk check --all` is the canonical final gate for implementation changes. Build examples before Vitest when a test loads compiled Wasm. For documentation-only changes, review links and commands instead of re-running unrelated runtime tests. After changing `_templates/cloudflare/worker-blood`, copy it outside this repository, run `bun run setup` and verify `bun run build`; run `bun start` when entrypoint or Cloudflare configuration changes.
