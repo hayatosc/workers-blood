@@ -29,14 +29,14 @@ pub fn wb_handle_fetch(bytes: [u8]) {
 }
 ```
 
-In the [Wasm entry package](examples/hello-kv/wasm/package.blood), declare `ffi: Ffi { symbols: ["wb_*"], common: Link { ld_flags: ["--allow-undefined"] } }`. Build with Blood and `wasm-ld`.
+Declare `ffi: Ffi { symbols: ["wb_*"], common: Link { ld_flags: ["--allow-undefined"] } }` only in the [Wasm entry package](examples/hello-kv/wasm/package.blood). Build with Blood and `wasm-ld`.
 
 ```sh
 mkdir -p dist
 blood build hello.wb_handle_fetch --target wasm32-unknown-unknown --emit cdylib -o dist/app.wasm
 ```
 
-From a Blood build tool with filesystem access, write the JavaScript entry next to the Wasm module.
+From a separate native Blood package with `workers` and `.Fs`, write the JavaScript entry next to the Wasm module.
 
 ```blood
 std.sys.write_text("dist/worker.mjs", workers.worker_js("./app.wasm"))?
