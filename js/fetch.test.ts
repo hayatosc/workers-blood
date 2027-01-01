@@ -15,25 +15,48 @@ import { WebSocketClients } from './websocket.ts'
 const empty = new Uint8Array()
 
 describe('fetch cache modes', () => {
-  it('rejects unsupported cache modes without taking the upload or calling the target', async () => {
-    const ctx = new Invocation({})
-    const fetch = vi.fn<() => Promise<Response>>()
-    const { id: target } = ctx.save({ fetch })
-    const source = new ReadableStream<Uint8Array>()
-    const { id: stream } = ctx.streams.add(source)
-    const body = await encodeRequest(new Request('https://app/', { method: 'POST' }))
-    const invalid = ['default', 'force-cache', 'only-if-cached', 'reload', false, null]
-    await Promise.all(
-      invalid.map((cache) => {
-        const args = { target, stream, redirect: 'manual', cache }
-        return expect(runFetchCall('fetch.stream', args, body, ctx)).rejects.toThrow(
-          'Invalid fetch cache mode',
-        )
-      }),
-    )
-    expect(fetch).not.toHaveBeenCalled()
-    expect(ctx.streams.take(stream)).toBe(source)
-  })
+  const invalidCf = [
+    null,
+    [],
+    { cacheEverything: 'true' },
+    { cacheKey: 0 },
+    { cacheTags: ['assets', null] },
+    { cacheTtl: -1 },
+    { cacheTtl: 2.5 },
+    { cacheTtl: 0x100000000 },
+    { cacheTTL: 10 },
+    { cacheTtlByStatus: [] },
+    ...['99', '099', '600', '400-399', '200-30', '2xx'].map((key) => ({
+      cacheTtlByStatus: { [key]: 1 },
+    })),
+    ...[false, 1.5, 0x80000000, -0x80000001].map((ttl) => ({
+      cacheTtlByStatus: { 404: ttl },
+    })),
+  ]
+  const invalidModes = ['default', 'force-cache', 'only-if-cached', 'reload', false, null]
+
+  it.each([
+    ['cf', invalidCf, 'Invalid fetch properties'],
+    ['cache', invalidModes, 'Invalid fetch cache mode'],
+  ] as const)(
+    'rejects invalid %s before transferring an upload',
+    async (field, values, message) => {
+      const ctx = new Invocation({})
+      const fetch = vi.fn<() => Promise<Response>>()
+      const { id: target } = ctx.save({ fetch })
+      const source = new ReadableStream<Uint8Array>()
+      const { id: stream } = ctx.streams.add(source)
+      const body = await encodeRequest(new Request('https://app/', { method: 'POST' }))
+      await Promise.all(
+        values.map((value) => {
+          const args = { target, stream, redirect: 'manual', [field]: value }
+          return expect(runFetchCall('fetch.stream', args, body, ctx)).rejects.toThrow(message)
+        }),
+      )
+      expect(fetch).not.toHaveBeenCalled()
+      expect(ctx.streams.take(stream)).toBe(source)
+    },
+  )
 })
 
 describe('fetch timeouts', () => {

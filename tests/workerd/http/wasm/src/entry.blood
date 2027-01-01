@@ -245,6 +245,18 @@ fn note_index() -> workers.Response needs { workers.host.Host } fails { workers.
     workers.Response.json(workers.status_ok(), entries)
 }
 
+fn asset_policy() -> workers.host.FetchCfProperties fails { workers.host.CallError } {
+    let cf = workers.host.FetchCfProperties.new()
+    cf.cache_everything = .Some(true)
+    cf.cache_ttl = .Some(60u32)
+    cf.cache_key = .Some("https://assets.example/site.css")
+    cf.cache_tags = .Some(["assets", "css"])
+    cf.set_status_ttl(.Range(200u16, 299u16), 3600i32)?
+    cf.set_status_ttl(.Code(404u16), 0i32)?
+    cf.set_status_ttl(.Range(500u16, 599u16), -1i32)?
+    cf
+}
+
 fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers.Cache, workers.host.Host } fails { workers.host.CallError } {
     match req.path {
         "/service-socket" => service_socket(req)?,
@@ -379,6 +391,7 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
         "/service" => {
             let client = workers.host.FetchClient.service("SERVICE")?
             if req.query_param("cache") == .Some("no-store") { client.cache = .Some(.NoStore) }
+            if req.query_param("cache") == .Some("asset") { return client.fetch(req, .Some(asset_policy()?))? }
             if req.query_param("body") is .Some(text) {
                 return client.fetch(req.clone().with_body(std.bytes.of_str(text))) catch {
                     workers.host.CallError.Failed => workers.Response.bad_request("invalid upstream request"),
@@ -480,6 +493,7 @@ fn stream(req: workers.Request) -> workers.host.StreamingResponse needs { worker
     }
     let client = workers.host.FetchClient.service("SERVICE", .Follow)?
     if mode == .Some("no-cache") { client.cache = .Some(.NoCache) }
+    if mode == .Some("asset") { return client.stream(req, source, .Some(asset_policy()?))? }
     let upstream = client.stream(req, source)?
     if mode == .Some("1") {
         workers.host.cache_put_stream(.None, req, upstream) catch { _ => fail .Failed }

@@ -13,7 +13,7 @@ import {
 
 const encoder = new TextEncoder()
 
-function dispatchLimit(value: unknown): value is number | undefined {
+function optionalUint32(value: unknown): value is number | undefined {
   return (
     value === undefined ||
     (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 0xffffffff)
@@ -34,8 +34,8 @@ function dispatchOptions(value: unknown) {
     limits !== undefined &&
     (!isRecord(limits) ||
       Array.isArray(limits) ||
-      !dispatchLimit(limits.cpuMs) ||
-      !dispatchLimit(limits.subRequests) ||
+      !optionalUint32(limits.cpuMs) ||
+      !optionalUint32(limits.subRequests) ||
       Object.keys(limits).some((key) => key !== 'cpuMs' && key !== 'subRequests'))
   )
     throw new TypeError('Invalid dispatch limits')
@@ -73,7 +73,41 @@ function isFetcher(value: unknown): value is Pick<typeof globalThis, 'fetch'> {
   )
 }
 
-export function fetchRequestInit({ redirect, cache }: Record<string, unknown>): RequestInit {
+function statusTtls(value: unknown) {
+  if (!isRecord(value) || Array.isArray(value)) return false
+  return Object.entries(value).every(([key, ttl]) => {
+    const status = /^([1-5]\d\d)(?:-([1-5]\d\d))?$/.exec(key)
+    return (
+      status !== null &&
+      (status[2] === undefined || status[1] <= status[2]) &&
+      typeof ttl === 'number' &&
+      Number.isInteger(ttl) &&
+      ttl >= -0x80000000 &&
+      ttl <= 0x7fffffff
+    )
+  })
+}
+
+function fetchCfProperties(cf: unknown) {
+  if (!isRecord(cf) || Array.isArray(cf)) throw new TypeError('Invalid fetch properties')
+  const { cacheEverything, cacheKey, cacheTags, cacheTtl, cacheTtlByStatus } = cf
+  if (
+    (cacheEverything !== undefined && typeof cacheEverything !== 'boolean') ||
+    (cacheKey !== undefined && typeof cacheKey !== 'string') ||
+    (cacheTags !== undefined &&
+      (!Array.isArray(cacheTags) || !cacheTags.every((tag) => typeof tag === 'string'))) ||
+    !optionalUint32(cacheTtl) ||
+    (cacheTtlByStatus !== undefined && !statusTtls(cacheTtlByStatus)) ||
+    Object.keys(cf).some(
+      (key) =>
+        !['cacheEverything', 'cacheKey', 'cacheTags', 'cacheTtl', 'cacheTtlByStatus'].includes(key),
+    )
+  )
+    throw new TypeError('Invalid fetch properties')
+  return cf
+}
+
+export function fetchRequestInit({ redirect, cache, cf }: Record<string, unknown>): RequestInit {
   if (redirect !== 'error' && redirect !== 'follow' && redirect !== 'manual')
     throw new TypeError('Invalid redirect')
   if (cache !== undefined && cache !== 'no-store' && cache !== 'no-cache')
@@ -81,6 +115,7 @@ export function fetchRequestInit({ redirect, cache }: Record<string, unknown>): 
   return {
     redirect: redirect === 'error' ? 'manual' : redirect,
     ...(cache !== undefined && { cache }),
+    ...(cf !== undefined && { cf: fetchCfProperties(cf) }),
   }
 }
 

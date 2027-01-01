@@ -1360,6 +1360,74 @@ test "stream collection traces detect length, transfer and cleanup changes" {
     }
 }
 
+test "fetch cache options omit defaults and preserve explicit zeroes" {
+    let cf = FetchCfProperties.new()
+    assert std.json.encode(cf) == "{}"
+    cf.cache_everything = .Some(false)
+    cf.cache_ttl = .Some(0u32)
+    cf.set_status_ttl(.Range(500u16, 599u16), -1i32)?
+    assert std.json.encode(cf) == r#"{"cacheEverything":false,"cacheTtl":0,"cacheTtlByStatus":{"500-599":-1}}"#
+}
+
+@derive(Copy, Eq, Show)
+struct CacheTtlCase {
+    first: u16
+    last: u16
+    seconds: i32
+}
+
+fn draw_cache_ttl(mut t: std.Tape) -> CacheTtlCase {
+    let first = t.uint_span(100, 599).to_u16()
+    CacheTtlCase {
+        first,
+        last: if t.bool() { first } else { t.uint_span(100, 599).to_u16() },
+        seconds: if t.bool() { 0i32 } else { t.int_span(-2147483648i64, 2147483647i64).to_i32() },
+    }
+}
+
+fn cache_ttl_wire(c: CacheTtlCase) -> Option<str> {
+    let .Some(first) = workers.StatusCode.check(c.first) else { return .None }
+    let .Some(last) = workers.StatusCode.check(c.last) else { return .None }
+    let cf = FetchCfProperties.new()
+    if c.first == c.last && (try cf.set_status_ttl(.Code(first), 10i32)).is_err() { return .None }
+    if (try cf.set_status_ttl(.Range(first, last), c.seconds)) is .Err(err) {
+        assert err == .Failed && std.json.encode(cf) == "{}"
+        return .None
+    }
+    .Some(std.json.encode(cf))
+}
+
+fn expected_cache_ttl(c: CacheTtlCase) -> Option<str> {
+    if c.first > c.last { return .None }
+    let key = "${c.first}"
+    if c.first < c.last { key.push("-${c.last}") }
+    .Some("{\"cacheTtlByStatus\":{\"$key\":${c.seconds}}}")
+}
+
+test "fetch cache TTLs keep signed seconds and replace equivalent status keys" (seed: u64) {
+    verify.compare<CacheTtlCase, Option<str>>(
+        .{ name: "fetch_cache_ttl", seed: seed ^ 977u64, trials: 120 },
+        draw_cache_ttl, cache_ttl_wire, expected_cache_ttl,
+    )
+}
+
+test "fetch cache TTLs detect swapped endpoints and clamped negative lifetimes" {
+    for name in ["swap_endpoints", "clamp_negative"] {
+        let proof = verify.check_compare<CacheTtlCase, Option<str>>(
+            .{ name: name.clone(), seed: 977, trials: 120 },
+            draw_cache_ttl,
+            { c =>
+                if name == "swap_endpoints" {
+                    return cache_ttl_wire(CacheTtlCase { first: c.last, last: c.first, seconds: c.seconds })
+                }
+                cache_ttl_wire(CacheTtlCase { first: c.first, last: c.last, seconds: std.num.max(0i32, c.seconds) })
+            },
+            expected_cache_ttl,
+        )
+        verify.breaks(name, proof, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
 test "manual fetch preserves target, redirect, stream and response encoding independently" (seed: u64) {
     assert FetchTimeout.check(2_147_483_648u32).is_none()
     assert FetchTimeout.check(2_147_483_647u32).is_some()

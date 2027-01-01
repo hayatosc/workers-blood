@@ -1608,7 +1608,7 @@ async function rewriteHtml(id, body, ctx) {
 
 // js/fetch.ts
 var encoder3 = new TextEncoder;
-function dispatchLimit(value) {
+function optionalUint32(value) {
   return value === undefined || typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 4294967295;
 }
 function dispatchOptions(value) {
@@ -1617,7 +1617,7 @@ function dispatchOptions(value) {
   const { limits, outbound } = value;
   if (outbound !== undefined && (!isRecord(outbound) || Array.isArray(outbound)))
     throw new TypeError("Invalid outbound parameters");
-  if (limits !== undefined && (!isRecord(limits) || Array.isArray(limits) || !dispatchLimit(limits.cpuMs) || !dispatchLimit(limits.subRequests) || Object.keys(limits).some((key) => key !== "cpuMs" && key !== "subRequests")))
+  if (limits !== undefined && (!isRecord(limits) || Array.isArray(limits) || !optionalUint32(limits.cpuMs) || !optionalUint32(limits.subRequests) || Object.keys(limits).some((key) => key !== "cpuMs" && key !== "subRequests")))
     throw new TypeError("Invalid dispatch limits");
   return {
     ...limits !== undefined && { limits },
@@ -1636,14 +1636,31 @@ function isSecretBinding(value) {
 function isFetcher(value) {
   return (isRecord(value) || typeof value === "function") && "fetch" in value && typeof value.fetch === "function";
 }
-function fetchRequestInit({ redirect, cache }) {
+function statusTtls(value) {
+  if (!isRecord(value) || Array.isArray(value))
+    return false;
+  return Object.entries(value).every(([key, ttl]) => {
+    const status = /^([1-5]\d\d)(?:-([1-5]\d\d))?$/.exec(key);
+    return status !== null && (status[2] === undefined || status[1] <= status[2]) && typeof ttl === "number" && Number.isInteger(ttl) && ttl >= -2147483648 && ttl <= 2147483647;
+  });
+}
+function fetchCfProperties(cf) {
+  if (!isRecord(cf) || Array.isArray(cf))
+    throw new TypeError("Invalid fetch properties");
+  const { cacheEverything, cacheKey, cacheTags, cacheTtl, cacheTtlByStatus } = cf;
+  if (cacheEverything !== undefined && typeof cacheEverything !== "boolean" || cacheKey !== undefined && typeof cacheKey !== "string" || cacheTags !== undefined && (!Array.isArray(cacheTags) || !cacheTags.every((tag) => typeof tag === "string")) || !optionalUint32(cacheTtl) || cacheTtlByStatus !== undefined && !statusTtls(cacheTtlByStatus) || Object.keys(cf).some((key) => !["cacheEverything", "cacheKey", "cacheTags", "cacheTtl", "cacheTtlByStatus"].includes(key)))
+    throw new TypeError("Invalid fetch properties");
+  return cf;
+}
+function fetchRequestInit({ redirect, cache, cf }) {
   if (redirect !== "error" && redirect !== "follow" && redirect !== "manual")
     throw new TypeError("Invalid redirect");
   if (cache !== undefined && cache !== "no-store" && cache !== "no-cache")
     throw new TypeError("Invalid fetch cache mode");
   return {
     redirect: redirect === "error" ? "manual" : redirect,
-    ...cache !== undefined && { cache }
+    ...cache !== undefined && { cache },
+    ...cf !== undefined && { cf: fetchCfProperties(cf) }
   };
 }
 function fetchTarget(ctx, id) {

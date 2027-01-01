@@ -1414,6 +1414,24 @@ describe('Worker host calls on workerd', () => {
     expect(echo.headers.get('x-object-id')).toBe(exports.Echo.idFromName('example').toString())
   })
 
+  it.each(['/service', '/stream'])('sets outgoing cache rules on one %s request', async (path) => {
+    const fetch = vi.fn<(req: Request) => Response>((req) =>
+      Response.json('cf' in req ? (req.cf ?? {}) : {}),
+    )
+    const bindings = { SERVICE: { fetch } }
+    const configured = await worker.fetch(new Request(`https://app${path}?cache=asset`), bindings)
+    expect(await configured.json()).toEqual({
+      cacheEverything: true,
+      cacheKey: 'https://assets.example/site.css',
+      cacheTags: ['assets', 'css'],
+      cacheTtl: 60,
+      cacheTtlByStatus: { '200-299': 3600, 404: 0, '500-599': -1 },
+    })
+    const plain = await worker.fetch(new Request(`https://app${path}`), bindings)
+    expect(await plain.json()).toEqual({})
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
   it.each([
     ['/service', 'no-store'],
     ['/stream', 'no-cache'],

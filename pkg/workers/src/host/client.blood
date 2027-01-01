@@ -13,6 +13,43 @@ pub type FetchTimeout = u32 where self <= 2_147_483_647u32
 @std.Json(rename_all: "kebab-case")
 pub enum FetchCacheMode { NoStore, NoCache }
 
+@derive(Copy, Eq)
+pub enum FetchCacheStatus {
+    Code(workers.StatusCode)
+    Range(workers.StatusCode, workers.StatusCode)
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct FetchCfProperties {
+    @std.Json(omit_empty)
+    pub cache_everything: Option<bool> = .None
+    @std.Json(omit_empty)
+    pub cache_key: Option<str> = .None
+    @std.Json(omit_empty)
+    pub cache_tags: Option<Vec<str>> = .None
+    @std.Json(omit_empty)
+    pub cache_ttl: Option<u32> = .None
+    @std.Json(omit_empty)
+    priv cache_ttl_by_status: Map<str, i32> = Map.new<str, i32>()
+}
+
+pub fn FetchCfProperties.new() -> FetchCfProperties {
+    FetchCfProperties {}
+}
+
+pub fn FetchCfProperties.set_status_ttl(mut cf: FetchCfProperties, status: FetchCacheStatus, seconds: i32) fails { CallError } {
+    let (lower, upper) = match status {
+        .Code(code) => (code, code),
+        .Range(start, end) => (start, end),
+    }
+    let first: u16 = lower
+    let last: u16 = upper
+    if first > last { fail .Failed }
+    let key = if first == last { "$first" } else { "$first-$last" }
+    cf.cache_ttl_by_status.insert(key, seconds)
+}
+
 @derive(Copy)
 pub struct FetchClient {
     priv target: u32
@@ -96,9 +133,11 @@ struct FetchArgs {
     cancel_on_disconnect: Option<bool> = .None
     @std.Json(omit_empty)
     cache: Option<FetchCacheMode> = .None
+    @std.Json(omit_empty)
+    cf: Option<FetchCfProperties> = .None
 }
 
-fn fetch_args(client: FetchClient, stream: Option<BodyStream>) -> str {
+fn fetch_args(client: FetchClient, stream: Option<BodyStream>, move cf: Option<FetchCfProperties> = .None) -> str {
     let redirect = match client.redirect {
         .Follow => "follow",
         .Manual => "manual",
@@ -113,12 +152,12 @@ fn fetch_args(client: FetchClient, stream: Option<BodyStream>) -> str {
     let cancel_on_disconnect: Option<bool> = if client.cancel_on_disconnect { .Some(true) } else { .None }
     std.json.encode(FetchArgs {
         target: client.target, redirect, stream: id, encode_response_body: encoding,
-        timeout_ms, cancel_on_disconnect, cache: client.cache,
+        timeout_ms, cancel_on_disconnect, cache: client.cache, cf,
     })
 }
 
-pub fn FetchClient.fetch(client: FetchClient, req: workers.Request) -> workers.Response needs { Host } fails { CallError } {
-    let bytes = call("fetch.send", fetch_args(client, .None), workers.encode_request(req))?
+pub fn FetchClient.fetch(client: FetchClient, req: workers.Request, move cf: Option<FetchCfProperties> = .None) -> workers.Response needs { Host } fails { CallError } {
+    let bytes = call("fetch.send", fetch_args(client, .None, move cf), workers.encode_request(req))?
     workers.decode_response(bytes) catch { _ => fail .BadWire }
 }
 
@@ -153,7 +192,7 @@ fn decode_streaming_response(bytes: Vec<u8>) -> StreamingResponse fails { CallEr
     StreamingResponse { head, body }
 }
 
-pub fn FetchClient.stream(client: FetchClient, req: workers.Request, body: Option<BodyStream> = .None) -> StreamingResponse needs { Host } fails { CallError } {
-    let bytes = call("fetch.stream", fetch_args(client, body), workers.encode_request(req))?
+pub fn FetchClient.stream(client: FetchClient, req: workers.Request, body: Option<BodyStream> = .None, move cf: Option<FetchCfProperties> = .None) -> StreamingResponse needs { Host } fails { CallError } {
+    let bytes = call("fetch.stream", fetch_args(client, body, move cf), workers.encode_request(req))?
     decode_streaming_response(bytes)?
 }
