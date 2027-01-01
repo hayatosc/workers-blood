@@ -1,7 +1,12 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import { decodeResponse, encodeRequest, WireReader } from './abi.ts'
-import { DURABLE_LIST_MAX_LIMIT, encodeDurableAlarm, runDurableCall } from './durable.ts'
+import {
+  DURABLE_LIST_MAX_LIMIT,
+  WEBSOCKET_MAX_EVENT_TIMEOUT_MS,
+  encodeDurableAlarm,
+  runDurableCall,
+} from './durable.ts'
 import { runFetchCall } from './fetch.ts'
 import { Invocation, json, MissingBinding } from './invocation.ts'
 import { RpcStub } from './rpc.ts'
@@ -51,7 +56,7 @@ function fixture() {
 }
 
 describe('Durable Object handles', () => {
-  it('keeps WebSocket tag and backlog limits in sync with the native Blood layers', () => {
+  it('keeps WebSocket limits in sync with the native Blood layers', () => {
     const lines = readFileSync(
       new URL('../pkg/workers/src/host/websocket.blood', import.meta.url),
       'utf8',
@@ -61,8 +66,12 @@ describe('Durable Object handles', () => {
     expect(lines).toContain(
       `pub const WEBSOCKET_MAX_PENDING_MESSAGES: u64 = ${WEBSOCKET_MAX_PENDING_MESSAGES}`,
     )
-    expect(lines.map((line) => line.replaceAll(/(?<=\d)_(?=\d)/gu, ''))).toContain(
+    const normalized = lines.map((line) => line.replaceAll(/(?<=\d)_(?=\d)/gu, ''))
+    expect(normalized).toContain(
       `pub const WEBSOCKET_MAX_PENDING_BYTES: u64 = ${WEBSOCKET_MAX_PENDING_BYTES}`,
+    )
+    expect(normalized).toContain(
+      `pub const WEBSOCKET_MAX_EVENT_TIMEOUT_MS: u32 = ${WEBSOCKET_MAX_EVENT_TIMEOUT_MS}u32`,
     )
   })
 
@@ -107,6 +116,45 @@ describe('Durable Object handles', () => {
     )
     expect(getWebSockets).toHaveBeenCalledExactlyOnceWith(longest)
   })
+
+  it('requires a Durable Object timeout API and keeps zero distinct from a missing argument', async () => {
+    const { call, ctx, id } = fixture()
+    await expect(call('websocketTimeout.get', {})).rejects.toThrow(MissingBinding)
+    await expect(call('websocketTimeout.set', { timeout_ms: 1 })).rejects.toThrow(MissingBinding)
+    const set = vi.fn<(ms?: number) => void>()
+    const get = vi.fn<() => number | null>().mockReturnValue(null)
+    ctx.durable = {
+      id,
+      setHibernatableWebSocketEventTimeout: set,
+      getHibernatableWebSocketEventTimeout: get,
+    }
+    expect(await call('websocketTimeout.get', {})).toEqual(json(null))
+    await expect(call('websocketTimeout.set', {})).rejects.toThrow(TypeError)
+    await expect(call('websocketTimeout.set', { timeout_ms: 0 }, Uint8Array.of(1))).rejects.toThrow(
+      TypeError,
+    )
+    expect(set).not.toHaveBeenCalled()
+    expect(await call('websocketTimeout.set', { timeout_ms: 604_800_000 })).toEqual(empty)
+    expect(set).toHaveBeenCalledExactlyOnceWith(604_800_000)
+    await call('websocketTimeout.set', { timeout_ms: 0 })
+    expect(set.mock.calls).toEqual([[604_800_000], []])
+  })
+
+  it.each([-1, 0.5, 604_800_001, Number.NaN, Number.POSITIVE_INFINITY])(
+    'rejects invalid WebSocket event timeout %s on both sides of the binding',
+    async (timeout_ms) => {
+      const { call, ctx, id } = fixture()
+      const set = vi.fn<(ms?: number) => void>()
+      ctx.durable = {
+        id,
+        setHibernatableWebSocketEventTimeout: set,
+        getHibernatableWebSocketEventTimeout: () => timeout_ms,
+      }
+      await expect(call('websocketTimeout.set', { timeout_ms })).rejects.toThrow(TypeError)
+      expect(set).not.toHaveBeenCalled()
+      await expect(call('websocketTimeout.get', {})).rejects.toThrow(TypeError)
+    },
+  )
 
   it('leaves the configured auto-response intact on malformed requests', async () => {
     const { call, ctx, id } = fixture()

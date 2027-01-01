@@ -7,6 +7,26 @@ pub const WEBSOCKET_ATTACHMENT_MAX_JSON_BYTES: u64 = 16_373
 pub const WEBSOCKET_MAX_TAGS: u64 = 10
 pub const WEBSOCKET_MAX_TAG_BYTES: u64 = 256
 pub const WEBSOCKET_AUTO_RESPONSE_MAX_BYTES: u64 = 2_048
+pub const WEBSOCKET_MAX_EVENT_TIMEOUT_MS: u32 = 604_800_000u32
+
+pub type WebSocketEventTimeout = u32 where self <= WEBSOCKET_MAX_EVENT_TIMEOUT_MS
+
+@derive(std.Json, Copy)
+struct WebSocketEventTimeoutArgs {
+    timeout_ms: u32
+}
+
+pub fn set_websocket_event_timeout(timeout_ms: WebSocketEventTimeout) needs { Host } fails { CallError } {
+    call_empty("durable.websocketTimeout.set", std.json.encode(WebSocketEventTimeoutArgs { timeout_ms }))?
+}
+
+pub fn websocket_event_timeout() -> Option<WebSocketEventTimeout> needs { Host } fails { CallError } {
+    let value = call_json<Option<u32>>("durable.websocketTimeout.get", "{}", [])?
+    let .Some(ms) = value else { return .None }
+    let .Some(timeout) = WebSocketEventTimeout.check(ms) else { fail .BadWire }
+    if timeout == 0u32 { fail .BadWire }
+    .Some(timeout)
+}
 
 @derive(std.Json, Eq, Show)
 pub struct WebSocketAutoResponse {

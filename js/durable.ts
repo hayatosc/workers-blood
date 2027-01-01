@@ -348,6 +348,19 @@ function runStorageCall(
   }
 }
 
+export const WEBSOCKET_MAX_EVENT_TIMEOUT_MS = 604_800_000
+
+function eventTimeout(value: unknown): number {
+  if (
+    typeof value !== 'number' ||
+    !Number.isInteger(value) ||
+    value < 0 ||
+    value > WEBSOCKET_MAX_EVENT_TIMEOUT_MS
+  )
+    throw new TypeError('Invalid WebSocket event timeout')
+  return value
+}
+
 export async function runDurableCall(
   op: string,
   args: Record<string, unknown>,
@@ -356,6 +369,23 @@ export async function runDurableCall(
 ): Promise<Uint8Array> {
   if (op.startsWith('durable.alarm.')) return runAlarmCall(op, args, body, ctx.durable?.storage)
   if (op.startsWith('durable.storage.')) return runStorageCall(op, args, body, ctx.durable?.storage)
+  if (op === 'durable.websocketTimeout.get' || op === 'durable.websocketTimeout.set') {
+    const state = ctx.durable
+    if (body.length) throw new TypeError('Unexpected WebSocket timeout payload')
+    if (op === 'durable.websocketTimeout.get') {
+      if (!state?.getHibernatableWebSocketEventTimeout)
+        throw new MissingBinding('No WebSocket event timeout API')
+      const ms = state.getHibernatableWebSocketEventTimeout()
+      if (ms === 0) throw new TypeError('Invalid WebSocket event timeout')
+      return json(ms === null ? null : eventTimeout(ms))
+    }
+    if (!state?.setHibernatableWebSocketEventTimeout)
+      throw new MissingBinding('No WebSocket event timeout API')
+    const ms = eventTimeout(args.timeout_ms)
+    if (ms === 0) state.setHibernatableWebSocketEventTimeout()
+    else state.setHibernatableWebSocketEventTimeout(ms)
+    return new Uint8Array()
+  }
   if (op.startsWith('durable.autoResponse.')) {
     const state = ctx.durable
     if (body.length) throw new TypeError('Unexpected WebSocket auto-response payload')

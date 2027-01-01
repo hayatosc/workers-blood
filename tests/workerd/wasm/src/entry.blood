@@ -126,6 +126,11 @@ pub fn wb_handle_durable(req_bytes: [u8]) {
                 open_job_socket(req, move token)
                 return
             }
+            if req.path == "/job/ws/timeout" {
+                let response = job_websocket_timeout(req) catch { e => workers.Response.internal_error("timeout failed: $e") }
+                workers.host.finish_fetch(move token, response)
+                return
+            }
             workers.host.finish_fetch(move token, integration.handle_job_object(req))
         }
     }

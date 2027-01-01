@@ -81,6 +81,8 @@ declare module 'cloudflare:workers' {
     setWebSocketAutoResponse(pair?: WebSocketRequestResponsePair): void
     getWebSocketAutoResponse(): WebSocketRequestResponsePair | null
     getWebSocketAutoResponseTimestamp(socket: WebSocket): Date | null
+    setHibernatableWebSocketEventTimeout(timeoutMs?: number): void
+    getHibernatableWebSocketEventTimeout(): number | null
     getTags(socket: WebSocket): string[]
     readonly storage: {
       readonly sql: {

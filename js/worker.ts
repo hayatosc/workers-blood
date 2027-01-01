@@ -911,6 +911,8 @@ export interface DurableObjectStateLike extends ExecutionContextLike {
   setWebSocketAutoResponse?(pair?: WebSocketRequestResponsePair): void
   getWebSocketAutoResponse?(): WebSocketRequestResponsePair | null
   getWebSocketAutoResponseTimestamp?(socket: WebSocket): Date | null
+  setHibernatableWebSocketEventTimeout?(timeoutMs?: number): void
+  getHibernatableWebSocketEventTimeout?(): number | null
   readonly id: { toString(): string }
 }
 

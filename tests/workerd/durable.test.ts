@@ -529,6 +529,24 @@ describe('hibernating JobObject WebSockets', () => {
     }
   })
 
+  it('sets, reads and clears the WebSocket event timeout for one Durable Object', async () => {
+    const stub = exports.JobObject.getByName('ws-timeout')
+    const other = exports.JobObject.getByName('ws-other')
+    const url = 'https://object/job/ws/timeout'
+    const set = (ms: number) => stub.fetch(url, { method: 'PUT', body: String(ms) })
+    const read = () =>
+      runInDurableObject(stub, (_object, state) => state.getHibernatableWebSocketEventTimeout())
+    expect(await (await stub.fetch(url)).json()).toBeNull()
+    expect(await (await set(1)).json()).toBe(1)
+    expect(await read()).toBe(1)
+    expect(await (await set(604_800_000)).json()).toBe(604_800_000)
+    expect((await set(604_800_001)).status).toBe(400)
+    expect(await (await stub.fetch(url)).json()).toBe(604_800_000)
+    expect(await (await other.fetch(url)).json()).toBeNull()
+    expect(await (await set(0)).json()).toBeNull()
+    expect(await read()).toBeNull()
+  })
+
   it('enforces separate byte limits when replacing the object-wide heartbeat', async () => {
     await runInDurableObject(
       exports.JobObject.getByName('heart-limit'),

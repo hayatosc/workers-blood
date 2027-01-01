@@ -40,6 +40,20 @@ fn forward_job_socket(req: workers.Request, move token: workers.host.ResponseTok
     stub.forward_websocket(move token)
 }
 
+fn job_websocket_timeout(req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError } {
+    if req.method == .Put {
+        let input: Option<u32> = try req.json<u32>()
+        let .Some(ms) = input else { return workers.Response.bad_request("expected milliseconds") }
+        let .Some(timeout) = workers.host.WebSocketEventTimeout.check(ms) else { return workers.Response.bad_request("invalid timeout") }
+        workers.host.set_websocket_event_timeout(timeout)?
+    }
+    let active: Option<u32> = match workers.host.websocket_event_timeout()? {
+        .Some(ms) => .Some(ms),
+        .None => .None,
+    }
+    workers.Response.json(workers.status_ok(), active)
+}
+
 fn configure_heartbeat() needs { workers.host.Host } fails { workers.host.CallError } {
     if workers.host.WebSocketAutoResponse.get()?.is_none() {
         workers.host.WebSocketAutoResponse { request: "ping", response: "pong" }.set()?
