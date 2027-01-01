@@ -2,12 +2,17 @@ import { WireWriter } from './abi.ts'
 import { RpcStub } from './rpc.ts'
 import { binding, isRecord, json, MissingBinding, type Invocation } from './invocation.ts'
 
+interface DurableStubOptions {
+  locationHint?: string
+  retry?: { maxRetries?: number; timeoutMs?: number }
+}
+
 interface Namespace {
   idFromName(name: string): unknown
   idFromString(text: string): unknown
   newUniqueId(): unknown
   jurisdiction(scope: string): unknown
-  get(id: unknown, options?: { locationHint: string }): unknown
+  get(id: unknown, options?: DurableStubOptions): unknown
 }
 
 function isNamespace(value: unknown): value is Namespace {
@@ -46,6 +51,34 @@ const hints = new Set([
   'me',
 ])
 
+function stubOptions(args: Record<string, unknown>): DurableStubOptions | undefined {
+  const { location_hint: hint, retry } = args
+  const hasHint = hint !== undefined && hint !== null
+  if (!hasHint && retry === undefined) return undefined
+  const options: DurableStubOptions = {}
+  if (hasHint) {
+    if (typeof hint !== 'string' || !hints.has(hint)) throw new TypeError('Invalid location hint')
+    options.locationHint = hint
+  }
+  if (retry !== undefined) {
+    if (!isRecord(retry) || Array.isArray(retry))
+      throw new TypeError('Invalid Durable Object retry')
+    const { max_retries: count, timeout_ms: ms } = retry
+    options.retry = {}
+    if (count !== undefined) {
+      if (typeof count !== 'number' || !Number.isInteger(count) || count < 0 || count > 10)
+        throw new TypeError('Invalid Durable Object retry count')
+      options.retry.maxRetries = count
+    }
+    if (ms !== undefined) {
+      if (typeof ms !== 'number' || !Number.isInteger(ms) || ms < 500 || ms > 60_000)
+        throw new TypeError('Invalid Durable Object retry timeout')
+      options.retry.timeoutMs = ms
+    }
+  }
+  return options
+}
+
 class DurableId {
   readonly #ns: Namespace
   readonly #id: unknown
@@ -55,10 +88,9 @@ class DurableId {
     this.#id = id
   }
 
-  get(hint: unknown): DurableStub {
-    if (hint === undefined || hint === null) return new DurableStub(this.#ns.get(this.#id))
-    if (typeof hint !== 'string' || !hints.has(hint)) throw new TypeError('Invalid location hint')
-    return new DurableStub(this.#ns.get(this.#id, { locationHint: hint }))
+  get(args: Record<string, unknown>): DurableStub {
+    const options = stubOptions(args)
+    return new DurableStub(options ? this.#ns.get(this.#id, options) : this.#ns.get(this.#id))
   }
 }
 
@@ -455,14 +487,14 @@ export async function runDurableCall(
   if (op === 'durable.stub') {
     const ref = ctx.value(args.id)
     if (!(ref instanceof DurableId)) throw new TypeError('Invalid Durable Object ID handle')
-    return json(ctx.save(ref.get(args.location_hint)))
+    return json(ctx.save(ref.get(args)))
   }
   const ns = scopedNamespace(ctx, args)
   let id: unknown
   switch (op) {
     case 'durable.get':
       if (typeof args.name !== 'string') throw new TypeError('Invalid Durable Object name')
-      return json(ctx.save(new DurableId(ns, ns.idFromName(args.name)).get(args.location_hint)))
+      return json(ctx.save(new DurableId(ns, ns.idFromName(args.name)).get(args)))
     case 'durable.idFromName':
       if (typeof args.value !== 'string') throw new TypeError('Invalid Durable Object name')
       id = ns.idFromName(args.value)

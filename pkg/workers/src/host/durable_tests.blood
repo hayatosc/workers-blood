@@ -24,6 +24,40 @@ test "DurableObjectId accepts exactly 64 ASCII hex digits before native namespac
     assert !valid_durable_id("$text\n")
 }
 
+test "Durable Object retry limits reject unsupported counts and windows" {
+    for i in 0u64..=65_535u64 {
+        let n = i.to_u32()
+        assert DurableRetryLimit.check(n).is_some() == (i < 11u64)
+        assert DurableRetryTimeout.check(n).is_some() == (i > 499u64 && i < 60_001u64)
+    }
+    assert DurableRetryLimit.check(std.u32.MAX).is_none()
+    assert DurableRetryTimeout.check(std.u32.MAX).is_none()
+}
+
+test "Durable Object retry fields preserve disabled retries and independent defaults" (seed: u64) {
+    verify.property(seed: seed ^ 848u64, trials: 128) { mut t =>
+        let count = t.pick(11).to_u32()
+        let ms = t.uint_span(500, 60_000).to_u32()
+        let use_count = t.bool()
+        let use_timeout = t.bool()
+        let retry = DurableRetry {
+            max_retries: if use_count { DurableRetryLimit.check(count) } else { .None },
+            timeout_ms: if use_timeout { DurableRetryTimeout.check(ms) } else { .None },
+        }
+        let wire = durable_retry(retry)
+        let text = std.json.encode(wire)
+        if use_count && use_timeout { return text == "{\"max_retries\":$count,\"timeout_ms\":$ms}" }
+        if use_count { return text == "{\"max_retries\":$count}" }
+        if use_timeout { return text == "{\"timeout_ms\":$ms}" }
+        text == "null"
+    }
+    let off = durable_retry(DurableRetry { max_retries: .Some(0u32) })
+    let args = DurableName { binding: "JOBS", name: "cart", location_hint: .None, retry: off }
+    assert std.json.encode(args) == r#"{"binding":"JOBS","name":"cart","retry":{"max_retries":0}}"#
+    let defaults = DurableGetArgs { id: 7, location_hint: .None, retry: durable_retry(.{}) }
+    assert std.json.encode(defaults) == r#"{"id":7,"location_hint":null}"#
+}
+
 test "DurableObjectStub retains the same target for RPC and fetch" {
     assert (try durable_stub(JsValue { id: 0 })).is_err()
     let stub = durable_stub(std.json.decode<JsValue>(r#"{"id":17}"#)?)?

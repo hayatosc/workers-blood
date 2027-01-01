@@ -270,6 +270,44 @@ describe('Durable Object handles', () => {
     expect(ns.get).toHaveBeenCalledOnce()
   })
 
+  it('keeps stub retry overrides independent of placement and platform defaults', async () => {
+    const { call, id, ns } = fixture()
+    await call('idFromName', { value: 'cart' })
+    await call('stub', { id: 1, location_hint: null })
+    await call('stub', { id: 1, retry: { max_retries: 0 } })
+    await call('get', { name: 'cart', retry: { timeout_ms: 500 } })
+    await call('get', {
+      name: 'cart',
+      location_hint: 'apac-ne',
+      retry: { max_retries: 10, timeout_ms: 60_000 },
+    })
+    expect(ns.get.mock.calls).toEqual([
+      [id],
+      [id, { retry: { maxRetries: 0 } }],
+      [id, { retry: { timeoutMs: 500 } }],
+      [id, { locationHint: 'apac-ne', retry: { maxRetries: 10, timeoutMs: 60_000 } }],
+    ])
+  })
+
+  it('rejects invalid retry fields before opening a Durable Object stub', async () => {
+    const { call, ns } = fixture()
+    const invalid = [
+      null,
+      [],
+      false,
+      ...[-1, 11, 0.5, '1', null].map((max_retries) => ({ max_retries })),
+      ...[499, 60_001, 501.5, '500', null].map((timeout_ms) => ({ timeout_ms })),
+    ]
+    await Promise.all(
+      invalid.map((retry) =>
+        expect(call('get', { name: 'cart', retry })).rejects.toThrow(
+          'Invalid Durable Object retry',
+        ),
+      ),
+    )
+    expect(ns.get).not.toHaveBeenCalled()
+  })
+
   it('checks the format and delegates ID ownership to the namespace', async () => {
     const { call, ns } = fixture()
     await Promise.all(

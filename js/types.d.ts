@@ -179,6 +179,10 @@ declare module 'cloudflare:workers' {
     TodoObject: { getByName(name: string): DurableObjectStub }
     JobObject: {
       idFromName(name: string): { toString(): string }
+      get(
+        id: { toString(): string },
+        options?: { retry?: { maxRetries?: number; timeoutMs?: number } },
+      ): DurableObjectStub
       getByName(name: string): DurableObjectStub
     }
     Echo: { idFromName(name: string): { toString(): string } }

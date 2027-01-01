@@ -148,14 +148,42 @@ fn durable_stub(value: JsValue) -> DurableObjectStub fails { CallError } {
     DurableObjectStub { id: value.id }
 }
 
+pub type DurableRetryLimit = u32 where self <= 10u32
+pub type DurableRetryTimeout = u32 where self >= 500u32 && self <= 60_000u32
+
+@derive(Copy)
+pub struct DurableRetry {
+    pub max_retries: Option<DurableRetryLimit> = .None
+    pub timeout_ms: Option<DurableRetryTimeout> = .None
+}
+
+@derive(std.Json, Copy, Eq, Show)
+struct DurableRetryWire {
+    @std.Json(omit_empty)
+    max_retries: Option<u32>
+    @std.Json(omit_empty)
+    timeout_ms: Option<u32>
+}
+
+@budget(max_heap_allocs: 0)
+fn durable_retry(retry: DurableRetry) -> Option<DurableRetryWire> {
+    if retry.max_retries.is_none() && retry.timeout_ms.is_none() { return .None }
+    .Some(DurableRetryWire {
+        max_retries: match retry.max_retries { .Some(n) => .Some(n), .None => .None },
+        timeout_ms: match retry.timeout_ms { .Some(ms) => .Some(ms), .None => .None },
+    })
+}
+
 @derive(std.Json)
 struct DurableGetArgs {
     id: u32
     location_hint: Option<str>
+    @std.Json(omit_empty)
+    retry: Option<DurableRetryWire>
 }
 
-pub fn DurableObjectId.get(id: DurableObjectId, location: DurableLocation = .Default) -> DurableObjectStub needs { Host } fails { CallError } {
-    let args = DurableGetArgs { id: id.handle, location_hint: location.hint() }
+pub fn DurableObjectId.get(id: DurableObjectId, location: DurableLocation = .Default, retry: DurableRetry = DurableRetry {}) -> DurableObjectStub needs { Host } fails { CallError } {
+    let args = DurableGetArgs { id: id.handle, location_hint: location.hint(), retry: durable_retry(retry) }
     durable_stub(call_json<JsValue>("durable.stub", std.json.encode(args), [])?)?
 }
 
@@ -163,10 +191,16 @@ pub fn DurableObjectId.get(id: DurableObjectId, location: DurableLocation = .Def
 struct DurableName {
     binding: str
     name: str
+    @std.Json(omit_empty)
+    location_hint: Option<str>
+    @std.Json(omit_empty)
+    retry: Option<DurableRetryWire>
 }
 
-pub fn DurableObjectStub.get_by_name(binding: str, name: str) -> DurableObjectStub needs { Host } fails { CallError } {
-    let args = DurableName { binding: binding.clone(), name: name.clone() }
+pub fn DurableObjectStub.get_by_name(binding: str, name: str, location: DurableLocation = .Default, retry: DurableRetry = DurableRetry {}) -> DurableObjectStub needs { Host } fails { CallError } {
+    let args = DurableName {
+        binding: binding.clone(), name: name.clone(), location_hint: location.hint(), retry: durable_retry(retry),
+    }
     durable_stub(call_json<JsValue>("durable.get", std.json.encode(args), [])?)?
 }
 

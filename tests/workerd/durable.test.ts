@@ -7,7 +7,7 @@ import {
 import { exports } from 'cloudflare:workers'
 import { afterEach, describe, expect, it } from 'vitest'
 import { runDurableCall } from '../../js/durable.ts'
-import { createDurableObjectFetch } from '../../js/worker.ts'
+import { createDurableObjectFetch, createWorker } from '../../js/worker.ts'
 import mod from './app.wasm'
 import { Invocation, json } from '../../js/invocation.ts'
 import { WebSocketConnection } from '../../js/websocket.ts'
@@ -69,6 +69,26 @@ describe('Durable Object storage and RPC', () => {
     expect(timestamps).toEqual([Date.parse(at)])
     const missing = await fetchObject(new Request(url), {}, { id })
     expect(missing.status).toBe(503)
+  })
+
+  it('uses the configured retry window when opening a stub for RPC from Wasm', async () => {
+    const calls: unknown[] = []
+    const JOB_OBJECT = {
+      idFromName: (name: string) => exports.JobObject.idFromName(name),
+      get(...args: Parameters<typeof exports.JobObject.get>) {
+        calls.push(args[1])
+        return exports.JobObject.get(...args)
+      },
+    }
+    const response = await createWorker(mod).fetch(new Request('https://app/job?name=cart'), {
+      JOB_OBJECT,
+    })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({
+      id: exports.JobObject.idFromName('cart').toString(),
+      task: 'inspect',
+    })
+    expect(calls).toEqual([{ retry: { maxRetries: 1, timeoutMs: 2000 } }])
   })
 
   it('routes typed RPC and fetch to named, restored and unique Durable Objects', async () => {

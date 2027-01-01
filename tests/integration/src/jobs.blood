@@ -273,7 +273,7 @@ fn describe_job(req: workers.Request) -> workers.Response needs { workers.host.H
     } else {
         workers.host.DurableObjectId.new_unique("JOB_OBJECT")?
     }
-    let stub = id.get()?
+    let stub = id.get(.Default, .{ max_retries: .Some(1u32), timeout_ms: .Some(2000u32) })?
     if req.query_param("fetch").is_some() { return stub.fetch(req)? }
     let task = req.query_param("task") ?? "inspect"
     let result = workers.host.DurableObjectStub.rpc<Job, JobDescription>(stub, "describe", [Job { task }])?
