@@ -55,7 +55,20 @@ fn bucket_request(req: workers.Request) -> workers.Response needs { workers.host
             return workers.Response.no_content()
         }
         if req.method != .Get { return workers.Response.method_not_allowed() }
+        let include: workers.host.R2ListInclude = match req.query_param_unique("include")? {
+            .None | .Some("all") => .All,
+            .Some("http") => .Http,
+            .Some("custom") => .Custom,
+            .Some("none") => .None,
+            .Some(_) => return workers.Response.bad_request("expected all, http, custom or none"),
+        }
+        let start_after = req.query_param_unique("startAfter")?
+        if start_after is .Some(key) {
+            workers.R2Key.parse(key) catch { e => return r2_err_response(e) }
+        }
         let options = workers.host.R2ListOptions {
+            include,
+            start_after,
             prefix: req.query_param_unique("prefix")?,
             delimiter: req.query_param_unique("delimiter")?,
             cursor: req.query_param_unique("cursor")?,

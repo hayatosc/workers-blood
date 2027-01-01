@@ -137,6 +137,61 @@ describe('r2-objects Worker on real Cloudflare R2 (Vitest workerd)', () => {
     expect(last).toMatchObject({ objects: [{ key: 'pages/c' }], truncated: false })
   })
 
+  it.each(['all', 'http', 'custom', 'none'])(
+    'paginates after a literal key and selects %s metadata',
+    async (include) => {
+      const prefix = 'records/'
+      const startAfter = prefix + 'a +%2F茶'
+      const keys = [prefix + 'a +%2Fz', startAfter, startAfter + '-1', startAfter + '-2']
+      const headers = { 'content-type': 'text/records', 'x-author': 'Ada' }
+      const saved = await Promise.all(
+        keys.map((key) =>
+          call('/bucket/' + encodeURIComponent(key), { method: 'PUT', headers, body: key }),
+        ),
+      )
+      expect(saved.map(({ status }) => status)).toEqual([200, 200, 200, 200])
+      const query = new URLSearchParams({ prefix, startAfter, include, limit: '1' })
+      const list = async (key: string, truncated: boolean): Promise<unknown> => {
+        const response = await call('/bucket?' + query.toString())
+        expect(response.status).toBe(200)
+        const page: unknown = await response.json()
+        expect(page).toMatchObject({ objects: [{ key }], truncated })
+        expect(page).toHaveProperty(
+          'objects.0.http_metadata.content_type',
+          include === 'all' || include === 'http' ? 'text/records' : null,
+        )
+        expect(page).toHaveProperty(
+          'objects.0.custom_metadata',
+          include === 'all' || include === 'custom' ? { author: 'Ada' } : {},
+        )
+        return page
+      }
+      const first = await list(keys[2], true)
+      if (
+        !first ||
+        typeof first !== 'object' ||
+        !('cursor' in first) ||
+        typeof first.cursor !== 'string' ||
+        !first.cursor
+      )
+        throw new Error('missing cursor')
+      query.set('cursor', first.cursor)
+      await list(keys[3], false)
+    },
+  )
+
+  it.each([
+    'include=',
+    'include=bad',
+    'include=all&%69nclude=http',
+    'startAfter=',
+    'startAfter=a&start%41fter=b',
+    'startAfter=%FF',
+    'startAfter=' + 'a'.repeat(1025),
+  ])('rejects invalid metadata and start key selectors %#', async (query) => {
+    expect((await call('/bucket?' + query)).status).toBe(400)
+  })
+
   it.each(['0', '1001', '4294967296', '-1', '1.5', ''])(
     'rejects invalid listing limit %s',
     async (limit) => {
