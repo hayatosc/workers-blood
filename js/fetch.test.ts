@@ -6,13 +6,160 @@ import {
   inflateRawSync,
   inflateSync,
 } from 'node:zlib'
-import { describe, expect, it, vi } from 'vitest'
-import { decodeRequest, decodeResponse, encodeRequest } from './abi.ts'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { decodeRequest, decodeResponse, encodeRequest, encodeResponse } from './abi.ts'
 import { runFetchCall } from './fetch.ts'
 import { binding, Invocation, json, MissingBinding, Streams } from './invocation.ts'
 import { WebSocketClients } from './websocket.ts'
 
 const empty = new Uint8Array()
+
+describe('fetch timeouts', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it.each(['fetch.send', 'fetch.stream'])(
+    'aborts %s and discards a late response even if the service ignores cancellation',
+    async (op) => {
+      const ctx = new Invocation({})
+      const pending = Promise.withResolvers<Response>()
+      const fetch = vi
+        .fn<(request: Request) => Promise<Response>>()
+        .mockReturnValue(pending.promise)
+      const { id: target } = ctx.save({ fetch })
+      const req = await encodeRequest(new Request('https://app/'))
+      const result = runFetchCall(op, { target, redirect: 'manual', timeout_ms: 10 }, req, ctx)
+      const { signal } = fetch.mock.calls[0][0]
+      await vi.advanceTimersByTimeAsync(9)
+      expect(signal.aborted).toBe(false)
+      await Promise.all([
+        expect(result).rejects.toMatchObject({ name: 'TimeoutError' }),
+        vi.advanceTimersByTimeAsync(1),
+      ])
+      expect(signal.aborted).toBe(true)
+      const cancel = vi.fn<() => void>()
+      pending.resolve(new Response(new ReadableStream<Uint8Array>({ cancel })))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(cancel).toHaveBeenCalledOnce()
+      expect(() => ctx.streams.take(1)).toThrow('Unknown stream')
+      expect(vi.getTimerCount()).toBe(0)
+    },
+  )
+
+  it.each(['automatic', 'manual'] as const)(
+    'preserves %s WKB1 framing across chunk boundaries in a timed response',
+    async (encoding) => {
+      const ctx = new Invocation({})
+      const bytes = Uint8Array.from({ length: 16385 }, (_, index) => index % 251)
+      const init = {
+        status: 206,
+        statusText: 'Partial',
+        headers: { 'set-cookie': 'a=1', 'x-name': 'sample' },
+      }
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(bytes.subarray(0, 17))
+          controller.enqueue(empty)
+          controller.enqueue(bytes.subarray(17, 4095))
+          controller.enqueue(bytes.subarray(4095))
+          controller.close()
+        },
+      })
+      const { id: target } = ctx.save({ fetch: () => new Response(stream, init) })
+      const args = { target, redirect: 'manual', timeout_ms: 1000, encode_response_body: encoding }
+      const req = await encodeRequest(new Request('https://app/'))
+      const wire = await runFetchCall('fetch.send', args, req, ctx)
+      expect(wire).toEqual(
+        await encodeResponse(new Response(bytes, init), undefined, init.statusText, encoding),
+      )
+      expect(stream.locked).toBe(false)
+      expect(vi.getTimerCount()).toBe(0)
+    },
+  )
+
+  it('cancels a stalled buffered response and leaves a transferred stream readable', async () => {
+    const ctx = new Invocation({})
+    const cancel = vi.fn<() => void>()
+    const stream = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(Uint8Array.of(1))
+      },
+      cancel,
+    })
+    const fetch = vi
+      .fn<() => Promise<Response>>()
+      .mockResolvedValueOnce(new Response(stream))
+      .mockResolvedValueOnce(new Response('after'))
+    const { id: target } = ctx.save({ fetch })
+    const args = { target, redirect: 'manual', timeout_ms: 10 }
+    const req = await encodeRequest(new Request('https://app/'))
+    const result = runFetchCall('fetch.send', args, req, ctx)
+    await Promise.all([
+      expect(result).rejects.toMatchObject({ name: 'TimeoutError' }),
+      vi.advanceTimersByTimeAsync(10),
+    ])
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(stream.locked).toBe(false)
+    await runFetchCall('fetch.stream', args, req, ctx)
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(await new Response(ctx.streams.take(1)).text()).toBe('after')
+  })
+
+  it('keeps the first abort reason for uploads and releases an unread body', async () => {
+    const ctx = new Invocation({})
+    const producer = new AbortController()
+    const cancel = vi.fn<() => void>()
+    const { id: stream } = ctx.streams.add(
+      new ReadableStream<Uint8Array>({ cancel }),
+      producer.signal,
+    )
+    const pending = Promise.withResolvers<Response>()
+    const { id: target } = ctx.save({ fetch: () => pending.promise })
+    const req = await encodeRequest(new Request('https://app/', { method: 'POST' }))
+    const result = runFetchCall(
+      'fetch.stream',
+      { target, redirect: 'manual', stream, timeout_ms: 10 },
+      req,
+      ctx,
+    )
+    const failure = new Error('upload interrupted')
+    producer.abort(failure)
+    await expect(result).rejects.toBe(failure)
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
+    pending.resolve(new Response(null))
+  })
+
+  it('rejects an invalid timeout before consuming the upload or calling the service', async () => {
+    const ctx = new Invocation({})
+    const fetch = vi.fn<() => Promise<Response>>()
+    const { id: target } = ctx.save({ fetch })
+    const source = new ReadableStream<Uint8Array>()
+    const { id: stream } = ctx.streams.add(source)
+    const req = await encodeRequest(new Request('https://app/', { method: 'POST' }))
+    const invalid = [-1, 1.5, 0x80000000, Number.NaN, '5', null]
+    await Promise.all(
+      invalid.map((timeout_ms) =>
+        expect(
+          runFetchCall(
+            'fetch.stream',
+            { target, redirect: 'manual', stream, timeout_ms },
+            req,
+            ctx,
+          ),
+        ).rejects.toThrow('Invalid fetch timeout'),
+      ),
+    )
+    expect(fetch).not.toHaveBeenCalled()
+    expect(ctx.streams.take(stream)).toBe(source)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+})
 
 describe('request form data', () => {
   const formType = 'application/x-www-form-urlencoded'

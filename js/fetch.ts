@@ -145,6 +145,30 @@ async function readFormStream(ctx: Invocation, args: Record<string, unknown>) {
   }
 }
 
+async function withFetchTimeout(
+  ms: number | undefined,
+  producer: AbortSignal | undefined,
+  send: (signal: AbortSignal | undefined) => Promise<Uint8Array>,
+) {
+  if (!ms) return send(producer)
+  const controller = new AbortController()
+  const signal = producer ? AbortSignal.any([producer, controller.signal]) : controller.signal
+  signal.throwIfAborted()
+  const aborted = Promise.withResolvers<never>()
+  const stop = () => aborted.reject(signal.reason)
+  signal.addEventListener('abort', stop, { once: true })
+  const timer = setTimeout(
+    () => controller.abort(new DOMException('Fetch timed out', 'TimeoutError')),
+    ms,
+  )
+  try {
+    return await Promise.race([send(signal), aborted.promise])
+  } finally {
+    clearTimeout(timer)
+    signal.removeEventListener('abort', stop)
+  }
+}
+
 export async function runFetchCall(
   op: string,
   args: Record<string, unknown>,
@@ -226,11 +250,21 @@ export async function runFetchCall(
       const encoding = args.encode_response_body
       if (encoding !== undefined && encoding !== 'automatic' && encoding !== 'manual')
         throw new TypeError('Invalid response body encoding')
+      const timeout = args.timeout_ms
+      if (
+        timeout !== undefined &&
+        (typeof timeout !== 'number' ||
+          !Number.isInteger(timeout) ||
+          timeout < 0 ||
+          timeout > 0x7fffffff)
+      )
+        throw new TypeError('Invalid fetch timeout')
       const init: RequestInit & { duplex?: string } = {
         redirect: redirect === 'error' ? 'manual' : redirect,
       }
       const req = decodeRequest(body, 'strict')
       let input: ReadableStream<Uint8Array> | undefined
+      let producer: AbortSignal | undefined
       const { stream } = args
       if (stream !== undefined && stream !== 0) {
         if (typeof stream !== 'number' || !Number.isSafeInteger(stream) || stream < 1)
@@ -238,28 +272,40 @@ export async function runFetchCall(
         if (req.method === 'GET' || req.method === 'HEAD')
           throw new TypeError(`${req.method} cannot have a body`)
         if (req.body) throw new Error('Duplicate request body')
-        init.signal = ctx.streams.signal(stream)
+        producer = ctx.streams.signal(stream)
         input = ctx.streams.take(stream)
         init.body = input
         init.duplex = 'half'
       }
       let response: Response | undefined
       try {
-        const request = new Request(req, init)
-        if (input) input = request.body ?? input
-        response =
-          encoding === 'manual'
-            ? await target.fetch(request, { encodeResponseBody: encoding })
-            : await target.fetch(request)
-        init.signal?.throwIfAborted()
-        if (redirect === 'error' && [301, 302, 303, 307, 308].includes(response.status))
-          throw new Error('Unexpected redirect')
+        return await withFetchTimeout(timeout, producer, async (signal) => {
+          const request = new Request(req, { ...init, signal })
+          if (input) input = request.body ?? input
+          response =
+            encoding === 'manual'
+              ? await target.fetch(request, { encodeResponseBody: encoding })
+              : await target.fetch(request)
+          if (signal?.aborted) {
+            void cancelUnused(response.body)
+            signal.throwIfAborted()
+          }
+          if (redirect === 'error' && [301, 302, 303, 307, 308].includes(response.status))
+            throw new Error('Unexpected redirect')
+          if (op === 'fetch.stream') return ctx.streams.encodeResponse(response, encoding)
+          return encodeResponse(
+            response,
+            undefined,
+            response.statusText,
+            encoding,
+            timeout ? signal : undefined,
+          )
+        })
       } catch (error) {
-        await cancelUnused(response ? response.body : input)
+        const cleanup = cancelUnused(response ? response.body : input)
+        if (!(error instanceof DOMException && error.name === 'TimeoutError')) await cleanup
         throw error
       }
-      if (op === 'fetch.stream') return ctx.streams.encodeResponse(response, encoding)
-      return encodeResponse(response, undefined, response.statusText, encoding)
     }
     default:
       throw new Error('Unknown host operation')

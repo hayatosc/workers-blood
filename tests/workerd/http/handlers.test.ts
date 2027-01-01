@@ -24,6 +24,25 @@ const taskRequest = (body: string | ReadableStream<Uint8Array>) =>
 const call = (path: string, init?: RequestInit) =>
   exports.default.fetch(`http://example.com${path}`, init)
 
+const timedFetch = (fetch: (request: Request) => Response | Promise<Response>) =>
+  worker.fetch(new Request('https://app/timed'), { SERVICE: { fetch } })
+
+it('enforces a Blood fetch timeout while waiting for headers or a buffered response body', async () => {
+  const pending = Promise.withResolvers<Response>()
+  const stalled = vi.fn<(request: Request) => Promise<Response>>().mockReturnValue(pending.promise)
+  expect((await timedFetch(stalled)).status).toBe(504)
+  expect(stalled.mock.calls[0][0].signal.aborted).toBe(true)
+  pending.resolve(new Response(null))
+  const cancel = vi.fn<() => void>()
+  const slow = await timedFetch(() => new Response(new ReadableStream<Uint8Array>({ cancel })))
+  expect(slow.status).toBe(504)
+  expect(cancel).toHaveBeenCalledOnce()
+  const data = Uint8Array.from({ length: 8192 }, (_, i) => i % 256)
+  const fast = await timedFetch(() => new Response(data, { status: 201 }))
+  expect(fast.status).toBe(201)
+  expect(new Uint8Array(await fast.arrayBuffer())).toEqual(data)
+})
+
 it('defaults to a canonical absolute 302 redirect', async () => {
   const response = await worker.fetch(new Request('https://app/legacy'), env)
   expect(response.status).toBe(302)

@@ -1,4 +1,4 @@
-import { decodeWireText, encodeResponse } from './abi.ts'
+import { decodeWireText, encodeResponse, readerChunks } from './abi.ts'
 import type { WebSocketConnection } from './websocket.ts'
 import type { Sockets } from './sockets.ts'
 import type { QueueBatchLike } from './queue.ts'
@@ -103,10 +103,6 @@ interface Source {
   signal?: AbortSignal
   reader?: ReadableStreamDefaultReader<Uint8Array>
   ended?: boolean
-}
-
-function readerChunks(reader: ReadableStreamDefaultReader<Uint8Array>) {
-  return { [Symbol.asyncIterator]: () => ({ next: () => reader.read() }) }
 }
 
 export class Streams {

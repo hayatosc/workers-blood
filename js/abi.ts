@@ -78,6 +78,10 @@ export class WireWriter {
 
   writeBytes(bytes: Uint8Array): void {
     this.writeU32(bytes.byteLength)
+    this.appendBytes(bytes)
+  }
+
+  protected appendBytes(bytes: Uint8Array): void {
     this.ensure(bytes.byteLength)
     this.buf.set(bytes, this.pos)
     this.pos += bytes.byteLength
@@ -157,7 +161,38 @@ export class WireReader {
   }
 }
 
+export function readerChunks(reader: ReadableStreamDefaultReader<Uint8Array>) {
+  return { [Symbol.asyncIterator]: () => ({ next: () => reader.read() }) }
+}
+
 class HttpWriter extends WireWriter {
+  async writeBody(body: ReadableStream<Uint8Array>, signal: AbortSignal) {
+    signal.throwIfAborted()
+    const start = this.pos
+    this.writeU32(0)
+    const reader = body.getReader()
+    const cancel = () => {
+      void reader.cancel(signal.reason).catch(() => undefined)
+    }
+    signal.addEventListener('abort', cancel, { once: true })
+    try {
+      for await (const chunk of readerChunks(reader)) {
+        signal.throwIfAborted()
+        this.appendBytes(chunk)
+      }
+      signal.throwIfAborted()
+    } catch (error) {
+      if (!signal.aborted) void reader.cancel(error).catch(() => undefined)
+      throw error
+    } finally {
+      signal.removeEventListener('abort', cancel)
+      reader.releaseLock()
+    }
+    const size = this.pos - start - 4
+    checkUnsigned(size, 0xffffffff)
+    this.view.setUint32(start, size, true)
+  }
+
   writeHeaders(headers: Headers): void {
     const start = this.pos
     this.writeU32(0)
@@ -299,6 +334,7 @@ export async function encodeResponse(
   streamId?: number,
   statusText = response.statusText,
   encodeBody: ResponseInit['encodeBody'] = 'automatic',
+  signal?: AbortSignal,
 ): Promise<Uint8Array> {
   const w = new HttpWriter()
   w.writeU32(ABI_MAGIC)
@@ -310,7 +346,10 @@ export async function encodeResponse(
   if (manual || statusText) w.writeStr(statusText)
   w.writeHeaders(response.headers)
   if (streamId !== undefined) w.writeStr(String(streamId))
-  else if (response.body) w.writeBytes(new Uint8Array(await response.arrayBuffer()))
+  else if (signal && response.body) {
+    if (response.bodyUsed) throw new TypeError('Response body already consumed')
+    await w.writeBody(response.body, signal)
+  } else if (response.body) w.writeBytes(new Uint8Array(await response.arrayBuffer()))
   else w.writeU32(0)
   return w.finish()
 }

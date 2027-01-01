@@ -7,11 +7,14 @@ pub enum Redirect {
     Error,
 }
 
+pub type FetchTimeout = u32 where self <= 2_147_483_647u32
+
 @derive(Copy)
 pub struct FetchClient {
     priv target: u32
     pub redirect: Redirect
     pub encode_response_body: workers.BodyEncoding = .Automatic
+    pub timeout_ms: FetchTimeout = 0u32
 }
 
 pub fn FetchClient.global(redirect: Redirect) -> FetchClient {
@@ -81,6 +84,8 @@ struct FetchArgs {
     stream: u32
     @std.Json(omit_empty)
     encode_response_body: Option<workers.BodyEncoding> = .None
+    @std.Json(omit_empty)
+    timeout_ms: Option<u32> = .None
 }
 
 fn fetch_args(client: FetchClient, stream: Option<BodyStream>) -> str {
@@ -94,7 +99,8 @@ fn fetch_args(client: FetchClient, stream: Option<BodyStream>) -> str {
         .Automatic => .None,
         .Manual => .Some(.Manual),
     }
-    std.json.encode(FetchArgs { target: client.target, redirect, stream: id, encode_response_body: encoding })
+    let timeout_ms: Option<u32> = if client.timeout_ms == 0u32 { .None } else { .Some(client.timeout_ms) }
+    std.json.encode(FetchArgs { target: client.target, redirect, stream: id, encode_response_body: encoding, timeout_ms })
 }
 
 pub fn FetchClient.fetch(client: FetchClient, req: workers.Request) -> workers.Response needs { Host } fails { CallError } {

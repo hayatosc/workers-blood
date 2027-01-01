@@ -1293,6 +1293,8 @@ test "stream collection traces detect length, transfer and cleanup changes" {
 }
 
 test "manual fetch preserves target, redirect, stream and response encoding independently" (seed: u64) {
+    assert FetchTimeout.check(2_147_483_648u32).is_none()
+    assert FetchTimeout.check(2_147_483_647u32).is_some()
     verify.property(seed: seed ^ 976u64, trials: 96) { mut t =>
         let redirect: Redirect = match t.pick(3) { 0 => .Follow, 1 => .Manual, _ => .Error }
         let target = t.uint_span(0u64, 4294967295u64).to_u32()
@@ -1300,13 +1302,17 @@ test "manual fetch preserves target, redirect, stream and response encoding inde
         let client = if target == 0u32 { FetchClient.global(redirect) } else { FetchClient.with_binding(JsValue { id: target }, redirect) }
         let source: Option<BodyStream> = if stream == 0u32 { .None } else { .Some(BodyStream { id: stream }) }
         let automatic = fetch_args(client, source)
-        if automatic.contains("encode_response_body") { return false }
+        if automatic.contains("encode_response_body") || automatic.contains("timeout_ms") { return false }
+        let ms = t.uint_span(1u64, 2147483647u64).to_u32()
+        let .Some(timeout) = FetchTimeout.check(ms) else { return false }
+        client.timeout_ms = timeout
         client.encode_response_body = .Manual
         let manual = fetch_args(client, source)
         if !manual.contains("\"encode_response_body\":\"manual\"") { return false }
         let .Ok(a) = (try std.json.decode<FetchArgs>(automatic)) else { return false }
         let .Ok(b) = (try std.json.decode<FetchArgs>(manual)) else { return false }
         a.target == target && a.target == b.target && a.stream == stream && a.stream == b.stream
+            && a.timeout_ms.is_none() && b.timeout_ms == .Some(ms)
             && a.redirect == b.redirect && a.encode_response_body.is_none() && b.encode_response_body == .Some(.Manual)
     }
 }

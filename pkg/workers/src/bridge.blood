@@ -73,6 +73,9 @@ class WireWriter {
   }
   writeBytes(bytes) {
     this.writeU32(bytes.byteLength);
+    this.appendBytes(bytes);
+  }
+  appendBytes(bytes) {
     this.ensure(bytes.byteLength);
     this.buf.set(bytes, this.pos);
     this.pos += bytes.byteLength;
@@ -141,8 +144,42 @@ class WireReader {
     return decodeWireText(this.readView(limit));
   }
 }
+function readerChunks(reader) {
+  return { [Symbol.asyncIterator]: () => ({ next: () => reader.read() }) };
+}
 
 class HttpWriter extends WireWriter {
+  async writeBody(body, signal) {
+    signal.throwIfAborted();
+    const start = this.pos;
+    this.writeU32(0);
+    const reader = body.getReader();
+    const cancel = () => {
+      reader.cancel(signal.reason).catch(() => {
+        return;
+      });
+    };
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+      for await (const chunk of readerChunks(reader)) {
+        signal.throwIfAborted();
+        this.appendBytes(chunk);
+      }
+      signal.throwIfAborted();
+    } catch (error) {
+      if (!signal.aborted)
+        reader.cancel(error).catch(() => {
+          return;
+        });
+      throw error;
+    } finally {
+      signal.removeEventListener("abort", cancel);
+      reader.releaseLock();
+    }
+    const size = this.pos - start - 4;
+    checkUnsigned(size, 4294967295);
+    this.view.setUint32(start, size, true);
+  }
   writeHeaders(headers) {
     const start = this.pos;
     this.writeU32(0);
@@ -265,7 +302,7 @@ function decodeRequest(bytes, mode = "legacy") {
     body: !omitBody && body.byteLength ? body : undefined
   });
 }
-async function encodeResponse(response, streamId, statusText = response.statusText, encodeBody = "automatic") {
+async function encodeResponse(response, streamId, statusText = response.statusText, encodeBody = "automatic", signal) {
   const w = new HttpWriter;
   w.writeU32(ABI_MAGIC);
   const manual = encodeBody === "manual";
@@ -276,7 +313,11 @@ async function encodeResponse(response, streamId, statusText = response.statusTe
   w.writeHeaders(response.headers);
   if (streamId !== undefined)
     w.writeStr(String(streamId));
-  else if (response.body)
+  else if (signal && response.body) {
+    if (response.bodyUsed)
+      throw new TypeError("Response body already consumed");
+    await w.writeBody(response.body, signal);
+  } else if (response.body)
     w.writeBytes(new Uint8Array(await response.arrayBuffer()));
   else
     w.writeU32(0);
@@ -357,9 +398,6 @@ async function cancelUnused(stream) {
     await stream.cancel().catch(() => {
       return;
     });
-}
-function readerChunks(reader) {
-  return { [Symbol.asyncIterator]: () => ({ next: () => reader.read() }) };
 }
 
 class Streams {
@@ -1611,6 +1649,23 @@ async function readFormStream(ctx, args) {
     reader.releaseLock();
   }
 }
+async function withFetchTimeout(ms, producer, send) {
+  if (!ms)
+    return send(producer);
+  const controller = new AbortController;
+  const signal = producer ? AbortSignal.any([producer, controller.signal]) : controller.signal;
+  signal.throwIfAborted();
+  const aborted = Promise.withResolvers();
+  const stop = () => aborted.reject(signal.reason);
+  signal.addEventListener("abort", stop, { once: true });
+  const timer = setTimeout(() => controller.abort(new DOMException("Fetch timed out", "TimeoutError")), ms);
+  try {
+    return await Promise.race([send(signal), aborted.promise]);
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", stop);
+  }
+}
 async function runFetchCall(op, args, body, ctx) {
   switch (op) {
     case "binding.secret": {
@@ -1688,11 +1743,15 @@ async function runFetchCall(op, args, body, ctx) {
       const encoding = args.encode_response_body;
       if (encoding !== undefined && encoding !== "automatic" && encoding !== "manual")
         throw new TypeError("Invalid response body encoding");
+      const timeout = args.timeout_ms;
+      if (timeout !== undefined && (typeof timeout !== "number" || !Number.isInteger(timeout) || timeout < 0 || timeout > 2147483647))
+        throw new TypeError("Invalid fetch timeout");
       const init = {
         redirect: redirect === "error" ? "manual" : redirect
       };
       const req = decodeRequest(body, "strict");
       let input;
+      let producer;
       const { stream } = args;
       if (stream !== undefined && stream !== 0) {
         if (typeof stream !== "number" || !Number.isSafeInteger(stream) || stream < 1)
@@ -1701,27 +1760,34 @@ async function runFetchCall(op, args, body, ctx) {
           throw new TypeError(`${req.method} cannot have a body`);
         if (req.body)
           throw new Error("Duplicate request body");
-        init.signal = ctx.streams.signal(stream);
+        producer = ctx.streams.signal(stream);
         input = ctx.streams.take(stream);
         init.body = input;
         init.duplex = "half";
       }
       let response;
       try {
-        const request = new Request(req, init);
-        if (input)
-          input = request.body ?? input;
-        response = encoding === "manual" ? await target.fetch(request, { encodeResponseBody: encoding }) : await target.fetch(request);
-        init.signal?.throwIfAborted();
-        if (redirect === "error" && [301, 302, 303, 307, 308].includes(response.status))
-          throw new Error("Unexpected redirect");
+        return await withFetchTimeout(timeout, producer, async (signal) => {
+          const request = new Request(req, { ...init, signal });
+          if (input)
+            input = request.body ?? input;
+          response = encoding === "manual" ? await target.fetch(request, { encodeResponseBody: encoding }) : await target.fetch(request);
+          if (signal?.aborted) {
+            cancelUnused(response.body);
+            signal.throwIfAborted();
+          }
+          if (redirect === "error" && [301, 302, 303, 307, 308].includes(response.status))
+            throw new Error("Unexpected redirect");
+          if (op === "fetch.stream")
+            return ctx.streams.encodeResponse(response, encoding);
+          return encodeResponse(response, undefined, response.statusText, encoding, timeout ? signal : undefined);
+        });
       } catch (error) {
-        await cancelUnused(response ? response.body : input);
+        const cleanup = cancelUnused(response ? response.body : input);
+        if (!(error instanceof DOMException && error.name === "TimeoutError"))
+          await cleanup;
         throw error;
       }
-      if (op === "fetch.stream")
-        return ctx.streams.encodeResponse(response, encoding);
-      return encodeResponse(response, undefined, response.statusText, encoding);
     }
     default:
       throw new Error("Unknown host operation");
