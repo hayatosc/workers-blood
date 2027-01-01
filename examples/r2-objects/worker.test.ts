@@ -413,6 +413,24 @@ describe('r2-objects Worker on real Cloudflare R2 (Vitest workerd)', () => {
     expect(await (await env.BUCKET.get('empty-copy'))?.text()).toBe('')
   })
 
+  it('guards writes and copies against unsupported dates unless If-Match takes precedence', async () => {
+    const original = await env.BUCKET.put('dest', 'old')
+    await env.BUCKET.put('source', 'source')
+    const stale = { 'if-unmodified-since': 'Fri, 01 Jan 2021 00:00:00 GMT' }
+    const path = '/bucket/dest'
+    const copy = path + '?from=source'
+    expect((await call(path, { method: 'PUT', headers: stale, body: 'new' })).status).toBe(400)
+    expect((await call(copy, { method: 'PUT', headers: stale })).status).toBe(400)
+    const both = { ...stale, 'if-match': '"stale"' }
+    expect((await call(copy, { method: 'PUT', headers: both })).status).toBe(412)
+    expect((await env.BUCKET.head('dest'))?.version).toBe(original.version)
+    const current = (await call(path)).headers.get('etag')
+    if (!current) throw new Error('missing HTTP ETag')
+    const headers = { ...stale, 'if-match': current }
+    expect((await call(copy, { method: 'PUT', headers })).status).toBe(200)
+    expect(await (await env.BUCKET.get('dest'))?.text()).toBe('source')
+  })
+
   it('commits conditional bucket writes atomically with their metadata', async () => {
     const path = '/bucket/conditional'
     const put = (body: string, headers: Record<string, string>) =>

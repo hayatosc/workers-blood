@@ -72,6 +72,9 @@ fn bucket_request(req: workers.Request) -> workers.Response needs { workers.host
     }
     let key = workers.R2Key.from_path(req.path[8..req.path.len()].clone()) catch { e => return r2_err_response(e) }
     if req.method == .Put {
+        if req.headers.has("if-unmodified-since") && !req.headers.has("if-match") {
+            return workers.Response.bad_request("use If-Match to guard an R2 update")
+        }
         let tags = workers.host.R2EtagHeaders.from_headers(req.headers) catch {
             workers.host.R2InvalidEtag {} => return workers.Response.bad_request("invalid ETag condition"),
         }
