@@ -154,6 +154,37 @@ describe('invocation resources', () => {
     ).rejects.toThrow(MissingBinding)
   })
 
+  it('checks numbers before saving parsed JSON and keeps the next handle available on failure', async () => {
+    const ctx = new Invocation({})
+    const parse = (text: string) =>
+      runFetchCall('value.parse', {}, new TextEncoder().encode(text), ctx)
+    await Promise.all(
+      ['9007199254740993', '-9007199254740993', '1e400'].map((literal) =>
+        expect(parse(`{"nested":[${literal}]}`)).rejects.toThrow('Invalid JSON number'),
+      ),
+    )
+    await expect(parse('[9007199254740991,-9007199254740991,0.5,null]')).resolves.toEqual(
+      json({ id: 1 }),
+    )
+    expect(ctx.value(1)).toEqual([Number.MAX_SAFE_INTEGER, Number.MIN_SAFE_INTEGER, 0.5, null])
+  })
+
+  it.each([new Map(), new Date(0), new Uint8Array([255]), NaN, Infinity, 2 ** 53, undefined])(
+    'converts individual fields of opaque V8 handles without silently changing %o',
+    async (extra) => {
+      const ctx = new Invocation({})
+      const original = { name: '雪', extra }
+      const value = ctx.save(original)
+      await expect(runFetchCall('value.json', value, empty, ctx)).rejects.toThrow('Invalid JSON')
+      const member = await runFetchCall('value.get', { ...value, key: 'name' }, empty, ctx)
+      const next = { id: value.id + 1 }
+      expect(member).toEqual(json(next))
+      const result = await runFetchCall('value.json', next, empty, ctx)
+      expect(result).toEqual(json('雪'))
+      expect(ctx.value(value.id)).toBe(original)
+    },
+  )
+
   it('checks every read, cancel, transfer and used trace up to four operations against a two-chunk model', async () => {
     const actions = ['stream.read', 'stream.cancel', 'stream.used', 'take']
     const cases = Array.from({ length: 4 ** 4 }, async (_, trace) => {

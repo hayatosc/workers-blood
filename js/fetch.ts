@@ -1,5 +1,13 @@
-import { decodeRequest, decodeWireText, encodeResponse } from './abi.ts'
-import { binding, cancelUnused, isRecord, json, type Invocation } from './invocation.ts'
+import { decodeRequest, encodeResponse } from './abi.ts'
+import {
+  binding,
+  cancelUnused,
+  decodePlainJson,
+  encodePlainJson,
+  isRecord,
+  json,
+  type Invocation,
+} from './invocation.ts'
 
 const encoder = new TextEncoder()
 
@@ -113,11 +121,9 @@ export async function runFetchCall(
       return json(ctx.save(obj[key]))
     }
     case 'value.json':
-      return json(ctx.value(args.id))
-    case 'value.parse': {
-      const value: unknown = JSON.parse(decodeWireText(body))
-      return json(ctx.save(value))
-    }
+      return encodePlainJson(ctx.value(args.id))
+    case 'value.parse':
+      return json(ctx.save(decodePlainJson(body)))
     case 'request.cf': {
       const req = ctx.request
       if (!req || !('cf' in req) || !req.cf) throw new Error('Missing incoming properties')
