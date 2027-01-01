@@ -110,6 +110,69 @@ test "D1 inserts split before the parameter limit and keep SQL identifiers separ
     }
 }
 
+@derive(sql.Row, Eq, Show)
+struct ImportedKey {
+    @sql.Row(column: "select")
+    name: str
+    id: i64
+}
+
+test "D1 inserts project named RETURNING columns and resolve each result independently" {
+    let rows: Vec<ImportRow> = []
+    for i in 0u64..67u64 {
+        rows.push(ImportRow { id: i.to_i64(), label: "tea$i", count: .None })
+    }
+    provide { sql.Recorder(.Sqlite) } {
+        assert insert_many_returning<ImportRow, ImportedKey>("order", [])?.is_empty()
+        assert sql.RecorderCtrl.call_count() == 0u64
+        sql.RecorderCtrl.push_rows(sql.Rows {
+            columns: ["id", "select"],
+            items: [
+                sql.Record { vals: [.Int(3), .Text("tea3")] },
+                sql.Record { vals: [.Int(2), .Text("tea2")] },
+            ],
+        })
+        sql.RecorderCtrl.push_rows(sql.Rows { columns: [], items: [] })
+        sql.RecorderCtrl.push_rows(sql.Rows {
+            columns: ["select", "id"], items: [sql.Record { vals: [.Text("tea66"), .Int(66)] }],
+        })
+        let saved = insert_many_returning<ImportRow, ImportedKey>("order", rows.view_of())?
+        assert saved == [
+            ImportedKey { name: "tea3", id: 3 },
+            ImportedKey { name: "tea2", id: 2 },
+            ImportedKey { name: "tea66", id: 66 },
+        ]
+        let count = 0u64
+        for call in sql.RecorderCtrl.calls() {
+            if call is .Dialect { continue }
+            let .Returning { sql: s, params } = call else { assert false; continue }
+            assert s.ends_with(r#" RETURNING "select", "id""#)
+            assert params.len() == (if count == 2u64 { 3u64 } else { 99u64 })
+            count += 1u64
+        }
+        assert count == 3u64
+    }
+}
+
+test "D1 inserts distinguish projection errors, database errors and row decoding failures" {
+    let rows = [ImportRow { id: 1, label: "茶", count: .None }]
+    let columns = Vec.with_capacity<str>(101u64)
+    for i in 0u64..100u64 { columns.push("c$i") }
+    assert (try insert_projection(columns.view_of())).is_ok()
+    columns.push("last")
+    assert (try insert_projection(columns.view_of())) is .Err(.Usage)
+    assert (try insert_projection(["id", "Id"])) is .Err(.Usage)
+    assert (try insert_projection([])) is .Err(.Usage)
+    provide { sql.Recorder(.Sqlite) } {
+        sql.RecorderCtrl.push_rows_err(.Busy)
+        assert (try insert_many_returning<ImportRow, ImportedKey>("order", rows)) is .Err(.Busy)
+        sql.RecorderCtrl.push_rows(sql.Rows {
+            columns: ["id"], items: [sql.Record { vals: [.Int(1)] }],
+        })
+        assert (try insert_many_returning<ImportRow, ImportedKey>("order", rows)) is .Err(.Decode)
+    }
+}
+
 test "D1 sessions preserve explicit constraints and opaque bookmarks" (seed: u64) {
     let primary = std.json.decode<SessionArgs>(session_args("DB", .FirstPrimary)?)?
     assert primary.constraint == "first-primary"

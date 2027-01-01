@@ -62,21 +62,32 @@ struct ImportedTodo {
     done: i64
 }
 
-fn import_todos(req: workers.Request, durable: bool) -> workers.Response needs { workers.host.Host, sql.Db } {
-    let rows = req.json<Vec<ImportedTodo>>() catch {
-        std.Malformed { .. } | std.json.Bad { .. } => return workers.Response.bad_request("invalid import"),
+@derive(sql.Row, sql.Params, std.Json)
+struct ImportedTitle {
+    title: str
+}
+
+fn insert_todos(req: workers.Request) -> workers.Response needs { sql.Db } fails { sql.Error, std.Malformed, std.json.Bad } {
+    if req.query_param("returning").is_some() {
+        let rows = req.json<Vec<ImportedTitle>>()?
+        let result = workers.d1.insert_many_returning<ImportedTitle, d1_todos.Todo>("todos", rows.view_of())?
+        return workers.Response.json(workers.status_created(), result)
     }
+    let rows = req.json<Vec<ImportedTodo>>()?
+    let count = workers.d1.insert_many<ImportedTodo>("todos", rows.view_of())?
+    workers.Response.json(workers.status_created(), count)
+}
+
+fn import_todos(req: workers.Request, durable: bool) -> workers.Response needs { workers.host.Host, sql.Db } {
     return try {
-        let count = if !durable && req.query_param("session").is_some() {
+        if !durable && req.query_param("session").is_some() {
             let session = workers.d1.with_session("DB", .FirstPrimary)?
-            provide { workers.d1.SessionLive(session) } {
-                workers.d1.insert_many<ImportedTodo>("todos", rows.view_of())?
-            }
+            provide { workers.d1.SessionLive(session) } { insert_todos(req)? }
         } else {
-            workers.d1.insert_many<ImportedTodo>("todos", rows.view_of())?
+            insert_todos(req)?
         }
-        workers.Response.json(workers.status_created(), count)
     } catch {
+        std.Malformed { .. } | std.json.Bad { .. } => workers.Response.bad_request("invalid import"),
         sql.Error.Usage => workers.Response.bad_request("invalid insert"),
         sql.Error.UniqueViolation => workers.Response.text(409, "duplicate id"),
         e => workers.Response.internal_error("import failed: $e"),

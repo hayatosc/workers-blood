@@ -52,15 +52,20 @@ pub struct StatementResult {
     pub rows: Option<sql.Rows>
 }
 
+fn append_rows<T: sql.Row>(mut out: Vec<T>, columns: [str], rows: sql.Rows) fails { sql.Error } {
+    if rows.is_empty() { return }
+    let indices = sql.resolve_columns(columns, rows.columns.view_of())?
+    for row in rows.items {
+        out.push(T.from_indexed(row, indices.view_of())?)
+    }
+}
+
 fn decode_statement_rows<T: sql.Row>(source: Option<sql.Rows>) -> Option<Vec<T>> fails { sql.Error } {
     let .Some(rows) = source else { return .None }
     if rows.is_empty() { return .Some([]) }
     let columns = T.columns()
-    let indices = sql.resolve_columns(columns.view_of(), rows.columns.view_of())?
     let out = Vec.with_capacity<T>(rows.len())
-    for row in rows.items {
-        out.push(T.from_indexed(row, indices.view_of())?)
-    }
+    append_rows<T>(mut out, columns.view_of(), rows)?
     .Some(out)
 }
 
@@ -111,11 +116,10 @@ fn insert_capacity(width: u64) -> u64 fails { sql.Error }
     D1_MAX_PARAMS / width
 }
 
-fn insert_prefix(table: str, columns: [str]) -> str fails { sql.Error } {
-    let builder = sql.begin(columns.len() + 1u64, 32u64)
-    builder.lit("INSERT INTO ")
-    builder.push_ident(table)
-    builder.lit(" (")
+const D1_MAX_COLUMNS: u64 = 100u64
+
+fn insert_columns(mut builder: sql.QueryBuilder, columns: [str]) fails { sql.Error } {
+    if columns.len() == 0u64 || columns.len() > D1_MAX_COLUMNS { fail .Usage }
     for i in 0u64..columns.len() {
         for j in 0u64..i {
             if std.text.eq_ignore_ascii_case(columns[i], columns[j]) { fail .Usage }
@@ -123,17 +127,35 @@ fn insert_prefix(table: str, columns: [str]) -> str fails { sql.Error } {
         if i > 0u64 { builder.lit(", ") }
         builder.push_ident(columns[i])
     }
+}
+
+fn insert_prefix(table: str, columns: [str]) -> str fails { sql.Error } {
+    let builder = sql.begin(columns.len() + 1u64, 32u64)
+    builder.lit("INSERT INTO ")
+    builder.push_ident(table)
+    builder.lit(" (")
+    insert_columns(mut builder, columns)?
     builder.lit(") VALUES ")
     let (prefix, _) = builder.finish().build(.Sqlite)?
     prefix
 }
 
-fn insert_ops<T: sql.Row + sql.Params>(table: str, rows: [T]) -> Vec<sql.BatchOp> fails { sql.Error } {
+fn insert_projection(columns: [str]) -> str fails { sql.Error } {
+    let builder = sql.begin(columns.len(), 16u64)
+    builder.lit(" RETURNING ")
+    insert_columns(mut builder, columns)?
+    let (projection, _) = builder.finish().build(.Sqlite)?
+    projection
+}
+
+fn insert_ops<T: sql.Row + sql.Params>(table: str, rows: [T], returning: [str] = []) -> Vec<sql.BatchOp> fails { sql.Error } {
     let columns = sql.Row.columns<T>()
     let width = sql.Params.param_count<T>()
     if width != columns.len() { fail .Usage }
     let capacity = insert_capacity(width)?
     let prefix = insert_prefix(table, columns.view_of())?
+    let kind: sql.BatchKind = if returning.len() == 0u64 { .Exec } else { .Returning }
+    let suffix = if kind == .Returning { insert_projection(returning)? } else { "" }
     if rows.len() == 0u64 { return [] }
     let group = "(?${std.text.repeat(", ?", width - 1u64)})"
     let ops = Vec.with_capacity<sql.BatchOp>((rows.len() - 1u64) / capacity + 1u64)
@@ -147,7 +169,7 @@ fn insert_ops<T: sql.Row + sql.Params>(table: str, rows: [T]) -> Vec<sql.BatchOp
             params.append_move(move values)
         }
         let rest = std.text.repeat(", $group", count - 1u64)
-        ops.push(sql.BatchOp { kind: .Exec, sql: "$prefix$group$rest", params })
+        ops.push(sql.BatchOp { kind, sql: "$prefix$group$rest$suffix", params })
         start += count
     }
     ops
@@ -173,6 +195,22 @@ pub fn insert_many<T: sql.Row + sql.Params>(table: str, rows: [T]) -> i64 needs 
     if sql.Db.dialect() != .Sqlite { fail .Usage }
     let results = sql.Db.run_batch(.Auto, ops.view_of())?
     insert_count(results.view_of(), ops.len())?
+}
+
+pub fn insert_many_returning<T: sql.Row + sql.Params, R: sql.Row>(table: str, rows: [T]) -> Vec<R> needs { sql.Db } fails { sql.Error } {
+    let columns = R.columns()
+    if columns.is_empty() { fail .Usage }
+    let ops = insert_ops<T>(table, rows, columns.view_of())?
+    if ops.is_empty() { return [] }
+    if sql.Db.dialect() != .Sqlite { fail .Usage }
+    let results = sql.Db.run_batch(.Auto, ops.view_of())?
+    if results.len() != ops.len() { fail .Internal }
+    let out = Vec.with_capacity<R>(rows.len())
+    for result in results {
+        let .Rows { rows: returned } = result else { fail .Internal }
+        append_rows<R>(mut out, columns.view_of(), returned)?
+    }
+    out
 }
 
 pub fn batch_results(binding: str, queries: [sql.Query]) -> Vec<BatchResult> needs { workers.host.Host } fails { sql.Error } {

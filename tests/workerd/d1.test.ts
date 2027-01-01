@@ -10,6 +10,28 @@ const call = (path: string, init?: RequestInit) =>
 afterEach(reset)
 
 describe('typed inserts on D1 and Durable Object SQLite', () => {
+  it.each(['?returning', '?returning&session', '?returning&list=generated'])(
+    'returns generated ids and defaults from every statement %s',
+    async (query) => {
+      expect((await call('/init' + query, { method: 'POST' })).status).toBe(200)
+      const rows = Array.from({ length: 103 }, (_, i) => ({ title: '茶' + String(i) }))
+      const response = await call('/todos/import' + query, {
+        method: 'POST',
+        body: JSON.stringify(rows),
+      })
+      expect(response.status).toBe(201)
+      const data: unknown = await response.json()
+      if (!Array.isArray(data)) throw new TypeError('Expected inserted rows')
+      const returned = data.map(parseTodo).toSorted((a, b) => a.id - b.id)
+      expect(returned).toHaveLength(rows.length)
+      expect(returned.every(({ done }) => done === 0)).toBe(true)
+      expect(returned.map(({ title }) => title).toSorted()).toEqual(
+        rows.map(({ title }) => title).toSorted(),
+      )
+      expect(await (await call('/todos' + query)).json()).toEqual({ todos: returned })
+    },
+  )
+
   it('binds rows in order and submits a single batch only after validating every statement', async () => {
     const prepare = vi.fn<(query: string) => { bind(...params: unknown[]): unknown[] }>(() => ({
       bind: (...params) => params,
