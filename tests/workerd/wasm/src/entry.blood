@@ -2,6 +2,19 @@ namespace workerd_test
 
 fn r2_request(req: workers.Request) -> workers.Response needs { workers.host.Host, workers.R2 } fails { workers.R2Error, workers.host.CallError, workers.host.BodyTooLarge, workers.host.R2InvalidRange } {
     let key = workers.R2Key.from_path(req.path[4..].clone())?
+    if req.method == .Patch {
+        let form = workers.host.form_data(req) catch {
+            workers.host.InvalidFormData {} => return workers.Response.bad_request("invalid form"),
+            e => fail e,
+        }
+        let .Some(.File { filename, mime_type, size, body }) = form.get("upload") else { return workers.Response.bad_request("missing file") }
+        let options = workers.host.R2BucketPutOptions { http_metadata: workers.host.R2HttpMetadata { content_type: .Some(mime_type) } }
+        options.custom_metadata.insert("filename", filename)
+        let bucket = workers.host.R2Bucket.open("BUCKET")?
+        let stored = bucket.put_stream(key, body, options)?
+        if stored.size != size { return workers.Response.internal_error("wrong size") }
+        return workers.Response.json(workers.status_ok(), form.get_all("tag"))
+    }
     if req.method == .Post {
         let upload = workers.r2_begin_multipart("BUCKET", key, .None)?
         let (upload, _part) = workers.R2Multipart.upload_part(move upload, 1u16, req.body)?

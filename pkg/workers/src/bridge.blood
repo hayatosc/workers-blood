@@ -285,6 +285,9 @@ async function encodeResponse(response, streamId, statusText = response.statusTe
 
 // js/invocation.ts
 var encoder2 = new TextEncoder;
+function bodyBytes(data) {
+  return data.buffer instanceof ArrayBuffer ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : data.slice();
+}
 function json(value) {
   const text = JSON.stringify(value);
   if (text === undefined)
@@ -1204,8 +1207,7 @@ function conversionResult(value, name) {
 function markdownFile(name, mimeType, data) {
   if (typeof name !== "string" || typeof mimeType !== "string")
     throw new TypeError("Invalid conversion document");
-  const bytes = data.buffer instanceof ArrayBuffer ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : data.slice();
-  return { name, blob: new Blob([bytes], { type: mimeType }) };
+  return { name, blob: new Blob([bodyBytes(data)], { type: mimeType }) };
 }
 function markdownBatch(documents, body) {
   if (!Array.isArray(documents) || !documents.length)
@@ -1498,6 +1500,25 @@ function fetchTarget(ctx, id) {
     throw new TypeError("Missing fetch method");
   return target;
 }
+async function parseFormData(ctx, contentType, body) {
+  if (typeof contentType !== "string")
+    throw new TypeError("Invalid form content type");
+  const response = new Response(body, { headers: { "Content-Type": contentType } });
+  const form = await response.formData().catch(() => null);
+  if (!form)
+    return json(null);
+  const entries = Array.from(form, ([name, value]) => ({
+    name,
+    value: typeof value === "string" ? { kind: "text", value } : {
+      kind: "file",
+      filename: value.name,
+      mime_type: value.type,
+      size: value.size,
+      body: ctx.streams.add(value.stream())
+    }
+  }));
+  return json({ entries });
+}
 async function runFetchCall(op, args, body, ctx) {
   switch (op) {
     case "binding.secret": {
@@ -1551,6 +1572,8 @@ async function runFetchCall(op, args, body, ctx) {
         throw new Error("Missing incoming properties");
       return json(req.cf);
     }
+    case "request.formData":
+      return parseFormData(ctx, args.content_type, bodyBytes(body));
     case "request.body": {
       const stream = ctx.request?.body;
       if (!stream)

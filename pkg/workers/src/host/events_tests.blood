@@ -24,6 +24,82 @@ test "JavaScript blank checks agree with String.trim for every Unicode scalar" {
     assert count == 25u64
 }
 
+@derive(Eq, Show)
+struct FormLookup {
+    first: Option<FormValue>
+    all: Vec<FormValue>
+}
+
+fn draw_form(mut t: std.Tape) -> FormData {
+    let entries: Vec<FormEntry> = []
+    let names = ["tag", "", "Tag", "tag", "タグ"]
+    for i in 0u64..t.pick(16) {
+        let name = names[t.pick(names.len())].clone()
+        let value: FormValue = if t.bool() {
+            .Text { value: t.utf8(16) }
+        } else {
+            .File { filename: t.ascii(12), mime_type: "text/plain", size: t.pick(512), body: BodyStream { id: i.to_u32() + 1u32 } }
+        }
+        entries.push(FormEntry { name, value })
+    }
+    FormData { entries }
+}
+
+fn tag_lookup(form: FormData) -> FormLookup {
+    FormLookup { first: form.get("tag"), all: form.get_all("tag") }
+}
+
+fn tag_reference(form: FormData) -> FormLookup {
+    let all: Vec<FormValue> = []
+    let first: Option<FormValue> = .None
+    for entry in form.entries {
+        if entry.name != "tag" { continue }
+        if all.is_empty() { first = .Some(entry.value.clone()) }
+        all.push(entry.value.clone())
+    }
+    FormLookup { first, all }
+}
+
+test "form lookups preserve mixed file and text entries in submission order" (seed: u64) {
+    verify.compare<FormData, FormLookup>(
+        .{ name: "ordered_form_fields", seed: seed ^ 652u64, trials: 120 },
+        draw_form, tag_lookup, tag_reference,
+    )
+}
+
+test "form lookups catch last-value wins and collapsed repetitions" {
+    for last in [true, false] {
+        let name = if last { "last_form_value" } else { "deduplicated_form_values" }
+        let verdict = verify.check_compare<FormData, FormLookup>(
+            .{ name: name.clone(), seed: 652u64, trials: 80 },
+            draw_form,
+            { form =>
+                let result = tag_lookup(form)
+                if result.all.len() > 1u64 {
+                    if last { result.first = .Some(result.all[result.all.len() - 1u64].clone()) }
+                    else { result.all.truncate(1u64) }
+                }
+                result
+            },
+            tag_reference,
+        )
+        verify.breaks(name, verdict, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
+fn form_file(id: u32) -> FormEntry {
+    FormEntry { name: "upload", value: .File { filename: "", mime_type: "", size: 0u64, body: BodyStream { id } } }
+}
+
+test "form file handles are nonzero and distinct in allocation order" {
+    for next in [0u32, 2u32, 1u32, 3u32] {
+        let form = FormData { entries: [form_file(2u32), form_file(next)] }
+        let result = try checked_form(move form)
+        if next == 3u32 { assert result.is_ok() }
+        else { assert result == .Err(.BadWire) }
+    }
+}
+
 @derive(std.Json)
 struct RpcInput {
     prefix: str

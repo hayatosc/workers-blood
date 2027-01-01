@@ -1,5 +1,6 @@
 import {
   binding,
+  bodyBytes,
   cancelUnused,
   decodePlainJson,
   encodePlainJson,
@@ -121,11 +122,7 @@ function conversionResult(value: unknown, name: string) {
 function markdownFile(name: unknown, mimeType: unknown, data: Uint8Array) {
   if (typeof name !== 'string' || typeof mimeType !== 'string')
     throw new TypeError('Invalid conversion document')
-  const bytes =
-    data.buffer instanceof ArrayBuffer
-      ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
-      : data.slice()
-  return { name, blob: new Blob([bytes], { type: mimeType }) }
+  return { name, blob: new Blob([bodyBytes(data)], { type: mimeType }) }
 }
 
 function markdownBatch(documents: unknown, body: Uint8Array) {

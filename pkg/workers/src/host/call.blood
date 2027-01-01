@@ -105,7 +105,7 @@ pub struct JsValue {
     pub id: u32
 }
 
-@derive(std.Json, Copy, Eq)
+@derive(std.Json, Copy, Eq, Show)
 pub struct BodyStream {
     pub id: u32
 }

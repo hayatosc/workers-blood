@@ -6,6 +6,27 @@ import worker from './worker.ts'
 
 afterEach(reset)
 
+it('passes file content from a multipart form to R2 and preserves repeated fields', async () => {
+  const data = new FormData()
+  data.append('tag', '雪')
+  const bytes = Uint8Array.of(0, 255, 13, 10, 42)
+  data.append('upload', new Blob([bytes], { type: 'application/octet-stream' }), 'snack.bin')
+  data.append('tag', 'a+b')
+  const response = await exports.default.fetch('https://example.com/r2/attachment', {
+    method: 'PATCH',
+    body: data,
+  })
+  expect(response.status).toBe(200)
+  expect(await response.json()).toEqual([
+    { kind: 'text', value: '雪' },
+    { kind: 'text', value: 'a+b' },
+  ])
+  const object = await env.BUCKET.get('attachment')
+  expect(await object?.arrayBuffer()).toEqual(bytes.buffer)
+  expect(object?.httpMetadata?.contentType).toBe('application/octet-stream')
+  expect(object?.customMetadata).toEqual({ filename: 'snack.bin' })
+})
+
 it('combines a streamed R2 object and a buffered final part in one upload', async () => {
   const source = 'x'.repeat(5 * 1024 * 1024)
   const suffix = '茶🍵'

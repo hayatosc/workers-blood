@@ -152,6 +152,7 @@ declare module 'cloudflare:workers' {
   export interface R2TestObject {
     readonly httpMetadata?: { contentType?: string; cacheControl?: string }
     readonly customMetadata?: Record<string, string>
+    arrayBuffer(): Promise<ArrayBuffer>
     text(): Promise<string>
   }
   export interface R2Test {

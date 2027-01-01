@@ -14,6 +14,76 @@ import { WebSocketClients } from './websocket.ts'
 
 const empty = new Uint8Array()
 
+describe('request form data', () => {
+  it('decodes only the requested view and preserves repeated names, spaces and empty values', async () => {
+    const ctx = new Invocation({})
+    const args = { content_type: 'application/x-www-form-urlencoded;charset=utf-8' }
+    const data = new TextEncoder().encode('!tag=tea+time&tag=%E9%9B%AA%2B&X=&tag=!')
+    expect(await runFetchCall('request.formData', args, data.subarray(1, -1), ctx)).toEqual(
+      json({
+        entries: [
+          { name: 'tag', value: { kind: 'text', value: 'tea time' } },
+          { name: 'tag', value: { kind: 'text', value: '雪+' } },
+          { name: 'X', value: { kind: 'text', value: '' } },
+          { name: 'tag', value: { kind: 'text', value: '' } },
+        ],
+      }),
+    )
+  })
+
+  it('keeps identically named files and text in wire order with independent file bodies', async () => {
+    const ctx = new Invocation({})
+    const form = new FormData()
+    const bytes = Uint8Array.of(0, 255, 1, 2)
+    form.append('item', new Blob([bytes], { type: 'image/png' }), 'test.png')
+    form.append('item', 'description')
+    form.append('item', new Blob([]), 'empty')
+    const request = new Request('https://app', { method: 'POST', body: form })
+    const content_type = request.headers.get('Content-Type')
+    const data = new Uint8Array(await request.arrayBuffer())
+    expect(await runFetchCall('request.formData', { content_type }, data, ctx)).toEqual(
+      json({
+        entries: [
+          {
+            name: 'item',
+            value: {
+              kind: 'file',
+              filename: 'test.png',
+              mime_type: 'image/png',
+              size: 4,
+              body: { id: 1 },
+            },
+          },
+          { name: 'item', value: { kind: 'text', value: 'description' } },
+          {
+            name: 'item',
+            value: {
+              kind: 'file',
+              filename: 'empty',
+              mime_type: 'application/octet-stream',
+              size: 0,
+              body: { id: 2 },
+            },
+          },
+        ],
+      }),
+    )
+    expect(await ctx.streams.run('stream.read', 2)).toHaveLength(0)
+    expect(await ctx.streams.run('stream.read', 1)).toEqual(bytes)
+    expect(await ctx.streams.run('stream.read', 1)).toHaveLength(0)
+  })
+
+  it('distinguishes an empty form from an invalid body', async () => {
+    const ctx = new Invocation({})
+    const parse = (content_type: string) =>
+      runFetchCall('request.formData', { content_type }, empty, ctx)
+    expect(await parse('application/x-www-form-urlencoded')).toEqual(json({ entries: [] }))
+    expect(await parse('application/json')).toEqual(json(null))
+    expect(await parse('multipart/form-data')).toEqual(json(null))
+    expect(await parse('multipart/form-data; boundary=x')).toEqual(json(null))
+  })
+})
+
 class TestPeer extends EventTarget {
   binaryType = 'blob'
   readyState: number = WebSocket.OPEN

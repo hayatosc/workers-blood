@@ -1,5 +1,64 @@
-/// JSPI host layer implementing `workers.Fetcher` via `WKB1` wire envelopes.
 namespace workers.host
+
+@derive(Copy, Eq, Show)
+pub struct InvalidFormData {}
+
+@derive(std.Json, Eq, Show)
+@std.Json(tag: "kind", rename_all: "camelCase", deny_unknown_fields: true)
+pub enum FormValue {
+    Text { value: str }
+    File { filename: str, mime_type: str, size: u64, body: BodyStream }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct FormEntry {
+    pub name: str
+    pub value: FormValue
+}
+
+@derive(std.Json, Eq, Show)
+pub struct FormData {
+    pub entries: Vec<FormEntry>
+}
+
+pub fn FormData.get(form: FormData, name: str) -> Option<FormValue> {
+    for entry in form.entries {
+        if entry.name == name { return .Some(entry.value.clone()) }
+    }
+    .None
+}
+
+pub fn FormData.get_all(form: FormData, name: str) -> Vec<FormValue>
+    ensures { values => values.len() <= form.entries.len() } {
+    let values: Vec<FormValue> = []
+    for entry in form.entries {
+        if entry.name == name { values.push(entry.value.clone()) }
+    }
+    values
+}
+
+@derive(std.Json)
+struct FormArgs {
+    content_type: str
+}
+
+fn checked_form(move form: FormData) -> FormData fails { CallError } {
+    let previous = 0u32
+    for entry in form.entries {
+        if entry.value is .File { body, .. } {
+            if body.id <= previous { fail .BadWire }
+            previous = body.id
+        }
+    }
+    form
+}
+
+pub fn form_data(req: workers.Request) -> FormData needs { Host } fails { CallError, InvalidFormData } {
+    let .Some(content_type) = req.header("content-type") else { fail InvalidFormData {} }
+    let args = std.json.encode(FormArgs { content_type })
+    let .Some(form) = call_json_bytes<Option<FormData>>("request.formData", args, req.body.view_of())? else { fail InvalidFormData {} }
+    checked_form(move form)?
+}
 
 fn decode_fetch_response_bytes(bytes: [u8]) -> workers.Response fails { workers.FetchError } {
     try {

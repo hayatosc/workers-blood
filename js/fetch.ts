@@ -1,6 +1,7 @@
 import { decodeRequest, encodeResponse } from './abi.ts'
 import {
   binding,
+  bodyBytes,
   cancelUnused,
   decodePlainJson,
   encodePlainJson,
@@ -77,6 +78,27 @@ export function fetchTarget(ctx: Invocation, id: unknown) {
   return target
 }
 
+async function parseFormData(ctx: Invocation, contentType: unknown, body: BodyInit) {
+  if (typeof contentType !== 'string') throw new TypeError('Invalid form content type')
+  const response = new Response(body, { headers: { 'Content-Type': contentType } })
+  const form = await response.formData().catch(() => null)
+  if (!form) return json(null)
+  const entries = Array.from(form, ([name, value]) => ({
+    name,
+    value:
+      typeof value === 'string'
+        ? { kind: 'text', value }
+        : {
+            kind: 'file',
+            filename: value.name,
+            mime_type: value.type,
+            size: value.size,
+            body: ctx.streams.add(value.stream()),
+          },
+  }))
+  return json({ entries })
+}
+
 export async function runFetchCall(
   op: string,
   args: Record<string, unknown>,
@@ -136,6 +158,8 @@ export async function runFetchCall(
       if (!req || !('cf' in req) || !req.cf) throw new Error('Missing incoming properties')
       return json(req.cf)
     }
+    case 'request.formData':
+      return parseFormData(ctx, args.content_type, bodyBytes(body))
     case 'request.body': {
       const stream = ctx.request?.body
       if (!stream) return json(null)
