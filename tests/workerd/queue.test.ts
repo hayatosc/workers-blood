@@ -14,6 +14,93 @@ import worker from './worker.ts'
 
 afterEach(reset)
 
+const auditRequest = () =>
+  new Request('https://app/audit/rejected', { method: 'POST', body: 'ignore' })
+
+const kvBinding = (put: () => Promise<void>) => ({
+  put,
+  get: vi.fn<() => Promise<null>>(),
+  delete: vi.fn<() => Promise<void>>(),
+  list: vi.fn<() => Promise<unknown>>(),
+})
+
+describe('background KV writes', () => {
+  it('writes to KV asynchronously via ExecutionContext.waitUntil', async () => {
+    const ctx = createExecutionContext()
+    const res = await worker.fetch(
+      new Request('http://example.com/audit/bg-key-1', {
+        method: 'POST',
+        body: 'audit-value',
+      }),
+      env,
+      ctx,
+    )
+    expect(res.status).toBe(202)
+    await waitOnExecutionContext(ctx)
+    expect(await env.KV.get('bg-key-1')).toBe('audit-value')
+  })
+
+  it('defers deletion of the decoded audit key and refuses an absent namespace', async () => {
+    const key = 'audit/雪 + notes'
+    const url = `https://app/audit/${encodeURIComponent(key)}`
+    await env.KV.put(key, 'old')
+    const ctx = createExecutionContext()
+    const queued = await worker.fetch(new Request(url, { method: 'DELETE' }), env, ctx)
+    expect(queued.status).toBe(202)
+    await waitOnExecutionContext(ctx)
+    expect(await env.KV.get(key)).toBeNull()
+    const waitUntil = vi.fn<(work: Promise<unknown>) => void>()
+    const missing = await worker.fetch(new Request(url, { method: 'DELETE' }), {}, { waitUntil })
+    expect(missing.status).toBe(500)
+    const invalid = await worker.fetch(
+      new Request('https://app/audit/%FF', { method: 'DELETE' }),
+      env,
+      { waitUntil },
+    )
+    expect(invalid.status).toBe(400)
+    expect(waitUntil).not.toHaveBeenCalled()
+  })
+
+  it('does not accept a background write without its binding or a working execution context', async () => {
+    const waitUntil = vi.fn<(work: Promise<unknown>) => void>()
+    const missing = await worker.fetch(auditRequest(), {}, { waitUntil })
+    expect(missing.status).toBe(500)
+    expect(await missing.text()).toBe('background binding unavailable')
+    expect(waitUntil).not.toHaveBeenCalled()
+    const put = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+    const KV = kvBinding(put)
+    const noContext = await worker.fetch(auditRequest(), { KV })
+    expect(noContext.status).toBe(500)
+    expect(await noContext.text()).toBe('background registration failed')
+    waitUntil.mockImplementation(() => {
+      throw new Error('context closed')
+    })
+    const closed = await worker.fetch(auditRequest(), { KV }, { waitUntil })
+    expect(closed.status).toBe(500)
+    expect(waitUntil).toHaveBeenCalledOnce()
+    expect(put).not.toHaveBeenCalled()
+  })
+
+  it('keeps an asynchronous binding failure on the registered task', async () => {
+    const put = vi.fn<() => Promise<void>>().mockRejectedValue(new Error('quota exceeded'))
+    const KV = kvBinding(put)
+    const settled: Promise<string>[] = []
+    const waitUntil = (work: Promise<unknown>) => {
+      settled.push(
+        work.then(
+          () => 'ok',
+          (error: unknown) => (error instanceof Error ? error.message : 'failed'),
+        ),
+      )
+    }
+    const req = new Request('https://app/audit/async', { method: 'POST', body: 'sample' })
+    const response = await worker.fetch(req, { KV }, { waitUntil })
+    expect(response.status).toBe(202)
+    expect(await Promise.all(settled)).toEqual(['quota exceeded'])
+    expect(put).toHaveBeenCalledOnce()
+  })
+})
+
 async function deliveredJobs() {
   const { keys } = await env.KV.list({ prefix: 'q:' })
   const values = await Promise.all(keys.map(({ name }) => env.KV.get(name)))

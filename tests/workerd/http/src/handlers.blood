@@ -1,5 +1,25 @@
 namespace http_fixture
 
+@derive(http.Api)
+service KvApi {
+    @http.get(path: "/kv/{key}")
+    fn get_kv(key: str) -> str fails { std.NotFound, std.Malformed }
+}
+
+layer KvApi.Live: KvApi needs { workers.Kv } {
+    fn get_kv(key: str) -> str fails { std.NotFound, std.Malformed } {
+        let parsed = try { workers.KvKey.parse(key)? } catch { _ => fail std.Malformed { at: 0u64 } }
+        let val = try { workers.kv_get_text("KV", parsed)? } catch { _ => fail std.NotFound {} }
+        val ?? fail std.NotFound {}
+    }
+}
+
+pub fn lookup(req: workers.Request) -> workers.Response needs { workers.Kv } {
+    provide { KvApi.Live, KvApi.Http.App } {
+        workers.http.handle_app(req)
+    }
+}
+
 @derive(std.Json, Copy)
 pub struct TraceResponse {
     pub status: u16

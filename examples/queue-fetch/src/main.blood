@@ -11,8 +11,8 @@ fn queue_error_response(error: workers.QueueError) -> workers.Response {
     }
 }
 
-fn schedule(task: workers.BackgroundTask) -> workers.Response needs { workers.ExecutionContext } {
-    workers.ExecutionContext.wait_until(task) catch {
+fn schedule_fetch(move request: workers.Request) -> workers.Response needs { workers.ExecutionContext } {
+    workers.ExecutionContext.wait_until(.Fetch { request }) catch {
         workers.CtxError.InvalidTask { reason } => return workers.Response.bad_request(reason),
         workers.CtxError.BindingNotFound { .. } => return workers.Response.internal_error("background binding unavailable"),
         workers.CtxError.RegistrationFailed => return workers.Response.internal_error("background registration failed"),
@@ -29,7 +29,7 @@ pub fn handle_fetch(req: workers.Request) -> workers.Response needs { workers.Fe
         return try {
             let upstream = workers.Request.new(req.method, url)?
             if req.query_param("background") == .Some("1") {
-                schedule(.Fetch { request: upstream })
+                schedule_fetch(move upstream)
             } else {
                 workers.Fetcher.fetch(upstream)?
             }
@@ -39,18 +39,6 @@ pub fn handle_fetch(req: workers.Request) -> workers.Response needs { workers.Fe
             workers.FetchError.BadWire { reason } => workers.Response.text(502u16, "bad upstream wire: $reason"),
             workers.FetchError.HostFailure { code } => workers.Response.text(502u16, "host failure: $code"),
         }
-    }
-
-    if (req.method == .Post || req.method == .Delete) && req.path.starts_with("/audit/") {
-        let key_str: view str = req.path[7..]
-        let key = try {
-            workers.KvKey.from_path(key_str)?
-        } catch {
-            workers.KvError.InvalidKey { reason } => return workers.Response.bad_request(reason),
-            workers.KvError.InvalidTtl { .. } | workers.KvError.ValueTooLarge { .. } | workers.KvError.BindingNotFound { .. } | workers.KvError.HostFailure { .. } | workers.KvError.MalformedUtf8 => return workers.Response.bad_request("invalid key"),
-        }
-        if req.method == .Delete { return schedule(.KvDelete { binding: "KV", key }) }
-        return schedule(.KvPut { binding: "KV", key, value: req.body.clone(), ttl: .None })
     }
 
     if req.method == .Post && req.path == "/enqueue" {

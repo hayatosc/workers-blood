@@ -1,5 +1,20 @@
 namespace integration
 
+pub fn audit(req: workers.Request) -> workers.Response needs { workers.ExecutionContext } {
+    let .Ok(key) = (try workers.KvKey.from_path(req.path[7..])) else { return workers.Response.bad_request("invalid key") }
+    let task: workers.BackgroundTask = match req.method {
+        .Post => .KvPut { binding: "KV", key, value: req.body.clone(), ttl: .None },
+        .Delete => .KvDelete { binding: "KV", key },
+        _ => return workers.Response.method_not_allowed(),
+    }
+    workers.ExecutionContext.wait_until(task) catch {
+        workers.CtxError.InvalidTask { reason } => return workers.Response.bad_request(reason),
+        workers.CtxError.BindingNotFound { .. } => return workers.Response.internal_error("background binding unavailable"),
+        workers.CtxError.RegistrationFailed => return workers.Response.internal_error("background registration failed"),
+    }
+    workers.Response.text(202u16, "queued")
+}
+
 pub fn mixed_batch(req: workers.Request) -> workers.Response needs { workers.host.Host } {
     if req.method == .Post && req.path == "/enqueue/batch" {
         let .Ok(task) = (try std.text.from_utf8(req.body)) else { return workers.Response.bad_request("expected text") }

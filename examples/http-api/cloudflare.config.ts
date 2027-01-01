@@ -7,7 +7,6 @@ export default defineConfig({
     entrypoint: './worker.ts',
     env: {
       GREETING: bindings.text('Hello from @derive(http.Api)'),
-      KV: bindings.kv(),
     },
   },
 })

@@ -147,6 +147,7 @@ struct MetricCount {
 
 fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers.Cache, workers.host.Host } fails { workers.host.CallError } {
     match req.path {
+        _ if req.path.starts_with("/kv/") => provide { workers.host.KvHost } { http_fixture.lookup(req) },
         "/health" => workers.Response.ok_text("ok"),
         "/private" => {
             let response = http_fixture.private_greeting(req) { => try workers.host.get_secret("ACCESS_TOKEN") }

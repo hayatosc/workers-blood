@@ -2,7 +2,7 @@ namespace http_api.wasm
 
 @export("wb_handle_fetch")
 pub fn wb_handle_fetch(req_bytes: [u8]) {
-    provide { workers.host.Host, workers.host.EnvHost, workers.host.KvHost } {
+    provide { workers.host.Host, workers.host.EnvHost } {
         workers.host.dispatch_fetch(req_bytes, http_api.handle)
     }
 }

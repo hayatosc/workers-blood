@@ -17,34 +17,23 @@ async function deliveredJobs() {
   return values.toSorted((a, b) => (a === b ? 0 : String(a) < String(b) ? -1 : 1))
 }
 
-const auditRequest = () =>
-  new Request('https://app/audit/rejected', { method: 'POST', body: 'ignore' })
-
-const kvBinding = (put: (key: string, value: Uint8Array) => Promise<void>) => ({
-  put,
-  get: vi.fn<() => Promise<null>>(),
-  delete: vi.fn<() => Promise<void>>(),
-  list: vi.fn<() => Promise<unknown>>(),
-})
-
 describe('queue-fetch', () => {
   it('acknowledges only successful KV writes and treats every payload as data', async () => {
-    const batch = createMessageBatch('jobs', [
-      { id: 'stored', timestamp: new Date(), attempts: 1, body: 'retry:still a message' },
-      { id: 'failed', timestamp: new Date(), attempts: 1, body: 'store me later' },
-    ])
-    const ctx = createExecutionContext()
-    const KV = kvBinding(async (key, value) => {
-      if (key === 'q:failed') throw new Error('KV unavailable')
-      await env.KV.put(key, new TextDecoder().decode(value))
-    })
-    const retry = vi.spyOn(batch.messages[1], 'retry')
-    await worker.queue(batch, { KV }, ctx)
-    const result = await getQueueResult(batch, ctx)
-    expect(result.explicitAcks).toEqual(['stored'])
-    expect(result.retryMessages).toEqual([{ msgId: 'failed' }])
+    const message = { id: 'job', timestamp: new Date(), attempts: 1, body: 'retry:still a message' }
+    const failed = createMessageBatch('jobs', [message])
+    const retry = vi.spyOn(failed.messages[0], 'retry')
+    const first = createExecutionContext()
+    await worker.queue(failed, {}, first)
+    const result = await getQueueResult(failed, first)
+    expect(result.explicitAcks).toEqual([])
+    expect(result.retryMessages).toEqual([{ msgId: 'job' }])
     expect(retry).toHaveBeenCalledWith({ delaySeconds: 10 })
-    expect(await env.KV.get('q:stored')).toBe('retry:still a message')
+
+    const delivered = createMessageBatch('jobs', [{ ...message, attempts: 2 }])
+    const second = createExecutionContext()
+    await worker.queue(delivered, env, second)
+    expect((await getQueueResult(delivered, second)).explicitAcks).toEqual(['job'])
+    expect(await env.KV.get('q:job')).toBe(message.body)
   })
 
   it('reads native queue backlog metrics and observes delivery to the local KV consumer', async () => {
@@ -68,62 +57,6 @@ describe('queue-fetch', () => {
     await expect.poll(deliveredJobs, { timeout: 4000 }).toEqual(['metrics'])
     const empty = await worker.fetch(new Request('https://app/metrics'), env)
     expect(await empty.json()).toMatchObject({ backlog_count: 0, backlog_bytes: 0 })
-  })
-
-  it('writes to KV asynchronously via ExecutionContext.waitUntil', async () => {
-    const ctx = createExecutionContext()
-    const res = await worker.fetch(
-      new Request('http://example.com/audit/bg-key-1', {
-        method: 'POST',
-        body: 'audit-value',
-      }),
-      env,
-      ctx,
-    )
-    expect(res.status).toBe(202)
-    await waitOnExecutionContext(ctx)
-    expect(await env.KV.get('bg-key-1')).toBe('audit-value')
-  })
-
-  it('defers deletion of the decoded audit key and refuses an absent namespace', async () => {
-    const key = 'audit/雪 + notes'
-    const url = `https://app/audit/${encodeURIComponent(key)}`
-    await env.KV.put(key, 'old')
-    const ctx = createExecutionContext()
-    const queued = await worker.fetch(new Request(url, { method: 'DELETE' }), env, ctx)
-    expect(queued.status).toBe(202)
-    await waitOnExecutionContext(ctx)
-    expect(await env.KV.get(key)).toBeNull()
-    const waitUntil = vi.fn<(work: Promise<unknown>) => void>()
-    const missing = await worker.fetch(new Request(url, { method: 'DELETE' }), {}, { waitUntil })
-    expect(missing.status).toBe(500)
-    const invalid = await worker.fetch(
-      new Request('https://app/audit/%FF', { method: 'DELETE' }),
-      env,
-      { waitUntil },
-    )
-    expect(invalid.status).toBe(400)
-    expect(waitUntil).not.toHaveBeenCalled()
-  })
-
-  it('does not accept a background write without its binding or a working execution context', async () => {
-    const waitUntil = vi.fn<(work: Promise<unknown>) => void>()
-    const missing = await worker.fetch(auditRequest(), {}, { waitUntil })
-    expect(missing.status).toBe(500)
-    expect(await missing.text()).toBe('background binding unavailable')
-    expect(waitUntil).not.toHaveBeenCalled()
-    const put = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
-    const KV = kvBinding(put)
-    const noContext = await worker.fetch(auditRequest(), { KV })
-    expect(noContext.status).toBe(500)
-    expect(await noContext.text()).toBe('background registration failed')
-    waitUntil.mockImplementation(() => {
-      throw new Error('context closed')
-    })
-    const closed = await worker.fetch(auditRequest(), { KV }, { waitUntil })
-    expect(closed.status).toBe(500)
-    expect(waitUntil).toHaveBeenCalledOnce()
-    expect(put).not.toHaveBeenCalled()
   })
 
   it('does not start a background fetch if waitUntil is unavailable', async () => {
@@ -158,25 +91,6 @@ describe('queue-fetch', () => {
     } finally {
       fetch.mockRestore()
     }
-  })
-
-  it('keeps an asynchronous binding failure on the registered task', async () => {
-    const put = vi.fn<() => Promise<void>>().mockRejectedValue(new Error('quota exceeded'))
-    const KV = kvBinding(put)
-    const settled: Promise<string>[] = []
-    const waitUntil = (work: Promise<unknown>) => {
-      settled.push(
-        work.then(
-          () => 'ok',
-          (error: unknown) => (error instanceof Error ? error.message : 'failed'),
-        ),
-      )
-    }
-    const req = new Request('https://app/audit/async', { method: 'POST', body: 'sample' })
-    const response = await worker.fetch(req, { KV }, { waitUntil })
-    expect(response.status).toBe(202)
-    expect(await Promise.all(settled)).toEqual(['quota exceeded'])
-    expect(put).toHaveBeenCalledOnce()
   })
 
   it('performs outbound fetch via JSPI bridge', async () => {
