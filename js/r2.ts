@@ -535,13 +535,21 @@ function conditional(value: unknown) {
   if (!isRecord(value)) throw new TypeError('Invalid R2 condition')
   const etagMatches = optionalString(value.etag_matches)
   const etagDoesNotMatch = optionalString(value.etag_does_not_match)
-  const before = value.uploaded_before_ms
-  const after = value.uploaded_after_ms
+  const before = value.uploaded_before_ms ?? null
+  const after = value.uploaded_after_ms ?? null
+  const seconds = value.seconds_granularity
+  if (seconds !== undefined && typeof seconds !== 'boolean')
+    throw new TypeError('Invalid R2 timestamp precision')
+  if (seconds && before === null && after === null) throw new TypeError('Missing R2 timestamp')
+  for (const tag of [etagMatches, etagDoesNotMatch]) {
+    if (tag?.startsWith('"') && tag.endsWith('"')) throw new TypeError('Quoted R2 ETag')
+  }
   const options = {
     ...(etagMatches !== null && { etagMatches }),
     ...(etagDoesNotMatch !== null && { etagDoesNotMatch }),
-    ...(before !== null && before !== undefined && { uploadedBefore: r2Date(before) }),
-    ...(after !== null && after !== undefined && { uploadedAfter: r2Date(after) }),
+    ...(before !== null && { uploadedBefore: r2Date(before) }),
+    ...(after !== null && { uploadedAfter: r2Date(after) }),
+    ...(seconds && { secondsGranularity: true }),
   }
   const fields = value.etag_headers
   if (fields === undefined || fields === null) {

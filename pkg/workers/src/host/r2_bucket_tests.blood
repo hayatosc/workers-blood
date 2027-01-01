@@ -300,12 +300,64 @@ test "R2 ETag headers constrain ranges only to one admissible strong tag" {
     }
 }
 
+test "R2Conditional checks raw fields, HTTP conditions, precision and JavaScript date boundaries before upload" {
+    let bucket = R2Bucket { binding: "BUCKET" }
+    let key = workers.R2Key.parse("item")?
+    let raw: Vec<Option<str>> = [.None, .Some("*"), .Some("abc"), .Some("\"abc\"")]
+    let fields: Vec<Option<R2EtagHeaders>> = [
+        .None,
+        .Some(R2EtagHeaders { if_match: .Some("*"), if_none_match: .None }),
+        .Some(R2EtagHeaders { if_match: .None, if_none_match: .None }),
+        .Some(R2EtagHeaders { if_match: .None, if_none_match: .Some("bare") }),
+    ]
+    let dates: Vec<(Option<i64>, bool)> = [
+        (.None, true),
+        (.Some(std.i64.MIN), false), (.Some(-8_640_000_000_000_001i64), false),
+        (.Some(-8_640_000_000_000_000i64), true), (.Some(0i64), true),
+        (.Some(8_640_000_000_000_000i64), true), (.Some(8_640_000_000_000_001i64), false),
+        (.Some(std.i64.MAX), false),
+    ]
+    let count = 0u64
+    for i in 0..raw.len() {
+        for j in 0..fields.len() {
+            for (date, valid_date) in dates {
+                for before in [false, true] {
+                    for seconds in [false, true] {
+                        let condition = R2Conditional {
+                            etag_matches: if before { raw[i].clone() } else { .None },
+                            etag_does_not_match: if before { .None } else { raw[i].clone() },
+                            uploaded_before_ms: if before { date } else { .None },
+                            uploaded_after_ms: if before { .None } else { date },
+                            seconds_granularity: seconds,
+                            etag_headers: fields[j].clone(),
+                        }
+                        let valid = if j == 0 {
+                            valid_date && i != 3 && (date.is_some() || (i > 0 && !seconds))
+                        } else {
+                            j == 1 && i == 0 && date.is_none() && !seconds
+                        }
+                        assert condition.valid() == valid
+                        let built = try bucket.put_args(key, R2BucketPutOptions {}, .Some(condition.clone()))
+                        match built {
+                            .Ok(args) => assert valid && args.only_if == .Some(condition),
+                            .Err(err) => assert !valid && err == .Failed,
+                        }
+                        count += 1
+                    }
+                }
+            }
+        }
+    }
+    assert count == 512u64
+}
+
 test "conditional R2 writes carry metadata and exact timestamps together" (seed: u64) {
     verify.property(seed: seed ^ 605u64, trials: 100) { mut t =>
         let metadata = draw_r2_metadata(mut t)
         let condition = R2Conditional {
-            etag_matches: .Some(metadata.etag.clone()),
+            etag_matches: .Some("tag-${metadata.etag}"),
             uploaded_after_ms: .Some(metadata.uploaded_ms),
+            seconds_granularity: t.bool(),
         }
         let options = R2BucketPutOptions {
             http_metadata: metadata.http_metadata.clone(),
@@ -313,11 +365,10 @@ test "conditional R2 writes carry metadata and exact timestamps together" (seed:
         }
         let .Ok(key) = (try workers.R2Key.parse(metadata.key)) else { return false }
         let bucket = R2Bucket { binding: "BUCKET" }
-        let .Ok(args) = (try bucket.put_args(key, options)) else { return false }
-        if args.stream.is_some() || args.only_if.is_some() { return false }
+        let .Ok(args) = (try bucket.put_args(key, options, .Some(condition.clone()))) else { return false }
+        if args.stream.is_some() { return false }
         let stream: Option<u32> = if t.bool() { .Some(t.uint_span(1, 4_294_967_295).to_u32()) } else { .None }
         args.stream = stream
-        args.only_if = .Some(condition.clone())
         let .Ok(decoded) = (try std.json.decode<R2PutArgs>(std.json.encode(args))) else { return false }
         decoded.only_if == .Some(condition) && decoded.options == options && decoded.key == metadata.key
             && decoded.stream == stream
@@ -486,6 +537,7 @@ test "R2Bucket.get_with_options preserves typed ranges and conditional timestamp
                 etag_does_not_match: draw_r2_field(mut t),
                 uploaded_before_ms: .Some(t.int_span(0, 4_102_444_800_000)),
                 uploaded_after_ms: .Some(t.int_span(-4_102_444_800_000, 0)),
+                seconds_granularity: t.bool(),
             }),
         }
         match (try std.json.decode<R2GetOptions>(std.json.encode(options))) {

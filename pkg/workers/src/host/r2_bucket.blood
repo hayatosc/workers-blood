@@ -189,9 +189,10 @@ pub fn R2Bucket.get(bucket: R2Bucket, key: workers.R2Key) -> Option<R2ObjectBody
     result
 }
 
-fn R2Bucket.put_args(bucket: R2Bucket, key: workers.R2Key, options: R2BucketPutOptions) -> R2PutArgs fails { CallError } {
+fn R2Bucket.put_args(bucket: R2Bucket, key: workers.R2Key, options: R2BucketPutOptions, move only_if: Option<R2Conditional> = .None) -> R2PutArgs fails { CallError } {
     if !options.valid_checksum() { fail .Failed }
-    R2PutArgs { binding: bucket.binding.clone(), key: key.as_str(), options: options.clone() }
+    if only_if is .Some(condition) && !condition.valid() { fail .Failed }
+    R2PutArgs { binding: bucket.binding.clone(), key: key.as_str(), options: options.clone(), only_if }
 }
 
 pub fn R2Bucket.put(bucket: R2Bucket, key: workers.R2Key, body: Vec<u8>, options: R2BucketPutOptions = R2BucketPutOptions {}) -> R2Metadata needs { Host } fails { CallError } {
@@ -199,13 +200,12 @@ pub fn R2Bucket.put(bucket: R2Bucket, key: workers.R2Key, body: Vec<u8>, options
 }
 
 pub fn R2Bucket.put_if(bucket: R2Bucket, key: workers.R2Key, body: Vec<u8>, condition: R2Conditional, options: R2BucketPutOptions = R2BucketPutOptions {}) -> Option<R2Metadata> needs { Host } fails { CallError } {
-    let args = bucket.put_args(key, options)?
-    args.only_if = .Some(condition.clone())
+    let args = bucket.put_args(key, options, .Some(condition.clone()))?
     call_json<Option<R2Metadata>>("r2.putIf", std.json.encode(args), body)?
 }
 
-fn R2Bucket.stream_args(bucket: R2Bucket, key: workers.R2Key, body: BodyStream, options: R2BucketPutOptions) -> R2PutArgs needs { Host } fails { CallError } {
-    let args = bucket.put_args(key, options) catch { err => {
+fn R2Bucket.stream_args(bucket: R2Bucket, key: workers.R2Key, body: BodyStream, options: R2BucketPutOptions, move only_if: Option<R2Conditional> = .None) -> R2PutArgs needs { Host } fails { CallError } {
+    let args = bucket.put_args(key, options, move only_if) catch { err => {
         body.cancel() catch { _ => fail err }
         fail err
     } }
@@ -219,8 +219,7 @@ pub fn R2Bucket.put_stream(bucket: R2Bucket, key: workers.R2Key, body: BodyStrea
 }
 
 pub fn R2Bucket.put_stream_if(bucket: R2Bucket, key: workers.R2Key, body: BodyStream, condition: R2Conditional, options: R2BucketPutOptions = R2BucketPutOptions {}) -> Option<R2Metadata> needs { Host } fails { CallError } {
-    let args = bucket.stream_args(key, body, options)?
-    args.only_if = .Some(condition.clone())
+    let args = bucket.stream_args(key, body, options, .Some(condition.clone()))?
     call_json<Option<R2Metadata>>("r2.putStreamIf", std.json.encode(args), [])?
 }
 
@@ -393,8 +392,35 @@ pub struct R2Conditional {
     pub etag_does_not_match: Option<str> = .None
     pub uploaded_before_ms: Option<i64> = .None
     pub uploaded_after_ms: Option<i64> = .None
+    pub seconds_granularity: bool = false
     @std.Json(omit_empty)
     pub etag_headers: Option<R2EtagHeaders> = .None
+}
+
+fn valid_r2_date(ms: i64) -> bool {
+    ms >= -8_640_000_000_000_000i64 && ms <= 8_640_000_000_000_000i64
+}
+
+fn quoted_r2_tag(tag: str) -> bool {
+    tag.starts_with("\"") && tag.ends_with("\"")
+}
+
+@budget(max_heap_allocs: 0)
+pub fn R2Conditional.valid(condition: R2Conditional) -> bool {
+    let dates = condition.uploaded_before_ms.is_some() || condition.uploaded_after_ms.is_some()
+    let tags = condition.etag_matches.is_some() || condition.etag_does_not_match.is_some()
+    if condition.seconds_granularity && !dates { return false }
+    if condition.etag_headers is .Some(fields) {
+        if dates || tags { return false }
+        if fields.if_match is .Some(value) && etag_contains(value, "", false).is_none() { return false }
+        if fields.if_none_match is .Some(value) && etag_contains(value, "", true).is_none() { return false }
+        return fields.if_match.is_some() || fields.if_none_match.is_some()
+    }
+    if condition.uploaded_before_ms is .Some(ms) && !valid_r2_date(ms) { return false }
+    if condition.uploaded_after_ms is .Some(ms) && !valid_r2_date(ms) { return false }
+    if condition.etag_matches is .Some(value) && quoted_r2_tag(value) { return false }
+    if condition.etag_does_not_match is .Some(value) && quoted_r2_tag(value) { return false }
+    dates || tags
 }
 
 @derive(std.Json, Eq)
@@ -451,6 +477,7 @@ fn decode_r2_get(bytes: Vec<u8>) -> R2GetResult fails { CallError, R2InvalidRang
 }
 
 pub fn R2Bucket.get_with_options(bucket: R2Bucket, key: workers.R2Key, options: R2GetOptions) -> R2GetResult needs { Host } fails { CallError, R2InvalidRange } {
+    if options.only_if is .Some(condition) && !condition.valid() { fail .Failed }
     let args = R2GetArgs { binding: bucket.binding.clone(), key: key.as_str(), options: options.clone() }
     decode_r2_get(call("r2.get", std.json.encode(args), [])?)?
 }

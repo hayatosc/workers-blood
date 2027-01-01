@@ -453,18 +453,62 @@ describe('R2Bucket host calls', () => {
     expect(bucket.head).not.toHaveBeenCalled()
   })
 
+  it.each([true, false])(
+    'preserves R2 timestamp precision (%s) across reads and writes',
+    async (seconds) => {
+      const { bucket, ctx, call } = fixture()
+      const before = 8640000000000000
+      const after = -1700000000123
+      const only_if = {
+        uploaded_after_ms: after,
+        uploaded_before_ms: before,
+        seconds_granularity: seconds,
+      }
+      const onlyIf = {
+        uploadedAfter: new Date(after),
+        uploadedBefore: new Date(before),
+        ...(seconds && { secondsGranularity: true }),
+      }
+      bucket.get.mockResolvedValueOnce(null)
+      expect(await call('r2.get', { only_if })).toEqual(json(null))
+      expect(bucket.get).toHaveBeenCalledExactlyOnceWith(object.key, { onlyIf })
+      const body = Uint8Array.of(1)
+      bucket.put.mockResolvedValueOnce(object)
+      const args = { binding: 'BUCKET', key: object.key, options: { http_metadata: {} }, only_if }
+      expect(await runR2Call('r2.putIf', args, body, ctx)).toEqual(json(metadata))
+      expect(bucket.put).toHaveBeenCalledExactlyOnceWith(object.key, body, {
+        customMetadata: {},
+        onlyIf,
+      })
+    },
+  )
+
   it.each([
+    { etag_matches: '"abc"' },
+    { etag_does_not_match: '"*"' },
+    { uploaded_after_ms: -8640000000000001 },
+    { uploaded_before_ms: 8640000000000001 },
+    { seconds_granularity: true },
+    { etag_matches: 'abc', seconds_granularity: true },
+    { uploaded_after_ms: 0, seconds_granularity: 'false' },
+    { uploaded_before_ms: 0, seconds_granularity: null },
     { etag_headers: false },
     { etag_headers: {} },
     { etag_headers: { if_match: '  ' } },
     { etag_headers: { if_none_match: 1 } },
     { etag_headers: { if_match: '*' }, etag_matches: 'abc' },
     { etag_headers: { if_none_match: '*' }, uploaded_after_ms: 0 },
-  ])('rejects empty or conflicting ETag headers %# before dispatch', async (only_if) => {
+  ])('rejects invalid or conflicting R2 conditions %# before dispatch', async (only_if) => {
     const { bucket, ctx, call } = fixture()
     await expect(call('r2.get', { only_if })).rejects.toThrow(TypeError)
     const args = { binding: 'BUCKET', key: object.key, options: { http_metadata: {} }, only_if }
     await expect(runR2Call('r2.putIf', args, new Uint8Array(), ctx)).rejects.toThrow(TypeError)
+    const cancel = vi.fn<() => void>()
+    const { id: stream } = ctx.streams.add(new ReadableStream<Uint8Array>({ cancel }))
+    await expect(
+      runR2Call('r2.putStreamIf', { ...args, stream }, new Uint8Array(), ctx),
+    ).rejects.toThrow(TypeError)
+    expect(cancel).toHaveBeenCalledOnce()
     expect(bucket.get).not.toHaveBeenCalled()
     expect(bucket.put).not.toHaveBeenCalled()
   })
