@@ -7,8 +7,8 @@ import type { DurableObjectStateLike } from './worker.ts'
 declare const WebSocketPair: new () => { 0: WebSocket; 1: WebSocket }
 
 const encoder = new TextEncoder()
-const maxPendingBytes = 32 * 1024 * 1024
-const maxPendingMessages = 128
+export const WEBSOCKET_MAX_PENDING_BYTES = 33_554_432
+export const WEBSOCKET_MAX_PENDING_MESSAGES = 128
 export const WEBSOCKET_MAX_TAGS = 10
 export const WEBSOCKET_MAX_TAG_BYTES = 256
 
@@ -125,8 +125,8 @@ class ClientConnection {
         }
         const bytes = typeof data === 'string' ? encoder.encode(data) : new Uint8Array(data)
         if (
-          this.events.length >= maxPendingMessages ||
-          this.pendingBytes + bytes.length > maxPendingBytes
+          this.events.length >= WEBSOCKET_MAX_PENDING_MESSAGES ||
+          this.pendingBytes + bytes.length > WEBSOCKET_MAX_PENDING_BYTES
         ) {
           this.fail(1013)
           return
@@ -321,8 +321,8 @@ export class WebSocketConnection {
       }
       const bytes = typeof data === 'string' ? encoder.encode(data) : new Uint8Array(data)
       if (
-        this.pendingCount >= maxPendingMessages ||
-        this.pendingBytes + bytes.length > maxPendingBytes
+        this.pendingCount >= WEBSOCKET_MAX_PENDING_MESSAGES ||
+        this.pendingBytes + bytes.length > WEBSOCKET_MAX_PENDING_BYTES
       ) {
         this.stop(1013, 'Message backlog exceeded')
         return

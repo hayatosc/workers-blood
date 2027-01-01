@@ -3717,8 +3717,8 @@ function formatTrap(exports, err) {
 
 // js/websocket.ts
 var encoder9 = new TextEncoder;
-var maxPendingBytes = 32 * 1024 * 1024;
-var maxPendingMessages = 128;
+var WEBSOCKET_MAX_PENDING_BYTES = 33554432;
+var WEBSOCKET_MAX_PENDING_MESSAGES = 128;
 var WEBSOCKET_MAX_TAGS = 10;
 var WEBSOCKET_MAX_TAG_BYTES = 256;
 function validTag(tag) {
@@ -3809,7 +3809,7 @@ class ClientConnection {
         return;
       }
       const bytes = typeof data === "string" ? encoder9.encode(data) : new Uint8Array(data);
-      if (this.events.length >= maxPendingMessages || this.pendingBytes + bytes.length > maxPendingBytes) {
+      if (this.events.length >= WEBSOCKET_MAX_PENDING_MESSAGES || this.pendingBytes + bytes.length > WEBSOCKET_MAX_PENDING_BYTES) {
         this.fail(1013);
         return;
       }
@@ -3987,7 +3987,7 @@ class WebSocketConnection {
         return;
       }
       const bytes = typeof data === "string" ? encoder9.encode(data) : new Uint8Array(data);
-      if (this.pendingCount >= maxPendingMessages || this.pendingBytes + bytes.length > maxPendingBytes) {
+      if (this.pendingCount >= WEBSOCKET_MAX_PENDING_MESSAGES || this.pendingBytes + bytes.length > WEBSOCKET_MAX_PENDING_BYTES) {
         this.stop(1013, "Message backlog exceeded");
         return;
       }

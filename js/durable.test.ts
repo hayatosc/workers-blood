@@ -9,6 +9,8 @@ import {
   broadcastWebSockets,
   forwardWebSocket,
   hibernatingWebSocket,
+  WEBSOCKET_MAX_PENDING_BYTES,
+  WEBSOCKET_MAX_PENDING_MESSAGES,
   WEBSOCKET_MAX_TAG_BYTES,
   WEBSOCKET_MAX_TAGS,
 } from './websocket.ts'
@@ -49,13 +51,19 @@ function fixture() {
 }
 
 describe('Durable Object handles', () => {
-  it('keeps tag limits in sync with the native Blood layer', () => {
+  it('keeps WebSocket tag and backlog limits in sync with the native Blood layers', () => {
     const lines = readFileSync(
       new URL('../pkg/workers/src/host/websocket.blood', import.meta.url),
       'utf8',
     ).split('\n')
     expect(lines).toContain(`pub const WEBSOCKET_MAX_TAGS: u64 = ${WEBSOCKET_MAX_TAGS}`)
     expect(lines).toContain(`pub const WEBSOCKET_MAX_TAG_BYTES: u64 = ${WEBSOCKET_MAX_TAG_BYTES}`)
+    expect(lines).toContain(
+      `pub const WEBSOCKET_MAX_PENDING_MESSAGES: u64 = ${WEBSOCKET_MAX_PENDING_MESSAGES}`,
+    )
+    expect(lines.map((line) => line.replaceAll(/(?<=\d)_(?=\d)/gu, ''))).toContain(
+      `pub const WEBSOCKET_MAX_PENDING_BYTES: u64 = ${WEBSOCKET_MAX_PENDING_BYTES}`,
+    )
   })
 
   it('counts closed and failed sends separately without interrupting a tagged broadcast', () => {

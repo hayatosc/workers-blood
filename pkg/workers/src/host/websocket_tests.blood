@@ -23,6 +23,70 @@ test "WebSocket clients only send empty GET upgrades to HTTP targets" (seed: u64
     assert WebSocketWait.check(2_147_483_648u32).is_none()
 }
 
+test "WebSocketSession.Memory records output and preserves replies after timeout and peer close" {
+    let state = std.sync.Shared.new_mutex<MemWebSocketSession>(MemWebSocketSession.new(.Some("echo")))
+    defer std.sync.Shared.release_mutex(move state)
+    let bytes: Vec<u8> = [0, 255, 1]
+    provide { WebSocketSession.Memory(state) } {
+        assert WebSocketSession.protocol() == .Some("echo")
+        WebSocketSession.send_text("雪")?
+        WebSocketSession.send_bytes(bytes.view_of())?
+        bytes[0] = 9u8
+        assert (try WebSocketSession.receive(1u32)) == .Err(.Timeout)
+        assert (try WebSocketSession.receive(0u32)) == .Err(.BadWire)
+    }
+    let close = WebSocketClose { code: 4000u16, reason: "done", was_clean: true }
+    std.sync.Shared.with_mutex(state) { mut session =>
+        assert session.drain() == [.Text("雪"), .Binary([0, 255, 1])]
+        assert session.drain().is_empty()
+        assert session.feed(.Binary { data: [] })
+        assert session.feed(.Text { text: "later" })
+        assert session.feed(.Close { info: close.clone() })
+        assert !session.feed(.Error)
+    }
+    provide { WebSocketSession.Memory(state) } {
+        assert (try WebSocketSession.send_text("too late")) == .Err(.Failed)
+        assert (try WebSocketSession.send_bytes([])) == .Err(.Failed)
+        assert WebSocketSession.receive(0u32)? == .Binary { data: [] }
+        assert WebSocketSession.receive(50u32)? == .Text { text: "later" }
+        assert WebSocketSession.receive(0u32)? == .Close { info: close }
+        assert (try WebSocketSession.receive(50u32)) == .Err(.Failed)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+fn receive_without_copy() -> WebSocketEvent needs { WebSocketSession } fails { CallError } {
+    WebSocketSession.receive(1u32)?
+}
+
+test "WebSocketSession.Memory returns capacity on receive and reports a byte overflow after queued frames" {
+    let session = MemWebSocketSession.new()
+    assert session.feed(.Text { text: "雪" })
+    assert session.feed(.Binary { data: Vec.filled<u8>(33_554_429u64, 42u8) })
+    assert receive_message(mut session, 1u32) == .Ok(.Text { text: "雪" })
+    assert session.feed(.Text { text: "茶" })
+    assert !session.feed(.Text { text: "x" })
+    assert !session.feed(.Text { text: "" })
+    let state = std.sync.Shared.new_mutex<MemWebSocketSession>(move session)
+    defer std.sync.Shared.release_mutex(move state)
+    provide { WebSocketSession.Memory(state) } {
+        let .Binary { data } = receive_without_copy()? else { fail CallError.BadWire }
+        assert data.len() == 33_554_429u64 && data[33_554_428u64] == 42u8
+        assert WebSocketSession.receive(1u32)? == .Text { text: "茶" }
+        assert WebSocketSession.receive(1u32)? == .Error
+        assert (try WebSocketSession.receive(1u32)) == .Err(.Failed)
+    }
+}
+
+test "WebSocketSession.Memory counts empty messages toward the backlog" {
+    let session = MemWebSocketSession.new()
+    for _i in 0..128 { assert session.feed(.Text { text: "" }) }
+    assert !session.feed(.Binary { data: [] })
+    for _i in 0..128 { assert receive_message(mut session, 0u32) == .Ok(.Text { text: "" }) }
+    assert receive_message(mut session, 0u32) == .Ok(.Error)
+    assert receive_message(mut session, 0u32) == .Err(.Failed)
+}
+
 test "WebSocket close codes exclude reserved wire values" {
     for i in 0..65536 {
         let allowed = match i {

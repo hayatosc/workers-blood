@@ -1,6 +1,8 @@
 namespace workers.host
 
 pub const WEBSOCKET_MAX_CLOSE_REASON_BYTES: u64 = 123
+pub const WEBSOCKET_MAX_PENDING_BYTES: u64 = 33_554_432
+pub const WEBSOCKET_MAX_PENDING_MESSAGES: u64 = 128
 pub const WEBSOCKET_ATTACHMENT_MAX_JSON_BYTES: u64 = 16_373
 pub const WEBSOCKET_MAX_TAGS: u64 = 10
 pub const WEBSOCKET_MAX_TAG_BYTES: u64 = 256
@@ -257,6 +259,103 @@ pub enum WebSocketOutput {
     Text(str)
     Binary(Vec<u8>)
     Close { code: u16, reason: str }
+}
+
+pub service WebSocketSession {
+    fn protocol() -> Option<str>
+    fn send_text(text: str) fails { CallError }
+    fn send_bytes(bytes: [u8]) fails { CallError }
+    fn receive(timeout_ms: WebSocketWait) -> WebSocketEvent fails { CallError }
+}
+
+pub layer WebSocketSession.Live(socket: WebSocketClient): WebSocketSession needs { Host } {
+    fn protocol() -> Option<str> { socket.protocol.clone() }
+    fn send_text(text: str) fails { CallError } { socket.send_text(text)? }
+    fn send_bytes(bytes: [u8]) fails { CallError } { socket.send_bytes(bytes)? }
+    fn receive(timeout_ms: WebSocketWait) -> WebSocketEvent fails { CallError } { socket.receive(timeout_ms)? }
+}
+
+pub struct MemWebSocketSession {
+    priv protocol: Option<str>
+    priv inbox: std.VecDeque<WebSocketEvent>
+    priv bytes: u64 = 0u64
+    priv ended: bool = false
+    priv sent: Vec<WebSocketOutput> = []
+}
+
+pub fn MemWebSocketSession.new(protocol: Option<str> = .None) -> MemWebSocketSession {
+    MemWebSocketSession { protocol: protocol.clone(), inbox: std.VecDeque.new<WebSocketEvent>() }
+}
+
+fn message_size(event: WebSocketEvent) -> Option<u64> {
+    match event {
+        .Text { text } => .Some(text.len()),
+        .Binary { data } => .Some(data.len()),
+        .Close { .. } | .Error => .None,
+    }
+}
+
+pub fn MemWebSocketSession.feed(mut session: MemWebSocketSession, move event: WebSocketEvent) -> bool
+    ensures { _ => session.bytes <= WEBSOCKET_MAX_PENDING_BYTES && session.inbox.len() <= WEBSOCKET_MAX_PENDING_MESSAGES + 1u64 } {
+    if session.ended { return false }
+    if message_size(event) is .Some(size) {
+        if session.inbox.len() >= WEBSOCKET_MAX_PENDING_MESSAGES || size > WEBSOCKET_MAX_PENDING_BYTES - session.bytes {
+            session.ended = true
+            session.inbox.push_back(.Error)
+            return false
+        }
+        session.bytes += size
+    } else {
+        session.ended = true
+    }
+    session.inbox.push_back(move event)
+    true
+}
+
+pub fn MemWebSocketSession.drain(mut session: MemWebSocketSession) -> Vec<WebSocketOutput> {
+    std.mem.take(mut session.sent)
+}
+
+fn receive_message(mut session: MemWebSocketSession, timeout_ms: WebSocketWait) -> Result<WebSocketEvent, CallError> {
+    if session.inbox.pop_front() is .Some(event) {
+        session.bytes -= message_size(event) ?? 0u64
+        return .Ok(event)
+    }
+    if session.ended { return .Err(.Failed) }
+    if timeout_ms == 0u32 { return .Err(.BadWire) }
+    .Err(.Timeout)
+}
+
+pub layer WebSocketSession.Memory(state: std.sync.Shared<std.sync.Mutex<MemWebSocketSession>>): WebSocketSession {
+    fn protocol() -> Option<str> {
+        std.sync.Shared.with_mutex(state) { s => s.protocol.clone() }
+    }
+
+    fn send_text(text: str) fails { CallError } {
+        let sent = std.sync.Shared.with_mutex(state) { mut s =>
+            if s.ended { return false }
+            s.sent.push(.Text(text.clone()))
+            true
+        }
+        if !sent { fail .Failed }
+    }
+
+    fn send_bytes(bytes: [u8]) fails { CallError } {
+        let sent = std.sync.Shared.with_mutex(state) { mut s =>
+            if s.ended { return false }
+            s.sent.push(.Binary(bytes.to_vec()))
+            true
+        }
+        if !sent { fail .Failed }
+    }
+
+    fn receive(timeout_ms: WebSocketWait) -> WebSocketEvent fails { CallError } {
+        let outcome = std.sync.Shared.with_mutex(state) { mut s => receive_message(mut s, timeout_ms) }
+        match move outcome {
+            .Ok(event) => event,
+            .Err(err) => fail err,
+        }
+    }
 }
 
 pub struct MemWebSocket {

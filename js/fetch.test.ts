@@ -144,6 +144,23 @@ describe('outbound WebSocket clients', () => {
     expect(other.close).toHaveBeenCalledExactlyOnceWith(1000, '')
   })
 
+  it('counts UTF-8 bytes, returns capacity after a receive and closes one byte over budget', async () => {
+    const { open, peer, receive, clients } = websocketClient()
+    await open()
+    peer.message('雪')
+    peer.message(new ArrayBuffer(32 * 1024 * 1024 - 3))
+    expect(peer.close).not.toHaveBeenCalled()
+    expect(await receive()).toStrictEqual(Uint8Array.of(0, 233, 155, 170))
+    peer.message('雪')
+    expect(peer.close).not.toHaveBeenCalled()
+    peer.message('x')
+    expect(peer.close).toHaveBeenCalledExactlyOnceWith(1013)
+    expect((await receive()).byteLength).toBe(32 * 1024 * 1024 - 2)
+    expect(await receive()).toStrictEqual(Uint8Array.of(0, 233, 155, 170))
+    expect(await receive()).toStrictEqual(Uint8Array.of(3))
+    clients.dispose()
+  })
+
   it('preserves queued messages before one error on backlog overflow', async () => {
     const { open, peer, receive, clients } = websocketClient()
     await open()
