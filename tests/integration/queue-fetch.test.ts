@@ -1,4 +1,10 @@
-import { createExecutionContext, reset, waitOnExecutionContext } from 'cloudflare:test'
+import {
+  createExecutionContext,
+  createMessageBatch,
+  getQueueResult,
+  reset,
+  waitOnExecutionContext,
+} from 'cloudflare:test'
 import { env } from 'cloudflare:workers'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import worker from '../../examples/queue-fetch/worker.ts'
@@ -14,7 +20,7 @@ async function deliveredJobs() {
 const auditRequest = () =>
   new Request('https://app/audit/rejected', { method: 'POST', body: 'ignore' })
 
-const auditBinding = (put: () => Promise<void>) => ({
+const kvBinding = (put: (key: string, value: Uint8Array) => Promise<void>) => ({
   put,
   get: vi.fn<() => Promise<null>>(),
   delete: vi.fn<() => Promise<void>>(),
@@ -22,6 +28,25 @@ const auditBinding = (put: () => Promise<void>) => ({
 })
 
 describe('queue-fetch', () => {
+  it('acknowledges only successful KV writes and treats every payload as data', async () => {
+    const batch = createMessageBatch('jobs', [
+      { id: 'stored', timestamp: new Date(), attempts: 1, body: 'retry:still a message' },
+      { id: 'failed', timestamp: new Date(), attempts: 1, body: 'store me later' },
+    ])
+    const ctx = createExecutionContext()
+    const KV = kvBinding(async (key, value) => {
+      if (key === 'q:failed') throw new Error('KV unavailable')
+      await env.KV.put(key, new TextDecoder().decode(value))
+    })
+    const retry = vi.spyOn(batch.messages[1], 'retry')
+    await worker.queue(batch, { KV }, ctx)
+    const result = await getQueueResult(batch, ctx)
+    expect(result.explicitAcks).toEqual(['stored'])
+    expect(result.retryMessages).toEqual([{ msgId: 'failed' }])
+    expect(retry).toHaveBeenCalledWith({ delaySeconds: 10 })
+    expect(await env.KV.get('q:stored')).toBe('retry:still a message')
+  })
+
   it('reads native queue backlog metrics and observes delivery to the local KV consumer', async () => {
     await env.JOBS.send('metrics', { contentType: 'text' })
     const req = new Request('https://app/metrics')
@@ -88,7 +113,7 @@ describe('queue-fetch', () => {
     expect(await missing.text()).toBe('background binding unavailable')
     expect(waitUntil).not.toHaveBeenCalled()
     const put = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
-    const KV = auditBinding(put)
+    const KV = kvBinding(put)
     const noContext = await worker.fetch(auditRequest(), { KV })
     expect(noContext.status).toBe(500)
     expect(await noContext.text()).toBe('background registration failed')
@@ -137,7 +162,7 @@ describe('queue-fetch', () => {
 
   it('keeps an asynchronous binding failure on the registered task', async () => {
     const put = vi.fn<() => Promise<void>>().mockRejectedValue(new Error('quota exceeded'))
-    const KV = auditBinding(put)
+    const KV = kvBinding(put)
     const settled: Promise<string>[] = []
     const waitUntil = (work: Promise<unknown>) => {
       settled.push(

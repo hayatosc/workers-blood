@@ -30,9 +30,6 @@ test "handle_fetch proxies upstream, schedules waitUntil, and enqueues jobs" {
         workers.ExecutionContext.Memory(ctx_log),
         workers.Queue.Memory(queue_log),
     } {
-        let health = queue_fetch.handle_fetch(queue_request(.Get, "/health", "", ""))
-        assert health.status == 200u16
-
         let proxied = queue_fetch.handle_fetch(queue_request(.Get, "/proxy", "url=https://upstream.example.com/hello", ""))
         assert proxied.status == 200u16
         assert (try std.text.from_utf8(proxied.body)) == .Ok("from-upstream")
@@ -74,18 +71,15 @@ test "handle_fetch proxies upstream, schedules waitUntil, and enqueues jobs" {
     assert (try std.text.from_utf8(sent[0].body)) == .Ok("job-payload")
 }
 
-test "handle_queue acks normal messages into KV and retries retry: messages" {
+test "queue-fetch stores the original bytes under the delivery ID before acknowledging" (seed: u64) {
     provide { std.sys.Clock.Test, workers.Kv.Memory } {
-        let m1 = workers.QueueMessage.new<Vec<u8>>("id-ok", std.bytes.of_str("process-me"))
-        assert handle_queue("jobs", move m1) == .Acked
-
-        let m2 = workers.QueueMessage.new<Vec<u8>>("id-retry", std.bytes.of_str("retry:transient"))
-        assert handle_queue("jobs", move m2) == .Retried { delay_sec: 10u64 }
-
-        let k = workers.KvKey.parse("q:id-ok")?
-        assert workers.kv_get_text("KV", k)? == .Some("process-me")
-
-        let k2 = workers.KvKey.parse("q:id-retry")?
-        assert workers.kv_get_text("KV", k2)? == .None
+        verify.property(seed: seed ^ 703u64, trials: 64) { mut tape =>
+            let id = "job-${tape.pick(8u64)}"
+            let bytes = tape.bytes(512)
+            let message = workers.QueueMessage.new<Vec<u8>>(id, bytes.clone())
+            if queue_fetch.handle_queue("jobs", move message) != .Acked { return false }
+            let .Ok(key) = (try workers.KvKey.parse("q:$id")) else { return false }
+            (try workers.Kv.get("KV", key)) == .Ok(.Some(bytes))
+        }
     }
 }

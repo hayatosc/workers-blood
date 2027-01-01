@@ -2,19 +2,19 @@ namespace d1_todos
 
 pub type TodoId = i64 where self > 0i64 && self <= 9_007_199_254_740_991i64
 
-@derive(sql.Row, std.Json, Eq, Show)
+@derive(sql.Row, std.Json, Eq)
 pub struct Todo {
     pub id: i64
     pub title: str
     pub done: i64
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json)
 pub struct NewTodo {
     pub title: str
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json)
 pub struct TodoList {
     pub todos: Vec<Todo>
 }
@@ -67,10 +67,6 @@ fn delete_batch(req: workers.Request) -> workers.Response needs { sql.Db } {
 
 pub fn handle(req: workers.Request) -> workers.Response needs { sql.Db } {
     if req.path == "/todos/batch" && req.method is .Delete { return delete_batch(req) }
-    if req.path == "/health" {
-        if !(req.method is .Get) { return workers.Response.method_not_allowed() }
-        return workers.Response.ok_text("ok")
-    }
     if req.path == "/init" {
         if !(req.method is .Post) { return workers.Response.method_not_allowed() }
         return try {

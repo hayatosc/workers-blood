@@ -14,5 +14,5 @@ it('reads directly seeded KV bindings inside @derive(http.Api)', async () => {
   expect(await hit.text()).toBe('from-vitest-kv')
 
   expect((await call('/kv/missing')).status).toBe(404)
-  expect((await call('/health', { method: 'POST' })).status).toBe(405)
+  expect((await call('/hello/Ada', { method: 'POST' })).status).toBe(405)
 })

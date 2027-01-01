@@ -13,8 +13,6 @@ const call = (path: string, init?: RequestInit) =>
 
 describe('r2-objects Worker on local R2', () => {
   it('supports CRUD and ETag conditional PUT/GET on real R2', async () => {
-    expect((await call('/health')).status).toBe(200)
-
     const put1 = await call('/objects/doc.txt', {
       method: 'PUT',
       headers: { 'content-type': 'text/plain' },

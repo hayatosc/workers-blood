@@ -13,7 +13,6 @@ fn todo_request(method: workers.Method, path: str, body: str) -> workers.Request
 
 test "d1-todos runs identically against pure sql.sqlite.Memory in blood test" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
-        assert d1_todos.handle(todo_request(.Get, "/health", "")).status == 200u16
         assert d1_todos.handle(todo_request(.Post, "/init", "")).status == 200u16
 
         let bad = d1_todos.handle(todo_request(.Post, "/todos", r#"{"title":""}"#))

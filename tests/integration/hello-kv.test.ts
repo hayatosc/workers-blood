@@ -418,7 +418,7 @@ describe('hello-kv Worker on workerd (Vitest)', () => {
   })
 
   it('returns 405 for unsupported methods and 404 for unknown routes', async () => {
-    expect((await call('/health', { method: 'POST' })).status).toBe(405)
+    expect((await call('/', { method: 'POST' })).status).toBe(405)
     expect((await call('/missing')).status).toBe(404)
   })
 })

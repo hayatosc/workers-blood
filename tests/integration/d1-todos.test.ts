@@ -11,7 +11,6 @@ afterEach(reset)
 
 describe('d1-todos Worker on local D1', () => {
   it('runs Blood sql.Db CRUD queries end-to-end on D1', async () => {
-    expect((await call('/health')).status).toBe(200)
     expect((await call('/init', { method: 'POST' })).status).toBe(200)
 
     const bad = await call('/todos', {

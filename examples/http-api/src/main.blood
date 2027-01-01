@@ -1,6 +1,6 @@
 namespace http_api
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json)
 pub struct Greeting {
     pub message: str
     pub name: str
@@ -11,9 +11,6 @@ pub service GreeterApi {
     @http.get(path: "/hello/{name}")
     fn greet(name: str) -> Greeting
 
-    @http.get(path: "/health")
-    fn health() -> str
-
     @http.get(path: "/kv/{key}")
     fn get_kv(key: str) -> str fails { std.NotFound, std.Malformed }
 }
@@ -22,10 +19,6 @@ pub layer GreeterApi.Live: GreeterApi needs { workers.Env, workers.Kv } {
     fn greet(name: str) -> Greeting {
         let prefix = workers.Env.get("GREETING") ?? "Hello"
         Greeting { message: "$prefix, $name!", name: name.clone() }
-    }
-
-    fn health() -> str {
-        "ok"
     }
 
     fn get_kv(key: str) -> str fails { std.NotFound, std.Malformed } {

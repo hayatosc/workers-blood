@@ -179,9 +179,9 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
     const { loaded, wasmMod } = await loadBridge()
     const worker = loaded.createWorker(wasmMod)
 
-    const res = await worker.fetch(new Request('http://example.com/health'), {})
+    const res = await worker.fetch(new Request('http://example.com/'), { GREETING: 'Hello!' })
     expect(res.status).toBe(200)
-    expect(await res.text()).toBe('ok')
+    expect(await res.json()).toEqual({ message: 'Hello!' })
   })
 
   it('requires a dedicated Durable Object entry instead of dispatching the public Worker', async () => {

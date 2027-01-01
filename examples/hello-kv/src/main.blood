@@ -1,17 +1,16 @@
 namespace hello_kv
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json)
 pub struct WelcomeResponse {
     pub message: str
-    pub runtime: str
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json)
 pub struct KeyListResponse {
     pub keys: Vec<str>
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json)
 pub struct StoredResponse {
     pub key: str
     pub status: str
@@ -75,11 +74,7 @@ fn greeting() -> str needs { workers.Env } {
 pub fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers.Kv } {
     if req.path == "/" {
         if !(req.method is .Get) { return workers.Response.method_not_allowed() }
-        return workers.Response.json(workers.status_ok(), WelcomeResponse { message: greeting(), runtime: "blood-wasm32" })
-    }
-    if req.path == "/health" {
-        if !(req.method is .Get) { return workers.Response.method_not_allowed() }
-        return workers.Response.ok_text("ok")
+        return workers.Response.json(workers.status_ok(), WelcomeResponse { message: greeting() })
     }
     if req.path == "/kv" {
         if !(req.method is .Get) { return workers.Response.method_not_allowed() }

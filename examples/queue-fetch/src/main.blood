@@ -1,19 +1,5 @@
 namespace queue_fetch
 
-fn status_accepted() -> workers.StatusCode {
-    match workers.StatusCode.check(202u16) {
-        .Some(s) => s,
-        .None => workers.status_ok(),
-    }
-}
-
-fn status_bad_gateway() -> workers.StatusCode {
-    match workers.StatusCode.check(502u16) {
-        .Some(s) => s,
-        .None => workers.status_internal_error(),
-    }
-}
-
 fn queue_error_response(error: workers.QueueError) -> workers.Response {
     match error {
         .MessageTooLarge { size } => workers.Response.bad_request("message too large: $size bytes (maximum 128000)"),
@@ -31,14 +17,10 @@ fn schedule(task: workers.BackgroundTask) -> workers.Response needs { workers.Ex
         workers.CtxError.BindingNotFound { .. } => return workers.Response.internal_error("background binding unavailable"),
         workers.CtxError.RegistrationFailed => return workers.Response.internal_error("background registration failed"),
     }
-    workers.Response.text(status_accepted(), "queued")
+    workers.Response.text(202u16, "queued")
 }
 
 pub fn handle_fetch(req: workers.Request) -> workers.Response needs { workers.Fetcher, workers.ExecutionContext, workers.Queue } {
-    if req.path == "/health" {
-        return workers.Response.ok_text("ok")
-    }
-
     if (req.method == .Get || req.method == .Head) && req.path == "/proxy" {
         let url = match req.query_param("url") {
             .Some(u) => u,
@@ -53,9 +35,9 @@ pub fn handle_fetch(req: workers.Request) -> workers.Response needs { workers.Fe
             }
         } catch {
             workers.FetchError.InvalidUrl { url: bad } => workers.Response.bad_request("invalid url: $bad"),
-            workers.FetchError.NetworkError { message } => workers.Response.text(status_bad_gateway(), "upstream error: $message"),
-            workers.FetchError.BadWire { reason } => workers.Response.text(status_bad_gateway(), "bad upstream wire: $reason"),
-            workers.FetchError.HostFailure { code } => workers.Response.text(status_bad_gateway(), "host failure: $code"),
+            workers.FetchError.NetworkError { message } => workers.Response.text(502u16, "upstream error: $message"),
+            workers.FetchError.BadWire { reason } => workers.Response.text(502u16, "bad upstream wire: $reason"),
+            workers.FetchError.HostFailure { code } => workers.Response.text(502u16, "host failure: $code"),
         }
     }
 
@@ -89,7 +71,7 @@ pub fn handle_fetch(req: workers.Request) -> workers.Response needs { workers.Fe
         }
         return try {
             workers.Queue.send("JOBS", req.body, delay)?
-            workers.Response.text(status_accepted(), "enqueued")
+            workers.Response.text(202u16, "enqueued")
         } catch {
             e => queue_error_response(e),
         }

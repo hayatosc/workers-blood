@@ -199,7 +199,7 @@ test "http-api serves @derive(http.Api) routes with pure memory layers" {
         let kv_miss = http_api.handle(make_req(.Get, "/kv/missing"))
         assert kv_miss.status == 404u16
 
-        let bad_method = http_api.handle(make_req(.Post, "/health"))
+        let bad_method = http_api.handle(make_req(.Post, "/hello/workers"))
         assert bad_method.status == 405u16
     }
 }
