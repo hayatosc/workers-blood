@@ -170,6 +170,21 @@ it('reads directly seeded KV bindings inside @derive(http.Api)', async () => {
   expect((await call('/kv/missing')).status).toBe(404)
 })
 
+const lookup = (key: string) =>
+  worker.fetch(new Request(`https://app/api-client?key=${encodeURIComponent(key)}`), {
+    SERVICE: exports.default,
+  })
+
+it('calls the generated HTTP client through a service binding into the generated KV app', async () => {
+  await env.KV.put('日本 茶', '煎茶')
+  const hit = await lookup('日本 茶')
+  expect(hit.status).toBe(200)
+  expect(await hit.text()).toBe('煎茶')
+  const miss = await lookup('absent')
+  expect(miss.status).toBe(404)
+  expect(await miss.text()).toBe('missing key')
+})
+
 it('stores JSON and KV metadata together and reads every digit of a u64 in Blood', async () => {
   const body = '{"version":18446744073709551615}'
   const saved = await call('/revisions', { method: 'PUT', body })

@@ -489,6 +489,13 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
             response.with_header("Cache-Control", "no-store")
         },
         "/redirect" => redirect(req)?,
+        "/api-client" => {
+            let key = req.query_param_decoded("key") catch { _ => fail .Failed }
+            let client = workers.host.FetchClient.service("SERVICE")?
+            provide { workers.host.BoundFetcher(client) } {
+                http_fixture.lookup_client(key ?? "note")
+            }
+        },
         "/service-json" => {
             let client = workers.host.FetchClient.service("SERVICE")?
             let post = workers.Request.new(.Post, "https://internal/events") catch { _ => fail .Failed }

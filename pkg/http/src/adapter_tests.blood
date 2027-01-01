@@ -239,6 +239,163 @@ fn make_req(method: workers.Method, path: str, query: str) -> workers.Request {
     }
 }
 
+test "FetchCall runs a generated HTTP client over workers.Fetcher" {
+    let routes = Map.new<str, workers.Response>()
+    routes.insert("GET https://example.com/hello/Blood", workers.Response.json(200u16, EchoReply { greeting: "こんにちは", name: "Blood" }))
+    routes.insert("GET https://example.com/health", workers.Response.ok_text("ok"))
+    provide { workers.Fetcher.Memory(routes), FetchCall } {
+        let client = TestApi.Http.Client { base: "https://example.com" }
+        let reply = client.greet("Blood")?
+        assert reply.greeting == "こんにちは"
+        assert reply.name == "Blood"
+        assert client.health()? == "ok"
+    }
+}
+
+test "FetchCall preserves repeated fields and positions for overlapping response bodies" {
+    let routes = Map.new<str, workers.Response>()
+    let reply = workers.Response.ok_text("abcde")
+    reply.headers.append("set-cookie", "a=1")
+    reply.headers.append("set-cookie", "b=2")
+    routes.insert("https://example.com/first", move reply)
+    routes.insert("https://example.com/second", workers.Response.ok_text("XYZ"))
+    provide { workers.Fetcher.Memory(routes), FetchCall } {
+        let (status, headers, first) = http.OpenedResponse.into_parts(http.Call.open(http.ClientRequest.get("https://example.com/first"))?)
+        defer http.Call.close_body_quiet(move first)
+        assert status == 200u16
+        assert headers.get_all("Set-Cookie") == ["a=1", "b=2"]
+        let (_, _, second) = http.OpenedResponse.into_parts(http.Call.open(http.ClientRequest.get("https://example.com/second"))?)
+        defer http.Call.close_body_quiet(move second)
+        let prefix = http.Call.read_body(mut first, 2u64)?
+        assert prefix.data == std.bytes.of_str("ab") && !prefix.done
+        let other = http.Call.read_body(mut second, std.u64.MAX)?
+        assert other.data == std.bytes.of_str("XYZ") && other.done
+        let suffix = http.Call.read_body(mut first, std.u64.MAX)?
+        assert suffix.data == std.bytes.of_str("cde") && suffix.done
+        let end = http.Call.read_body(mut second, 1u64)?
+        assert end.data.is_empty() && end.done
+    }
+}
+
+test "FetchCall maps HTTP methods, payloads, repeated fields and explicit content types" {
+    let url = "https://example.com/items?sort=old"
+    let post = http.ClientRequest.post(url).with_json_body("{\"label\":\"茶\"}")
+    let req = fetch_request(post.with_header("X-Tag", "a")?.with_added_header("x-tag", "b")?)?
+    assert req.method == .Post && req.path == "/items" && req.query == "?sort=old"
+    assert req.headers.get_all("x-tag") == ["a", "b"]
+    assert req.headers.get("content-type") == .Some("application/json")
+    assert req.text()? == "{\"label\":\"茶\"}"
+    let put = http.ClientRequest.put(url).with_bytes_body([0u8, 255u8]).with_header("Content-Type", "image/png")?
+    let raw = fetch_request(put)?
+    assert raw.method == .Put && raw.body == [0u8, 255u8]
+    assert raw.headers.get_all("CONTENT-TYPE") == ["image/png"]
+    let text = fetch_request(http.ClientRequest.patch(url).with_text_body("緑茶"))?
+    assert text.method == .Patch && text.text()? == "緑茶"
+    assert text.headers.get("content-type") == .Some("text/plain; charset=utf-8")
+    let get = fetch_request(http.ClientRequest.get(url))?
+    assert get.body.is_empty() && !get.headers.has("content-type")
+}
+
+test "FetchCall reports invalid requests and response limits through standard client errors" {
+    let url = "https://example.com/items"
+    let post = http.ClientRequest.post(url)
+    post.headers.append_bytes("x-binary", [65u8, 255u8])?
+    assert (try fetch_request(post)) is .Err(http.ClientError.Request {
+        method: .Post, kind: .InvalidHeader { err: .BadValueByte { at: 1u64, byte: 255u8, .. } }, ..
+    })
+    assert (try fetch_request(http.ClientRequest.get("bad"))) is .Err(http.ClientError.Request { kind: .InvalidUrl { .. }, .. })
+    assert (try fetch_request(http.ClientRequest.head(url).with_text_body("a"))) is .Err(http.ClientError.Request { kind: .Transport { .. }, .. })
+    let routes = Map.new<str, workers.Response>()
+    routes.insert(url.clone(), workers.Response.ok_text("ABCDE"))
+    provide { workers.Fetcher.Memory(routes), FetchCall } {
+        let small = http.ClientRequest.get(url).with_max_response_bytes(3u64)
+        assert (try http.Call.execute(small)) is .Err(http.ClientError.Response {
+            method: .Get, status: 200u16, kind: .BodyTooLarge { seen: 4u64, max: 3u64 }, ..
+        })
+        let exact = http.ClientRequest.get(url).with_max_response_bytes(5u64)
+        assert http.Call.execute(exact)?.text()? == "ABCDE"
+    }
+}
+
+test "FetchCall checks the body issuer before reading or closing a slot" {
+    let url = "https://example.com/items"
+    let routes = Map.new<str, workers.Response>()
+    routes.insert(url.clone(), workers.Response.ok_text("A"))
+    provide { workers.Fetcher.Memory(routes), FetchCall } {
+        let req = http.ClientRequest.get(url)
+        let (_, _, outer) = http.OpenedResponse.into_parts(http.Call.open(req)?)
+        defer http.Call.close_body_quiet(move outer)
+        provide { FetchCall } {
+            let (_, _, inner) = http.OpenedResponse.into_parts(http.Call.open(req)?)
+            defer http.Call.close_body_quiet(move inner)
+            assert (try http.Call.read_body(mut outer, 1u64)) is .Err(http.ClientError.Request { kind: .BodyRead { .. }, .. })
+            let foreign = http.BodyHandle.mint(http.next_client_issuer(), 0u32, 1u32)
+            assert (try http.Call.close_body(move foreign)) is .Err(http.ClientError.Request { kind: .BodyRead { .. }, .. })
+            assert http.Call.read_body(mut inner, 1u64)?.data == [65u8]
+        }
+        assert http.Call.read_body(mut outer, 1u64)?.data == [65u8]
+    }
+}
+
+@budget(max_heap_allocs: 0)
+fn take_whole_body(move data: Vec<u8>) -> http.ClientBodyChunk {
+    let body = BufferedBody { data }
+    body.read(std.u64.MAX)
+}
+
+test "FetchCall transfers complete buffers to the first reader without copying" {
+    let data = Vec.filled<u8>(65536u64, 42u8)
+    let chunk = take_whole_body(data.clone())
+    assert chunk.done && chunk.data == data
+}
+
+@derive(Eq, Show)
+struct BodyPlan {
+    data: Vec<u8>
+    lengths: Vec<u64>
+}
+
+fn draw_body_plan(mut t: std.Tape) -> BodyPlan {
+    let lengths: Vec<u64> = [0u64]
+    for _ in 0u64..t.pick(12u64) { lengths.push(t.pick(40u64)) }
+    lengths.push(std.u64.MAX)
+    lengths.push(1u64)
+    BodyPlan { data: t.bytes(256u64), lengths }
+}
+
+fn read_body_plan(plan: BodyPlan, lose_byte: bool = false, early_eof: bool = false) -> Option<Vec<u8>> {
+    let body = BufferedBody { data: plan.data.clone() }
+    let out: Vec<u8> = []
+    for length in plan.lengths {
+        let chunk = body.read(length)
+        if chunk.data.len() > length { return .None }
+        let n = chunk.data.len()
+        let keep = if lose_byte && n > 0u64 { n - 1u64 } else { n }
+        out.push_bytes(chunk.data.view_of()[0..keep])
+        let done = chunk.done || (early_eof && chunk.data.is_empty())
+        if done != (out.len() == plan.data.len()) { return .None }
+    }
+    .Some(move out)
+}
+
+test "FetchCall read limits preserve every byte and signal EOF exactly when drained" (seed: u64) {
+    verify.compare<BodyPlan, Option<Vec<u8>>>(
+        .{ name: "fetch_call_bytes", seed, trials: 64 },
+        draw_body_plan, { plan => read_body_plan(plan) }, { plan => .Some(plan.data.clone()) },
+    )
+}
+
+test "FetchCall detects a dropped byte and zero-length reads mistaken for EOF" {
+    for name in ["lost_byte", "early_eof"] {
+        let verdict = verify.check_compare<BodyPlan, Option<Vec<u8>>>(
+            .{ name: name.clone(), seed: 741, trials: 64 }, draw_body_plan,
+            { plan => read_body_plan(plan, name == "lost_byte", name == "early_eof") },
+            { plan => .Some(plan.data.clone()) },
+        )
+        verify.breaks(name, verdict, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
 test "workers.http dispatches @derive(http.Api) service via handle_app" {
     let entries: Map<str, str> = Map.new<str, str>()
     entries.insert("GREETING", "konnichiwa")

@@ -139,6 +139,125 @@ pub fn handle_app(req: workers.Request) -> workers.Response needs { http.App } {
     from_http_response(move hresp)
 }
 
+fn request_error(req: http.ClientRequest, move kind: http.RequestError) -> http.ClientError {
+    http.ClientError.Request { method: req.method, url: req.url.clone(), kind }
+}
+
+fn fetch_request(req: http.ClientRequest) -> workers.Request fails { http.ClientError } {
+    let method = workers.Method.parse(http.method_name(req.method))
+    let out = workers.Request.new(method, req.url) catch {
+        _ => fail request_error(req, .InvalidUrl { detail: "invalid Workers fetch URL" }),
+    }
+    if (method == .Get || method == .Head) && !req.body.is_empty() {
+        fail request_error(req, .Transport { detail: "GET and HEAD cannot carry a fetch body" })
+    }
+    for field in req.headers.entries() {
+        let value = std.text.from_utf8_slice(field.value.view_of()) catch {
+            std.Malformed { at } => {
+                let byte = if at < field.value.len() { field.value[at] } else { 0u8 }
+                fail request_error(req, .InvalidHeader { err: .BadValueByte { name: field.name.clone(), at, byte } })
+            },
+        }
+        out.headers.try_append(field.name, value) catch {
+            e => fail request_error(req, .Transport { detail: "invalid Workers header: $e" }),
+        }
+    }
+    if !out.headers.has("content-type") && req.body.default_content_type() is .Some(value) {
+        out.headers.set("content-type", value)
+    }
+    out.body = match req.body {
+        .Empty => [],
+        .Bytes { data } => data.clone(),
+        .Text { data } | .Json { data } => std.bytes.of_str(data),
+    }
+    out
+}
+
+fn client_headers(req: http.ClientRequest, resp: workers.Response) -> http.ClientHeaders fails { http.ClientError } {
+    let headers = http.ClientHeaders.new()
+    resp.headers.for_each { name, value => headers.append(name, value)? } catch {
+        e => fail http.ClientError.Response {
+            method: req.method, url: req.url.clone(), status: resp.status, headers: move headers, body: [],
+            kind: .Malformed { detail: "invalid Workers response header: $e" },
+        },
+    }
+    headers
+}
+
+fn invalid_handle() -> http.ClientError {
+    http.invalid_body_handle_error(.Get, "", "invalid or closed Workers body handle")
+}
+
+fn body_key<T>(parts: Option<(u32, u32)>) -> std.SlotMap.Key<T> fails { http.ClientError } {
+    let .Some((slot, generation)) = parts else { fail invalid_handle() }
+    std.SlotMap.Key.from_raw<T>((generation.to_u64() << 32u64) | slot.to_u64()) ?? fail invalid_handle()
+}
+
+fn body_handle<T>(cap: http.BodyMintCap, key: std.SlotMap.Key<T>) -> http.BodyHandle {
+    let raw = key.raw()
+    http.BodyHandle.mint(cap, (raw & 0xffff_ffffu64).to_u32(), (raw >> 32u64).to_u32())
+}
+
+struct BufferedBody {
+    data: Vec<u8>
+    offset: u64 = 0u64
+}
+
+fn BufferedBody.read(mut body: BufferedBody, max_bytes: u64) -> http.ClientBodyChunk
+    requires body.offset <= body.data.len()
+    ensures { chunk => chunk.data.len() <= max_bytes && body.offset <= body.data.len() && chunk.done == (body.offset == body.data.len()) } {
+    let remaining = body.data.len() - body.offset
+    if body.offset == 0u64 && max_bytes >= remaining {
+        return http.ClientBodyChunk { data: std.mem.take(mut body.data), done: true }
+    }
+    let n = std.num.min(remaining, max_bytes)
+    let start = body.offset
+    body.offset += n
+    http.ClientBodyChunk { data: body.data.slice(start, body.offset), done: n == remaining }
+}
+
+fn close_buffered_bodies(move store: std.sync.Mutex<std.SlotMap<BufferedBody>>) {
+    let bodies = std.sync.Mutex.into_inner(move store)
+    let values = std.SlotMap.into_values(move bodies)
+    for body in mut values { std.crypto.Wipe.wipe_in_place(mut body.data) }
+}
+
+pub layer FetchCall: http.Call needs { workers.Fetcher } {
+    let cap: http.BodyMintCap = http.next_client_issuer()
+    let store: std.sync.Mutex<std.SlotMap<BufferedBody>> = std.sync.Mutex.new<std.SlotMap<BufferedBody>>(std.SlotMap.new<BufferedBody>())
+    defer close_buffered_bodies(move store)
+
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        let request = fetch_request(req)?
+        let response = workers.Fetcher.fetch(request) catch {
+            workers.FetchError.InvalidUrl { url } => fail request_error(req, .InvalidUrl { detail: "invalid fetch URL: $url" }),
+            e => fail request_error(req, .Transport { detail: "fetch failed: $e" }),
+        }
+        let headers = client_headers(req, response)?
+        let workers.Response { status, body, .. } = move response
+        let key = std.sync.Mutex.with(store) { mut bodies =>
+            bodies.insert(BufferedBody { data: move body })
+        }
+        http.OpenedResponse.new(status, move headers, body_handle(cap, key))
+    }
+
+    fn read_body(mut handle: http.BodyHandle, max_bytes: u64) -> http.ClientBodyChunk fails { http.ClientError } {
+        let key = body_key<BufferedBody>(http.BodyHandle.parts(cap, handle))?
+        let chunk: Option<http.ClientBodyChunk> = std.sync.Mutex.with(store) { mut bodies =>
+            let .Some(i) = bodies.index_of(key) else { return .None }
+            let values = bodies.values_mut()
+            .Some(values[i].read(max_bytes))
+        }
+        chunk ?? fail invalid_handle()
+    }
+
+    fn close_body(move handle: http.BodyHandle) fails { http.ClientError } {
+        let key = body_key<BufferedBody>(http.BodyHandle.unpack(cap, move handle))?
+        let body = std.sync.Mutex.with(store) { mut bodies => bodies.remove(key) } ?? fail invalid_handle()
+        std.crypto.Wipe.wipe_in_place(mut body.data)
+    }
+}
+
 pub linear struct SseWriter {
     priv writer: workers.host.ResponseWriter
 }

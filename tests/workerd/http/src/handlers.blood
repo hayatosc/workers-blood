@@ -20,6 +20,17 @@ pub fn lookup(req: workers.Request) -> workers.Response needs { workers.Kv } {
     }
 }
 
+pub fn lookup_client(key: str) -> workers.Response needs { workers.Fetcher } {
+    provide { workers.http.FetchCall } {
+        let client = KvApi.Http.Client { base: "https://internal" }
+        let value = client.get_kv(key) catch {
+            http.ClientError.Response { status: 404u16, kind: .Status, .. } => return workers.Response.not_found("missing key"),
+            http.ClientError.Request { .. } | http.ClientError.Response { .. } => return workers.Response.text(502u16, "lookup failed"),
+        }
+        workers.Response.ok_text(value)
+    }
+}
+
 pub fn h2_echo(socket: workers.host.Socket) needs { workers.host.Host } fails { workers.host.CallError } {
     workers.http.serve_h2(socket, http.H2Config {}) { move request =>
         let response = http.H2Message.response(200u16, request.body.view_of())
