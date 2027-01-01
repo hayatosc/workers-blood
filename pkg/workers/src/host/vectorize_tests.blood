@@ -97,6 +97,114 @@ test "VectorizeQuery.validate rejects ambiguous keys, unsafe numbers and malform
     }
 }
 
+@derive(Show)
+struct FilterPredicate {
+    first: str
+    second: str
+    value: str
+}
+
+fn filter_operators() -> Vec<str> {
+    [r#"$eq"#, r#"$ne"#, r#"$in"#, r#"$nin"#, r#"$lt"#, r#"$lte"#, r#"$gt"#, r#"$gte"#, r#"$bad"#]
+}
+
+fn filter_operands() -> Vec<str> {
+    [r#""雪""#, "-3.5", "true", "null", r#"[1,"雪",null,true]"#, "[]", "[{}]", "{}"]
+}
+
+fn allowed_predicate(p: FilterPredicate) -> bool {
+    let ordered = p.value == r#""雪""# || p.value == "-3.5"
+    let upper = p.second == r#"$lt"# || p.second == r#"$lte"#
+    let lower = p.second == r#"$gt"# || p.second == r#"$gte"#
+    match p.first {
+        r#"$eq"# | r#"$ne"# => p.second.is_empty() && (ordered || p.value == "true" || p.value == "null"),
+        r#"$in"# | r#"$nin"# => p.second.is_empty() && (p.value == "[]" || p.value == r#"[1,"雪",null,true]"#),
+        r#"$lt"# | r#"$lte"# => ordered && (p.second.is_empty() || lower),
+        r#"$gt"# | r#"$gte"# => ordered && (p.second.is_empty() || upper),
+        _ => false,
+    }
+}
+
+fn validate_predicate(p: FilterPredicate) -> bool {
+    let extra = if p.second.is_empty() { "" } else { ",\"${p.second}\":1" }
+    let text = "{\"item.price\":{\"${p.first}\":${p.value}${extra}}}"
+    let .Ok(query) = (try filter_query(text)) else { return false }
+    (try query.validate()).is_ok()
+}
+
+test "Vectorize filters agree with the operator table for every predicate and bound pair" {
+    let operators = filter_operators()
+    let second = operators.clone()
+    second.push("")
+    for op in operators {
+        for other in second {
+            for value in filter_operands() {
+                let p = FilterPredicate { first: op.clone(), second: other.clone(), value: value.clone() }
+                assert validate_predicate(p) == allowed_predicate(p)
+            }
+        }
+    }
+}
+
+fn draw_predicate(mut t: std.Tape) -> FilterPredicate {
+    let operators = filter_operators()
+    let operands = filter_operands()
+    FilterPredicate {
+        first: operators[t.pick(operators.len())].clone(),
+        second: if t.bool() { "" } else { operators[t.pick(operators.len())].clone() },
+        value: operands[t.pick(operands.len())].clone(),
+    }
+}
+
+@derive(Copy, Eq)
+enum PredicateFault { DropBound, DropNull, CoerceBool, AcceptNested }
+
+fn mutated_predicate(p: FilterPredicate, fault: PredicateFault) -> bool {
+    let input = p.clone()
+    match fault {
+        .DropBound => { input.second = "" },
+        .DropNull => if input.value == "null" { return false },
+        .CoerceBool => if input.value == "true" { input.value = "-3.5" },
+        .AcceptNested => if input.value == "[{}]" { input.value = "[]" },
+    }
+    validate_predicate(input)
+}
+
+test "Vectorize filters detect lost bounds, nulls, coerced booleans and nested arrays" {
+    let mutants: Vec<(str, PredicateFault)> = [
+        ("drop_other_bound", .DropBound), ("drop_null", .DropNull),
+        ("coerce_boolean", .CoerceBool), ("allow_nested_list_values", .AcceptNested),
+    ]
+    for (name, fault) in mutants {
+        let verdict = verify.check_compare<FilterPredicate, bool>(
+            .{ name: name.clone(), seed: 1045, trials: 384 },
+            draw_predicate, { p => mutated_predicate(p, fault) }, allowed_predicate,
+        )
+        verify.breaks(name, verdict, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
+test "Vectorize filter paths count Unicode scalars independently of compact JSON bytes" (seed: u64) {
+    verify.property(seed: seed ^ 1046u64, trials: 96) { mut t =>
+        let name = match t.pick(5) {
+            0 => std.text.repeat("雪", t.uint_span(510, 514)),
+            1 => std.text.repeat("🍵", t.uint_span(508, 512)),
+            2 => "${t.utf8(14)}.${t.utf8(14)}",
+            3 => "${t.utf8(12)}.${["", ".", "$", "|", "\""][t.pick(5)]}${t.utf8(12)}",
+            _ => t.utf8(128),
+        }
+        let fields = Map.new<str, bool>()
+        fields.insert(name.clone(), true)
+        let bytes = std.json.encode(fields).len()
+        let query = VectorizeQuery<Map<str, bool>> { filter: .Some(fields) }
+        let count = 0u64
+        for _c in name.chars() { count += 1u64 }
+        let expected = bytes < 2048 && count > 0 && count <= 512 && !name.starts_with("$") && !name.starts_with(".") &&
+            !name.ends_with(".") && !name.contains("..") && !name.contains(".$") && !name.contains("\"") && !name.contains("|")
+        (try query.validate()).is_ok() == expected
+    }
+}
+
 test "VectorizeMatches decodes omitted values and rejects mismatched metadata" {
     let text = r#"{"count":1,"matches":[{"id":"a","score":0.25}]}"#
     let result = std.json.decode<VectorizeMatches<VectorizeTestMetadata>>(text)?
