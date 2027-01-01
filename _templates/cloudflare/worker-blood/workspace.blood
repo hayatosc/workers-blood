@@ -3,5 +3,4 @@ Workspace {
         "."
         "entrypoint"
     ]
-    toolchain: "0.0.29"
 }

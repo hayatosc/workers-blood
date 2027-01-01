@@ -1,7 +1,6 @@
 /// Pure Blood D1 Todo API example using Blood's standard `sql.Db` interface.
 Package {
     name: "d1_todos"
-    src: "src"
     caps: [.Clock]
     deps: [
         Dep { name: "workers", allow_ffi: true, caps: [] }

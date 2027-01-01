@@ -1,7 +1,6 @@
 /// Pure-Blood Cloudflare Worker example (`hello_kv`).
 Package {
     name: "hello_kv"
-    src: "src"
     caps: []
     deps: [
         Dep { name: "workers", allow_ffi: true, caps: [] }

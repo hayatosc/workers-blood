@@ -5,12 +5,12 @@
   "type": "module",
   "scripts": {
     "build": "mkdir -p build && blood build my_worker.wb_handle_fetch --target wasm32-unknown-unknown --emit cdylib -o build/app.wasm && blood run my_worker.entrypoint.main",
-    "deploy": "cf deploy",
-    "dev": "cf dev",
-    "start": "cf dev"
+    "deploy": "bun run build && cf deploy",
+    "dev": "bun run build && cf dev",
+    "start": "bun run dev"
   },
   "devDependencies": {
-    "cf": "1.4.0",
-    "wrangler": "^4.177.0"
+    "cf": "latest",
+    "wrangler": "latest"
   }
 }

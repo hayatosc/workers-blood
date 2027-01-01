@@ -4,7 +4,7 @@ A template for starting a Cloudflare Worker project with [Blood](https://github.
 
 ## Requirements
 
-- [mise](https://mise.jdx.dev/) 2026.12.0 or later
+- [mise](https://mise.jdx.dev/)
 - Blood's compiler prerequisites
 
 ## Getting Started

@@ -1,7 +1,6 @@
 /// Freestanding wasm32-unknown-unknown cdylib entry for `d1_todos`.
 Package {
     name: "d1_todos.wasm"
-    src: "src"
     entry: "d1_todos.wasm.wb_handle_fetch"
     caps: [.Clock]
     deps: [

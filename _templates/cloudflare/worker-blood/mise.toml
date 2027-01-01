@@ -1,15 +1,14 @@
-min_version = "2026.12.0"
-
 [tools]
-bun = "1.5.0"
-node = "26.15.1"
-"github:anomalyco/blood" = { version = "0.0.29", bin_path = ".", strip_components = 0 }
+bun = "latest"
+node = "latest"
+"github:anomalyco/blood" = { version = "latest", bin_path = ".", strip_components = 0 }
 
 [tasks.bootstrap]
-description = "Fetch Blood packages and install JavaScript dependencies"
+description = "Resolve Blood packages and install JavaScript dependencies"
 run = [
+  "blood pkg lock",
   "blood pkg fetch",
-  "bun install --frozen-lockfile",
+  "bun install",
 ]
 
 [tasks.build]

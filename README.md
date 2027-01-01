@@ -50,7 +50,7 @@ pub fn wb_handle_fetch(bytes: [u8]) {
 }
 ```
 
-`handle` declares `workers.Env`; the Wasm entry provides the corresponding host layer. Native tests can provide a memory layer instead. See the [hello-kv handler](examples/hello-kv/src/main.blood) and its [Wasm entry](examples/hello-kv/wasm/src/entry.blood).
+`handle` declares `workers.Env`; the Wasm entry provides the corresponding host layer. Native tests can provide a memory layer instead. See the [hello-kv handler](examples/hello-kv/main.blood) and its [Wasm entry](examples/hello-kv/wasm/entry.blood).
 
 ## Feature coverage
 
@@ -75,7 +75,7 @@ mise bootstrap
 mise run start
 ```
 
-The [worker-blood template](_templates/cloudflare/worker-blood) keeps the Worker in `main.blood`. `cf dev` and `cf deploy` run the build hook, which compiles `build/app.wasm` and writes `build/worker.mjs`. Edit the Worker name in `cloudflare.config.ts` before deploying.
+The [worker-blood template](_templates/cloudflare/worker-blood) keeps the Worker in `main.blood`. `mise run start` and `mise run deploy` compile `build/app.wasm` and write `build/worker.mjs` before starting `cf`. Edit the Worker name in `cloudflare.config.ts` before deploying.
 
 ## Install the SDK
 
