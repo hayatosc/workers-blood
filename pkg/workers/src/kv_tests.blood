@@ -106,6 +106,28 @@ test "KV misses and empty prefix results do not copy unrelated values" {
     assert store.get("KV", saved, 0u64) == .Some(data)
 }
 
+@budget(max_heap_allocs: 1)
+fn small_kv_page(mut store: MemKvStore, options: KvListOptions) -> KvListResult {
+    store.list("KV", options, 60_000_000_000u64)
+}
+
+test "a small KV page skips earlier names without copying the matching namespace" {
+    let store = MemKvStore.new()
+    for i in 0u64..1024u64 {
+        let name = KvKey.parse("reports/old/snapshot/long-key-$i")?
+        store.put("KV", name, [], .None, 0u64)?
+    }
+    for name in ["reports/latest", "reports/yesterday", "reports/today", "reports/start"] {
+        store.put("KV", KvKey.parse(name)?, [], .None, 0u64)?
+    }
+    let page = small_kv_page(mut store, .{ prefix: "reports/", cursor: "reports/p", limit: .Some(2u64) })
+    assert page.keys == [KvListKey { name: "reports/start", expiration: 0 }, KvListKey { name: "reports/today", expiration: 0 }]
+    assert !page.list_complete && page.cursor == "reports/today"
+    let last = small_kv_page(mut store, .{ prefix: "reports/", cursor: page.cursor.clone(), limit: .Some(1u64) })
+    assert last.keys == [KvListKey { name: "reports/yesterday", expiration: 0 }]
+    assert last.list_complete && last.cursor.is_empty()
+}
+
 test "KvBulk shares writes and preserves order, duplicates, native text and expiry" {
     let a = KvKey.parse("雪")?
     let b = KvKey.parse("empty")?

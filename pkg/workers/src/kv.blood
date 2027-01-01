@@ -97,7 +97,7 @@ pub struct KvListOptions {
     pub cursor: str = ""
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, Eq, Ord, Show)
 pub struct KvListKey {
     pub name: str
     /// Unix seconds, or zero for a persistent key.
@@ -246,43 +246,49 @@ pub fn MemKvStore.delete(mut st: MemKvStore, binding: str, key: KvKey) {
     }
 }
 
-pub fn MemKvStore.list_prefix(mut st: MemKvStore, binding: str, prefix: str, now_ns: u64) -> Vec<str> {
-    let found: Vec<str> = []
+fn MemKvStore.visit_keys(mut st: MemKvStore, binding: str, prefix: str, now_ns: u64, visit: |str, u64| -> ()) {
     let _ = st.namespaces.modify(binding) { mut ns =>
-        let stale: Vec<str> = []
-        ns.for_each { k, entry =>
+        let expired = false
+        ns.for_each { name, entry =>
             if is_expired(entry, now_ns) {
-                stale.push(k.clone())
-            } else if k.starts_with(prefix) {
-                found.push(k.clone())
+                expired = true
+            } else if name.starts_with(prefix) {
+                visit(name, entry.expiration)
             }
         }
-        for s in stale { let _ = ns.remove(s) }
+        if expired { ns.retain { _name, entry => !is_expired(entry, now_ns) } }
     }
+}
+
+pub fn MemKvStore.list_prefix(mut st: MemKvStore, binding: str, prefix: str, now_ns: u64) -> Vec<str> {
+    let found: Vec<str> = []
+    st.visit_keys(binding, prefix, now_ns) { name, _expiration => found.push(name.clone()) }
     found.sort()
     found
 }
 
-pub fn MemKvStore.list(mut st: MemKvStore, binding: str, opts: KvListOptions, now_ns: u64) -> KvListResult {
-    let names = st.list_prefix(binding, opts.prefix, now_ns)
+pub fn MemKvStore.list(mut st: MemKvStore, binding: str, opts: KvListOptions, now_ns: u64) -> KvListResult
+    ensures { page => page.keys.len() <= 1000u64 && page.list_complete == page.cursor.is_empty() } {
     let limit: u64 = match opts.limit {
         .Some(n) => n,
         .None => 1000u64,
     }
-    let keys: Vec<KvListKey> = []
-    if st.namespaces.get_view(binding) is .Some(ns) {
-        for name in names {
-            if !(std.text.cmp(name, opts.cursor) is .Greater) { continue }
-            if keys.len() == limit {
-                let cursor = keys[limit - 1].name.clone()
-                return KvListResult { keys, list_complete: false, cursor }
-            }
-            if ns.get_view(name) is .Some(entry) {
-                keys.push(KvListKey { name: name.clone(), expiration: entry.expiration })
+    let first = std.BinaryHeap.new<KvListKey>()
+    let list_complete = true
+    st.visit_keys(binding, opts.prefix, now_ns) { name, expiration =>
+        if !(std.text.cmp(name, opts.cursor) is .Greater) { return }
+        if first.len() < limit {
+            first.push(KvListKey { name: name.clone(), expiration })
+        } else {
+            list_complete = false
+            if first.peek_view() is .Some(last) && std.text.cmp(name, last.name) is .Less {
+                let _ = first.replace_top(KvListKey { name: name.clone(), expiration })
             }
         }
     }
-    KvListResult { keys, list_complete: true, cursor: "" }
+    let keys = std.BinaryHeap.into_sorted_vec(move first)
+    let cursor = if list_complete { "" } else { keys[limit - 1u64].name.clone() }
+    KvListResult { keys, list_complete, cursor }
 }
 
 fn MemKvStore.get_text_batch(mut st: MemKvStore, binding: str, keys: Vec<KvKey>, now_ns: u64) -> Vec<Option<str>> fails { KvError }
