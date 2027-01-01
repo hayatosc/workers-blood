@@ -351,6 +351,78 @@ test "R2Conditional checks raw fields, HTTP conditions, precision and JavaScript
     assert count == 512u64
 }
 
+@derive(Copy, Show)
+struct R2Instant {
+    ms: i64
+    before: bool
+    seconds: bool
+}
+
+fn draw_r2_instant(mut t: std.Tape) -> R2Instant {
+    let before = t.bool()
+    let seconds = t.bool()
+    let ms = match t.pick(7) {
+        0 => std.i64.MIN,
+        1 => std.i64.MAX,
+        2 => 0i64,
+        3 => 8_640_000_000_000_000i64 + t.int_span(-1, 1),
+        4 => -8_640_000_000_000_000i64 + t.int_span(-1, 1),
+        _ => t.int_span(-8_640_000_000_000_000i64, 8_640_000_000_000_000i64),
+    }
+    R2Instant { ms, before, seconds }
+}
+
+fn r2_calendar_limit(input: R2Instant) -> Option<(Option<i64>, Option<i64>, bool)> {
+    let days = std.i64.div_floor(input.ms, 86_400_000i64)
+    let remainder = std.i64.rem_floor(input.ms, 86_400_000i64)
+    if days < -100_000_000i64 || days > 100_000_000i64 { return .None }
+    if days == 100_000_000i64 && remainder > 0 { return .None }
+    if input.before { .Some((.Some(input.ms), .None, input.seconds)) }
+    else { .Some((.None, .Some(input.ms), input.seconds)) }
+}
+
+@derive(Copy, Eq)
+enum R2TimeFault { None, Swap, DropSeconds, Round, ExcludeEdge, RejectNegative }
+
+fn r2_wire_instant(input: R2Instant, fault: R2TimeFault) -> Option<(Option<i64>, Option<i64>, bool)> {
+    if fault == .ExcludeEdge && input.ms == 8_640_000_000_000_000i64 { return .None }
+    if fault == .RejectNegative && input.ms < 0 { return .None }
+    let ms = if fault == .Round { input.ms / 1000i64 * 1000i64 } else { input.ms }
+    let before = input.before != (fault == .Swap)
+    let condition = R2Conditional {
+        uploaded_before_ms: if before { .Some(ms) } else { .None },
+        uploaded_after_ms: if before { .None } else { .Some(ms) },
+        seconds_granularity: input.seconds && fault != .DropSeconds,
+    }
+    let bucket = R2Bucket { binding: "BUCKET" }
+    let .Ok(key) = (try workers.R2Key.parse("k")) else { return .None }
+    let .Ok(args) = (try bucket.put_args(key, R2BucketPutOptions {}, .Some(condition))) else { return .None }
+    let .Ok(wire) = (try std.json.decode<R2PutArgs>(std.json.encode(args))) else { return .None }
+    let .Some(sent) = wire.only_if else { return .None }
+    .Some((sent.uploaded_before_ms, sent.uploaded_after_ms, sent.seconds_granularity))
+}
+
+test "R2Conditional preserves both time directions across the 100-million-day Date range" (seed: u64) {
+    verify.compare<R2Instant, Option<(Option<i64>, Option<i64>, bool)>>(
+        .{ name: "r2_instant", seed: seed ^ 616u64, trials: 128 },
+        draw_r2_instant, { input => r2_wire_instant(input, .None) }, r2_calendar_limit,
+    )
+}
+
+test "R2Conditional detects rounded, swapped, imprecise and narrowed dates" {
+    for (name, fault) in [
+        ("swap_times", R2TimeFault.Swap), ("drop_seconds", .DropSeconds),
+        ("round_to_seconds", .Round), ("reject_last_instant", .ExcludeEdge),
+        ("reject_pre_epoch", .RejectNegative),
+    ] {
+        let proof = verify.check_compare<R2Instant, Option<(Option<i64>, Option<i64>, bool)>>(
+            .{ name: name.clone(), seed: 616, trials: 128 },
+            draw_r2_instant, { input => r2_wire_instant(input, fault) }, r2_calendar_limit,
+        )
+        verify.breaks(name, proof, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
 test "conditional R2 writes carry metadata and exact timestamps together" (seed: u64) {
     verify.property(seed: seed ^ 605u64, trials: 100) { mut t =>
         let metadata = draw_r2_metadata(mut t)
