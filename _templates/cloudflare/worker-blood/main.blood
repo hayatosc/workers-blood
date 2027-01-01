@@ -1,0 +1,13 @@
+namespace my_worker
+
+pub fn handle(_req: workers.Request) -> workers.Response needs { workers.Env } {
+    let greeting = workers.Env.get("GREETING") ?? "Hello from Blood on Cloudflare Workers!"
+    workers.Response.ok_text(greeting)
+}
+
+@export("wb_handle_fetch")
+pub fn wb_handle_fetch(bytes: [u8]) {
+    provide { workers.host.Host, workers.host.EnvHost } {
+        workers.host.dispatch_fetch(bytes, handle)
+    }
+}

@@ -1,0 +1,12 @@
+Package {
+    name: "my_worker"
+    entry: "my_worker.wb_handle_fetch"
+    caps: []
+    deps: [
+        Dep { name: "workers", source: .Git { url: "https://github.com/hayatosc/workers-blood.git", branch: "main", path: "pkg/workers" }, allow_ffi: true, caps: [] }
+    ]
+    ffi: Ffi {
+        symbols: ["wb_*"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}

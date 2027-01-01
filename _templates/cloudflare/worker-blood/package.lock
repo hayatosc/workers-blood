@@ -1,0 +1,14 @@
+Lock {
+  deps: [
+    LockedDep {
+      name: "workers"
+      url: "https://github.com/hayatosc/workers-blood.git"
+      version: "0.1.0"
+      ref: "refs/heads/main"
+      commit: "e044f256dfb566cd1da20e97c79366e2f7d262a9"
+      hash: "blake3:380a2ebbb0f427f7c48fd1a05e06c61e53652bcc0f53f5b2c749f04e1e3e2cd0"
+      path: "pkg/workers"
+      allow_ffi: true
+    }
+  ]
+}

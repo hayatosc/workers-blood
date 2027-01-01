@@ -6,7 +6,7 @@
 
 `workers-blood` is a Cloudflare Workers SDK and zero-dependency JavaScript Promise Integration (JSPI) bridge. Blood compiles your handler to `wasm32-unknown-unknown`; the bridge connects it to Workers APIs while preserving Blood's ownership, effects and validation model in your application code.
 
-[Why Blood](#why-blood) · [Quick start](#quick-start) · [Feature coverage](#feature-coverage) · [Examples](#examples) · [SDK guide](skills/workers-blood/SKILL.md)
+[Why Blood](#why-blood) · [Start a project](#start-a-new-project) · [Feature coverage](#feature-coverage) · [Examples](#examples) · [SDK guide](skills/workers-blood/SKILL.md)
 
 > [!WARNING]
 > Blood is early pre-alpha and makes no backward-compatibility promise before 1.0. `workers-blood` is experimental and may change with either Blood or the Workers platform, so pin a revision and commit `package.lock` for reproducible builds.
@@ -56,14 +56,26 @@ pub fn wb_handle_fetch(bytes: [u8]) {
 
 | Area | Included |
 | --- | --- |
-| HTTP and edge runtime | Buffered and streaming fetch, server-sent events, forms, compression, HTMLRewriter, Cache API, outbound fetch, redirects, request cancellation, `waitUntil`, scheduled events and Tail Workers |
+| HTTP and edge runtime | Buffered and streaming fetch, buffered and multiplexed HTTP/2 over TCP sockets, server-sent events, forms, compression, HTMLRewriter, Cache API, outbound fetch, redirects, request cancellation, `waitUntil`, scheduled events and Tail Workers |
 | Storage and data | KV including metadata and bulk reads, R2 including multipart and conditional operations, Cache, D1 including sessions and bookmarks, SQLite-backed Durable Object storage, Secrets Store and Hyperdrive |
 | Distributed systems | Queues, Durable Object storage and RPC, service bindings, loopback RPC, dispatch namespaces, rate limiting and Workflows |
 | Networking and protocols | TCP and UDP sockets, inbound connect handlers, inbound and outbound WebSockets, Email Workers and Pages Functions |
-| AI, media and observability | Images, Workers AI, Vectorize, Basin Pipelines and Analytics Engine |
+| AI, media and observability | Images, Media Transformations, Workers AI, AI Search, Vectorize, Basin Pipelines and Analytics Engine |
 | Blood ecosystem adapters | `workers.d1` for `sql.Db`; `workers.http` for `http.App`, `@derive(http.Api)` and server-sent events |
 
 The [SDK guide](skills/workers-blood/SKILL.md) covers the host-boundary rules. For detailed behavior, read the example or test closest to the feature.
+
+## Start a new project
+
+```sh
+bunx degit hayatosc/workers-blood/_templates/cloudflare/worker-blood my-app
+cd my-app
+mise trust
+mise bootstrap
+mise run start
+```
+
+The [worker-blood template](_templates/cloudflare/worker-blood) keeps the Worker in `main.blood`. `cf dev` and `cf deploy` run the build hook, which compiles `build/app.wasm` and writes `build/worker.mjs`. Edit the Worker name in `cloudflare.config.ts` before deploying.
 
 ## Install the SDK
 
@@ -157,7 +169,7 @@ Each example contains a Blood package, a thin `wasm/` entry, `cloudflare.config.
 
 ## Development
 
-Use Bun and the Cloudflare `cf` CLI; do not use npm, npx or wrangler in this repository. After changing the JavaScript bridge, regenerate `pkg/workers/src/bridge.blood` with `bun run gen:bridge`.
+Use Bun and the Cloudflare `cf` CLI; do not use npm or npx, and do not invoke wrangler directly in this repository. After changing the JavaScript bridge, regenerate `pkg/workers/src/bridge.blood` with `bun run gen:bridge`.
 
 ```sh
 blood check

@@ -8,7 +8,7 @@ ignorePatterns = ["examples/**/dist/", "mise.toml", "skills/", "README.md", "AGE
 typeAware = true
 inlineConfig = false
 reportUnusedDisableDirectives = "error"
-ignorePatterns = ["examples/**/dist/"]
+ignorePatterns = ["examples/**/dist/", "_templates/"]
 
 [lint.categories]
 correctness = "error"

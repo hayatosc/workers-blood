@@ -38,3 +38,12 @@ jobs:
 
       - name: Build Wasm examples and run Vitest (JS unit + Cloudflare workerd)
         run: bun run test
+
+      - name: Verify the worker template
+        run: |
+          template_dir="$RUNNER_TEMP/worker-blood-template"
+          cp -R _templates/cloudflare/worker-blood "$template_dir"
+          cd "$template_dir"
+          mise trust
+          mise bootstrap
+          bun run build

@@ -1,0 +1,7 @@
+Workspace {
+    members: [
+        "."
+        "entrypoint"
+    ]
+    toolchain: "0.0.29"
+}

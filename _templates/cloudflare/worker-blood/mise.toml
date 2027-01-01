@@ -1,0 +1,25 @@
+min_version = "2026.12.0"
+
+[tools]
+bun = "1.5.0"
+node = "26.15.1"
+"github:anomalyco/blood" = { version = "0.0.29", bin_path = ".", strip_components = 0 }
+
+[tasks.bootstrap]
+description = "Fetch Blood packages and install JavaScript dependencies"
+run = [
+  "blood pkg fetch",
+  "bun install --frozen-lockfile",
+]
+
+[tasks.build]
+run = "bun run build"
+
+[tasks.dev]
+run = "bun run dev"
+
+[tasks.start]
+run = "bun start"
+
+[tasks.deploy]
+run = "bun run deploy"
