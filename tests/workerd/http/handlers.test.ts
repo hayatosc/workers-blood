@@ -1355,6 +1355,17 @@ describe('Worker host calls on workerd', () => {
     expect(await (await call('/chunks')).text()).toBe('firstsecond')
   })
 
+  it('streams events, keepalives and ID resets without HTTP framing in the body', async () => {
+    const response = await call('/sse')
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toBe('text/event-stream; charset=utf-8')
+    expect(response.headers.get('cache-control')).toBe('no-cache')
+    expect(response.headers.has('content-length')).toBe(false)
+    expect(await response.text()).toBe(
+      'event: update\nid: 42\nretry: 1500\ndata: 雪\ndata: 🌱\n\n: keepalive\n\nid: \ndata: done\n\n',
+    )
+  })
+
   it('publishes an exact Content-Length for a split fixed-length response', async () => {
     const response = await call('/chunks?length=11')
     expect(response.headers.get('content-length')).toBe('11')

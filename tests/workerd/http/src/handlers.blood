@@ -20,6 +20,18 @@ pub fn lookup(req: workers.Request) -> workers.Response needs { workers.Kv } {
     }
 }
 
+pub fn updates(move token: workers.host.ResponseToken) needs { workers.host.Host } {
+    let stream = workers.http.start_sse(move token)
+    try {
+        stream.send("雪\r\n🌱", event: .Some("update"), id: .Some("42"), retry_ms: .Some(1500u64))?
+        stream.keepalive()?
+        stream.send("done", id: .Some(""))?
+    } catch {
+        e => workers.host.fail_event("event stream failed: $e")
+    }
+    stream.finish()
+}
+
 @derive(std.Json, Copy)
 pub struct TraceResponse {
     pub status: u16

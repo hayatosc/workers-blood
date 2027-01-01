@@ -138,3 +138,44 @@ pub fn handle_app(req: workers.Request) -> workers.Response needs { http.App } {
     let hresp = http.dispatch(router, mut hreq)
     from_http_response(move hresp)
 }
+
+pub linear struct SseWriter {
+    priv writer: workers.host.ResponseWriter
+}
+
+fn sse_head() -> workers.Response {
+    workers.Response.bytes(200u16, "text/event-stream; charset=utf-8", [])
+        .with_header("cache-control", "no-cache")
+}
+
+pub fn start_sse(move token: workers.host.ResponseToken) -> SseWriter needs { workers.host.Host } {
+    SseWriter { writer: workers.host.start_response(move token, sse_head()) }
+}
+
+@derive(Eq, Show)
+pub struct SseFields {
+    pub event: Option<str> = .None
+    pub id: Option<str> = .None
+    pub retry_ms: Option<u64> = .None
+}
+
+fn sse_bytes(data: str, fields: SseFields) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    http.write_sse_event(mut out, fields.event, fields.id, data, fields.retry_ms)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn SseWriter.send(stream: SseWriter, data: str, fields: SseFields = SseFields {}) needs { workers.host.Host } fails { workers.host.CallError } {
+    stream.writer.write(sse_bytes(data, fields))?
+}
+
+pub fn SseWriter.keepalive(stream: SseWriter) needs { workers.host.Host } fails { workers.host.CallError } {
+    let out = std.bytes.Bytes.new()
+    http.sse_keepalive(mut out)
+    stream.writer.write(std.bytes.Bytes.into_vec(move out))?
+}
+
+pub fn SseWriter.finish(move stream: SseWriter) {
+    let SseWriter { writer } = stream
+    writer.finish()
+}

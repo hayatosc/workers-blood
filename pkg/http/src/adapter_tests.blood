@@ -232,3 +232,67 @@ test "from_http_response preserves repeated fields and text content type" {
     assert result.headers.get("content-type") == .Some("text/csv")
     assert std.text.from_utf8(result.body)? == "雪,42"
 }
+
+test "Workers starts the event stream with the official HTTP response head" {
+    let head = sse_head()
+    let expected = http.ResponseHead.sse()
+    assert head.status == expected.status
+    assert head.body.is_empty()
+    for name in ["content-type", "cache-control"] {
+        assert head.headers.get(name) == expected.headers.get(name)
+    }
+}
+
+@derive(Eq, Show)
+struct EventInput {
+    data: str
+    fields: SseFields
+}
+
+fn draw_event(mut t: std.Tape) -> EventInput {
+    let ending = ["\n", "\r\n", "\r"][t.pick(3)]
+    EventInput {
+        data: if t.bool() { "🌱$ending 雪$ending" } else { "" },
+        fields: SseFields {
+            event: if t.bool() { .Some("progress") } else { .None },
+            id: if t.bool() { .Some(if t.bool() { "" } else { "job-${t.pick(32)}" }) } else { .None },
+            retry_ms: if t.bool() { .Some(t.pick(10000)) } else { .None },
+        },
+    }
+}
+
+fn decode_event(input: EventInput) -> Option<http.SseEvent> {
+    let wire = sse_bytes(input.data, input.fields)
+    let parser = http.SseParser { last_id: "previous" }
+    let at = 0u64
+    let .Ok(event) = (try parser.step(wire.view_of(), mut at)) else { return .None }
+    if at == wire.len() { event } else { .None }
+}
+
+fn expected_event(input: EventInput) -> Option<http.SseEvent> {
+    .Some(http.SseEvent {
+        event: input.fields.event.clone() ?? "message",
+        id: input.fields.id.clone() ?? "previous",
+        data: input.data.replace("\r\n", "\n").replace("\r", "\n"),
+        retry: input.fields.retry_ms,
+    })
+}
+
+test "event frames preserve multiline data, retry, and inherited or reset IDs" (seed: u64) {
+    verify.compare<EventInput, Option<http.SseEvent>>(
+        .{ name: "sse_frame", seed: seed ^ 702u64, trials: 96 },
+        draw_event, decode_event, expected_event,
+    )
+}
+
+test "event framing detects a lost ID reset" {
+    let result = verify.check_compare<EventInput, Option<http.SseEvent>>(
+        .{ name: "sse_lost_reset", seed: 702, trials: 96 },
+        draw_event, { input =>
+            let changed = input.clone()
+            if changed.fields.id == .Some("") { changed.fields.id = .None }
+            decode_event(changed)
+        }, expected_event,
+    )
+    verify.breaks("sse_lost_reset", result, kind: .Some(.DiffDiverge)).assert_caught()
+}

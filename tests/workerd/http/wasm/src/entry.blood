@@ -570,6 +570,10 @@ fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs {
         response.finish(move token)
         return
     }
+    if req.path == "/sse" {
+        http_fixture.updates(move token)
+        return
+    }
     if req.path == "/chunks" {
         let head = workers.Response.ok_text("")
         if req.query_param("length") is .Some(length) {
