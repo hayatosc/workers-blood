@@ -9,6 +9,7 @@
 - `pkg/http` (`workers.http`): Opt-in adapter for Blood's official `pkg/http` (`http.App`, `@derive(http.Api)`).
 - `js/`: Zero-dependency ESM JSPI bridge. `worker.ts` dispatches Wasm exports and host operations, `invocation.ts` owns per-invocation handles, and binding-specific modules implement the calls. Tests live next to the modules.
 - `examples/`: Five examples (`hello-kv`, `http-api`, `d1-todos`, `queue-fetch`, `r2-objects`), each with a Blood package, a `wasm/` cdylib entry and a `workerd` usage test.
+- `tests/integration/`: Regression tests for the applications exercise their public interfaces outside the examples.
 - `tests/workerd/`: Vitest builds a separate Wasm Worker for SDK integration tests. Keep test-only endpoints, binding doubles and edge cases out of the examples.
 
 ## Tooling & Environment

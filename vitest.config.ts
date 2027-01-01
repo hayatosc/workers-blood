@@ -36,7 +36,7 @@ export default defineConfig({
         ],
         test: {
           name: 'hello-kv',
-          include: ['examples/hello-kv/**/*.test.ts'],
+          include: ['examples/hello-kv/worker.test.ts', 'tests/integration/hello-kv.test.ts'],
         },
       },
       {
@@ -53,7 +53,7 @@ export default defineConfig({
         ],
         test: {
           name: 'http-api',
-          include: ['examples/http-api/**/*.test.ts'],
+          include: ['examples/http-api/worker.test.ts', 'tests/integration/http-api.test.ts'],
         },
       },
       {
@@ -65,7 +65,7 @@ export default defineConfig({
         ],
         test: {
           name: 'd1-todos',
-          include: ['examples/d1-todos/**/*.test.ts'],
+          include: ['examples/d1-todos/worker.test.ts', 'tests/integration/d1-todos.test.ts'],
         },
       },
       {
@@ -81,7 +81,7 @@ export default defineConfig({
         ],
         test: {
           name: 'queue-fetch',
-          include: ['examples/queue-fetch/**/*.test.ts'],
+          include: ['examples/queue-fetch/worker.test.ts', 'tests/integration/queue-fetch.test.ts'],
         },
       },
       {
@@ -93,7 +93,7 @@ export default defineConfig({
         ],
         test: {
           name: 'r2-objects',
-          include: ['examples/r2-objects/**/*.test.ts'],
+          include: ['examples/r2-objects/worker.test.ts', 'tests/integration/r2-objects.test.ts'],
         },
       },
     ],

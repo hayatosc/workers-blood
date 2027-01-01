@@ -1,0 +1,1331 @@
+import {
+  createExecutionContext,
+  createScheduledController,
+  introspectWorkflowInstance,
+  reset,
+  waitOnExecutionContext,
+} from 'cloudflare:test'
+import { env, exports } from 'cloudflare:workers'
+import worker from '../../examples/http-api/worker.ts'
+import mod from '../../examples/http-api/dist/app.wasm'
+import { createPagesFunction } from '../../js/worker.ts'
+import { upgradeWebSocket } from '../../js/websocket.ts'
+import { rewriteHtml } from '../../js/html.ts'
+import { Invocation, json } from '../../js/invocation.ts'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+afterEach(reset)
+
+const head = (path: string) => new Request(`https://app${path}`, { method: 'HEAD' })
+const taskRequest = (body: string | ReadableStream<Uint8Array>) =>
+  new Request('https://app/task', { method: 'POST', body })
+
+const call = (path: string, init?: RequestInit) =>
+  exports.default.fetch(`http://example.com${path}`, init)
+
+async function openWebSocket() {
+  const response = await call('/ws', { headers: { upgrade: 'websocket' } })
+  const socket = response.webSocket
+  if (!socket) throw new Error(`Missing client: ${response.status}`)
+  socket.binaryType = 'arraybuffer'
+  const received: unknown[] = []
+  const closed = Promise.withResolvers<CloseEvent>()
+  socket.addEventListener('message', (event: MessageEvent<unknown>) => {
+    received.push(event.data instanceof ArrayBuffer ? new Uint8Array(event.data) : event.data)
+  })
+  socket.addEventListener('close', (event) => closed.resolve(event))
+  socket.addEventListener('error', (event) => closed.reject(event))
+  socket.accept()
+  return { socket, received, closed: closed.promise }
+}
+
+const workflowRequest = (binding: unknown, query: string, method = 'POST') =>
+  worker.fetch(new Request(`https://app/workflow?${query}`, { method }), { GREETINGS: binding })
+
+const gif = Uint8Array.from(atob('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='), (c) =>
+  c.charCodeAt(0),
+)
+
+describe('HTMLRewriter streams on workerd', () => {
+  it('defaults only a missing name and leaves unrelated elements intact', async () => {
+    await env.KV.put('welcome.html', '<span data-name hidden>old</span><span>plain</span>')
+    expect(await (await call('/welcome')).text()).toBe(
+      '<span data-name>visitor</span><span>plain</span>',
+    )
+    expect(await (await call('/welcome?name=')).text()).toBe(
+      '<span data-name></span><span>plain</span>',
+    )
+  })
+
+  it('streams a KV template through Blood with escaped names and no stale length', async () => {
+    const padding = 'a'.repeat(1_048_577)
+    await env.KV.put('welcome.html', `<p>${padding}</p><span data-name hidden>guest</span>`)
+    const name = encodeURIComponent('お茶 & <b>東京</b>')
+    const response = await call(`/welcome?name=${name}`)
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toBe('text/html; charset=utf-8')
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(response.headers.get('content-length')).toBeNull()
+    const output = await response.text()
+    expect(output.slice(3, 3 + padding.length) === padding).toBe(true)
+    expect(output.slice(3 + padding.length)).toBe(
+      '</p><span data-name>お茶 &amp; &lt;b&gt;東京&lt;/b&gt;</span>',
+    )
+  })
+
+  it('rejects invalid names before reading KV and cancels a template on HEAD', async () => {
+    const cancel = vi.fn<() => void>()
+    const source = new ReadableStream<Uint8Array>({ cancel })
+    const get = vi
+      .fn<() => Promise<ReadableStream<Uint8Array> | null>>()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(source)
+    const unused = vi.fn<() => void>()
+    const KV = { get, list: unused, put: unused, delete: unused }
+    const welcome = (query: string, method = 'GET') =>
+      worker.fetch(new Request(`https://app/welcome${query}`, { method }), { KV })
+    expect((await welcome('?name=%FF')).status).toBe(400)
+    expect((await welcome('?name=a&%6eame=b')).status).toBe(400)
+    expect((await welcome('', 'POST')).status).toBe(405)
+    expect(get).not.toHaveBeenCalled()
+    expect((await worker.fetch(new Request('https://app/welcome'), {})).status).toBe(503)
+    expect((await welcome('')).status).toBe(404)
+    const response = await welcome('', 'HEAD')
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toBe('text/html; charset=utf-8')
+    expect(response.body).toBeNull()
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(get).toHaveBeenLastCalledWith('welcome.html', { type: 'stream' })
+  })
+
+  it('matches selectors across UTF-8 splits and runs ordered text and attribute edits', async () => {
+    const ctx = new Invocation({})
+    const bytes = new TextEncoder().encode(
+      '<main><p hidden>茶</p><b>old</b><i>keep</i><u>gone</u><s>old</s></main>',
+    )
+    const source = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const byte of bytes) controller.enqueue(Uint8Array.of(byte))
+        controller.close()
+      },
+    })
+    const signal = new AbortController().signal
+    const { id } = ctx.streams.add(source, signal)
+    const rules = [
+      { selector: 'main > p', action: { op: 'removeAttribute', name: 'hidden' } },
+      { selector: 'p', action: { op: 'setAttribute', name: 'title', value: 'a"b' } },
+      { selector: 'p', action: { op: 'prependText', text: '<' } },
+      { selector: 'p', action: { op: 'appendText', text: '>' } },
+      { selector: 'b', action: { op: 'beforeText', text: '1' } },
+      { selector: 'b', action: { op: 'setText', text: '2<&>' } },
+      { selector: 'b', action: { op: 'afterText', text: '3' } },
+      { selector: 'i', action: { op: 'unwrap' } },
+      { selector: 'u', action: { op: 'remove' } },
+      { selector: 's', action: { op: 'replaceText', text: '🍵' } },
+    ]
+    expect(await rewriteHtml(id, json(rules), ctx)).toEqual(json({ id: 2 }))
+    expect(() => ctx.streams.take(id)).toThrow('Unknown stream')
+    expect(ctx.streams.signal(2)).toBe(signal)
+    expect(await new Response(ctx.streams.take(2)).text()).toBe(
+      '<main><p title="a&quot;b">&lt;茶&gt;</p>1<b>2&lt;&amp;&gt;</b>3keep🍵</main>',
+    )
+  })
+
+  it('yields transformed bytes before the source closes and forwards later source failures', async () => {
+    const ctx = new Invocation({})
+    const started = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>()
+    const source = new ReadableStream<Uint8Array>({ start: started.resolve })
+    const { id } = ctx.streams.add(source)
+    const rules = [{ selector: 'p', action: { op: 'replaceText', text: 'tea' } }]
+    expect(await rewriteHtml(id, json(rules), ctx)).toEqual(json({ id: 2 }))
+    const controller = await started.promise
+    controller.enqueue(new TextEncoder().encode('<p>one</p>'))
+    const first = await ctx.streams.run('stream.read', 2)
+    expect(new TextDecoder().decode(first)).toBe('tea')
+    const pending = ctx.streams.run('stream.read', 2)
+    controller.error(new Error('upstream failed'))
+    await expect(pending).rejects.toThrow('upstream failed')
+    expect(() => ctx.streams.take(2)).toThrow('Unknown stream')
+  })
+
+  it('forwards untouched bytes for empty rules and moves the remaining stream exactly once', async () => {
+    const ctx = new Invocation({})
+    const bytes = Uint8Array.of(0, 255, 1)
+    const source = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(Uint8Array.of(2))
+        controller.enqueue(bytes)
+        controller.close()
+      },
+    })
+    const { id } = ctx.streams.add(source)
+    expect(await ctx.streams.run('stream.read', id)).toEqual(Uint8Array.of(2))
+    expect(await rewriteHtml(id, json([]), ctx)).toEqual(json({ id: 2 }))
+    expect(await ctx.streams.run('stream.read', 2)).toEqual(bytes)
+    expect(await ctx.streams.run('stream.read', 2)).toHaveLength(0)
+    await expect(rewriteHtml(id, json([]), ctx)).rejects.toThrow('Unknown stream')
+  })
+
+  it.each([
+    { selector: '[', action: { op: 'remove' } },
+    { selector: ' ', action: { op: 'remove' } },
+    { selector: '*', action: { op: 'setText', text: '<img>', html: true } },
+    { selector: '*', action: { op: 'setAttribute', name: 'x y', value: 'value' } },
+    { selector: '*', action: { op: 'removeAttribute', name: 'a\uFFFF' } },
+    { selector: '*', action: { op: 'replaceText' } },
+    { selector: '*', action: { op: 'unknown' } },
+  ])('cancels once before parsing when rule %# is rejected', async (invalid) => {
+    const cancel = vi.fn<() => void>()
+    const ctx = new Invocation({})
+    const { id } = ctx.streams.add(new ReadableStream<Uint8Array>({ cancel }))
+    const rules = [{ selector: 'i', action: { op: 'remove' } }, invalid]
+    await expect(rewriteHtml(id, json(rules), ctx)).rejects.toThrow(/Invalid HTML|selector/i)
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(() => ctx.streams.take(id)).toThrow('Unknown stream')
+    expect(() => ctx.streams.take(2)).toThrow('Unknown stream')
+  })
+})
+
+async function gzipPayload(size: number) {
+  const bytes = Uint8Array.from({ length: size }, (_, i) => (i * 17) % 256)
+  const archive = await call('/gzip', { method: 'POST', body: bytes })
+  expect(archive.status).toBe(200)
+  expect(archive.headers.get('content-type')).toBe('application/gzip')
+  expect(archive.headers.get('cache-control')).toBe('no-store')
+  expect(archive.headers.has('content-encoding')).toBe(false)
+  const compressed = new Uint8Array(await archive.arrayBuffer())
+  expect(compressed.subarray(0, 3)).toEqual(Uint8Array.of(31, 139, 8))
+  return { bytes, compressed }
+}
+
+describe('Compression Streams on workerd', () => {
+  it('returns a gzip file through Blood and accepts exactly 1 MiB of decoded binary data', async () => {
+    const { bytes, compressed } = await gzipPayload(1_048_576)
+    const result = await call('/gunzip', { method: 'POST', body: compressed })
+    expect(result.status).toBe(200)
+    expect(result.headers.get('content-type')).toBe('application/octet-stream')
+    expect(result.headers.get('cache-control')).toBe('no-store')
+    expect(await result.arrayBuffer()).toStrictEqual(bytes.buffer)
+  })
+
+  it('accepts a valid empty gzip member split across the header and trailer', async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(Uint8Array.of(31, 139, 8))
+        controller.enqueue(Uint8Array.of(0, 0, 0, 0, 0, 0, 3, 3, 0, 0))
+        controller.enqueue(new Uint8Array(7))
+        controller.close()
+      },
+    })
+    const result = await call('/gunzip', { method: 'POST', body })
+    expect(result.status).toBe(200)
+    expect(await result.arrayBuffer()).toStrictEqual(new ArrayBuffer(0))
+  })
+
+  it('rejects a small archive expanding one byte past the limit without a partial response', async () => {
+    const { compressed } = await gzipPayload(1_048_577)
+    expect(compressed.byteLength).toBeLessThan(8192)
+    const result = await call('/gunzip', { method: 'POST', body: compressed })
+    expect(result.status).toBe(413)
+    expect(await result.text()).toBe('expanded body exceeds 1 MiB')
+  })
+
+  it('rejects damaged gzip data through Blood before returning decoded bytes', async () => {
+    const { compressed } = await gzipPayload(4097)
+    const damaged = compressed.slice()
+    damaged[damaged.length - 8] ^= 1
+    await Promise.all(
+      [Uint8Array.of(1, 2, 3), compressed.slice(0, -5), damaged].map(async (body) => {
+        const result = await call('/gunzip', { method: 'POST', body })
+        expect(result.status).toBe(400)
+        expect(await result.text()).toBe('invalid gzip body')
+      }),
+    )
+  })
+
+  it.each(['/gzip', '/gunzip'])('requires a POST body for %s', async (path) => {
+    expect((await call(path)).status).toBe(405)
+    expect((await call(path, { method: 'POST' })).status).toBe(400)
+  })
+
+  it.each(['gzip', 'deflate', 'deflate-raw'])(
+    'round trips a binary stream through %s',
+    async (format) => {
+      const bytes = Uint8Array.from({ length: 1048593 }, (_, i) => (i * 17) % 256)
+      const source = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(bytes.subarray(0, 4097))
+          controller.enqueue(bytes.subarray(4097))
+          controller.close()
+        },
+      })
+      const { streams } = new Invocation({})
+      const input = streams.add(source)
+      expect(await streams.run('stream.compress', input.id, format)).toEqual(json({ id: 2 }))
+      expect(await streams.run('stream.decompress', 2, format)).toEqual(json({ id: 3 }))
+      const result = await new Response(streams.take(3)).arrayBuffer()
+      expect(result.byteLength).toBe(bytes.byteLength)
+      expect(result).toStrictEqual(bytes.buffer)
+      expect(() => streams.take(input.id)).toThrow('Unknown stream')
+      expect(() => streams.take(2)).toThrow('Unknown stream')
+    },
+  )
+})
+
+describe('Pages Functions through Blood on workerd', () => {
+  const onRequest = createPagesFunction(mod)
+  const context = {
+    env,
+    functionPath: '/pages/tea/a/b',
+    params: { user: 'tea', path: ['a', 'b'] },
+    next() {
+      throw new Error('Unexpected next call')
+    },
+  }
+
+  it('projects route parameters and reads just the requested middleware field', async () => {
+    const data = {
+      locale: 'ja-JP',
+      get unused() {
+        throw new Error('Unexpected field access')
+      },
+    }
+    const request = new Request('https://app/pages/tea/a/b?q=1')
+    const response = await onRequest({ ...context, request, data })
+    expect(await response.json()).toEqual({
+      route: { function_path: context.functionPath, params: context.params },
+      locale: 'ja-JP',
+    })
+    const absent = await onRequest({ ...context, request, params: { path: ['雪'] } })
+    expect(await absent.json()).toMatchObject({ route: { params: { path: ['雪'] } }, locale: null })
+    const mismatch = await onRequest({ ...context, request, params: { path: 'a/b' } })
+    expect(mismatch.status).toBe(500)
+    expect(await mismatch.text()).toContain('BadWire')
+  })
+
+  it.each([null, undefined, '', 'ja-JP'])(
+    'keeps a nullable Pages field %o distinct from an invalid value',
+    async (locale) => {
+      const request = new Request('https://app/pages/tea/a/b')
+      const response = await onRequest({ ...context, request, data: { locale } })
+      expect(response.status).toBe(200)
+      expect(await response.json()).toMatchObject({ locale: locale ?? null })
+    },
+  )
+
+  it.each([NaN, Infinity, new Date(0), { toJSON: () => 'ja-JP' }])(
+    'rejects a Pages field %o that would turn into a valid locale',
+    async (locale) => {
+      const request = new Request('https://app/pages/tea/a/b')
+      const response = await onRequest({ ...context, request, data: { locale } })
+      expect(response.status).toBe(500)
+      expect(await response.text()).toContain('CallError.Failed')
+    },
+  )
+
+  it('forwards headers, query and a binary upload once to the next function', async () => {
+    const bytes = new Uint8Array(65537).fill(255)
+    bytes[4096] = 0
+    const request = new Request('https://app/pages/next?part=1&part=2', {
+      method: 'POST',
+      headers: { 'x-file': 'a.bin' },
+      body: bytes,
+    })
+    const next = vi.fn<(req: Request) => Promise<Response>>((req) =>
+      Promise.resolve(new Response(req.body, { status: 201, headers: { 'x-next': 'true' } })),
+    )
+    const response = await onRequest({ ...context, request, next })
+    expect(response.status).toBe(201)
+    expect(response.headers.get('x-next')).toBe('true')
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes)
+    expect(next).toHaveBeenCalledOnce()
+    const forwarded = next.mock.calls[0]?.[0]
+    expect(forwarded?.method).toBe('POST')
+    expect(forwarded?.url).toBe(request.url)
+    expect(forwarded?.headers.get('x-file')).toBe('a.bin')
+  })
+
+  it('uses the Pages context for task registration and pass-through', async () => {
+    const ctx = createExecutionContext()
+    const waitUntil = vi.fn<(task: Promise<unknown>) => void>((task) => ctx.waitUntil(task))
+    const queued = await onRequest({ ...context, request: taskRequest('pages'), waitUntil })
+    expect(queued.status).toBe(200)
+    expect(waitUntil).toHaveBeenCalledOnce()
+    await waitOnExecutionContext(ctx)
+    expect(await env.KV.get('last-task')).toBe('pages')
+    const passThroughOnException = vi.fn<() => void>()
+    const request = new Request('https://app/pass')
+    await expect(onRequest({ ...context, request, passThroughOnException })).rejects.toThrow(
+      'delegate to origin',
+    )
+    expect(passThroughOnException).toHaveBeenCalledOnce()
+  })
+
+  it('reports missing Pages bindings and downstream failures without falling back to fetch', async () => {
+    expect((await call('/pages/next')).status).toBe(404)
+    expect((await call('/pages/tea/a/b')).status).toBe(404)
+    const next = vi.fn<() => Promise<Response>>().mockRejectedValue(new Error('failed'))
+    const failed = await onRequest({
+      ...context,
+      request: new Request('https://app/pages/next'),
+      next,
+    })
+    expect(failed.status).toBe(500)
+    expect(next).toHaveBeenCalledOnce()
+  })
+})
+
+describe('Images through Blood on workerd', () => {
+  it('reads raster metadata and distinguishes SVG with the local binding', async () => {
+    const raster = await call('/images/info', { method: 'POST', body: gif })
+    expect(raster.status).toBe(200)
+    expect(await raster.json()).toEqual({
+      format: 'image/gif',
+      file_size: gif.length,
+      width: 1,
+      height: 1,
+    })
+    const svg = await call('/images/info', {
+      method: 'POST',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="3"></svg>',
+    })
+    expect(await svg.json()).toEqual({ format: 'image/svg+xml' })
+  })
+
+  it('rejects non-POST, absent bodies and invalid files separately', async () => {
+    expect((await call('/images/info')).status).toBe(405)
+    expect((await call('/images/info', { method: 'POST' })).status).toBe(400)
+    const invalid = await call('/images/info', { method: 'POST', body: 'not an image' })
+    expect(invalid.status).toBe(422)
+    expect(await invalid.text()).toMatch(/^Images error \d+$/)
+  })
+
+  it('pipes a resized WebP back to the metadata endpoint', async () => {
+    const resized = await call('/images/resize?width=16', { method: 'POST', body: gif })
+    expect(resized.status).toBe(200)
+    expect(resized.headers.get('content-type')).toBe('image/webp')
+    const inspected = await call('/images/info', { method: 'POST', body: resized.body })
+    expect(await inspected.json()).toMatchObject({ format: 'image/webp', width: 16, height: 16 })
+  })
+
+  it.each(['', 'width=0', 'width=1025', 'width=1&width=2', 'width=%FF', 'width=1.2'])(
+    'rejects invalid resize widths in %s',
+    async (query) => {
+      const response = await call(`/images/resize?${query}`, { method: 'POST', body: gif })
+      expect(response.status).toBe(400)
+    },
+  )
+})
+
+describe('Workflows through Blood on workerd', () => {
+  it('creates and reads a local Workflow through the exported binding', async () => {
+    const created = await call('/workflow?action=create&name=Cloudflare', { method: 'POST' })
+    expect(created.status).toBe(200)
+    const id = await created.text()
+    await expect
+      .poll(async () => {
+        const status = await call(`/workflow?id=${id}`)
+        const result: unknown = await status.json()
+        return result
+      })
+      .toMatchObject({ status: 'complete', output: { message: 'Hello, Cloudflare!' } })
+  })
+
+  it.each([2, 3])(
+    'applies the retry limit to %i consecutive greeting failures',
+    async (failures) => {
+      const id = `retry-${failures}`
+      await using flow = await introspectWorkflowInstance(env.TEST_GREETINGS, id)
+      await flow.modify(async (m) => {
+        await m.disableRetryDelays()
+        await m.mockStepError({ name: 'Build greeting' }, new Error('transient'), failures)
+      })
+      const created = await call(`/workflow?action=create&id=${id}&name=Retry`, { method: 'POST' })
+      expect(await created.text()).toBe(id)
+      const status = failures === 2 ? 'complete' : 'errored'
+      await flow.waitForStatus(status)
+      const expected =
+        status === 'complete'
+          ? { status, output: { message: 'Hello, Retry!' } }
+          : { status, error: { message: 'greeting step failed: CallError.Failed' } }
+      const response = await call(`/workflow?id=${id}`)
+      expect(await response.json()).toMatchObject(expected)
+    },
+  )
+
+  it('reuses a received event when restarting the greeting step', async () => {
+    const created = await call('/workflow?action=create&wait=1&name=initial', { method: 'POST' })
+    expect(created.status).toBe(200)
+    const id = await created.text()
+    const path = `/workflow?id=${id}`
+    const status = async (): Promise<unknown> => (await call(path)).json()
+    await expect
+      .poll(async () => {
+        const current = await status()
+        return current && typeof current === 'object' && 'status' in current
+          ? current.status
+          : undefined
+      })
+      .toMatch(/^(running|waiting)$/u)
+    const name = '東京 + お茶'
+    const response = await call(`${path}&action=event&name=${encodeURIComponent(name)}`, {
+      method: 'POST',
+    })
+    expect(response.status).toBe(204)
+    await expect
+      .poll(status)
+      .toMatchObject({ status: 'complete', output: { message: `Hello, ${name}!` } })
+    await using flow = await introspectWorkflowInstance(env.TEST_GREETINGS, id)
+    const output = { message: 'Recomputed greeting' }
+    await flow.modify(async (m) => {
+      await m.mockStepResult({ name: 'Build greeting' }, output)
+    })
+    const retry = await call(`${path}&action=retry`, { method: 'POST' })
+    expect(retry.status).toBe(204)
+    await expect.poll(status).toMatchObject({ status: 'complete', output })
+  })
+
+  it('preserves typed parameters, outcomes, batch errors and lifecycle calls', async () => {
+    const instance = {
+      id: 'job',
+      status: vi.fn<() => Promise<unknown>>(),
+      sendEvent: vi.fn<(event: unknown) => Promise<void>>(),
+      pause: vi.fn<() => Promise<void>>(),
+      resume: vi.fn<() => Promise<void>>(),
+      terminate: vi.fn<() => Promise<void>>(),
+      restart: vi.fn<() => Promise<void>>(),
+    }
+    const errors = [{ index: 0, id: 'job', code: 10405, message: 'already exists' }]
+    const flow = {
+      create: vi.fn<(value: unknown) => Promise<typeof instance>>().mockResolvedValue(instance),
+      get: vi.fn<(value: unknown) => Promise<typeof instance>>().mockResolvedValue(instance),
+      createBatch: vi
+        .fn<(batch: unknown) => Promise<unknown>>()
+        .mockResolvedValue({ created: [{ ...instance, id: 'generated' }], errors }),
+    }
+    const query = 'id=job&name=Tokyo'
+    expect(await (await workflowRequest(flow, `${query}&action=create`)).text()).toBe('job')
+    const params = { name: 'Tokyo' }
+    expect(flow.create).toHaveBeenCalledWith({ id: 'job', params })
+    expect(await (await workflowRequest(flow, `${query}&action=batch`)).json()).toEqual(errors)
+    expect(flow.createBatch).toHaveBeenCalledWith({
+      instances: [{ id: 'job', params }, { params }],
+    })
+    const output = { message: 'x'.repeat(8193) }
+    const error = { name: 'Failure', message: 'failed' }
+    instance.status
+      .mockResolvedValueOnce({ status: 'complete', output })
+      .mockResolvedValueOnce({ status: 'errored', error })
+    expect(await (await workflowRequest(flow, query, 'GET')).json()).toMatchObject({
+      status: 'complete',
+      output,
+    })
+    expect(await (await workflowRequest(flow, query, 'GET')).json()).toMatchObject({
+      status: 'errored',
+      error,
+    })
+    expect(flow.get).toHaveBeenCalledWith('job')
+    expect((await workflowRequest(flow, `${query}&action=event`)).status).toBe(204)
+    expect(instance.sendEvent).toHaveBeenCalledWith({ type: 'greet', payload: params })
+    await Promise.all(
+      (['pause', 'resume', 'terminate', 'restart'] as const).map(async (action) => {
+        expect((await workflowRequest(flow, `${query}&action=${action}`)).status).toBe(204)
+        expect(instance[action]).toHaveBeenCalledExactlyOnceWith()
+      }),
+    )
+    expect((await workflowRequest(flow, `${query}&action=retry`)).status).toBe(204)
+    expect(instance.restart).toHaveBeenLastCalledWith({
+      from: { name: 'Build greeting', count: 1, type: 'do' },
+    })
+    instance.status.mockResolvedValueOnce({ status: 'complete', output: { message: 42 } })
+    expect(await (await workflowRequest(flow, query, 'GET')).text()).toContain('BadWire')
+    expect(await (await workflowRequest(undefined, query, 'GET')).text()).toContain(
+      'MissingBinding',
+    )
+  })
+})
+
+describe('http-api (@derive(http.Api)) Worker on workerd (Vitest)', () => {
+  it('only accepts WebSocket upgrades and offered subprotocols', async () => {
+    expect((await call('/ws')).status).toBe(400)
+    const headers = { upgrade: 'websocket', 'sec-websocket-protocol': 'other, blood.v1' }
+    expect((await call('/ws?protocol=blood.v2', { headers })).status).toBe(400)
+    expect((await call('/ws?protocol=blood.v1&proto%63ol=other', { headers })).status).toBe(400)
+    expect((await call('/ws?protocol=%FF', { headers })).status).toBe(400)
+    const response = await call('/ws?proto%63ol=blood%2Ev1', { headers })
+    expect(response.status).toBe(101)
+    expect(response.headers.get('sec-websocket-protocol')).toBe('blood.v1')
+    const socket = response.webSocket
+    if (!socket) throw new Error('Missing client')
+    socket.accept()
+    socket.close(1000, 'done')
+  })
+
+  it('serializes WebSocket frames, retains only connection state and propagates close reasons', async () => {
+    const [a, b] = await Promise.all([openWebSocket(), openWebSocket()])
+    const data = new Uint8Array(8192).fill(255)
+    a.socket.send('一')
+    b.socket.send('two')
+    a.socket.send(data)
+    a.socket.send('')
+    a.socket.send('bye')
+    b.socket.send('bye')
+    const closes = await Promise.all([a.closed, b.closed])
+    expect(closes.map(({ code, reason }) => [code, reason])).toEqual([
+      [4000, 'done'],
+      [4000, 'done'],
+    ])
+    expect(a.received).toEqual(['1:一', data, '2:'])
+    expect(b.received).toEqual(['1:two'])
+  })
+
+  it('closes an overloaded WebSocket without processing queued messages concurrently', async () => {
+    const gate = Promise.withResolvers<void>()
+    const closed = Promise.withResolvers<CloseEvent>()
+    const delivered = Promise.withResolvers<void>()
+    const events: number[] = []
+    const response = upgradeWebSocket(new Headers(), new Uint8Array(), async (_, bytes) => {
+      events.push(bytes[0])
+      if (bytes[0] === 2) delivered.resolve()
+      else await gate.promise
+    })
+    const socket = response.webSocket
+    if (!socket) throw new Error('Missing client')
+    socket.addEventListener('close', (event) => closed.resolve(event))
+    socket.accept()
+    try {
+      for (let i = 0; i < 129; i++) socket.send('')
+      expect((await closed.promise).code).toBe(1013)
+      expect(events).toEqual([0])
+    } finally {
+      gate.resolve()
+    }
+    await delivered.promise
+    expect(events).toEqual([0, 2])
+  })
+
+  it('checks weighted native rate limits by key and distinguishes denial from binding errors', async () => {
+    expect((await call('/limited?key=account-a&k%65y=b', { method: 'POST' })).status).toBe(400)
+    expect((await call('/limited?key=%ff')).status).toBe(400)
+    expect((await call('/limited?key=account-a')).status).toBe(200)
+    expect((await call('/limited?key=account-%61', { method: 'POST' })).status).toBe(200)
+    const denied = await call('/limited?key=account-a')
+    expect(denied.status).toBe(429)
+    expect(denied.headers.get('cache-control')).toBe('no-store')
+    expect((await call('/limited?key=account-b')).status).toBe(200)
+    const missing = await worker.fetch(new Request('https://app/limited'), {})
+    expect(missing.status).toBe(500)
+  })
+
+  it('checks a fresh Secrets Store value for each private greeting and never sends it back', async () => {
+    const first = 'demo'.repeat(1300)
+    const get = vi
+      .fn<() => Promise<string>>()
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce('second')
+      .mockResolvedValueOnce('second')
+      .mockRejectedValueOnce(new Error('private failure details'))
+    const visit = (value: string, method = 'GET') =>
+      worker.fetch(
+        new Request('https://app/private', { method, headers: { Authorization: value } }),
+        { ACCESS_TOKEN: { get } },
+      )
+    expect((await visit('Basic dummy')).status).toBe(401)
+    expect((await visit('Bearer second', 'POST')).status).toBe(405)
+    expect(get).not.toHaveBeenCalled()
+    const ok = await visit(`Bearer ${first}`)
+    expect(ok.status).toBe(200)
+    expect(ok.headers.get('cache-control')).toBe('no-store')
+    expect(await ok.text()).toBe('Hello, member!')
+    const stale = await visit(`Bearer ${first}`)
+    expect(stale.status).toBe(401)
+    expect(stale.headers.get('www-authenticate')).toBe('Bearer')
+    expect(await stale.text()).toBe('unauthorized')
+    const headResponse = await visit('bearer second', 'HEAD')
+    expect(headResponse.status).toBe(200)
+    expect(headResponse.body).toBeNull()
+    const failed = await visit('Bearer second')
+    expect(failed.status).toBe(503)
+    expect(await failed.text()).toBe('unavailable')
+    expect(get).toHaveBeenCalledTimes(4)
+  })
+
+  it('keeps a plain environment variable separate from a Secrets Store binding', async () => {
+    const headers = { authorization: 'Bearer demo' }
+    const request = () => new Request('https://app/private', { headers })
+    const responses = await Promise.all([
+      worker.fetch(request(), {}),
+      worker.fetch(request(), { ACCESS_TOKEN: 'demo' }),
+      worker.fetch(request(), { ACCESS_TOKEN: { get: () => Promise.resolve('demo') } }),
+    ])
+    expect(responses.map((res) => res.status)).toEqual([503, 503, 200])
+    for (const res of responses) expect(res.headers.get('cache-control')).toBe('no-store')
+  })
+
+  it('distinguishes a missing Hyperdrive binding from an unavailable database', async () => {
+    const request = new Request('https://app/hyperdrive')
+    const missing = await worker.fetch(request.clone(), {})
+    expect(missing.status).toBe(404)
+    const connect = vi.fn<() => never>(() => {
+      throw new Error('private connection details')
+    })
+    const failed = await worker.fetch(request, { HYPERDRIVE: { connect } })
+    expect(failed.status).toBe(503)
+    expect(failed.headers.get('cache-control')).toBe('no-store')
+    expect(await failed.text()).toBe('database unavailable')
+    expect(connect).toHaveBeenCalledOnce()
+  })
+
+  it('returns the bound Worker version and rejects malformed metadata', async () => {
+    const response = await call('/version')
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual(env.VERSION)
+    const invalid = await worker.fetch(new Request('https://app/version'), { VERSION: { id: 1 } })
+    expect(invalid.status).toBe(500)
+  })
+
+  it('writes Analytics Engine points and reads typed Analytics SQL results without replay', async () => {
+    expect((await call('/metrics', { method: 'POST' })).status).toBe(204)
+    const writeDataPoint = vi.fn<() => void>()
+    const recorded = await worker.fetch(new Request('https://app/metrics', { method: 'POST' }), {
+      METRICS: { writeDataPoint },
+    })
+    expect(recorded.status).toBe(204)
+    expect(writeDataPoint).toHaveBeenCalledExactlyOnceWith({
+      indexes: ['api'],
+      blobs: ['/metrics', null],
+      doubles: [1.5],
+    })
+    const result = {
+      data: [{ requests: 21 }],
+      rows: 1,
+      statistics: { elapsed_ms: 3.5, rows_read: 21, bytes_read: 1900 },
+    }
+    const query = vi
+      .fn<() => Promise<unknown>>()
+      .mockResolvedValueOnce(result)
+      .mockRejectedValueOnce({ retryable: true })
+      .mockRejectedValueOnce({ retryable: false })
+    const read = () =>
+      worker.fetch(new Request('https://app/metrics'), { ANALYTICS_SQL: { query } })
+    expect(await (await read()).json()).toEqual(result)
+    expect(query).toHaveBeenCalledExactlyOnceWith({
+      query:
+        'SELECT COUNT(*) AS requests FROM events.analyticsEngine."workers_blood_metrics" WHERE index1 = $1',
+      params: ['api'],
+    })
+    expect((await read()).status).toBe(503)
+    expect((await read()).status).toBe(502)
+    expect(query).toHaveBeenCalledTimes(3)
+  })
+
+  it.each(['blue', 'green'])(
+    'streams a request through the %s tenant with fixed dispatch limits',
+    async (tenant) => {
+      const fetch = vi.fn<(req: Request) => Response>(
+        (req) =>
+          new Response(req.body, {
+            status: 201,
+            headers: { 'x-mode': req.redirect, 'x-method': req.method },
+          }),
+      )
+      const get = vi.fn<() => unknown>().mockReturnValue({ fetch })
+      const body = Uint8Array.of(0, 1, 255, 128)
+      const req = new Request(`https://app/dispatch?tenant=${tenant}`, { method: 'POST', body })
+      const response = await worker.fetch(req, { DISPATCH: { get } })
+      expect(response.status).toBe(201)
+      expect(response.headers.get('x-mode')).toBe('manual')
+      expect(response.headers.get('x-method')).toBe('POST')
+      expect(new Uint8Array(await response.arrayBuffer())).toEqual(body)
+      expect(get).toHaveBeenCalledExactlyOnceWith(
+        `tenant-${tenant}`,
+        {},
+        { limits: { cpuMs: 10, subRequests: 5 } },
+      )
+      expect(fetch).toHaveBeenCalledOnce()
+    },
+  )
+
+  it.each([
+    ['', 400],
+    ['tenant=blue&ten%61nt=green', 400],
+    ['tenant=blue&bad=%', 400],
+    ['tenant=other', 404],
+  ] as const)('rejects %s before resolving a dispatch target', async (query, status) => {
+    const get = vi.fn<() => unknown>()
+    const response = await worker.fetch(new Request(`https://app/dispatch?${query}`), {
+      DISPATCH: { get },
+    })
+    expect(response.status).toBe(status)
+    expect(get).not.toHaveBeenCalled()
+  })
+
+  it('reports lookup and fetch failures without rerouting a tenant', async () => {
+    const fetch = vi.fn<() => Promise<Response>>().mockRejectedValue(new Error('Worker not found'))
+    const get = vi
+      .fn<() => unknown>()
+      .mockImplementationOnce(() => {
+        throw new Error('Missing script')
+      })
+      .mockReturnValue({ fetch })
+    const invoke = () =>
+      worker.fetch(new Request('https://app/dispatch?tenant=blue'), { DISPATCH: { get } })
+    expect((await invoke()).status).toBe(500)
+    expect(fetch).not.toHaveBeenCalled()
+    expect((await invoke()).status).toBe(500)
+    expect(fetch).toHaveBeenCalledOnce()
+  })
+
+  it('propagates Blood handler failures over RPC without affecting the next invocation', async () => {
+    const error: unknown = await exports
+      .Greeter({ props: {} })
+      .greet('Blood')
+      .catch((e: unknown) => e)
+    expect(error).toMatchObject({ message: 'Missing prefix', remote: true })
+    const configured = exports.Greeter({ props: { prefix: 'Hello' } })
+    expect(await configured.greet('Blood')).toBe('Hello, Blood!')
+  })
+
+  it('keeps parallel RPC calls and props isolated across fresh Wasm instances', async () => {
+    const greetings = Array.from({ length: 12 }, (_, i) => ({
+      prefix: `ようこそ ${i}`,
+      name: i === 0 ? '雪'.repeat(4096) : `Blood ${i}`,
+    }))
+    const result = await Promise.all(
+      greetings.map(({ prefix, name }) => exports.Greeter({ props: { prefix } }).greet(name)),
+    )
+    expect(result).toEqual(greetings.map(({ prefix, name }) => `${prefix}, ${name}!`))
+  })
+
+  it('uses the native loopback service with isolated props for each invocation', async () => {
+    const hello = await call('/loopback')
+    expect(await hello.text()).toBe('Hello, Blood!')
+    const welcome = await worker.fetch(new Request('https://app/rpc'), env, {
+      props: { prefix: 'Welcome' },
+      exports,
+    })
+    expect(await welcome.text()).toBe('Welcome, Blood!')
+    const greet = vi.fn<(name: string) => string>().mockReturnValue('Hi')
+    const remote = await worker.fetch(new Request('https://app/rpc'), {
+      GREETER: { greet, fetch: globalThis.fetch },
+    })
+    expect(await remote.text()).toBe('Hi')
+    expect(greet).toHaveBeenCalledExactlyOnceWith('Blood')
+    expect((await worker.fetch(new Request('https://app/rpc'), {})).status).toBe(500)
+  })
+
+  it('reports invalid TCP addresses as host failures', async () => {
+    const req = new Request('https://app/socket')
+    expect((await worker.fetch(req, { ECHO_ADDRESS: 'invalid' })).status).toBe(500)
+  })
+
+  it('records Tail outcomes in producer order without storing request or log contents', async () => {
+    const writeDataPoint = vi.fn<() => void>()
+    const getUnredacted = vi.fn<() => unknown>()
+    const events = [
+      {
+        scriptName: 'dispatch',
+        eventTimestamp: 1700000000123,
+        outcome: 'ok',
+        event: {
+          request: { method: 'GET', url: 'https://app/REDACTED', getUnredacted },
+          response: { status: 503 },
+        },
+        logs: [{ timestamp: 1700000000124, level: 'warn', message: ['sample', { count: 1 }] }],
+        exceptions: [],
+      },
+      {
+        scriptName: 'tenant',
+        eventTimestamp: 1700000000125,
+        outcome: 'exception',
+        event: { response: { status: 200 } },
+        logs: [],
+        exceptions: [{ timestamp: 1700000000126, name: 'Error', message: 'deferred job' }],
+      },
+      {
+        scriptName: null,
+        eventTimestamp: null,
+        outcome: 'unknown',
+        event: null,
+        logs: [],
+        exceptions: [],
+      },
+    ]
+    await worker.tail(events, { METRICS: { writeDataPoint } })
+    expect(writeDataPoint.mock.calls).toEqual([
+      [{ indexes: ['tail'], blobs: ['dispatch', 'ok'], doubles: [503, 1, 0] }],
+      [{ indexes: ['tail'], blobs: ['tenant', 'exception'], doubles: [200, 0, 1] }],
+      [{ indexes: ['tail'], blobs: [null, 'unknown'], doubles: [0, 0, 0] }],
+    ])
+    expect(getUnredacted).not.toHaveBeenCalled()
+    await worker.tail(events, env)
+    await expect(worker.tail(events, {})).rejects.toThrow('tail metrics failed')
+  })
+
+  it('validates the entire Tail batch before writing the first metric', async () => {
+    const writeDataPoint = vi.fn<() => void>()
+    const target = { METRICS: { writeDataPoint } }
+    const item = {
+      scriptName: 'first',
+      eventTimestamp: 0,
+      outcome: 'ok',
+      event: null,
+      logs: [],
+      exceptions: [],
+    }
+    const invalid = { ...item, event: { response: { status: '200' } } }
+    await worker.tail([], target)
+    await expect(worker.tail([item, invalid], target)).rejects.toThrow('invalid tail events')
+    await expect(
+      worker.tail([item, { ...item, scriptName: '茶'.repeat(5461) }], target),
+    ).rejects.toThrow('tail metrics failed')
+    await expect(
+      worker.tail(
+        Array.from({ length: 251 }, () => item),
+        target,
+      ),
+    ).rejects.toThrow('tail metrics failed')
+    await expect(
+      worker.tail([item, { ...item, eventTimestamp: Number.NaN }], target),
+    ).rejects.toThrow('Invalid tail event timestamp')
+    expect(writeDataPoint).not.toHaveBeenCalled()
+    const scriptName = 'é'.repeat(8191)
+    await worker.tail([...Array.from({ length: 249 }, () => item), { ...item, scriptName }], target)
+    expect(writeDataPoint).toHaveBeenCalledTimes(250)
+    expect(writeDataPoint).toHaveBeenLastCalledWith({
+      indexes: ['tail'],
+      blobs: [scriptName, 'ok'],
+      doubles: [0, 0, 0],
+    })
+  })
+
+  it('forwards noRetry to the active scheduled controller before a task fails', async () => {
+    const options = { cron: '0 0 * * *', scheduledTime: 1740000000123 }
+    const controller = createScheduledController(options)
+    const noRetry = vi.spyOn(controller, 'noRetry')
+    await expect(worker.scheduled(controller, {})).rejects.toThrow('record failed')
+    expect(noRetry).toHaveBeenCalledOnce()
+    await expect(worker.scheduled(options, env)).rejects.toThrow('noRetry failed')
+  })
+
+  it('dispatches scheduled events and surfaces failures', async () => {
+    const event = { cron: '*/5 * * * *', scheduledTime: 1740000000123 }
+    await worker.scheduled(event, env)
+    expect(await env.KV.get('last-cron')).toBe(
+      JSON.stringify({ cron: event.cron, scheduled_time_ms: event.scheduledTime }),
+    )
+    await expect(worker.scheduled(event, {})).rejects.toThrow('record failed')
+    await expect(worker.scheduled({ ...event, scheduledTime: -1 }, env)).rejects.toThrow(
+      'Invalid scheduled',
+    )
+  })
+
+  it('runs a separate Blood task with waitUntil and propagates pass-through errors', async () => {
+    const ctx = createExecutionContext()
+    const response = await worker.fetch(new Request('https://app/task'), env, ctx)
+    expect(await response.text()).toBe('queued')
+    await waitOnExecutionContext(ctx)
+    expect(await env.KV.get('last-task')).toBe('complete')
+    await expect(
+      worker.fetch(new Request('https://app/pass'), env, createExecutionContext()),
+    ).rejects.toThrow('delegate to origin')
+  })
+
+  it('does not execute a Blood task after the context rejected its registration', async () => {
+    const put = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+    const unused = vi.fn<() => void>()
+    const KV = { get: unused, list: unused, put, delete: unused }
+    const waitUntil = vi.fn<(promise: Promise<unknown>) => void>(() => {
+      throw new Error('context closed')
+    })
+    const cancel = vi.fn<() => void>()
+    const body = new ReadableStream<Uint8Array>({ cancel })
+    const request = new Request('https://app/task', { method: 'POST', body })
+    const response = await worker.fetch(request, { KV }, { waitUntil })
+    expect(response.status).toBe(500)
+    expect(waitUntil).toHaveBeenCalledOnce()
+    await waitUntil.mock.calls[0]?.[0]
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(put).not.toHaveBeenCalled()
+  })
+
+  it('reads the original request stream in waitUntil and propagates a failed collection', async () => {
+    const ctx = createExecutionContext()
+    const payload = 'a'.repeat(8193)
+    const queued = await worker.fetch(taskRequest(payload), env, ctx)
+    expect(await queued.text()).toBe('queued')
+    await waitOnExecutionContext(ctx)
+    expect(await env.KV.get('last-task')).toBe(payload)
+    const rejected = createExecutionContext()
+    await worker.fetch(taskRequest('x'.repeat(65537)), env, rejected)
+    await expect(waitOnExecutionContext(rejected)).rejects.toThrow('task body failed')
+    expect(await env.KV.get('last-task')).toBe(payload)
+  })
+
+  it('collects an exact binary limit and cancels the first chunk that would cross it', async () => {
+    const bytes = Uint8Array.from({ length: 65536 }, (_, i) => i % 256)
+    const exact = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(bytes.slice(0, 4095))
+        c.enqueue(new Uint8Array())
+        c.enqueue(bytes.slice(4095, 4097))
+        c.enqueue(bytes.slice(4097))
+        c.close()
+      },
+    })
+    const first = createExecutionContext()
+    expect((await worker.fetch(taskRequest(exact), env, first)).status).toBe(200)
+    await waitOnExecutionContext(first)
+    expect(await env.KV.get('last-task', 'arrayBuffer')).toStrictEqual(bytes.buffer)
+    const cancel = vi.fn<() => void>()
+    const oversized = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(Uint8Array.of(255))
+        c.enqueue(bytes.slice())
+      },
+      cancel,
+    })
+    const second = createExecutionContext()
+    expect((await worker.fetch(taskRequest(oversized), env, second)).status).toBe(200)
+    await expect(waitOnExecutionContext(second)).rejects.toThrow('65537 bytes exceeds limit')
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(oversized.locked).toBe(false)
+    expect(await env.KV.get('last-task', 'arrayBuffer')).toStrictEqual(bytes.buffer)
+  })
+
+  it('reads incoming properties, invokes service bindings and addresses a real named object', async () => {
+    const init = { method: 'GET', cf: { country: 'JP', asn: 123 } }
+    const req = new Request('https://app/country', init)
+    expect(await (await worker.fetch(req, env)).text()).toBe('JP')
+    const service = await worker.fetch(new Request('https://app/service'), {
+      SERVICE: exports.default,
+    })
+    expect(await service.text()).toBe('ok')
+    expect((await worker.fetch(new Request('https://app/service'), {})).status).toBe(500)
+    const echo = await call('/echo')
+    expect(await echo.text()).toBe('/echo')
+    expect(echo.headers.get('x-object-id')).toBe(exports.Echo.idFromName('example').toString())
+  })
+
+  it.each([
+    ['/service', 'Added'],
+    ['/service', 'Created here'],
+    ['/stream', 'Added'],
+    ['/stream', 'Created here'],
+  ])('preserves upstream status text across Blood on %s: %s', async (path, statusText) => {
+    const response = await worker.fetch(new Request(`https://app${path}`), {
+      SERVICE: { fetch: () => new Response('payload', { status: 201, statusText }) },
+    })
+    expect(response.status).toBe(201)
+    expect(response.statusText).toBe(statusText)
+    expect(await response.text()).toBe('payload')
+  })
+
+  it.each(['GET', 'HEAD'])(
+    'rejects a buffered %s body before calling the destination',
+    async (method) => {
+      const fetch = vi.fn<(req: Request) => Response>(() => new Response(null, { status: 204 }))
+      const service = { SERVICE: { fetch } }
+      const request = new Request('https://app/service?body=payload', { method })
+      const response = await worker.fetch(request, service)
+      expect(response.status).toBe(400)
+      expect(await response.text()).toBe(method === 'HEAD' ? '' : 'invalid upstream request')
+      expect(fetch).not.toHaveBeenCalled()
+      const valid = new Request('https://app/service?body=', { method })
+      expect((await worker.fetch(valid, service)).status).toBe(204)
+      expect(fetch).toHaveBeenCalledOnce()
+    },
+  )
+
+  it('streams a generated prefix before the rest of the input exists', async () => {
+    const gate = Promise.withResolvers<void>()
+    const input = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        await gate.promise
+        controller.enqueue(new TextEncoder().encode('middle'))
+        controller.close()
+      },
+    })
+    let first = ''
+    const request = new Request('https://app/upload', { method: 'POST', body: input })
+    const response = await worker.fetch(request, {
+      SERVICE: {
+        async fetch(req: Request) {
+          if (!req.body) throw new Error('missing upload')
+          const decoder = new TextDecoder()
+          let suffix = ''
+          await req.body.pipeTo(
+            new WritableStream<Uint8Array>({
+              write(value) {
+                if (first) suffix += decoder.decode(value)
+                else {
+                  first = decoder.decode(value)
+                  gate.resolve()
+                }
+              },
+            }),
+          )
+          return new Response(suffix)
+        },
+      },
+    })
+    expect(first).toBe('begin:')
+    expect(response.status).toBe(200)
+    expect(await response.text()).toBe('middle:end')
+  })
+
+  it('aborts the upstream read when the Blood body producer fails', async () => {
+    let received = ''
+    const response = await worker.fetch(new Request('https://app/upload?fail=1'), {
+      SERVICE: {
+        async fetch(req: Request) {
+          if (!req.body) throw new Error('missing upload')
+          const reader = req.body.getReader()
+          received = new TextDecoder().decode((await reader.read()).value)
+          await reader.read()
+          return new Response('unexpected completion')
+        },
+      },
+    })
+    expect(received).toBe('begin:')
+    expect(response.status).toBe(500)
+    expect(await response.text()).toContain('upstream error')
+  })
+
+  it('serves HEAD without a body for buffered, incremental and forwarded responses', async () => {
+    const buffered = await worker.fetch(head('/missing'), {})
+    expect(buffered.status).toBe(404)
+    expect(buffered.body).toBeNull()
+    const chunks = await worker.fetch(head('/chunks?length=11'), {})
+    expect(chunks.status).toBe(200)
+    expect(chunks.body).toBeNull()
+    expect(chunks.headers.get('content-type')).toContain('text/plain')
+    const cancel = vi.fn<() => void>()
+    const upstream = new ReadableStream<Uint8Array>({ cancel })
+    const response = await worker.fetch(head('/stream'), {
+      SERVICE: { fetch: () => new Response(upstream, { headers: { etag: 'test' } }) },
+    })
+    expect(response.status).toBe(200)
+    expect(response.headers.get('etag')).toBe('test')
+    expect(response.body).toBeNull()
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
+  it('cancels unread request bytes after the service rejects the forwarded upload', async () => {
+    const cancel = vi.fn<() => void>()
+    const body = new ReadableStream<Uint8Array>({ cancel })
+    const request = new Request('https://app/stream', { method: 'POST', body })
+    const fetch = vi.fn<() => Promise<Response>>().mockRejectedValue(new Error('unavailable'))
+    const response = await worker.fetch(request, { SERVICE: { fetch } })
+    expect(response.status).toBe(500)
+    expect(fetch).toHaveBeenCalledOnce()
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
+  it('forwards incoming and upstream streams and supports incremental writes', async () => {
+    const input = new Uint8Array(131072).fill(127)
+    const req = new Request('https://app/stream', { method: 'POST', body: input })
+    const response = await worker.fetch(req, {
+      SERVICE: {
+        fetch(request: Request) {
+          return new Response(request.body, { status: 201 })
+        },
+      },
+    })
+    expect(response.status).toBe(201)
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(input)
+    expect(await (await call('/chunks')).text()).toBe('firstsecond')
+  })
+
+  it('publishes an exact Content-Length for a split fixed-length response', async () => {
+    const response = await call('/chunks?length=11')
+    expect(response.headers.get('content-length')).toBe('11')
+    expect(await response.text()).toBe('firstsecond')
+  })
+
+  it.each([10, 12])(
+    'rejects an 11-byte response when the declared length is %i',
+    async (length) => {
+      const response = await worker.fetch(new Request(`https://app/chunks?length=${length}`), env)
+      expect(response.status).toBe(200)
+      await expect(response.text()).rejects.toThrow(/FixedLengthStream/u)
+    },
+  )
+
+  it('forwards a public asset while filling a named cache for the next anonymous request', async () => {
+    const url = 'https://example.com/stream?cache=defer&id=fresh'
+    const content = '🍵'.repeat(17_000)
+    const fetch = vi
+      .fn<() => Response>()
+      .mockImplementationOnce(
+        () =>
+          new Response(content, {
+            headers: { 'cache-control': 'public, max-age=60', 'x-origin': 'first' },
+          }),
+      )
+      .mockImplementation(
+        () =>
+          new Response('personal', {
+            headers: { 'cache-control': 'public, max-age=60' },
+          }),
+      )
+    const bindings = { SERVICE: { fetch } }
+    const ctx = createExecutionContext()
+    const response = await worker.fetch(new Request(url), bindings, ctx)
+    expect(response.status).toBe(200)
+    expect(response.headers.get('x-origin')).toBe('first')
+    expect(await response.text()).toBe(content)
+    await waitOnExecutionContext(ctx)
+    const hit = await worker.fetch(new Request(url), bindings)
+    expect(hit.headers.get('x-origin')).toBe('first')
+    expect(await hit.text()).toBe(content)
+    expect(fetch).toHaveBeenCalledOnce()
+    await Promise.all(
+      ['authorization', 'cookie', 'range', 'cache-control'].map(async (key) => {
+        const personal = await worker.fetch(
+          new Request(url, { headers: { [key]: 'private' } }),
+          bindings,
+        )
+        expect(await personal.text()).toBe('personal')
+      }),
+    )
+    expect(fetch).toHaveBeenCalledTimes(5)
+    expect(await (await worker.fetch(new Request(url), bindings)).text()).toBe(content)
+    expect(fetch).toHaveBeenCalledTimes(5)
+  })
+
+  it('returns a deferred cache response before a slow write settles and reports failure through waitUntil', async () => {
+    const url = 'https://example.com/stream?cache=defer&id=slow'
+    const ctx = createExecutionContext()
+    const gate = Promise.withResolvers<void>()
+    const put = vi.fn<Cache['put']>().mockImplementation(async (_key, response) => {
+      expect(await response.text()).toBe('available')
+      await gate.promise
+      throw new Error('cache unavailable')
+    })
+    const open = vi.fn<() => Promise<unknown>>().mockResolvedValue({
+      put,
+      match: vi.fn<Cache['match']>().mockResolvedValue(undefined),
+    })
+    vi.stubGlobal('caches', { open })
+    try {
+      const response = await worker.fetch(
+        new Request(url),
+        {
+          SERVICE: {
+            fetch: () =>
+              new Response('available', { headers: { 'cache-control': 'public, max-age=60' } }),
+          },
+        },
+        ctx,
+      )
+      expect(await response.text()).toBe('available')
+      expect(put).toHaveBeenCalledOnce()
+      expect(open).toHaveBeenCalledWith('assets')
+      gate.resolve()
+      await expect(waitOnExecutionContext(ctx)).rejects.toThrow('cache unavailable')
+    } finally {
+      gate.resolve()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('cancels the shared input if a deferred cache write cannot be registered', async () => {
+    const cancel = vi.fn<() => void>()
+    const source = new ReadableStream<Uint8Array>({ cancel })
+    const SERVICE = {
+      fetch: () => new Response(source, { headers: { 'cache-control': 'public, max-age=60' } }),
+    }
+    const response = await worker.fetch(
+      new Request('https://example.com/stream?cache=defer&id=missing-ctx'),
+      { SERVICE },
+    )
+    expect(response.status).toBe(500)
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
+  it('bypasses shared storage for private assets and rejects ambiguous cache modes', async () => {
+    const url = 'https://example.com/stream?cache=defer&id=private'
+    const fetch = vi
+      .fn<() => Response>()
+      .mockImplementation(
+        () => new Response('private', { headers: { 'cache-control': 'private, max-age=60' } }),
+      )
+    const bindings = { SERVICE: { fetch } }
+    expect((await worker.fetch(new Request(url, { method: 'POST' }), bindings)).status).toBe(405)
+    expect((await worker.fetch(new Request(url + '&cache=1'), bindings)).status).toBe(400)
+    expect(fetch).not.toHaveBeenCalled()
+    expect(await (await worker.fetch(new Request(url), bindings)).text()).toBe('private')
+    expect(await (await worker.fetch(new Request(url), bindings)).text()).toBe('private')
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('moves an upstream body into Cache and streams the hit to the client', async () => {
+    const response = await worker.fetch(new Request('https://example.com/stream?cache=1'), {
+      SERVICE: {
+        fetch: () =>
+          new Response('from upstream', { headers: { 'cache-control': 'public, max-age=60' } }),
+      },
+    })
+    expect(await response.text()).toBe('from upstream')
+    expect(
+      (
+        await worker.fetch(new Request('https://example.com/stream?cache=1', { method: 'POST' }), {
+          SERVICE: { fetch: () => new Response('invalid') },
+        })
+      ).status,
+    ).toBe(500)
+  })
+
+  it.each([
+    ['POST', 200, 'Origin'],
+    ['GET', 206, 'Accept'],
+    ['GET', 200, 'Origin, *'],
+  ] as const)('cancels a rejected cache stream for %s %i Vary %s', async (method, status, vary) => {
+    const cancel = vi.fn<() => void>()
+    const upstream = new ReadableStream<Uint8Array>({ cancel })
+    const response = await worker.fetch(
+      new Request('https://example.com/stream?cache=1', { method }),
+      {
+        SERVICE: { fetch: () => new Response(upstream, { status, headers: { vary } }) },
+      },
+    )
+    expect(response.status).toBe(500)
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
+  it('cancels the upstream body if the cache rejects the write before reading', async () => {
+    const cancel = vi.fn<() => void>()
+    const upstream = new ReadableStream<Uint8Array>({ cancel })
+    const put = vi.fn<Cache['put']>().mockRejectedValue(new Error('cache unavailable'))
+    vi.stubGlobal('caches', { default: { put } })
+    try {
+      const response = await worker.fetch(new Request('https://example.com/stream?cache=1'), {
+        SERVICE: { fetch: () => new Response(upstream) },
+      })
+      expect(response.status).toBe(500)
+      expect(put).toHaveBeenCalledOnce()
+      expect(cancel).toHaveBeenCalledOnce()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it.each(['/cache', '/cache?name=photos'])('uses the Workers cache at %s', async (path) => {
+    expect(await (await call(path)).text()).toBe('cached')
+    expect(await (await call(path, { method: 'POST' })).text()).toBe('cached')
+    expect((await call(path, { method: 'DELETE' })).status).toBe(204)
+    expect((await call(path, { method: 'POST' })).status).toBe(404)
+  })
+
+  it('reads directly seeded KV bindings inside @derive(http.Api)', async () => {
+    await env.KV.put('note', 'from-vitest-kv')
+    const hit = await call('/kv/note')
+    expect(hit.status).toBe(200)
+    expect(await hit.text()).toBe('from-vitest-kv')
+
+    expect((await call('/kv/missing')).status).toBe(404)
+    expect((await call('/health', { method: 'POST' })).status).toBe(405)
+  })
+})
