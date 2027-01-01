@@ -50,7 +50,13 @@ function isBridgeModule(value: unknown): value is BridgeModule {
   )
 }
 
-async function loadBridge(example = 'hello-kv') {
+const wasmPaths = {
+  hello: 'examples/hello-kv/dist/app.wasm',
+  http: 'tests/workerd/http/app.wasm',
+  durable: 'tests/workerd/app.wasm',
+}
+
+async function loadBridge(handler: keyof typeof wasmPaths = 'hello') {
   const bloodSource = readFileSync(bridgeBloodPath, 'utf8')
   const embeddedJs = extractEmbeddedJs(bloodSource)
   const dataUrl = `data:text/javascript;base64,${Buffer.from(embeddedJs, 'utf8').toString('base64')}`
@@ -59,7 +65,7 @@ async function loadBridge(example = 'hello-kv') {
     throw new Error('Missing bridge export')
   }
 
-  const wasmBytes = readFileSync(resolve(repoRoot, 'examples', example, 'dist/app.wasm'))
+  const wasmBytes = readFileSync(resolve(repoRoot, wasmPaths[handler]))
   const wasmMod = await WebAssembly.compile(wasmBytes)
   return { loaded, wasmMod }
 }
@@ -77,7 +83,7 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
   })
 
   it('separates malformed RPC calls from handler rejection and recovers per invocation', async () => {
-    const { loaded, wasmMod } = await loadBridge('http-api')
+    const { loaded, wasmMod } = await loadBridge('http')
     const greet = loaded.createRpcHandler(wasmMod)
     const ctx = { props: { prefix: 'Hello' } }
     await expect(greet({ name: 42 }, {}, {})).rejects.toThrow('invalid RPC input')
@@ -95,7 +101,7 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
   })
 
   it('lets the Workflow engine replay a saved result without recomputing a step', async () => {
-    const { loaded, wasmMod } = await loadBridge('http-api')
+    const { loaded, wasmMod } = await loadBridge('http')
     const run = loaded.createWorkflow(wasmMod)
     const perform = vi
       .fn<WorkflowStepLike['do']>()
@@ -130,7 +136,7 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
   })
 
   it('stops before the greeting step on a timeout or a malformed event payload', async () => {
-    const { loaded, wasmMod } = await loadBridge('http-api')
+    const { loaded, wasmMod } = await loadBridge('http')
     const run = loaded.createWorkflow(wasmMod)
     const perform = vi.fn<WorkflowStepLike['do']>()
     const waitForEvent = vi
@@ -154,7 +160,7 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
   })
 
   it('preserves step input across retries and rejects malformed contexts before handling', async () => {
-    const { loaded, wasmMod } = await loadBridge('http-api')
+    const { loaded, wasmMod } = await loadBridge('http')
     const greet = loaded.createWorkflowStep(wasmMod)
     const input = { name: '雪'.repeat(2048) }
     const step = { name: 'Build greeting', count: 3 }
@@ -185,7 +191,7 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
   })
 
   it('uses the active Durable Object identity and propagates failed RPC storage reads', async () => {
-    const { loaded, wasmMod } = await loadBridge('queue-fetch')
+    const { loaded, wasmMod } = await loadBridge('durable')
     const describeJob = loaded.createRpcHandler(wasmMod)
     const text = 'b'.repeat(64)
     const getAlarm = vi
@@ -207,7 +213,7 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
   })
 
   it('dispatches concurrent requests to the object export with distinct state', async () => {
-    const { loaded, wasmMod } = await loadBridge('queue-fetch')
+    const { loaded, wasmMod } = await loadBridge('durable')
     const fetchObject = loaded.createDurableObjectFetch(wasmMod)
     const ids = ['a'.repeat(64), 'b'.repeat(64)]
     const replies = await Promise.all(
@@ -227,7 +233,7 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
   })
 
   it('preserves retry metadata and rejects an alarm delivery when the object write fails', async () => {
-    const { loaded, wasmMod } = await loadBridge('queue-fetch')
+    const { loaded, wasmMod } = await loadBridge('durable')
     const alarm = loaded.createDurableObjectAlarm(wasmMod)
     const id = { toString: () => 'f'.repeat(64) }
     const kv = {

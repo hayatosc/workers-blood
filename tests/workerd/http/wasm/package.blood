@@ -1,0 +1,14 @@
+Package {
+    name: "http_fixture.wasm"
+    src: "src"
+    entry: "http_fixture.wasm.wb_handle_stream"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    deps: [
+        Dep { name: "http_fixture", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "workers", allow_ffi: true, caps: [] }
+    ]
+    ffi: Ffi {
+        symbols: ["wb_*"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}

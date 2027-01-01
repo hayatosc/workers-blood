@@ -18,12 +18,13 @@ export default defineConfig({
         test: {
           name: 'workerd',
           globalSetup: './tests/workerd/build.ts',
-          include: ['tests/workerd/**/*.test.ts'],
+          include: ['tests/workerd/*.test.ts'],
         },
       },
       {
         test: {
           name: 'js',
+          globalSetup: './tests/workerd/build.ts',
           include: ['js/**/*.test.ts'],
         },
       },
@@ -44,6 +45,18 @@ export default defineConfig({
           cloudflareTest({
             remoteBindings: false,
             config: './examples/http-api/cloudflare.config.ts',
+          }),
+        ],
+        test: {
+          name: 'http-api',
+          include: ['examples/http-api/worker.test.ts', 'tests/integration/http-api.test.ts'],
+        },
+      },
+      {
+        plugins: [
+          cloudflareTest({
+            remoteBindings: false,
+            config: './tests/workerd/http/cloudflare.config.ts',
             miniflare: {
               workflows: {
                 TEST_GREETINGS: { name: 'workers-blood-greetings', className: 'GreetingWorkflow' },
@@ -52,8 +65,9 @@ export default defineConfig({
           }),
         ],
         test: {
-          name: 'http-api',
-          include: ['examples/http-api/worker.test.ts', 'tests/integration/http-api.test.ts'],
+          name: 'http-host',
+          globalSetup: './tests/workerd/build.ts',
+          include: ['tests/workerd/http/*.test.ts'],
         },
       },
       {

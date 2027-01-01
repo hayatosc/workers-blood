@@ -1,0 +1,568 @@
+namespace http_fixture.wasm
+
+@derive(std.Json)
+struct Incoming {
+    country: str
+}
+
+fn cache(req: workers.Request) -> workers.Response needs { workers.Cache } fails { workers.CacheError } {
+    let name: Option<str> = req.query_param("name")
+    let opts = workers.CacheQueryOptions { ignore_method: true }
+    if req.method == .Delete {
+        workers.Cache.delete(name, req, opts)?
+        return workers.Response.no_content()
+    }
+    if req.method == .Get {
+        let resp = workers.Response.ok_text("cached").with_header("cache-control", "public, max-age=60")
+        workers.Cache.put(name, req, resp)?
+    }
+    workers.Cache.match_request(name, req, opts)?
+}
+
+fn socket_echo(req: workers.Request) -> workers.Response needs { workers.Env, workers.host.Host } fails { workers.host.CallError } {
+    let mode = req.query_param("mode") ?? "plain"
+    let transport: workers.SecureTransport = match mode {
+        "tls" => .On,
+        "starttls" => .StartTls,
+        _ => .Off,
+    }
+    let binding = match mode {
+        "tls" => "TLS_ADDRESS",
+        "starttls" => "STARTTLS_ADDRESS",
+        _ => "ECHO_ADDRESS",
+    }
+    let .Some(address) = workers.Env.get(binding) else { return workers.Response.not_found("no server") }
+    let socket = workers.host.Socket.connect(address, workers.SocketOptions { secure_transport: transport, allow_half_open: true })?
+    if transport == .StartTls {
+        let _ = socket.write(std.bytes.of_str("STARTTLS"))?
+        if socket.read()? != std.bytes.of_str("READY") { fail .Failed }
+        socket = socket.start_tls()?
+    }
+    let _ = socket.remote_addr()?
+    let _ = socket.local_addr()?
+    socket.set_deadline(0)?
+    if req.query_param("deadline") is .Some(text) {
+        let deadline = std.num.parse_u64(text) catch { _ => fail .Failed }
+        socket.set_read_deadline(deadline)?
+        let read = try socket.read()
+        socket.close()?
+        if read is .Err(.Timeout) { return workers.Response.text(408, "timeout") }
+        fail .Failed
+    }
+    socket.set_write_deadline(0)?
+    if mode == "close-read" { socket.close_read()? }
+    let _ = socket.write(std.bytes.of_str("ping"))?
+    if mode == "close-read" {
+        socket.close()?
+        return workers.Response.no_content()
+    }
+    if mode == "close-write" { socket.close_write()? }
+    let bytes = socket.read()?
+    socket.close()?
+    workers.Response.bytes(200, "text/plain", move bytes)
+}
+
+fn redirect(req: workers.Request) -> workers.Response needs { workers.Env, workers.host.Host } fails { workers.host.CallError } {
+    let .Some(url) = workers.Env.get("REDIRECT_URL") else { return workers.Response.not_found("no upstream") }
+    let mode: workers.host.Redirect = match req.query_param("mode") ?? "follow" {
+        "manual" => .Manual,
+        "error" => .Error,
+        _ => .Follow,
+    }
+    let upstream = workers.Request.new(.Get, url) catch { _ => fail .Failed }
+    workers.host.FetchClient.global(mode).fetch(upstream)?
+}
+
+@export("wb_handle_workflow")
+pub fn wb_handle_workflow(bytes: [u8]) {
+    provide { workers.host.Host, workers.host.WorkflowSteps.Live } {
+        workers.host.dispatch_workflow<http_fixture.GreetingInput, http_fixture.GreetingResult>(bytes, http_fixture.run_greeting)
+    }
+}
+
+@export("wb_handle_workflow_step")
+pub fn wb_handle_workflow_step(bytes: [u8]) {
+    provide { workers.host.Host } {
+        workers.host.dispatch_workflow_step<http_fixture.GreetingInput, http_fixture.GreetingResult>(bytes, http_fixture.build_greeting)
+    }
+}
+
+fn workflow(req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError } {
+    let flow = workers.host.Workflow { binding: "GREETINGS" }
+    let id = req.query_param("id")
+    let action = req.query_param("action") ?? "status"
+    let .Ok(name) = (try req.query_param_decoded("name")) else { return workers.Response.bad_request("invalid name") }
+    let params = http_fixture.GreetingInput { name: name ?? "Blood" }
+    if req.method == .Post && action == "create" {
+        if req.query_param("wait") == .Some("1") { params.wait_for_name = .Some(true) }
+        let instance = flow.create(workers.host.WorkflowCreate { id, params })?
+        return workers.Response.ok_text(instance.id)
+    }
+    if req.method == .Post && action == "batch" {
+        let batch = flow.create_batch([
+            workers.host.WorkflowCreate { id, params: params.clone() },
+            workers.host.WorkflowCreate { params },
+        ])?
+        return workers.Response.json(workers.status_ok(), batch.errors)
+    }
+    let .Some(key) = id else { return workers.Response.bad_request("missing id") }
+    let instance = flow.get(key)?
+    if req.method == .Post {
+        match action {
+            "event" => instance.send_event("greet", params)?,
+            "pause" => instance.pause()?,
+            "resume" => instance.resume()?,
+            "terminate" => instance.terminate()?,
+            "restart" => instance.restart()?,
+            "retry" => instance.restart_from(http_fixture.GREETING_STEP)?,
+            _ => return workers.Response.bad_request("unknown action"),
+        }
+        return workers.Response.no_content()
+    }
+    let status = workers.host.WorkflowInstance.status<http_fixture.GreetingResult>(instance)?
+    workers.Response.json(workers.status_ok(), status)
+}
+
+@derive(std.Json)
+struct GreeterProps {
+    prefix: str
+}
+
+fn greet(input: http_fixture.GreetingInput) -> Result<str, str> needs { workers.host.Host } {
+    let .Ok(.Some(props)) = (try workers.host.context_props<GreeterProps>()) else { return .Err("Missing prefix") }
+    .Ok("${props.prefix}, ${input.name}!")
+}
+
+@export("wb_handle_rpc")
+pub fn wb_handle_rpc(bytes: [u8]) {
+    provide { workers.host.Host } {
+        workers.host.dispatch_rpc<http_fixture.GreetingInput, str>(bytes, greet)
+    }
+}
+
+@derive(std.Json, Copy)
+struct MetricCount {
+    requests: u64
+}
+
+fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers.Cache, workers.host.Host } fails { workers.host.CallError } {
+    match req.path {
+        "/health" => workers.Response.ok_text("ok"),
+        "/private" => {
+            let response = http_fixture.private_greeting(req) { => try workers.host.get_secret("ACCESS_TOKEN") }
+            response.with_header("Cache-Control", "no-store")
+        },
+        "/rpc" => {
+            let service = match workers.host.context_props<GreeterProps>()? {
+                .Some(props) => workers.host.RpcService.with_props("Greeter", props)?,
+                .None => workers.host.RpcService.open("GREETER")?,
+            }
+            workers.Response.ok_text(workers.host.RpcService.rpc<str, str>(service, "greet", ["Blood"])?)
+        },
+        "/loopback" => {
+            let service = workers.host.RpcService.with_props("Greeter", GreeterProps { prefix: "Hello" })?
+            workers.Response.ok_text(workers.host.RpcService.rpc<str, str>(service, "greet", ["Blood"])?)
+        },
+        "/workflow" => workflow(req)?,
+        "/cache" => cache(req) catch {
+            workers.CacheError.NotFound => workers.Response.not_found("miss"),
+            e => workers.Response.internal_error("cache failure: $e"),
+        },
+        "/country" => workers.Response.ok_text(workers.host.incoming_properties<Incoming>()?.country),
+        "/metrics" if req.method == .Post => {
+            workers.host.write_data_point("METRICS", workers.host.AnalyticsPoint {
+                index: .Some("api"),
+                blobs: [.Some(req.path.clone()), .None],
+                doubles: [1.5],
+            })?
+            workers.Response.no_content()
+        },
+        "/metrics" => {
+            let params: Vec<str> = ["api"]
+            let result = workers.host.analytics_query<MetricCount, Vec<str>>("ANALYTICS_SQL", r#"SELECT COUNT(*) AS requests FROM events.analyticsEngine."workers_blood_metrics" WHERE index1 = $1"#, params) catch {
+                workers.host.AnalyticsQueryError { retryable: true } => return workers.Response.text(503u16, "temporarily unavailable"),
+                workers.host.AnalyticsQueryError { .. } => return workers.Response.text(502u16, "query failed"),
+                e => fail e,
+            }
+            workers.Response.json(workers.status_ok(), result)
+        },
+        "/version" => workers.Response.json(workers.status_ok(), workers.host.version_metadata("VERSION")?),
+        "/limited" => provide { workers.host.RateLimiter.Live } { http_fixture.limited(req)? },
+        "/task" => {
+            let body = workers.host.request_body()?
+            workers.host.wait_until_json<Option<workers.host.BodyStream>>(body) catch { err => {
+                if body is .Some(stream) { stream.cancel() catch { _ => fail err } }
+                fail err
+            } }
+            workers.Response.ok_text("queued")
+        },
+        "/pass" => {
+            workers.host.pass_through_on_exception()?
+            workers.host.fail_event("delegate to origin")
+            workers.Response.internal_error("unexpected return")
+        },
+        "/socket" => socket_echo(req)?,
+        "/hyperdrive" => {
+            if req.method != .Get && req.method != .Head { return workers.Response.method_not_allowed() }
+            let drive = workers.host.Hyperdrive { binding: "HYPERDRIVE" }
+            let response = try {
+                let socket = drive.connect()?
+                socket.close()?
+                workers.Response.no_content()
+            } catch {
+                workers.host.CallError.MissingBinding => workers.Response.not_found("no database"),
+                workers.host.CallError.Failed | workers.host.CallError.Timeout | workers.host.CallError.BadWire => workers.Response.text(503u16, "database unavailable"),
+            }
+            response.with_header("Cache-Control", "no-store")
+        },
+        "/redirect" => redirect(req)?,
+        "/service" => {
+            let client = workers.host.FetchClient.service("SERVICE")?
+            if req.query_param("body") is .Some(text) {
+                return client.fetch(req.clone().with_body(std.bytes.of_str(text))) catch {
+                    workers.host.CallError.Failed => workers.Response.bad_request("invalid upstream request"),
+                    e => fail e,
+                }
+            }
+            provide { workers.host.BoundFetcher(client) } {
+                workers.fetch_get("https://internal/health") catch { _ => fail .Failed }
+            }
+        },
+        "/echo" => {
+            let stub = workers.host.FetchClient.durable_object("ECHO", "example")?
+            stub.fetch(req)?
+        },
+        _ => workers.Response.not_found("unknown test route"),
+    }
+}
+
+@derive(std.Json, Copy)
+struct Upload {
+    source: Option<workers.host.BodyStream>
+    fail_after_prefix: bool
+}
+
+fn generate(bytes: [u8]) needs { workers.host.Host } fails { workers.host.CallError } {
+    let job = workers.host.decode_task<Upload>(bytes)?
+    workers.host.write_body_chunk(std.bytes.of_str("begin:"))?
+    if job.fail_after_prefix { fail .Failed }
+    if job.source is .Some(source) {
+        loop {
+            let chunk = source.read()?
+            if chunk.is_empty() { break }
+            workers.host.write_body_chunk(chunk)?
+        }
+    } else {
+        for i in 0..32 {
+            workers.host.write_body_chunk(std.bytes.of_str("$i,"))?
+        }
+    }
+    workers.host.write_body_chunk(std.bytes.of_str(":end"))?
+}
+
+@export("wb_handle_body")
+pub fn wb_handle_body(bytes: [u8]) {
+    provide { workers.host.Host } {
+        generate(bytes) catch { e => workers.host.fail_event("body producer failed: $e") }
+    }
+}
+
+fn fetch_asset(req: workers.Request, cache_name: Option<str>) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError } {
+    let service = workers.host.FetchClient.service("SERVICE", .Follow)?
+    let upstream = service.stream(req)?
+    if cache_name.is_none() || !http_fixture.shared_asset_response(upstream.head) { return upstream }
+    workers.host.cache_put_and_forward(cache_name, req, move upstream) catch { _ => fail .Failed }
+}
+
+fn shared_asset(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError } {
+    if req.method != .Get { return buffered(workers.Response.method_not_allowed()) }
+    if !http_fixture.shared_asset_request(req) { return fetch_asset(req, .None)? }
+    let name: Option<str> = .Some("assets")
+    workers.host.cache_match_stream(name, req) catch {
+        workers.CacheError.NotFound => fetch_asset(req, name)?,
+        _ => fail .Failed,
+    }
+}
+
+fn stream(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host, workers.Env } fails { workers.host.CallError } {
+    if req.path == "/dispatch" {
+        let tenant = req.query_param_unique("tenant") catch {
+            std.Malformed { .. } => return buffered(workers.Response.bad_request("invalid tenant")),
+            workers.DuplicateQueryParam { .. } => return buffered(workers.Response.bad_request("expected one tenant")),
+        }
+        let .Some(name) = tenant else { return buffered(workers.Response.bad_request("expected one tenant")) }
+        let script = match name {
+            "blue" => "tenant-blue",
+            "green" => "tenant-green",
+            _ => return buffered(workers.Response.not_found("unknown tenant")),
+        }
+        let limits = workers.host.DispatchLimits { cpu_ms: .Some(10u32), sub_requests: .Some(5u32) }
+        let client = workers.host.FetchClient.dispatch("DISPATCH", script, workers.host.DispatchOptions { limits: .Some(limits) })?
+        return client.stream(req, workers.host.request_body()?)?
+    }
+    let mode: Option<str> = if req.path == "/stream" {
+        req.query_param_unique("cache") catch {
+            std.Malformed { .. } | workers.DuplicateQueryParam { .. } => return buffered(workers.Response.bad_request("invalid cache mode"))
+        }
+    } else { .None }
+    if mode == .Some("defer") { return shared_asset(req)? }
+    let source = workers.host.request_body()?
+    if req.path == "/upload" {
+        let (client, target) = match workers.Env.get("UPLOAD_URL") {
+            .Some(url) => (workers.host.FetchClient.global(.Manual), url),
+            .None => (workers.host.FetchClient.service("SERVICE")?, "https://service/upload"),
+        }
+        let out = workers.Request.new(.Post, target) catch { _ => fail .Failed }
+        let upload = Upload { source, fail_after_prefix: req.query_param("fail") == .Some("1") }
+        let body = workers.host.BodyStream.generate<Upload>(upload)?
+        return client.stream(out, .Some(body))?
+    }
+    let client = workers.host.FetchClient.service("SERVICE", .Follow)?
+    let upstream = client.stream(req, source)?
+    if mode == .Some("1") {
+        workers.host.cache_put_stream(.None, req, upstream) catch { _ => fail .Failed }
+        return workers.host.cache_match_stream(.None, req) catch { _ => fail .Failed }
+    }
+    upstream
+}
+
+fn preview_width(req: workers.Request) -> Option<workers.host.ImageDimension> {
+    let width = req.query_param_unique("width") catch {
+        std.Malformed { .. } | workers.DuplicateQueryParam { .. } => return .None
+    }
+    let .Some(value) = width else { return .None }
+    let n = std.num.parse_u32(value) catch {
+        std.Malformed { .. } | std.Overflow { .. } => return .None
+    }
+    if n > 1024u32 { return .None }
+    workers.host.ImageDimension.check(n)
+}
+
+fn buffered(move head: workers.Response) -> workers.host.StreamingResponse {
+    workers.host.StreamingResponse { head, body: .None }
+}
+
+fn gzip_response(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError } {
+    if req.method != .Post { return buffered(workers.Response.method_not_allowed()) }
+    let .Some(input) = workers.host.request_body()? else { return buffered(workers.Response.bad_request("missing body")) }
+    if req.path == "/gzip" {
+        let head = workers.Response.bytes(workers.status_ok(), "application/gzip", [])
+            .with_header("cache-control", "no-store")
+        let body = input.compress(.Gzip)?
+        return workers.host.StreamingResponse { head, body: .Some(body) }
+    }
+    let decoded = input.decompress(.Gzip)?
+    let bytes = decoded.collect(1_048_576u64) catch {
+        workers.host.BodyTooLarge { .. } => return buffered(workers.Response.text(413u16, "expanded body exceeds 1 MiB")),
+        workers.host.CallError.Failed => return buffered(workers.Response.bad_request("invalid gzip body")),
+        err => fail err,
+    }
+    let response = workers.Response.bytes(workers.status_ok(), "application/octet-stream", move bytes)
+        .with_header("cache-control", "no-store")
+    buffered(move response)
+}
+
+fn welcome_page(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError } {
+    if req.method != .Get && req.method != .Head { return buffered(workers.Response.method_not_allowed()) }
+    let name = (req.query_param_unique("name") catch {
+        std.Malformed { .. } | workers.DuplicateQueryParam { .. } => return buffered(workers.Response.bad_request("invalid name"))
+    }) ?? "visitor"
+    let key = workers.KvKey.parse("welcome.html") catch { _ => fail .Failed }
+    let source = workers.host.kv_get_reader("KV", key, workers.KvGetOptions {}) catch {
+        workers.KvError.BindingNotFound { .. } => fail .MissingBinding,
+        _ => fail .Failed,
+    }
+    let .Some(template) = source else { return buffered(workers.Response.not_found("missing welcome template")) }
+    let head = workers.Response.new(workers.status_ok(), workers.Headers.new(), [])
+        .with_header("content-type", "text/html; charset=utf-8")
+        .with_header("cache-control", "no-store")
+    if req.method == .Head {
+        template.cancel()?
+        return buffered(head)
+    }
+    let rules: Vec<workers.host.HtmlRule> = [
+        workers.host.HtmlRule { selector: "span[data-name]", action: .SetText { text: name } },
+        workers.host.HtmlRule { selector: "span[data-name]", action: .RemoveAttribute { name: "hidden" } },
+    ]
+    let body = template.rewrite_html(rules)?
+    workers.host.StreamingResponse { head, body: .Some(body) }
+}
+
+fn image_response(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError, workers.host.ImagesError } {
+    if req.method != .Post { return buffered(workers.Response.method_not_allowed()) }
+    let width: Option<workers.host.ImageDimension> = if req.path == "/images/resize" {
+        let .Some(w) = preview_width(req) else {
+            return buffered(workers.Response.bad_request("expected one width from 1 to 1024"))
+        }
+        .Some(w)
+    } else { .None }
+    let .Some(body) = workers.host.request_body()? else { return buffered(workers.Response.bad_request("missing image")) }
+    let images = workers.host.Images { binding: "IMAGES" }
+    if width.is_some() {
+        let step = workers.host.ImageTransform { width, fit: .Some(.Contain) }
+        let output = workers.host.ImageOutput { format: .Webp, quality: .Some(80u8), anim: .Some(false) }
+        return images.transform(body, [step], output)?
+    }
+    buffered(workers.Response.json(workers.status_ok(), images.info(body)?))
+}
+
+@derive(std.Json)
+struct PageParams {
+    user: Option<str> = .None
+    path: Option<Vec<str>> = .None
+}
+
+@derive(std.Json)
+struct PageInfo {
+    route: workers.host.PagesRoute<PageParams>
+    locale: Option<str>
+}
+
+fn pages(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError } {
+    if req.path == "/pages/next" {
+        let next = workers.host.FetchClient.pages_next()?
+        return next.stream(req, workers.host.request_body()?)?
+    }
+    if req.method != .Get && req.method != .Head { return buffered(workers.Response.method_not_allowed()) }
+    let route = workers.host.pages_route<PageParams>()?
+    let locale = workers.host.pages_data<str>("locale")?
+    buffered(workers.Response.json(workers.status_ok(), PageInfo { route, locale }))
+}
+
+fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs { workers.Env, workers.Cache, workers.host.Host } {
+    if req.path.starts_with("/pages/") {
+        let response = pages(req) catch {
+            workers.host.CallError.MissingBinding => buffered(workers.Response.not_found("missing Pages context")),
+            err => buffered(workers.Response.internal_error("Pages error: $err")),
+        }
+        response.finish(move token)
+        return
+    }
+    if req.path == "/gzip" || req.path == "/gunzip" {
+        let response = gzip_response(req) catch {
+            err => buffered(workers.Response.internal_error("compression error: $err")),
+        }
+        response.finish(move token)
+        return
+    }
+    if req.path == "/welcome" {
+        let response = welcome_page(req) catch {
+            workers.host.CallError.MissingBinding => buffered(workers.Response.text(503u16, "template store unavailable")),
+            err => buffered(workers.Response.internal_error("template error: $err")),
+        }
+        response.finish(move token)
+        return
+    }
+    if req.path == "/images/info" || req.path == "/images/resize" {
+        let response = image_response(req) catch {
+            workers.host.ImagesError { code } => buffered(workers.Response.text(422u16, "Images error $code")),
+            err => buffered(workers.Response.internal_error("Images binding error: $err")),
+        }
+        response.finish(move token)
+        return
+    }
+    if req.path == "/ws" {
+        let protocol = req.query_param_unique("protocol") catch { std.Malformed { .. } | workers.DuplicateQueryParam { .. } => {
+            workers.host.finish_fetch(move token, workers.Response.bad_request("invalid protocol"))
+            return
+        } }
+        workers.host.upgrade_websocket<u64>(move token, 0u64, protocol)
+        return
+    }
+    if req.path == "/stream" || req.path == "/upload" || req.path == "/dispatch" {
+        let response = stream(req) catch { e => {
+            workers.host.finish_fetch(move token, workers.Response.internal_error("upstream error: $e"))
+            return
+        } }
+        response.finish(move token)
+        return
+    }
+    if req.path == "/chunks" {
+        let head = workers.Response.ok_text("")
+        if req.query_param("length") is .Some(length) {
+            head = head.with_header("Content-Length", length)
+        }
+        let writer = workers.host.start_response(move token, head)
+        for part in ["first", "second"] {
+            writer.write(std.bytes.of_str(part)) catch { e => workers.host.fail_event("write failed: $e") }
+        }
+        writer.finish()
+        return
+    }
+    let resp = handle(req) catch { e => workers.Response.internal_error("host failure: $e") }
+    workers.host.finish_fetch(move token, resp)
+}
+
+@export("wb_handle_websocket")
+pub fn wb_handle_websocket(bytes: [u8]) {
+    provide { workers.host.Host, workers.host.WebSocket.Live } {
+        workers.host.dispatch_websocket(bytes) { event =>
+            http_fixture.on_websocket(event) catch { e => workers.host.fail_event("WebSocket failed: $e") }
+        }
+    }
+}
+
+@export("wb_handle_stream")
+pub fn wb_handle_stream(req_bytes: [u8]) {
+    provide { workers.host.Host, workers.host.EnvHost, workers.host.CacheHost } {
+        workers.host.dispatch_stream(req_bytes, respond)
+    }
+}
+
+fn record(key: str, value: Vec<u8>) needs { workers.host.Host, workers.Kv } {
+    try {
+        workers.Kv.put("KV", workers.KvKey.parse(key)?, value, .None)?
+    } catch { e => workers.host.fail_event("record failed: $e") }
+}
+
+fn tail(items: Vec<workers.host.TailItem<http_fixture.TraceEvent>>) needs { workers.host.Host } {
+    provide { workers.host.AnalyticsEngine.Live } {
+        http_fixture.record_tail(items) catch { e => workers.host.fail_event("tail metrics failed: $e") }
+    }
+}
+
+@export("wb_handle_tail")
+pub fn wb_handle_tail(bytes: [u8]) {
+    provide { workers.host.Host } {
+        workers.host.dispatch_tail<http_fixture.TraceEvent>(bytes, tail)
+    }
+}
+
+fn scheduled(event: workers.host.ScheduledEvent) needs { workers.host.Host, workers.Kv } {
+    if event.cron == "0 0 * * *" {
+        event.no_retry() catch { e => workers.host.fail_event("noRetry failed: $e") }
+    }
+    record("last-cron", std.bytes.of_str(std.json.encode(event)))
+}
+
+@export("wb_handle_scheduled")
+pub fn wb_handle_scheduled(bytes: [u8]) {
+    provide { workers.host.Host, workers.host.KvHost } {
+        workers.host.dispatch_scheduled(bytes, scheduled)
+    }
+}
+
+@export("wb_handle_task")
+pub fn wb_handle_task(bytes: [u8]) {
+    provide { workers.host.Host, workers.host.KvHost } {
+        let task = workers.host.decode_task<Option<workers.host.BodyStream>>(bytes) catch { e => {
+            workers.host.fail_event("invalid task: $e")
+            return
+        } }
+        if task is .Some(stream) {
+            let payload = stream.collect(65536) catch {
+                workers.host.BodyTooLarge { size } => {
+                    workers.host.fail_event("task body failed: $size bytes exceeds limit")
+                    return
+                },
+                e => {
+                    workers.host.fail_event("task body failed: $e")
+                    return
+                },
+            }
+            record("last-task", payload)
+        } else {
+            record("last-task", std.bytes.of_str("complete"))
+        }
+    }
+}

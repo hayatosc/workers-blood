@@ -3,6 +3,8 @@ Workspace {
         "pkg/*"
         "tests/integration"
         "tests/workerd/wasm"
+        "tests/workerd/http"
+        "tests/workerd/http/wasm"
         "examples/hello-kv"
         "examples/hello-kv/wasm"
         "examples/http-api"

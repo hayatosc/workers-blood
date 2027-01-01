@@ -105,7 +105,7 @@ beforeAll(async () => {
     join(dir, 'entry.mjs'),
     `${bridge}\nimport app from './app.wasm'; export default createWorker(app);`,
   )
-  copyFileSync(join(repoRoot, 'examples/http-api/dist/app.wasm'), join(dir, 'app.wasm'))
+  copyFileSync(join(repoRoot, 'tests/workerd/http/app.wasm'), join(dir, 'app.wasm'))
   writeFileSync(
     join(dir, 'network.capnp'),
     `using Workerd = import "/workerd/workerd.capnp";
