@@ -156,6 +156,110 @@ test "R2 checksums preserve the algorithm names and independent stored fields" {
     assert std.json.encode(R2Checksums {}) == "{}"
 }
 
+@derive(Copy, Show)
+struct EtagCase {
+    required: u64
+    excluded: u64
+    current: u64
+    validator: u64
+    weak: bool
+    split: bool
+}
+
+fn draw_etag_case(mut t: std.Tape) -> EtagCase {
+    EtagCase {
+        required: t.pick(65), excluded: t.pick(65), current: t.pick(3),
+        validator: t.pick(3), weak: t.bool(), split: t.bool(),
+    }
+}
+
+fn etag_set_decision(c: EtagCase) -> (R2EtagCheck, bool) {
+    let strong = 1u64 << c.current
+    let both = strong | (strong << 3u64)
+    if c.required != 0u64 && c.required != 64u64 && (c.required & strong) == 0u64 {
+        return (.IfMatchFailed, false)
+    }
+    if c.excluded == 64u64 || (c.excluded & both) != 0u64 { return (.IfNoneMatchFailed, false) }
+    (.Pass, !c.weak && c.validator == c.current)
+}
+
+fn quoted_tag(index: u64) -> str {
+    match index { 0 => "\"\"", 1 => "\"a,b\"", _ => "\"*\"" }
+}
+
+fn add_etag_set(mut headers: workers.Headers, name: str, mask: u64, split: bool) {
+    if mask == 0u64 { return }
+    if mask == 64u64 { headers.append(name, "*"); return }
+    let fields: Vec<str> = []
+    for i in 0u64..6u64 {
+        if (mask & (1u64 << i)) == 0u64 { continue }
+        let tag = quoted_tag(i % 3u64)
+        let text = if i < 3u64 { tag.clone() } else { "W/$tag" }
+        if split { headers.append(name, text) } else { fields.push(text) }
+    }
+    if !split { headers.append(name, std.text.join(fields, ",\t, ")) }
+}
+
+@derive(Copy, Eq)
+enum EtagFault { None, WeakMatch, StrongExclusion, Reverse, WeakRange, AnyRange }
+
+fn etag_decision(c: EtagCase, fault: EtagFault) -> (R2EtagCheck, bool) {
+    let headers = workers.Headers.new()
+    let required = if fault == .WeakMatch && c.required < 64u64 { c.required | (c.required >> 3u64) } else { c.required }
+    let excluded = if fault == .StrongExclusion && c.excluded < 64u64 { c.excluded & 7u64 } else { c.excluded }
+    add_etag_set(mut headers, "If-Match", required, c.split)
+    add_etag_set(mut headers, "If-None-Match", excluded, c.split)
+    let .Ok(tags) = (try R2EtagHeaders.from_headers(headers)) else { assert false; return (.Pass, false) }
+    let current = quoted_tag(c.current)
+    let decision: R2EtagCheck = match tags {
+        .None => .Pass,
+        .Some(filter) => {
+            if fault == .Reverse && filter.if_none_match is .Some(field) {
+                if etag_contains(field, current, true) == .Some(true) { return (.IfNoneMatchFailed, false) }
+            }
+            filter.evaluate(current)
+        },
+    }
+    let value = quoted_tag(c.validator)
+    let validator = if c.weak && fault != .WeakRange { "W/$value" } else { value.clone() }
+    let range = match R2EtagHeaders.for_range(validator, tags) {
+        .None => false,
+        .Some(guard) => fault == .AnyRange || guard.evaluate(current) == .Pass,
+    }
+    (decision, range)
+}
+
+test "R2 ETag checks agree for all lists over empty, comma and star tags" {
+    for required in 0u64..65u64 {
+        for excluded in 0u64..65u64 {
+            for current in 0u64..3u64 {
+                let c = EtagCase { required, excluded, current, validator: current, weak: false, split: false }
+                assert etag_decision(c, .None) == etag_set_decision(c)
+            }
+        }
+    }
+}
+
+test "R2 ETag checks and range validators agree with set membership across repeated fields" (seed: u64) {
+    verify.compare<EtagCase, (R2EtagCheck, bool)>(
+        .{ name: "etag_sets", seed: seed ^ 615u64, trials: 160 },
+        draw_etag_case, { c => etag_decision(c, .None) }, etag_set_decision,
+    )
+}
+
+test "R2 ETag checks detect comparison, precedence and range faults" {
+    for (fault, name) in [
+        (EtagFault.WeakMatch, "weak_if_match"), (.StrongExclusion, "strong_if_none_match"),
+        (.Reverse, "none_match_first"), (.WeakRange, "weak_range"), (.AnyRange, "stale_range"),
+    ] {
+        let result = verify.check_compare<EtagCase, (R2EtagCheck, bool)>(
+            .{ name: name.clone(), seed: 615, trials: 256 },
+            draw_etag_case, { c => etag_decision(c, fault) }, etag_set_decision,
+        )
+        verify.breaks(name, result, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
 test "R2 ETag headers retain quoted commas, empty opaque tags and repeated fields" {
     let headers = workers.Headers.new()
     assert R2EtagHeaders.from_headers(headers)?.is_none()
