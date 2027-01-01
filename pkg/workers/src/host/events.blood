@@ -11,7 +11,7 @@ pub fn ScheduledEvent.decode(bytes: [u8]) -> ScheduledEvent fails { CallError } 
 }
 
 pub fn ScheduledEvent.no_retry(_event: ScheduledEvent) needs { Host } fails { CallError } {
-    let _ = call("scheduled.noRetry", "{}", [])?
+    call_empty("scheduled.noRetry", "{}")?
 }
 
 pub fn fail_event(reason: str) needs { Host } {
@@ -82,7 +82,7 @@ pub fn dispatch_tail<E: std.Json>(bytes: [u8], handler: Vec<TailItem<E>> -> () f
 }
 
 pub fn wait_until(payload: Vec<u8>) needs { Host } fails { CallError } {
-    let _ = call("context.task", "{}", payload)?
+    call_empty("context.task", "{}", payload.view_of())?
 }
 
 pub fn wait_until_json<T: std.Json>(task: T) needs { Host } fails { CallError } {
@@ -94,7 +94,7 @@ pub fn decode_task<T: std.Json>(payload: [u8]) -> T fails { CallError } {
 }
 
 pub fn pass_through_on_exception() needs { Host } fails { CallError } {
-    let _ = call("context.pass", "{}", [])?
+    call_empty("context.pass", "{}")?
 }
 
 pub type RateLimitDelta = u32 where self > 0u32
@@ -202,7 +202,7 @@ pub fn dispatch_stream(bytes: [u8], handler: (workers.Request, move ResponseToke
 }
 
 pub fn finish_stream(move token: ResponseToken, head: workers.Response, stream: BodyStream) needs { Host } {
-    let result = try call("response.body", std.json.encode(stream), [])
+    let result = try call_empty("response.body", std.json.encode(stream))
     if result.is_err() {
         finish_fetch(move token, workers.Response.internal_error("invalid body stream"))
         return
@@ -215,13 +215,13 @@ pub linear struct ResponseWriter {
 }
 
 pub fn start_response(move token: ResponseToken, head: workers.Response) -> ResponseWriter needs { Host } {
-    let result = try call("response.start", "{}", workers.encode_response(head))
+    let result = try call_empty("response.start", "{}", workers.encode_response(head).view_of())
     if result.is_err() { fail_event("invalid streaming response") }
     ResponseWriter { token }
 }
 
 pub fn ResponseWriter.write(_writer: ResponseWriter, chunk: Vec<u8>) needs { Host } fails { CallError } {
-    let _ = call("response.write", "{}", chunk)?
+    call_empty("response.write", "{}", chunk.view_of())?
 }
 
 pub fn ResponseWriter.finish(move writer: ResponseWriter) {

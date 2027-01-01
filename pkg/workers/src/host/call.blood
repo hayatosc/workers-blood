@@ -22,6 +22,16 @@ fn result_size(rc: i32, capacity: u64) -> u64 fails { CallError }
     size
 }
 
+fn empty_reply(rc: i32) fails { CallError } {
+    if result_size(rc, 0u64)? != 0u64 { fail .BadWire }
+}
+
+@budget(max_heap_allocs: 0)
+fn call_empty(op: str, args: str, body: [u8] = []) needs { Host } fails { CallError } {
+    let out: Vec<u8> = []
+    empty_reply(Host.call(op, args, body, mut out.items.slice_mut(0, 0)))?
+}
+
 pub fn call(op: str, args: str, body: Vec<u8>) -> Vec<u8> needs { Host } fails { CallError } {
     let buf = Vec.filled<u8>(4096, 0u8)
     let rc = Host.call(op, args, body.view_of(), mut buf.items.slice_mut(0, buf.len()))
@@ -68,7 +78,7 @@ pub fn BodyStream.generate<T: std.Json>(payload: T) -> BodyStream needs { Host }
 }
 
 pub fn write_body_chunk(chunk: Vec<u8>) needs { Host } fails { CallError } {
-    let _ = call("body.write", "{}", chunk)?
+    call_empty("body.write", "{}", chunk.view_of())?
 }
 
 pub fn BodyStream.read(stream: BodyStream) -> Vec<u8> needs { Host } fails { CallError } {
@@ -97,7 +107,7 @@ pub fn BodyStream.collect(stream: BodyStream, limit: u64) -> Vec<u8> needs { Hos
 }
 
 pub fn BodyStream.cancel(stream: BodyStream) needs { Host } fails { CallError } {
-    let _ = call("stream.cancel", std.json.encode(stream), [])?
+    call_empty("stream.cancel", std.json.encode(stream))?
 }
 
 pub fn BodyStream.used(stream: BodyStream) -> bool needs { Host } fails { CallError } {

@@ -167,6 +167,67 @@ test "rate limit costs are positive and preserve the key across the host boundar
     }
 }
 
+fn draw_reply_code(mut t: std.Tape) -> i32 {
+    match t.pick(10) {
+        0 => std.i32.MIN,
+        1 => std.i32.MAX,
+        2 => t.int_span(-2147483648i64, 2147483647i64).to_i32(),
+        _ => t.int_span(-4i64, 1i64).to_i32(),
+    }
+}
+
+fn expected_empty_reply(code: i32) -> Option<CallError> {
+    if code == 0 { return .None }
+    if code == -1 { return .Some(.Failed) }
+    if code == -2 { return .Some(.MissingBinding) }
+    if code == -3 { return .Some(.Timeout) }
+    .Some(.BadWire)
+}
+
+@budget(max_heap_allocs: 0)
+fn read_empty_reply(code: i32) -> Option<CallError> {
+    match (try empty_reply(code)) {
+        .Ok(_) => .None,
+        .Err(error) => .Some(error),
+    }
+}
+
+test "empty host replies reject inline and retained bytes while preserving errors" (seed: u64) {
+    verify.compare<i32, Option<CallError>>(
+        .{ name: "empty_reply", seed: seed ^ 972u64, trials: 128 },
+        draw_reply_code, read_empty_reply, expected_empty_reply,
+    )
+}
+
+@derive(Copy, Eq)
+enum ReplyFault {
+    IgnoreInline
+    IgnoreRetained
+    LoseTimeout
+}
+
+test "empty host reply checks catch discarded data and timeout erasure" {
+    let mutants: Vec<(str, ReplyFault)> = [
+        ("ignore_inline", .IgnoreInline),
+        ("ignore_retained", .IgnoreRetained),
+        ("lose_timeout", .LoseTimeout),
+    ]
+    for (name, fault) in mutants {
+        let verdict = verify.check_compare<i32, Option<CallError>>(
+            .{ name: name.clone(), seed: 972, trials: 128 },
+            draw_reply_code,
+            { code =>
+                if fault == .IgnoreInline && code > 0 { return .None }
+                if fault == .IgnoreRetained && code < -3 { return .None }
+                if fault == .LoseTimeout && code == -3 { return .Some(.Failed) }
+                read_empty_reply(code)
+            },
+            expected_empty_reply,
+        )
+        verify.breaks(name, verdict, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
 test "host result lengths separate inline data, retained data and errors" (seed: u64) {
     verify.property(seed: seed ^ 510u64, trials: 512) { mut t =>
         let cap = t.pick(8193)
