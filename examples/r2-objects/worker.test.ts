@@ -152,6 +152,59 @@ describe('r2-objects Worker on real Cloudflare R2 (Vitest workerd)', () => {
     expect((await create()).status).toBe(200)
   })
 
+  it('preserves stored gzip bytes and HTTP metadata on previews, downloads and validation', async () => {
+    const input: ReadableStream<ArrayBuffer | ArrayBufferView> = new Blob([
+      '雪'.repeat(10000),
+    ]).stream()
+    const gzip = await new Response(input.pipeThrough(new CompressionStream('gzip'))).arrayBuffer()
+    const headers = {
+      'content-type': 'text/plain',
+      'content-language': 'ja',
+      'content-disposition': 'inline',
+      'content-encoding': 'gzip',
+      'cache-control': 'public, max-age=600',
+    }
+    const expiry = 1900000000000
+    const saved = await call('/bucket/stored.gz', {
+      method: 'PUT',
+      body: gzip.slice(0),
+      headers: { ...headers, 'x-cache-expiry-ms': String(expiry), 'x-author': 'private' },
+    })
+    expect(saved.status).toBe(200)
+    const etag = saved.headers.get('etag')
+    if (!etag) throw new Error('missing gzip ETag')
+    const path = '/download/stored.gz'
+    const preview = await call('/bucket/stored.gz', { encodeResponseBody: 'manual' })
+    const full = await call(path, { encodeResponseBody: 'manual' })
+    const head = await call(path, { method: 'HEAD' })
+    const range = await call(path, {
+      headers: { range: 'bytes=0-1' },
+      encodeResponseBody: 'manual',
+    })
+    for (const response of [preview, full, head, range]) {
+      for (const [name, value] of Object.entries(headers))
+        expect(response.headers.get(name)).toBe(value)
+      expect(response.headers.get('expires')).toBe(new Date(expiry).toUTCString())
+      expect(response.headers.has('x-author')).toBe(false)
+      expect(response.headers.get('etag')).toBe(etag)
+    }
+    expect(new Uint8Array(await preview.arrayBuffer())).toEqual(new Uint8Array(gzip))
+    expect(new Uint8Array(await full.arrayBuffer())).toEqual(new Uint8Array(gzip))
+    expect(await (await call(path)).text()).toBe('雪'.repeat(10000))
+    expect(head.body).toBeNull()
+    expect(range.status).toBe(206)
+    expect(range.headers.get('content-range')).toBe(`bytes 0-1/${gzip.byteLength}`)
+    expect(new Uint8Array(await range.arrayBuffer())).toEqual(Uint8Array.of(31, 139))
+    const unchanged = await call(path, { headers: { 'if-none-match': etag } })
+    expect(unchanged.status).toBe(304)
+    expect(unchanged.body).toBeNull()
+    expect(unchanged.headers.get('cache-control')).toBe(headers['cache-control'])
+    expect(unchanged.headers.get('expires')).toBe(new Date(expiry).toUTCString())
+    expect(unchanged.headers.get('etag')).toBe(etag)
+    expect(unchanged.headers.has('content-encoding')).toBe(false)
+    expect(unchanged.headers.has('content-type')).toBe(false)
+  })
+
   it('downloads large objects and ranges without the preview limit', async () => {
     const key = 'large/雪 + notes'
     const path = `/download/${encodeURIComponent(key)}`
@@ -454,6 +507,33 @@ it('uses only metadata for HEAD and transfers cancellation to the original downl
   const reader = result.body?.getReader()
   expect((await reader?.read())?.value).toEqual(Uint8Array.of(10))
   await reader?.cancel()
+  expect(cancel).toHaveBeenCalledOnce()
+})
+
+it('cancels an unread download before returning a metadata error', async () => {
+  const cancel = vi.fn<() => void>()
+  const pull = vi.fn<() => void>()
+  const body = new ReadableStream<Uint8Array>({ pull, cancel }, { highWaterMark: 0 })
+  const get = vi.fn<() => Promise<unknown>>().mockResolvedValue({
+    key: 'bad',
+    version: 'v1',
+    size: 1,
+    etag: 'a',
+    httpEtag: '"a"',
+    uploaded: new Date(0),
+    httpMetadata: { contentType: 'text/plain', cacheControl: 'private\n' },
+    body,
+  })
+  const head = vi.fn<() => Promise<unknown>>()
+  const response = await worker.fetch(new Request('https://app/download/bad'), {
+    BUCKET: { get, head },
+  })
+  expect(get).toHaveBeenCalledOnce()
+  expect(head).not.toHaveBeenCalled()
+  expect(response.status).toBe(500)
+  expect(await response.text()).toContain('BadWire')
+  expect(response.headers.has('cache-control')).toBe(false)
+  expect(pull).not.toHaveBeenCalled()
   expect(cancel).toHaveBeenCalledOnce()
 })
 

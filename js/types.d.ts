@@ -19,6 +19,10 @@ interface Response {
   readonly webSocket?: WebSocket | null
 }
 
+interface RequestInit {
+  encodeResponseBody?: 'automatic' | 'manual'
+}
+
 interface ResponseInit {
   encodeBody?: 'automatic' | 'manual'
 }

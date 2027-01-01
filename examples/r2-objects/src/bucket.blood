@@ -144,13 +144,17 @@ fn buffered(move head: workers.Response) -> workers.host.StreamingResponse {
     workers.host.StreamingResponse { head, body: .None }
 }
 
-fn object_head(metadata: workers.host.R2Metadata, returned: Option<workers.host.R2ReturnedRange>) -> workers.Response {
+fn object_headers(metadata: workers.host.R2Metadata) -> workers.Headers fails { workers.host.CallError } {
     let headers = workers.Headers.new()
-    headers.set("etag", metadata.http_etag)
-    match metadata.http_metadata.content_type {
-        .Some(value) => headers.set("content-type", value),
-        .None => headers.set("content-type", "application/octet-stream"),
-    }
+    headers.try_set("etag", metadata.http_etag) catch { _ => fail .BadWire }
+    metadata.write_http_metadata(mut headers) catch { _ => fail .BadWire }
+    headers
+}
+
+fn object_head(metadata: workers.host.R2Metadata, returned: Option<workers.host.R2ReturnedRange>) -> workers.Response fails { workers.host.CallError } {
+    let headers = object_headers(metadata)?
+    if !headers.has("content-type") { headers.set("content-type", "application/octet-stream") }
+    let encode_body: workers.BodyEncoding = if headers.has("content-encoding") { .Manual } else { .Automatic }
     headers.set("accept-ranges", "bytes")
     let size = metadata.size
     if returned is .Some(slice) {
@@ -159,17 +163,17 @@ fn object_head(metadata: workers.host.R2Metadata, returned: Option<workers.host.
             let end = start + slice.length - 1
             headers.set("content-range", "bytes $start-$end/$size")
             headers.set("content-length", "${slice.length}")
-            return workers.Response { status: 206, headers, body: [] }
+            return workers.Response { status: 206, headers, body: [], encode_body }
         }
     }
     headers.set("content-length", "$size")
-    workers.Response { status: workers.status_ok(), headers, body: [] }
+    workers.Response { status: workers.status_ok(), headers, body: [], encode_body }
 }
 
 fn read_object(req: workers.Request, bucket: workers.host.R2Bucket, key: workers.R2Key, only_if: Option<workers.host.R2Conditional>) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError } {
     if req.method == .Head && only_if.is_none() {
         let .Some(head) = bucket.head(key)? else { return buffered(workers.Response.not_found("object not found")) }
-        return buffered(object_head(head, .None))
+        return buffered(object_head(head, .None)?)
     }
     let range: Option<workers.host.R2Range> = match req.header("range") {
         .Some(value) if req.method == .Get && req.header("if-range").is_none() => .Some(workers.host.R2Range.from_header(value)),
@@ -189,12 +193,22 @@ fn read_object(req: workers.Request, bucket: workers.host.R2Bucket, key: workers
         .NotFound => buffered(workers.Response.not_found("object not found")),
         .PreconditionFailed { metadata } => {
             let headers = workers.Headers.new()
-            headers.set("etag", metadata.http_etag)
+            headers.try_set("etag", metadata.http_etag) catch { _ => fail .BadWire }
             let status: workers.StatusCode = if req.header("if-none-match").is_some() { 304u16 } else { 412u16 }
+            if status == 304u16 {
+                let stored = object_headers(metadata)?
+                for name in ["cache-control", "expires"] {
+                    if stored.get(name) is .Some(value) { headers.set(name, value) }
+                }
+            }
             buffered(workers.Response { status, headers, body: [] })
         }
-        .Found { object, range: returned } => workers.host.StreamingResponse {
-            head: object_head(object.metadata, returned), body: .Some(object.body),
+        .Found { object, range: returned } => {
+            let head = object_head(object.metadata, returned) catch { e => {
+                object.body.cancel() catch { _ => fail e }
+                fail e
+            } }
+            workers.host.StreamingResponse { head, body: .Some(object.body) }
         },
     }
 }
