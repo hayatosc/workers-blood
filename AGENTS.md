@@ -13,7 +13,8 @@
 | `examples/` | Five runnable applications (`hello-kv`, `http-api`, `d1-todos`, `queue-fetch`, `r2-objects`). Each keeps the application in flat root `.blood` files; the small `wasm/` cdylib entry stays separate so the root package remains native-testable. |
 | `tests/integration/` | Regression tests for example-facing behavior outside the examples. |
 | `tests/workerd/` | Vitest and dedicated Wasm Workers for bridge, binding and edge-case coverage. Keep test-only endpoints, binding doubles and edge cases here, not in examples. |
-| `_templates/cloudflare/worker-blood/` | Minimal consumer project copied with `degit`. Keep the root flat; `entrypoint/` stays separate only for Blood's linker and capability boundary. It leaves tool, SDK and JavaScript dependency versions floating so the copy can use current releases. |
+| `_templates/cloudflare/worker-blood/` | Minimal consumer project template. Keep the root flat; `entrypoint/` stays separate only for Blood's linker and capability boundary. It leaves tool, SDK and JavaScript dependency versions floating so the copy can use current releases. |
+| `create-workers-blood/` | npm project initializer. It copies the template, installs npm dependencies, stamps `compatibilityDate`, and resolves the Blood package lock. Its prepack step embeds the template for publication. |
 
 ## Toolchain
 
@@ -68,4 +69,4 @@ arbitre
 hk check --all
 ```
 
-`hk check --all` is the canonical final gate for implementation changes. Build examples before Vitest when a test loads compiled Wasm. For documentation-only changes, review links and commands instead of re-running unrelated runtime tests. After changing `_templates/cloudflare/worker-blood`, copy it outside this repository, run `bun run setup` and verify `bun run build`; run `bun start` when entrypoint or Cloudflare configuration changes.
+`hk check --all` is the canonical final gate for implementation changes. Build examples before Vitest when a test loads compiled Wasm. For documentation-only changes, review links and commands instead of re-running unrelated runtime tests. After changing `_templates/cloudflare/worker-blood` or `create-workers-blood`, create a project outside this repository with `node create-workers-blood/bin.mjs` and verify `npm run build`; run `npm start` when entrypoint or Cloudflare configuration changes.

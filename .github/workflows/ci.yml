@@ -41,8 +41,7 @@ jobs:
 
       - name: Verify the worker template
         run: |
-          template_dir="$RUNNER_TEMP/worker-blood-template"
-          cp -R _templates/cloudflare/worker-blood "$template_dir"
-          cd "$template_dir"
-          bun run setup
-          bun run build
+          cd "$RUNNER_TEMP"
+          node "$GITHUB_WORKSPACE/create-workers-blood/bin.mjs" my-app
+          cd my-app
+          npm run build

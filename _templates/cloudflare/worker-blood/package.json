@@ -4,11 +4,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "setup": "bun install && bun ./setup.mjs && blood pkg lock && blood pkg fetch",
     "build": "mkdir -p build && blood build my_worker.wb_handle_fetch --target wasm32-unknown-unknown --emit cdylib -o build/app.wasm && blood run my_worker.entrypoint.main",
-    "deploy": "bun run build && cf deploy",
-    "dev": "bun run build && cf dev",
-    "start": "bun run dev"
+    "deploy": "npm run build && cf deploy",
+    "dev": "npm run build && cf dev",
+    "start": "npm run dev"
   },
   "devDependencies": {
     "cf": "latest",
