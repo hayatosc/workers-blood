@@ -1,8 +1,62 @@
 import { reset } from 'cloudflare:test'
 import { env, exports } from 'cloudflare:workers'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
+import type { R2MultipartUploadLike } from '../../js/r2.ts'
+import worker from './worker.ts'
 
 afterEach(reset)
+
+it('combines a streamed R2 object and a buffered final part in one upload', async () => {
+  const source = 'x'.repeat(5 * 1024 * 1024)
+  const suffix = '茶🍵'
+  await env.BUCKET.put('prefix', source)
+  const response = await exports.default.fetch('https://example.com/r2/combined', {
+    method: 'PUT',
+    headers: { 'x-copy-source': 'prefix' },
+    body: suffix,
+  })
+  expect(await response.text()).toBe(
+    String(source.length + new TextEncoder().encode(suffix).length),
+  )
+  expect(response.status).toBe(200)
+  expect(await (await env.BUCKET.get('combined'))?.text()).toBe(source + suffix)
+})
+
+it('aborts a failed streamed upload once and preserves the original error', async () => {
+  await env.BUCKET.put('prefix', 'source')
+  const uploadPart = vi
+    .fn<R2MultipartUploadLike['uploadPart']>()
+    .mockRejectedValue(new Error('No such upload'))
+  const abort = vi
+    .fn<R2MultipartUploadLike['abort']>()
+    .mockRejectedValue(new Error('cleanup failed'))
+  const resumeMultipartUpload = vi.fn<
+    (key: string, id: string) => Pick<R2MultipartUploadLike, 'uploadPart' | 'abort'>
+  >(() => ({ uploadPart, abort }))
+  const response = await worker.fetch(
+    new Request('https://example.com/r2/combined', {
+      method: 'PUT',
+      headers: { 'x-copy-source': 'prefix' },
+      body: 'suffix',
+    }),
+    {
+      BUCKET: {
+        head: (key: string) => env.BUCKET.head(key),
+        get: () => env.BUCKET.get('prefix'),
+        createMultipartUpload: () => Promise.resolve({ uploadId: 'interrupted' }),
+        resumeMultipartUpload,
+      },
+    },
+  )
+  expect(await response.text()).toContain('UploadNotFound')
+  expect(response.status).toBe(500)
+  expect(uploadPart).toHaveBeenCalledExactlyOnceWith(1, expect.any(ReadableStream))
+  expect(abort).toHaveBeenCalledOnce()
+  expect(resumeMultipartUpload.mock.calls).toEqual([
+    ['combined', 'interrupted'],
+    ['combined', 'interrupted'],
+  ])
+})
 
 it('identifies an aborted upload by its original ID without publishing an object', async () => {
   const response = await exports.default.fetch('https://example.com/r2/cancelled.txt', {

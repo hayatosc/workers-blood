@@ -12,6 +12,34 @@ fn r2_rpc(binding: str, req: Vec<u8>) -> workers.R2WireResponse needs { Host } f
     workers.decode_r2_response(bytes.view_of())?
 }
 
+fn uploaded_part(move reply: workers.R2WireResponse, part_number: u16) -> workers.R2UploadedPart fails { workers.R2Error }
+    ensures { part => part.part_number == part_number } {
+    match move reply {
+        .OkPart { part } if part.part_number == part_number => part,
+        _ => fail .BadWire { reason: "unexpected response for R2 upload_part" },
+    }
+}
+
+fn stream_part_request(key: workers.R2Key, upload_id: str, part_number: u16, stream: u32) -> Vec<u8> fails { workers.R2Error } {
+    workers.validate_part_number(part_number)?
+    if upload_id.is_empty() { fail .PreconditionFailed { reason: "missing R2 upload id" } }
+    if stream == 0u32 { fail .BadWire { reason: "missing R2 upload stream" } }
+    workers.encode_r2_upload_part_stream(key, upload_id, part_number, stream)
+}
+
+pub fn r2_upload_part_stream(binding: str, key: workers.R2Key, upload_id: str, part_number: u16, body: BodyStream) -> workers.R2UploadedPart needs { Host } fails { workers.R2Error }
+    ensures { part => part.part_number == part_number } {
+    let req = stream_part_request(key, upload_id, part_number, body.id) catch { err => {
+        body.cancel() catch { _ => fail err }
+        fail err
+    } }
+    let reply = r2_rpc(binding, req) catch { err => {
+        if err is .BindingNotFound { .. } { body.cancel() catch { _ => fail err } }
+        fail err
+    } }
+    uploaded_part(move reply, part_number)?
+}
+
 pub layer R2Host: workers.R2 needs { Host } {
     fn get(binding: str, key: workers.R2Key, only_if: workers.R2Condition) -> Option<workers.R2Object> fails { workers.R2Error } {
         match r2_rpc(binding, workers.encode_r2_get(key, only_if))? {
@@ -59,10 +87,8 @@ pub layer R2Host: workers.R2 needs { Host } {
 
     fn upload_part(binding: str, key: workers.R2Key, upload_id: str, part_number: u16, body: Vec<u8>) -> workers.R2UploadedPart fails { workers.R2Error } {
         workers.validate_part_number(part_number)?
-        match r2_rpc(binding, workers.encode_r2_upload_part(key, upload_id, part_number, body.view_of()))? {
-            .OkPart { part } if part.part_number == part_number => part,
-            _ => fail .BadWire { reason: "unexpected response for R2 upload_part" },
-        }
+        let req = workers.encode_r2_upload_part(key, upload_id, part_number, body.view_of())
+        uploaded_part(r2_rpc(binding, req)?, part_number)?
     }
 
     fn complete_multipart(binding: str, key: workers.R2Key, upload_id: str, parts: Vec<workers.R2UploadedPart>) -> workers.R2Head fails { workers.R2Error } {

@@ -134,7 +134,9 @@ For HTTP conditions, use `R2EtagHeaders.from_headers(req.headers)` to parse `If-
 
 For a fresh `BodyStream` with a [known length](https://developers.cloudflare.com/r2/api/workers/workers-api-reference/#bucket-method-definitions), use `bucket.put_stream(key, stream, options)` or `bucket.put_stream_if(key, stream, condition, options)`. Both transfer the stream to R2. Do not read it first or reuse it after the call, even on a failed condition.
 
-Use the portable `workers.R2` service for linear multipart uploads. Part numbers must be in `1..=10000`. Each successful `upload_part` returns a new handle. Consume the last handle with `complete` or `abort`. Pass a nonempty list of parts with nonempty ETags in strictly increasing part-number order. Both `upload_part` and `complete` attempt to abort on failure and return the original error. All non-final parts must have the same size of at least 5 MiB. `R2.Memory` checks this at completion. The [upload example](../../examples/r2-objects/src/main.blood) uses a single PUT for smaller objects.
+Use `workers.R2` for linear multipart uploads. Each `upload_part` returns a new handle. With `R2Host` and `Host`, `R2Multipart.upload_part_stream` transfers a fresh, known-length `BodyStream` directly to R2. Both methods and `complete` attempt to abort on failure and return the original error. Consume the last handle with `complete` or `abort`. For [uploads across requests](https://developers.cloudflare.com/r2/api/workers/workers-multipart-usage/), `workers.host.r2_upload_part_stream` takes an upload ID and leaves retries and cleanup to the caller.
+
+Pass a nonempty list of parts with nonempty ETags in strictly increasing part-number order (`1..=10000`). All non-final parts must have the same size of at least 5 MiB. `R2.Memory` checks this at completion. The [upload example](../../examples/r2-objects/src/main.blood) uses a single PUT for smaller objects.
 
 ```blood
 let mp = workers.r2_begin_multipart("BUCKET", key, .Some("text/plain"))?

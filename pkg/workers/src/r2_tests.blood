@@ -259,6 +259,22 @@ fn rejects_malformed_r2_object(frame: [u8]) -> bool {
     (try decode_r2_response(frame)) is .Err(.BadWire { .. })
 }
 
+test "WKR1 streamed parts carry only the upload coordinates and stream handle" (seed: u64) {
+    verify.property(seed: seed ^ 916u64, trials: 128) { mut t =>
+        let name = "part/${t.utf8(48)}"
+        let .Ok(key) = (try R2Key.parse(name)) else { return false }
+        let id = "upload-${t.utf8(32)}"
+        let number = t.uint_span(1, 10_000).to_u16()
+        let stream = t.uint_span(1, 4_294_967_295u64).to_u32()
+        let frame = encode_r2_upload_part_stream(key, id, number, stream)
+        let r = std.bytes.Reader.new(frame.view_of())
+        frame.len() == 19u64 + name.len() + id.len()
+            && r.u32_le() == .Some(R2_ABI_MAGIC) && r.u8() == .Some(R2_OP_UPLOAD_PART_STREAM)
+            && (try r2_read_str(mut r)) == .Ok(name) && (try r2_read_str(mut r)) == .Ok(id)
+            && r.u16_le() == .Some(number) && r.u32_le() == .Some(stream) && r.is_empty()
+    }
+}
+
 test "WKR1 materializes a binary object only once" {
     let frame = std.bytes.Bytes.new()
     frame.push_str("WKR1")

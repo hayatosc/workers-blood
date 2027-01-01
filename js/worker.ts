@@ -753,7 +753,7 @@ function createImports(
           const reqBytes = readBytes(exports, reqPtr, reqLen).slice()
           const bucket = getR2Bucket(env, nsName)
           if (!bucket) return -2
-          const out = await runR2(bucket, reqBytes)
+          const out = await runR2(bucket, reqBytes, invocation.streams)
           return sendResult(outPtr, outLen, out)
         },
       ),

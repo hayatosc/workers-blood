@@ -3180,6 +3180,7 @@ var R2_OP_CREATE_MULTIPART = 6;
 var R2_OP_UPLOAD_PART = 7;
 var R2_OP_COMPLETE_MULTIPART = 8;
 var R2_OP_ABORT_MULTIPART = 9;
+var R2_OP_UPLOAD_PART_STREAM = 10;
 var R2_COND_NONE = 0;
 var R2_COND_ETAG_MATCHES = 1;
 var R2_COND_ETAG_DOES_NOT_MATCH = 2;
@@ -3303,13 +3304,17 @@ function readR2Request(r) {
     case R2_OP_CREATE_MULTIPART:
       return { op, key: objectKey(r.readStr()), contentType: r.readOptStr() };
     case R2_OP_UPLOAD_PART:
-      return {
-        op,
-        key: objectKey(r.readStr()),
-        uploadId: r.readUploadId(),
-        partNumber: r.readPartNumber(),
-        body: r.readBytes()
-      };
+    case R2_OP_UPLOAD_PART_STREAM: {
+      const key = objectKey(r.readStr());
+      const uploadId = r.readUploadId();
+      const partNumber = r.readPartNumber();
+      if (op === R2_OP_UPLOAD_PART)
+        return { op, key, uploadId, partNumber, body: r.readBytes() };
+      const stream = r.readU32();
+      if (!stream)
+        throw new Error("Missing WKR1 upload stream");
+      return { op, key, uploadId, partNumber, stream };
+    }
     case R2_OP_COMPLETE_MULTIPART: {
       const key = objectKey(r.readStr());
       const uploadId = r.readUploadId();
@@ -3356,7 +3361,7 @@ async function listKeys(list, prefix) {
   await readPage();
   return keys;
 }
-async function runR2(bucket, reqBytes) {
+async function runR2(bucket, reqBytes, streams) {
   let req;
   try {
     req = decodeR2Request(reqBytes);
@@ -3434,16 +3439,25 @@ async function runR2(bucket, reqBytes) {
         w.writeStr(upload.uploadId);
         return w.finish();
       }
-      case R2_OP_UPLOAD_PART: {
-        if (!bucket.resumeMultipartUpload) {
-          return encodeR2Error(R2_RES_ERR_HOST, "bucket.resumeMultipartUpload unavailable");
+      case R2_OP_UPLOAD_PART:
+      case R2_OP_UPLOAD_PART_STREAM: {
+        const value = req.op === R2_OP_UPLOAD_PART ? req.body : streams?.take(req.stream);
+        if (!value)
+          throw new Error("Missing R2 upload stream");
+        try {
+          if (!bucket.resumeMultipartUpload)
+            throw new Error("bucket.resumeMultipartUpload unavailable");
+          const upload = bucket.resumeMultipartUpload(req.key, req.uploadId);
+          const part = await upload.uploadPart(req.partNumber, value);
+          const w = responseHeader(R2_RES_OK_PART);
+          w.writeU16(part.partNumber);
+          w.writeStr(part.etag);
+          return w.finish();
+        } catch (error) {
+          if (value instanceof ReadableStream)
+            await cancelUnused(value);
+          throw error;
         }
-        const upload = bucket.resumeMultipartUpload(req.key, req.uploadId);
-        const part = await upload.uploadPart(req.partNumber, req.body);
-        const w = responseHeader(R2_RES_OK_PART);
-        w.writeU16(part.partNumber);
-        w.writeStr(part.etag);
-        return w.finish();
       }
       case R2_OP_COMPLETE_MULTIPART: {
         if (!bucket.resumeMultipartUpload) {
@@ -4844,7 +4858,7 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
         const bucket = getR2Bucket(env, nsName);
         if (!bucket)
           return -2;
-        const out = await runR2(bucket, reqBytes);
+        const out = await runR2(bucket, reqBytes, invocation.streams);
         return sendResult(outPtr, outLen, out);
       })
     }

@@ -12,6 +12,15 @@ fn r2_request(req: workers.Request) -> workers.Response needs { workers.host.Hos
         return workers.Response.no_content()
     }
     let bucket = workers.host.R2Bucket.open("BUCKET")?
+    if req.method == .Put {
+        let source = workers.R2Key.parse(req.header("x-copy-source") ?? "")?
+        let .Some(object) = bucket.get(source)? else { return workers.Response.not_found("source not found") }
+        let upload = workers.r2_begin_multipart("BUCKET", key, .None)?
+        let (upload, first) = workers.R2Multipart.upload_part_stream(move upload, 1u16, object.body)?
+        let (upload, last) = workers.R2Multipart.upload_part(move upload, 2u16, req.body)?
+        let head = workers.R2Multipart.complete(move upload, [first, last])?
+        return workers.Response.ok_text("${head.size}")
+    }
     let options = workers.host.R2GetOptions {}
     if req.header("range") is .Some(range) {
         options.range = .Some(workers.host.R2Range.from_header(range))

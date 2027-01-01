@@ -18,6 +18,7 @@ import {
   R2_OP_LIST,
   R2_OP_PUT,
   R2_OP_UPLOAD_PART,
+  R2_OP_UPLOAD_PART_STREAM,
   R2_RES_ERR_HOST,
   R2_RES_ERR_PRECONDITION_FAILED,
   R2_RES_ERR_UPLOAD_NOT_FOUND,
@@ -28,10 +29,22 @@ import {
   R2_RES_OK_OBJECT,
   R2_RES_OK_PART,
   R2_RES_OK_UPLOAD_ID,
+  type R2MultipartUploadLike,
   decodeR2Request,
   runR2,
   runR2Call,
 } from './r2.ts'
+
+function streamPartFrame(stream: number, part = 2) {
+  const frame = new WireWriter()
+  frame.writeU32(R2_ABI_MAGIC)
+  frame.writeU8(R2_OP_UPLOAD_PART_STREAM)
+  frame.writeStr('茶')
+  frame.writeStr('upload')
+  frame.writeU16(part)
+  frame.writeU32(stream)
+  return frame.finish()
+}
 
 function completionFrame(parts: number[], etag = 'tag'): Uint8Array {
   const w = new WireWriter()
@@ -74,6 +87,7 @@ describe('WKR1 R2 wire protocol', () => {
     expect(R2_OP_LIST).toBe(parseDec('R2_OP_LIST'))
     expect(R2_OP_CREATE_MULTIPART).toBe(parseDec('R2_OP_CREATE_MULTIPART'))
     expect(R2_OP_UPLOAD_PART).toBe(parseDec('R2_OP_UPLOAD_PART'))
+    expect(R2_OP_UPLOAD_PART_STREAM).toBe(parseDec('R2_OP_UPLOAD_PART_STREAM'))
     expect(R2_OP_COMPLETE_MULTIPART).toBe(parseDec('R2_OP_COMPLETE_MULTIPART'))
     expect(R2_OP_ABORT_MULTIPART).toBe(parseDec('R2_OP_ABORT_MULTIPART'))
     expect(R2_COND_NONE).toBe(parseDec('R2_COND_NONE'))
@@ -193,6 +207,62 @@ describe('WKR1 R2 wire protocol', () => {
     w.writeStr('item')
     const head = (key: string) => Promise.resolve({ key, size, etag: 'tag' })
     expect((await runR2({ head }, w.finish()))[4]).toBe(R2_RES_ERR_HOST)
+  })
+
+  it('transfers a part stream exactly once without reading or replacing it', async () => {
+    const { streams } = new Invocation({})
+    const source = new ReadableStream<Uint8Array>({ start: (controller) => controller.close() })
+    const { id } = streams.add(source)
+    const frame = streamPartFrame(id)
+    const uploadPart = vi
+      .fn<R2MultipartUploadLike['uploadPart']>()
+      .mockResolvedValue({ partNumber: 2, etag: 'tag' })
+    const resumeMultipartUpload = vi.fn<(key: string, uploadId: string) => R2MultipartUploadLike>(
+      () => ({
+        uploadId: 'upload',
+        uploadPart,
+        complete: vi.fn<() => never>(),
+        abort: vi.fn<() => never>(),
+      }),
+    )
+    expect((await runR2({ resumeMultipartUpload }, frame, streams))[4]).toBe(R2_RES_OK_PART)
+    expect((await runR2({ resumeMultipartUpload }, frame, streams))[4]).toBe(R2_RES_ERR_HOST)
+    expect(resumeMultipartUpload).toHaveBeenCalledExactlyOnceWith('茶', 'upload')
+    expect(uploadPart).toHaveBeenCalledExactlyOnceWith(2, source)
+    expect(uploadPart.mock.calls[0][1]).toBe(source)
+  })
+
+  it('validates the whole part frame before transfer and cancels rejected uploads', async () => {
+    const { streams } = new Invocation({})
+    const cancel = vi.fn<() => void>()
+    const { id } = streams.add(new ReadableStream<Uint8Array>({ cancel }))
+    const uploadPart = vi
+      .fn<R2MultipartUploadLike['uploadPart']>()
+      .mockRejectedValue(new Error('busy'))
+    const upload = {
+      uploadId: 'upload',
+      uploadPart,
+      complete: vi.fn<() => never>(),
+      abort: vi.fn<() => never>(),
+    }
+    const resumeMultipartUpload = vi.fn<() => R2MultipartUploadLike>(() => upload)
+    const frame = streamPartFrame(id)
+    await Promise.all(
+      [
+        streamPartFrame(0),
+        streamPartFrame(id, 0),
+        frame.slice(0, -1),
+        Uint8Array.of(...frame, 0),
+      ].map(async (bad) =>
+        expect((await runR2({ resumeMultipartUpload }, bad, streams))[4]).toBe(R2_RES_ERR_HOST),
+      ),
+    )
+    expect(resumeMultipartUpload).not.toHaveBeenCalled()
+    expect(cancel).not.toHaveBeenCalled()
+    expect((await runR2({ resumeMultipartUpload }, frame, streams))[4]).toBe(R2_RES_ERR_HOST)
+    expect(uploadPart).toHaveBeenCalledOnce()
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(() => streams.take(id)).toThrow('Unknown stream')
   })
 
   it('never narrows an oversized upload part number to the requested number', async () => {

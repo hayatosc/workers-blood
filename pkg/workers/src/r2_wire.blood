@@ -12,6 +12,7 @@ pub const R2_OP_CREATE_MULTIPART: u8 = 6u8
 pub const R2_OP_UPLOAD_PART: u8 = 7u8
 pub const R2_OP_COMPLETE_MULTIPART: u8 = 8u8
 pub const R2_OP_ABORT_MULTIPART: u8 = 9u8
+pub const R2_OP_UPLOAD_PART_STREAM: u8 = 10u8
 
 pub const R2_COND_NONE: u8 = 0u8
 pub const R2_COND_ETAG_MATCHES: u8 = 1u8
@@ -144,12 +145,24 @@ pub fn encode_r2_create_multipart(key: R2Key, content_type: Option<str>) -> Vec<
     std.bytes.Bytes.into_vec(move buf)
 }
 
-pub fn encode_r2_upload_part(key: R2Key, upload_id: str, part_number: u16, body: [u8]) -> Vec<u8> {
-    let buf = r2_start_req(R2_OP_UPLOAD_PART)
+fn r2_part_header(op: u8, key: R2Key, upload_id: str, part_number: u16) -> std.bytes.Bytes {
+    let buf = r2_start_req(op)
     write_str(mut buf, key.raw)
     write_str(mut buf, upload_id)
     buf.push_u16_le(part_number)
+    buf
+}
+
+pub fn encode_r2_upload_part(key: R2Key, upload_id: str, part_number: u16, body: [u8]) -> Vec<u8> {
+    let buf = r2_part_header(R2_OP_UPLOAD_PART, key, upload_id, part_number)
     write_bytes(mut buf, body)
+    std.bytes.Bytes.into_vec(move buf)
+}
+
+pub fn encode_r2_upload_part_stream(key: R2Key, upload_id: str, part_number: u16, stream: u32) -> Vec<u8>
+    ensures { frame => frame.len() == 19u64 + key.raw.len() + upload_id.len() } {
+    let buf = r2_part_header(R2_OP_UPLOAD_PART_STREAM, key, upload_id, part_number)
+    buf.push_u32_le(stream)
     std.bytes.Bytes.into_vec(move buf)
 }
 

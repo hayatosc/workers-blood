@@ -1,5 +1,12 @@
 import { WireReader, WireWriter } from './abi.ts'
-import { binding, cancelUnused, isRecord, json, type Invocation } from './invocation.ts'
+import {
+  binding,
+  cancelUnused,
+  isRecord,
+  json,
+  type Invocation,
+  type Streams,
+} from './invocation.ts'
 
 // Binary R2 wire protocol and Cloudflare R2 binding adapter matching `pkg/workers/src/r2_wire.blood`.
 //
@@ -18,6 +25,7 @@ export const R2_OP_CREATE_MULTIPART = 6
 export const R2_OP_UPLOAD_PART = 7
 export const R2_OP_COMPLETE_MULTIPART = 8
 export const R2_OP_ABORT_MULTIPART = 9
+export const R2_OP_UPLOAD_PART_STREAM = 10
 
 export const R2_COND_NONE = 0
 export const R2_COND_ETAG_MATCHES = 1
@@ -52,7 +60,10 @@ export interface R2ObjectLike extends R2HeadLike {
 
 export interface R2MultipartUploadLike {
   uploadId: string
-  uploadPart(partNumber: number, value: Uint8Array): Promise<{ partNumber: number; etag: string }>
+  uploadPart(
+    partNumber: number,
+    value: Uint8Array | ReadableStream<Uint8Array>,
+  ): Promise<{ partNumber: number; etag: string }>
   complete(uploadedParts: Array<{ partNumber: number; etag: string }>): Promise<R2HeadLike>
   abort(): Promise<void>
 }
@@ -97,6 +108,13 @@ export type R2Request =
       uploadId: string
       partNumber: number
       body: Uint8Array
+    }
+  | {
+      op: typeof R2_OP_UPLOAD_PART_STREAM
+      key: string
+      uploadId: string
+      partNumber: number
+      stream: number
     }
   | {
       op: typeof R2_OP_COMPLETE_MULTIPART
@@ -230,13 +248,15 @@ function readR2Request(r: R2Reader): R2Request {
     case R2_OP_CREATE_MULTIPART:
       return { op, key: objectKey(r.readStr()), contentType: r.readOptStr() }
     case R2_OP_UPLOAD_PART:
-      return {
-        op,
-        key: objectKey(r.readStr()),
-        uploadId: r.readUploadId(),
-        partNumber: r.readPartNumber(),
-        body: r.readBytes(),
-      }
+    case R2_OP_UPLOAD_PART_STREAM: {
+      const key = objectKey(r.readStr())
+      const uploadId = r.readUploadId()
+      const partNumber = r.readPartNumber()
+      if (op === R2_OP_UPLOAD_PART) return { op, key, uploadId, partNumber, body: r.readBytes() }
+      const stream = r.readU32()
+      if (!stream) throw new Error('Missing WKR1 upload stream')
+      return { op, key, uploadId, partNumber, stream }
+    }
     case R2_OP_COMPLETE_MULTIPART: {
       const key = objectKey(r.readStr())
       const uploadId = r.readUploadId()
@@ -284,7 +304,11 @@ async function listKeys(
   return keys
 }
 
-export async function runR2(bucket: R2BucketLike, reqBytes: Uint8Array): Promise<Uint8Array> {
+export async function runR2(
+  bucket: R2BucketLike,
+  reqBytes: Uint8Array,
+  streams?: Streams,
+): Promise<Uint8Array> {
   let req: R2Request
   try {
     req = decodeR2Request(reqBytes)
@@ -360,16 +384,23 @@ export async function runR2(bucket: R2BucketLike, reqBytes: Uint8Array): Promise
         w.writeStr(upload.uploadId)
         return w.finish()
       }
-      case R2_OP_UPLOAD_PART: {
-        if (!bucket.resumeMultipartUpload) {
-          return encodeR2Error(R2_RES_ERR_HOST, 'bucket.resumeMultipartUpload unavailable')
+      case R2_OP_UPLOAD_PART:
+      case R2_OP_UPLOAD_PART_STREAM: {
+        const value = req.op === R2_OP_UPLOAD_PART ? req.body : streams?.take(req.stream)
+        if (!value) throw new Error('Missing R2 upload stream')
+        try {
+          if (!bucket.resumeMultipartUpload)
+            throw new Error('bucket.resumeMultipartUpload unavailable')
+          const upload = bucket.resumeMultipartUpload(req.key, req.uploadId)
+          const part = await upload.uploadPart(req.partNumber, value)
+          const w = responseHeader(R2_RES_OK_PART)
+          w.writeU16(part.partNumber)
+          w.writeStr(part.etag)
+          return w.finish()
+        } catch (error) {
+          if (value instanceof ReadableStream) await cancelUnused(value)
+          throw error
         }
-        const upload = bucket.resumeMultipartUpload(req.key, req.uploadId)
-        const part = await upload.uploadPart(req.partNumber, req.body)
-        const w = responseHeader(R2_RES_OK_PART)
-        w.writeU16(part.partNumber)
-        w.writeStr(part.etag)
-        return w.finish()
       }
       case R2_OP_COMPLETE_MULTIPART: {
         if (!bucket.resumeMultipartUpload) {

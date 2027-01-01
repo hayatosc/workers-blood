@@ -132,7 +132,16 @@ pub fn R2Multipart.upload_part(move upload: R2Multipart, part_number: u16, body:
         validate_part_number(part_number)?
         R2.upload_part(upload.binding, upload.key, upload.upload_id, part_number, body)?
     }
-    match res {
+    r2_finish_part(move upload, move res)?
+}
+
+pub fn R2Multipart.upload_part_stream(move upload: R2Multipart, part_number: u16, body: workers.host.BodyStream) -> (R2Multipart, R2UploadedPart) needs { R2, workers.host.Host } fails { R2Error } {
+    let res = try workers.host.r2_upload_part_stream(upload.binding, upload.key, upload.upload_id, part_number, body)
+    r2_finish_part(move upload, move res)?
+}
+
+fn r2_finish_part(move upload: R2Multipart, move res: Result<R2UploadedPart, R2Error>) -> (R2Multipart, R2UploadedPart) needs { R2 } fails { R2Error } {
+    match move res {
         .Ok(part) => (upload, part),
         .Err(err) => {
             R2Multipart.abort(move upload) catch { _ => fail err }
