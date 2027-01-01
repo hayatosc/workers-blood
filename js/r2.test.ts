@@ -290,6 +290,7 @@ describe('R2Bucket host calls', () => {
       cache_expiry_ms: 1800000000123,
     },
     custom_metadata: customMetadata,
+    checksums: {},
   }
 
   function fixture() {
@@ -342,6 +343,82 @@ describe('R2Bucket host calls', () => {
     bucket.get.mockResolvedValue(null)
     expect(await call('r2.head')).toEqual(json(null))
     expect(await call('r2.get')).toEqual(json(null))
+  })
+
+  it.each([
+    ['md5', 32],
+    ['sha1', 40],
+    ['sha256', 64],
+    ['sha384', 96],
+    ['sha512', 128],
+  ] as const)('passes one %s digest through each buffered upload', async (algorithm, length) => {
+    const { bucket, call } = fixture()
+    const body = Uint8Array.of(0, 255)
+    const hex = '0aBc'.repeat(length / 4)
+    const checksums = { [algorithm]: hex.toLowerCase() }
+    const stored = { ...object, checksums: { toJSON: () => checksums } }
+    bucket.put.mockResolvedValue(stored)
+    const options = { http_metadata: {}, checksum: { algorithm, hex } }
+    expect(await call('r2.put', options, body)).toEqual(json({ ...metadata, checksums }))
+    expect(bucket.put).toHaveBeenCalledExactlyOnceWith(object.key, body, {
+      customMetadata: {},
+      [algorithm]: hex,
+    })
+    await Promise.all(
+      [hex.slice(1), hex + '0', 'z' + hex.slice(1), '雪' + hex.slice(1)].map((bad) =>
+        expect(
+          call('r2.put', { ...options, checksum: { algorithm, hex: bad } }, body),
+        ).rejects.toThrow('Invalid R2 checksum'),
+      ),
+    )
+    expect(bucket.put).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    { md5: '' },
+    { checksum: false },
+    { checksum: { algorithm: '__proto__', hex: '' } },
+    { checksum: { algorithm: 'sha256', hex: 1 } },
+    { checksum: { algorithm: 'sha256', hex: 'F'.repeat(64) }, md5: '0'.repeat(32) },
+  ])('rejects %o before a streamed upload and cancels the input once', async (fields) => {
+    const { bucket, ctx } = fixture()
+    const cancel = vi.fn<() => void>()
+    const { id: stream } = ctx.streams.add(new ReadableStream<Uint8Array>({ cancel }))
+    const args = {
+      binding: 'BUCKET',
+      key: object.key,
+      stream,
+      options: { http_metadata: {}, ...fields },
+    }
+    await expect(runR2Call('r2.putStream', args, new Uint8Array(), ctx)).rejects.toThrow(
+      'Invalid R2 checksum',
+    )
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(() => ctx.streams.take(stream)).toThrow('Unknown stream')
+    expect(bucket.put).not.toHaveBeenCalled()
+  })
+
+  it('preserves multiple stored checksums including short historical digests', async () => {
+    const { bucket, call } = fixture()
+    const checksums = { md5: '01'.repeat(8), sha256: 'ab'.repeat(32) }
+    const stored = { ...object, checksums: { toJSON: () => checksums } }
+    bucket.head.mockResolvedValue(stored)
+    expect(await call('r2.head')).toEqual(json({ ...metadata, checksums }))
+  })
+
+  it.each([
+    null,
+    {},
+    { toJSON: () => null },
+    { toJSON: () => ({ md5: 'zzz' }) },
+    { toJSON: () => ({ sha1: 'f' }) },
+  ])('releases an R2 body with malformed stored checksums %#', async (checksums) => {
+    const { bucket, call } = fixture()
+    const cancel = vi.fn<() => void>()
+    const result = { ...object, checksums, body: new ReadableStream<Uint8Array>({ cancel }) }
+    bucket.get.mockResolvedValue(result)
+    await expect(call('r2.get')).rejects.toThrow('Invalid R2 checksums')
+    expect(cancel).toHaveBeenCalledOnce()
   })
 
   it('submits metadata and conditions in one write and preserves failures', async () => {
@@ -650,7 +727,7 @@ describe('R2Bucket host calls', () => {
     ).rejects.toThrow('Invalid R2 custom metadata')
     expect(bucket.put).not.toHaveBeenCalled()
     bucket.put.mockRejectedValue(new Error('digest mismatch'))
-    await expect(call('r2.put', { http_metadata: {}, md5: 'wrong' })).rejects.toThrow(
+    await expect(call('r2.put', { http_metadata: {}, md5: '0'.repeat(32) })).rejects.toThrow(
       'digest mismatch',
     )
   })

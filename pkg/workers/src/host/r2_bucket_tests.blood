@@ -45,6 +45,31 @@ test "R2Bucket.put encodes HTTP and custom metadata with the digest" {
     assert decoded.custom_metadata.lookup("author") == .Some("Ada")
 }
 
+test "R2 checksums preserve the algorithm names and independent stored fields" {
+    let algorithms: Vec<(R2ChecksumAlgorithm, str, u64)> = [
+        (.Md5, "md5", 32u64), (.Sha1, "sha1", 40u64), (.Sha256, "sha256", 64u64),
+        (.Sha384, "sha384", 96u64), (.Sha512, "sha512", 128u64),
+    ]
+    let key = workers.R2Key.parse("k")?
+    let bucket = R2Bucket { binding: "BUCKET" }
+    for (algorithm, name, length) in algorithms {
+        let hex = std.text.repeat("Af", length / 2u64)
+        let options = R2BucketPutOptions { checksum: .Some(R2Checksum { algorithm, hex }) }
+        let args = bucket.put_args(key, options)?
+        let encoded = std.json.encode(args)
+        assert encoded.contains("\"algorithm\":\"$name\"")
+        assert std.json.decode<R2PutArgs>(encoded)?.options == options
+        let mixed = options.clone()
+        mixed.md5 = .Some(std.text.repeat("0", 32))
+        assert (try bucket.put_args(key, mixed)) is .Err(.Failed)
+    }
+    let checksums = std.json.decode<R2Checksums>(r#"{"md5":"abcd","sha256":"0123"}"#)?
+    assert checksums.md5 == .Some("abcd")
+    assert checksums.sha256 == .Some("0123")
+    assert checksums.sha1.is_none() && checksums.sha384.is_none() && checksums.sha512.is_none()
+    assert std.json.encode(R2Checksums {}) == "{}"
+}
+
 test "conditional R2 writes carry metadata and exact timestamps together" (seed: u64) {
     verify.property(seed: seed ^ 605u64, trials: 100) { mut t =>
         let metadata = draw_r2_metadata(mut t)
@@ -58,7 +83,7 @@ test "conditional R2 writes carry metadata and exact timestamps together" (seed:
         }
         let .Ok(key) = (try workers.R2Key.parse(metadata.key)) else { return false }
         let bucket = R2Bucket { binding: "BUCKET" }
-        let args = bucket.put_args(key, options)
+        let .Ok(args) = (try bucket.put_args(key, options)) else { return false }
         if args.stream.is_some() || args.only_if.is_some() { return false }
         let stream: Option<u32> = if t.bool() { .Some(t.uint_span(1, 4_294_967_295).to_u32()) } else { .None }
         args.stream = stream

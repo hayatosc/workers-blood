@@ -10,12 +10,68 @@ pub struct R2HttpMetadata {
     pub cache_expiry_ms: Option<i64> = .None
 }
 
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub enum R2ChecksumAlgorithm {
+    Md5,
+    Sha1,
+    Sha256,
+    Sha384,
+    Sha512,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct R2Checksum {
+    pub algorithm: R2ChecksumAlgorithm
+    pub hex: str
+}
+
+@budget(max_heap_allocs: 0)
+pub fn R2ChecksumAlgorithm.accepts(algorithm: R2ChecksumAlgorithm, hex: str) -> bool {
+    let length: u64 = match algorithm {
+        .Md5 => 32,
+        .Sha1 => 40,
+        .Sha256 => 64,
+        .Sha384 => 96,
+        .Sha512 => 128,
+    }
+    if hex.len() != length { return false }
+    for i in 0..length {
+        if !std.text.is_ascii_hexdigit(hex.byte(i)) { return false }
+    }
+    true
+}
+
+@derive(Eq, std.Json)
+pub struct R2Checksums {
+    @std.Json(omit_empty)
+    pub md5: Option<str> = .None
+    @std.Json(omit_empty)
+    pub sha1: Option<str> = .None
+    @std.Json(omit_empty)
+    pub sha256: Option<str> = .None
+    @std.Json(omit_empty)
+    pub sha384: Option<str> = .None
+    @std.Json(omit_empty)
+    pub sha512: Option<str> = .None
+}
+
 @derive(std.Json, Eq)
 pub struct R2BucketPutOptions {
     pub http_metadata: R2HttpMetadata = R2HttpMetadata {}
     pub custom_metadata: Map<str, str> = Map.new<str, str>()
-    /// Hexadecimal digest checked by R2 before committing the upload.
     pub md5: Option<str> = .None
+    @std.Json(omit_empty)
+    pub checksum: Option<R2Checksum> = .None
+}
+
+@budget(max_heap_allocs: 0)
+fn R2BucketPutOptions.valid_checksum(options: R2BucketPutOptions) -> bool {
+    if options.checksum is .Some(digest) {
+        return options.md5.is_none() && digest.algorithm.accepts(digest.hex)
+    }
+    if options.md5 is .Some(hex) { return R2ChecksumAlgorithm.Md5.accepts(hex) }
+    true
 }
 
 /// Bodyless result of put, head and list. Dates are Unix milliseconds.
@@ -29,6 +85,7 @@ pub struct R2Metadata {
     pub uploaded_ms: i64
     pub http_metadata: R2HttpMetadata
     pub custom_metadata: Map<str, str>
+    pub checksums: R2Checksums = R2Checksums {}
 }
 
 fn r2_expires(ms: i64) -> str {
@@ -132,30 +189,38 @@ pub fn R2Bucket.get(bucket: R2Bucket, key: workers.R2Key) -> Option<R2ObjectBody
     result
 }
 
-fn R2Bucket.put_args(bucket: R2Bucket, key: workers.R2Key, options: R2BucketPutOptions) -> R2PutArgs {
+fn R2Bucket.put_args(bucket: R2Bucket, key: workers.R2Key, options: R2BucketPutOptions) -> R2PutArgs fails { CallError } {
+    if !options.valid_checksum() { fail .Failed }
     R2PutArgs { binding: bucket.binding.clone(), key: key.as_str(), options: options.clone() }
 }
 
 pub fn R2Bucket.put(bucket: R2Bucket, key: workers.R2Key, body: Vec<u8>, options: R2BucketPutOptions = R2BucketPutOptions {}) -> R2Metadata needs { Host } fails { CallError } {
-    call_json<R2Metadata>("r2.put", std.json.encode(bucket.put_args(key, options)), body)?
+    call_json<R2Metadata>("r2.put", std.json.encode(bucket.put_args(key, options)?), body)?
 }
 
 pub fn R2Bucket.put_if(bucket: R2Bucket, key: workers.R2Key, body: Vec<u8>, condition: R2Conditional, options: R2BucketPutOptions = R2BucketPutOptions {}) -> Option<R2Metadata> needs { Host } fails { CallError } {
-    let args = bucket.put_args(key, options)
+    let args = bucket.put_args(key, options)?
     args.only_if = .Some(condition.clone())
     call_json<Option<R2Metadata>>("r2.putIf", std.json.encode(args), body)?
 }
 
-pub fn R2Bucket.put_stream(bucket: R2Bucket, key: workers.R2Key, body: BodyStream, options: R2BucketPutOptions = R2BucketPutOptions {}) -> R2Metadata needs { Host } fails { CallError } {
-    let args = bucket.put_args(key, options)
+fn R2Bucket.stream_args(bucket: R2Bucket, key: workers.R2Key, body: BodyStream, options: R2BucketPutOptions) -> R2PutArgs needs { Host } fails { CallError } {
+    let args = bucket.put_args(key, options) catch { err => {
+        body.cancel() catch { _ => fail err }
+        fail err
+    } }
     args.stream = .Some(body.id)
+    args
+}
+
+pub fn R2Bucket.put_stream(bucket: R2Bucket, key: workers.R2Key, body: BodyStream, options: R2BucketPutOptions = R2BucketPutOptions {}) -> R2Metadata needs { Host } fails { CallError } {
+    let args = bucket.stream_args(key, body, options)?
     call_json<R2Metadata>("r2.putStream", std.json.encode(args), [])?
 }
 
 pub fn R2Bucket.put_stream_if(bucket: R2Bucket, key: workers.R2Key, body: BodyStream, condition: R2Conditional, options: R2BucketPutOptions = R2BucketPutOptions {}) -> Option<R2Metadata> needs { Host } fails { CallError } {
-    let args = bucket.put_args(key, options)
+    let args = bucket.stream_args(key, body, options)?
     args.only_if = .Some(condition.clone())
-    args.stream = .Some(body.id)
     call_json<Option<R2Metadata>>("r2.putStreamIf", std.json.encode(args), [])?
 }
 

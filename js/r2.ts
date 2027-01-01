@@ -439,6 +439,53 @@ function milliseconds(value: unknown) {
   return value.getTime()
 }
 
+const checksumLengths: Readonly<Record<string, number>> = {
+  md5: 32,
+  sha1: 40,
+  sha256: 64,
+  sha384: 96,
+  sha512: 128,
+}
+
+function checksumOption(options: Record<string, unknown>) {
+  const { checksum, md5 } = options
+  const legacy = md5 === undefined || md5 === null ? undefined : { algorithm: 'md5', hex: md5 }
+  const digest = checksum ?? legacy
+  if (digest === undefined) return {}
+  if (!isRecord(digest) || (legacy && checksum !== undefined && checksum !== null))
+    throw new TypeError('Invalid R2 checksum')
+  const { algorithm, hex } = digest
+  if (
+    typeof algorithm !== 'string' ||
+    !Object.hasOwn(checksumLengths, algorithm) ||
+    typeof hex !== 'string' ||
+    hex.length !== checksumLengths[algorithm] ||
+    !/^[0-9a-f]+$/iu.test(hex)
+  )
+    throw new TypeError('Invalid R2 checksum')
+  return { [algorithm]: hex }
+}
+
+function hasChecksumJson(value: unknown): value is { toJSON(): unknown } {
+  return isRecord(value) && typeof value.toJSON === 'function'
+}
+
+function storedChecksums(value: unknown) {
+  if (value === undefined) return {}
+  if (!hasChecksumJson(value)) throw new TypeError('Invalid R2 checksums')
+  const fields = value.toJSON()
+  if (!isRecord(fields) || Array.isArray(fields)) throw new TypeError('Invalid R2 checksums')
+  const checksums: Record<string, string> = {}
+  for (const name of Object.keys(checksumLengths)) {
+    const hex = fields[name]
+    if (hex === undefined) continue
+    if (typeof hex !== 'string' || hex.length % 2 || !/^[0-9a-f]+$/iu.test(hex))
+      throw new TypeError('Invalid R2 checksums')
+    checksums[name] = hex
+  }
+  return checksums
+}
+
 function objectMetadata(value: unknown) {
   if (
     !isRecord(value) ||
@@ -473,6 +520,7 @@ function objectMetadata(value: unknown) {
           : milliseconds(http.cacheExpiry),
     },
     custom_metadata: customMetadata(value.customMetadata),
+    checksums: storedChecksums(value.checksums),
   }
 }
 
@@ -558,11 +606,10 @@ function putOptions(options: unknown) {
   if (expiry !== null && expiry !== undefined) {
     httpMetadata.cacheExpiry = r2Date(expiry)
   }
-  const md5 = optionalString(options.md5)
   return {
     ...(Object.keys(httpMetadata).length && { httpMetadata }),
     customMetadata: customMetadata(options.custom_metadata),
-    ...(md5 && { md5 }),
+    ...checksumOption(options),
   }
 }
 
