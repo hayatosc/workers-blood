@@ -3757,6 +3757,8 @@ async function runQueueCall(op, args, body, ctx) {
   }
   const value = message.body;
   switch (op) {
+    case "queue.body":
+      return encodeMessageBody(value);
     case "queue.stringBody":
       if (typeof value !== "string")
         throw new Error("queue body is not a string");

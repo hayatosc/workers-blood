@@ -423,6 +423,35 @@ describe('runQueueCall', () => {
     expect(idRead).toHaveBeenCalledTimes(ids.length)
   })
 
+  it('projects a deferred body exactly as WKQ1 does for an inline delivery', async () => {
+    const bodies = [
+      '\ufeff茶\0',
+      '',
+      'null',
+      null,
+      false,
+      0,
+      undefined,
+      new Uint8Array([0, 255]).buffer,
+      new Uint8ClampedArray([1, 254, 123, 4]).subarray(1, 3),
+      { task: 'publish', count: 42 },
+      [1, null, 'test'],
+    ]
+    const messages = bodies.map((body, index) => ({
+      id: String(index),
+      body,
+      ack: vi.fn<() => void>(),
+      retry: vi.fn<() => void>(),
+    }))
+    const ctx = new Invocation({})
+    ctx.queue = deliveryFor({ messages })
+    const inline = decodeQueueBatchForTest(encodeQueueBatch({ messages }))
+    const payloads = await Promise.all(
+      messages.map(({ id }) => runQueueCall('queue.body', { id }, empty, ctx)),
+    )
+    expect(payloads).toEqual(inline.messages.map(({ body }) => body))
+  })
+
   it('checks original types, not the WKQ1 projection, and preserves byte view offsets', async () => {
     const ctx = new Invocation({})
     const bodies = [
@@ -465,6 +494,7 @@ describe('runQueueCall', () => {
     expect(() => encodeQueueBatch(delivery.batch)).toThrow(TypeError)
     const decoded = decodeQueueBatchForTest(bytes)
     expect(decoded.messages[0]).toEqual({ id: 'cycle', attempts: 4, timestampMs: 0, body: empty })
+    await expect(runQueueCall('queue.body', { id: 'cycle' }, empty, ctx)).rejects.toThrow(TypeError)
     const ref = await runQueueCall('queue.v8Body', { id: 'cycle' }, empty, ctx)
     expect(ref).toEqual(json({ id: 1 }))
     expect(ctx.value(1)).toBe(body)

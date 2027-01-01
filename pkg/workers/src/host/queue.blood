@@ -233,6 +233,10 @@ struct QueueBodyArgs {
     id: str
 }
 
+pub fn queue_body(id: str) -> Vec<u8> needs { Host } fails { CallError } {
+    call("queue.body", std.json.encode(QueueBodyArgs { id: id.clone() }), [])?
+}
+
 /// Look up the original delivery by `QueueMessage.id`, not the flattened WKQ1
 /// bytes. The host checks the runtime type before returning strings or bytes.
 pub fn queue_string_body(id: str) -> str needs { Host } fails { CallError } {

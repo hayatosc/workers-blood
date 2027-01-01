@@ -492,9 +492,11 @@ describe('typed queue calls through JSPI', () => {
     )
   })
 
-  it('consumes JSON and byte array bodies via typed lookups and linear dispositions', async () => {
+  it('fetches each deferred payload once and retries only the unsupported delivery', async () => {
     const batch = createMessageBatch('jobs', [
       { id: 'job-json', timestamp: new Date(), attempts: 2, body: { task: 'email' } },
+      { id: 'job-v8', timestamp: new Date(), attempts: 1, body: { count: 10n } },
+      { id: 'job-text', timestamp: new Date(), attempts: 1, body: '準備中' },
       {
         id: 'job-bytes',
         timestamp: new Date(),
@@ -503,10 +505,21 @@ describe('typed queue calls through JSPI', () => {
       },
     ])
     const ctx = createExecutionContext()
-    await worker.queue(batch, env, ctx)
+    const calls = vi.spyOn(queueWire, 'runQueueCall')
+    try {
+      await worker.queue(batch, env, ctx)
+      expect(calls.mock.calls.map(([op]) => op)).toEqual(
+        batch.messages.flatMap(() => ['queue.body', 'queue.dispose']),
+      )
+    } finally {
+      calls.mockRestore()
+    }
     const result = await getQueueResult(batch, ctx)
-    expect(result.explicitAcks).toEqual(['job-json', 'job-bytes'])
+    expect(result.explicitAcks).toEqual(['job-json', 'job-text', 'job-bytes'])
+    expect(result.retryMessages).toEqual([{ msgId: 'job-v8' }])
     expect(await env.KV.get('q:job-json')).toBe('{"task":"email"}')
+    expect(await env.KV.get('q:job-text')).toBe('準備中')
+    expect(await env.KV.get('q:job-v8')).toBeNull()
     expect(await env.KV.get('q:job-bytes')).toBe('a'.repeat(5000))
   })
 

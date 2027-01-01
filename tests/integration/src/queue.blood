@@ -73,20 +73,13 @@ pub fn process_message(move msg: workers.QueueMessage<Vec<u8>>) -> workers.Queue
     disposition
 }
 
-fn typed_body(id: str) -> Vec<u8> needs { workers.host.Host } fails { workers.host.CallError } {
-    if (try workers.host.queue_string_body(id)) is .Ok(text) { return std.bytes.of_str(text) }
-    if (try workers.host.queue_bytes_body(id)) is .Ok(bytes) { return bytes }
-    let job = workers.host.queue_json_body<std.json.Value>(id)?
-    std.bytes.of_str(job.encode())
-}
-
 fn delivery_body(queue: str, id: str) -> Vec<u8> needs { workers.host.Host } fails { workers.host.CallError } {
     if queue == "names" {
         let value = workers.host.queue_v8_body(id)?
         let name = workers.host.JsValue.field<str>(value, "name")?
         return std.bytes.of_str(name)
     }
-    typed_body(id)?
+    workers.host.queue_body(id)?
 }
 
 @derive(std.Json)
