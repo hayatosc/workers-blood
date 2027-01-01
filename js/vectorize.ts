@@ -1,5 +1,5 @@
 import { decodeWireText } from './abi.ts'
-import { binding, isRecord, json, type Invocation } from './invocation.ts'
+import { binding, encodePlainJson, isRecord, json, type Invocation } from './invocation.ts'
 
 type Fields = Record<string, unknown>
 interface Vector {
@@ -106,7 +106,7 @@ function vectorFields(value: Fields) {
     fields.namespace = name(value.namespace, 'namespace')
   const data = value.metadata
   if (data !== null && data !== undefined) {
-    if (!object(data) || json(data).length > 10240) invalid('metadata')
+    if (!object(data) || encodePlainJson(data).length > 10240) invalid('metadata')
     for (const [key, item] of Object.entries(data)) {
       if (
         !validKey(key) ||
@@ -141,7 +141,7 @@ function queryOptions(args: Fields): QueryOptions {
   if (args.namespace !== null && args.namespace !== undefined)
     options.namespace = name(args.namespace, 'namespace')
   if (filter !== null && filter !== undefined) {
-    if (!object(filter) || !Object.keys(filter).length || json(filter).length >= 2048)
+    if (!object(filter) || !Object.keys(filter).length || encodePlainJson(filter).length >= 2048)
       invalid('filter')
     for (const [key, value] of Object.entries(filter)) {
       if (

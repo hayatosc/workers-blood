@@ -1825,7 +1825,7 @@ function vectorFields(value) {
     fields.namespace = name(value.namespace, "namespace");
   const data = value.metadata;
   if (data !== null && data !== undefined) {
-    if (!object(data) || json(data).length > 10240)
+    if (!object(data) || encodePlainJson(data).length > 10240)
       invalid("metadata");
     for (const [key, item] of Object.entries(data)) {
       if (!validKey(key) || !(metadataValue(item) || object(item) && Object.entries(item).every(([k, v]) => validKey(k) && metadataValue(v))))
@@ -1851,7 +1851,7 @@ function queryOptions(args) {
   if (args.namespace !== null && args.namespace !== undefined)
     options.namespace = name(args.namespace, "namespace");
   if (filter !== null && filter !== undefined) {
-    if (!object(filter) || !Object.keys(filter).length || json(filter).length >= 2048)
+    if (!object(filter) || !Object.keys(filter).length || encodePlainJson(filter).length >= 2048)
       invalid("filter");
     for (const [key, value] of Object.entries(filter)) {
       if (Array.from(key).length > 512 || key.includes("|") || !key.split(".").every(validKey) || !condition(value))

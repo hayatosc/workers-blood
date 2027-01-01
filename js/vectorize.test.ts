@@ -144,6 +144,61 @@ describe('runVectorizeCall', () => {
     })
   })
 
+  it('rejects lossy integer metadata and filters before invoking Vectorize', async () => {
+    const { index, run } = setup()
+    const ctx = new Invocation({ INDEX: index })
+    const rounded = new TextEncoder().encode(
+      '[{"id":"a","values":[1],"metadata":{"id":9007199254740993}}]',
+    )
+    await expect(
+      runVectorizeCall('vectorize.upsert', { binding: 'INDEX' }, rounded, ctx),
+    ).rejects.toThrow('Invalid JSON number')
+    await expect(
+      run('insert', [{ ...vector, metadata: { nested: { id: -(2 ** 53) } } }]),
+    ).rejects.toThrow('Invalid JSON number')
+    const filter = { owner: { $in: [1, 2 ** 53] } }
+    await expect(run('query', [0], { ...query, filter })).rejects.toThrow('Invalid JSON number')
+    await expect(run('query_by_id', 'x', { ...query, filter })).rejects.toThrow(
+      'Invalid JSON number',
+    )
+    expect(index.upsert).not.toHaveBeenCalled()
+    expect(index.insert).not.toHaveBeenCalled()
+    expect(index.query).not.toHaveBeenCalled()
+    expect(index.queryById).not.toHaveBeenCalled()
+  })
+
+  it('preserves safe metadata boundaries and finite float32 coordinates outside that integer range', async () => {
+    const { index, run } = setup()
+    const metadata = {
+      first: Number.MIN_SAFE_INTEGER,
+      last: Number.MAX_SAFE_INTEGER,
+      exact: '9007199254740993',
+    }
+    const item = { ...vector, values: [2 ** 90, -(2 ** 90)], metadata }
+    expect(await run('insert', [item])).toEqual({ mutation_id: 'a' })
+    expect(index.insert).toHaveBeenCalledWith([item])
+    index.getByIds.mockResolvedValueOnce([item])
+    expect(await run('get_by_ids', [item.id])).toEqual([item])
+    await run('query', item.values, { ...query, filter: metadata })
+    expect(index.query).toHaveBeenCalledWith(
+      item.values,
+      expect.objectContaining({ filter: metadata }),
+    )
+  })
+
+  it.each([
+    { nested: new Date() },
+    { id: 2 ** 53 },
+    { nested: { id: undefined } },
+    { tags: Array<string>(3) },
+  ])('rejects metadata that JSON would change on reads and matches %#', async (metadata) => {
+    const { index, run } = setup()
+    index.getByIds.mockResolvedValueOnce([{ ...vector, metadata }])
+    index.query.mockResolvedValueOnce({ count: 1, matches: [{ id: 'a', score: 1, metadata }] })
+    await expect(run('get_by_ids', [vector.id])).rejects.toThrow(TypeError)
+    await expect(run('query', [1], query)).rejects.toThrow(TypeError)
+  })
+
   it('rejects invalid batches before invoking the index', async () => {
     const { run, index } = setup()
     const batches = [
