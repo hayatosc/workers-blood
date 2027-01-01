@@ -8,7 +8,7 @@ struct LabelMetadata {
 pub fn download(encoded_key: str) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.KvError } {
     let key = workers.KvKey.from_path(encoded_key)?
     let .Some(entry) = workers.host.kv_get_reader_with_metadata<LabelMetadata>("KV", key)? else {
-        return workers.host.StreamingResponse { head: workers.Response.not_found("key not found"), body: .None }
+        return workers.host.StreamingResponse.buffered(workers.Response.not_found("key not found"))
     }
     let head = workers.Response.bytes(workers.status_ok(), "application/octet-stream", [])
     if entry.metadata is .Some(metadata) {

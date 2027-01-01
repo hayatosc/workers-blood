@@ -153,13 +153,10 @@ fn bucket_request(req: workers.Request) -> workers.Response needs { workers.host
                 .None => workers.Response.not_found("object not found"),
             }
         }
-        let response = bucket.download(key, req)?
-        let .Some(body) = response.body else { return response.head }
-        response.head.body = body.collect(1024u64 * 1024u64) catch {
-            workers.host.BodyTooLarge { .. } => return workers.Response.text(413, "object exceeds preview limit"),
+        return bucket.download(key, req)?.collect(1024u64 * 1024u64) catch {
+            workers.host.BodyTooLarge { .. } => workers.Response.text(413, "object exceeds preview limit"),
             e => fail e,
         }
-        return response.head
     }
     if req.method == .Delete {
         bucket.delete(key)?
@@ -170,7 +167,7 @@ fn bucket_request(req: workers.Request) -> workers.Response needs { workers.host
 
 pub fn download(req: workers.Request, path: str) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError } {
     let key = workers.R2Key.from_path(path) catch { e =>
-        return workers.host.StreamingResponse { head: r2_err_response(e), body: .None }
+        return workers.host.StreamingResponse.buffered(r2_err_response(e))
     }
     let bucket = workers.host.R2Bucket.open("BUCKET")?
     bucket.download(key, req)?

@@ -178,6 +178,21 @@ pub struct StreamingResponse {
     pub body: Option<BodyStream>
 }
 
+@budget(max_heap_allocs: 0)
+pub fn StreamingResponse.buffered(move head: workers.Response) -> StreamingResponse {
+    StreamingResponse { head, body: .None }
+}
+
+pub fn StreamingResponse.collect(move resp: StreamingResponse, limit: u64) -> workers.Response needs { Host } fails { CallError, BodyTooLarge }
+    ensures { response => response.body.len() <= limit } {
+    if resp.body is .Some(stream) {
+        resp.head.body = stream.collect(limit)?
+    } else if resp.head.body.len() > limit {
+        fail BodyTooLarge { size: resp.head.body.len() }
+    }
+    move resp.head
+}
+
 pub fn StreamingResponse.finish(resp: StreamingResponse, move token: ResponseToken) needs { Host } {
     if resp.body is .Some(stream) {
         finish_stream(move token, resp.head, stream)

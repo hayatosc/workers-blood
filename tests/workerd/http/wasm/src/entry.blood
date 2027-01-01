@@ -772,6 +772,13 @@ fn stream(req: workers.Request) -> workers.host.StreamingResponse needs { worker
     let client = workers.host.FetchClient.service("SERVICE", .Follow)?
     if mode == .Some("no-cache") { client.cache = .Some(.NoCache) }
     if mode == .Some("asset") { return client.stream(req, source, .Some(asset_policy()?))? }
+    if req.query_param("preview") is .Some(mode) {
+        let reply = if mode == "buffered" { buffered(client.fetch(req)?) } else { client.stream(req, source)? }
+        return buffered(workers.host.StreamingResponse.collect(move reply, 4u64) catch {
+            workers.host.BodyTooLarge { .. } => workers.Response.text(413, "too large"),
+            e => fail e,
+        })
+    }
     let upstream = client.stream(req, source)?
     if mode == .Some("1") {
         workers.host.cache_put_stream(.None, req, upstream) catch { _ => fail .Failed }
@@ -793,7 +800,7 @@ fn preview_width(req: workers.Request) -> Option<workers.host.ImageDimension> {
 }
 
 fn buffered(move head: workers.Response) -> workers.host.StreamingResponse {
-    workers.host.StreamingResponse { head, body: .None }
+    workers.host.StreamingResponse.buffered(move head)
 }
 
 fn form_response(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError } {

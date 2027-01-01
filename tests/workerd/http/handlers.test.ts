@@ -2553,6 +2553,27 @@ describe('Worker host calls on workerd', () => {
     expect(await response.text()).toBe('payload')
   })
 
+  it.each(['buffered', 'stream'])(
+    'limits a %s response by byte count and keeps the head',
+    async (preview) => {
+      const get = (text: string) =>
+        worker.fetch(new Request(`https://app/stream?preview=${preview}`), {
+          SERVICE: {
+            fetch: () =>
+              new Response(text, { status: 201, statusText: 'Ready', headers: { 'x-id': 'item' } }),
+          },
+        })
+      const response = await get('茶!')
+      expect(response.status).toBe(201)
+      expect(response.statusText).toBe('Ready')
+      expect(response.headers.get('x-id')).toBe('item')
+      expect(await response.text()).toBe('茶!')
+      const failed = await get('茶!!')
+      expect(failed.status).toBe(413)
+      expect(await failed.text()).toBe('too large')
+    },
+  )
+
   it.each(['GET', 'HEAD'])(
     'rejects a buffered %s body before calling the destination',
     async (method) => {

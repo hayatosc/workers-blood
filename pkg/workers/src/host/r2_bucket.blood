@@ -587,10 +587,6 @@ fn R2ReadConditions.evaluate(checks: R2ReadConditions, metadata: R2Metadata) -> 
     .Send
 }
 
-fn r2_buffered(move head: workers.Response) -> StreamingResponse {
-    StreamingResponse { head, body: .None }
-}
-
 fn r2_object_headers(metadata: R2Metadata) -> workers.Headers fails { CallError } {
     let headers = workers.Headers.new()
     headers.try_set("etag", metadata.http_etag) catch { _ => fail .BadWire }
@@ -662,38 +658,38 @@ fn r2_failed_condition(metadata: R2Metadata, check: R2ReadDecision) -> workers.R
 
 pub fn R2Bucket.download(bucket: R2Bucket, key: workers.R2Key, req: workers.Request) -> StreamingResponse needs { Host } fails { CallError } {
     if req.method != .Get && req.method != .Head {
-        return r2_buffered(workers.Response.method_not_allowed().with_header("allow", "GET, HEAD"))
+        return StreamingResponse.buffered(workers.Response.method_not_allowed().with_header("allow", "GET, HEAD"))
     }
     let checks = r2_read_conditions(req.headers) catch {
-        R2InvalidEtag {} => return r2_buffered(workers.Response.bad_request("invalid ETag condition")),
+        R2InvalidEtag {} => return StreamingResponse.buffered(workers.Response.bad_request("invalid ETag condition")),
     }
     if req.method == .Head {
-        let .Some(head) = bucket.head(key)? else { return r2_buffered(workers.Response.not_found("object not found")) }
+        let .Some(head) = bucket.head(key)? else { return StreamingResponse.buffered(workers.Response.not_found("object not found")) }
         let check = checks.evaluate(head)
-        if check != .Send { return r2_buffered(r2_failed_condition(head, check)?) }
-        return r2_buffered(r2_object_head(head, .None)?)
+        if check != .Send { return StreamingResponse.buffered(r2_failed_condition(head, check)?) }
+        return StreamingResponse.buffered(r2_object_head(head, .None)?)
     }
     let result = select_r2_object(req, bucket, key, checks) catch {
         R2InvalidRange {} => {
-            let .Some(head) = bucket.head(key)? else { return r2_buffered(workers.Response.not_found("object not found")) }
+            let .Some(head) = bucket.head(key)? else { return StreamingResponse.buffered(workers.Response.not_found("object not found")) }
             let check = checks.evaluate(head)
-            if check != .Send { return r2_buffered(r2_failed_condition(head, check)?) }
+            if check != .Send { return StreamingResponse.buffered(r2_failed_condition(head, check)?) }
             let size = head.size
             let resp = workers.Response.text(416, "range not satisfiable")
-            return r2_buffered(workers.Response.with_header(move resp, "content-range", "bytes */$size"))
+            return StreamingResponse.buffered(workers.Response.with_header(move resp, "content-range", "bytes */$size"))
         }
         e => fail e,
     }
     match move result {
-        .NotFound => r2_buffered(workers.Response.not_found("object not found")),
+        .NotFound => StreamingResponse.buffered(workers.Response.not_found("object not found")),
         .PreconditionFailed { metadata } => {
-            r2_buffered(r2_failed_condition(metadata, checks.evaluate(metadata))?)
+            StreamingResponse.buffered(r2_failed_condition(metadata, checks.evaluate(metadata))?)
         }
         .Found { object, range: returned } => {
             let check = checks.evaluate(object.metadata)
             if check != .Send {
                 object.body.discard() ?? ()
-                return r2_buffered(r2_failed_condition(object.metadata, check)?)
+                return StreamingResponse.buffered(r2_failed_condition(object.metadata, check)?)
             }
             let head = r2_object_head(object.metadata, returned) catch { e => {
                 object.body.discard() ?? ()
