@@ -78,6 +78,163 @@ test "outgoing email counts all recipients and Unicode subject characters indepe
     assert (try message.validate()) == .Err(.InvalidAddress)
 }
 
+@derive(Show, Eq, Copy)
+enum EmailDefect {
+    Clean
+    Sender
+    ReplyTo
+    DisplayName
+    SubjectLine
+    Body
+    LastDestination
+}
+
+@derive(Show, Copy)
+struct OutgoingCase {
+    count: u64
+    to: u64
+    cc: u64
+    characters: u64
+    emoji: bool
+    format: u64
+    defect: EmailDefect
+}
+
+fn draw_outgoing(mut t: std.Tape) -> OutgoingCase {
+    let count = [0u64, 1, 2, 49, 50, 51, t.pick(55)][t.pick(7)]
+    let to = t.pick(count + 1)
+    let cc = t.pick(count - to + 1)
+    let characters = [0u64, 1, 250, 997, 998, 999, t.pick(1001)][t.pick(7)]
+    let defect: EmailDefect = match t.pick(12) {
+        0 => .Sender,
+        1 => .ReplyTo,
+        2 => .DisplayName,
+        3 => .SubjectLine,
+        4 => .Body,
+        5 => .LastDestination,
+        _ => .Clean,
+    }
+    OutgoingCase { count, to, cc, characters, emoji: t.bool(), format: t.pick(3), defect }
+}
+
+fn outgoing_message(input: OutgoingCase) -> OutgoingEmail {
+    let message = sample_outgoing()
+    let unit = if input.emoji { "🍵" } else { "a" }
+    message.content.subject = std.text.repeat(unit, input.characters)
+    let text = if input.defect == .Body { "" } else { "a\nb" }
+    let html = if input.defect == .Body { "" } else { "<b>茶</b>" }
+    message.content.body = match input.format {
+        0 => .Text { text },
+        1 => .Html { html },
+        _ => .Alternative { text, html },
+    }
+    match input.defect {
+        .Sender => { message.content.sender.email = "a@@b" },
+        .ReplyTo => { message.content.reply_to = .Some(EmailAddress { email: "@example.org" }) },
+        .DisplayName => { message.content.sender.name = .Some("x\nCc: b@c") },
+        .SubjectLine => message.content.subject.push("\r"),
+        _ => (),
+    }
+    message.to = []
+    for i in 0u64..input.count {
+        let address = EmailAddress { email: "team+$i@example.org", name: .Some("宛先 $i") }
+        if i + 1 == input.count && input.defect == .LastDestination { address.email.push("\0") }
+        if i < input.to { message.to.push(address) }
+        else if i < input.to + input.cc { message.cc.push(address) }
+        else { message.bcc.push(address) }
+    }
+    message
+}
+
+fn expected_email_error(input: OutgoingCase) -> Option<EmailSendError> {
+    if input.count == 0 || input.count >= 51 { return .Some(.InvalidRecipientCount { count: input.count }) }
+    match input.defect {
+        .Sender | .ReplyTo | .DisplayName => return .Some(.InvalidAddress),
+        .SubjectLine => return .Some(.InvalidSubject),
+        _ => (),
+    }
+    if input.characters == 0 || input.characters >= 999 { return .Some(.InvalidSubject) }
+    match input.defect {
+        .Body => .Some(.EmptyBody),
+        .LastDestination => .Some(.InvalidAddress),
+        _ => .None,
+    }
+}
+
+fn email_validation_error(message: OutgoingEmail) -> Option<EmailSendError> {
+    message.validate() catch { err => return .Some(err) }
+    .None
+}
+
+test "outgoing email validates generated recipient splits, subject scalars and content faults" (seed: u64) {
+    verify.compare<OutgoingCase, Option<EmailSendError>>(
+        .{ name: "outgoing_email", seed: seed ^ 863u64, trials: 160 },
+        draw_outgoing, { input => email_validation_error(outgoing_message(input)) }, expected_email_error,
+    )
+}
+
+test "EmailSender.Memory keeps successful deliveries in wire order across invalid calls and drains" (seed: u64) {
+    verify.property(seed: seed ^ 864u64, trials: 80) { mut t =>
+        let cases = [draw_outgoing(mut t), draw_outgoing(mut t), draw_outgoing(mut t)]
+        let split = t.pick(4)
+        let state = std.sync.Shared.new_mutex<MemEmailOutbox>(MemEmailOutbox.new("OUT"))
+        defer std.sync.Shared.release_mutex(move state)
+        let expected: Vec<SentEmail> = []
+        let sequence = 1u64
+        for i in 0u64..cases.len() {
+            if i == split {
+                let batch = std.sync.Shared.with_mutex(state) { mut outbox => outbox.drain() }
+                if batch != expected { return false }
+                expected = []
+            }
+            let input = cases[i]
+            let message = outgoing_message(input)
+            let result = provide { EmailSender.Memory(state) } { try EmailSender.send("OUT", message) }
+            match expected_email_error(input) {
+                .Some(err) => if result != .Err(err) { return false },
+                .None => {
+                    let message_id = "memory-$sequence"
+                    if result != .Ok(message_id.clone()) { return false }
+                    let .Ok(copy) = (try std.json.decode<OutgoingEmail>(std.json.encode(message))) else { return false }
+                    expected.push(SentEmail { message_id, message: copy })
+                    sequence += 1
+                }
+            }
+        }
+        let batch = std.sync.Shared.with_mutex(state) { mut outbox => outbox.drain() }
+        batch == expected
+    }
+}
+
+test "outgoing email detects count, subject length, address and content mutations" {
+    for name in ["drop_bcc", "drop_cc", "reject_fifty", "allow_zero", "count_bytes", "ignore_reply_to", "accept_empty_body", "ignore_last_address"] {
+        let verdict = verify.check_compare<OutgoingCase, Option<EmailSendError>>(
+            .{ name: name.clone(), seed: 863, trials: 256 },
+            draw_outgoing,
+            { input =>
+                let message = outgoing_message(input)
+                if name == "drop_bcc" { message.bcc = [] }
+                if name == "drop_cc" { message.cc = [] }
+                if name == "reject_fifty" && input.count == 50 { return .Some(.InvalidRecipientCount { count: 50 }) }
+                if name == "allow_zero" && input.count == 0 { message.to.push(EmailAddress { email: "a@b" }) }
+                if name == "ignore_reply_to" { message.content.reply_to = .None }
+                if name == "ignore_last_address" {
+                    let valid = EmailAddress { email: "a@b" }
+                    if !message.bcc.is_empty() { message.bcc[message.bcc.len() - 1] = valid }
+                    else if !message.cc.is_empty() { message.cc[message.cc.len() - 1] = valid }
+                    else if !message.to.is_empty() { message.to[message.to.len() - 1] = valid }
+                }
+                let error = email_validation_error(message)
+                if name == "count_bytes" && error.is_none() && message.content.subject.len() > 998 { return .Some(.InvalidSubject) }
+                if name == "accept_empty_body" && error == .Some(.EmptyBody) { return .None }
+                error
+            },
+            expected_email_error,
+        )
+        verify.breaks(name, verdict, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
 test "email receipts distinguish a message ID, a service error code and malformed acknowledgements" {
     assert email_send_result(r#"{"message_id":"<m-7@example.com>"}"#)? == "<m-7@example.com>"
     for code in ["E_RECIPIENT_NOT_ALLOWED", "E_RATE_LIMIT_EXCEEDED", "E_DAILY_LIMIT_EXCEEDED", "E_FUTURE_2"] {
