@@ -51,10 +51,31 @@ pub type ImageDimension = u32 where self > 0u32
 pub type ImageRotation = u16 where self == 0u16 || self == 90u16 || self == 180u16 || self == 270u16
 pub type ImageQuality = u8 where self >= 1u8 && self <= 100u8
 pub type ImageOpacity = f64 where self >= 0.0 && self <= 1.0
+pub type ImageBlur = u8 where self <= 250u8
+pub type ImageSharpen = f64 where self >= 0.0 && self <= 10.0
 
 @derive(std.Json, Copy, Eq, Show)
 @std.Json(rename_all: "kebab-case")
 pub enum ImageFit { ScaleDown, Contain, Cover, Crop, Pad, Squeeze }
+
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub enum ImageGravity { Center, Left, Right, Top, Bottom, Auto, Face, Entropy }
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum ImageFlip {
+    @std.Json(rename: "h") Horizontal,
+    @std.Json(rename: "v") Vertical,
+    @std.Json(rename: "hv") Both,
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct ImageBackground {
+    pub red: u8
+    pub green: u8
+    pub blue: u8
+    pub alpha: u8 = 255u8
+}
 
 @derive(std.Json, Copy, Eq, Show)
 pub enum ImageFormat {
@@ -71,6 +92,11 @@ pub struct ImageTransform {
     pub height: Option<ImageDimension> = .None
     pub fit: Option<ImageFit> = .None
     pub rotate: Option<ImageRotation> = .None
+    pub gravity: Option<ImageGravity> = .None
+    pub flip: Option<ImageFlip> = .None
+    pub background: Option<ImageBackground> = .None
+    pub blur: Option<ImageBlur> = .None
+    pub sharpen: Option<ImageSharpen> = .None
 }
 
 @derive(Copy)
@@ -119,6 +145,16 @@ struct ImageStep {
     fit: Option<ImageFit>
     @std.Json(omit_empty)
     rotate: Option<u16>
+    @std.Json(omit_empty)
+    gravity: Option<ImageGravity> = .None
+    @std.Json(omit_empty)
+    flip: Option<ImageFlip> = .None
+    @std.Json(omit_empty)
+    background: Option<ImageBackground> = .None
+    @std.Json(omit_empty)
+    blur: Option<u8> = .None
+    @std.Json(omit_empty)
+    sharpen: Option<f64> = .None
 }
 
 @derive(std.Json, Copy)
@@ -170,6 +206,9 @@ fn image_step(step: ImageTransform) -> ImageStep {
         height: match step.height { .Some(n) => .Some(n), .None => .None },
         fit: step.fit,
         rotate: match step.rotate { .Some(n) => .Some(n), .None => .None },
+        gravity: step.gravity, flip: step.flip, background: step.background,
+        blur: match step.blur { .Some(n) => .Some(n), .None => .None },
+        sharpen: match step.sharpen { .Some(n) => .Some(n), .None => .None },
     }
 }
 

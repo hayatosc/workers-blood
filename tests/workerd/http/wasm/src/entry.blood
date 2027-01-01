@@ -662,6 +662,20 @@ fn image_response(req: workers.Request) -> workers.host.StreamingResponse needs 
     } else { .None }
     let .Some(body) = workers.host.request_body()? else { return buffered(workers.Response.bad_request("missing image")) }
     let images = workers.host.Images { binding: "IMAGES" }
+    if req.path == "/images/frame" {
+        let step = workers.host.ImageTransform {
+            width: .Some(2u32), height: .Some(2u32), fit: .Some(.Cover),
+            gravity: if req.query_param("edge") == .Some("right") { .Some(.Right) } else { .Some(.Left) },
+        }
+        if req.query_param("pad").is_some() {
+            step.width = .Some(4u32)
+            step.height = .Some(4u32)
+            step.fit = .Some(.Pad)
+            step.gravity = .Some(.Center)
+            step.background = .Some(.{ red: 18u8, green: 52u8, blue: 86u8 })
+        }
+        return images.transform(body, [step], workers.host.ImageOutput { format: .Png })?
+    }
     if req.path == "/images/watermark" {
         let key = workers.KvKey.parse("logo") catch { _ => fail .Failed }
         let logo = workers.host.kv_get_reader("KV", key, workers.KvGetOptions {}) catch {
@@ -672,7 +686,10 @@ fn image_response(req: workers.Request) -> workers.host.StreamingResponse needs 
         let steps: Vec<workers.host.ImageOperation> = [
             .Transform(.{ width: .Some(workers.host.ImageDimension(16u32)), fit: .Some(.Contain) }),
             .Draw(.{
-                source: overlay, transforms: [workers.host.ImageTransform { width: .Some(workers.host.ImageDimension(4u32)) }],
+                source: overlay, transforms: [workers.host.ImageTransform {
+                    width: .Some(4u32), flip: .Some(.Horizontal), blur: .Some(0u8),
+                    sharpen: .Some(workers.host.ImageSharpen(1.25)),
+                }],
                 horizontal: .Right(1i32), vertical: .Bottom(0i32), opacity: .Some(workers.host.ImageOpacity(0.75)),
                 composite: .Some(.Over),
             }),
@@ -742,7 +759,7 @@ fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs {
         response.finish(move token)
         return
     }
-    if req.path == "/images/info" || req.path == "/images/resize" || req.path == "/images/watermark" {
+    if req.path == "/images/info" || req.path == "/images/resize" || req.path == "/images/watermark" || req.path == "/images/frame" {
         let response = image_response(req) catch {
             workers.host.ImagesError { code } => buffered(workers.Response.text(422u16, "Images error $code")),
             err => buffered(workers.Response.internal_error("Images binding error: $err")),

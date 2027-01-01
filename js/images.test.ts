@@ -229,6 +229,29 @@ describe('streamed image transforms', () => {
     expect(cancel).toHaveBeenCalledTimes(1)
   })
 
+  it.each([0, 128, 255])(
+    'passes alpha byte %i as a CSS fraction and preserves explicit zero filters',
+    async (alpha) => {
+      const output = vi.fn<(options: unknown) => Promise<unknown>>().mockResolvedValue({
+        contentType: () => 'image/png',
+        image: () => new ReadableStream(),
+      })
+      const transform = vi.fn<(step: unknown) => unknown>(() => ({ output }))
+      const input = vi.fn<() => unknown>(() => ({ transform }))
+      const { call, ctx } = upload({ input })
+      const step = { gravity: 'auto', flip: 'hv', rotate: 0, blur: 250, sharpen: 0 }
+      await call('images.transform', {
+        format: 'image/png',
+        transforms: [{ ...step, background: { red: 0, green: 83, blue: 255, alpha } }],
+      })
+      expect(transform).toHaveBeenCalledExactlyOnceWith({
+        ...step,
+        background: `rgba(0,83,255,${alpha / 255})`,
+      })
+      await ctx.streams.run('stream.cancel', 2)
+    },
+  )
+
   it('supports direct re-encoding and reports the actual output type', async () => {
     const stream = new Response(Uint8Array.of(0, 127, 255)).body
     const output = vi.fn<(options: unknown) => Promise<unknown>>().mockResolvedValue({
@@ -251,6 +274,15 @@ describe('streamed image transforms', () => {
     { transforms: [{ width: 1 }, { height: 2 ** 32 }] },
     { transforms: [{ fit: 'stretch' }] },
     { transforms: [{ rotate: 45 }] },
+    { transforms: [{ gravity: 'middle' }] },
+    { transforms: [{ flip: 'vh' }] },
+    { transforms: [{ blur: -1 }] },
+    { transforms: [{ blur: 0.5 }] },
+    { transforms: [{ blur: 251 }] },
+    { transforms: [{ sharpen: Number.NaN }] },
+    { transforms: [{ sharpen: 10.1 }] },
+    { transforms: [{ background: { red: 1, green: 2, blue: 3, alpha: 256 } }] },
+    { transforms: [{ background: { red: 1, green: 2, blue: 3 } }] },
     { format: 'text/html' },
     { quality: 0 },
     { quality: 101 },

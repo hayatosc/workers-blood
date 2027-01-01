@@ -565,7 +565,37 @@ describe('Pages Functions through Blood on workerd', () => {
   })
 })
 
+const frameSvg = (height: number, rects: string) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" width="4" height="${height}">${rects}</svg>`
+
+const renderFrame = async (query: string, body: string) => {
+  const response = await call('/images/frame?' + query, { method: 'POST', body })
+  expect(response.status).toBe(200)
+  expect(response.headers.get('content-type')).toBe('image/png')
+  return new Uint8Array(await response.arrayBuffer())
+}
+
 describe('Images through Blood on workerd', () => {
+  it('keeps the requested side of a two-color SVG and fills letterboxing with the chosen color', async () => {
+    const sides =
+      '<rect width="2" height="2" fill="red"/><rect x="2" width="2" height="2" fill="blue"/>'
+    const original = frameSvg(2, sides)
+    const left = await renderFrame('edge=left', original)
+    const right = await renderFrame('edge=right', original)
+    expect(left).not.toEqual(right)
+    expect(left).toEqual(
+      await renderFrame('edge=left', frameSvg(2, '<rect width="4" height="2" fill="red"/>')),
+    )
+    expect(right).toEqual(
+      await renderFrame('edge=right', frameSvg(2, '<rect width="4" height="2" fill="blue"/>')),
+    )
+    const expected = frameSvg(
+      4,
+      '<rect width="4" height="4" fill="#123456"/><g transform="translate(0,1)">' + sides + '</g>',
+    )
+    expect(await renderFrame('pad=1', original)).toEqual(await renderFrame('pad=1', expected))
+  })
+
   it('reads raster metadata and distinguishes SVG with the local binding', async () => {
     const raster = await call('/images/info', { method: 'POST', body: gif })
     expect(raster.status).toBe(200)
@@ -623,7 +653,7 @@ describe('Images through Blood on workerd', () => {
     expect(await new Response(input.mock.calls[0]?.[0]).text()).toBe('photo')
     expect(await new Response(input.mock.calls[1]?.[0]).text()).toBe('watermark')
     expect(resize).toHaveBeenCalledExactlyOnceWith({ width: 16, fit: 'contain' })
-    expect(scale).toHaveBeenCalledExactlyOnceWith({ width: 4 })
+    expect(scale).toHaveBeenCalledExactlyOnceWith({ width: 4, flip: 'h', blur: 0, sharpen: 1.25 })
     expect(draw).toHaveBeenCalledExactlyOnceWith(layer, {
       right: 1,
       bottom: 0,

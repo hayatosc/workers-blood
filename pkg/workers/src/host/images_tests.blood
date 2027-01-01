@@ -5,6 +5,7 @@ test "Images numeric controls accept exactly the supported integer ranges" {
     assert ImageDimension.check(1u32).is_some()
     for n in 0u64..=255u64 {
         assert ImageQuality.check(n.to_u8()).is_some() == (n > 0u64 && n <= 100u64)
+        assert ImageBlur.check(n.to_u8()).is_some() == (n <= 250u64)
     }
     for n in 0u64..=65535u64 {
         assert ImageRotation.check(n.to_u16()).is_some() == (n < 360u64 && n % 90u64 == 0u64)
@@ -20,6 +21,32 @@ test "image opacity accepts only finite values in the closed unit interval" (see
         let value = std.f64.from_bits(t.draw<u64>())
         let accepted = std.f64.is_finite(value) && value >= 0.0 && value <= 1.0
         ImageOpacity.check(value).is_some() == accepted
+    }
+}
+
+test "Images retains explicit zero filters, transparency and orientation through JSON" (seed: u64) {
+    let flips: Vec<ImageFlip> = [.Horizontal, .Vertical, .Both]
+    let positions: Vec<ImageGravity> = [.Center, .Left, .Right, .Top, .Bottom, .Auto, .Face, .Entropy]
+    assert std.json.encode(flips) == r#"["h","v","hv"]"#
+    assert std.json.encode(positions) == r#"["center","left","right","top","bottom","auto","face","entropy"]"#
+    assert std.json.encode(image_step(ImageTransform {})) == "{}"
+    assert ImageSharpen.check(-0.001).is_none()
+    assert ImageSharpen.check(10.001).is_none()
+    verify.property(seed: seed ^ 793u64, trials: 128) { mut t =>
+        let position = positions[t.pick(positions.len())]
+        let flip = flips[t.pick(flips.len())]
+        let color = ImageBackground {
+            red: t.draw<u8>(), green: t.draw<u8>(), blue: t.draw<u8>(), alpha: t.draw<u8>(),
+        }
+        let blur = t.pick(251).to_u8()
+        let amount: f64 = match t.pick(3) { 0 => 0.0, 1 => 1.25, _ => 10.0 }
+        let step = ImageTransform {
+            gravity: .Some(position), flip: .Some(flip), background: .Some(color),
+            blur: ImageBlur.check(blur), sharpen: ImageSharpen.check(amount),
+        }
+        let .Ok(saved) = (try std.json.decode<ImageStep>(std.json.encode(image_step(step)))) else { return false }
+        saved.gravity == .Some(position) && saved.flip == .Some(flip) && saved.background == .Some(color) &&
+            saved.blur == .Some(blur) && saved.sharpen == .Some(amount)
     }
 }
 

@@ -43,16 +43,34 @@ function imageInfo(value: unknown) {
 }
 
 const fits = new Set(['scale-down', 'contain', 'cover', 'crop', 'pad', 'squeeze'])
+const gravities = new Set(['center', 'left', 'right', 'top', 'bottom', 'auto', 'face', 'entropy'])
 const formats = new Set(['image/avif', 'image/webp', 'image/png', 'image/jpeg', 'image/gif'])
 const composites = new Set(['over', 'in', 'atop', 'out', 'xor', 'lighter'])
 
+function isByte(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 255
+}
+
+function imageBackground(value: unknown) {
+  if (!isRecord(value)) throw new TypeError('Invalid image background')
+  const { red, green, blue, alpha } = value
+  if (!isByte(red) || !isByte(green) || !isByte(blue) || !isByte(alpha))
+    throw new TypeError('Invalid image background')
+  return `rgba(${red},${green},${blue},${alpha / 255})`
+}
+
 function imageStep(value: unknown) {
   if (!isRecord(value) || Array.isArray(value)) throw new TypeError('Invalid image transform')
-  const { width, height, fit, rotate } = value
+  const { width, height, fit, rotate, gravity, flip, background, blur, sharpen } = value
   if (
     (width !== undefined && !positiveU32(width)) ||
     (height !== undefined && !positiveU32(height)) ||
     (fit !== undefined && (typeof fit !== 'string' || !fits.has(fit))) ||
+    (gravity !== undefined && (typeof gravity !== 'string' || !gravities.has(gravity))) ||
+    (flip !== undefined && flip !== 'h' && flip !== 'v' && flip !== 'hv') ||
+    (blur !== undefined && (!isByte(blur) || blur > 250)) ||
+    (sharpen !== undefined &&
+      (typeof sharpen !== 'number' || !Number.isFinite(sharpen) || sharpen < 0 || sharpen > 10)) ||
     (rotate !== undefined && (typeof rotate !== 'number' || ![0, 90, 180, 270].includes(rotate)))
   ) {
     throw new TypeError('Invalid image transform')
@@ -62,6 +80,11 @@ function imageStep(value: unknown) {
     ...(height !== undefined && { height }),
     ...(fit !== undefined && { fit }),
     ...(rotate !== undefined && { rotate }),
+    ...(gravity !== undefined && { gravity }),
+    ...(flip !== undefined && { flip }),
+    ...(background !== undefined && { background: imageBackground(background) }),
+    ...(blur !== undefined && { blur }),
+    ...(sharpen !== undefined && { sharpen }),
   }
 }
 
