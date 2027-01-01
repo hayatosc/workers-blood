@@ -908,8 +908,11 @@ describe('WKD1 D1 wire contract', () => {
   it('preserves column order, duplicate names and positional BLOB values', async () => {
     const columns = ['z', 'a', 'a', 'b']
     const bytes = new Uint8Array([0, 128, 255])
-    const db = mockD1({}, [columns, [-2, 1.5, null, bytes.buffer], [0, 'x', null, [...bytes]]])
+    const rows = [columns, [-2, 1.5, null, bytes.buffer], [0, 'x', null, [...bytes]]]
+    const copy = vi.spyOn(rows, 'slice')
+    const db = mockD1({}, rows)
     const out = await runD1(db, buildD1Request(D1_KIND_QUERY, 'SELECT * FROM t'))
+    expect(copy).not.toHaveBeenCalled()
     expect(db.stmt.raw).toHaveBeenCalledExactlyOnceWith({ columnNames: true })
     expect(db.stmt.run).not.toHaveBeenCalled()
     expect(out).toEqual(

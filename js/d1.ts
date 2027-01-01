@@ -446,7 +446,7 @@ function writeColumns(w: D1Writer, columns: unknown[]): void {
   }
 }
 
-export function encodeD1RowsOk(columns: unknown[], rows: unknown[][]): Uint8Array {
+export function encodeD1RowsOk(columns: unknown[], rows: Iterable<unknown[]>): Uint8Array {
   const w = new D1Writer(256)
   w.writeU8(D1_ERR_OK)
   w.writeRows(columns, rows)
@@ -582,10 +582,9 @@ export async function runD1(db: D1DatabaseLike, reqBytes: Uint8Array): Promise<U
 
     const raw = await stmt.raw({ columnNames: true })
     if (!Array.isArray(raw)) return encodeD1Error(D1_ERR_INTERNAL)
-    if (raw.length === 0) return encodeD1RowsOk([], [])
-    const columns = raw[0]
-    const rows = raw.slice(1)
-    return encodeD1RowsOk(columns, rows)
+    const rows = raw.values()
+    const header = rows.next()
+    return encodeD1RowsOk(header.done ? [] : header.value, rows)
   } catch (err) {
     return encodeD1Error(classifyD1Error(err))
   }

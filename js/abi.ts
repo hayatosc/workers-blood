@@ -96,7 +96,18 @@ export class WireWriter {
   }
 
   writeStr(s: string): void {
-    this.writeBytes(encoder.encode(s))
+    const offset = this.pos
+    this.ensure(4 + s.length)
+    this.pos += 4
+    let rest = s
+    while (rest.length > 0) {
+      const { read, written } = encoder.encodeInto(rest, this.buf.subarray(this.pos))
+      this.pos += written
+      if (read === rest.length) break
+      rest = rest.slice(read)
+      this.ensure(Math.max(4, rest.length))
+    }
+    this.view.setUint32(offset, this.pos - offset - 4, true)
   }
 
   finish(): Uint8Array {

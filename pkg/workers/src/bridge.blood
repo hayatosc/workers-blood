@@ -88,7 +88,19 @@ class WireWriter {
     this.pos += bytes.byteLength;
   }
   writeStr(s) {
-    this.writeBytes(encoder.encode(s));
+    const offset = this.pos;
+    this.ensure(4 + s.length);
+    this.pos += 4;
+    let rest = s;
+    while (rest.length > 0) {
+      const { read, written } = encoder.encodeInto(rest, this.buf.subarray(this.pos));
+      this.pos += written;
+      if (read === rest.length)
+        break;
+      rest = rest.slice(read);
+      this.ensure(Math.max(4, rest.length));
+    }
+    this.view.setUint32(offset, this.pos - offset - 4, true);
   }
   finish() {
     return this.buf.subarray(0, this.pos);
@@ -4402,11 +4414,9 @@ async function runD1(db, reqBytes) {
     const raw = await stmt.raw({ columnNames: true });
     if (!Array.isArray(raw))
       return encodeD1Error(D1_ERR_INTERNAL);
-    if (raw.length === 0)
-      return encodeD1RowsOk([], []);
-    const columns = raw[0];
-    const rows = raw.slice(1);
-    return encodeD1RowsOk(columns, rows);
+    const rows = raw.values();
+    const header = rows.next();
+    return encodeD1RowsOk(header.done ? [] : header.value, rows);
   } catch (err) {
     return encodeD1Error(classifyD1Error(err));
   }

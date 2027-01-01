@@ -111,6 +111,24 @@ describe('shared binary fields', () => {
     expect(bytes.buffer.byteLength).toBe(2)
   })
 
+  it('keeps UTF-8 lengths and neighboring fields intact across every growth boundary', () => {
+    const strings = ['', 'A', 'é', '雪', '🦀', 'x\ud800\udfff\ud800!', '雪🦀'.repeat(4096)]
+    const encoder = new TextEncoder()
+    const expected = new WireWriter()
+    for (const value of strings) {
+      expected.writeBytes(encoder.encode(value))
+      expected.writeU8(255)
+    }
+    for (let size = 0; size <= 64; size++) {
+      const writer = new WireWriter(size)
+      for (const value of strings) {
+        writer.writeStr(value)
+        writer.writeU8(255)
+      }
+      expect(Buffer.compare(writer.finish(), expected.finish())).toBe(0)
+    }
+  })
+
   it('decodes a text field directly from its bounded input view', () => {
     const value = '\uFEFF雪'.repeat(1024)
     const w = new WireWriter()
