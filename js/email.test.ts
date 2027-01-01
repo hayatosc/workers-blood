@@ -5,6 +5,7 @@ import { Invocation, json, MissingBinding } from './invocation.ts'
 function fixture(overrides: Partial<EmailMessageLike> = {}) {
   const ctx = new Invocation({})
   const forward = vi.fn<EmailMessageLike['forward']>().mockResolvedValue(undefined)
+  const reply = vi.fn<NonNullable<EmailMessageLike['reply']>>().mockResolvedValue(undefined)
   const setReject = vi.fn<EmailMessageLike['setReject']>()
   const read = vi.fn<() => ReadableStream<Uint8Array>>(
     () =>
@@ -24,11 +25,12 @@ function fixture(overrides: Partial<EmailMessageLike> = {}) {
       return read()
     },
     forward,
+    reply,
     setReject,
     ...overrides,
   })
   const call = (op: string, args: Record<string, unknown> = {}) => delivery.run(op, args, ctx)
-  return { ctx, delivery, read, setReject, forward, call }
+  return { ctx, delivery, read, setReject, forward, reply, call }
 }
 
 function outbox() {
@@ -155,21 +157,81 @@ describe('Email Worker deliveries', () => {
     await expect(delivery.finish()).rejects.toThrow('Missing email disposition')
   })
 
-  const decisions = ['email.accept', 'email.reject', 'email.forward']
+  const content = {
+    sender: { email: 'inbox@example.com', name: 'Support' },
+    subject: 'Re: 🍵',
+    reply_to: { email: 'support@example.com' },
+    body: { format: 'alternative', text: 'Hello', html: '<p>Hello</p>' },
+  }
+  const decisions = ['email.accept', 'email.reject', 'email.forward', 'email.reply']
   it.each(decisions)('defers %s and excludes competing decisions', async (op) => {
-    const { delivery, read, setReject, forward, call } = fixture({ canBeForwarded: true })
-    const args = { reason: 'unknown recipient', destination: 'team@example.com' }
+    const { delivery, read, setReject, forward, reply, call } = fixture({ canBeForwarded: true })
+    const args = { ...content, reason: 'unknown recipient', destination: 'team@example.com' }
     expect(call(op, args)).toEqual(json(true))
     for (const next of [...decisions, 'email.raw']) {
       expect(() => call(next, args)).toThrow('already handled')
     }
     expect(read).not.toHaveBeenCalled()
     expect(forward).not.toHaveBeenCalled()
+    expect(reply).not.toHaveBeenCalled()
     expect(setReject).not.toHaveBeenCalled()
     await delivery.finish()
     await expect(delivery.finish()).rejects.toThrow('Email already handled')
     expect(forward.mock.calls).toEqual(op === 'email.forward' ? [[args.destination]] : [])
     expect(setReject.mock.calls).toEqual(op === 'email.reject' ? [[args.reason]] : [])
+    expect(reply.mock.calls).toEqual(
+      op === 'email.reply'
+        ? [
+            [
+              {
+                from: content.sender,
+                subject: content.subject,
+                replyTo: content.reply_to.email,
+                text: content.body.text,
+                html: content.body.html,
+              },
+            ],
+          ]
+        : [],
+    )
+  })
+
+  it('commits to one reply even if the first attempt is pending or rejected', async () => {
+    const { delivery, reply, setReject, forward, call } = fixture({ canBeForwarded: false })
+    const pending = Promise.withResolvers<never>()
+    reply.mockReturnValueOnce(pending.promise)
+    call('email.reply', content)
+    const first = delivery.finish()
+    await expect(delivery.finish()).rejects.toThrow('already handled')
+    expect(() => call('email.reply', content)).toThrow('already handled')
+    pending.reject(new Error('DMARC failed'))
+    await expect(first).rejects.toThrow('DMARC failed')
+    await expect(delivery.finish()).rejects.toThrow('already handled')
+    expect(reply).toHaveBeenCalledOnce()
+    expect(setReject).not.toHaveBeenCalled()
+    expect(forward).not.toHaveBeenCalled()
+  })
+
+  it('keeps invalid replies out of the delivery and rejects recipient overrides', async () => {
+    const { delivery, call, reply } = fixture()
+    for (const field of ['to', 'cc', 'bcc']) {
+      expect(() => call('email.reply', { ...content, [field]: ['other@example.org'] })).toThrow(
+        'recipients',
+      )
+    }
+    expect(() => call('email.reply', { ...content, subject: 'x\r\ny' })).toThrow('subject')
+    expect(() => call('email.reply', { ...content, sender: { email: 'wrong' } })).toThrow('address')
+    expect(() => call('email.reply', { ...content, body: { format: 'html', html: '' } })).toThrow(
+      'body',
+    )
+    call('email.accept')
+    await delivery.finish()
+    expect(reply).not.toHaveBeenCalled()
+  })
+
+  it('fails before staging if the runtime does not implement reply', () => {
+    const { call } = fixture({ reply: undefined })
+    expect(() => call('email.reply', content)).toThrow('reply unavailable')
   })
 
   it('propagates a failed forward without issuing a permanent rejection or retrying locally', async () => {

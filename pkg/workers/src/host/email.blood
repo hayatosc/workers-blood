@@ -203,7 +203,15 @@ pub enum EmailDisposition {
     Accept
     Reject { reason: str }
     Forward { destination: str }
+    Reply {
+        @std.Show(show: show_reply)
+        content: EmailContent
+    }
     Retry
+}
+
+fn show_reply(_content: EmailContent, mut out: str) {
+    out.push("<REDACTED>")
 }
 
 pub fn IncomingEmail.accept(move message: IncomingEmail) -> EmailDisposition {
@@ -219,6 +227,11 @@ pub fn IncomingEmail.reject(move message: IncomingEmail, reason: str) -> EmailDi
 pub fn IncomingEmail.forward(move message: IncomingEmail, destination: str) -> EmailDisposition {
     let IncomingEmail { envelope: _, _sealed: _ } = message
     .Forward { destination: destination.clone() }
+}
+
+pub fn IncomingEmail.reply(move message: IncomingEmail, move content: EmailContent) -> EmailDisposition {
+    let IncomingEmail { envelope: _, _sealed: _ } = message
+    .Reply { content }
 }
 
 pub fn IncomingEmail.retry(move message: IncomingEmail) -> EmailDisposition {
@@ -252,6 +265,7 @@ fn email_command(move decision: EmailDisposition) -> Option<(str, str)> {
         .Accept => .Some(("email.accept", "{}")),
         .Reject { reason } => .Some(("email.reject", std.json.encode(EmailReject { reason }))),
         .Forward { destination } => .Some(("email.forward", std.json.encode(EmailForward { destination }))),
+        .Reply { content } => .Some(("email.reply", std.json.encode(content))),
         .Retry => .None,
     }
 }
@@ -262,6 +276,9 @@ pub fn dispatch_email(bytes: [u8], handler: (move IncomingEmail) -> EmailDisposi
         return
     } }
     let decision = handler(envelope.into_message())
+    if decision is .Reply { content } {
+        content.validate() catch { err => return fail_event("invalid email reply: $err") }
+    }
     let .Some((op, args)) = email_command(move decision) else {
         fail_event("email handler requested retry")
         return

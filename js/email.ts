@@ -9,6 +9,7 @@ export interface EmailMessageLike {
   readonly canBeForwarded?: boolean
   setReject(reason: string): void
   forward(destination: string): Promise<unknown>
+  reply?(message: ReturnType<typeof emailContent>): Promise<unknown>
 }
 
 function singleLine(value: unknown): value is string {
@@ -61,7 +62,7 @@ function emailParts(value: unknown) {
   throw new TypeError('Invalid email body')
 }
 
-function emailContent(value: unknown, wireBytes: number) {
+function emailContent(value: unknown) {
   if (!isRecord(value)) throw new TypeError('Invalid email content')
   const { subject, sender, reply_to: replyTo } = value
   if (
@@ -71,7 +72,7 @@ function emailContent(value: unknown, wireBytes: number) {
   )
     throw new TypeError('Invalid email subject')
   const parts = emailParts(value.body)
-  if (wireBytes > maxMessageBytes) {
+  if (((parts.text?.length ?? 0) + (parts.html?.length ?? 0)) * 3 > maxMessageBytes) {
     const encoder = new TextEncoder()
     if (encoder.encode(parts.text).length + encoder.encode(parts.html).length > maxMessageBytes)
       throw new TypeError('Email body too large')
@@ -93,7 +94,7 @@ function outgoingEmail(body: Uint8Array) {
   const count = to.length + cc.length + bcc.length
   if (!count || count > maxRecipients) throw new TypeError('Invalid email recipient count')
   return {
-    ...emailContent(message.content, body.byteLength),
+    ...emailContent(message.content),
     ...(to.length && { to: to.map(address) }),
     ...(cc.length && { cc: cc.map(address) }),
     ...(bcc.length && { bcc: bcc.map(address) }),
@@ -181,6 +182,14 @@ export class EmailDelivery {
         if (!singleLine(destination) || !destination.trim())
           throw new TypeError('Invalid email destination')
         this.action = () => this.message.forward(destination)
+        break
+      }
+      case 'email.reply': {
+        if (typeof this.message.reply !== 'function') throw new Error('Email reply unavailable')
+        if ('to' in args || 'cc' in args || 'bcc' in args)
+          throw new TypeError('A reply cannot override recipients')
+        const content = emailContent(args)
+        this.action = this.message.reply.bind(this.message, content)
         break
       }
       default:

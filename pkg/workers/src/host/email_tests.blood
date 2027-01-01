@@ -278,7 +278,7 @@ test "email envelopes preserve null reverse paths, availability and exact MIME s
 }
 
 @derive(Copy, Eq, Show)
-enum MailAction { Accept, Reject, Forward, Retry }
+enum MailAction { Accept, Reject, Forward, Reply, Retry }
 
 @derive(Show)
 struct MailCase {
@@ -288,10 +288,11 @@ struct MailCase {
 }
 
 fn draw_mail_case(mut t: std.Tape) -> MailCase {
-    let action: MailAction = match t.pick(4) {
+    let action: MailAction = match t.pick(5) {
         0 => .Accept,
         1 => .Reject,
         2 => .Forward,
+        3 => .Reply,
         _ => .Retry,
     }
     MailCase { action, destination: "team+${t.pick(100)}@example.org", reason: "No such \"box\" ${t.pick(9)}" }
@@ -303,6 +304,11 @@ fn mail_command_for(input: MailCase) -> Option<(str, str)> {
         .Accept => message.accept(),
         .Reject => message.reject(input.reason),
         .Forward => message.forward(input.destination),
+        .Reply => message.reply(EmailContent {
+            sender: EmailAddress { email: "box@example.net" },
+            subject: "Re: request",
+            body: .Text { text: input.reason.clone() },
+        }),
         .Retry => message.retry(),
     }
     email_command(move decision)
@@ -313,8 +319,24 @@ fn expected_mail_command(input: MailCase) -> Option<(str, str)> {
         .Accept => .Some(("email.accept", "{}")),
         .Reject => .Some(("email.reject", "{\"reason\":${std.json.encode(input.reason)}}")),
         .Forward => .Some(("email.forward", "{\"destination\":${std.json.encode(input.destination)}}")),
+        .Reply => .Some(("email.reply", "{\"sender\":{\"email\":\"box@example.net\"},\"subject\":\"Re: request\",\"body\":{\"format\":\"text\",\"text\":${std.json.encode(input.reason)}}}")),
         .Retry => .None,
     }
+}
+
+test "email replies carry only content and redact the reply when displayed" {
+    let message = EmailEnvelope { sender: "user@example.net", recipient: "box@example.net", raw_size: 0 }.into_message()
+    let content = sample_outgoing().content
+    let decision = message.reply(content.clone())
+    let display = std.text.show(decision)
+    assert display.contains("<REDACTED>")
+    assert !display.contains("Report") && !display.contains("example.com")
+    let .Some((op, args)) = email_command(move decision) else {
+        assert false
+        return
+    }
+    assert op == "email.reply"
+    assert std.json.decode<EmailContent>(args)? == content
 }
 
 test "email decisions preserve destinations and reasons without staging temporary failures" (seed: u64) {
