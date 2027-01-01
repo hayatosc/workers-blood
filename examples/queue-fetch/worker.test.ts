@@ -20,6 +20,12 @@ import worker from './worker.ts'
 
 afterEach(reset)
 
+async function deliveredJobs() {
+  const { keys } = await env.KV.list({ prefix: 'q:' })
+  const values = await Promise.all(keys.map(({ name }) => env.KV.get(name)))
+  return values.toSorted((a, b) => (a === b ? 0 : String(a) < String(b) ? -1 : 1))
+}
+
 const auditRequest = () =>
   new Request('https://app/audit/rejected', { method: 'POST', body: 'ignore' })
 
@@ -317,7 +323,7 @@ describe('queue-fetch Worker on real workerd (Vitest)', () => {
     expect((await exports.default.fetch(url)).status).toBe(404)
   })
 
-  it('reads native queue backlog counts, bytes and the oldest timestamp', async () => {
+  it('reads native queue backlog metrics and observes delivery to the local KV consumer', async () => {
     await env.JOBS.send('metrics', { contentType: 'text' })
     const req = new Request('https://app/metrics')
     const response = await worker.fetch(req, env)
@@ -335,6 +341,9 @@ describe('queue-fetch Worker on real workerd (Vitest)', () => {
     expect(metrics.backlog_bytes).toBeGreaterThanOrEqual(7)
     expect(metrics.oldest_message_timestamp_ms).toBeGreaterThan(0)
     expect((await worker.fetch(new Request('https://app/metrics'), {})).status).toBe(500)
+    await expect.poll(deliveredJobs, { timeout: 4000 }).toEqual(['metrics'])
+    const empty = await worker.fetch(new Request('https://app/metrics'), env)
+    expect(await empty.json()).toMatchObject({ backlog_count: 0, backlog_bytes: 0 })
   })
 
   it('writes to KV asynchronously via ExecutionContext.waitUntil', async () => {
@@ -643,7 +652,7 @@ async function forward(bodies: unknown[]) {
     })),
   )
   const ctx = createExecutionContext()
-  await worker.queue(batch, env, ctx)
+  await worker.queue(batch, { JOBS: env.NAMES }, ctx)
   return getQueueResult(batch, ctx)
 }
 
@@ -814,12 +823,12 @@ describe('typed queue calls through JSPI', () => {
     const cycle: unknown[] = [77n]
     cycle.push(cycle)
     const batch = createMessageBatch('forward-later', [
-      { id: 'later-v8', timestamp: new Date(), attempts: 1, body: cycle },
+      { id: 'later-v8', timestamp: new Date(), attempts: 1, body: { name: 'later', cycle } },
     ])
     const ctx = createExecutionContext()
-    const send = vi.spyOn(env.JOBS, 'send')
+    const send = vi.spyOn(env.NAMES, 'send')
     try {
-      await worker.queue(batch, env, ctx)
+      await worker.queue(batch, { JOBS: env.NAMES }, ctx)
       const result = await getQueueResult(batch, ctx)
       expect(send).toHaveBeenCalledOnce()
       expect(send.mock.calls[0][0]).toBe(batch.messages[0].body)
@@ -829,6 +838,7 @@ describe('typed queue calls through JSPI', () => {
       expect(result.explicitAcks).toEqual([])
       expect(result.retryMessages).toEqual([])
       expect(result.retryBatch.retry).toBe(false)
+      await expect.poll(deliveredJobs, { timeout: 4000 }).toEqual(['later'])
     } finally {
       send.mockRestore()
     }
@@ -855,16 +865,25 @@ describe('typed queue calls through JSPI', () => {
     }
   })
 
-  it('sends mixed delayed batches and V8 values to the local Queue binding', async () => {
+  it('delivers all three mixed batch messages to KV across per-message and inherited delays', async () => {
     const req = new Request('https://app/enqueue/batch', { method: 'POST', body: 'real batch' })
-    const response = await worker.fetch(req, env, createExecutionContext())
+    const ctx = createExecutionContext()
+    const response = await worker.fetch(req, env, ctx)
+    await waitOnExecutionContext(ctx)
     expect(await response.text()).toBe('enqueued batch')
+    await expect
+      .poll(deliveredJobs, { timeout: 30000, interval: 250 })
+      .toEqual(['real batch', 'real batch', '{"task":"real batch"}'])
+  }, 35000)
+
+  it('forwards V8 names through a local Queue to the typed consumer', async () => {
     const item = { name: 'from V8', date: new Date(1234) }
     expect((await forward([item])).ackAll).toBe(true)
     expect((await forward([item, { name: 'second' }])).ackAll).toBe(true)
     const rejected = await forward(['x'.repeat(129 * 1024)])
     expect(rejected.retryBatch.retry).toBe(true)
     expect(rejected.ackAll).toBe(false)
+    await expect.poll(deliveredJobs, { timeout: 4000 }).toEqual(['from V8', 'from V8', 'second'])
   })
 
   it('issues one mixed batch with independent and inherited delays', async () => {

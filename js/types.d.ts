@@ -121,6 +121,7 @@ declare module 'cloudflare:workers' {
     protected env: Env
   }
   export interface KvNamespaceTest {
+    list(options: { prefix: string }): Promise<{ keys: Array<{ name: string }> }>
     get(key: string, options?: { type: 'text'; cacheTtl?: number }): Promise<string | null>
     get(key: string, type: 'arrayBuffer'): Promise<ArrayBuffer | null>
     getWithMetadata(
@@ -158,6 +159,7 @@ declare module 'cloudflare:workers' {
     INBOX: KvNamespaceTest
     DB: D1Test
     JOBS: QueueTest
+    NAMES: QueueTest
     BUCKET: R2Test
     [key: string]: unknown
   }

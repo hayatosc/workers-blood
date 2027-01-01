@@ -56,6 +56,10 @@ export default defineConfig({
           cloudflareTest({
             remoteBindings: false,
             config: './examples/queue-fetch/cloudflare.config.ts',
+            miniflare: {
+              queueProducers: { NAMES: 'names' },
+              queueConsumers: { names: {} },
+            },
           }),
         ],
         test: {
