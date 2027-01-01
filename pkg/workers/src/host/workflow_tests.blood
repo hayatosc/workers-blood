@@ -5,6 +5,34 @@ struct WorkflowTestPayload {
     label: str
 }
 
+test "subscription options preserve a zero cursor and distinguish an omitted filter from an empty list" {
+    assert std.json.encode(WorkflowSubscriptionOptions {}) == "{}"
+    let options = WorkflowSubscriptionOptions { cursor: .Some(0u64), filter: .Some([]) }
+    assert std.json.encode(options) == r#"{"cursor":0,"filter":[]}"#
+    options.filter = .Some([.WorkflowWaitingForPause, .WaitTimedOut, .RollbackStepCompleted])
+    assert std.json.encode(options) == r#"{"cursor":0,"filter":["workflow_waiting_for_pause","wait_timed_out","rollback_step_completed"]}"#
+}
+
+test "Workflow subscription events preserve step fields and require the matching payload" (seed: u64) {
+    let wire = r#"{"instanceId":"job","eventId":7,"timestamp":1700000000000,"type":"rollback_attempt_errored","stepName":"save","attempt":3,"retryDelayMs":500,"error":{"name":"Retry","message":"busy"}}"#
+    let event = std.json.decode<WorkflowInstanceEvent>(wire)?
+    assert event.kind == .RollbackAttemptErrored && event.timestamp_ms == 1700000000000u64
+    assert event.event_id == 7u64 && event.instance_id == "job"
+    assert event.retry_delay_ms == .Some(500u64) && valid_event_fields(event)
+    verify.property(seed: seed ^ 975u64, trials: 96) { mut t =>
+        let copy = event.clone()
+        let step = t.bool()
+        let attempt = t.bool()
+        let error = t.bool()
+        if !step { copy.step_name = .None }
+        if !attempt { copy.attempt = .None }
+        if !error { copy.error = .None }
+        copy.kind = if t.bool() { .RollbackAttemptErrored } else { .AttemptErrored }
+        let .Ok(decoded) = (try std.json.decode<WorkflowInstanceEvent>(std.json.encode(copy))) else { return false }
+        valid_event_fields(decoded) == (step && attempt && error)
+    }
+}
+
 test "Workflow events keep typed payloads and distinguish creation time from the trigger" (seed: u64) {
     verify.property(seed: seed ^ 965u64, trials: 120) { mut t =>
         let triggered = t.uint_span(0u64, 9_007_199_254_740_991u64)

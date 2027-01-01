@@ -503,6 +503,88 @@ pub fn WorkflowInstance.status<T: std.Json>(instance: WorkflowInstance) -> Workf
     call_json<WorkflowStatus<T>>("workflow.status", std.json.encode(instance), [])?
 }
 
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "snake_case")
+pub enum WorkflowEventKind {
+    WorkflowQueued, WorkflowStarted, WorkflowRunning, WorkflowPaused,
+    WorkflowWaitingForPause, WorkflowWaiting, WorkflowCompleted, WorkflowErrored, WorkflowTerminated,
+    StepStarted, StepCompleted, StepErrored,
+    AttemptStarted, AttemptCompleted, AttemptErrored,
+    SleepStarted, SleepCompleted,
+    WaitStarted, WaitCompleted, WaitTimedOut,
+    RollbackStarted, RollbackStepStarted, RollbackStepCompleted, RollbackStepErrored,
+    RollbackAttemptStarted, RollbackAttemptCompleted, RollbackAttemptErrored,
+    RollbackCompleted, RollbackErrored,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct WorkflowInstanceEvent {
+    pub instance_id: str
+    pub event_id: u64
+    @std.Json(rename: "timestamp")
+    pub timestamp_ms: u64
+    @std.Json(rename: "type")
+    pub kind: WorkflowEventKind
+    pub step_name: Option<str>
+    pub attempt: Option<u32>
+    pub retry_delay_ms: Option<u64>
+    pub duration_ms: Option<u64>
+    pub event_type: Option<str>
+    pub params: Option<std.json.Value>
+    pub config: Option<std.json.Value>
+    pub output: Option<std.json.Value>
+    pub error: Option<WorkflowError>
+}
+
+@budget(max_heap_allocs: 0)
+fn valid_event_fields(event: WorkflowInstanceEvent) -> bool {
+    let step = event.step_name.is_some()
+    let attempt = step && event.attempt.is_some()
+    match event.kind {
+        .WorkflowQueued | .WorkflowStarted | .WorkflowRunning | .WorkflowPaused |
+        .WorkflowWaitingForPause | .WorkflowWaiting | .WorkflowCompleted | .WorkflowTerminated |
+        .RollbackStarted | .RollbackCompleted | .RollbackErrored => true,
+        .WorkflowErrored => event.error.is_some(),
+        .StepStarted | .StepCompleted | .StepErrored | .SleepCompleted | .WaitCompleted |
+        .WaitTimedOut | .RollbackStepStarted | .RollbackStepCompleted => step,
+        .RollbackStepErrored => step && event.error.is_some(),
+        .AttemptStarted | .AttemptCompleted | .RollbackAttemptStarted | .RollbackAttemptCompleted => attempt,
+        .AttemptErrored | .RollbackAttemptErrored => attempt && event.error.is_some(),
+        .SleepStarted => step && event.duration_ms.is_some(),
+        .WaitStarted => step && event.event_type.is_some(),
+    }
+}
+
+@derive(std.Json)
+pub struct WorkflowSubscriptionOptions {
+    @std.Json(omit_empty)
+    pub cursor: Option<u64> = .None
+    @std.Json(omit_empty)
+    pub filter: Option<Vec<WorkflowEventKind>> = .None
+}
+
+pub linear struct WorkflowSubscription {
+    priv handle: JsValue
+}
+
+pub fn WorkflowInstance.subscribe(instance: WorkflowInstance, options: WorkflowSubscriptionOptions = WorkflowSubscriptionOptions {}) -> WorkflowSubscription needs { Host } fails { CallError } {
+    if (options.cursor ?? 0u64) > 9_007_199_254_740_991u64 { fail .Failed }
+    let handle = call_json<JsValue>("workflow.subscription.open", std.json.encode(instance), encode_host_json(options))?
+    WorkflowSubscription { handle }
+}
+
+pub fn WorkflowSubscription.next(subscription: WorkflowSubscription) -> Option<WorkflowInstanceEvent> needs { Host } fails { CallError } {
+    let event = call_json<Option<WorkflowInstanceEvent>>("workflow.subscription.next", std.json.encode(subscription.handle), [])?
+    if event is .Some(item) && !valid_event_fields(item) { fail .BadWire }
+    event
+}
+
+pub fn WorkflowSubscription.close(move subscription: WorkflowSubscription) needs { Host } fails { CallError } {
+    let WorkflowSubscription { handle } = subscription
+    call_empty("workflow.subscription.close", std.json.encode(handle))?
+}
+
 @derive(std.Json)
 struct WorkflowEventArgs {
     handle: u32

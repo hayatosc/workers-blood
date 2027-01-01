@@ -29,6 +29,7 @@ import { runKvCall } from './kv.ts'
 import { runCacheCall } from './cache.ts'
 import {
   runWorkflowCall,
+  WorkflowSubscriptions,
   workflowEvent,
   type WorkflowEventLike,
   type WorkflowStepLike,
@@ -280,10 +281,15 @@ function requireExports(getExports: () => BloodWasmExports | null): BloodWasmExp
   return exports
 }
 
+interface EntryClients {
+  websockets?: WebSocketClients
+  subscriptions?: WorkflowSubscriptions
+}
+
 function createImports(
   wasmModule: WebAssembly.Module,
   invocation: Invocation,
-  clients: WebSocketClients,
+  clients: EntryClients,
   ctx: ExecutionContextLike | undefined,
   background: boolean,
   producer: WritableStreamDefaultWriter<Uint8Array> | undefined,
@@ -333,6 +339,13 @@ function createImports(
       case 'cache':
         return runCacheCall(op, args, body, invocation, defer)
       case 'workflow':
+        if (op.startsWith('workflow.subscription.'))
+          return (clients.subscriptions ??= new WorkflowSubscriptions()).run(
+            op,
+            args,
+            body,
+            invocation,
+          )
         return runWorkflowCall(op, args, body, invocation)
       case 'vectorize':
         return runVectorizeCall(op, args, body, invocation)
@@ -341,7 +354,8 @@ function createImports(
       case 'hyperdrive':
         return (invocation.sockets ??= new Sockets()).hyperdrive(op, args, env)
       case 'websocket':
-        if (op.startsWith('websocket.client.')) return clients.run(op, args, body, invocation)
+        if (op.startsWith('websocket.client.'))
+          return (clients.websockets ??= new WebSocketClients()).run(op, args, body, invocation)
         if (op === 'websocket.countOpen') {
           if (body.length) throw new TypeError('Unexpected WebSocket count payload')
           return json(countOpenWebSockets(invocation.durable, args.tag))
@@ -782,7 +796,7 @@ async function runWithBytes(
   let instanceExports: BloodWasmExports | null = null
   let capturedResponse: Uint8Array | null = null
   let capturedQueueResult: Uint8Array | null = null
-  const clients = new WebSocketClients()
+  const clients: EntryClients = {}
   const imports = createImports(
     wasmModule,
     invocation,
@@ -829,7 +843,8 @@ async function runWithBytes(
   } catch (err) {
     throw formatTrap(instanceExports, err)
   } finally {
-    clients.dispose()
+    clients.websockets?.dispose()
+    clients.subscriptions?.dispose()
     try {
       instanceExports.blood_free(ptr, allocSize)
     } catch {

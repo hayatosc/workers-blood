@@ -525,6 +525,40 @@ describe('Images through Blood on workerd', () => {
 })
 
 describe('Workflows through Blood on workerd', () => {
+  it('subscribes to filtered Workflow history and resumes after the last consumed event', async () => {
+    const created = await call('/workflow?action=create&name=History', { method: 'POST' })
+    const instanceId = await created.text()
+    const path = `/workflow?id=${instanceId}&action=history`
+    const cursor = await (await call(`${path}&first=1`)).text()
+    expect(cursor).toMatch(/^\d+$/u)
+    const output = { message: 'Hello, History!' }
+    const rest = await call(`${path}&cursor=${cursor}`)
+    expect(await rest.json()).toMatchObject([
+      { instanceId, type: 'step_completed', stepName: 'Build greeting-1', output },
+      { instanceId, type: 'workflow_completed', output },
+    ])
+    const all = await call(path)
+    expect(await all.json()).toMatchObject([
+      {
+        instanceId,
+        eventId: Number(cursor),
+        type: 'workflow_started',
+        params: { name: 'History' },
+      },
+      { instanceId, type: 'step_completed', output },
+      { instanceId, type: 'workflow_completed', output },
+    ])
+    const unfiltered = await call(`${path}&all=1`)
+    const events: unknown = await unfiltered.json()
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: 'step_started',
+        config: { retries: { limit: 2, delay: 250, backoff: 'linear' }, timeout: 5000 },
+      }),
+    )
+    expect(events).toContainEqual(expect.objectContaining({ type: 'attempt_started', attempt: 1 }))
+  })
+
   it('creates and reads a local Workflow through the exported binding', async () => {
     const created = await call('/workflow?action=create&name=Cloudflare&retention=1', {
       method: 'POST',

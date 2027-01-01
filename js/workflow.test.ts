@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { Invocation, json, MissingBinding } from './invocation.ts'
 import {
   runWorkflowCall,
+  WorkflowSubscriptions,
   WORKFLOW_MAX_BATCH,
   WORKFLOW_MAX_RETENTION_MS,
   WORKFLOW_MAX_RETRIES,
@@ -36,6 +37,91 @@ function setup() {
     runWorkflowCall(`workflow.${op}`, args, body, ctx)
   return { instance, flow, run }
 }
+
+function subscriptions() {
+  const ctx = new Invocation({})
+  const next = vi.fn<() => Promise<unknown>>()
+  const close = vi.fn<() => void>()
+  const source = Object.assign(vi.fn(), { next, [Symbol.dispose]: close })
+  const subscribe = vi.fn<(options: unknown) => Promise<unknown>>().mockResolvedValue(source)
+  const handle = ctx.save({ id: 'job', subscribe }).id
+  const group = new WorkflowSubscriptions()
+  const open = (options: unknown = {}) =>
+    group.run('workflow.subscription.open', { handle }, json(options), ctx)
+  const read = (id = 1) => group.run('workflow.subscription.next', { id }, empty, ctx)
+  const stop = (id = 1) => group.run('workflow.subscription.close', { id }, empty, ctx)
+  return { group, open, read, stop, subscribe, next, close }
+}
+
+describe('Workflow subscriptions', () => {
+  const event = { instanceId: 'job', eventId: 7, timestamp: 234, type: 'workflow_started' }
+
+  it('reads one event per call, disposes RPC results and stops at EOF', async () => {
+    const { group, open, read, stop, subscribe, next, close } = subscriptions()
+    const options = { filter: ['workflow_started'], cursor: 6 }
+    expect(await open(options)).toEqual(json({ id: 1 }))
+    expect(subscribe).toHaveBeenCalledExactlyOnceWith(options)
+    const dispose = vi.fn<() => void>()
+    next.mockResolvedValueOnce({
+      done: false,
+      value: { ...event, params: undefined },
+      [Symbol.dispose]: dispose,
+    })
+    next.mockResolvedValueOnce({ done: true })
+    expect(await read()).toEqual(json(event))
+    expect(dispose).toHaveBeenCalledOnce()
+    expect(await read()).toEqual(json(null))
+    expect(await read()).toEqual(json(null))
+    expect(next).toHaveBeenCalledTimes(2)
+    await stop()
+    await expect(read()).rejects.toThrow('Unknown Workflow subscription')
+    group.dispose()
+    expect(close).toHaveBeenCalledOnce()
+  })
+
+  it('releases independent subscriptions after an early exit and a rejected read', async () => {
+    const { group, open, read, stop, subscribe, next, close } = subscriptions()
+    const early = vi.fn<() => void>()
+    subscribe.mockResolvedValueOnce({ next, [Symbol.dispose]: early })
+    await open()
+    await open()
+    await stop()
+    expect(early).toHaveBeenCalledOnce()
+    expect(close).not.toHaveBeenCalled()
+    next.mockRejectedValueOnce(new Error('interrupted'))
+    await expect(read(2)).rejects.toThrow('interrupted')
+    group.dispose()
+    group.dispose()
+    expect(close).toHaveBeenCalledOnce()
+    expect(early).toHaveBeenCalledOnce()
+  })
+
+  it('rejects malformed options and closes an unreadable RPC resource', async () => {
+    const { open, subscribe, close } = subscriptions()
+    const invalid = [
+      { cursor: -1 },
+      { cursor: 0.5 },
+      { filter: 'step_started' },
+      { filter: [null] },
+    ]
+    await Promise.all(invalid.map((options) => expect(open(options)).rejects.toThrow(TypeError)))
+    expect(subscribe).not.toHaveBeenCalled()
+    subscribe.mockResolvedValueOnce({ [Symbol.dispose]: close })
+    await expect(open()).rejects.toThrow(TypeError)
+    expect(close).toHaveBeenCalledOnce()
+  })
+
+  it.each([{ instanceId: 'other' }, { eventId: 6 }, { eventId: 5 }, { timestamp: -1 }])(
+    'refuses an event outside the requested sequence %o',
+    async (changes) => {
+      const { open, read, stop, next } = subscriptions()
+      await open({ cursor: 6 })
+      next.mockResolvedValueOnce({ done: false, value: { ...event, ...changes } })
+      await expect(read()).rejects.toThrow('Invalid Workflow subscription event')
+      await stop()
+    },
+  )
+})
 
 describe('runWorkflowCall', () => {
   it('keeps Workflow limits in sync with Blood', () => {

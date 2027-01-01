@@ -87,6 +87,16 @@ pub fn wb_handle_workflow_step(bytes: [u8]) {
     }
 }
 
+fn history(subscription: workers.host.WorkflowSubscription, first: bool) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError } {
+    let events: Vec<workers.host.WorkflowInstanceEvent> = []
+    loop {
+        let .Some(event) = subscription.next()? else { break }
+        if first { return workers.Response.ok_text("${event.event_id}") }
+        events.push(event)
+    }
+    workers.Response.json(200u16, events)
+}
+
 fn workflow(req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError } {
     let flow = workers.host.Workflow { binding: "GREETINGS" }
     let id = req.query_param("id")
@@ -121,6 +131,19 @@ fn workflow(req: workers.Request) -> workers.Response needs { workers.host.Host 
     }
     let .Some(key) = id else { return workers.Response.bad_request("missing id") }
     let instance = flow.get(key)?
+    if action == "history" {
+        let options = workers.host.WorkflowSubscriptionOptions {
+            filter: .Some([.WorkflowStarted, .StepCompleted, .WorkflowCompleted]),
+        }
+        if req.query_param("all") == .Some("1") { options.filter = .None }
+        if req.query_param("cursor") is .Some(cursor) {
+            options.cursor = .Some(std.num.parse_u64(cursor) catch { _ => fail .Failed })
+        }
+        let subscription = instance.subscribe(options)?
+        let result = try history(subscription, req.query_param("first") == .Some("1"))
+        subscription.close()?
+        return match move result { .Ok(response) => response, .Err(err) => fail err }
+    }
     if req.method == .Post {
         match action {
             "event" => instance.send_event("greet", params)?,

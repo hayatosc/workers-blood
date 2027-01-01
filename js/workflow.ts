@@ -1,5 +1,12 @@
 import { decodeWireText } from './abi.ts'
-import { binding, isRecord, json, MissingBinding, type Invocation } from './invocation.ts'
+import {
+  binding,
+  isDisposable,
+  isRecord,
+  json,
+  MissingBinding,
+  type Invocation,
+} from './invocation.ts'
 import { decodeRpcJson, encodeRpcJson, type JsonValue } from './rpc.ts'
 
 export const WORKFLOW_MAX_WAIT_MS = 157_788_000_000
@@ -232,6 +239,116 @@ async function waitForEvent(
     timestamp_ms: time,
     payload: event.payload,
   })
+}
+
+interface Subscription {
+  source: Disposable & { next(): Promise<unknown> }
+  instanceId: string
+  cursor: number
+  done: boolean
+}
+
+function canReadEvents(source: Disposable): source is Subscription['source'] {
+  return typeof Reflect.get(source, 'next') === 'function'
+}
+
+function subscriptionEvent(sub: Subscription, result: unknown) {
+  if (!isRecord(result) || typeof result.done !== 'boolean')
+    throw new TypeError('Invalid Workflow subscription result')
+  if (result.done) {
+    sub.done = true
+    return json(null)
+  }
+  const event = result.value
+  if (
+    !isRecord(event) ||
+    event.instanceId !== sub.instanceId ||
+    typeof event.type !== 'string' ||
+    typeof event.eventId !== 'number' ||
+    !Number.isSafeInteger(event.eventId) ||
+    event.eventId <= sub.cursor ||
+    typeof event.timestamp !== 'number' ||
+    !Number.isSafeInteger(event.timestamp) ||
+    event.timestamp < 0
+  )
+    throw new TypeError('Invalid Workflow subscription event')
+  const { params, output, ...fields } = event
+  const encoded = encodeRpcJson({
+    ...fields,
+    ...(params !== undefined && { params }),
+    ...(output !== undefined && { output }),
+  })
+  sub.cursor = event.eventId
+  return encoded
+}
+
+export class WorkflowSubscriptions {
+  private nextId = 1
+  private readonly active = new Map<number, Subscription>()
+
+  private async open(instance: unknown, body: Uint8Array) {
+    if (!hasMethod(instance, 'subscribe')) throw new MissingBinding('No Workflow subscription API')
+    const instanceId = workflowName(instance.id)
+    const options = decodeRpcJson(body)
+    if (!isRecord(options) || Array.isArray(options))
+      throw new TypeError('Invalid Workflow subscription')
+    const { cursor, filter } = options
+    if (
+      cursor !== undefined &&
+      (typeof cursor !== 'number' || !Number.isSafeInteger(cursor) || cursor < 0)
+    )
+      throw new TypeError('Invalid Workflow cursor')
+    if (
+      filter !== undefined &&
+      (!Array.isArray(filter) || !filter.every((kind) => typeof kind === 'string'))
+    )
+      throw new TypeError('Invalid Workflow event filter')
+    const source: unknown = await instance.subscribe({
+      ...(cursor !== undefined && { cursor }),
+      ...(filter !== undefined && { filter }),
+    })
+    if (!isDisposable(source)) throw new TypeError('Invalid Workflow subscription')
+    if (!canReadEvents(source)) {
+      source[Symbol.dispose]()
+      throw new TypeError('Invalid Workflow subscription')
+    }
+    const id = this.nextId++
+    this.active.set(id, { source, instanceId, cursor: cursor ?? -1, done: false })
+    return json({ id })
+  }
+
+  async run(op: string, args: Record<string, unknown>, body: Uint8Array, ctx: Invocation) {
+    if (op === 'workflow.subscription.open') return this.open(ctx.value(args.handle), body)
+    const { id } = args
+    if (typeof id !== 'number') throw new TypeError('Invalid Workflow subscription handle')
+    const sub = this.active.get(id)
+    if (!sub) throw new Error('Unknown Workflow subscription')
+    if (op === 'workflow.subscription.close') {
+      this.active.delete(id)
+      sub.source[Symbol.dispose]()
+      return new Uint8Array()
+    }
+    if (op !== 'workflow.subscription.next')
+      throw new TypeError('Unknown Workflow subscription operation')
+    if (sub.done) return json(null)
+    const result = await sub.source.next()
+    try {
+      return subscriptionEvent(sub, result)
+    } finally {
+      if (isDisposable(result)) result[Symbol.dispose]()
+    }
+  }
+
+  dispose() {
+    for (const sub of this.active.values()) {
+      try {
+        sub.source[Symbol.dispose]()
+      } catch (error) {
+        console.error(error)
+      }
+    }
+    this.active.clear()
+  }
 }
 
 export async function runWorkflowCall(
