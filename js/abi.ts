@@ -302,10 +302,25 @@ export function decodeResponse(
 
 declare const FixedLengthStream: new (length: bigint) => TransformStream<Uint8Array, Uint8Array>
 
-function responseWriter(output?: WritableStream<Uint8Array>) {
+export function streamWriter(output?: WritableStream<Uint8Array>, disconnected?: () => void) {
   let writer: WritableStreamDefaultWriter<Uint8Array> | undefined
-  const lock = () => (writer ??= output?.getWriter())
+  const lock = () => {
+    if (writer || !output) return writer
+    const current = output.getWriter()
+    writer = current
+    if (disconnected)
+      void current.closed.catch(() => {
+        if (writer === current) disconnected()
+      })
+    return current
+  }
+  const releaseLock = () => {
+    writer?.releaseLock()
+    writer = undefined
+  }
+  if (disconnected) lock()
   return {
+    releaseLock,
     write(bytes: Uint8Array) {
       return lock()?.write(bytes)
     },
@@ -314,9 +329,12 @@ function responseWriter(output?: WritableStream<Uint8Array>) {
         void input.cancel().catch(() => undefined)
         return
       }
-      writer?.releaseLock()
-      writer = undefined
-      await input.pipeTo(output, { preventClose: true, preventAbort: true })
+      releaseLock()
+      try {
+        await input.pipeTo(output, { preventClose: true, preventAbort: true })
+      } finally {
+        if (disconnected) lock()
+      }
     },
     close() {
       return lock()?.close()
@@ -332,7 +350,7 @@ export function startResponse(bytes: Uint8Array, headOnly = false) {
   if (headOnly) {
     return {
       response: new Response(null, init),
-      writer: responseWriter(),
+      writer: streamWriter(),
     }
   }
   if (body?.length !== 0) throw new Error('Unexpected response stream')
@@ -343,7 +361,7 @@ export function startResponse(bytes: Uint8Array, headOnly = false) {
       ? new FixedLengthStream(length)
       : new TransformStream<Uint8Array, Uint8Array>()
   const response = new Response(stream.readable, init)
-  return { response, writer: responseWriter(stream.writable) }
+  return { response, writer: streamWriter(stream.writable) }
 }
 
 export function decodeRequest(bytes: Uint8Array, mode: 'legacy' | 'strict' = 'legacy'): Request {

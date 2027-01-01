@@ -196,8 +196,17 @@ pub fn BodyStream.generate<T: std.Json>(payload: T) -> BodyStream needs { Host }
     call_json<BodyStream>("body.generate", "{}", encode_host_json(payload))?
 }
 
+@budget(max_heap_allocs: 0)
+pub fn write_body_slice(chunk: [u8]) needs { Host } fails { CallError } {
+    call_empty("body.write", "{}", chunk)?
+}
+
 pub fn write_body_chunk(chunk: Vec<u8>) needs { Host } fails { CallError } {
-    call_empty("body.write", "{}", chunk.view_of())?
+    write_body_slice(chunk.view_of())?
+}
+
+pub fn write_body_stream(body: BodyStream) needs { Host } fails { CallError } {
+    call_empty("body.writeStream", std.json.encode(body))?
 }
 
 @derive(std.Json, Copy)

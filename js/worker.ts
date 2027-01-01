@@ -11,6 +11,7 @@ import {
   decodeWireText,
   encodeResponse,
   startResponse,
+  streamWriter,
 } from './abi.ts'
 import { encodePlainJson, Invocation, isRecord, json, MissingBinding } from './invocation.ts'
 import { RpcStub, decodeRpcJson, encodeRpcJson, openService, type JsonValue } from './rpc.ts'
@@ -286,13 +287,18 @@ interface EntryClients {
   subscriptions?: WorkflowSubscriptions
 }
 
+interface BodyProducer {
+  writer: ReturnType<typeof streamWriter>
+  signal: AbortSignal
+}
+
 function createImports(
   wasmModule: WebAssembly.Module,
   invocation: Invocation,
   clients: EntryClients,
   ctx: ExecutionContextLike | undefined,
   background: boolean,
-  producer: WritableStreamDefaultWriter<Uint8Array> | undefined,
+  producer: BodyProducer | undefined,
   getExports: () => BloodWasmExports | null,
   onResponse: (bytes: Uint8Array) => void,
   onQueueResult: (bytes: Uint8Array) => void,
@@ -463,9 +469,10 @@ function createImports(
         if (!isEntryFn(requireExports(getExports).rawExports.wb_handle_body))
           throw new Error('Missing body producer')
         const stream = new TransformStream<Uint8Array, Uint8Array>()
-        const writer = stream.writable.getWriter()
         const failure = new AbortController()
-        void writer.closed.catch(() => invocation.releaseProducer(failure.signal))
+        const writer = streamWriter(stream.writable, () =>
+          invocation.releaseProducer(failure.signal),
+        )
         const produce = async () => {
           try {
             await runWithBytes(wasmModule, invocation, ctx, 'wb_handle_body', body, {
@@ -485,7 +492,16 @@ function createImports(
       }
       case 'body.write':
         if (!producer) throw new Error('Not a body producer')
-        if (body.length) await producer.write(body)
+        if (body.length) await producer.writer.write(body)
+        break
+      case 'body.writeStream':
+        if (
+          !producer ||
+          typeof args.id !== 'number' ||
+          invocation.streams.signal(args.id) === producer.signal
+        )
+          throw new Error('Invalid body stream write')
+        await producer.writer.writeStream(invocation.streams.takeForTransform(args.id))
         break
       case 'context.task':
         if (!isEntryFn(requireExports(getExports).rawExports.wb_handle_task))
@@ -853,7 +869,7 @@ function runWithBytes(
   ctx: ExecutionContextLike | undefined,
   exportName: string,
   inputBytes: Uint8Array,
-  producer?: { writer: WritableStreamDefaultWriter<Uint8Array>; signal: AbortSignal },
+  producer?: BodyProducer,
 ): Promise<{ capturedResponse: Uint8Array | null; capturedQueueResult: Uint8Array | null }> {
   let instanceExports: BloodWasmExports | null = null
   let capturedResponse: Uint8Array | null = null
@@ -869,7 +885,7 @@ function runWithBytes(
       exportName === 'wb_handle_workflow' ||
       exportName === 'wb_handle_workflow_step' ||
       producer !== undefined,
-    producer?.writer,
+    producer,
     () => instanceExports,
     (bytes) => {
       if (capturedResponse !== null) throw new Error('Multiple responses')

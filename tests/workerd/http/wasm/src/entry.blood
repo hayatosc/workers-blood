@@ -659,20 +659,16 @@ struct Upload {
 
 fn generate(bytes: [u8]) needs { workers.host.Host } fails { workers.host.CallError } {
     let job = workers.host.decode_task<Upload>(bytes)?
-    workers.host.write_body_chunk(std.bytes.of_str("begin:"))?
+    workers.host.write_body_slice("begin:")?
     if job.fail_after_prefix { fail .Failed }
     if job.source is .Some(source) {
-        loop {
-            let chunk = source.read()?
-            if chunk.is_empty() { break }
-            workers.host.write_body_chunk(chunk)?
-        }
+        workers.host.write_body_stream(source)?
     } else {
         for i in 0..32 {
             workers.host.write_body_chunk(std.bytes.of_str("$i,"))?
         }
     }
-    workers.host.write_body_chunk(std.bytes.of_str(":end"))?
+    workers.host.write_body_slice(":end")?
 }
 
 @export("wb_handle_body")

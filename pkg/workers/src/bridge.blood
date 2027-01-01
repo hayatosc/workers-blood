@@ -279,10 +279,28 @@ function decodeResponse(bytes, stream, headOnly = false) {
     throw new Error("Unexpected response stream");
   return new Response(stream ?? body, init);
 }
-function responseWriter(output) {
+function streamWriter(output, disconnected) {
   let writer;
-  const lock = () => writer ??= output?.getWriter();
+  const lock = () => {
+    if (writer || !output)
+      return writer;
+    const current = output.getWriter();
+    writer = current;
+    if (disconnected)
+      current.closed.catch(() => {
+        if (writer === current)
+          disconnected();
+      });
+    return current;
+  };
+  const releaseLock = () => {
+    writer?.releaseLock();
+    writer = undefined;
+  };
+  if (disconnected)
+    lock();
   return {
+    releaseLock,
     write(bytes) {
       return lock()?.write(bytes);
     },
@@ -293,9 +311,13 @@ function responseWriter(output) {
         });
         return;
       }
-      writer?.releaseLock();
-      writer = undefined;
-      await input.pipeTo(output, { preventClose: true, preventAbort: true });
+      releaseLock();
+      try {
+        await input.pipeTo(output, { preventClose: true, preventAbort: true });
+      } finally {
+        if (disconnected)
+          lock();
+      }
     },
     close() {
       return lock()?.close();
@@ -310,7 +332,7 @@ function startResponse(bytes, headOnly = false) {
   if (headOnly) {
     return {
       response: new Response(null, init),
-      writer: responseWriter()
+      writer: streamWriter()
     };
   }
   if (body?.length !== 0)
@@ -319,7 +341,7 @@ function startResponse(bytes, headOnly = false) {
   const length = raw && /^\+?\d+$/u.test(raw) ? BigInt(raw) : 0n;
   const stream = length > 0n && typeof FixedLengthStream !== "undefined" ? new FixedLengthStream(length) : new TransformStream;
   const response = new Response(stream.readable, init);
-  return { response, writer: responseWriter(stream.writable) };
+  return { response, writer: streamWriter(stream.writable) };
 }
 function decodeRequest(bytes, mode = "legacy") {
   const r = new WireReader(bytes);
@@ -6265,9 +6287,8 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
         if (!isEntryFn(requireExports(getExports).rawExports.wb_handle_body))
           throw new Error("Missing body producer");
         const stream = new TransformStream;
-        const writer = stream.writable.getWriter();
         const failure = new AbortController;
-        writer.closed.catch(() => invocation.releaseProducer(failure.signal));
+        const writer = streamWriter(stream.writable, () => invocation.releaseProducer(failure.signal));
         const produce = async () => {
           try {
             await runWithBytes(wasmModule, invocation, ctx, "wb_handle_body", body, {
@@ -6289,7 +6310,12 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
         if (!producer)
           throw new Error("Not a body producer");
         if (body.length)
-          await producer.write(body);
+          await producer.writer.write(body);
+        break;
+      case "body.writeStream":
+        if (!producer || typeof args.id !== "number" || invocation.streams.signal(args.id) === producer.signal)
+          throw new Error("Invalid body stream write");
+        await producer.writer.writeStream(invocation.streams.takeForTransform(args.id));
         break;
       case "context.task":
         if (!isEntryFn(requireExports(getExports).rawExports.wb_handle_task))
@@ -6567,7 +6593,7 @@ function runWithBytes(wasmModule, invocation, ctx, exportName, inputBytes, produ
   let capturedResponse = null;
   let capturedQueueResult = null;
   const clients = {};
-  const imports = createImports(wasmModule, invocation, clients, ctx, exportName === "wb_handle_task" || exportName === "wb_handle_rpc" || exportName === "wb_handle_workflow" || exportName === "wb_handle_workflow_step" || producer !== undefined, producer?.writer, () => instanceExports, (bytes) => {
+  const imports = createImports(wasmModule, invocation, clients, ctx, exportName === "wb_handle_task" || exportName === "wb_handle_rpc" || exportName === "wb_handle_workflow" || exportName === "wb_handle_workflow_step" || producer !== undefined, producer, () => instanceExports, (bytes) => {
     if (capturedResponse !== null)
       throw new Error("Multiple responses");
     capturedResponse = bytes;

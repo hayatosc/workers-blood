@@ -2636,6 +2636,22 @@ describe('Worker host calls on workerd', () => {
     })
   })
 
+  it('pipes a binary upload between generated chunks without reading it into Wasm', async () => {
+    const bytes = Uint8Array.from({ length: 196608 }, (_, i) => i % 251)
+    const request = new Request('https://app/upload', { method: 'POST', body: bytes })
+    const { response, sizes } = await measuredReads(() =>
+      worker.fetch(request, {
+        SERVICE: { fetch: async (req: Request) => new Response(await req.arrayBuffer()) },
+      }),
+    )
+    expect(response.status).toBe(200)
+    const result = new Uint8Array(await response.arrayBuffer())
+    expect(new TextDecoder().decode(result.subarray(0, 6))).toBe('begin:')
+    expect(result.subarray(6, -4)).toEqual(bytes)
+    expect(new TextDecoder().decode(result.subarray(-4))).toBe(':end')
+    expect(sizes).toEqual([])
+  })
+
   it('streams a generated prefix before the rest of the input exists', async () => {
     const gate = Promise.withResolvers<void>()
     const input = new ReadableStream<Uint8Array>({

@@ -15,6 +15,7 @@ import {
   encodeRequest,
   encodeResponse,
   startResponse,
+  streamWriter,
 } from './abi.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -322,6 +323,26 @@ describe('WKB1 ABI contract', () => {
     await writer.write(new TextEncoder().encode(']'))
     await writer.close()
     expect(await received).toBe('[茶,雪]')
+  })
+
+  it('reports a producer disconnect after a pipe without treating lock changes as disconnects', async () => {
+    const stream = new TransformStream<Uint8Array, Uint8Array>()
+    const disconnected = vi.fn<() => void>()
+    const writer = streamWriter(stream.writable, disconnected)
+    const reader = stream.readable.getReader()
+    const pipe = async (value: number) => {
+      const chunk = Uint8Array.of(value)
+      const piping = writer.writeStream(new Blob([chunk]).stream())
+      expect((await reader.read()).value).toEqual(chunk)
+      await piping
+      expect(disconnected).not.toHaveBeenCalled()
+    }
+    await pipe(1)
+    await pipe(2)
+    await reader.cancel()
+    expect(disconnected).toHaveBeenCalledOnce()
+    writer.releaseLock()
+    expect(stream.writable.locked).toBe(false)
   })
 
   it('propagates cancellation to a stalled input while piping to a response', async () => {
