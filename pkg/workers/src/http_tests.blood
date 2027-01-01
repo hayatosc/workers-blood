@@ -1,5 +1,45 @@
 namespace workers
 
+test "redirect status refinement accepts exactly the five Fetch redirect codes" {
+    let accepted: Vec<u16> = []
+    for i in 0u64..65536u64 {
+        if RedirectStatus.check(i.to_u16()).is_some() { accepted.push(i.to_u16()) }
+    }
+    assert accepted == [301u16, 302u16, 303u16, 307u16, 308u16]
+}
+
+test "redirects canonicalize HTTP destinations and default to Found" {
+    let response = Response.redirect("https://Example.COM:443/茶?name=tea time#menu")?
+    assert response.status == 302u16
+    assert response.headers.get_all("Location") == ["https://example.com/%E8%8C%B6?name=tea%20time#menu"]
+    assert response.body.is_empty() && !response.headers.has("content-type")
+    let req = Request.new(.Get, "https://example.com/a/page?q=old")?
+    assert req.redirect_to("#note")?.headers.get("location") == .Some("https://example.com/a/page?q=old#note")
+    assert req.redirect_to("?q=new")?.headers.get("location") == .Some("https://example.com/a/page?q=new")
+    assert req.redirect_to("//static.example.com")?.headers.get("location") == .Some("https://static.example.com/")
+    assert (try Response.redirect("../other")).is_err()
+    assert (try Response.redirect("file:///tmp/example")).is_err()
+    assert (try req.redirect_to("mailto:contact@example.com")).is_err()
+}
+
+test "absolute and request-relative redirects keep one canonical Location through WKB1" (seed: u64) {
+    verify.property(seed: seed ^ 938u64, trials: 120) { mut t =>
+        let statuses = [301u16, 302u16, 303u16, 307u16, 308u16]
+        let .Some(status) = RedirectStatus.check(statuses[t.pick(statuses.len())]) else { return false }
+        let item = t.pick(1000000)
+        let page = t.pick(64)
+        let path = "item/$item?view=$page#part"
+        let expected = "http://example.org/shop/$path"
+        let .Ok(req) = (try Request.new(.Post, "http://EXAMPLE.org:80/shop/orders/submit?source=old")) else { return false }
+        let .Ok(response) = (try req.redirect_to("../$path", status)) else { return false }
+        let .Ok(direct) = (try Response.redirect(expected, status)) else { return false }
+        let wire = encode_response(response)
+        let .Ok(decoded) = (try decode_response(wire.view_of())) else { return false }
+        decoded.status == status && decoded.body.is_empty()
+            && decoded.headers.get_all("location") == [expected] && wire == encode_response(direct)
+    }
+}
+
 @budget(max_heap_allocs: 2)
 fn read_first_header(h: Headers) -> Option<str> {
     h.get("Set-Cookie")

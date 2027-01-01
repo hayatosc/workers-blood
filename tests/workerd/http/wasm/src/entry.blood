@@ -177,6 +177,12 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
         "/service-socket" => service_socket(req)?,
         _ if req.path.starts_with("/kv/") => provide { workers.host.KvHost } { http_fixture.lookup(req) },
         "/health" => workers.Response.ok_text("ok"),
+        "/legacy" => workers.Response.redirect("https://example.com") catch {
+            e => workers.Response.internal_error("redirect failed: $e"),
+        },
+        "/legacy/order" => req.redirect_to("../orders/茶?view=full page#details", workers.RedirectStatus(303u16)) catch {
+            e => workers.Response.internal_error("redirect failed: $e"),
+        },
         "/private" => {
             let response = http_fixture.private_greeting(req) { => try workers.host.get_secret("ACCESS_TOKEN") }
             response.with_header("Cache-Control", "no-store")

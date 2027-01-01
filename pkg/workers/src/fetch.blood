@@ -9,13 +9,17 @@ pub enum FetchError {
     HostFailure { code: i32 }
 }
 
-fn parse_fetch_url(url: str) -> std.url.Url fails { FetchError }
+fn checked_http_url(move parsed: std.url.Url, url: str) -> std.url.Url fails { FetchError }
     ensures { parsed => !parsed.host.is_empty() && parsed.userinfo.is_empty() && (parsed.scheme == "http" || parsed.scheme == "https") } {
-    let parsed = std.url.parse(url) catch { _ => fail .InvalidUrl { url: url.clone() } }
     if (parsed.scheme != "http" && parsed.scheme != "https") || parsed.host.is_empty() || !parsed.userinfo.is_empty() {
         fail .InvalidUrl { url: url.clone() }
     }
     parsed
+}
+
+fn parse_fetch_url(url: str) -> std.url.Url fails { FetchError } {
+    let parsed = std.url.parse(url) catch { _ => fail .InvalidUrl { url: url.clone() } }
+    checked_http_url(move parsed, url)?
 }
 
 pub fn validate_fetch_url(url: str) fails { FetchError } {

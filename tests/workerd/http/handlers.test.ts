@@ -24,6 +24,23 @@ const taskRequest = (body: string | ReadableStream<Uint8Array>) =>
 const call = (path: string, init?: RequestInit) =>
   exports.default.fetch(`http://example.com${path}`, init)
 
+it('defaults to a canonical absolute 302 redirect', async () => {
+  const response = await worker.fetch(new Request('https://app/legacy'), env)
+  expect(response.status).toBe(302)
+  expect(response.headers.get('Location')).toBe('https://example.com/')
+})
+
+it('resolves a relative post-redirect-get destination like the Workers URL API', async () => {
+  const url = 'https://app/legacy/order?old=1'
+  const response = await worker.fetch(new Request(url, { method: 'POST' }), env)
+  const target = new URL('../orders/茶?view=full page#details', url)
+  const expected = Response.redirect(target.href, 303)
+  expect(response.status).toBe(expected.status)
+  expect(response.headers.get('Location')).toBe(expected.headers.get('Location'))
+  expect(response.headers.has('Content-Type')).toBe(false)
+  expect(await response.text()).toBe('')
+})
+
 it('reads directly seeded KV bindings inside @derive(http.Api)', async () => {
   await env.KV.put('note', 'from-vitest-kv')
   const hit = await call('/kv/note')

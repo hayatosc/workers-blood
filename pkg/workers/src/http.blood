@@ -49,6 +49,8 @@ pub fn Method.as_str(m: Method) -> str {
 /// Valid HTTP status code constrained by refinement type (`100..=599`).
 pub type StatusCode = u16 where self >= 100u16 && self <= 599u16
 
+pub type RedirectStatus = u16 where self == 301u16 || self == 302u16 || self == 303u16 || self == 307u16 || self == 308u16
+
 pub fn status_ok() -> StatusCode { 200u16 }
 pub fn status_created() -> StatusCode { 201u16 }
 pub fn status_no_content() -> StatusCode { 204u16 }
@@ -445,6 +447,27 @@ pub fn Response.ok_text(body: str) -> Response {
 
 pub fn Response.no_content() -> Response {
     Response { status: status_no_content(), headers: Headers.new(), body: [] }
+}
+
+fn redirect_found() -> RedirectStatus { RedirectStatus(302u16) }
+
+fn redirect_response(move target: std.url.Url, status: RedirectStatus) -> Response
+    ensures { response => response.status == status && response.body.is_empty() } {
+    let headers = Headers.new()
+    headers.append_owned("location", move target.text)
+    let code: u16 = status
+    Response { status: StatusCode(code), headers, body: [] }
+}
+
+pub fn Response.redirect(url: str, status: RedirectStatus = redirect_found()) -> Response fails { FetchError } {
+    let target = parse_fetch_url(url)?
+    redirect_response(move target, status)
+}
+
+pub fn Request.redirect_to(req: Request, reference: str, status: RedirectStatus = redirect_found()) -> Response fails { FetchError } {
+    let parsed = std.url.resolve(req.url, reference) catch { _ => fail .InvalidUrl { url: reference.clone() } }
+    let target = checked_http_url(move parsed, reference)?
+    redirect_response(move target, status)
 }
 
 pub fn Response.json<T: std.Json>(status: StatusCode, value: T) -> Response {
