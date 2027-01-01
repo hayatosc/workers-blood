@@ -95,16 +95,45 @@ fn vectorize_values(values: Vec<f64>) fails { VectorizeInvalid } {
     }
 }
 
+fn vectorize_metadata_fields(value: std.json.DocNode, nested: bool) -> bool {
+    if !value.is_object() { return false }
+    let fields = value.fields()
+    let seen = std.Set.new<str>()
+    loop {
+        let .Some(field) = fields.next(value) else { break }
+        let key = field.key_str()
+        if !vectorize_key(key) || (value.len() > 1 && !seen.insert(move key)) { return false }
+        let item = field.value
+        if item.is_array() {
+            let items = item.elems()
+            loop {
+                let .Some(entry) = items.next(item) else { break }
+                if !entry.is_str() { return false }
+            }
+        } else if item.is_object() {
+            if nested || !vectorize_metadata_fields(item, true) { return false }
+        } else if !item.is_bool() && !vectorize_ordered(item) { return false }
+    }
+    true
+}
+
+pub fn VectorizeVector.validate<T: std.Json>(vector: VectorizeVector<T>) fails { VectorizeInvalid } {
+    vectorize_id(vector.id)?
+    vectorize_namespace(vector.r#namespace)?
+    vectorize_values(vector.values)?
+    if vector.metadata is .Some(data) {
+        let encoded = std.json.encode(data)
+        if encoded.len() > 10240 { fail .Metadata }
+        let .Ok(doc) = (try std.json.Doc.parse(encoded)) else { fail .Metadata }
+        if !vectorize_metadata_fields(doc.root(), false) { fail .Metadata }
+    }
+}
+
 fn vectorize_vectors<T: std.Json>(vectors: Vec<VectorizeVector<T>>) fails { VectorizeInvalid } {
     if vectors.is_empty() || vectors.len() > 1000 { fail .Batch }
     for vector in vectors {
-        vectorize_id(vector.id)?
-        vectorize_namespace(vector.r#namespace)?
-        vectorize_values(vector.values)?
+        vector.validate()?
         if vector.values.len() != vectors[0].values.len() { fail .Values }
-        if vector.metadata is .Some(data) {
-            if std.json.encode(data).len() > 10240 { fail .Metadata }
-        }
     }
 }
 

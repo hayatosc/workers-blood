@@ -42,6 +42,48 @@ test "vectorize_vectors checks IDs, dimensions and batch limits" {
     assert (try vectorize_ids(["a", ""])).is_err()
 }
 
+test "VectorizeVector.validate accepts nested fields but rejects lossy or ambiguous metadata" {
+    let vector = VectorizeVector<std.json.Value> { id: "a", values: [0.5] }
+    for valid in [
+        "{}", r#"{"name":"雪","tags":[],"active":false,"number":-1.25}"#,
+        r#"{"data":{"tags":["red","blue"],"id":9007199254740991},"empty":{}}"#,
+        r#"{"id":"9007199254740993","key":"a.b"}"#,
+    ] {
+        vector.metadata = .Some(std.json.decode<std.json.Value>(valid)?)
+        vector.validate()?
+        vectorize_vectors([vector.clone()])?
+    }
+    for invalid in [
+        "null", "[]", "true", r#"{"":0}"#, r#"{"a.b":0}"#, r#"{"nested":{"$id":"x"}}"#, r#"{"a\"b":1}"#,
+        r#"{"x":null}"#, r#"{"x":{"y":{"z":true}}}"#, r#"{"x":{"y":null}}"#, r#"{"x":["a",1]}"#,
+        r#"{"x":{"n":-9007199254740992}}"#, r#"{"n":9007199254740993}"#, r#"{"x":{"a":true,"a":false}}"#,
+    ] {
+        vector.metadata = .Some(std.json.decode<std.json.Value>(invalid)?)
+        assert (try vector.validate()) is .Err(.Metadata)
+        assert (try vectorize_vectors([vector.clone()])) is .Err(.Metadata)
+    }
+}
+
+test "VectorizeVector.validate checks generated metadata shapes and nesting depths" (seed: u64) {
+    verify.property(seed: seed ^ 1047u64, trials: 80) { mut t =>
+        let depth = t.pick(4)
+        let shape = t.pick(6)
+        let text = std.json.encode(t.utf8(100))
+        let leaf = match shape {
+            0 => text.clone(),
+            1 => "[${text},${text}]",
+            2 => std.json.encode(t.bool()),
+            3 => std.json.encode(t.pick(999)),
+            4 => "[${text},false]",
+            _ => "null",
+        }
+        for _i in 0..depth { leaf = "{\"x\":${leaf}}" }
+        let .Ok(data) = (try std.json.decode<std.json.Value>(leaf)) else { return false }
+        let v = VectorizeVector<std.json.Value> { id: "x", values: [0.0], metadata: .Some(data) }
+        (try v.validate()).is_ok() == (shape < 4 && (depth == 1 || depth == 2))
+    }
+}
+
 test "vectorize_query_args encodes V2 options" {
     let query = VectorizeQuery<VectorizeTestMetadata> { return_metadata: .Indexed, top_k: 100, r#namespace: .Some("books") }
     let encoded = vectorize_query_args("INDEX", query)?
