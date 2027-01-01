@@ -86,6 +86,11 @@ fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs {
         workers.host.finish_fetch(move token, vector_request(req))
         return
     }
+    if req.path == "/ai/convert" {
+        let response = convert_file(req) catch { e => workers.Response.internal_error("conversion failed: $e") }
+        workers.host.finish_fetch(move token, response)
+        return
+    }
     if req.method == .Post && (req.path == "/ai" || req.path == "/ai/stream" || req.path == "/ai/binary" || req.path == "/ai/raw") {
         let input = req.json<Prompt>() catch { std.Malformed { .. } | std.json.Bad { .. } => {
             workers.host.finish_fetch(move token, workers.Response.bad_request("invalid prompt"))

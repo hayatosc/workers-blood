@@ -14,6 +14,111 @@ function mockAi() {
   return { ctx, run, call }
 }
 
+describe('Workers AI document conversion', () => {
+  const name = 'index.html'
+  const media = 'text/html'
+  const metadata = { id: 'file-1', name, mimeType: media }
+  const result = { ...metadata, format: 'markdown', data: '# Hello', tokens: 2 }
+  function fixture() {
+    const toMarkdown =
+      vi.fn<(file: { name: string; blob: Blob }, options?: unknown) => Promise<unknown>>()
+    const ctx = new Invocation({ MODEL: { toMarkdown } })
+    const convert = (options: unknown = {}) =>
+      runAiCall(
+        'ai.toMarkdown',
+        { binding: 'MODEL', name, mime_type: media, options },
+        Uint8Array.of(0, 0xff, 0, 1).subarray(1, 3),
+        ctx,
+      )
+    return { convert, toMarkdown }
+  }
+
+  it('sends exactly the document byte range and omits default options', async () => {
+    const { convert, toMarkdown } = fixture()
+    toMarkdown.mockResolvedValue(result)
+    expect(await convert()).toEqual(
+      json({
+        id: 'file-1',
+        name,
+        mime_type: media,
+        format: 'markdown',
+        tokens: 2,
+        data: '# Hello',
+      }),
+    )
+    expect(toMarkdown).toHaveBeenCalledOnce()
+    const [file] = toMarkdown.mock.calls[0]
+    expect(toMarkdown.mock.calls[0]).toHaveLength(1)
+    expect(file.name).toBe(name)
+    const { blob } = file
+    expect(blob).toBeInstanceOf(Blob)
+    expect(blob.type).toBe(media)
+    expect(new Uint8Array(await blob.arrayBuffer())).toEqual(Uint8Array.of(255, 0))
+  })
+
+  it('combines conversion settings with gateway options and preserves empty output', async () => {
+    const { convert, toMarkdown } = fixture()
+    toMarkdown.mockResolvedValue({
+      id: 'file',
+      name,
+      mimetype: media,
+      format: 'text',
+      tokens: 0,
+      data: '',
+    })
+    const base = 'https://example.com/docs/page'
+    const value = await convert({
+      format: 'text',
+      html_base_url: base,
+      html_css_selector: 'main',
+      image_language: 'fr',
+      pdf_metadata: false,
+      gateway: { id: 'proxy', cache_ttl: 0 },
+    })
+    expect(value).toEqual(
+      json({ id: 'file', name, mime_type: media, format: 'text', tokens: 0, data: '' }),
+    )
+    expect(toMarkdown.mock.calls[0][1]).toEqual({
+      gateway: { id: 'proxy', cacheTtl: 0 },
+      conversionOptions: {
+        output: { format: 'text' },
+        html: { hostname: base, cssSelector: 'main' },
+        image: { descriptionLanguage: 'fr' },
+        pdf: { metadata: false },
+      },
+    })
+  })
+
+  it.each([
+    { format: 'json' },
+    { html_base_url: '/relative' },
+    { image_language: 'unknown' },
+    { pdf_metadata: 'false' },
+    { html_css_selector: 123 },
+    { gateway: { id: '' } },
+  ])('rejects invalid conversion options %j before submitting the file', async (options) => {
+    const { convert, toMarkdown } = fixture()
+    await expect(convert(options)).rejects.toThrow(TypeError)
+    expect(toMarkdown).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { ...result, name: 'other' },
+    { ...result, format: 'error', error: 'bad' },
+    { ...result, error: 'bad' },
+    { ...result, tokens: -1 },
+    { ...result, tokens: 1.5 },
+    { ...result, tokens: Number.MAX_SAFE_INTEGER + 1 },
+    { ...result, data: false },
+    { ...metadata, format: 'error' },
+  ])('rejects malformed conversion output %j', async (value) => {
+    const { convert, toMarkdown } = fixture()
+    toMarkdown.mockResolvedValue(value)
+    await expect(convert()).rejects.toThrow(TypeError)
+    expect(toMarkdown).toHaveBeenCalledOnce()
+  })
+})
+
 describe('Workers AI binding', () => {
   it('passes model-specific JSON directly and only sets requested gateway options', async () => {
     const { run, call } = mockAi()

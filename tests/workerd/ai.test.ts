@@ -9,6 +9,44 @@ describe('Workers AI with a local binding on workerd', () => {
       body: JSON.stringify({ prompt }),
     })
 
+  it('converts binary documents once and exposes per-document failures separately', async () => {
+    const url = 'https://app/ai/convert'
+    const bytes = Uint8Array.from({ length: 8192 }, (_, i) => i % 256)
+    const data = '茶🍵'.repeat(1200)
+    const info = { id: 'file', name: '文書.pdf', mimeType: 'application/pdf' }
+    const toMarkdown = vi
+      .fn<(file: { name: string; blob: Blob }, options: unknown) => Promise<unknown>>()
+      .mockResolvedValueOnce({ ...info, format: 'text', data, tokens: 1200 })
+      .mockResolvedValueOnce({ ...info, format: 'error', error: 'unsupported document' })
+      .mockRejectedValueOnce(new Error('binding unavailable'))
+    const convert = () =>
+      worker.fetch(new Request(url, { method: 'POST', body: bytes }), { TEST_AI: { toMarkdown } })
+    const success = await convert()
+    expect(await success.text()).toBe(data)
+    expect(success.headers.get('x-tokens')).toBe('1200')
+    expect(toMarkdown).toHaveBeenCalledOnce()
+    const [file, options] = toMarkdown.mock.calls[0]
+    expect(file.name).toBe(info.name)
+    expect(file.blob.type).toBe(info.mimeType)
+    expect(new Uint8Array(await file.blob.arrayBuffer())).toEqual(bytes)
+    expect(options).toEqual({
+      conversionOptions: { output: { format: 'text' }, pdf: { metadata: false } },
+    })
+    const failed = await convert()
+    expect(failed.status).toBe(422)
+    expect(await failed.text()).toBe('unsupported document')
+    expect((await convert()).status).toBe(500)
+    expect(toMarkdown).toHaveBeenCalledTimes(3)
+  })
+
+  it('lists the supported formats supplied by the conversion binding', async () => {
+    const formats = [{ extension: 'html', mimeType: 'text/html' }]
+    const result = await worker.fetch(new Request('https://app/ai/convert'), {
+      TEST_AI: { toMarkdown: () => ({ supported: () => Promise.resolve(formats) }) },
+    })
+    expect(await result.json()).toEqual(formats)
+  })
+
   it('round-trips a typed result larger than the host buffer without repeating inference', async () => {
     const response = '答え'.repeat(1500)
     const run = vi.fn<() => Promise<unknown>>().mockResolvedValue({ response })

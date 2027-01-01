@@ -1,5 +1,33 @@
 namespace workers.host
 
+test "AI conversion options omit defaults and preserve explicit format, language and false" {
+    assert std.json.encode(AiConversionOptions {}) == "{}"
+    let options = AiConversionOptions { format: .Some(.Text), pdf_metadata: .Some(false), image_language: .Some(.Fr) }
+    assert std.json.encode(options) == r#"{"format":"text","pdf_metadata":false,"image_language":"fr"}"#
+    let info = std.json.decode<AiSupportedFormat>(r#"{"extension":"pdf","mimeType":"application/pdf"}"#)?
+    assert info.extension == "pdf" && info.mime_type == "application/pdf"
+}
+
+test "AI conversion results separate document errors from Markdown and plain text" (seed: u64) {
+    verify.property(seed: seed ^ 674u64, trials: 128) { mut t =>
+        let name = "doc-${t.utf8(24)}"
+        let id = t.ascii(12)
+        let tokens = t.pick(9_007_199_254_740_992u64)
+        let data = t.utf8(120)
+        let result: AiConversion = match t.pick(3) {
+            0 => .Text { id, name, mime_type: "text/html", tokens, data },
+            1 => .Markdown { id, name, mime_type: "image/png", tokens, data },
+            _ => .Error { id, name, mime_type: "", error: data },
+        }
+        let encoded = std.json.encode(result)
+        (try std.json.decode<AiConversion>(encoded)) == .Ok(result)
+    }
+    let failed = r#"{"format":"error","id":"1","name":"doc","mime_type":"","error":"unsupported"}"#
+    assert std.json.decode<AiConversion>(failed)? is .Error { .. }
+    assert (try std.json.decode<AiConversion>(r#"{"format":"text","id":"1","name":"doc","mime_type":"","error":"unsupported"}"#)).is_err()
+    assert (try std.json.decode<AiConversion>(r#"{"format":"error","id":"1","name":"doc","mime_type":"","error":"unsupported","tokens":1}"#)).is_err()
+}
+
 test "Ai.run omits unset gateway options and preserves explicit false and zero" {
     let ai = Ai { binding: "AI" }
     let defaults = ai_args(ai, "test/model", AiRunOptions {})

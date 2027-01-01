@@ -1,5 +1,21 @@
 namespace workerd_test
 
+fn convert_file(req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError } {
+    let ai = workers.host.Ai { binding: "TEST_AI" }
+    if req.method == .Get {
+        return workers.Response.json(workers.status_ok(), ai.markdown_formats()?)
+    }
+    let document = workers.host.AiDocument {
+        name: "文書.pdf", mime_type: "application/pdf", data: req.body.clone(),
+    }
+    let options = workers.host.AiConversionOptions { format: .Some(.Text), pdf_metadata: .Some(false) }
+    match ai.to_markdown(document, options)? {
+        .Text { data, tokens, .. } => workers.Response.ok_text(data).with_header("x-tokens", "$tokens"),
+        .Markdown { data, .. } => workers.Response.ok_text(data),
+        .Error { error, .. } => workers.Response.text(422u16, error),
+    }
+}
+
 @derive(std.Json)
 struct Prompt {
     prompt: str

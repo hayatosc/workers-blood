@@ -1,5 +1,6 @@
 namespace workers.host
 
+@derive(std.Json)
 pub struct Ai {
     pub binding: str
 }
@@ -55,4 +56,69 @@ pub fn Ai.run_stream<I: std.Json>(ai: Ai, model: str, input: I, options: AiRunOp
 
 pub fn Ai.run_binary<I: std.Json>(ai: Ai, model: str, input: I, options: AiRunOptions = AiRunOptions {}) -> BodyStream needs { Host } fails { CallError } {
     ai_call<I, BodyStream>("ai.binary", ai, model, input, options)?
+}
+
+pub struct AiDocument {
+    pub name: str
+    pub mime_type: str = ""
+    pub data: Vec<u8>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AiSupportedFormat {
+    pub extension: str
+    @std.Json(rename: "mimeType")
+    pub mime_type: str
+}
+
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub enum AiOutputFormat { Markdown, Text }
+
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub enum AiImageLanguage { En, Es, Fr, It, Pt, De }
+
+@derive(std.Json, Eq)
+pub struct AiConversionOptions {
+    @std.Json(omit_empty)
+    pub format: Option<AiOutputFormat> = .None
+    @std.Json(omit_empty)
+    pub pdf_metadata: Option<bool> = .None
+    @std.Json(omit_empty)
+    pub html_base_url: Option<str> = .None
+    @std.Json(omit_empty)
+    pub html_css_selector: Option<str> = .None
+    @std.Json(omit_empty)
+    pub image_language: Option<AiImageLanguage> = .None
+    @std.Json(omit_empty)
+    pub gateway: Option<AiGatewayOptions> = .None
+}
+
+@derive(std.Json, Eq, Show)
+@std.Json(tag: "format", rename_all: "camelCase", deny_unknown_fields: true)
+pub enum AiConversion {
+    Markdown { id: str, name: str, mime_type: str, tokens: u64, data: str }
+    Text { id: str, name: str, mime_type: str, tokens: u64, data: str }
+    Error { id: str, name: str, mime_type: str, error: str }
+}
+
+@derive(std.Json)
+struct AiDocumentArgs {
+    binding: str
+    name: str
+    mime_type: str
+    options: AiConversionOptions
+}
+
+pub fn Ai.markdown_formats(ai: Ai) -> Vec<AiSupportedFormat> needs { Host } fails { CallError } {
+    call_json<Vec<AiSupportedFormat>>("ai.markdownFormats", std.json.encode(ai), [])?
+}
+
+pub fn Ai.to_markdown(ai: Ai, document: AiDocument, options: AiConversionOptions = AiConversionOptions {}) -> AiConversion needs { Host } fails { CallError } {
+    let args = AiDocumentArgs {
+        binding: ai.binding.clone(), name: document.name.clone(),
+        mime_type: document.mime_type.clone(), options: options.clone(),
+    }
+    call_json_bytes<AiConversion>("ai.toMarkdown", std.json.encode(args), document.data.view_of())?
 }

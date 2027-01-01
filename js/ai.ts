@@ -5,6 +5,7 @@ import {
   encodePlainJson,
   isRecord,
   json,
+  plainJson,
   type Invocation,
 } from './invocation.ts'
 
@@ -57,12 +58,99 @@ function aiOptions(options: unknown, raw: boolean) {
 
 type AiOptions = ReturnType<typeof aiOptions>
 
+function markdownOptions(value: unknown = {}) {
+  if (!isRecord(value) || Array.isArray(value)) throw new TypeError('Invalid conversion options')
+  const { format, pdf_metadata, html_base_url, html_css_selector, image_language } = value
+  if (
+    (format !== undefined && format !== 'markdown' && format !== 'text') ||
+    (pdf_metadata !== undefined && typeof pdf_metadata !== 'boolean') ||
+    (html_base_url !== undefined &&
+      (typeof html_base_url !== 'string' || !URL.canParse(html_base_url))) ||
+    (html_css_selector !== undefined && typeof html_css_selector !== 'string') ||
+    (image_language !== undefined &&
+      (typeof image_language !== 'string' ||
+        !['en', 'es', 'fr', 'it', 'pt', 'de'].includes(image_language)))
+  )
+    throw new TypeError('Invalid conversion options')
+  const gateway = aiOptions(value, false)
+  const html = {
+    ...(html_base_url !== undefined && { hostname: html_base_url }),
+    ...(html_css_selector !== undefined && { cssSelector: html_css_selector }),
+  }
+  const conversionOptions = {
+    ...(format !== undefined && { output: { format } }),
+    ...(pdf_metadata !== undefined && { pdf: { metadata: pdf_metadata } }),
+    ...(Object.keys(html).length && { html }),
+    ...(image_language !== undefined && { image: { descriptionLanguage: image_language } }),
+  }
+  return Object.keys(conversionOptions).length ? { ...gateway, conversionOptions } : gateway
+}
+
+interface MarkdownBinding {
+  toMarkdown(): { supported(): Promise<unknown> }
+  toMarkdown(
+    file: { name: string; blob: Blob },
+    options?: ReturnType<typeof markdownOptions>,
+  ): Promise<unknown>
+}
+
+function isMarkdownBinding(value: unknown): value is MarkdownBinding {
+  return isRecord(value) && typeof value.toMarkdown === 'function'
+}
+
+function conversionResult(value: unknown, name: string) {
+  if (!isRecord(value) || value.name !== name || typeof value.id !== 'string')
+    throw new TypeError('Invalid conversion result')
+  const { id, format, tokens, data, error } = value
+  const mime_type = value.mimeType ?? value.mimetype
+  if (typeof mime_type !== 'string') throw new TypeError('Invalid conversion media type')
+  if (format === 'error' && typeof error === 'string' && tokens === undefined && data === undefined)
+    return { id, name, mime_type, format, error }
+  if (
+    (format === 'markdown' || format === 'text') &&
+    typeof data === 'string' &&
+    typeof tokens === 'number' &&
+    Number.isSafeInteger(tokens) &&
+    tokens >= 0 &&
+    error === undefined
+  )
+    return { id, name, mime_type, format, tokens, data }
+  throw new TypeError('Invalid conversion result')
+}
+
+function markdownFile(name: unknown, mimeType: unknown, data: Uint8Array) {
+  if (typeof name !== 'string' || typeof mimeType !== 'string')
+    throw new TypeError('Invalid conversion document')
+  const bytes =
+    data.buffer instanceof ArrayBuffer
+      ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+      : data.slice()
+  return { name, blob: new Blob([bytes], { type: mimeType }) }
+}
+
+async function convertDocument(
+  op: string,
+  args: Record<string, unknown>,
+  body: Uint8Array,
+  ctx: Invocation,
+) {
+  const ai = binding(ctx.env, args.binding)
+  if (!isMarkdownBinding(ai)) throw new TypeError('Invalid Markdown binding')
+  if (op === 'ai.markdownFormats') return encodePlainJson(await ai.toMarkdown().supported())
+  const options = markdownOptions(args.options)
+  const file = markdownFile(args.name, args.mime_type, body)
+  const result = options ? await ai.toMarkdown(file, options) : await ai.toMarkdown(file)
+  return json(conversionResult(plainJson(result), file.name))
+}
+
 export async function runAiCall(
   op: string,
   args: Record<string, unknown>,
   body: Uint8Array,
   ctx: Invocation,
 ): Promise<Uint8Array> {
+  if (op === 'ai.toMarkdown' || op === 'ai.markdownFormats')
+    return convertDocument(op, args, body, ctx)
   if (op !== 'ai.run' && op !== 'ai.stream' && op !== 'ai.binary' && op !== 'ai.raw') {
     throw new TypeError(`Unknown AI operation: ${op}`)
   }
