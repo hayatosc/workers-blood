@@ -410,10 +410,13 @@ function createImports(
         return openService(invocation, args.name)
       case 'service.loopback':
         return openService(invocation, args.name, { exports: ctx?.exports, props: body })
+      case 'service.connect':
       case 'service.rpc': {
         const service = invocation.value(args.id)
         if (!(service instanceof RpcStub) || service.kind !== 'Service')
           throw new TypeError('Invalid service stub')
+        if (op === 'service.connect')
+          return (invocation.sockets ??= new Sockets()).connectService(service, args)
         return service.rpc(args.method, body)
       }
       case 'context.pass':

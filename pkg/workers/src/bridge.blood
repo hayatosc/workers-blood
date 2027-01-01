@@ -548,6 +548,11 @@ class RpcStub {
   fetch(request) {
     return this.#stub.fetch(request);
   }
+  connect(...args) {
+    if (this.kind !== "Service" || typeof this.#stub.connect !== "function")
+      throw new TypeError("Service does not support TCP connections");
+    return this.#stub.connect(...args);
+  }
   async rpc(method, body) {
     const proto = Object.getPrototypeOf(this.#stub);
     if (typeof method !== "string" || !/^[a-zA-Z_$][\w$]*$/.test(method) || method in Function.prototype || reserved.has(method) || isRecord(proto) && method in proto)
@@ -2212,6 +2217,17 @@ async function runVectorizeCall(op, args, body, ctx) {
 }
 
 // js/sockets.ts
+function connectArgs(args) {
+  const {
+    address,
+    secure_transport: secureTransport = "off",
+    allow_half_open: allowHalfOpen = false
+  } = args;
+  if (typeof address !== "string" || !address || typeof allowHalfOpen !== "boolean" || secureTransport !== "off" && secureTransport !== "on" && secureTransport !== "starttls") {
+    throw new TypeError("Invalid TCP socket options");
+  }
+  return [address, { secureTransport, allowHalfOpen }];
+}
 function isHyperdrive(value) {
   return isRecord(value) && typeof value.connect === "function";
 }
@@ -2437,18 +2453,14 @@ class Sockets {
       connection?.release();
     }
   }
+  async connectService(service, args) {
+    return this.add(service.connect(...connectArgs(args)));
+  }
   async run(op, args, body) {
     if (op === "socket.connect") {
-      const {
-        address,
-        secure_transport: secureTransport = "off",
-        allow_half_open: allowHalfOpen = false
-      } = args;
-      if (typeof address !== "string" || !address || typeof allowHalfOpen !== "boolean" || secureTransport !== "off" && secureTransport !== "on" && secureTransport !== "starttls") {
-        throw new TypeError("Invalid TCP socket options");
-      }
+      const options = connectArgs(args);
       const { connect } = await import("cloudflare:sockets");
-      return this.add(connect(address, { secureTransport, allowHalfOpen }));
+      return this.add(connect(...options));
     }
     const { id, deadline } = args;
     if (typeof id !== "number")
@@ -4666,10 +4678,13 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
         return openService(invocation, args.name);
       case "service.loopback":
         return openService(invocation, args.name, { exports: ctx?.exports, props: body });
+      case "service.connect":
       case "service.rpc": {
         const service = invocation.value(args.id);
         if (!(service instanceof RpcStub) || service.kind !== "Service")
           throw new TypeError("Invalid service stub");
+        if (op === "service.connect")
+          return (invocation.sockets ??= new Sockets).connectService(service, args);
         return service.rpc(args.method, body);
       }
       case "context.pass":

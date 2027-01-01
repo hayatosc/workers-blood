@@ -557,6 +557,19 @@ describe('Workflows through Blood on workerd', () => {
 })
 
 describe('Inbound sockets through Blood on workerd', () => {
+  it('connects two Blood handlers through a TCP binding and the loopback export', async () => {
+    const path = 'https://app/service-socket'
+    const exchange = (query = '') =>
+      worker.fetch(new Request(path + query), { ECHO_TCP: exports.default })
+    const expected = new TextEncoder().encode('hello 茶echo.example:9000')
+    const bound = await exchange()
+    expect(new Uint8Array(await bound.arrayBuffer())).toEqual(expected)
+    const local = await exports.default.fetch(path + '?loopback')
+    expect(new Uint8Array(await local.arrayBuffer())).toEqual(expected)
+    expect((await exchange('?small')).status).toBe(413)
+    expect((await worker.fetch(new Request(path), {})).status).toBe(500)
+  })
+
   it('echoes binary data through the service binding and replies after the peer half-closes', async () => {
     const address = 'echo.example:9000'
     const socket = exports.default.connect(address, { allowHalfOpen: true })

@@ -1,5 +1,23 @@
-import type { Socket } from 'cloudflare:sockets'
+import type { Socket, connect as cloudflareConnect } from 'cloudflare:sockets'
 import { binding, isRecord, json } from './invocation.ts'
+import type { RpcStub } from './rpc.ts'
+
+function connectArgs(args: Record<string, unknown>): Parameters<typeof cloudflareConnect> {
+  const {
+    address,
+    secure_transport: secureTransport = 'off',
+    allow_half_open: allowHalfOpen = false,
+  } = args
+  if (
+    typeof address !== 'string' ||
+    !address ||
+    typeof allowHalfOpen !== 'boolean' ||
+    (secureTransport !== 'off' && secureTransport !== 'on' && secureTransport !== 'starttls')
+  ) {
+    throw new TypeError('Invalid TCP socket options')
+  }
+  return [address, { secureTransport, allowHalfOpen }]
+}
 
 function isHyperdrive(value: unknown): value is Record<string, unknown> & { connect(): Socket } {
   return isRecord(value) && typeof value.connect === 'function'
@@ -256,23 +274,15 @@ export class Sockets {
     }
   }
 
+  async connectService(service: RpcStub, args: Record<string, unknown>): Promise<Uint8Array> {
+    return this.add(service.connect(...connectArgs(args)))
+  }
+
   async run(op: string, args: Record<string, unknown>, body: Uint8Array): Promise<Uint8Array> {
     if (op === 'socket.connect') {
-      const {
-        address,
-        secure_transport: secureTransport = 'off',
-        allow_half_open: allowHalfOpen = false,
-      } = args
-      if (
-        typeof address !== 'string' ||
-        !address ||
-        typeof allowHalfOpen !== 'boolean' ||
-        (secureTransport !== 'off' && secureTransport !== 'on' && secureTransport !== 'starttls')
-      ) {
-        throw new TypeError('Invalid TCP socket options')
-      }
+      const options = connectArgs(args)
       const { connect } = await import('cloudflare:sockets')
-      return this.add(connect(address, { secureTransport, allowHalfOpen }))
+      return this.add(connect(...options))
     }
     const { id, deadline } = args
     if (typeof id !== 'number') throw new TypeError('Invalid socket id')

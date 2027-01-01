@@ -1,3 +1,4 @@
+import type { Socket, connect as cloudflareConnect } from 'cloudflare:sockets'
 import {
   binding,
   decodePlainJson,
@@ -33,7 +34,10 @@ const reserved = new Set([
   'webSocketError',
 ])
 
-type Stub = Record<string, unknown> & { fetch(request: Request): Promise<Response> }
+type Stub = Record<string, unknown> & {
+  fetch(request: Request): Promise<Response>
+  connect?: typeof cloudflareConnect
+}
 
 function isStub(value: unknown): value is Stub {
   return (
@@ -55,6 +59,12 @@ export class RpcStub {
 
   fetch(request: Request): Promise<Response> {
     return this.#stub.fetch(request)
+  }
+
+  connect(...args: Parameters<typeof cloudflareConnect>): Socket {
+    if (this.kind !== 'Service' || typeof this.#stub.connect !== 'function')
+      throw new TypeError('Service does not support TCP connections')
+    return this.#stub.connect(...args)
   }
 
   async rpc(method: unknown, body: Uint8Array): Promise<Uint8Array> {

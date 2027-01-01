@@ -1,6 +1,7 @@
 import type { Socket, connect as cloudflareConnect } from 'cloudflare:sockets'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { json, MissingBinding } from './invocation.ts'
+import { RpcStub } from './rpc.ts'
 import { Sockets } from './sockets.ts'
 
 const connect = vi.hoisted(() => vi.fn<typeof cloudflareConnect>())
@@ -157,6 +158,49 @@ describe('Hyperdrive', () => {
 })
 
 describe('Sockets', () => {
+  it('routes a service connection through its own binding with the selected TCP options', async () => {
+    const peer = new Peer()
+    const dialService = vi.fn<typeof cloudflareConnect>().mockReturnValue(peer)
+    const target = { fetch: globalThis.fetch, connect: dialService }
+    const service = new RpcStub(target, 'Service')
+    const sockets = new Sockets()
+    expect(
+      await sockets.connectService(service, {
+        address,
+        secure_transport: 'starttls',
+        allow_half_open: true,
+      }),
+    ).toEqual(json(handle))
+    expect(dialService).toHaveBeenCalledExactlyOnceWith(address, {
+      secureTransport: 'starttls',
+      allowHalfOpen: true,
+    })
+    expect(dialService.mock.contexts[0]).toBe(target)
+    expect(connect).not.toHaveBeenCalled()
+    await sockets.run('socket.close', handle, empty)
+    expect(peer.close).toHaveBeenCalledOnce()
+  })
+
+  it('keeps unavailable service connections and object stubs off the global TCP dialer', async () => {
+    const dialService = vi.fn<typeof cloudflareConnect>()
+    const target = { fetch: globalThis.fetch, connect: dialService }
+    const sockets = new Sockets()
+    await expect(
+      sockets.connectService(new RpcStub(target, 'Durable Object'), { address }),
+    ).rejects.toThrow(TypeError)
+    await expect(
+      sockets.connectService(new RpcStub({ fetch: globalThis.fetch }, 'Service'), { address }),
+    ).rejects.toThrow(TypeError)
+    await expect(
+      sockets.connectService(new RpcStub(target, 'Service'), {
+        address,
+        secure_transport: 'unknown',
+      }),
+    ).rejects.toThrow(TypeError)
+    expect(dialService).not.toHaveBeenCalled()
+    expect(connect).not.toHaveBeenCalled()
+  })
+
   it('releases the inbound handle and stream locks when a TCP handler fails', async () => {
     const sockets = new Sockets()
     const peer = new Peer()

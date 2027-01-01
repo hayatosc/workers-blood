@@ -121,6 +121,8 @@ struct SocketConnect {
     address: str
     secure_transport: str
     allow_half_open: bool
+    @std.Json(omit_empty)
+    id: Option<u32> = .None
 }
 
 @derive(Copy, std.Json)
@@ -129,19 +131,45 @@ struct SocketDeadline {
     deadline: u64
 }
 
-/// Connect to `hostname:port` and wait for the connection to open.
-pub fn Socket.connect(address: str, options: workers.SocketOptions) -> Socket needs { Host } fails { CallError } {
+fn open_socket(address: str, options: workers.SocketOptions, service: Option<u32>) -> Socket needs { Host } fails { CallError } {
     let args = SocketConnect {
         address: address.clone(),
         secure_transport: options.secure_transport.as_str(),
         allow_half_open: options.allow_half_open,
+        id: service,
     }
-    call_json<Socket>("socket.connect", std.json.encode(args), [])?
+    let op = if service.is_some() { "service.connect" } else { "socket.connect" }
+    let socket = call_json<Socket>(op, std.json.encode(args), [])?
+    if socket.id == 0u32 { fail .BadWire }
+    socket
+}
+
+pub fn Socket.connect(address: str, options: workers.SocketOptions) -> Socket needs { Host } fails { CallError } {
+    open_socket(address, options, .None)?
+}
+
+pub fn RpcService.connect(service: RpcService, address: str, options: workers.SocketOptions = workers.SocketOptions.default()) -> Socket needs { Host } fails { CallError } {
+    open_socket(address, options, .Some(service.handle.id))?
 }
 
 /// Read one non-empty chunk, or an empty vector at EOF.
 pub fn Socket.read(socket: Socket) -> Vec<u8> needs { Host } fails { CallError } {
     call("socket.read", std.json.encode(socket), [])?
+}
+
+pub fn Socket.read_to_end(socket: Socket, limit: u64) -> Vec<u8> needs { Host } fails { CallError, BodyTooLarge }
+    ensures { bytes => bytes.len() <= limit } {
+    let args = std.json.encode(socket)
+    collect_body(limit) { op, mut out =>
+        match op {
+            .Read => Host.call("socket.read", args, [], mut out),
+            .Take => Host.take_result(mut out),
+            .Cancel => {
+                let ack: [u8; 5] = [0u8, 0, 0, 0, 0]
+                Host.call("socket.close_read", args, [], mut ack)
+            }
+        }
+    }?
 }
 
 /// Returns the byte count on success. A timed-out write may still reach the peer.

@@ -151,8 +151,30 @@ struct MetricCount {
     requests: u64
 }
 
+fn service_socket(req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError } {
+    let service = if req.query_param("loopback").is_some() {
+        workers.host.RpcService.loopback("default")?
+    } else {
+        workers.host.RpcService.open("ECHO_TCP")?
+    }
+    let socket = service.connect("echo.example:9000", workers.SocketOptions { secure_transport: .Off, allow_half_open: true })?
+    let _ = socket.write(std.bytes.of_str("hello 茶"))?
+    socket.close_write()?
+    let limit = if req.query_param("small").is_some() { 2u64 } else { 256u64 }
+    let reply = socket.read_to_end(limit) catch {
+        workers.host.BodyTooLarge { .. } => {
+            socket.close()?
+            return workers.Response.text(413u16, "reply too large")
+        }
+        e => fail e,
+    }
+    socket.close()?
+    workers.Response.bytes(workers.status_ok(), "application/octet-stream", move reply)
+}
+
 fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers.Cache, workers.host.Host } fails { workers.host.CallError } {
     match req.path {
+        "/service-socket" => service_socket(req)?,
         _ if req.path.starts_with("/kv/") => provide { workers.host.KvHost } { http_fixture.lookup(req) },
         "/health" => workers.Response.ok_text("ok"),
         "/private" => {
