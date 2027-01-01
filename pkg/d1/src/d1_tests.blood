@@ -5,7 +5,7 @@ test "D1 sessions preserve explicit constraints and opaque bookmarks" (seed: u64
     assert primary.constraint == "first-primary"
     let any = std.json.decode<SessionArgs>(session_args("DB", .FirstUnconstrained)?)?
     assert any.constraint == "first-unconstrained"
-    for invalid in ["", "  ", "first-primary", "first-unconstrained"] {
+    for invalid in ["", "  ", "　", "first-primary", "first-unconstrained"] {
         assert (try session_args("DB", .Bookmark(invalid.clone()))).err() == .Some(sql.Error.Usage)
     }
     verify.property(seed: seed ^ 508u64, trials: 100) { mut t =>

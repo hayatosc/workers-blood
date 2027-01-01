@@ -53,7 +53,7 @@ struct DispatchArgs {
 }
 
 fn dispatch_args(binding: str, script: str, options: DispatchOptions) -> str fails { CallError } {
-    if script.trim_view().is_empty() { fail .Failed }
+    if is_js_blank(script) { fail .Failed }
     std.json.encode(DispatchArgs { binding: binding.clone(), script: script.clone(), options: options.clone() })
 }
 

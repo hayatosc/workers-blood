@@ -8,6 +8,14 @@ pub enum CallError {
     BadWire,
 }
 
+@budget(max_heap_allocs: 0)
+pub fn is_js_blank(value: str) -> bool {
+    for c in value.chars() {
+        if c == 0x85 || (c != 0xfeff && !std.text.is_whitespace(c)) { return false }
+    }
+    true
+}
+
 fn result_size(rc: i32, capacity: u64) -> u64 fails { CallError }
     ensures { n => (rc >= 0 && n <= capacity) || (rc < -3 && n > capacity) } {
     if rc == -3 { fail .Timeout }

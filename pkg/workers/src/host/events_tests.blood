@@ -1,5 +1,29 @@
 namespace workers.host
 
+test "JavaScript blank checks agree with String.trim for every Unicode scalar" {
+    let blank = Vec.filled<bool>(1_114_112u64, false)
+    for i in [
+        0x9u64, 0xa, 0xb, 0xc, 0xd, 0x20, 0xa0, 0x1680, 0x2000, 0x2001, 0x2002,
+        0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a,
+        0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff,
+    ] {
+        blank[i] = true
+    }
+    assert is_js_blank("")
+    let count = 0u64
+    for i in 0u64..blank.len() {
+        let .Some(c) = std.text.Char.check(i.to_u32()) else { continue }
+        let value = std.text.from_scalar(c)
+        assert is_js_blank(value) == blank[i]
+        if blank[i] {
+            count += 1u64
+            assert is_js_blank(" \t$value　")
+            assert !is_js_blank("${value}.${value}")
+        }
+    }
+    assert count == 25u64
+}
+
 @derive(std.Json)
 struct RpcInput {
     prefix: str
@@ -94,6 +118,7 @@ test "Pages routes distinguish one dynamic segment from an ordered catch-all" (s
 test "dispatch keeps outbound arguments separate and refuses global fetch handles" {
     let empty = DispatchOptions {}
     assert (try dispatch_args("POOL", " \t", empty)) == .Err(.Failed)
+    assert (try dispatch_args("POOL", " 　", empty)) == .Err(.Failed)
     assert dispatch_args("POOL", "shop", empty)? == r#"{"binding":"POOL","script":"shop","options":{}}"#
     let outbound = Map.new<str, std.json.Value>()
     outbound.insert("account", std.json.decode<std.json.Value>(r#"{"key":"雪","enabled":false}"#)?)
@@ -1025,6 +1050,7 @@ test "Tail rejects a malformed later item before dispatch" {
     let first = r#"{"outcome":"ok","logs":[],"exceptions":[]}"#
     for bad in [
         r#"{"outcome":" ","logs":[],"exceptions":[]}"#,
+        r#"{"outcome":"\ufeff\u2028","logs":[],"exceptions":[]}"#,
         r#"{"outcome":"ok","logs":[],"exceptions":[],"eventTimestamp":9007199254740992}"#,
         r#"{"outcome":"ok","logs":[{"level":"log","timestamp":9007199254740992,"message":[]}],"exceptions":[]}"#,
         r#"{"outcome":"ok","logs":[],"exceptions":[{"timestamp":9007199254740992,"message":"err","name":"Error"}]}"#,

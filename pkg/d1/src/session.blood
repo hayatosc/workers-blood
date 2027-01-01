@@ -22,7 +22,7 @@ fn session_args(binding: str, start: SessionConstraint) -> str fails { sql.Error
         .FirstPrimary => "first-primary",
         .FirstUnconstrained => "first-unconstrained",
         .Bookmark(value) => {
-            if value.trim().is_empty() || value == "first-primary" || value == "first-unconstrained" { fail .Usage }
+            if workers.host.is_js_blank(value) || value == "first-primary" || value == "first-unconstrained" { fail .Usage }
             value.clone()
         }
     }

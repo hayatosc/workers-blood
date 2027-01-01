@@ -59,7 +59,7 @@ pub struct TailItem<E> {
 pub fn decode_tail<E: std.Json>(bytes: [u8]) -> Vec<TailItem<E>> fails { CallError } {
     let items = decode_task<Vec<TailItem<E>>>(bytes)?
     for item in items {
-        if item.outcome.trim_view().is_empty() { fail .BadWire }
+        if is_js_blank(item.outcome) { fail .BadWire }
         if item.event_timestamp_ms is .Some(time) {
             if time > 9_007_199_254_740_991u64 { fail .BadWire }
         }

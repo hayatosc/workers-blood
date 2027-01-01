@@ -35,7 +35,7 @@ fn decode_hyperdrive_parameters(bytes: [u8]) -> HyperdriveParameters fails { Cal
     ensures { params => params.port > 0u16 } {
     let reply = decode_host_json<HyperdriveReply>(bytes)?
     let .Some(port) = HyperdrivePort.check(reply.port) else { fail .BadWire }
-    if reply.host.trim().is_empty() { fail .BadWire }
+    if is_js_blank(reply.host) { fail .BadWire }
     let HyperdriveReply { host, ip, port: _, user, password, database } = move reply
     HyperdriveParameters { host, ip, port, user, password, database }
 }

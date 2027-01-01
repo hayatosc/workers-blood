@@ -15,6 +15,8 @@ Follow the [installation instructions](../../README.md#use-the-sdk-in-another-pr
 
 For portable tests, replace host layers with `workers.Env.Memory`, `workers.Kv.Memory`, `workers.Cache.Memory`, `workers.R2.Memory`, `workers.Fetcher.Memory`, `workers.ExecutionContext.Memory` or `workers.Queue.Memory`. `Kv.Memory` also serves `KvNamespace`. Provide `std.sys.Clock.Test` alongside it, not `Clock.Live` or `Clock.Fixed`. It uses `Clock.TestControl` to read time without applying the per-read step. Advance time explicitly with `std.sys.Clock.Test.advance`. Use `sql.sqlite.Memory` for portable SQL logic, not for D1 session behavior. Test host-specific operations through the bridge on `workerd`.
 
+Use `workers.host.is_js_blank(value)` to match `value.trim().length === 0` when validating binding inputs in Blood. It requires no host calls or heap allocations.
+
 ## Wire the Wasm entry
 
 Keep the Wasm entry separate from business logic. For a `my_worker.handle` that needs `workers.Env` and `workers.Kv`:

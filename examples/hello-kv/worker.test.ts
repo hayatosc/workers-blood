@@ -193,6 +193,17 @@ describe('Email Worker through Blood on workerd', () => {
     }
   })
 
+  it.each([
+    { MAIL_RECIPIENT: '\ufeff　' },
+    { MAIL_RECIPIENT: address, MAIL_FORWARD_TO: '\u00a0\u2003' },
+  ])('requests a retry for blank Unicode mail configuration %j', async (bindings) => {
+    const { message, open, forward, setReject } = delivery()
+    await expect(worker.email(message, bindings)).rejects.toThrow('email handler requested retry')
+    expect(open).not.toHaveBeenCalled()
+    expect(forward).not.toHaveBeenCalled()
+    expect(setReject).not.toHaveBeenCalled()
+  })
+
   it('forwards only to a configured destination and propagates temporary failures', async () => {
     const { message, open, forward, setReject } = delivery()
     const bindings = { MAIL_RECIPIENT: address, MAIL_FORWARD_TO: 'team@example.net' }

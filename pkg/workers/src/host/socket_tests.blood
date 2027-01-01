@@ -1,6 +1,8 @@
 namespace workers.host
 
 test "Hyperdrive parameters keep credentials redacted and reject invalid ports" (seed: u64) {
+    let blank = r#"{"host":"\ufeff　","port":5432,"database":"db","user":"guest","password":"example"}"#
+    assert (try decode_hyperdrive_parameters(blank)).err() == .Some(.BadWire)
     for port in 0u64..65536u64 {
         assert HyperdrivePort.check(port.to_u16()).is_some() == (port != 0u64)
     }

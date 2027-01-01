@@ -235,6 +235,20 @@ test "outgoing email detects count, subject length, address and content mutation
     }
 }
 
+test "email fields reject JavaScript whitespace and retain visible non-ASCII text" {
+    let message = sample_outgoing()
+    for value in ["　", std.json.decode<str>(r#"" \ufeff\u00a0""#)?, "\t　"] {
+        message.content.subject = value.clone()
+        assert (try message.validate()) == .Err(.InvalidSubject)
+        message.content.subject = "　茶　"
+        message.content.sender.name = .Some(value.clone())
+        assert (try message.validate()) == .Err(.InvalidAddress)
+        message.content.sender.name = .Some("　茶　")
+        message.validate()?
+    }
+    assert (try email_send_result(r#"{"message_id":"\u2003　"}"#)) == .Err(.Transport(.BadWire))
+}
+
 test "email receipts distinguish a message ID, a service error code and malformed acknowledgements" {
     assert email_send_result(r#"{"message_id":"<m-7@example.com>"}"#)? == "<m-7@example.com>"
     for code in ["E_RECIPIENT_NOT_ALLOWED", "E_RATE_LIMIT_EXCEEDED", "E_DAILY_LIMIT_EXCEEDED", "E_FUTURE_2"] {
@@ -267,6 +281,7 @@ test "email envelopes preserve null reverse paths, availability and exact MIME s
     }
     for wire in [
         r#"{"sender":"a","recipient":" ","raw_size":1}"#,
+        r#"{"sender":"a","recipient":"\u3000","raw_size":1}"#,
         r#"{"sender":"a\r","recipient":"b","raw_size":2}"#,
         r#"{"sender":"a","recipient":"b\u0000","raw_size":3}"#,
         r#"{"sender":"a","recipient":"b","raw_size":9007199254740992}"#,

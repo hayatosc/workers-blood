@@ -39,10 +39,10 @@ pub fn send_heartbeat(time_ms: u64, move sender: str, move recipient: str) -> st
 
 pub fn receive_email(move message: workers.host.IncomingEmail) -> workers.host.EmailDisposition needs { workers.Env, workers.host.Host } {
     let .Some(recipient) = workers.Env.get("MAIL_RECIPIENT") else { return message.retry() }
-    if recipient.trim_view().is_empty() { return message.retry() }
+    if workers.host.is_js_blank(recipient) { return message.retry() }
     if message.envelope.recipient != recipient { return message.reject("Unknown recipient") }
     if workers.Env.get("MAIL_FORWARD_TO") is .Some(destination) {
-        if message.envelope.can_be_forwarded == .Some(false) || destination.trim_view().is_empty() { return message.retry() }
+        if message.envelope.can_be_forwarded == .Some(false) || workers.host.is_js_blank(destination) { return message.retry() }
         return message.forward(destination)
     }
     let size = message.envelope.raw_size
