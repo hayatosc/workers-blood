@@ -225,6 +225,21 @@ pub fn handle_job_object(req: workers.Request) -> workers.Response needs { worke
         let keys = req.json<Vec<str>>() catch {
             std.Malformed { .. } | std.json.Bad { .. } => return workers.Response.bad_request("expected result keys")
         }
+        if req.query_param("text").is_some() {
+            let texts = workers.durable_get_text_batch(keys.view_of()) catch {
+                std.Malformed { .. } => return workers.Response.bad_request("invalid text"),
+                e => return workers.Response.internal_error("snapshot unavailable: $e"),
+            }
+            return workers.Response.json(workers.status_ok(), texts)
+        }
+        if req.query_param("jobs").is_some() {
+            let jobs = workers.durable_get_json_batch<Job>(keys.view_of()) catch {
+                std.Malformed { .. } => return workers.Response.bad_request("invalid text"),
+                std.json.Bad { .. } => return workers.Response.bad_request("invalid job"),
+                e => return workers.Response.internal_error("snapshot unavailable: $e"),
+            }
+            return workers.Response.json(workers.status_ok(), jobs)
+        }
         let values = workers.DurableBatch.get_many(keys.view_of()) catch { e => return workers.Response.internal_error("snapshot unavailable: $e") }
         return workers.Response.json(workers.status_ok(), values)
     }

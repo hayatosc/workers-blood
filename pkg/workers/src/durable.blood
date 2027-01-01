@@ -204,9 +204,41 @@ pub fn durable_key_page(opts: DurableListOptions) -> DurableKeyPage needs { Dura
     DurableKeyPage { keys, cursor: .Some(last) }
 }
 
+fn durable_text(move value: Option<Vec<u8>>) -> Option<str> fails { std.Malformed } {
+    let .Some(bytes) = value else { return .None }
+    .Some(Vec.into_str(move bytes)?)
+}
+
+fn durable_json<T: std.Json>(move value: Option<Vec<u8>>) -> Option<T> fails { std.Malformed, std.json.Bad } {
+    let .Some(text) = durable_text(move value)? else { return .None }
+    .Some(std.json.decode<T>(text)?)
+}
+
+fn durable_read_batch(keys: [str]) -> Vec<Option<Vec<u8>>> needs { DurableBatch } fails { DurableStorageError }
+    ensures { values => values.len() == keys.len() } {
+    let values = DurableBatch.get_many(keys)?
+    if values.len() != keys.len() { fail .BadWire }
+    values
+}
+
+pub fn durable_get_text_batch(keys: [str]) -> Vec<Option<str>> needs { DurableBatch } fails { DurableStorageError, std.Malformed }
+    ensures { values => values.len() == keys.len() } {
+    let values = durable_read_batch(keys)?
+    let out = Vec.with_capacity<Option<str>>(keys.len())
+    for value in move values { out.push(durable_text(move value)?) }
+    out
+}
+
+pub fn durable_get_json_batch<T: std.Json>(keys: [str]) -> Vec<Option<T>> needs { DurableBatch } fails { DurableStorageError, std.Malformed, std.json.Bad }
+    ensures { values => values.len() == keys.len() } {
+    let values = durable_read_batch(keys)?
+    let out = Vec.with_capacity<Option<T>>(keys.len())
+    for value in move values { out.push(durable_json<T>(move value)?) }
+    out
+}
+
 pub fn durable_get_text(key: str) -> Option<str> needs { DurableStorage } fails { DurableStorageError, std.Malformed } {
-    let .Some(bytes) = DurableStorage.get(key)? else { return .None }
-    .Some(std.bytes.Bytes.into_str(std.bytes.Bytes.from_vec(move bytes))?)
+    durable_text(DurableStorage.get(key)?)?
 }
 
 pub fn durable_put_text(key: str, text: str) needs { DurableStorage } fails { DurableStorageError } {
@@ -214,8 +246,7 @@ pub fn durable_put_text(key: str, text: str) needs { DurableStorage } fails { Du
 }
 
 pub fn durable_get_json<T: std.Json>(key: str) -> Option<T> needs { DurableStorage } fails { DurableStorageError, std.Malformed, std.json.Bad } {
-    let .Some(text) = durable_get_text(key)? else { return .None }
-    .Some(std.json.decode<T>(text)?)
+    durable_json<T>(DurableStorage.get(key)?)?
 }
 
 pub fn durable_put_json<T: std.Json>(key: str, value: T) needs { DurableStorage } fails { DurableStorageError } {

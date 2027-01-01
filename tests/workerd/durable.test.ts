@@ -159,6 +159,29 @@ describe('Durable Object storage and RPC', () => {
     ])
   })
 
+  it('reads UTF-8 and typed jobs from one SQLite snapshot in request order', async () => {
+    const stub = exports.JobObject.getByName('typed-snapshot')
+    const job = { task: '🍵茶'.repeat(750) }
+    const raw = JSON.stringify(job)
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.kv.put('job', new TextEncoder().encode(raw))
+      state.storage.kv.put('empty', new Uint8Array())
+      state.storage.kv.put('invalid', Uint8Array.of(0xff))
+    })
+    await evictDurableObject(stub)
+    const read = (format: 'text' | 'jobs', keys: string[]) =>
+      stub.fetch('https://object/job/snapshot?' + format, {
+        method: 'POST',
+        body: JSON.stringify(keys),
+      })
+    const text = await read('text', ['job', 'empty', 'missing', 'job'])
+    expect(await text.json()).toEqual([raw, '', null, raw])
+    const jobs = await read('jobs', ['missing', 'job', 'job'])
+    expect(await jobs.json()).toEqual([null, job, job])
+    expect(await (await read('jobs', ['empty', 'invalid'])).text()).toBe('invalid job')
+    expect(await (await read('jobs', ['invalid', 'empty'])).text()).toBe('invalid text')
+  })
+
   it('accepts a single winning commit across keys and cannot leak a stale update', async () => {
     const stub = exports.JobObject.getByName('commit')
     const commit = (changes: unknown[]) =>

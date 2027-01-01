@@ -564,6 +564,107 @@ test "DurableStorage text and JSON keep missing keys distinct from empty text an
     }
 }
 
+@budget(max_heap_allocs: 4)
+fn read_stored_text_batch(keys: [str]) -> Vec<Option<str>> needs { DurableBatch } fails { DurableStorageError, std.Malformed } {
+    durable_get_text_batch(keys)?
+}
+
+test "DurableBatch moves the snapshot bytes into text and preserves each missing position" {
+    provide { DurableStorage.Memory } {
+        let text = std.text.repeat("茶🍵", 8192u64)
+        durable_put_text("job", text)?
+        durable_put_text("empty", "")?
+        let keys = ["job", "missing", "empty", "job"]
+        assert read_stored_text_batch(keys)? == [.Some(text.clone()), .None, .Some(""), .Some(text)]
+        assert durable_get_text_batch([])?.is_empty()
+        assert durable_get_json_batch<u64>([])?.is_empty()
+    }
+}
+
+@derive(Show)
+struct TypedSnapshot {
+    keys: Vec<str>
+    number: u64
+    text: str
+    json: bool
+}
+
+@derive(Eq, Show)
+enum TypedValues {
+    Text(Vec<Option<str>>)
+    Json(Vec<Option<Option<u64>>>)
+    Malformed(u64)
+    InvalidJson
+}
+
+fn draw_typed_snapshot(mut t: std.Tape) -> TypedSnapshot {
+    let names = ["missing", "null", "n", "n", "0", "empty", "茶", "invalid"]
+    let keys: Vec<str> = []
+    for _ in 0..t.pick(12) { keys.push(names[t.pick(names.len())].clone()) }
+    TypedSnapshot { keys, number: t.pick_any(), text: t.utf8(48), json: t.bool() }
+}
+
+fn read_typed_snapshot(c: TypedSnapshot, batch: bool) -> TypedValues {
+    provide { DurableStorage.Memory } {
+        try {
+            durable_put_text("null", "null")?
+            durable_put_text("n", " ${c.number}\n")?
+            durable_put_text("0", "0")?
+            durable_put_text("empty", "")?
+            durable_put_text("茶", c.text)?
+            DurableStorage.put("invalid", [49u8, 255u8])?
+            if c.json {
+                if batch { return .Json(durable_get_json_batch<Option<u64>>(c.keys.view_of())?) }
+                let out: Vec<Option<Option<u64>>> = []
+                for key in c.keys { out.push(durable_get_json<Option<u64>>(key)?) }
+                return .Json(out)
+            }
+            if batch { return .Text(durable_get_text_batch(c.keys.view_of())?) }
+            let text: Vec<Option<str>> = []
+            for key in c.keys { text.push(durable_get_text(key)?) }
+            .Text(text)
+        } catch {
+            std.Malformed { at } => .Malformed(at),
+            std.json.Bad { .. } => .InvalidJson,
+            _ => { assert false; .InvalidJson },
+        }
+    }
+}
+
+test "DurableBatch text and typed JSON agree with ordered individual reads including the first failure" (seed: u64) {
+    verify.compare<TypedSnapshot, TypedValues>(
+        .{ name: "typed_snapshot", seed: seed ^ 987u64, trials: 128 },
+        draw_typed_snapshot, { c => read_typed_snapshot(c, true) }, { c => read_typed_snapshot(c, false) },
+    )
+}
+
+test "DurableBatch rejects losing JSON null and masking invalid UTF-8" {
+    let missing = verify.check_compare<TypedSnapshot, TypedValues>(
+        .{ name: "conflate_null", seed: 987, trials: 128 }, draw_typed_snapshot,
+        { c =>
+            match read_typed_snapshot(c, true) {
+                .Json(values) => {
+                    for i in 0..values.len() {
+                        if values[i] == .Some(.None) { values[i] = .None }
+                    }
+                    .Json(values)
+                }
+                result => result,
+            }
+        },
+        { c => read_typed_snapshot(c, false) },
+    )
+    let masked = verify.check_compare<TypedSnapshot, TypedValues>(
+        .{ name: "hide_encoding_error", seed: 987, trials: 128 }, draw_typed_snapshot,
+        { c => match read_typed_snapshot(c, true) { .Malformed(_) => .InvalidJson, result => result } },
+        { c => read_typed_snapshot(c, false) },
+    )
+    verify.assert_all_break([
+        verify.breaks("conflate_null", missing, kind: .Some(.DiffDiverge)),
+        verify.breaks("hide_encoding_error", masked, kind: .Some(.DiffDiverge)),
+    ])
+}
+
 test "DurableStorage reports malformed UTF-8 separately from JSON schema mismatches" {
     provide { DurableStorage.Memory } {
         DurableStorage.put("job", [123u8, 34u8, 255u8])?
