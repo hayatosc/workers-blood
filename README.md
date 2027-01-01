@@ -68,7 +68,7 @@ The [SDK guide](skills/workers-blood/SKILL.md) covers the host-boundary rules. F
 ## Start a new project
 
 ```sh
-npm create workers-blood my-app
+curl -fsSL https://raw.githubusercontent.com/hayatosc/workers-blood/main/create.sh | sh -s -- my-app
 cd my-app
 npm start
 ```

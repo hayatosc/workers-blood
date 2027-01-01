@@ -14,7 +14,7 @@
 | `tests/integration/` | Regression tests for example-facing behavior outside the examples. |
 | `tests/workerd/` | Vitest and dedicated Wasm Workers for bridge, binding and edge-case coverage. Keep test-only endpoints, binding doubles and edge cases here, not in examples. |
 | `_templates/cloudflare/worker-blood/` | Minimal consumer project template. Keep the root flat; `entrypoint/` stays separate only for Blood's linker and capability boundary. It leaves tool, SDK and JavaScript dependency versions floating so the copy can use current releases. |
-| `create-workers-blood/` | npm project initializer. It copies the template, installs npm dependencies, stamps `compatibilityDate`, and resolves the Blood package lock. Its prepack step embeds the template for publication. |
+| `create.sh` | POSIX project creation script. It copies the template, installs npm dependencies, stamps `compatibilityDate`, and resolves the Blood package lock. When run outside a checkout it downloads the template from `main`; when run in a checkout it uses the adjacent template so changes can be verified before merge. |
 
 ## Toolchain
 
@@ -69,4 +69,4 @@ arbitre
 hk check --all
 ```
 
-`hk check --all` is the canonical final gate for implementation changes. Build examples before Vitest when a test loads compiled Wasm. For documentation-only changes, review links and commands instead of re-running unrelated runtime tests. After changing `_templates/cloudflare/worker-blood` or `create-workers-blood`, create a project outside this repository with `node create-workers-blood/bin.mjs` and verify `npm run build`; run `npm start` when entrypoint or Cloudflare configuration changes.
+`hk check --all` is the canonical final gate for implementation changes. Build examples before Vitest when a test loads compiled Wasm. For documentation-only changes, review links and commands instead of re-running unrelated runtime tests. After changing `_templates/cloudflare/worker-blood` or `create.sh`, create a project outside this repository with `sh "$PWD/create.sh"` and verify `npm run build`; run `npm start` when entrypoint or Cloudflare configuration changes.

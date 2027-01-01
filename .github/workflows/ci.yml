@@ -42,6 +42,6 @@ jobs:
       - name: Verify the worker template
         run: |
           cd "$RUNNER_TEMP"
-          node "$GITHUB_WORKSPACE/create-workers-blood/bin.mjs" my-app
+          sh "$GITHUB_WORKSPACE/create.sh" my-app
           cd my-app
           npm run build

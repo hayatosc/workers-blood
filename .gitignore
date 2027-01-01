@@ -6,4 +6,3 @@ node_modules/
 /.pi/goals/
 /.pi/.goals-pool-snapshot.json
 *.wasm
-/create-workers-blood/template/
