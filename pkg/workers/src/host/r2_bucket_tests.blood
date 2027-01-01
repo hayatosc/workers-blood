@@ -45,6 +45,92 @@ test "R2Bucket.put encodes HTTP and custom metadata with the digest" {
     assert decoded.custom_metadata.lookup("author") == .Some("Ada")
 }
 
+@derive(Show)
+struct ChecksumCase {
+    algorithm: R2ChecksumAlgorithm
+    hex: str
+    typed: bool
+    legacy: bool
+}
+
+fn checksum_size(algorithm: R2ChecksumAlgorithm) -> u64 {
+    match algorithm {
+        .Md5 => 16,
+        .Sha1 => 20,
+        .Sha256 => 32,
+        .Sha384 => 48,
+        .Sha512 => 64,
+    }
+}
+
+fn draw_checksum(mut t: std.Tape) -> ChecksumCase {
+    let typed = t.pick(5) != 0
+    let legacy = if typed { t.pick(4) == 0 } else { t.bool() }
+    let algorithm: R2ChecksumAlgorithm = match t.pick(5) {
+        0 => .Md5, 1 => .Sha1, 2 => .Sha256, 3 => .Sha384, _ => .Sha512,
+    }
+    let bytes = if typed { checksum_size(algorithm) } else { 16u64 }
+    let hex = std.text.repeat("Ab93", bytes / 2u64)
+    let at = t.uint_span(0, hex.len() - 1u64)
+    let candidate = match t.pick(10) {
+        0 => "",
+        1 => hex[0..hex.len() - 1u64].clone(),
+        2 => "${hex}00",
+        3 => "${hex[0..at]}X${hex[at + 1u64..hex.len()]}",
+        4 => "é${hex[2..hex.len()]}",
+        5 => t.ascii(144),
+        _ => hex.clone(),
+    }
+    ChecksumCase { algorithm, hex: candidate, typed, legacy }
+}
+
+fn hex_decodes_to_digest(c: ChecksumCase) -> bool {
+    if c.typed && c.legacy { return false }
+    if !c.typed && !c.legacy { return true }
+    let .Ok(bytes) = (try std.enc.hex_decode_vec(c.hex)) else { return false }
+    let needed = if c.typed { checksum_size(c.algorithm) } else { 16u64 }
+    bytes.len() == needed
+}
+
+@derive(Copy, Eq)
+enum ChecksumFault { None, DropLegacy, AnyAlphabet, LowercaseOnly, SwapSha }
+
+fn checksum_request(c: ChecksumCase, fault: ChecksumFault) -> bool {
+    let hex = if fault == .AnyAlphabet { std.text.repeat("0", c.hex.len()) } else { c.hex.clone() }
+    if fault == .LowercaseOnly && (c.typed || c.legacy) && hex != std.text.ascii_lower_str(hex) { return false }
+    let algorithm: R2ChecksumAlgorithm = if fault == .SwapSha && c.algorithm == .Sha384 { .Sha512 } else { c.algorithm }
+    let options = R2BucketPutOptions {
+        md5: if c.legacy && !(c.typed && fault == .DropLegacy) { .Some(hex.clone()) } else { .None },
+        checksum: if c.typed { .Some(R2Checksum { algorithm, hex }) } else { .None },
+    }
+    let bucket = R2Bucket { binding: "BUCKET" }
+    let .Ok(key) = (try workers.R2Key.parse("k")) else { return false }
+    let .Ok(args) = (try bucket.put_args(key, options)) else { return false }
+    let .Ok(wire) = (try std.json.decode<R2PutArgs>(std.json.encode(args))) else { return false }
+    wire.options == options
+}
+
+test "R2 checksums agree with decoded lengths across typed and legacy writes" (seed: u64) {
+    verify.compare<ChecksumCase, bool>(
+        .{ name: "r2_checksums", seed: seed ^ 614u64, trials: 160 },
+        draw_checksum, { c => checksum_request(c, .None) }, hex_decodes_to_digest,
+    )
+}
+
+test "R2 checksums detect multiple algorithms, alphabet changes and swapped widths" {
+    let mutants: Vec<(str, ChecksumFault)> = [
+        ("ignore_second_digest", .DropLegacy), ("non_hexadecimal_digest", .AnyAlphabet),
+        ("lowercase_only", .LowercaseOnly), ("swap_sha_width", .SwapSha),
+    ]
+    for (name, fault) in mutants {
+        let verdict = verify.check_compare<ChecksumCase, bool>(
+            .{ name: name.clone(), seed: 614, trials: 160 },
+            draw_checksum, { c => checksum_request(c, fault) }, hex_decodes_to_digest,
+        )
+        verify.breaks(name, verdict, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
 test "R2 checksums preserve the algorithm names and independent stored fields" {
     let algorithms: Vec<(R2ChecksumAlgorithm, str, u64)> = [
         (.Md5, "md5", 32u64), (.Sha1, "sha1", 40u64), (.Sha256, "sha256", 64u64),
