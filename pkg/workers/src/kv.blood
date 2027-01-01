@@ -134,6 +134,42 @@ pub service KvBulk {
     fn get_text(binding: str, keys: Vec<KvKey>, opts: KvGetOptions) -> Vec<Option<str>> fails { KvError, workers.host.KvTooManyKeys }
 }
 
+pub struct KvPages {
+    priv binding: str
+    priv options: KvListOptions
+    priv seen: std.Set<str>
+    priv done: bool
+}
+
+pub fn KvPages.new(binding: str, options: KvListOptions = KvListOptions {}) -> KvPages {
+    let seen = std.Set.new<str>()
+    if !options.cursor.is_empty() { let _ = seen.insert_str_view(options.cursor) }
+    KvPages { binding: binding.clone(), options: options.clone(), seen, done: false }
+}
+
+fn KvPages.advance(mut pages: KvPages, complete: bool, cursor: str) fails { KvError } {
+    if complete {
+        pages.done = true
+        return
+    }
+    if cursor.is_empty() || !pages.seen.insert_str_view(cursor) { fail .HostFailure { code: -4 } }
+    pages.options.cursor = cursor.clone()
+}
+
+pub fn KvPages.next(mut pages: KvPages) -> Option<KvListResult> needs { KvNamespace } fails { KvError } {
+    if pages.done { return .None }
+    let page = KvNamespace.list(pages.binding, pages.options)?
+    pages.advance(page.list_complete, page.cursor)?
+    .Some(page)
+}
+
+pub fn KvPages.next_with_metadata<T: std.Json>(mut pages: KvPages) -> Option<workers.host.KvListWithMetadata<T>> needs { workers.host.Host } fails { KvError } {
+    if pages.done { return .None }
+    let page = workers.host.kv_list_with_metadata<T>(pages.binding, pages.options)?
+    pages.advance(page.list_complete, page.cursor)?
+    .Some(page)
+}
+
 pub fn kv_get_json_batch<T: std.Json>(binding: str, keys: Vec<KvKey>, opts: KvGetOptions = KvGetOptions {}) -> Vec<Option<T>> needs { KvBulk } fails { KvError, workers.host.KvTooManyKeys, std.json.Bad }
     ensures { result => result.len() == keys.len() } {
     let values = KvBulk.get_text(binding, keys, opts)?

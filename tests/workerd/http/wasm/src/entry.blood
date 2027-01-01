@@ -209,9 +209,24 @@ fn service_socket(req: workers.Request) -> workers.Response needs { workers.host
     workers.Response.bytes(workers.status_ok(), "application/octet-stream", move reply)
 }
 
+@derive(std.Json)
+struct NoteMetadata {
+    title: str
+}
+
+fn note_index() -> workers.Response needs { workers.host.Host } fails { workers.KvError } {
+    let pages = workers.KvPages.new("KV", .{ prefix: "note:", limit: .Some(1u64) })
+    let entries: Vec<workers.host.KvListKeyWithMetadata<NoteMetadata>> = []
+    while workers.KvPages.next_with_metadata<NoteMetadata>(mut pages)? is .Some(page) {
+        entries.append_move(move page.keys)
+    }
+    workers.Response.json(workers.status_ok(), entries)
+}
+
 fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers.Cache, workers.host.Host } fails { workers.host.CallError } {
     match req.path {
         "/service-socket" => service_socket(req)?,
+        "/kv" => note_index() catch { e => workers.Response.internal_error("KV listing failed: $e") },
         _ if req.path.starts_with("/kv/") => provide { workers.host.KvHost } { http_fixture.lookup(req) },
         "/health" => workers.Response.ok_text("ok"),
         "/disconnect" => {

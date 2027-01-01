@@ -93,6 +93,38 @@ it('reads directly seeded KV bindings inside @derive(http.Api)', async () => {
   expect((await call('/kv/missing')).status).toBe(404)
 })
 
+it('reads KV metadata across pages without fetching the underlying values', async () => {
+  await env.KV.put('note:a', 'A', { metadata: { title: '和菓子' } })
+  await env.KV.put('note:b', 'B')
+  await env.KV.put('other:c', 'C')
+  const response = await call('/kv')
+  expect(response.status).toBe(200)
+  expect(await response.json()).toEqual([
+    { name: 'note:a', metadata: { title: '和菓子' }, expiration: 0 },
+    { name: 'note:b', metadata: null, expiration: 0 },
+  ])
+})
+
+it('keeps KV filters through an empty page and stops on metadata decoding failure', async () => {
+  const list = vi
+    .fn<(options: unknown) => Promise<unknown>>()
+    .mockResolvedValueOnce({ keys: [], list_complete: false, cursor: 'a+/=' })
+    .mockResolvedValueOnce({
+      keys: [{ name: 'note:a', metadata: { title: 1 } }],
+      list_complete: false,
+      cursor: 'next',
+    })
+  const unused = vi.fn<() => void>()
+  const KV = { get: unused, put: unused, delete: unused, list }
+  const response = await worker.fetch(new Request('https://app/kv'), { KV })
+  expect(response.status).toBe(500)
+  expect(list.mock.calls).toEqual([
+    [{ prefix: 'note:', limit: 1 }],
+    [{ prefix: 'note:', limit: 1, cursor: 'a+/=' }],
+  ])
+  expect(unused).not.toHaveBeenCalled()
+})
+
 async function openWebSocket() {
   const response = await call('/ws', { headers: { upgrade: 'websocket' } })
   const socket = response.webSocket

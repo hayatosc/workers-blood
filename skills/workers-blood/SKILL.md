@@ -115,7 +115,7 @@ Use `workers.host.get_secret(name)` with a [Secrets Store binding](https://devel
 
 ### KV
 
-Use `workers.KvKey.from_path` for a URL-encoded path suffix. It decodes once, preserving literal `+`, then checks the decoded key (1–512 UTF-8 bytes, excluding `.` and `..`). Use `workers.KvKey.parse` for an already decoded key. `workers.KvTtl` is at least 60 seconds. `KvHost` supplies `workers.Kv`, `workers.KvNamespace` and `workers.KvBulk`. Use `KvNamespace.list` with an opaque cursor for pagination. Use `workers.KvCacheTtl.check` for read TTLs: zero selects the platform default; an explicit TTL must be at least 30 seconds. TTLs and absolute expiration timestamps must fit a JavaScript safe integer. Use Unix seconds, not milliseconds, for `expiration`. Set it at least 60 seconds in the future; `expiration_ttl` takes precedence.
+Use `workers.KvKey.from_path` for a URL-encoded path suffix. It decodes once, preserving literal `+`, then checks the decoded key (1–512 UTF-8 bytes, excluding `.` and `..`). Use `workers.KvKey.parse` for an already decoded key. `workers.KvTtl` is at least 60 seconds. `KvHost` supplies `workers.Kv`, `workers.KvNamespace` and `workers.KvBulk`. Use `workers.KvCacheTtl.check` for read TTLs: zero selects the platform default; an explicit TTL must be at least 30 seconds. TTLs and absolute expiration timestamps must fit a JavaScript safe integer. Use Unix seconds, not milliseconds, for `expiration`. Set it at least 60 seconds in the future; `expiration_ttl` takes precedence.
 
 Choose `workers.kv_get_text_with_options` for strict UTF-8, `kv_get_string` for native text decoding, or `kv_get_reader` / `kv_put_reader` for a stream. Use `kv_put_with_metadata`, `kv_put_reader_with_metadata<T>`, `kv_get_string_with_metadata<T>` and `kv_get_strings_with_metadata<T>` for plain JSON metadata (at most 1,024 bytes). Encode integers outside the JavaScript safe range as strings.
 
@@ -127,7 +127,7 @@ Both KV reader writes buffer up to 25 MiB before calling `put`. They cancel the 
 
 Use `kv_get_reader_with_metadata<T>` to read a binary value and its metadata in one call. A miss returns `.None`. On a hit, consume, forward or cancel the stream in `entry.value`, even if the optional `entry.metadata` is absent. A metadata schema mismatch cancels the stream and fails the call.
 
-Use `kv_list_with_metadata<T>(binding, opts)` to read one page of names, expirations and optional metadata without fetching values. A schema mismatch fails the page. Keep the prefix and follow the opaque cursor until `list_complete`, even after an empty page. `Kv.list_prefix` collects names across all pages and fails on missing or repeated continuation tokens. See [namespace routes](../../examples/hello-kv/src/namespace.blood).
+Use `KvNamespace.list` or `kv_list_with_metadata<T>` for a single [KV page](https://developers.cloudflare.com/kv/api/list-keys/). For multiple pages, create `KvPages.new(binding, opts)` and call `pages.next()?` with `KvNamespace` or `KvPages.next_with_metadata<T>(mut pages)?` with `Host` until `.None`. Both follow opaque cursors across empty pages. Missing or repeated continuation tokens fail the call. A metadata schema mismatch leaves the cursor unchanged. `Kv.list_prefix` collects all names. See [namespace routes](../../examples/hello-kv/src/namespace.blood).
 
 ### R2
 

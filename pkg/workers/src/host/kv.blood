@@ -183,15 +183,12 @@ pub layer KvHost: workers.Kv, workers.KvNamespace, workers.KvBulk needs { Host }
     }
 
     fn list_prefix(binding: str, prefix: str) -> Vec<str> fails { workers.KvError } {
-        let opts = workers.KvListOptions { prefix: prefix.clone() }
+        let pages = workers.KvPages.new(binding, .{ prefix: prefix.clone() })
         let names: Vec<str> = []
-        let seen = std.Set.new<str>()
-        loop {
-            let page = kv_list_page(binding, opts)?
-            for key in page.keys { names.push(key.name.clone()) }
-            if page.list_complete { break }
-            if page.cursor.is_empty() || !seen.insert(page.cursor.clone()) { fail .HostFailure { code: -4 } }
-            opts.cursor = page.cursor.clone()
+        provide { KvHost } {
+            while pages.next()? is .Some(page) {
+                for key in move page.keys { names.push(move key.name) }
+            }
         }
         names
     }

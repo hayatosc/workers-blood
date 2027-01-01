@@ -648,27 +648,49 @@ fn draw_kv_page_case(mut t: std.Tape) -> KvPageCase {
 }
 
 fn kv_store_pages(c: KvPageCase) -> Vec<Vec<KvListKey>> {
-    let store = MemKvStore.new()
-    for i in 0..c.names.len() {
-        let j = c.names.len() - i - 1
-        if c.lifetimes[j] == 1u64 { continue }
-        let .Ok(key) = try KvKey.parse(c.names[j]) else { return [] }
-        let put = KvPutOptions { expiration: c.lifetimes[j] }
-        if (try store.put_with_options("KV", key, [], put, 0u64)).is_err() { return [] }
-    }
-    let pages: Vec<Vec<KvListKey>> = []
-    let opts = KvListOptions { prefix: c.prefix.clone(), limit: KvListLimit.check(c.limit) }
-    for _i in 0..=c.names.len() {
-        let page = store.list("KV", opts, c.now * 1_000_000_000u64)
-        pages.push(page.keys.clone())
-        if page.list_complete {
-            if !page.cursor.is_empty() { return [] }
-            return pages
+    provide { std.sys.Clock.Test, Kv.Memory } {
+        for i in 0..c.names.len() {
+            let j = c.names.len() - i - 1
+            if c.lifetimes[j] == 1u64 { continue }
+            let .Ok(key) = try KvKey.parse(c.names[j]) else { return [] }
+            let put = KvPutOptions { expiration: c.lifetimes[j] }
+            if (try KvNamespace.put_with_options("KV", key, [], put)).is_err() { return [] }
         }
-        if page.cursor.is_empty() || page.cursor == opts.cursor { return [] }
-        opts.cursor = page.cursor.clone()
+        std.sys.Clock.Test.advance(std.time.seconds(c.now.to_i64()))
+        let results: Vec<Vec<KvListKey>> = []
+        let pages = KvPages.new("KV", .{ prefix: c.prefix.clone(), limit: KvListLimit.check(c.limit) })
+        for _i in 0..=c.names.len() {
+            let .Ok(.Some(page)) = (try pages.next()) else { return [] }
+            if page.cursor.is_empty() != page.list_complete { return [] }
+            results.push(move page.keys)
+            if page.list_complete {
+                if (try pages.next()) != .Ok(.None) { return [] }
+                return results
+            }
+        }
+        []
     }
-    []
+}
+
+test "KvPages resumes from a caller cursor and retains it across invalid continuations" {
+    let pages = KvPages.new("KV", .{ cursor: "a+/=", prefix: "x:", limit: .Some(1u64) })
+    pages.advance(false, "b")?
+    for cursor in ["", "b", "a+/="] {
+        assert (try pages.advance(false, cursor)) == .Err(.HostFailure { code: -4 })
+        assert !pages.done && pages.options.cursor == "b"
+    }
+    pages.advance(false, "c")?
+    pages.advance(true, "c")?
+    assert pages.done
+    provide { std.sys.Clock.Test, Kv.Memory } {
+        kv_put_text("KV", KvKey.parse("x:a")?, "one", .None)?
+        kv_put_text("KV", KvKey.parse("x:b")?, "two", .None)?
+        let resumed = KvPages.new("KV", .{ cursor: "x:a", prefix: "x:" })
+        let .Some(page) = resumed.next()? else { assert false; return }
+        assert page.keys == [KvListKey { name: "x:b", expiration: 0 }]
+        kv_put_text("KV", KvKey.parse("x:c")?, "three", .None)?
+        assert resumed.next()?.is_none()
+    }
 }
 
 fn kv_reference_pages(c: KvPageCase) -> Vec<Vec<KvListKey>> {
