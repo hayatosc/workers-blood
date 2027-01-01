@@ -3424,6 +3424,7 @@ var QUEUE_ABI_KIND_BATCH = 1;
 var QUEUE_ABI_KIND_RESULTS = 2;
 var QUEUE_DISP_ACK = 0;
 var QUEUE_DISP_RETRY = 1;
+var QUEUE_DISP_RETRY_DEFAULT = 2;
 var QUEUE_MAX_DELAY_SEC = 86400;
 var QUEUE_BATCH_MAX_MESSAGES = 100;
 var QUEUE_MESSAGE_MAX_BYTES = 128000;
@@ -3501,6 +3502,10 @@ function decodeQueueResults(bytes) {
       out.push({ kind: "ack" });
     } else if (tag === QUEUE_DISP_RETRY) {
       out.push({ kind: "retry", delaySeconds: checkedDelay(delaySec) });
+    } else if (tag === QUEUE_DISP_RETRY_DEFAULT) {
+      if (delaySec !== 0)
+        throw new Error("invalid queue delay on default retry");
+      out.push({ kind: "retryDefault" });
     } else {
       throw new Error(`WKQ1 bad disposition tag: ${tag}`);
     }
@@ -3523,6 +3528,8 @@ function applyQueueDispositions(batch, dispositions) {
     const disp = dispositions[i];
     if (disp.kind === "ack") {
       msg.ack();
+    } else if (disp.kind === "retryDefault") {
+      msg.retry();
     } else {
       msg.retry({ delaySeconds: disp.delaySeconds });
     }

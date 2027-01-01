@@ -12,7 +12,7 @@
 ///     magic:    u32 LE (`0x31514B57` = "WKQ1")
 ///     kind:     u8     (2 = Results)
 ///     count:    u32 LE
-///     items:    count * (tag: u8 [0=Acked, 1=Retried], delay_sec: u64 LE)
+///     items:    count * (tag: u8 [0=Acked, 1=Retried, 2=RetriedWithDefaultDelay], delay_sec: u64 LE)
 namespace workers
 
 pub const QUEUE_ABI_MAGIC: u32 = 0x3151_4B57u32
@@ -20,6 +20,7 @@ pub const QUEUE_ABI_KIND_BATCH: u8 = 1u8
 pub const QUEUE_ABI_KIND_RESULTS: u8 = 2u8
 pub const QUEUE_DISP_ACK: u8 = 0u8
 pub const QUEUE_DISP_RETRY: u8 = 1u8
+pub const QUEUE_DISP_RETRY_DEFAULT: u8 = 2u8
 
 @derive(Eq, Show)
 pub struct RawQueueMessage {
@@ -99,6 +100,10 @@ pub fn encode_queue_results(results: [QueueDisposition]) -> Vec<u8> {
                 buf.push_byte(QUEUE_DISP_RETRY)
                 buf.push_u64_le(delay_sec)
             }
+            .RetriedWithDefaultDelay => {
+                buf.push_byte(QUEUE_DISP_RETRY_DEFAULT)
+                buf.push_u64_le(0u64)
+            }
         }
     }
     std.bytes.Bytes.into_vec(move buf)
@@ -116,9 +121,9 @@ pub fn decode_queue_results(data: [u8]) -> Vec<QueueDisposition> fails { AbiErro
     for _i in 0..count {
         let tag = read_u8(mut r)?
         let delay_sec = read_u64_le(mut r)?
-        if tag == QUEUE_DISP_ACK {
+        if tag == QUEUE_DISP_ACK || tag == QUEUE_DISP_RETRY_DEFAULT {
             if delay_sec != 0u64 { fail .BadQueueDelay { delay_sec } }
-            out.push(.Acked)
+            out.push(if tag == QUEUE_DISP_ACK { .Acked } else { .RetriedWithDefaultDelay })
         } else if tag == QUEUE_DISP_RETRY {
             let .Some(delay) = QueueDelay.check(delay_sec) else { fail .BadQueueDelay { delay_sec } }
             out.push(.Retried { delay_sec: delay })

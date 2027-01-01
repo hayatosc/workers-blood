@@ -139,13 +139,10 @@ describe('typed queue calls through JSPI', () => {
     const batch = createMessageBatch('jobs', [
       { id: 'm-ack', timestamp: new Date(1700000000000), attempts: 1, body: 'hello-queue' },
       { id: 'm-retry', timestamp: new Date(1700000000001), attempts: 1, body: 'retry:later' },
+      { id: 'm-default', timestamp: new Date(1700000000002), attempts: 1, body: 'retry' },
     ])
-    const retryOpts: Array<{ delaySeconds?: number } | undefined> = []
-    const origRetry = batch.messages[1].retry.bind(batch.messages[1])
-    batch.messages[1].retry = (opts) => {
-      retryOpts.push(opts)
-      return origRetry(opts)
-    }
+    const timed = vi.spyOn(batch.messages[1], 'retry')
+    const inherited = vi.spyOn(batch.messages[2], 'retry')
     const ctx = createExecutionContext()
     await worker.queue(batch, env, ctx)
     const result = await getQueueResult(batch, ctx)
@@ -153,9 +150,9 @@ describe('typed queue calls through JSPI', () => {
     expect(result.ackAll).toBe(false)
     expect(result.retryBatch.retry).toBe(false)
     expect(result.explicitAcks).toContain('m-ack')
-    // getQueueResult records only `{ msgId }`, so verify delaySeconds via the wrapped retry call.
-    expect(result.retryMessages).toEqual([{ msgId: 'm-retry' }])
-    expect(retryOpts).toEqual([{ delaySeconds: 10 }])
+    expect(result.retryMessages).toEqual([{ msgId: 'm-retry' }, { msgId: 'm-default' }])
+    expect(timed).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 10 })
+    expect(inherited).toHaveBeenCalledExactlyOnceWith()
     expect(await env.KV.get('q:m-ack')).toBe('hello-queue')
     expect(await env.KV.get('q:m-retry')).toBeNull()
   })

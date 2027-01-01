@@ -17,6 +17,7 @@ export const QUEUE_ABI_KIND_BATCH = 1
 export const QUEUE_ABI_KIND_RESULTS = 2
 export const QUEUE_DISP_ACK = 0
 export const QUEUE_DISP_RETRY = 1
+export const QUEUE_DISP_RETRY_DEFAULT = 2
 export const QUEUE_MAX_DELAY_SEC = 86400
 export const QUEUE_BATCH_MAX_MESSAGES = 100
 export const QUEUE_MESSAGE_MAX_BYTES = 128000
@@ -39,7 +40,8 @@ export interface QueueBatchLike {
   retryAll?(opts?: { delaySeconds?: number }): void
 }
 
-export type QueueDisposition = { kind: 'ack' } | { kind: 'retry'; delaySeconds: number }
+export type QueueDisposition =
+  { kind: 'ack' } | { kind: 'retry'; delaySeconds: number } | { kind: 'retryDefault' }
 
 export interface DecodedQueueBatchForTest {
   queue: string
@@ -126,6 +128,9 @@ export function decodeQueueResults(bytes: Uint8Array): QueueDisposition[] {
       out.push({ kind: 'ack' })
     } else if (tag === QUEUE_DISP_RETRY) {
       out.push({ kind: 'retry', delaySeconds: checkedDelay(delaySec) })
+    } else if (tag === QUEUE_DISP_RETRY_DEFAULT) {
+      if (delaySec !== 0) throw new Error('invalid queue delay on default retry')
+      out.push({ kind: 'retryDefault' })
     } else {
       throw new Error(`WKQ1 bad disposition tag: ${tag}`)
     }
@@ -153,6 +158,8 @@ export function applyQueueDispositions(
     const disp = dispositions[i]
     if (disp.kind === 'ack') {
       msg.ack()
+    } else if (disp.kind === 'retryDefault') {
+      msg.retry()
     } else {
       msg.retry({ delaySeconds: disp.delaySeconds })
     }

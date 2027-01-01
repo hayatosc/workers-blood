@@ -35,15 +35,17 @@ test "generated messages retain metadata and consume exactly one disposition" (s
         let .Some(delay) = QueueDelay.check(tape.uint_span(0, QUEUE_MAX_DELAY_SEC)) else { return false }
         let msg = testing.message(mut tape)
         let valid = !msg.id.is_empty() && msg.timestamp_ms <= 9007199254740991 && msg.attempts >= 1 && msg.body.len() <= QUEUE_MESSAGE_MAX_BYTES
-        let action = tape.pick(3)
+        let action = tape.pick(4)
         let disposition: Option<QueueDisposition> = match action {
             0 => msg.implicit(),
             1 => .Some(msg.ack()),
+            2 => .Some(msg.retry_default()),
             _ => .Some(msg.retry(delay)),
         }
         let expected: Option<QueueDisposition> = match action {
             0 => .None,
             1 => .Some(.Acked),
+            2 => .Some(.RetriedWithDefaultDelay),
             _ => .Some(.Retried { delay_sec: delay }),
         }
         valid && disposition == expected
@@ -63,7 +65,7 @@ test "linear QueueMessage supports explicit ack and retry" {
 @derive(Copy, Eq, Hash, Show)
 enum QueueState {
     Pending { attempts: u32 }
-    RetryWait { attempts: u32 }
+    RetryWait { attempts: u32, delay_sec: Option<u64> }
     Acked
     DeadLettered
 }
@@ -72,6 +74,7 @@ enum QueueState {
 enum QueueAction {
     Ack
     FailRetry
+    RetryDefault
     Redeliver
     Idle
 }
@@ -112,6 +115,7 @@ impl verify.Model<QueueState, QueueAction> for QueueModel {
             .Pending { .. } => {
                 out.push(.Ack)
                 out.push(.FailRetry)
+                out.push(.RetryDefault)
             }
             .RetryWait { .. } => {
                 out.push(.Redeliver)
@@ -125,15 +129,16 @@ impl verify.Model<QueueState, QueueAction> for QueueModel {
     fn step(m: QueueModel, s: QueueState, a: QueueAction) -> Option<QueueState> {
         match (s, a) {
             (.Pending { .. }, .Ack) => .Some(.Acked),
-            (.Pending { attempts }, .FailRetry) => {
+            (.Pending { attempts }, .FailRetry) | (.Pending { attempts }, .RetryDefault) => {
                 let limit = m.max_retries.to_u32() + if m.mutation == .ExtraRetry { 1u32 } else { 0u32 }
                 if attempts <= limit || m.mutation == .InfiniteRetry {
-                    .Some(.RetryWait { attempts })
+                    let delay_sec: Option<u64> = if a == .RetryDefault { .None } else { .Some(0u64) }
+                    .Some(.RetryWait { attempts, delay_sec })
                 } else {
                     .Some(.DeadLettered)
                 }
             }
-            (.RetryWait { attempts }, .Redeliver) => {
+            (.RetryWait { attempts, .. }, .Redeliver) => {
                 let repeat = m.mutation == .InfiniteRetry && attempts > m.max_retries.to_u32()
                 .Some(.Pending { attempts: if repeat { attempts } else { attempts + 1u32 } })
             }
@@ -145,7 +150,7 @@ impl verify.Model<QueueState, QueueAction> for QueueModel {
 
     fn check(m: QueueModel, s: QueueState, mut broken: Vec<verify.FailureId>) {
         match s {
-            .Pending { attempts } | .RetryWait { attempts } => {
+            .Pending { attempts } | .RetryWait { attempts, .. } => {
                 if attempts == 0u32 || attempts > m.max_retries.to_u32() + 1u32 {
                     broken.push(verify.FailureId.invariant("attempts_within_limit", .Custom("attempts_within_limit")))
                 }
@@ -160,6 +165,7 @@ impl verify.Named<QueueAction> for QueueModel {
         match a {
             .Ack => "ack",
             .FailRetry => "fail_retry",
+            .RetryDefault => "retry_default",
             .Redeliver => "redeliver",
             .Idle => "idle",
         }
@@ -176,7 +182,7 @@ impl verify.Temporal<QueueState, QueueAction, QueuePred, QueueLaw> for QueueMode
 
     fn law(_m: QueueModel, a: QueueAction) -> Option<QueueLaw> {
         match a {
-            .Ack | .FailRetry | .Redeliver => .Some(.DeliverProgress),
+            .Ack | .FailRetry | .RetryDefault | .Redeliver => .Some(.DeliverProgress),
             .Idle => .None,
         }
     }
@@ -191,9 +197,9 @@ test "WKQ1 delivery starts at one and terminates for every supported retry limit
     for retries in 0u64..=100u64 {
         let model = QueueModel { max_retries: retries.to_u8() }
         let spec = verify.spec<QueueModel, QueueState, QueueAction>(model)
-        let space = spec.explore(.{ name: "queue_$retries", max_states: .Some(203u64), deadlock: true })
-        assert space.states_len() == 2u64 * retries + 3u64
-        assert space.generated_edges() == 3u64 * retries + 4u64
+        let space = spec.explore(.{ name: "queue_$retries", max_states: .Some(303u64), deadlock: true })
+        assert space.states_len() == 3u64 * retries + 3u64
+        assert space.generated_edges() == 5u64 * retries + 5u64
         spec.liveness(space, .{ name: "queue_liveness_$retries" })
         let real = DeliverySut { limit: model.max_retries }
         spec.conform(space, mut real, .{ name: "wire_$retries" })
@@ -220,6 +226,8 @@ enum DeliveryMutation {
     ResetAttempts
     AckRetry
     RetryAck
+    OverrideDefault
+    DropZero
 }
 
 @derive(Copy)
@@ -247,7 +255,7 @@ impl verify.Sut<QueueState, QueueAction> for DeliverySut {
         let .Pending { attempts } = sut.observed else { fail verify.Refused {} }
         let message = RawQueueMessage {
             id: "job", timestamp_ms: 1700000000000u64, attempts,
-            body: if action == .Ack { [1u8] } else { [0u8] },
+            body: if action == .Ack { [1u8] } else if action == .RetryDefault { [2u8] } else { [0u8] },
         }
         let bytes = encode_queue_batch(RawQueueBatch { queue: "jobs", messages: [message] })
         let batch = decode_queue_batch(bytes.view_of()) catch { _ => fail verify.Refused {} }
@@ -256,18 +264,19 @@ impl verify.Sut<QueueState, QueueAction> for DeliverySut {
         let decisions = batch.consume { _name, move msg =>
             received = if mutation == .ResetAttempts { 1u32 } else { msg.attempts }
             let ack = msg.body == [1u8]
-            if mutation == .AckRetry || (ack && mutation != .RetryAck) { msg.ack() } else { msg.retry(10u64) }
+            if mutation == .AckRetry || (ack && mutation != .RetryAck) { return msg.ack() }
+            if mutation == .DropZero || (msg.body == [2u8] && mutation != .OverrideDefault) { return msg.retry_default() }
+            msg.retry(0u64)
         }
         let reply = encode_queue_results(decisions.view_of())
         let results = decode_queue_results(reply.view_of()) catch { _ => fail verify.Refused {} }
         if results.len() != 1u64 { fail verify.Refused {} }
-        sut.observed = match results[0] {
-            .Acked => .Acked,
-            .Retried { delay_sec } => {
-                if delay_sec != 10u64 { fail verify.Refused {} }
-                if sut.remaining == 0u8 { .DeadLettered } else { .RetryWait { attempts: received } }
-            }
+        let delay_sec: Option<u64> = match results[0] {
+            .Acked => { sut.observed = .Acked; return },
+            .RetriedWithDefaultDelay => .None,
+            .Retried { delay_sec } => .Some(delay_sec),
         }
+        sut.observed = if sut.remaining == 0u8 { .DeadLettered } else { .RetryWait { attempts: received, delay_sec } }
     }
 
     fn observe(sut: DeliverySut) -> QueueState { sut.observed }
@@ -280,6 +289,8 @@ test "WKQ1 conformance detects lost delivery attempts and swapped dispositions" 
         ("reset_attempts", .ResetAttempts),
         ("ack_instead_of_retry", .AckRetry),
         ("retry_instead_of_ack", .RetryAck),
+        ("override_default_retry_delay", .OverrideDefault),
+        ("drop_zero_retry_delay", .DropZero),
     ]
     for (name, mutation) in mutations {
         let sut = DeliverySut { limit: 3u8, mutation }
@@ -387,7 +398,7 @@ test "WKQ1 retry checks detect the old limit and a narrowed counter" {
 
 test "WKQ1 result boundaries preserve the first incomplete or invalid disposition" (seed: u64, mut t: std.Tape) {
     let index = t.pick(8)
-    let tag = if t.bool() { (seed % 2u64).to_u8() } else { t.pick(4).to_u8() }
+    let tag = if t.bool() { (seed % 3u64).to_u8() } else { t.pick(4).to_u8() }
     let seconds = match t.pick(6) {
         0 => 0u64,
         1 => 86_400u64,
@@ -415,9 +426,9 @@ test "WKQ1 result boundaries preserve the first incomplete or invalid dispositio
     } else if n < 9u64 {
         let word = if n < 5u64 { offset + 1u64 } else { offset + 5u64 }
         assert result.err() == .Some(.Truncated { offset: word, needed: 4 })
-    } else if tag > 1u8 {
+    } else if tag > 2u8 {
         assert result.err() == .Some(.BadKind { got: tag })
-    } else if seconds > 86_400u64 || (tag == 0u8 && seconds > 0u64) {
+    } else if seconds > 86_400u64 || (tag != 1u8 && seconds > 0u64) {
         assert result.err() == .Some(.BadQueueDelay { delay_sec: seconds })
     } else {
         let .Ok(actions) = result else { assert false; return }
@@ -535,7 +546,7 @@ test "WKQ1 batch and results wire codecs round-trip and reject corruption" {
     let decoded_batch = decode_queue_batch(encoded_batch.view_of())?
     assert decoded_batch == batch
 
-    let results: Vec<QueueDisposition> = [.Acked, .Retried { delay_sec: 15u64 }, .Retried { delay_sec: 0u64 }]
+    let results: Vec<QueueDisposition> = [.Acked, .Retried { delay_sec: 15u64 }, .Retried { delay_sec: 0u64 }, .RetriedWithDefaultDelay]
     let encoded_results = encode_queue_results(results.view_of())
     let decoded_results = decode_queue_results(encoded_results.view_of())?
     assert decoded_results == results

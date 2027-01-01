@@ -9,6 +9,7 @@ import {
   QUEUE_BATCH_MAX_MESSAGES,
   QUEUE_DISP_ACK,
   QUEUE_DISP_RETRY,
+  QUEUE_DISP_RETRY_DEFAULT,
   QUEUE_MAX_DELAY_SEC,
   QUEUE_MESSAGE_MAX_BYTES,
   applyQueueDispositions,
@@ -41,6 +42,7 @@ describe('WKQ1 queue wire protocol', () => {
     expect(QUEUE_ABI_KIND_RESULTS).toBe(parseDec('QUEUE_ABI_KIND_RESULTS'))
     expect(QUEUE_DISP_ACK).toBe(parseDec('QUEUE_DISP_ACK'))
     expect(QUEUE_DISP_RETRY).toBe(parseDec('QUEUE_DISP_RETRY'))
+    expect(QUEUE_DISP_RETRY_DEFAULT).toBe(parseDec('QUEUE_DISP_RETRY_DEFAULT'))
     expect(QUEUE_MAX_DELAY_SEC).toBe(parseDec('QUEUE_MAX_DELAY_SEC'))
     expect(QUEUE_BATCH_MAX_MESSAGES).toBe(parseDec('QUEUE_BATCH_MAX_MESSAGES'))
     expect(QUEUE_MESSAGE_MAX_BYTES).toBe(parseDec('QUEUE_MESSAGE_MAX_BYTES'))
@@ -157,14 +159,20 @@ describe('WKQ1 queue wire protocol', () => {
     expect(calls).toEqual(['ack-0', ['retry-1', { delaySeconds: 15 }]])
   })
 
-  it('overrides the queue retry delay even when the requested delay is zero', () => {
+  it('distinguishes inherited retry delays from explicit zero in the same batch', () => {
     const retry = vi.fn<(options?: { delaySeconds?: number }) => void>()
     const ack = vi.fn<() => void>()
-    applyQueueDispositions({ messages: [{ id: 'a', retry, ack }] }, [
-      { kind: 'retry', delaySeconds: 0 },
-    ])
+    const wire = new Uint8Array(27)
+    const view = new DataView(wire.buffer)
+    view.setUint32(0, QUEUE_ABI_MAGIC, true)
+    view.setUint8(4, QUEUE_ABI_KIND_RESULTS)
+    view.setUint32(5, 2, true)
+    view.setUint8(9, QUEUE_DISP_RETRY_DEFAULT)
+    view.setUint8(18, QUEUE_DISP_RETRY)
+    const messages = ['a', 'b'].map((id) => ({ id, ack, retry }))
+    applyQueueDispositions({ messages }, decodeQueueResults(wire))
     expect(ack).not.toHaveBeenCalled()
-    expect(retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 0 })
+    expect(retry.mock.calls).toEqual([[], [{ delaySeconds: 0 }]])
   })
 
   it('rejects invalid acknowledgement and retry delays before applying any decision', () => {
@@ -180,6 +188,8 @@ describe('WKQ1 queue wire protocol', () => {
     expect(() => decodeQueueResults(wire)).toThrow('invalid queue delay')
     view.setUint8(9, QUEUE_DISP_ACK)
     view.setBigUint64(10, 1n, true)
+    expect(() => decodeQueueResults(wire)).toThrow('invalid queue delay')
+    view.setUint8(9, QUEUE_DISP_RETRY_DEFAULT)
     expect(() => decodeQueueResults(wire)).toThrow('invalid queue delay')
 
     const ack = vi.fn<() => void>()

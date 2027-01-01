@@ -1,8 +1,5 @@
 /// Linear Queue message type enforcing a disposition choice at compile time,
 /// plus a `Queue` producer service and `Queue.Memory` test layer.
-///
-/// Because `QueueMessage<T>` is `linear`, any handler that forgets to call `ack`, `retry`, or `implicit`
-/// (or drops the message on an error path) is rejected with `linear_not_consumed`.
 namespace workers
 
 pub const QUEUE_MAX_DELAY_SEC: u64 = 86400u64
@@ -33,6 +30,7 @@ pub fn validate_queue_message_len(size: u64) fails { QueueError } ensures { _ =>
 pub enum QueueDisposition {
     Acked
     Retried { delay_sec: QueueDelay }
+    RetriedWithDefaultDelay
 }
 
 pub linear struct QueueMessage<T> {
@@ -64,6 +62,11 @@ pub fn QueueMessage.implicit<T>(move msg: QueueMessage<T>) -> Option<QueueDispos
 pub fn QueueMessage.retry<T>(move msg: QueueMessage<T>, delay_sec: QueueDelay) -> QueueDisposition {
     let QueueMessage { id: _, timestamp_ms: _, attempts: _, body: _, _sealed: _ } = msg
     .Retried { delay_sec }
+}
+
+pub fn QueueMessage.retry_default<T>(move msg: QueueMessage<T>) -> QueueDisposition {
+    let QueueMessage { id: _, timestamp_ms: _, attempts: _, body: _, _sealed: _ } = msg
+    .RetriedWithDefaultDelay
 }
 
 pub fn RawQueueBatch.consume(

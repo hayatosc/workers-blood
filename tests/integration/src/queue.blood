@@ -46,6 +46,7 @@ pub fn process_message(move msg: workers.QueueMessage<Vec<u8>>) -> workers.Queue
         .Ok(s) => s,
         .Err(_) => return workers.QueueMessage.ack(move msg),
     }
+    if text == "retry" { return msg.retry_default() }
     if text.starts_with("retry:") {
         return workers.QueueMessage.retry(move msg, 10u64)
     }
