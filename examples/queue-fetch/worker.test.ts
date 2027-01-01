@@ -1145,6 +1145,64 @@ describe('hibernating JobObject WebSockets', () => {
     }
   })
 
+  it('opens outbound WebSockets from Blood to an actual hibernating object', async () => {
+    const name = 'client'
+    const url = 'https://app/job/exchange?name=' + name
+    const post = (body: string | Uint8Array<ArrayBuffer>) =>
+      exports.default.fetch(url, {
+        method: 'POST',
+        headers: {
+          'content-type': typeof body === 'string' ? 'text/plain' : 'application/octet-stream',
+        },
+        body,
+      })
+    const text = '\ufeff雪\0'.repeat(1400)
+    const reply = await post(text)
+    expect(reply.status).toBe(200)
+    expect(await reply.json()).toEqual({
+      text,
+      tags: [],
+      sequence: 1,
+      object_id: exports.JobObject.idFromName(name).toString(),
+    })
+    const binary = Uint8Array.from({ length: 8193 }, (_, i) => i * 41)
+    expect(await (await post(binary)).arrayBuffer()).toStrictEqual(binary.buffer)
+    expect(await (await post(new Uint8Array())).arrayBuffer()).toStrictEqual(new ArrayBuffer(0))
+    expect(await (await post('ping')).text()).toBe('pong')
+    expect(await (await post('bye')).json()).toMatchObject({ code: 4000, reason: 'done' })
+  })
+
+  it('isolates simultaneous outbound connections and validates exchange input', async () => {
+    const base = 'https://app/job/exchange?name=multiple'
+    const requests = Array.from({ length: 8 }, (_, i) => 'msg-' + i)
+    const replies = await Promise.all(
+      requests.map(async (body) => {
+        const result = await exports.default.fetch(base, { method: 'POST', body })
+        const reply: unknown = await result.json()
+        return reply
+      }),
+    )
+    const id = exports.JobObject.idFromName('multiple').toString()
+    expect(replies).toEqual(
+      requests.map((text) => ({ text, tags: [], sequence: 1, object_id: id })),
+    )
+    const bad = await Promise.all([
+      exports.default.fetch(base),
+      exports.default.fetch(base + '&name=x', { method: 'POST', body: 'input' }),
+      exports.default.fetch(base, {
+        method: 'POST',
+        body: 'input',
+        headers: { 'content-type': 'application/json' },
+      }),
+      exports.default.fetch(base, {
+        method: 'POST',
+        body: Uint8Array.of(255),
+        headers: { 'content-type': 'text/plain' },
+      }),
+    ])
+    expect(bad.map(({ status }) => status)).toEqual([405, 400, 415, 400])
+  })
+
   it('requires exactly one job name and a WebSocket upgrade on the public route', async () => {
     const url = 'https://app/job/ws?'
     const headers = { upgrade: 'websocket' }

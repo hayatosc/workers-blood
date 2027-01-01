@@ -160,6 +160,56 @@ fn forward_job_request(req: workers.Request) -> workers.Response needs { workers
     }
 }
 
+fn job_frame_text(req: workers.Request) -> Result<Option<str>, workers.Response> {
+    let content_type = req.headers.get("content-type") ?? ""
+    let media = match try std.text.split_once(content_type, ";") {
+        .Ok(pair) => pair.before.clone(),
+        .Err(_) => content_type,
+    }
+    if std.text.eq_ignore_ascii_case(media.trim_view(), "application/octet-stream") { return .Ok(.None) }
+    if !std.text.eq_ignore_ascii_case(media.trim_view(), "text/plain") {
+        return .Err(workers.Response.text(415u16, "expected text/plain or application/octet-stream"))
+    }
+    let .Ok(text) = (try req.text()) else { return .Err(workers.Response.bad_request("expected UTF-8")) }
+    .Ok(.Some(text))
+}
+
+fn send_job_frame(socket: workers.host.WebSocketClient, text: Option<str>, data: [u8]) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError } {
+    if socket.protocol != .Some("jobs.v1") { fail .BadWire }
+    match text {
+        .Some(message) => socket.send_text(message)?,
+        .None => socket.send_bytes(data)?,
+    }
+    match socket.receive(5000u32)? {
+        .Text { text: message } => workers.Response.ok_text(message),
+        .Binary { data: bytes } => workers.Response.bytes(workers.status_ok(), "application/octet-stream", bytes),
+        .Close { info } => workers.Response.json(workers.status_ok(), info),
+        .Error => fail .Failed,
+    }
+}
+
+fn exchange_job(req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError } {
+    if req.method != .Post { return workers.Response.method_not_allowed() }
+    let name = match job_name(req) {
+        .Ok(name) => name,
+        .Err(reason) => return workers.Response.bad_request(reason),
+    }
+    let text = match job_frame_text(req) {
+        .Ok(text) => text,
+        .Err(response) => return response,
+    }
+    let target = workers.Request.new(.Get, "https://job/job/ws?protocol=jobs.v1") catch { _ => fail .Failed }
+    target.headers.set("sec-websocket-protocol", "jobs.v1")
+    let client = workers.host.FetchClient.durable_object("JOB_OBJECT", name)?
+    let socket = client.connect_websocket(target)?
+    let response = send_job_frame(socket, text, req.body.view_of()) catch { e => {
+        workers.host.WebSocketClient.close(move socket) catch { _ => fail e }
+        fail e
+    } }
+    workers.host.WebSocketClient.close(move socket)?
+    response
+}
+
 fn broadcast_job(req: workers.Request) -> workers.Response needs { workers.host.WebSocketGroup } fails { workers.host.CallError } {
     if req.method != .Post { return workers.Response.method_not_allowed() }
     let tag = req.query_param_unique("tag") catch {
@@ -169,18 +219,10 @@ fn broadcast_job(req: workers.Request) -> workers.Response needs { workers.host.
     if tag is .Some(name) && name.len() > workers.host.WEBSOCKET_MAX_TAG_BYTES {
         return workers.Response.bad_request("expected at most one tag of up to 256 bytes")
     }
-    let content_type = req.headers.get("content-type") ?? ""
-    let media = match try std.text.split_once(content_type, ";") {
-        .Ok(pair) => pair.before.clone(),
-        .Err(_) => content_type,
-    }
-    let result = if std.text.eq_ignore_ascii_case(media.trim_view(), "text/plain") {
-        let .Ok(text) = (try req.text()) else { return workers.Response.bad_request("expected UTF-8") }
-        workers.host.WebSocketGroup.broadcast_text(text, tag)?
-    } else if std.text.eq_ignore_ascii_case(media.trim_view(), "application/octet-stream") {
-        workers.host.WebSocketGroup.broadcast_bytes(req.body, tag)?
-    } else {
-        return workers.Response.text(415u16, "expected text/plain or application/octet-stream")
+    let result = match job_frame_text(req) {
+        .Ok(.Some(text)) => workers.host.WebSocketGroup.broadcast_text(text, tag)?,
+        .Ok(.None) => workers.host.WebSocketGroup.broadcast_bytes(req.body, tag)?,
+        .Err(response) => return response,
     }
     workers.Response.json(workers.status_ok(), result)
 }
@@ -225,6 +267,12 @@ fn describe_job(req: workers.Request) -> workers.Response needs { workers.host.H
 }
 
 pub fn handle_with_batch(req: workers.Request) -> workers.Response needs { workers.host.Host, workers.Fetcher, workers.ExecutionContext, workers.Queue } {
+    if req.path == "/job/exchange" {
+        return exchange_job(req) catch {
+            workers.host.CallError.Timeout => workers.Response.text(504u16, "job socket timed out"),
+            e => workers.Response.text(502u16, "job socket failed: $e"),
+        }
+    }
     if req.path == "/job/result" || req.path == "/job/results" || req.path == "/job/alarm" || req.path == "/job/broadcast" {
         return forward_job_request(req) catch { e => workers.Response.internal_error("job unavailable: $e") }
     }
