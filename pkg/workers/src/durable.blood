@@ -91,8 +91,32 @@ fn durable_keys(store: Map<str, Vec<u8>>, opts: DurableListOptions) -> Vec<str>
     page
 }
 
+@derive(std.Json, Eq, Show)
+pub struct DurableChange {
+    pub key: str
+    pub expected: Option<Vec<u8>>
+    pub replacement: Option<Vec<u8>>
+}
+
+@derive(Eq, Show)
+pub struct DuplicateDurableKey {
+    pub key: str
+}
+
+pub fn DurableChange.validate_batch(changes: [DurableChange]) fails { DuplicateDurableKey } {
+    if changes.len() < 2 { return }
+    let indices = Vec.with_capacity<u64>(changes.len())
+    for i in 0..changes.len() { indices.push(i) }
+    indices.sort_unstable_by { a, b => std.text.cmp(changes[a].key, changes[b].key) }
+    for i in 1u64..indices.len() {
+        let key = changes[indices[i]].key
+        if key == changes[indices[i - 1u64]].key { fail DuplicateDurableKey { key: key.clone() } }
+    }
+}
+
 pub service DurableBatch {
     fn get_many(keys: [str]) -> Vec<Option<Vec<u8>>> fails { DurableStorageError }
+    fn compare_exchange_many(changes: [DurableChange]) -> bool fails { DurableStorageError, DuplicateDurableKey }
 }
 
 pub service DurableStorage {
@@ -167,6 +191,13 @@ fn durable_value_matches(store: Map<str, Vec<u8>>, key: str, expected: Option<Ve
     std.bytes.eq(actual.view_of(), value.view_of())
 }
 
+fn durable_replace(mut store: Map<str, Vec<u8>>, key: str, replacement: Option<Vec<u8>>) {
+    match replacement {
+        .Some(value) => store.insert_str_view(key, value.clone()),
+        .None => { let _ = store.remove(key) },
+    }
+}
+
 pub layer DurableStorage.Memory: DurableStorage, DurableBatch {
     let entries: std.sync.Shared<std.sync.Mutex<Map<str, Vec<u8>>>> = std.sync.Shared.new_mutex<Map<str, Vec<u8>>>(Map.new<str, Vec<u8>>())
 
@@ -176,6 +207,10 @@ pub layer DurableStorage.Memory: DurableStorage, DurableBatch {
 
     fn get_many(keys: [str]) -> Vec<Option<Vec<u8>>> fails { DurableStorageError } {
         provide { DurableStorage.SharedMemory(entries) } { DurableBatch.get_many(keys)? }
+    }
+
+    fn compare_exchange_many(changes: [DurableChange]) -> bool fails { DurableStorageError, DuplicateDurableKey } {
+        provide { DurableStorage.SharedMemory(entries) } { DurableBatch.compare_exchange_many(changes)? }
     }
 
     fn get(key: str) -> Option<Vec<u8>> fails { DurableStorageError } {
@@ -231,10 +266,18 @@ pub layer DurableStorage.SharedMemory(entries: std.sync.Shared<std.sync.Mutex<Ma
     fn compare_exchange(key: str, expected: Option<Vec<u8>>, replacement: Option<Vec<u8>>) -> bool fails { DurableStorageError } {
         std.sync.Shared.with_mutex(entries) { mut store =>
             if !durable_value_matches(store, key, expected) { return false }
-            match replacement {
-                .Some(value) => store.insert_str_view(key, value.clone()),
-                .None => { let _ = store.remove(key) },
+            durable_replace(mut store, key, replacement)
+            true
+        }
+    }
+
+    fn compare_exchange_many(changes: [DurableChange]) -> bool fails { DurableStorageError, DuplicateDurableKey } {
+        DurableChange.validate_batch(changes)?
+        std.sync.Shared.with_mutex(entries) { mut store =>
+            for change in changes {
+                if !durable_value_matches(store, change.key, change.expected) { return false }
             }
+            for change in changes { durable_replace(mut store, change.key, change.replacement) }
             true
         }
     }

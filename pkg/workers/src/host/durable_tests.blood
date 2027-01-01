@@ -92,6 +92,29 @@ test "DurableStorageHost separates optional binary operands at the declared byte
     }
 }
 
+test "batch exchange framing matches concatenated single exchanges" (seed: u64) {
+    verify.property(seed: seed ^ 726u64, trials: 64) { mut t =>
+        let changes: Vec<workers.DurableChange> = []
+        let expected_body: Vec<u8> = []
+        let expected_args: Vec<str> = []
+        for _ in 0..t.pick(12) {
+            let key = t.utf8(16)
+            let expected: Option<Vec<u8>> = if t.bool() { .Some(t.bytes(32)) } else { .None }
+            let replacement: Option<Vec<u8>> = if t.bool() { .Some(t.bytes(32)) } else { .None }
+            let (args, body) = encode_exchange(key, expected, replacement)
+            expected_args.push(std.json.encode(args))
+            expected_body.append_copy(body)
+            changes.push(workers.DurableChange { key, expected, replacement })
+        }
+        let (batch, data) = encode_exchange_batch(changes.view_of())
+        if data != expected_body || batch.changes.len() != expected_args.len() { return false }
+        for i in 0..expected_args.len() {
+            if std.json.encode(batch.changes[i]) != expected_args[i] { return false }
+        }
+        true
+    }
+}
+
 test "Durable Object alarm metadata preserves the timestamp and retry fields independently" (seed: u64) {
     assert decode_alarm("null")?.is_none()
     verify.property(seed: seed ^ 725u64, trials: 128) { mut t =>

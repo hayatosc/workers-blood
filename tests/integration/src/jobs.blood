@@ -206,6 +206,16 @@ fn broadcast_job(req: workers.Request) -> workers.Response needs { workers.host.
 }
 
 pub fn handle_job_object(req: workers.Request) -> workers.Response needs { workers.host.Host, workers.DurableStorage, workers.DurableBatch, workers.DurableAlarm, workers.host.WebSocketGroup } {
+    if req.path == "/job/commit" {
+        let changes = req.json<Vec<workers.DurableChange>>() catch {
+            std.Malformed { .. } | std.json.Bad { .. } => return workers.Response.bad_request("expected changes")
+        }
+        let matched = workers.DurableBatch.compare_exchange_many(changes.view_of()) catch {
+            workers.DuplicateDurableKey { key } => return workers.Response.bad_request("duplicate key: $key"),
+            e => return workers.Response.internal_error("commit unavailable: $e"),
+        }
+        return workers.Response.json(workers.status_ok(), matched)
+    }
     if req.path == "/job/snapshot" {
         let keys = req.json<Vec<str>>() catch {
             std.Malformed { .. } | std.json.Bad { .. } => return workers.Response.bad_request("expected result keys")

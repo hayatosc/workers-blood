@@ -439,6 +439,44 @@ describe('SQLite-backed Durable Object storage', () => {
     expect(values.has('job')).toBe(false)
   })
 
+  it('compares all keys before applying a batch inside one transaction', async () => {
+    const { call, trace, values } = storageFixture()
+    const changes = [
+      { key: 'first', expected_len: 1, replacement_len: 2 },
+      { key: 'new', expected_len: null, replacement_len: 0 },
+      { key: 'last', expected_len: 2, replacement_len: null },
+    ]
+    values.set('first', Uint8Array.of(1))
+    values.set('last', Uint8Array.of(3, 4))
+    const attempt = (last: number) =>
+      call('exchangeMany', { changes }, Uint8Array.of(1, 0, 2, 3, last))
+    expect(await attempt(5)).toEqual(json(false))
+    expect(trace.splice(0)).toEqual(['begin', 'get', 'get', 'get', 'commit'])
+    expect(values.size).toBe(2)
+    expect(await attempt(4)).toEqual(json(true))
+    expect(trace).toEqual(['begin', 'get', 'get', 'get', 'put', 'put', 'delete', 'commit'])
+    expect(values.get('first')).toEqual(Uint8Array.of(0, 2))
+    expect(values.get('first')).toHaveProperty('buffer.byteLength', 2)
+    expect(values.get('new')).toEqual(empty)
+    expect(values.has('last')).toBe(false)
+  })
+
+  it('validates all lengths and keys before starting a transaction', async () => {
+    const { call, trace } = storageFixture()
+    const change = { key: 'first', expected_len: null, replacement_len: 0 }
+    const invalid = [
+      [change, change],
+      [change, { ...change, key: 'second', replacement_len: 1 }],
+      [change, { ...change, key: 1 }],
+    ]
+    await Promise.all(
+      invalid.map((changes) =>
+        expect(call('exchangeMany', { changes })).rejects.toThrow(TypeError),
+      ),
+    )
+    expect(trace).toEqual([])
+  })
+
   it('exchanges absence and zero-length values independently', async () => {
     const { call, values } = storageFixture()
     const exchange = (expected_len: number | null, replacement_len: number | null) =>

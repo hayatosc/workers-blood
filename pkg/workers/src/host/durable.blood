@@ -214,6 +214,28 @@ fn encode_exchange(key: str, expected: Option<Vec<u8>>, replacement: Option<Vec<
     (ExchangeArgs { key: key.clone(), expected_len, replacement_len }, body)
 }
 
+@derive(std.Json)
+struct ExchangeBatchArgs {
+    changes: Vec<ExchangeArgs>
+}
+
+fn encode_exchange_batch(changes: [workers.DurableChange]) -> (ExchangeBatchArgs, Vec<u8>) {
+    let args = ExchangeBatchArgs { changes: Vec.with_capacity<ExchangeArgs>(changes.len()) }
+    let size = 0u64
+    for change in changes {
+        let expected_len = storage_value_size(change.expected)
+        let replacement_len = storage_value_size(change.replacement)
+        size += (expected_len ?? 0u64) + (replacement_len ?? 0u64)
+        args.changes.push(ExchangeArgs { key: change.key.clone(), expected_len, replacement_len })
+    }
+    let body = Vec.with_capacity_u8(size)
+    for change in changes {
+        if change.expected is .Some(bytes) { body.append_copy(bytes) }
+        if change.replacement is .Some(bytes) { body.append_copy(bytes) }
+    }
+    (args, body)
+}
+
 @derive(std.Json, Copy)
 struct AlarmArgs {
     time_ms: u64
@@ -299,6 +321,13 @@ pub layer DurableStorageHost: workers.DurableStorage, workers.DurableBatch needs
     fn delete(key: str) -> bool fails { workers.DurableStorageError } {
         let args = std.json.encode(StorageKey { key: key.clone() })
         call_bool("durable.storage.delete", args) catch { e => fail durable_storage_error(e) }
+    }
+
+    fn compare_exchange_many(changes: [workers.DurableChange]) -> bool fails { workers.DurableStorageError, workers.DuplicateDurableKey } {
+        workers.DurableChange.validate_batch(changes)?
+        if changes.is_empty() { return true }
+        let (args, body) = encode_exchange_batch(changes)
+        call_bool("durable.storage.exchangeMany", std.json.encode(args), body.view_of()) catch { e => fail durable_storage_error(e) }
     }
 
     fn compare_exchange(key: str, expected: Option<Vec<u8>>, replacement: Option<Vec<u8>>) -> bool fails { workers.DurableStorageError } {

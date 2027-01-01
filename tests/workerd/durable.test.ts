@@ -12,6 +12,10 @@ import { WebSocketConnection } from '../../js/websocket.ts'
 
 afterEach(reset)
 
+function change(key: string, expected: number[] | null, replacement: number[] | null) {
+  return { key, expected, replacement }
+}
+
 async function describeJob(query: string): Promise<unknown> {
   const response = await exports.default.fetch(`https://app/job?${query}`)
   expect(response.status).toBe(200)
@@ -129,6 +133,74 @@ describe('Durable Object storage and RPC', () => {
       [],
       [0, 255],
     ])
+  })
+
+  it('accepts a single winning commit across keys and cannot leak a stale update', async () => {
+    const stub = exports.JobObject.getByName('commit')
+    const commit = (changes: unknown[]) =>
+      stub.fetch('https://object/job/commit', { method: 'POST', body: JSON.stringify(changes) })
+    const contenders = [1, 2, 3, 4]
+    const results = await Promise.all(
+      contenders.map(async (id) => {
+        const res = await commit([change('result', null, [id]), change('茶', null, [255, id])])
+        expect(res.status).toBe(200)
+        return (await res.json()) === true ? id : null
+      }),
+    )
+    const winners = results.filter((id) => id !== null)
+    expect(winners).toHaveLength(1)
+    const [winner] = winners
+    const stale = await commit([change('result', [winner], []), change('茶', null, null)])
+    expect(await stale.json()).toBe(false)
+    const duplicate = await commit([change('茶', [255, winner], null), change('茶', null, [])])
+    expect(duplicate.status).toBe(400)
+    expect(await duplicate.text()).toContain('茶')
+    await evictDurableObject(stub)
+    const updated = await commit([
+      change('茶', [255, winner], null),
+      change('result', [winner], []),
+    ])
+    expect(await updated.json()).toBe(true)
+    await runInDurableObject(stub, (_instance, state) => {
+      expect(state.storage.kv.get('result')).toEqual(new Uint8Array())
+      expect(state.storage.kv.get('茶')).toBeUndefined()
+    })
+  })
+
+  it('rolls back earlier writes when storage throws midway through a commit', async () => {
+    await runInDurableObject(exports.JobObject.getByName('rollback'), async (_instance, state) => {
+      const { kv } = state.storage
+      const invocation = new Invocation({})
+      invocation.durable = {
+        id: state.id,
+        storage: {
+          transactionSync: (run) => state.storage.transactionSync(run),
+          kv: {
+            get: (key) => kv.get(key),
+            delete: (key) => kv.delete(key),
+            put(key, value) {
+              if (key === 'second') throw new Error('second write failed')
+              kv.put(key, value)
+            },
+          },
+        },
+      }
+      const changes = ['first', 'second'].map((key) => ({
+        key,
+        expected_len: null,
+        replacement_len: 1,
+      }))
+      await expect(
+        runDurableCall(
+          'durable.storage.exchangeMany',
+          { changes },
+          Uint8Array.of(1, 2),
+          invocation,
+        ),
+      ).rejects.toThrow('second write failed')
+      expect(kv.get('first')).toBeUndefined()
+      expect(kv.get('second')).toBeUndefined()
+    })
   })
 
   it('replaces a pending alarm, records one forced delivery and respects cancellation', async () => {

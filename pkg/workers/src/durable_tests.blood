@@ -601,9 +601,11 @@ struct StorageState {
 @derive(Copy, Eq, Show)
 enum StorageOp {
     Read
+    Snapshot
     Put(StoredValue)
     Delete
     Exchange(StoredValue, StoredValue)
+    ExchangePair(StorageState, StorageState)
 }
 
 @derive(Copy, Eq, Show)
@@ -615,6 +617,7 @@ struct StorageAction {
 @derive(Copy, Eq, Show)
 enum StorageReply {
     Read(StoredValue)
+    Snapshot(StorageState)
     Written
     Deleted(bool)
     Matched(bool)
@@ -630,6 +633,14 @@ impl verify.Model<StorageState, StorageAction> for StorageModel {
 
     fn actions(_m: StorageModel, _s: StorageState, mut out: Vec<StorageAction>) {
         let values = [StoredValue.Missing, .Empty, .A, .B]
+        let pairs: Vec<StorageState> = []
+        for left in values {
+            for right in values { pairs.push(StorageState { values: [left, right] }) }
+        }
+        out.push(StorageAction { slot: 0, op: .Snapshot })
+        for old in pairs {
+            for next in pairs { out.push(StorageAction { slot: 0, op: .ExchangePair(old, next) }) }
+        }
         for slot in 0u64..2u64 {
             out.push(StorageAction { slot, op: .Read })
             out.push(StorageAction { slot, op: .Delete })
@@ -646,6 +657,7 @@ impl verify.Model<StorageState, StorageAction> for StorageModel {
             .Put(value) => { next.values[a.slot] = value }
             .Delete => { next.values[a.slot] = .Missing }
             .Exchange(old, value) if old == s.values[a.slot] => { next.values[a.slot] = value }
+            .ExchangePair(old, replacement) if old == s => { next = replacement }
             _ => (),
         }
         .Some(next)
@@ -669,12 +681,24 @@ fn storage_bytes(value: StoredValue) -> Option<Vec<u8>> {
     }
 }
 
-fn read_storage_value(key: str) -> StoredValue needs { DurableStorage } fails { DurableStorageError } {
-    let .Some(bytes) = DurableStorage.get(key)? else { return .Missing }
+fn decode_storage_value(value: Option<Vec<u8>>) -> StoredValue fails { DurableStorageError } {
+    let .Some(bytes) = value else { return .Missing }
     if bytes.is_empty() { return .Empty }
     if bytes == [0xffu8, 0u8] { return .A }
     if bytes == [0xffu8, 1u8] { return .B }
     fail .BadWire
+}
+
+fn read_storage_value(key: str) -> StoredValue needs { DurableStorage } fails { DurableStorageError } {
+    decode_storage_value(DurableStorage.get(key)?)?
+}
+
+fn storage_change(slot: u64, old: StorageState, next: StorageState) -> DurableChange {
+    DurableChange {
+        key: storage_key(slot),
+        expected: storage_bytes(old.values[slot]),
+        replacement: storage_bytes(next.values[slot]),
+    }
 }
 
 fn write_storage_value(key: str, value: StoredValue) needs { DurableStorage } fails { DurableStorageError } {
@@ -692,15 +716,32 @@ enum StorageFault {
     HideEmpty
     ClaimDeleted
     DenyNoopExchange
+    PartialCommit
 }
 
-fn run_storage_op(a: StorageAction, fault: StorageFault) -> StorageReply needs { DurableStorage } fails { DurableStorageError } {
+fn run_storage_op(a: StorageAction, fault: StorageFault) -> StorageReply needs { DurableStorage, DurableBatch } fails { DurableStorageError } {
     let key = storage_key(a.slot)
     match a.op {
         .Read => {
             let value = read_storage_value(key)?
             if fault == .HideEmpty && value == .Empty { return .Read(.Missing) }
             .Read(value)
+        }
+        .Snapshot => {
+            let data = DurableBatch.get_many([storage_key(0), storage_key(1)])?
+            if data.len() != 2 { fail .BadWire }
+            .Snapshot(StorageState { values: [decode_storage_value(data[0])?, decode_storage_value(data[1])?] })
+        }
+        .ExchangePair(old, next) => {
+            let changes = [storage_change(0, old, next), storage_change(1, old, next)]
+            let matched = DurableBatch.compare_exchange_many(changes) catch {
+                DuplicateDurableKey { .. } => fail .BadWire,
+                e => fail e,
+            }
+            if fault == .PartialCommit && !matched && read_storage_value(key)? == old.values[0] {
+                write_storage_value(key, next.values[0])?
+            }
+            .Matched(matched)
         }
         .Put(value) => {
             write_storage_value(key, value)?
@@ -755,6 +796,8 @@ fn expected_storage_reply(s: StorageState, a: StorageAction) -> StorageReply {
     let old = s.values[a.slot]
     match a.op {
         .Read => .Read(old),
+        .Snapshot => .Snapshot(s),
+        .ExchangePair(expected, _) => .Matched(s == expected),
         .Put(_) => .Written,
         .Delete => .Deleted(old != .Missing),
         .Exchange(value, _) => .Matched(old == value),
@@ -765,11 +808,33 @@ fn storage_reply_matches(s: StorageState, a: StorageAction, sut: StorageSut) -> 
     sut.last == .Some(expected_storage_reply(s, a))
 }
 
+test "DurableBatch identifies repeated keys before checking or writing values" {
+    let create = DurableChange { key: "茶", expected: .None, replacement: .Some([1u8]) }
+    let other = DurableChange { key: "", expected: .None, replacement: .Some([]) }
+    let remove = DurableChange { key: "茶", expected: .Some([1u8]), replacement: .None }
+    provide { DurableStorage.Memory } {
+        assert DurableBatch.compare_exchange_many([])?
+        let changes: Vec<DurableChange> = [create, other, remove]
+        let duplicate: Option<str> = .None
+        let matched = DurableBatch.compare_exchange_many(changes.view_of()) catch {
+            DuplicateDurableKey { key } => {
+                duplicate = .Some(key.clone())
+                false
+            },
+            e => fail e,
+        }
+        assert !matched && duplicate == .Some("茶")
+        assert DurableBatch.get_many(["", "茶"])? == [.None, .None]
+        assert DurableBatch.compare_exchange_many(changes.view_of()[0..2])?
+        assert DurableBatch.get_many(["", "茶"])? == [.Some([]), .Some([1u8])]
+    }
+}
+
 test "DurableStorage refines two keys with missing, empty and competing binary values" {
     let spec = verify.spec<StorageModel, StorageState, StorageAction>(StorageModel {})
     let space = spec.explore(.{ name: "durable_storage", max_states: .Some(16u64), deadlock: true })
     assert space.states_len() == 16u64
-    assert space.generated_edges() == 672u64
+    assert space.generated_edges() == 4784u64
     let sut = StorageSut {}
     spec.refine_out(space, mut sut, .{ name: "durable_memory" }, { state => state }, storage_reply_matches)
     let mutants: Vec<(str, StorageFault, verify.FailureKind)> = [
@@ -778,6 +843,7 @@ test "DurableStorage refines two keys with missing, empty and competing binary v
         ("empty_means_absent", .HideEmpty, .ConformOutput),
         ("report_missing_delete", .ClaimDeleted, .ConformOutput),
         ("reject_equal_exchange", .DenyNoopExchange, .ConformOutput),
+        ("commit_first_key_on_mismatch", .PartialCommit, .ConformDrift),
     ]
     for (name, fault, kind) in mutants {
         sut.fault = fault
@@ -818,18 +884,26 @@ impl verify.Named<StorageObservation> for StorageHistory {
     fn action_name(_m: StorageHistory, event: StorageObservation) -> str { std.text.show(event) }
 }
 
-fn storage_client(client: u16, round: u64, tick: std.sync.Atomic<u64>, gate: std.sync.Barrier) -> Vec<verify.Call<StorageObservation>> needs { DurableStorage } fails { DurableStorageError } {
+fn storage_client(client: u16, round: u64, tick: std.sync.Atomic<u64>, gate: std.sync.Barrier) -> Vec<verify.Call<StorageObservation>> needs { DurableStorage, DurableBatch } fails { DurableStorageError } {
     let rng = std.rand.seeded(round * 4u64 + client.to_u64())
     let values = [StoredValue.Missing, .Empty, .A, .B]
     let log = Vec.with_capacity<verify.Call<StorageObservation>>(8u64)
     for i in 0u64..8u64 {
-        let action = if i == 0u64 {
+        let action = if i == 0u64 && round % 2u64 == 1u64 {
+            let next = StorageState { values: [values[1u64 + client.to_u64() % 3u64], .B] }
+            StorageAction { slot: 0, op: .ExchangePair(StorageState {}, next) }
+        } else if i == 0u64 {
             StorageAction { slot: 0, op: .Exchange(.Missing, values[1u64 + client.to_u64() % 3u64]) }
         } else {
-            let op: StorageOp = match rng.below(5u64) {
+            let op: StorageOp = match rng.below(7u64) {
                 0 => .Read,
                 1 => .Put(values[1u64 + rng.below(3u64)]),
                 2 => .Delete,
+                3 => .Snapshot,
+                4 => .ExchangePair(
+                    StorageState { values: [values[rng.below(4u64)], values[rng.below(4u64)]] },
+                    StorageState { values: [values[rng.below(4u64)], values[rng.below(4u64)]] },
+                ),
                 _ => .Exchange(values[rng.below(4u64)], values[rng.below(4u64)]),
             }
             StorageAction { slot: rng.below(2u64), op }
@@ -922,7 +996,13 @@ test "DurableStorage detects duplicate winners, stale reads and impossible write
     let remove = storage_completion(1, 3, 6, 0, .Delete, .Deleted(true))
     let other_remove = storage_completion(2, 4, 5, 0, .Delete, .Deleted(true))
     let failed = storage_completion(1, 3, 4, 0, .Exchange(.A, .B), .Matched(false))
+    let pair = StorageState { values: [.A, .B] }
+    let partial = StorageState { values: [.A, .Missing] }
     let mutants: Vec<(str, Vec<verify.Call<StorageObservation>>)> = [
+        ("torn_snapshot", [
+            storage_completion(0, 1, 4, 0, .ExchangePair(StorageState {}, pair), .Matched(true)),
+            storage_completion(1, 2, 3, 0, .Snapshot, .Snapshot(partial)),
+        ]),
         ("duplicate_create", [first, second]),
         ("duplicate_delete", [empty, remove, other_remove]),
         ("stale_after_delete", [empty, remove, storage_completion(2, 7, 8, 0, .Read, .Read(.Empty))]),
