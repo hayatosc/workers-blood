@@ -7,6 +7,28 @@ struct SearchMetadata {
 }
 
 fn indexed_documents(index: workers.host.AiSearch, req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError } {
+    if req.method == .Post {
+        if req.query_param("poll").is_some() {
+            let tags = Map.new<str, str>()
+            tags.insert("category", "guide")
+            let doc = workers.host.SearchUpload {
+                name: "文書.pdf", content: .File { data: req.body.clone(), mime_type: "application/pdf" },
+                metadata: .Some(tags),
+            }
+            let poll = workers.host.SearchPoll { interval_ms: .Some(250u32), timeout_ms: .Some(5000u32) }
+            let item = index.upload_and_poll<SearchMetadata>(move doc, poll)?
+            return .{ head: workers.Response.json(workers.status_ok(), item), body: .None }
+        }
+        let content: workers.host.SearchContent = if req.query_param("copy") is .Some(id) {
+            let source = index.download(id)?
+            .Stream(source.body)
+        } else {
+            let text = req.text() catch { _ => fail .Failed }
+            .Text(text)
+        }
+        let receipt = index.upload(.{ name: "notes.txt", content })?
+        return .{ head: workers.Response.json(workers.status_ok(), receipt), body: .None }
+    }
     if req.query_param("id") is .Some(id) {
         if req.query_param("download").is_some() {
             let file = index.download(id)?

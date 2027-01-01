@@ -10,6 +10,63 @@ describe('AI Search on workerd with a local binding', () => {
   }
   const chunk = { id: 'found', type: 'text', score: 0.9, item }
 
+  it('uploads text and hands a document stream directly to another upload', async () => {
+    const receipt = { id: '1', key: 'notes.txt' }
+    const bytes = new TextEncoder().encode('草稿'.repeat(4000))
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes)
+        controller.close()
+      },
+    })
+    const download = vi.fn<() => Promise<unknown>>().mockResolvedValue({
+      body,
+      filename: 'source.txt',
+      size: bytes.length,
+      contentType: 'text/plain',
+    })
+    const get = vi.fn<(id: string) => unknown>().mockReturnValue({ download })
+    const upload = vi
+      .fn<(name: string, value: unknown) => Promise<unknown>>()
+      .mockResolvedValueOnce({ ...receipt, status: 'queued' })
+      .mockImplementationOnce(async (_name, value) => {
+        expect(value).toBe(body)
+        expect(await new Response(body).text()).toBe('草稿'.repeat(4000))
+        return receipt
+      })
+    const post = (suffix: string, doc?: string) =>
+      worker.fetch(new Request('https://app/ai/items' + suffix, { method: 'POST', body: doc }), {
+        TEST_SEARCH: { items: { get, upload } },
+      })
+    expect(await (await post('', 'guide🍵')).json()).toEqual(receipt)
+    expect(upload).toHaveBeenCalledExactlyOnceWith('notes.txt', 'guide🍵')
+    expect(await (await post('?copy=source')).json()).toEqual(receipt)
+    expect(get).toHaveBeenCalledExactlyOnceWith('source')
+    expect(upload).toHaveBeenCalledTimes(2)
+  })
+
+  it('polls once through the binding and returns the actual document status', async () => {
+    const data = Uint8Array.from({ length: 8193 }, (_, i) => i % 256)
+    const result = { id: '2', key: '文書.pdf', status: 'running', metadata: item.metadata }
+    const uploadAndPoll = vi
+      .fn<(name: string, blob: Blob, options: unknown) => Promise<unknown>>()
+      .mockResolvedValue(result)
+    const get = vi.fn<(name: string) => unknown>().mockReturnValue({ items: { uploadAndPoll } })
+    const response = await worker.fetch(
+      new Request('https://app/ai/items?instance=docs&poll=1', { method: 'POST', body: data }),
+      { TEST_SEARCH: { get } },
+    )
+    expect(await response.json()).toEqual(result)
+    expect(uploadAndPoll).toHaveBeenCalledExactlyOnceWith('文書.pdf', expect.any(Blob), {
+      metadata: { category: 'guide' },
+      pollIntervalMs: 250,
+      timeoutMs: 5000,
+    })
+    const [, blob] = uploadAndPoll.mock.calls[0]
+    expect(blob.type).toBe('application/pdf')
+    expect(new Uint8Array(await blob.arrayBuffer())).toEqual(data)
+  })
+
   it('lists indexed documents and checks individual status without dropping optional fields', async () => {
     const doc = {
       id: 'id-1',

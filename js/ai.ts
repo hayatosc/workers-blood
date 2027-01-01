@@ -1,3 +1,4 @@
+import { decodeWireText } from './abi.ts'
 import {
   binding,
   bodyBytes,
@@ -205,6 +206,65 @@ async function runSearchItems(
   return json({ filename, mime_type: contentType, size, body: ctx.streams.add(stream) })
 }
 
+function uploadOptions(metadata: unknown, poll: unknown) {
+  if (
+    metadata !== undefined &&
+    (!isRecord(metadata) ||
+      Array.isArray(metadata) ||
+      Object.keys(metadata).length > 5 ||
+      Object.values(metadata).some((value) => typeof value !== 'string'))
+  )
+    throw new TypeError('Invalid AI Search metadata')
+  const options = metadata === undefined ? {} : { metadata }
+  if (poll === undefined) return options
+  if (!isRecord(poll) || Array.isArray(poll))
+    throw new TypeError('Invalid AI Search polling options')
+  const { interval_ms, timeout_ms } = poll
+  if (
+    (interval_ms !== undefined && !integerInRange(interval_ms, 1, 0xffffffff)) ||
+    (timeout_ms !== undefined && !integerInRange(timeout_ms, 1, 300000))
+  )
+    throw new TypeError('Invalid AI Search polling time')
+  return {
+    ...options,
+    ...(interval_ms !== undefined && { pollIntervalMs: interval_ms }),
+    ...(timeout_ms !== undefined && { timeoutMs: timeout_ms }),
+  }
+}
+
+async function uploadSearchItem(args: Record<string, unknown>, body: Uint8Array, ctx: Invocation) {
+  const { name, mime_type, metadata, poll, stream } = args
+  if (stream !== undefined && !integerInRange(stream, 1, 0xffffffff))
+    throw new TypeError('Invalid AI Search stream')
+  const source = stream === undefined ? undefined : ctx.streams.take(stream)
+  try {
+    if (
+      typeof name !== 'string' ||
+      !name.trim() ||
+      Array.from(name).length > 128 ||
+      body.byteLength > 10 * 1024 * 1024 ||
+      (mime_type !== undefined && typeof mime_type !== 'string') ||
+      (source && (mime_type !== undefined || body.length))
+    )
+      throw new TypeError('Invalid AI Search upload')
+    const options = uploadOptions(metadata, poll)
+    const items = searchItems(ctx, args)
+    const method = poll === undefined ? 'upload' : 'uploadAndPoll'
+    if (!hasMethod(items, method)) throw new TypeError('Invalid AI Search upload binding')
+    const content =
+      source ??
+      (mime_type === undefined
+        ? decodeWireText(body)
+        : new Blob([bodyBytes(body)], { type: mime_type }))
+    const result = Object.keys(options).length
+      ? await items[method](name, content, options)
+      : await items[method](name, content)
+    return encodePlainJson(result)
+  } finally {
+    await cancelUnused(source)
+  }
+}
+
 function modelFilter([key, value]: [string, unknown]) {
   switch (key) {
     case 'author':
@@ -390,6 +450,7 @@ export async function runAiCall(
   body: Uint8Array,
   ctx: Invocation,
 ): Promise<Uint8Array> {
+  if (op === 'ai.upload') return uploadSearchItem(args, body, ctx)
   if (op === 'ai.items' || op === 'ai.itemInfo' || op === 'ai.download')
     return runSearchItems(op, args, body, ctx)
   if (op === 'ai.search' || op === 'ai.searchChat' || op === 'ai.searchStream')

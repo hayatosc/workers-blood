@@ -203,6 +203,57 @@ describe('AI Search', () => {
 
 describe('AI Search documents', () => {
   const args = { binding: 'SEARCH' }
+
+  it('uses binding defaults when polling and preserves a leading Unicode marker', async () => {
+    const uploadAndPoll = vi
+      .fn<(name: string, input: string) => Promise<unknown>>()
+      .mockResolvedValue({ id: 'id', key: 'notes' })
+    const ctx = new Invocation({ SEARCH: { items: { uploadAndPoll } } })
+    const text = '\ufeff茶'
+    await runAiCall(
+      'ai.upload',
+      { ...args, name: 'notes', poll: {} },
+      new TextEncoder().encode(text),
+      ctx,
+    )
+    expect(uploadAndPoll).toHaveBeenCalledExactlyOnceWith('notes', text)
+  })
+
+  it.each([
+    { name: ' ' },
+    { name: 'x'.repeat(129) },
+    { metadata: { x: 1 } },
+    { metadata: { a: '', b: '', c: '', d: '', e: '', f: '' } },
+    { mime_type: 'application/pdf' },
+    { poll: { interval_ms: 0 } },
+    { poll: { timeout_ms: 300001 } },
+    { poll: { timeout_ms: 1.1 } },
+  ])('cancels a transferred source on invalid upload options %j', async (options) => {
+    const upload = vi.fn<() => Promise<unknown>>()
+    const uploadAndPoll = vi.fn<() => Promise<unknown>>()
+    const ctx = new Invocation({ SEARCH: { items: { upload, uploadAndPoll } } })
+    const cancel = vi.fn<() => void>()
+    const { id } = ctx.streams.add(new ReadableStream({ cancel }))
+    const request = { ...args, name: 'file', stream: id, ...options }
+    await expect(runAiCall('ai.upload', request, new Uint8Array(), ctx)).rejects.toThrow(TypeError)
+    expect(upload).not.toHaveBeenCalled()
+    expect(uploadAndPoll).not.toHaveBeenCalled()
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(() => ctx.streams.take(id)).toThrow('Unknown stream')
+  })
+
+  it('keeps the upload rejection when cancelling its input also fails', async () => {
+    const failure = new Error('Unavailable')
+    const upload = vi.fn<() => Promise<unknown>>().mockRejectedValue(failure)
+    const ctx = new Invocation({ SEARCH: { items: { upload } } })
+    const cancel = vi.fn<() => Promise<void>>().mockRejectedValue(new Error('cancel failed'))
+    const { id } = ctx.streams.add(new ReadableStream({ cancel }))
+    await expect(
+      runAiCall('ai.upload', { ...args, name: 'guide.md', stream: id }, new Uint8Array(), ctx),
+    ).rejects.toBe(failure)
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(upload).toHaveBeenCalledOnce()
+  })
   it('filters by exact key and item ID and forwards an empty query without defaults', async () => {
     const list = vi.fn<(options: unknown) => Promise<unknown>>().mockResolvedValue({ result: [] })
     const ctx = new Invocation({ SEARCH: { items: { list } } })

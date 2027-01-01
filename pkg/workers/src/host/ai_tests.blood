@@ -1,5 +1,46 @@
 namespace workers.host
 
+test "AI Search upload polling is opt-in and timings preserve service bounds" {
+    assert SearchPollInterval.check(0u32).is_none()
+    assert SearchPollTimeout.check(0u32).is_none()
+    assert SearchPollTimeout.check(300_001u32).is_none()
+    let index = AiSearch { binding: "DOCS" }
+    let first = SearchUpload { name: "notes.txt", content: .Text("") }
+    let (direct, _) = pack_search_upload(index, move first, .None)
+    assert std.json.encode(direct) == r#"{"binding":"DOCS","name":"notes.txt"}"#
+    let second = SearchUpload { name: "poll.txt", content: .Text("") }
+    let (wait, _) = pack_search_upload(index, move second, .Some(SearchPoll {}))
+    assert std.json.encode(wait) == r#"{"binding":"DOCS","name":"poll.txt","poll":{}}"#
+}
+
+test "AI Search text, bytes and stream uploads preserve distinct payloads" (seed: u64) {
+    verify.property(seed: seed ^ 792u64, trials: 96) { mut t =>
+        let index = AiSearch { binding: "SEARCH", instance: .Some("docs") }
+        let name = "file-${t.utf8(20)}"
+        let text = t.utf8(64)
+        let data = t.bytes(120)
+        let id = t.uint_span(1, 4294967295).to_u32()
+        let mode = t.pick(3)
+        let content: SearchContent = match mode {
+            0 => .Text(text.clone()),
+            1 => .File { data: data.clone(), mime_type: "application/pdf" },
+            _ => .Stream(.{ id }),
+        }
+        let doc = SearchUpload { name: name.clone(), content }
+        let poll = SearchPoll { interval_ms: .Some(1u32), timeout_ms: .Some(300_000u32) }
+        let (args, body) = pack_search_upload(index, move doc, .Some(poll))
+        let .Ok(wire) = (try std.json.decode<SearchUploadArgs>(std.json.encode(args))) else { return false }
+        let .Some(timing) = wire.poll else { return false }
+        if wire.name != name || wire.instance != index.instance || timing.interval_ms != .Some(1u32) ||
+            timing.timeout_ms != .Some(300_000u32) { return false }
+        match mode {
+            0 => wire.stream.is_none() && wire.mime_type.is_none() && std.bytes.eq(body.view_of(), text),
+            1 => wire.stream.is_none() && wire.mime_type == .Some("application/pdf") && body == data,
+            _ => wire.stream == .Some(id) && wire.mime_type.is_none() && body.is_empty(),
+        }
+    }
+}
+
 test "AI Search item filters leave absent pagination alone and encode every indexing state" {
     assert std.json.encode(search_item_filters(SearchItemQuery {})?) == "{}"
     let states: [SearchItemStatus; 6] = [.Queued, .Running, .Completed, .Error, .Skipped, .Outdated]

@@ -399,6 +399,96 @@ pub fn AiSearch.download(index: AiSearch, id: str) -> SearchDownload needs { Hos
     call_json<SearchDownload>("ai.download", std.json.encode(index), encode_host_json(id))?
 }
 
+pub enum SearchContent {
+    Text(str),
+    File { data: Vec<u8>, mime_type: str },
+    Stream(BodyStream),
+}
+
+pub struct SearchUpload {
+    pub name: str
+    pub content: SearchContent
+    pub metadata: Option<Map<str, str>> = .None
+}
+
+pub type SearchPollInterval = u32 where self > 0u32
+pub type SearchPollTimeout = u32 where self > 0u32 && self <= 300_000u32
+
+@derive(Copy)
+pub struct SearchPoll {
+    pub interval_ms: Option<SearchPollInterval> = .None
+    pub timeout_ms: Option<SearchPollTimeout> = .None
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SearchReceipt {
+    pub id: str
+    pub key: str
+}
+
+@derive(std.Json, Copy)
+struct SearchPollArgs {
+    @std.Json(omit_empty)
+    interval_ms: Option<u32>
+    @std.Json(omit_empty)
+    timeout_ms: Option<u32>
+}
+
+@derive(std.Json)
+struct SearchUploadArgs {
+    binding: str
+    @std.Json(omit_empty)
+    instance: Option<str>
+    name: str
+    @std.Json(omit_empty)
+    metadata: Option<Map<str, str>>
+    @std.Json(omit_empty)
+    mime_type: Option<str> = .None
+    @std.Json(omit_empty)
+    stream: Option<u32> = .None
+    @std.Json(omit_empty)
+    poll: Option<SearchPollArgs> = .None
+}
+
+fn pack_search_upload(index: AiSearch, move document: SearchUpload, poll: Option<SearchPoll>) -> (SearchUploadArgs, Vec<u8>) {
+    let args = SearchUploadArgs {
+        binding: index.binding.clone(), instance: index.instance.clone(),
+        name: move document.name, metadata: move document.metadata,
+    }
+    if poll is .Some(p) {
+        args.poll = .Some(SearchPollArgs {
+            interval_ms: match p.interval_ms { .Some(n) => .Some(n), .None => .None },
+            timeout_ms: match p.timeout_ms { .Some(n) => .Some(n), .None => .None },
+        })
+    }
+    let bytes: Vec<u8> = match move document.content {
+        .Text(text) => std.bytes.Bytes.into_vec(std.text.into_bytes(move text)),
+        .File { data, mime_type } => {
+            args.mime_type = .Some(mime_type)
+            data
+        },
+        .Stream(body) => {
+            args.stream = .Some(body.id)
+            []
+        },
+    }
+    (args, bytes)
+}
+
+fn upload_search_document<T: std.Json>(index: AiSearch, move document: SearchUpload, poll: Option<SearchPoll>) -> T needs { Host } fails { CallError } {
+    let (args, data) = pack_search_upload(index, move document, poll)
+    if data.len() > 10_485_760u64 { fail .Failed }
+    call_json<T>("ai.upload", std.json.encode(args), data)?
+}
+
+pub fn AiSearch.upload(index: AiSearch, move document: SearchUpload) -> SearchReceipt needs { Host } fails { CallError } {
+    upload_search_document<SearchReceipt>(index, move document, .None)?
+}
+
+pub fn AiSearch.upload_and_poll<T: std.Json>(index: AiSearch, move document: SearchUpload, poll: SearchPoll = SearchPoll {}) -> SearchDocument<T> needs { Host } fails { CallError } {
+    upload_search_document<SearchDocument<T>>(index, move document, .Some(poll))?
+}
+
 pub struct AiModelQuery {
     pub author: Option<str> = .None
     pub hide_experimental: Option<bool> = .None
