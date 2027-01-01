@@ -55,6 +55,39 @@ describe('Stream library', () => {
     expect(video).toHaveBeenCalledWith('one')
     expect(dispose).toHaveBeenCalledTimes(2)
   })
+
+  it('transfers WebVTT without reading ahead and disposes nested handles in order', async () => {
+    const released: string[] = []
+    const pull = vi.fn<() => void>()
+    const cancel = vi.fn<() => void>()
+    const source = new ReadableStream<Uint8Array>({ pull, cancel }, { highWaterMark: 0 })
+    const get = vi.fn<(tag: string) => Promise<unknown>>().mockResolvedValue(source)
+    const captions = { get, [Symbol.dispose]: () => released.push('captions') }
+    const video = () => ({ captions, [Symbol.dispose]: () => released.push('video') })
+    const ctx = new Invocation({ STREAM: { video } })
+    const args = { binding: 'STREAM', id: 'one', language: 'pt-BR' }
+    const result = await runVideoCall('video.caption', args, ctx)
+    expect(decodePlainJson(result)).toEqual({ result: { id: 1 }, error: null })
+    expect(get).toHaveBeenCalledExactlyOnceWith('pt-BR')
+    expect(released).toEqual(['captions', 'video'])
+    expect(pull).not.toHaveBeenCalled()
+    await ctx.streams.take(1).cancel()
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(() => ctx.streams.take(1)).toThrow('Unknown stream')
+  })
+
+  it('rejects blank language tags before opening a video', async () => {
+    const video = vi.fn<() => unknown>()
+    const ctx = new Invocation({ STREAM: { video } })
+    const args = { binding: 'STREAM', id: 'one', language: ' ' }
+    await expect(runVideoCall('video.caption', args, ctx)).rejects.toThrow(
+      'Invalid caption language',
+    )
+    await expect(runVideoCall('video.captions', args, ctx)).rejects.toThrow(
+      'Invalid caption language',
+    )
+    expect(video).not.toHaveBeenCalled()
+  })
 })
 
 function upload(binding: unknown) {

@@ -302,16 +302,26 @@ fn asset_policy() -> workers.host.FetchCfProperties fails { workers.host.CallErr
     cf
 }
 
-fn stream_library(req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError, workers.host.StreamError } {
+fn stream_library(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError, workers.host.StreamError } {
     let library = workers.host.Stream { binding: "STREAM" }
     if req.query_param("id") is .Some(id) {
         let video = library.video(id)?
-        return workers.Response.json(workers.status_ok(), video.details()?)
+        if req.query_param("caption") is .Some(language) {
+            let body = video.caption(language)?
+            let head = workers.Response.bytes(workers.status_ok(), "text/vtt; charset=utf-8", [])
+            return workers.host.StreamingResponse { head, body: .Some(body) }
+        }
+        let response = match req.query_param("view") ?? "details" {
+            "captions" => workers.Response.json(workers.status_ok(), video.captions(req.query_param("language"))?),
+            "downloads" => workers.Response.json(workers.status_ok(), video.downloads()?),
+            _ => workers.Response.json(workers.status_ok(), video.details()?),
+        }
+        return buffered(move response)
     }
     let before = req.query_param_decoded("before") catch { _ => fail .Failed }
     let after = req.query_param_decoded("after") catch { _ => fail .Failed }
     let query = workers.host.StreamVideoQuery { before, after, limit: .Some(1u32) }
-    workers.Response.json(workers.status_ok(), library.videos(move query)?)
+    buffered(workers.Response.json(workers.status_ok(), library.videos(move query)?))
 }
 
 fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers.Cache, workers.host.Host } fails { workers.host.CallError } {
@@ -351,13 +361,6 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
         "/kv" => note_index() catch { e => workers.Response.internal_error("KV listing failed: $e") },
         _ if req.path.starts_with("/kv/") => provide { workers.host.KvHost } { http_fixture.lookup(req) },
         "/health" => workers.Response.ok_text("ok"),
-        "/videos" => stream_library(req) catch {
-            workers.host.StreamError { status_code, name, .. } => {
-                let .Some(code) = workers.StatusCode.check(status_code) else { fail .BadWire }
-                workers.Response.text(code, name)
-            },
-            e => fail e,
-        },
         "/meta" => {
             let .Some(input) = workers.host.request_body()? else { return workers.Response.bad_request("missing page") }
             let title = input.html_attribute("meta[property='og:title']", "content")?
@@ -855,6 +858,17 @@ fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs {
         let response = welcome_page(req) catch {
             workers.host.CallError.MissingBinding => buffered(workers.Response.text(503u16, "template store unavailable")),
             err => buffered(workers.Response.internal_error("template error: $err")),
+        }
+        response.finish(move token)
+        return
+    }
+    if req.path == "/videos" {
+        let response = stream_library(req) catch {
+            workers.host.StreamError { status_code, name, .. } => {
+                let code = workers.StatusCode.check(status_code) ?? workers.status_internal_error()
+                buffered(workers.Response.text(code, name))
+            },
+            err => buffered(workers.Response.internal_error("stream error: $err")),
         }
         response.finish(move token)
         return

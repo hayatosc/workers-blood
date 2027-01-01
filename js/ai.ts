@@ -6,6 +6,7 @@ import {
   decodePlainJson,
   encodePlainJson,
   hasMethod,
+  isBodyStream,
   isRecord,
   json,
   plainJson,
@@ -125,7 +126,7 @@ async function runSearch(
   if (!hasMethod(index, 'chatCompletions')) throw new TypeError('Invalid AI Search chat binding')
   const stream = op === 'ai.searchStream'
   const result = await index.chatCompletions({ ...input, stream })
-  if (isAiStream(result)) return registerAiStream(result, stream, ctx)
+  if (isBodyStream(result)) return registerAiStream(result, stream, ctx)
   if (stream) throw new TypeError('Expected AI Search stream')
   return encodePlainJson(result)
 }
@@ -192,7 +193,7 @@ async function runSearchItems(
   const result = await item.download()
   if (!isRecord(result)) throw new TypeError('Invalid AI Search document')
   const { body: stream, filename, contentType, size } = result
-  if (!isAiStream(stream)) throw new TypeError('Invalid AI Search document stream')
+  if (!isBodyStream(stream)) throw new TypeError('Invalid AI Search document stream')
   if (
     typeof filename !== 'string' ||
     typeof contentType !== 'string' ||
@@ -280,10 +281,6 @@ function modelFilter([key, value]: [string, unknown]) {
     default:
       return false
   }
-}
-
-function isAiStream(value: unknown): value is ReadableStream<Uint8Array> {
-  return value instanceof ReadableStream
 }
 
 async function registerAiStream(
@@ -486,7 +483,7 @@ export async function runAiCall(
   if (op === 'ai.stream') input.stream = true
   const options = aiOptions(args.options, op === 'ai.raw')
   const result = options ? await ai.run(model, input, options) : await ai.run(model, input)
-  if (isAiStream(result))
+  if (isBodyStream(result))
     return registerAiStream(result, op === 'ai.stream' || op === 'ai.binary', ctx)
   if (result instanceof ArrayBuffer || ArrayBuffer.isView(result)) {
     if (op !== 'ai.binary') throw new TypeError('Unexpected AI bytes')

@@ -175,6 +175,10 @@ declare module 'cloudflare:workers' {
         body: ReadableStream<Uint8Array>,
         options: { meta: Record<string, string> },
       ): Promise<{ id: string; created: string }>
+      video(id: string): {
+        captions: { upload(language: string, data: ReadableStream<Uint8Array>): Promise<unknown> }
+        downloads: { generate(type: 'default' | 'audio'): Promise<unknown> }
+      }
     }
     [key: string]: unknown
   }

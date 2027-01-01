@@ -2,6 +2,8 @@ import {
   binding,
   cancelUnused,
   hasMethod,
+  isBindingTarget,
+  isBodyStream,
   isDisposable,
   isRecord,
   json,
@@ -317,8 +319,12 @@ function videoQuery(input: unknown) {
   return input
 }
 
-async function withVideoHandle<T>(handle: unknown, run: (target: unknown) => Promise<T>) {
+async function withVideoHandle<T>(
+  handle: unknown,
+  run: (target: Record<string, unknown>) => Promise<T>,
+) {
   const target: unknown = await handle
+  if (!isBindingTarget(target)) throw new TypeError('Invalid Stream handle')
   try {
     return await run(target)
   } finally {
@@ -326,9 +332,41 @@ async function withVideoHandle<T>(handle: unknown, run: (target: unknown) => Pro
   }
 }
 
+function captionLanguage(value: unknown, required: boolean) {
+  if (value === undefined && !required) return undefined
+  if (typeof value !== 'string' || !value.trim()) throw new TypeError('Invalid caption language')
+  return value
+}
+
+async function videoFiles(
+  op: string,
+  video: Record<string, unknown>,
+  language: string | undefined,
+  ctx: Invocation,
+) {
+  if (op === 'video.downloads') {
+    return withVideoHandle(video.downloads, async (downloads) => {
+      if (!hasMethod(downloads, 'get')) throw new TypeError('Invalid Stream downloads')
+      return json({ result: await downloads.get(), error: null })
+    })
+  }
+  return withVideoHandle(video.captions, async (captions) => {
+    if (op === 'video.captions') {
+      if (!hasMethod(captions, 'list')) throw new TypeError('Invalid Stream captions')
+      const result = language === undefined ? await captions.list() : await captions.list(language)
+      if (!Array.isArray(result)) throw new TypeError('Invalid caption list')
+      return json({ result, error: null })
+    }
+    if (!hasMethod(captions, 'get')) throw new TypeError('Invalid Stream captions')
+    const body = await captions.get(language)
+    if (!isBodyStream(body)) throw new TypeError('Invalid WebVTT stream')
+    return json({ result: ctx.streams.add(body), error: null })
+  })
+}
+
 export async function runVideoCall(op: string, args: Record<string, unknown>, ctx: Invocation) {
   const library = binding(ctx.env, args.binding)
-  if (!isRecord(library)) throw new TypeError('Invalid Stream binding')
+  if (!isBindingTarget(library)) throw new TypeError('Invalid Stream binding')
   try {
     if (op === 'video.list') {
       const query = videoQuery(args.query)
@@ -340,13 +378,15 @@ export async function runVideoCall(op: string, args: Record<string, unknown>, ct
       })
     }
     if (
-      op !== 'video.details' ||
+      !['video.details', 'video.captions', 'video.caption', 'video.downloads'].includes(op) ||
       !hasMethod(library, 'video') ||
       typeof args.id !== 'string' ||
       !args.id.trim()
     )
       throw new TypeError('Invalid Stream video request')
+    const language = captionLanguage(args.language, op === 'video.caption')
     return await withVideoHandle(library.video(args.id), async (video) => {
+      if (op !== 'video.details') return videoFiles(op, video, language, ctx)
       if (!hasMethod(video, 'details')) throw new TypeError('Invalid Stream video')
       return json({ result: await video.details(), error: null })
     })

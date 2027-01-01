@@ -1,5 +1,38 @@
 namespace workers.host
 
+test "Stream caption queries preserve language tags and optional track fields" {
+    let video = Stream { binding: "CLIPS" }.video("one")?
+    assert caption_args(video, .None)? == r#"{"binding":"CLIPS","id":"one"}"#
+    assert caption_args(video, .Some("pt-BR"))? == r#"{"binding":"CLIPS","id":"one","language":"pt-BR"}"#
+    assert (try caption_args(video, .Some("　"))) is .Err(CallError.Failed)
+    let track = std.json.decode<StreamCaption>(r#"{"label":"日本語","language":"ja"}"#)?
+    assert track.generated.is_none() && track.status.is_none()
+    let statuses: Vec<StreamFileStatus> = [.Ready, .InProgress, .Error]
+    assert std.json.encode(statuses) == r#"["ready","inprogress","error"]"#
+    assert (try std.json.decode<StreamFileStatus>(r#""pending""#)).is_err()
+}
+
+test "Stream download progress preserves fractional percentages and rejects invalid numbers" (seed: u64) {
+    assert StreamDownloadProgress.check(std.f64.NAN).is_none()
+    assert StreamDownloadProgress.check(std.f64.INFINITY).is_none()
+    assert std.json.encode(StreamDownloads {}) == "{}"
+    verify.property(seed: seed ^ 990u64, trials: 128) { mut t =>
+        let value = match t.pick(5) {
+            0 => 0i64, 1 => 10000i64, 2 => -1i64, 3 => 10001i64, _ => t.int_span(-100, 10100),
+        }
+        let percent = value.to_f64() / 100.0
+        let valid = value >= 0i64 && value <= 10000i64
+        let number = std.json.encode(percent)
+        let progress = "{\"status\":\"inprogress\",\"percentComplete\":$number}"
+        let audio = t.bool()
+        let key = if audio { "audio" } else { "default" }
+        let .Ok(downloads) = (try std.json.decode<StreamDownloads>("{\"$key\":$progress}")) else { return !valid }
+        if !valid || downloads.audio.is_some() != audio || downloads.video.is_some() == audio { return false }
+        let .Some(item) = (if audio { downloads.audio } else { downloads.video }) else { return false }
+        item.status == .InProgress && item.url.is_none() && item.percent_complete == percent
+    }
+}
+
 test "Stream queries preserve comparisons and nanosecond boundaries without moving the instant" (seed: u64) {
     let ops: Vec<StreamComparison> = [.Eq, .Gt, .Gte, .Lt, .Lte]
     assert std.json.encode(ops) == r#"["eq","gt","gte","lt","lte"]"#

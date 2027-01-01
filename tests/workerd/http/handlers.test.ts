@@ -300,6 +300,34 @@ describe('Stream video library on workerd', () => {
     expect(await (await call(`/videos?before=${time}`)).json()).toEqual([])
   })
 
+  it('filters tracks by language and streams the entire WebVTT file through Blood', async () => {
+    const { id } = await env.STREAM.upload(new Blob(['lesson']).stream(), { meta: {} })
+    const url = `/videos?id=${id}`
+    const tracks = `${url}&view=captions`
+    expect(await (await call(tracks)).json()).toEqual([])
+    const text = `WEBVTT\n\n00:00:01.000 --> 00:00:03.000\n${'お茶'.repeat(24_000)}\n`
+    await env.STREAM.video(id).captions.upload('ja', new Blob([text]).stream())
+    const listed: unknown = await (await call(tracks)).json()
+    expect(listed).toMatchObject([{ language: 'ja', generated: false, status: 'ready' }])
+    expect(await (await call(`${tracks}&language=ja`)).json()).toEqual(listed)
+    expect(await (await call(`${tracks}&language=en`)).json()).toEqual([])
+    const response = await call(`${url}&caption=ja`)
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toBe('text/vtt; charset=utf-8')
+    expect(await response.text()).toBe(text)
+  })
+
+  it('distinguishes absent video and audio downloads from ready ones', async () => {
+    const { id } = await env.STREAM.upload(new Blob(['lesson']).stream(), { meta: {} })
+    const url = `/videos?id=${id}&view=downloads`
+    expect(await (await call(url)).json()).toEqual({})
+    const ready = { status: 'ready', percentComplete: 100 }
+    await env.STREAM.video(id).downloads.generate('audio')
+    expect(await (await call(url)).json()).toEqual({ audio: ready })
+    await env.STREAM.video(id).downloads.generate('default')
+    expect(await (await call(url)).json()).toEqual({ default: ready, audio: ready })
+  })
+
   it('keeps structured service errors separate from an unavailable binding', async () => {
     const problem = Object.assign(new Error('missing video'), {
       name: 'NotFoundError',

@@ -24,14 +24,19 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
 
+export function isBindingTarget(value: unknown): value is Record<string, unknown> {
+  return isRecord(value) || typeof value === 'function'
+}
+
+export function isBodyStream(value: unknown): value is ReadableStream<Uint8Array> {
+  return value instanceof ReadableStream
+}
+
 export function hasMethod<K extends string>(
   value: unknown,
   key: K,
 ): value is Record<string, unknown> & Record<K, (...args: unknown[]) => unknown> {
-  return (
-    (isRecord(value) || typeof value === 'function') &&
-    typeof Reflect.get(value, key) === 'function'
-  )
+  return isBindingTarget(value) && typeof value[key] === 'function'
 }
 
 function checkNumber(value: number, kind: JsonKind) {
@@ -55,9 +60,7 @@ export function decodePlainJson(bytes: Uint8Array, kind: JsonKind = 'JSON'): Jso
 
 export function isDisposable(value: unknown): value is Disposable {
   return (
-    (isRecord(value) || typeof value === 'function') &&
-    Symbol.dispose in value &&
-    typeof value[Symbol.dispose] === 'function'
+    isBindingTarget(value) && Symbol.dispose in value && typeof value[Symbol.dispose] === 'function'
   )
 }
 

@@ -538,3 +538,73 @@ pub fn Stream.videos(library: Stream, move query: StreamVideoQuery = StreamVideo
     for item in items { if is_js_blank(item.id) { fail .BadWire } }
     items
 }
+
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub enum StreamFileStatus {
+    Ready
+    @std.Json(rename: "inprogress") InProgress
+    Error
+}
+
+@derive(std.Json, Eq, Show)
+pub struct StreamCaption {
+    pub language: str
+    pub label: str
+    @std.Json(omit_empty)
+    pub generated: Option<bool> = .None
+    @std.Json(omit_empty)
+    pub status: Option<StreamFileStatus> = .None
+}
+
+@derive(std.Json)
+struct StreamCaptionArgs {
+    binding: str
+    id: str
+    @std.Json(omit_empty)
+    language: Option<str>
+}
+
+fn caption_args(video: StreamVideoRef, move language: Option<str>) -> str fails { CallError } {
+    if language is .Some(tag) && is_js_blank(tag) { fail .Failed }
+    std.json.encode(StreamCaptionArgs { binding: video.binding.clone(), id: video.id.clone(), language })
+}
+
+pub fn StreamVideoRef.captions(video: StreamVideoRef, language: Option<str> = .None) -> Vec<StreamCaption> needs { Host } fails { CallError, StreamError } {
+    let reply = call_json<StreamReply<Vec<StreamCaption>>>("video.captions", caption_args(video, language.clone())?, [])?
+    let tracks = stream_result(move reply)?
+    for track in tracks { if is_js_blank(track.language) { fail .BadWire } }
+    tracks
+}
+
+pub fn StreamVideoRef.caption(video: StreamVideoRef, language: str) -> BodyStream needs { Host } fails { CallError, StreamError } {
+    let args = caption_args(video, .Some(language.clone()))?
+    let reply = call_json<StreamReply<BodyStream>>("video.caption", args, [])?
+    let body = stream_result(move reply)?
+    if body.id == 0u32 { fail .BadWire }
+    body
+}
+
+pub type StreamDownloadProgress = f64 where self >= 0.0 && self <= 100.0
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct StreamDownload {
+    pub percent_complete: StreamDownloadProgress
+    pub status: StreamFileStatus
+    @std.Json(omit_empty)
+    pub url: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct StreamDownloads {
+    @std.Json(rename: "default", omit_empty)
+    pub video: Option<StreamDownload> = .None
+    @std.Json(omit_empty)
+    pub audio: Option<StreamDownload> = .None
+}
+
+pub fn StreamVideoRef.downloads(video: StreamVideoRef) -> StreamDownloads needs { Host } fails { CallError, StreamError } {
+    let reply = call_json<StreamReply<StreamDownloads>>("video.downloads", std.json.encode(video), [])?
+    stream_result(move reply)?
+}
