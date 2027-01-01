@@ -706,6 +706,149 @@ test "stream collection rejects malformed host counts and cancels exactly once" 
     assert bad_wire && result.is_empty() && ops == [.Read, .Cancel]
 }
 
+@derive(Eq, Show)
+struct CollectPlan {
+    chunks: Vec<Vec<u8>>
+    limit: u64
+    terminal: i32
+}
+
+@derive(Eq, Show)
+enum CollectOutcome {
+    Complete(Vec<u8>)
+    Exceeded(u64)
+    Failed(CallError)
+}
+
+@derive(Copy, Eq, Show)
+enum CollectEvent {
+    Read
+    Take(u64)
+    Cancel
+}
+
+@derive(Eq, Show)
+struct CollectTrace {
+    events: Vec<CollectEvent>
+    outcome: CollectOutcome
+}
+
+fn draw_collect_plan(mut t: std.Tape) -> CollectPlan {
+    let chunks = t.vec<Vec<u8>>(12) { mut part =>
+        let data = part.bytes(64)
+        if data.is_empty() { data.push(0u8) }
+        data
+    }
+    let total = 0u64
+    for part in chunks { total += part.len() }
+    let limit = match t.pick(5) {
+        0 => 0u64,
+        1 => total,
+        2 => if total > 0u64 { total - 1u64 } else { 0u64 },
+        3 => std.u64.MAX,
+        _ => t.uint_span(0, total + 1u64),
+    }
+    let terminal = t.int_span(-3, 0).to_i32()
+    CollectPlan { chunks, limit, terminal }
+}
+
+fn expected_collection(plan: CollectPlan) -> CollectTrace {
+    let events: Vec<CollectEvent> = []
+    let bytes: Vec<u8> = []
+    for chunk in plan.chunks {
+        events.push(.Read)
+        let next = bytes.len() + chunk.len()
+        if next > plan.limit {
+            events.push(.Take(0u64))
+            events.push(.Cancel)
+            return CollectTrace { events, outcome: .Exceeded(next) }
+        }
+        events.push(.Take(chunk.len()))
+        bytes.append_copy(chunk)
+    }
+    events.push(.Read)
+    let outcome: CollectOutcome = match plan.terminal {
+        -3 => .Failed(.Timeout),
+        -2 => .Failed(.MissingBinding),
+        -1 => .Failed(.Failed),
+        _ => .Complete(bytes),
+    }
+    CollectTrace { events, outcome }
+}
+
+@derive(Copy, Eq)
+enum CollectFault {
+    None
+    ExtraByte
+    EarlyStop
+    PartialWrite
+    IgnoreCancel
+    HideFailure
+}
+
+fn run_collection(plan: CollectPlan, fault: CollectFault = .None) -> CollectTrace {
+    let events: Vec<CollectEvent> = []
+    let index = 0u64
+    let limit = plan.limit
+    if fault == .ExtraByte && limit < std.u64.MAX { limit += 1u64 }
+    if fault == .EarlyStop && limit > 0u64 { limit -= 1u64 }
+    let bytes = collect_body(limit) { op, mut out =>
+        match op {
+            .Read => {
+                events.push(.Read)
+                if index == plan.chunks.len() {
+                    return if fault == .HideFailure { 0 } else { plan.terminal }
+                }
+                0 - plan.chunks[index].len().to_i32() - 3
+            },
+            .Take => {
+                events.push(.Take(out.len()))
+                let chunk = plan.chunks[index]
+                index += 1u64
+                if out.is_empty() { return 0 - chunk.len().to_i32() - 3 }
+                if chunk.len() != out.len() { return -1 }
+                for i in 0..out.len() { out[i] = chunk[i] }
+                if fault == .PartialWrite { return out.len().to_i32() - 1 }
+                out.len().to_i32()
+            },
+            .Cancel => {
+                if fault != .IgnoreCancel { events.push(.Cancel) }
+                0
+            },
+        }
+    } catch {
+        BodyTooLarge { size } => return CollectTrace { events, outcome: .Exceeded(size) },
+        e => return CollectTrace { events, outcome: .Failed(e) },
+    }
+    CollectTrace { events, outcome: .Complete(bytes) }
+}
+
+test "stream collection matches a byte and resource trace across chunk boundaries" (seed: u64) {
+    verify.compare<CollectPlan, CollectTrace>(
+        .{ name: "collection", seed: seed ^ 974u64, trials: 128 },
+        draw_collect_plan, { plan => run_collection(plan) }, expected_collection,
+    )
+}
+
+test "stream collection traces detect length, transfer and cleanup changes" {
+    let mutants: Vec<(str, CollectFault)> = [
+        ("allow_extra_byte", .ExtraByte),
+        ("deny_exact_limit", .EarlyStop),
+        ("partial_chunk", .PartialWrite),
+        ("forget_cancellation", .IgnoreCancel),
+        ("turn_error_into_eof", .HideFailure),
+    ]
+    for (name, fault) in mutants {
+        let verdict = verify.check_compare<CollectPlan, CollectTrace>(
+            .{ name: name.clone(), seed: 974, trials: 128 },
+            draw_collect_plan,
+            { plan => run_collection(plan, fault) },
+            expected_collection,
+        )
+        verify.breaks(name, verdict, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
 @derive(std.Json, Copy, Eq)
 struct TaskHandles {
     value: JsValue
