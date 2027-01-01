@@ -213,6 +213,41 @@ describe('runWorkflowCall', () => {
     )
   })
 
+  it('never turns an invalid restart target into a full restart', async () => {
+    const { instance, run } = setup()
+    await run('get', binding, text('task_1'))
+    const target = { handle: 1, name: '合計', count: 3, step_type: 'do' }
+    const restart = (fields: Record<string, unknown>) =>
+      run('restartFrom', { ...target, ...fields })
+    await Promise.all([
+      ...[0, -1, 0.5, 2 ** 32, undefined].map(async (count) =>
+        expect(restart({ count })).rejects.toThrow(TypeError),
+      ),
+      ...['task', 'sleepUntil', undefined].map(async (step_type) =>
+        expect(restart({ step_type })).rejects.toThrow(TypeError),
+      ),
+      ...['bad\nname', '🍵'.repeat(129), undefined].map(async (name) =>
+        expect(restart({ name })).rejects.toThrow(TypeError),
+      ),
+    ])
+    expect(instance.restart).not.toHaveBeenCalled()
+    await Promise.all(
+      ['do', 'sleep', 'waitForEvent'].map(async (type) => {
+        expect(await restart({ step_type: type })).toEqual(empty)
+        expect(instance.restart).toHaveBeenCalledWith({
+          from: { name: target.name, count: 3, type },
+        })
+      }),
+    )
+    expect(instance.restart.mock.contexts).toEqual([instance, instance, instance])
+    instance.restart.mockRejectedValueOnce(new Error('step not found'))
+    await expect(restart({})).rejects.toThrow('step not found')
+    expect(instance.restart).toHaveBeenCalledTimes(4)
+    expect(await run('terminateWithRollback', { handle: 1 })).toEqual(empty)
+    expect(instance.terminate).toHaveBeenCalledExactlyOnceWith({ rollback: true })
+    expect(instance.terminate.mock.contexts).toEqual([instance])
+  })
+
   it('saves invocation-local instances, forwards JSON events and awaits controls', async () => {
     const { instance, flow, run } = setup()
     const params = { label: '東京', nested: [true, null, 42] }

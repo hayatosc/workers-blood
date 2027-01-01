@@ -66,6 +66,14 @@ function workflowName(value: unknown): string {
   return value
 }
 
+function stepName(name: unknown) {
+  if (typeof name !== 'string' || name.length > 256)
+    throw new TypeError('Invalid Workflow step name')
+  for (const char of name)
+    if (char.charCodeAt(0) < 32) throw new TypeError('Invalid Workflow step name')
+  return name
+}
+
 function createOptions(value: unknown) {
   if (!isRecord(value) || Array.isArray(value)) throw new TypeError('Invalid workflow options')
   return {
@@ -195,11 +203,7 @@ export async function runWorkflowCall(
   ) {
     const { workflow } = ctx
     if (!workflow) throw new MissingBinding('No active Workflow run')
-    const { name } = args
-    if (typeof name !== 'string' || name.length > 256)
-      throw new TypeError('Invalid Workflow step name')
-    for (const char of name)
-      if (char.charCodeAt(0) < 32) throw new TypeError('Invalid Workflow step name')
+    const name = stepName(args.name)
     const input = decodeRpcJson(body)
     if (op === 'workflow.waitForEvent') return waitForEvent(workflow.step, name, input)
     if (op === 'workflow.sleep' || op === 'workflow.sleepUntil') {
@@ -278,6 +282,26 @@ export async function runWorkflowCall(
       if (!hasMethod(instance, 'sendEvent')) throw new TypeError('Invalid workflow instance')
       const payload = decodeRpcJson(body)
       await instance.sendEvent({ type: workflowName(args.event_type), payload })
+      break
+    }
+    case 'workflow.restartFrom': {
+      if (!hasMethod(instance, 'restart')) throw new TypeError('Invalid workflow instance')
+      const name = stepName(args.name)
+      const { count, step_type: type } = args
+      if (
+        typeof count !== 'number' ||
+        !Number.isInteger(count) ||
+        count < 1 ||
+        count > 0xffff_ffff ||
+        (type !== 'do' && type !== 'sleep' && type !== 'waitForEvent')
+      )
+        throw new TypeError('Invalid Workflow restart target')
+      await instance.restart({ from: { name, count, type } })
+      break
+    }
+    case 'workflow.terminateWithRollback': {
+      if (!hasMethod(instance, 'terminate')) throw new TypeError('Invalid workflow instance')
+      await instance.terminate({ rollback: true })
       break
     }
     case 'workflow.pause':

@@ -472,9 +472,34 @@ test "WorkflowCreate omits generated IDs and preserves typed parameters" (seed: 
     }
 }
 
+test "Workflow restarts preserve the binding handle, exact step kind and one-based occurrence" (seed: u64) {
+    let instance = WorkflowInstance { id: "one", handle: 77u32 }
+    verify.property(seed: seed ^ 971u64, trials: 120) { mut t =>
+        let name = t.utf8(300)
+        let n = t.uint_span(1u64, 4_294_967_295u64).to_u32()
+        let .Some(count) = std.NonZeroU32.new(n) else { return false }
+        let kind = match t.pick(3) {
+            0 => WorkflowStepType.Do,
+            1 => WorkflowStepType.WaitForEvent,
+            _ => WorkflowStepType.Sleep,
+        }
+        let result = try restart_args(instance, name, count, kind)
+        if !can_run_step(name) { return result.is_err() }
+        let .Ok(args) = result else { return false }
+        let .Ok(copy) = (try std.json.decode<WorkflowRestartArgs>(std.json.encode(args))) else { return false }
+        copy.handle == 77u32 && copy.name == name && copy.count == n && copy.step_type == kind
+    }
+    let args = restart_args(instance, "ready", 1u32, .WaitForEvent)?
+    assert std.json.encode(args) == r#"{"handle":77,"name":"ready","count":1,"step_type":"waitForEvent"}"#
+    assert std.json.encode(WorkflowStepType.Do) == r#""do""#
+    assert std.json.encode(WorkflowStepType.Sleep) == r#""sleep""#
+}
+
 test "WorkflowStatus decodes waiting, output, errors and rollback with declared types" {
     let pending = std.json.decode<WorkflowStatus<str>>(r#"{"status":"waitingForPause"}"#)?
     assert pending.status == .WaitingForPause && pending.output.is_none() && pending.error.is_none()
+    let reverting = std.json.decode<WorkflowStatus<str>>(r#"{"status":"rollingBack"}"#)?
+    assert reverting.status == .RollingBack && reverting.rollback.is_none()
     let complete = r#"{"status":"complete","output":{"label":"done"},"rollback":null}"#
     let done = std.json.decode<WorkflowStatus<WorkflowTestPayload>>(complete)?
     assert done.status == .Complete && done.output == .Some(WorkflowTestPayload { label: "done" })

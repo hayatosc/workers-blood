@@ -371,6 +371,7 @@ pub enum WorkflowState {
     Complete,
     Waiting,
     WaitingForPause,
+    RollingBack,
     Unknown,
 }
 
@@ -455,6 +456,36 @@ pub fn WorkflowInstance.terminate(instance: WorkflowInstance) needs { Host } fai
     let _ = call("workflow.terminate", std.json.encode(instance), [])?
 }
 
+pub fn WorkflowInstance.terminate_with_rollback(instance: WorkflowInstance) needs { Host } fails { CallError } {
+    let _ = call("workflow.terminateWithRollback", std.json.encode(instance), [])?
+}
+
 pub fn WorkflowInstance.restart(instance: WorkflowInstance) needs { Host } fails { CallError } {
     let _ = call("workflow.restart", std.json.encode(instance), [])?
+}
+
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub enum WorkflowStepType {
+    Do,
+    Sleep,
+    WaitForEvent,
+}
+
+@derive(std.Json)
+struct WorkflowRestartArgs {
+    handle: u32
+    name: str
+    count: u32
+    step_type: WorkflowStepType
+}
+
+fn restart_args(instance: WorkflowInstance, name: str, count: std.NonZeroU32, step_type: WorkflowStepType) -> WorkflowRestartArgs fails { CallError } {
+    validate_step_name(name)?
+    WorkflowRestartArgs { handle: instance.handle, name: name.clone(), count, step_type }
+}
+
+pub fn WorkflowInstance.restart_from(instance: WorkflowInstance, name: str, count: std.NonZeroU32 = 1u32, step_type: WorkflowStepType = .Do) needs { Host } fails { CallError } {
+    let args = restart_args(instance, name, count, step_type)?
+    let _ = call("workflow.restartFrom", std.json.encode(args), [])?
 }
