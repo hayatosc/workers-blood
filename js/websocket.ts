@@ -1,5 +1,5 @@
 import { decodeRequest, decodeWireText } from './abi.ts'
-import { fetchTarget } from './fetch.ts'
+import { fetchTarget, fetchTimeout, withFetchTimeout } from './fetch.ts'
 import { cancelUnused, json, MissingBinding, type Invocation } from './invocation.ts'
 import { RpcStub } from './rpc.ts'
 import type { DurableObjectStateLike } from './worker.ts'
@@ -239,28 +239,31 @@ export class WebSocketClients {
     const request = decodeRequest(body, 'strict')
     if (request.method !== 'GET' || request.body) throw new TypeError('Invalid WebSocket request')
     request.headers.set('upgrade', 'websocket')
-    const response = await target.fetch(
-      new Request(request, { redirect: redirect === 'follow' ? 'follow' : 'manual' }),
-    )
-    if (!(response instanceof Response)) throw new TypeError('Invalid WebSocket response')
-    const socket = response.webSocket
-    if (!socket || response.status !== 101) {
-      await cancelUnused(response.body)
-      throw new Error('WebSocket upgrade rejected')
-    }
-    const connection = new ClientConnection(socket)
-    try {
-      connection.accept()
-      const protocol = response.headers.get('sec-websocket-protocol')
-      if (protocol !== null) websocketHeaders(request, protocol)
-      const id = this.next++
-      this.clients ??= new Map()
-      this.clients.set(id, connection)
-      return json({ id, protocol })
-    } catch (error) {
-      connection.close()
-      throw error
-    }
+    return withFetchTimeout(fetchTimeout(args.timeout_ms), undefined, async (signal) => {
+      const response = await target.fetch(
+        new Request(request, { redirect: redirect === 'follow' ? 'follow' : 'manual', signal }),
+      )
+      if (!(response instanceof Response)) throw new TypeError('Invalid WebSocket response')
+      const socket = response.webSocket
+      if (!socket || response.status !== 101) {
+        await cancelUnused(response.body)
+        throw new Error('WebSocket upgrade rejected')
+      }
+      const connection = new ClientConnection(socket)
+      try {
+        connection.accept()
+        signal?.throwIfAborted()
+        const protocol = response.headers.get('sec-websocket-protocol')
+        if (protocol !== null) websocketHeaders(request, protocol)
+        const id = this.next++
+        this.clients ??= new Map()
+        this.clients.set(id, connection)
+        return json({ id, protocol })
+      } catch (error) {
+        connection.close()
+        throw error
+      }
+    })
   }
 
   async run(

@@ -145,7 +145,19 @@ async function readFormStream(ctx: Invocation, args: Record<string, unknown>) {
   }
 }
 
-async function withFetchTimeout(
+export function fetchTimeout(timeout: unknown): number | undefined {
+  if (
+    timeout !== undefined &&
+    (typeof timeout !== 'number' ||
+      !Number.isInteger(timeout) ||
+      timeout < 0 ||
+      timeout > 0x7fffffff)
+  )
+    throw new TypeError('Invalid fetch timeout')
+  return timeout
+}
+
+export async function withFetchTimeout(
   ms: number | undefined,
   producer: AbortSignal | undefined,
   send: (signal: AbortSignal | undefined) => Promise<Uint8Array>,
@@ -250,15 +262,7 @@ export async function runFetchCall(
       const encoding = args.encode_response_body
       if (encoding !== undefined && encoding !== 'automatic' && encoding !== 'manual')
         throw new TypeError('Invalid response body encoding')
-      const timeout = args.timeout_ms
-      if (
-        timeout !== undefined &&
-        (typeof timeout !== 'number' ||
-          !Number.isInteger(timeout) ||
-          timeout < 0 ||
-          timeout > 0x7fffffff)
-      )
-        throw new TypeError('Invalid fetch timeout')
+      const timeout = fetchTimeout(args.timeout_ms)
       const init: RequestInit & { duplex?: string } = {
         redirect: redirect === 'error' ? 'manual' : redirect,
       }

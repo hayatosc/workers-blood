@@ -344,10 +344,57 @@ function websocketClient() {
     return run('open', { target, redirect: 'manual' }, (await encodeRequest(req)).slice())
   }
   const receive = (timeout = 0, id = 1) => run('receive', { id, timeout_ms: timeout })
-  return { clients, peer, fetch, run, open, receive }
+  return { clients, peer, fetch, run, open, receive, target }
 }
 
 describe('outbound WebSocket clients', () => {
+  it('aborts a stalled handshake and closes a late upgrade without publishing a handle', async () => {
+    vi.useFakeTimers()
+    try {
+      const { target, peer, fetch, run } = websocketClient()
+      const pending = Promise.withResolvers<Response>()
+      fetch.mockReturnValueOnce(pending.promise)
+      const req = await encodeRequest(new Request('https://service/ws'))
+      const opening = run('open', { target, redirect: 'manual', timeout_ms: 20 }, req.slice())
+      await Promise.all([
+        expect(opening).rejects.toMatchObject({ name: 'TimeoutError' }),
+        vi.advanceTimersByTimeAsync(20),
+      ])
+      expect(fetch.mock.calls[0][0].signal.aborted).toBe(true)
+      pending.resolve(peer.response())
+      await vi.advanceTimersByTimeAsync(0)
+      expect(peer.close).toHaveBeenCalledOnce()
+      await expect(run('text', { id: 1 })).rejects.toThrow('Unknown WebSocket')
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('stops the handshake timer as soon as an upgrade is accepted', async () => {
+    vi.useFakeTimers()
+    try {
+      const { target, peer, fetch, run, receive } = websocketClient()
+      const req = await encodeRequest(
+        new Request('https://service/ws', { headers: { 'sec-websocket-protocol': 'echo' } }),
+      )
+      const args = { target, redirect: 'manual', timeout_ms: 20 }
+      await expect(run('open', { ...args, timeout_ms: -1 }, req.slice())).rejects.toThrow(
+        'Invalid fetch timeout',
+      )
+      expect(fetch).not.toHaveBeenCalled()
+      await run('open', args, req.slice())
+      expect(vi.getTimerCount()).toBe(0)
+      await vi.advanceTimersByTimeAsync(40)
+      expect(fetch.mock.calls[0][0].signal.aborted).toBe(false)
+      peer.message('still open')
+      expect(await receive()).toEqual(Uint8Array.of(0, ...new TextEncoder().encode('still open')))
+      await run('close', { id: 1, code: 1000 })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('negotiates an offered protocol and preserves text, binary and close order', async () => {
     const { peer, fetch, run, open, receive } = websocketClient()
     expect(await open()).toStrictEqual(json({ id: 1, protocol: 'echo' }))
