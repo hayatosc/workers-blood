@@ -263,7 +263,7 @@ fn etag_decision(c: EtagCase, fault: EtagFault) -> (R2EtagCheck, bool) {
         .None => .Pass,
         .Some(filter) => {
             if fault == .Reverse && filter.if_none_match is .Some(field) {
-                if etag_contains(field, current, true) == .Some(true) { return (.IfNoneMatchFailed, false) }
+                if workers.etag_contains(field, current, true) == .Some(true) { return (.IfNoneMatchFailed, false) }
             }
             filter.evaluate(current)
         },
@@ -326,9 +326,9 @@ test "R2 ETag headers retain quoted commas, empty opaque tags and repeated field
 }
 
 test "R2 ETag headers separate quoted asterisks from wildcards and reject malformed lists" {
-    assert etag_contains("  *\t", "\"any\"", false) == .Some(true)
-    assert etag_contains("\"*\"", "\"any\"", true) == .Some(false)
-    assert etag_contains("W/\"*\"", "\"*\"", true) == .Some(true)
+    assert workers.etag_contains("  *\t", "\"any\"", false) == .Some(true)
+    assert workers.etag_contains("\"*\"", "\"any\"", true) == .Some(false)
+    assert workers.etag_contains("W/\"*\"", "\"*\"", true) == .Some(true)
     for field in ["", " ", ",,", "abc", "\"a\"\"b\"", "w/\"a\"", "W/ \"a\"", "\"a b\"", "\"a\tb\"", "\"a", "\"a\", W/", "*, \"a\"", "\"a\", *", "\"a\"b"] {
         let headers = workers.Headers.new()
         headers.set("If-None-Match", field)

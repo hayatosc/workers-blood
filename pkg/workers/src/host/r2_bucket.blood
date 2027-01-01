@@ -328,55 +328,11 @@ pub struct R2EtagHeaders {
     priv if_none_match: Option<str>
 }
 
-fn skip_etag_space(s: str, start: u64) -> u64 {
-    let i = start
-    while i < s.len() && (s.byte(i) == ' ' || s.byte(i) == '\t') { i += 1 }
-    i
-}
-
-fn quoted_etag_end(s: str, start: u64) -> Option<u64> {
-    if start >= s.len() || s.byte(start) != '"' { return .None }
-    let i = start + 1u64
-    while i < s.len() {
-        let b = s.byte(i)
-        if b == '"' { return .Some(i + 1u64) }
-        if b <= 0x20u8 || b == 0x7fu8 { return .None }
-        i += 1
-    }
-    .None
-}
-
-@budget(max_heap_allocs: 0)
-fn etag_contains(s: str, http_etag: str, allow_weak: bool) -> Option<bool> {
-    let i = skip_etag_space(s, 0u64)
-    if i < s.len() && s.byte(i) == '*' {
-        if skip_etag_space(s, i + 1u64) != s.len() { return .None }
-        return .Some(true)
-    }
-    let matched = false
-    let found = false
-    while i < s.len() {
-        if s.byte(i) == ',' {
-            i = skip_etag_space(s, i + 1u64)
-            continue
-        }
-        let weak = s.len() - i >= 2u64 && s.byte(i) == 'W' && s.byte(i + 1u64) == '/'
-        if weak { i += 2u64 }
-        let .Some(end) = quoted_etag_end(s, i) else { return .None }
-        let tag: view str = s[i..end]
-        if (allow_weak || !weak) && tag == http_etag { matched = true }
-        found = true
-        i = skip_etag_space(s, end)
-        if i < s.len() && s.byte(i) != ',' { return .None }
-    }
-    if found { .Some(matched) } else { .None }
-}
-
 fn etag_field(headers: workers.Headers, name: str) -> Option<str> fails { R2InvalidEtag } {
     let values = headers.get_all(name)
     if values.is_empty() { return .None }
     let field = std.text.join(values, ", ")
-    if etag_contains(field, "", false).is_none() { fail R2InvalidEtag {} }
+    if workers.etag_contains(field, "", false).is_none() { fail R2InvalidEtag {} }
     .Some(field)
 }
 
@@ -390,18 +346,18 @@ pub fn R2EtagHeaders.from_headers(headers: workers.Headers) -> Option<R2EtagHead
 @budget(max_heap_allocs: 0)
 pub fn R2EtagHeaders.evaluate(tags: R2EtagHeaders, http_etag: str) -> R2EtagCheck {
     if tags.if_match is .Some(value) {
-        if etag_contains(value, http_etag, false) != .Some(true) { return .IfMatchFailed }
+        if workers.etag_contains(value, http_etag, false) != .Some(true) { return .IfMatchFailed }
     }
     if tags.if_none_match is .Some(value) {
-        if etag_contains(value, http_etag, true) != .Some(false) { return .IfNoneMatchFailed }
+        if workers.etag_contains(value, http_etag, true) != .Some(false) { return .IfNoneMatchFailed }
     }
     .Pass
 }
 
 pub fn R2EtagHeaders.for_range(value: str, conditions: Option<R2EtagHeaders> = .None) -> Option<R2EtagHeaders> {
-    let start = skip_etag_space(value, 0u64)
-    let .Some(end) = quoted_etag_end(value, start) else { return .None }
-    if skip_etag_space(value, end) != value.len() { return .None }
+    let start = workers.skip_etag_space(value, 0u64)
+    let .Some(end) = workers.quoted_etag_end(value, start) else { return .None }
+    if workers.skip_etag_space(value, end) != value.len() { return .None }
     let tag: view str = value[start..end]
     if conditions is .Some(tags) {
         if tags.evaluate(tag) != .Pass { return .None }
@@ -435,8 +391,8 @@ pub fn R2Conditional.valid(condition: R2Conditional) -> bool {
     if condition.seconds_granularity && !dates { return false }
     if condition.etag_headers is .Some(fields) {
         if dates || tags { return false }
-        if fields.if_match is .Some(value) && etag_contains(value, "", false).is_none() { return false }
-        if fields.if_none_match is .Some(value) && etag_contains(value, "", true).is_none() { return false }
+        if fields.if_match is .Some(value) && workers.etag_contains(value, "", false).is_none() { return false }
+        if fields.if_none_match is .Some(value) && workers.etag_contains(value, "", true).is_none() { return false }
         return fields.if_match.is_some() || fields.if_none_match.is_some()
     }
     if condition.uploaded_before_ms is .Some(ms) && !valid_r2_date(ms) { return false }

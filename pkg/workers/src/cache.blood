@@ -42,8 +42,119 @@ struct CacheKey {
     url: str
 }
 
-/// URL-keyed test layer. Expiration, size limits and HTTP caching policy are
-/// runtime concerns; the memory layer models namespaces and method checks.
+fn cache_date(value: str) -> Option<std.time.DateTime> {
+    if value.len() != 29u64 { return .None }
+    for i in 0u64..value.len() {
+        if value.byte(i) >= 128u8 { return .None }
+    }
+    let name: view str = value[8..11]
+    for index in 1u64..13u64 {
+        let .Some(month) = std.time.Month.check(index.to_u8()) else { return .None }
+        if std.time.month_short(month) != name { continue }
+        let parsed: Option<std.time.DateTime> = try {
+            let year = std.num.parse_i32(value[12..16])?
+            let .Some(day) = std.time.Day.check(std.num.parse_u8(value[5..7])?) else { return .None }
+            let date = std.time.date(year, month, day)?
+            let .Some(hour) = std.time.Hour.check(std.num.parse_u8(value[17..19])?) else { return .None }
+            let .Some(minute) = std.time.Minute.check(std.num.parse_u8(value[20..22])?) else { return .None }
+            let .Some(second) = std.time.Second.check(std.num.parse_u8(value[23..25])?) else { return .None }
+            let time = std.time.TimeOfDay { hour, minute, second, nano: 0 }
+            std.time.DateTime { date, time }
+        }
+        let .Some(utc) = parsed else { return .None }
+        if std.time.format_civil(utc, "%a, %d %b %Y %T GMT") == value { return .Some(utc) }
+        return .None
+    }
+    .None
+}
+
+fn cache_not_modified(request: Headers, stored: Headers) -> bool {
+    let conditions = request.get_all("if-none-match")
+    if !conditions.is_empty() {
+        let .Some(tag) = stored.get("etag") else { return false }
+        let current: view str = if tag.starts_with("W/") { tag[2..] } else { tag[..] }
+        return etag_contains(std.text.join(conditions, ", "), current, true) == .Some(true)
+    }
+    let since = request.get_all("if-modified-since")
+    if since.len() != 1u64 { return false }
+    let .Some(modified) = stored.get("last-modified") else { return false }
+    let .Some(limit) = cache_date(since[0]) else { return false }
+    let .Some(timestamp) = cache_date(modified) else { return false }
+    timestamp <= limit
+}
+
+@derive(Copy, Eq)
+enum CacheRangeError {
+    Ignore,
+    Unsatisfiable,
+}
+
+@derive(Copy)
+struct CacheRange {
+    start: u64
+    end: u64
+}
+
+fn range_number(raw: str) -> u64 fails { CacheRangeError } {
+    for i in 0u64..raw.len() {
+        if !std.text.is_ascii_digit(raw.byte(i)) { fail .Unsatisfiable }
+    }
+    std.num.parse_u64(raw) catch {
+        std.Malformed { .. } => fail .Unsatisfiable,
+        std.Overflow { .. } => std.u64.MAX,
+    }
+}
+
+fn cache_range(header: str, size: u64) -> CacheRange fails { CacheRangeError }
+    ensures { r => r.start < r.end && r.end <= size } {
+    let eq = std.text.find_byte_in(header, 0, header.len(), '=')
+    if eq == header.len() || !std.text.eq_ignore_ascii_case(header[0..eq].trim_view(), "bytes") { fail .Unsatisfiable }
+    let spec = header[eq + 1..].trim_view()
+    if spec.contains(",") { fail .Ignore }
+    let dash = std.text.find_byte_in(spec, 0, spec.len(), '-')
+    if dash == spec.len() { fail .Unsatisfiable }
+    let last: view str = spec[dash + 1..]
+    if dash == 0u64 {
+        let count = range_number(last)?
+        if count == 0u64 || count >= size { fail .Ignore }
+        return CacheRange { start: size - count, end: size }
+    }
+    let start = range_number(spec[0..dash])?
+    if start >= size { fail .Unsatisfiable }
+    let end = size
+    if !last.is_empty() {
+        let inclusive = range_number(last)?
+        if inclusive < start { fail .Unsatisfiable }
+        if inclusive < size { end = inclusive + 1u64 }
+    }
+    CacheRange { start, end }
+}
+
+fn cache_response(req: Request, move resp: Response) -> Response {
+    if resp.status != 200u16 { return resp }
+    if cache_not_modified(req.headers, resp.headers) {
+        return Response.new(304u16, resp.headers, [])
+    }
+    let ranges = req.headers.get_all("range")
+    if ranges.len() != 1u64 { return resp }
+    let .Some(length) = resp.headers.get("content-length") else { return resp }
+    let size = resp.body.len()
+    if (try range_number(length)) != .Ok(size) { return resp }
+    let selected = cache_range(ranges[0], size) catch {
+        CacheRangeError.Ignore => return resp,
+        CacheRangeError.Unsatisfiable => return Response.new(416u16, Headers.new(), []).with_header("content-range", "bytes */$size"),
+    }
+    let start = selected.start
+    let end = selected.end
+    let partial: StatusCode = 206u16
+    resp.status = partial
+    resp.status_text = ""
+    resp.body = resp.body.slice(start, end)
+    resp.headers.set("content-range", "bytes ${start}-${end - 1u64}/$size")
+    resp.headers.set("content-length", "${end - start}")
+    resp
+}
+
 pub layer Cache.Memory: Cache {
     let entries: std.sync.Shared<std.sync.Mutex<Map<CacheKey, Response>>> = std.sync.Shared.new_mutex<Map<CacheKey, Response>>(Map.new<CacheKey, Response>())
 
@@ -60,7 +171,7 @@ pub layer Cache.Memory: Cache {
             store.lookup(CacheKey { name: name.clone(), url: req.url.clone() })
         }
         let .Some(resp) = hit else { fail .NotFound }
-        resp
+        cache_response(req, move resp)
     }
 
     fn delete(name: Option<str>, req: Request, opts: CacheQueryOptions) fails { CacheError } {

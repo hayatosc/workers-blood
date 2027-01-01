@@ -60,6 +60,136 @@ test "Cache.Memory rejects invalid puts without overwriting existing data" {
     }
 }
 
+fn assert_complete_hit(actual: Response, stored: Response) {
+    assert actual.status == stored.status
+    assert actual.body == stored.body
+    assert actual.headers.len() == stored.headers.len()
+    for (name, value) in stored.headers.entries() {
+        assert actual.headers.get(name) == .Some(value.clone())
+    }
+}
+
+test "Cache.Memory respects validators before byte ranges and keeps the original response" {
+    provide { Cache.Memory } {
+        let req = cache_request(.Get)
+        let opts = CacheQueryOptions {}
+        let stored = Response.ok_text("abcdef")
+            .with_header("content-length", "6")
+            .with_header("etag", "W/\"doc,v1\"")
+            .with_header("last-modified", "Wed, 21 Oct 2015 07:28:00 GMT")
+        Cache.put(.None, req, stored)?
+        req.headers.set("range", "bytes=1-3")
+        req.headers.append("if-none-match", "\"old\"")
+        req.headers.append("if-none-match", "\"doc,v1\"")
+        let unchanged = Cache.match_request(.None, req, opts)?
+        assert unchanged.status == 304u16 && unchanged.body.is_empty()
+        assert unchanged.headers.get("etag") == .Some("W/\"doc,v1\"")
+        req.headers.set("if-none-match", "\"old\"")
+        let part = Cache.match_request(.None, req, opts)?
+        assert part.status == 206u16 && std.text.from_utf8(part.body)? == "bcd"
+        assert part.headers.get("content-range") == .Some("bytes 1-3/6")
+        assert part.headers.get("content-length") == .Some("3")
+        req.headers.set("range", "bytes=6-")
+        let outside = Cache.match_request(.None, req, opts)?
+        assert outside.status == 416u16 && outside.body.is_empty()
+        assert outside.headers.get("content-range") == .Some("bytes */6")
+        req.headers = Headers.new()
+        for date in ["Wed, 21 Oct 2015 07:28:00 GMT", "Fri, 01 Jan 2016 00:00:00 GMT"] {
+            req.headers.set("if-modified-since", date)
+            assert Cache.match_request(.None, req, opts)?.status == 304u16
+        }
+        for date in ["Wed, 21 Oct 2015 07:27:59 GMT", "Fri, 31 Feb 2017 12:00:00 GMT", "invalid"] {
+            req.headers.set("if-modified-since", date)
+            assert_complete_hit(Cache.match_request(.None, req, opts)?, stored)
+        }
+        req.headers.set("if-modified-since", "Fri, 01 Jan 2016 00:00:00 GMT")
+        req.headers.set("if-none-match", "\"old\"")
+        assert_complete_hit(Cache.match_request(.None, req, opts)?, stored)
+        assert_complete_hit(Cache.match_request(.None, cache_request(.Get), opts)?, stored)
+    }
+}
+
+test "Cache.Memory only slices a response with a matching content length" {
+    provide { Cache.Memory } {
+        let req = cache_request(.Get)
+        req.headers.set("range", "bytes=1-")
+        let stored = Response.ok_text("abcdef")
+        for length in ["", "5", "7", "unknown"] {
+            if !length.is_empty() { stored.headers.set("content-length", length) }
+            Cache.put(.None, req, stored)?
+            assert_complete_hit(Cache.match_request(.None, req, CacheQueryOptions {})?, stored)
+        }
+    }
+}
+
+@derive(Eq, Show)
+struct CacheRangeCase {
+    body: Vec<u8>
+    range: str
+    status: u16
+    selected: Vec<u8>
+}
+
+fn draw_cache_range(mut t: std.Tape) -> CacheRangeCase {
+    let body = t.bytes(64)
+    let size = body.len()
+    let first = t.pick(size + 4u64)
+    let last = t.pick(size + 4u64)
+    let mode = t.pick(3u64)
+    let range = match mode {
+        0 => "bytes=$first-$last",
+        1 => "bytes=$first-",
+        _ => "bytes=-$last",
+    }
+    let selected: Vec<u8> = []
+    let full = mode == 2u64 && (last == 0u64 || last >= size)
+    for i in 0u64..size {
+        let take = match mode {
+            0 => first <= i && i <= last,
+            1 => first <= i,
+            _ => full || size - i <= last,
+        }
+        if take { selected.push(body[i]) }
+    }
+    let status = if full { 200u16 } else if selected.is_empty() { 416u16 } else { 206u16 }
+    CacheRangeCase { body, range, status, selected }
+}
+
+fn run_cache_range(input: CacheRangeCase) -> (u16, Vec<u8>) {
+    let req = cache_request(.Get)
+    req.headers.set("range", input.range)
+    let stored = Response.bytes(200u16, "application/octet-stream", input.body.clone())
+        .with_header("content-length", "${input.body.len()}")
+    let result = cache_response(req, move stored)
+    let status: u16 = result.status
+    (status, result.body)
+}
+
+fn expected_cache_range(input: CacheRangeCase) -> (u16, Vec<u8>) {
+    (input.status, input.selected.clone())
+}
+
+test "Cache.Memory selects exactly the requested binary bytes" (seed: u64) {
+    verify.compare<CacheRangeCase, (u16, Vec<u8>)>(
+        .{ name: "cache_byte_ranges", seed: seed ^ 828u64, trials: 96 },
+        draw_cache_range, run_cache_range, expected_cache_range,
+    )
+}
+
+test "Cache.Memory detects a dropped final byte on a partial response" {
+    let proof = verify.check_compare<CacheRangeCase, (u16, Vec<u8>)>(
+        .{ name: "cache_missing_final_byte", seed: 829, trials: 96 },
+        draw_cache_range,
+        { input =>
+            let (status, body) = run_cache_range(input)
+            if status == 206u16 && !body.is_empty() { body.truncate(body.len() - 1u64) }
+            (status, body)
+        },
+        expected_cache_range,
+    )
+    verify.breaks("drop_last_byte", proof, kind: .Some(.DiffDiverge)).assert_caught()
+}
+
 test "Cache validates Vary field values across repeated lines and comma lists" (seed: u64) {
     verify.property(seed: seed ^ 827u64, trials: 160) { mut t =>
         let resp = Response.ok_text("value")

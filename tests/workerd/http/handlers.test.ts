@@ -1312,6 +1312,59 @@ describe('Worker host calls on workerd', () => {
     }
   })
 
+  it('returns conditional and partial responses from the same cached entry', async () => {
+    const path = '/cache?name=documents'
+    const cache = await caches.open('documents')
+    const modified = 'Wed, 21 Oct 2015 07:28:00 GMT'
+    await cache.put(
+      'http://example.com' + path,
+      new Response('abcdef', {
+        headers: {
+          'cache-control': 'public, max-age=60',
+          'content-length': '6',
+          'last-modified': modified,
+          etag: '"doc"',
+        },
+      }),
+    )
+    const match = (headers: Record<string, string>) => call(path, { method: 'POST', headers })
+    const conditions: Record<string, string>[] = [
+      { 'if-none-match': '"old", W/"doc"' },
+      { 'if-none-match': '"doc"', range: 'bytes=1-3' },
+      { 'if-modified-since': modified },
+    ]
+    await Promise.all(
+      conditions.map(async (condition) => {
+        const hit = await match(condition)
+        expect(hit.status).toBe(304)
+        expect(hit.headers.get('etag')).toBe('"doc"')
+        expect(await hit.text()).toBe('')
+      }),
+    )
+    const ranges = [
+      ['bytes=1-3', 'bytes 1-3/6', 'bcd'],
+      ['bytes=3-', 'bytes 3-5/6', 'def'],
+      ['bytes=-2', 'bytes 4-5/6', 'ef'],
+      ['bytes=4-10', 'bytes 4-5/6', 'ef'],
+    ] as const
+    await Promise.all(
+      ranges.map(async ([range, contentRange, body]) => {
+        const hit = await match({ range })
+        expect(hit.status).toBe(206)
+        expect(hit.headers.get('content-range')).toBe(contentRange)
+        expect(hit.headers.get('content-length')).toBe(String(body.length))
+        expect(await hit.text()).toBe(body)
+      }),
+    )
+    const outside = await match({ range: 'bytes=6-' })
+    expect(outside.status).toBe(416)
+    expect(outside.headers.get('content-range')).toBe('bytes */6')
+    expect(await outside.text()).toBe('')
+    const full = await match({ 'if-none-match': '"old"' })
+    expect(full.status).toBe(200)
+    expect(await full.text()).toBe('abcdef')
+  })
+
   it.each(['/cache', '/cache?name=photos'])('uses the Workers cache at %s', async (path) => {
     expect(await (await call(path)).text()).toBe('cached')
     expect(await (await call(path, { method: 'POST' })).text()).toBe('cached')

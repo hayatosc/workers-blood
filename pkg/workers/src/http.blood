@@ -242,6 +242,50 @@ pub fn Headers.len(h: Headers) -> u64 {
     count
 }
 
+fn skip_etag_space(s: str, start: u64) -> u64 {
+    let i = start
+    while i < s.len() && (s.byte(i) == ' ' || s.byte(i) == '\t') { i += 1 }
+    i
+}
+
+fn quoted_etag_end(s: str, start: u64) -> Option<u64> {
+    if start >= s.len() || s.byte(start) != '"' { return .None }
+    let i = start + 1u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '"' { return .Some(i + 1u64) }
+        if b <= 0x20u8 || b == 0x7fu8 { return .None }
+        i += 1
+    }
+    .None
+}
+
+@budget(max_heap_allocs: 0)
+fn etag_contains(s: str, http_etag: str, allow_weak: bool) -> Option<bool> {
+    let i = skip_etag_space(s, 0u64)
+    if i < s.len() && s.byte(i) == '*' {
+        if skip_etag_space(s, i + 1u64) != s.len() { return .None }
+        return .Some(true)
+    }
+    let matched = false
+    let found = false
+    while i < s.len() {
+        if s.byte(i) == ',' {
+            i = skip_etag_space(s, i + 1u64)
+            continue
+        }
+        let weak = s.len() - i >= 2u64 && s.byte(i) == 'W' && s.byte(i + 1u64) == '/'
+        if weak { i += 2u64 }
+        let .Some(end) = quoted_etag_end(s, i) else { return .None }
+        let tag: view str = s[i..end]
+        if (allow_weak || !weak) && tag == http_etag { matched = true }
+        found = true
+        i = skip_etag_space(s, end)
+        if i < s.len() && s.byte(i) != ',' { return .None }
+    }
+    if found { .Some(matched) } else { .None }
+}
+
 pub struct Request {
     pub method: Method
     pub url: str
