@@ -32,6 +32,27 @@ fn call_empty(op: str, args: str, body: [u8] = []) needs { Host } fails { CallEr
     empty_reply(Host.call(op, args, body, mut out))?
 }
 
+@budget(max_heap_allocs: 0)
+fn bool_reply(rc: i32, buf: [u8]) -> bool fails { CallError } {
+    let size = result_size(rc, buf.len())?
+    if size > buf.len() { fail .BadWire }
+    let bytes = buf[0..size]
+    if std.bytes.eq(bytes, "true") { return true }
+    if std.bytes.eq(bytes, "false") { return false }
+    fail .BadWire
+}
+
+@budget(max_heap_allocs: 0)
+fn call_bool(op: str, args: str, body: [u8] = []) -> bool needs { Host } fails { CallError } {
+    let out: [u8; 5] = [0u8, 0, 0, 0, 0]
+    let rc = Host.call(op, args, body, mut out)
+    bool_reply(rc, out)?
+}
+
+fn call_ack(op: str, args: str, body: [u8] = []) needs { Host } fails { CallError } {
+    if !call_bool(op, args, body)? { fail .BadWire }
+}
+
 pub fn call(op: str, args: str, body: Vec<u8>) -> Vec<u8> needs { Host } fails { CallError } {
     call_bytes(op, args, body.view_of())?
 }
@@ -119,5 +140,5 @@ pub fn BodyStream.cancel(stream: BodyStream) needs { Host } fails { CallError } 
 }
 
 pub fn BodyStream.used(stream: BodyStream) -> bool needs { Host } fails { CallError } {
-    call_json<bool>("stream.used", std.json.encode(stream), [])?
+    call_bool("stream.used", std.json.encode(stream))?
 }

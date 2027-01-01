@@ -228,6 +228,87 @@ test "empty host reply checks catch discarded data and timeout erasure" {
     }
 }
 
+@derive(Eq, Show)
+struct BoolReply {
+    data: Vec<u8>
+    rc: i32
+}
+
+fn draw_bool_reply(mut t: std.Tape) -> BoolReply {
+    let data = match t.pick(6) {
+        0 => std.bytes.of_str("true"),
+        1 => std.bytes.of_str("false"),
+        2 => std.bytes.of_str("true!"),
+        3 => std.bytes.of_str("true "),
+        4 => std.bytes.of_str("fals"),
+        _ => t.bytes(5),
+    }
+    let rc = match t.pick(5) {
+        0 => draw_reply_code(mut t),
+        1 => t.int_span(0, 6).to_i32(),
+        2 => 4i32,
+        _ => data.len().to_i32(),
+    }
+    BoolReply { data, rc }
+}
+
+fn read_bool_reply(reply: BoolReply) -> Result<bool, CallError> {
+    try bool_reply(reply.rc, reply.data.view_of())
+}
+
+fn expected_bool_reply(reply: BoolReply) -> Result<bool, CallError> {
+    if reply.rc < 0 {
+        return .Err(expected_empty_reply(reply.rc) ?? CallError.BadWire)
+    }
+    let size = reply.rc.to_u64()
+    if size > reply.data.len() { return .Err(.BadWire) }
+    let bytes = reply.data.view_of()[0..size]
+    let .Ok(value) = (try std.json.decode_bytes<bool>(bytes)) else { return .Err(.BadWire) }
+    if std.json.encode(value).len() != size { return .Err(.BadWire) }
+    .Ok(value)
+}
+
+test "boolean host replies match canonical JSON within the declared byte count" (seed: u64) {
+    verify.compare<BoolReply, Result<bool, CallError>>(
+        .{ name: "bool_reply", seed: seed ^ 973u64, trials: 160 },
+        draw_bool_reply, read_bool_reply, expected_bool_reply,
+    )
+}
+
+@derive(Copy, Eq)
+enum BoolReplyFault {
+    IgnoreLength
+    DropTrailing
+    Invert
+}
+
+test "boolean host reply checks catch ignored lengths, trailing bytes and inverted results" {
+    let mutants: Vec<(str, BoolReplyFault)> = [
+        ("ignore_boolean_length", .IgnoreLength),
+        ("drop_trailing_data", .DropTrailing),
+        ("invert_boolean", .Invert),
+    ]
+    for (name, fault) in mutants {
+        let verdict = verify.check_compare<BoolReply, Result<bool, CallError>>(
+            .{ name: name.clone(), seed: 973, trials: 160 },
+            draw_bool_reply,
+            { reply =>
+                if fault == .IgnoreLength && reply.rc >= 0 {
+                    return try bool_reply(reply.data.len().to_i32(), reply.data.view_of())
+                }
+                if fault == .DropTrailing && reply.rc > 4 && (try bool_reply(4, reply.data.view_of())) == .Ok(true) {
+                    return .Ok(true)
+                }
+                let result = read_bool_reply(reply)
+                if fault == .Invert && result is .Ok(value) { return .Ok(!value) }
+                result
+            },
+            expected_bool_reply,
+        )
+        verify.breaks(name, verdict, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
 test "host result lengths separate inline data, retained data and errors" (seed: u64) {
     verify.property(seed: seed ^ 510u64, trials: 512) { mut t =>
         let cap = t.pick(8193)

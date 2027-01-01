@@ -101,27 +101,27 @@ pub fn Socket.remote_addr(socket: Socket) -> Option<str> needs { Host } fails { 
 
 /// Set both I/O deadlines in absolute Unix milliseconds. Zero disables the timeout.
 pub fn Socket.set_deadline(socket: Socket, deadline: u64) needs { Host } fails { CallError } {
-    let _ = call("socket.set_deadline", std.json.encode(SocketDeadline { id: socket.id, deadline }), [])?
+    call_ack("socket.set_deadline", std.json.encode(SocketDeadline { id: socket.id, deadline }))?
 }
 
 /// Set the read deadline in absolute Unix milliseconds, or zero to clear it.
 pub fn Socket.set_read_deadline(socket: Socket, deadline: u64) needs { Host } fails { CallError } {
-    let _ = call("socket.set_read_deadline", std.json.encode(SocketDeadline { id: socket.id, deadline }), [])?
+    call_ack("socket.set_read_deadline", std.json.encode(SocketDeadline { id: socket.id, deadline }))?
 }
 
 /// Set the write deadline in absolute Unix milliseconds, or zero to clear it.
 pub fn Socket.set_write_deadline(socket: Socket, deadline: u64) needs { Host } fails { CallError } {
-    let _ = call("socket.set_write_deadline", std.json.encode(SocketDeadline { id: socket.id, deadline }), [])?
+    call_ack("socket.set_write_deadline", std.json.encode(SocketDeadline { id: socket.id, deadline }))?
 }
 
 pub fn Socket.close_read(socket: Socket) needs { Host } fails { CallError } {
-    let _ = call("socket.close_read", std.json.encode(socket), [])?
+    call_ack("socket.close_read", std.json.encode(socket))?
 }
 
 pub fn Socket.close_write(socket: Socket) needs { Host } fails { CallError } {
-    let _ = call("socket.close_write", std.json.encode(socket), [])?
+    call_ack("socket.close_write", std.json.encode(socket))?
 }
 
 pub fn Socket.close(socket: Socket) needs { Host } fails { CallError } {
-    let _ = call("socket.close", std.json.encode(socket), [])?
+    call_ack("socket.close", std.json.encode(socket))?
 }

@@ -90,7 +90,7 @@ struct R2ListArgs {
 
 pub fn R2Bucket.open(binding: str) -> R2Bucket needs { Host } fails { CallError } {
     let bucket = R2Bucket { binding: binding.clone() }
-    let _ = call("r2.open", std.json.encode(bucket), [])?
+    call_ack("r2.open", std.json.encode(bucket))?
     bucket
 }
 
@@ -138,7 +138,7 @@ pub fn R2Bucket.put_stream_if(bucket: R2Bucket, key: workers.R2Key, body: BodySt
 }
 
 pub fn R2Bucket.delete(bucket: R2Bucket, key: workers.R2Key) needs { Host } fails { CallError } {
-    let _ = call("r2.delete", r2_key_args(bucket, key), [])?
+    call_ack("r2.delete", r2_key_args(bucket, key))?
 }
 
 pub const R2_DELETE_MAX_KEYS: u64 = 1000u64
@@ -164,7 +164,7 @@ fn r2_delete_args(binding: str, keys: [workers.R2Key]) -> R2DeleteArgs fails { R
 pub fn R2Bucket.delete_many(bucket: R2Bucket, keys: [workers.R2Key]) needs { Host } fails { CallError, R2TooManyKeys } {
     if keys.len() == 0u64 { return }
     let args = r2_delete_args(bucket.binding, keys)?
-    let _ = call("r2.deleteMany", std.json.encode(args), [])?
+    call_ack("r2.deleteMany", std.json.encode(args))?
 }
 
 fn r2_list_args(binding: str, options: R2ListOptions) -> R2ListArgs fails { CallError } {

@@ -159,13 +159,12 @@ fn encode_queue_requests(binding: str, requests: Vec<QueueSendRequest>, delay: O
 }
 
 fn queue_call(op: str, binding: str, args: str, body: Vec<u8>) needs { Host } fails { workers.QueueError } {
-    let ok = call_json<bool>(op, args, body) catch {
+    call_ack(op, args, body.view_of()) catch {
         CallError.MissingBinding => fail .BindingNotFound { binding: binding.clone() },
         CallError.Failed => fail .HostFailure { code: -1 },
         CallError.Timeout => fail .HostFailure { code: -3 },
         CallError.BadWire => fail .HostFailure { code: -4 },
     }
-    if !ok { fail .HostFailure { code: -4 } }
 }
 
 fn queue_send_one(binding: str, content_type: str, body: Vec<u8>, delay: Option<workers.QueueDelay>) needs { Host } fails { workers.QueueError } {
@@ -211,7 +210,7 @@ pub fn queue_v8_body(id: str) -> JsValue needs { Host } fails { CallError } {
 }
 
 pub fn queue_ack_all() needs { Host } fails { CallError } {
-    let _ = call_json<bool>("queue.ackAll", "{}", [])?
+    call_ack("queue.ackAll", "{}")?
 }
 
 @derive(Copy, std.Json)
@@ -221,5 +220,5 @@ struct QueueRetryArgs {
 
 pub fn queue_retry_all(delay: Option<workers.QueueDelay> = .None) needs { Host } fails { CallError } {
     let args = QueueRetryArgs { delay_sec: queue_delay_sec(delay) }
-    let _ = call_json<bool>("queue.retryAll", std.json.encode(args), [])?
+    call_ack("queue.retryAll", std.json.encode(args))?
 }
