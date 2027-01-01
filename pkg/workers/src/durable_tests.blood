@@ -194,7 +194,7 @@ enum ListFault {
     SwapValues
 }
 
-fn read_key_page(c: KeyRange, fault: ListFault) -> StoredPage {
+fn key_range_options(c: KeyRange, fault: ListFault) -> DurableListOptions {
     let keys = stored_keys()
     let opts = DurableListOptions {
         limit: c.limit,
@@ -214,11 +214,21 @@ fn read_key_page(c: KeyRange, fault: ListFault) -> StoredPage {
         let all: DurableListLimit = 100u32
         opts.limit = all
     }
+    opts
+}
+
+fn store_key_range(c: KeyRange) needs { DurableStorage } {
+    let keys = stored_keys()
+    for i in 0..keys.len() {
+        let index = (i * 5u64 + 3u64) % keys.len()
+        if c.present[index] { assert (try DurableStorage.put(keys[index], [index.to_u8(), 255u8])).is_ok() }
+    }
+}
+
+fn read_key_page(c: KeyRange, fault: ListFault) -> StoredPage {
+    let opts = key_range_options(c, fault)
     provide { DurableStorage.Memory } {
-        for i in 0..keys.len() {
-            let index = (i * 5u64 + 3u64) % keys.len()
-            if c.present[index] { assert (try DurableStorage.put(keys[index], [index.to_u8(), 255u8])).is_ok() }
-        }
+        store_key_range(c)
         let .Ok(names) = (try DurableStorage.list_keys(opts)) else { assert false; return StoredPage {} }
         let .Ok(entries) = (try DurableBatch.list_entries(opts)) else { assert false; return StoredPage {} }
         if fault == .SwapValues && entries.len() >= 2 {
@@ -250,6 +260,125 @@ test "DurableStorage key range checks catch inclusive cursors and dropped filter
             draw_key_range, { c => read_key_page(c, fault) }, expected_key_page,
         )
         verify.breaks(name, verdict, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
+fn expected_key_pages(c: KeyRange) -> Vec<StoredPage> {
+    let all = c.clone()
+    let max: DurableListLimit = DURABLE_LIST_MAX_LIMIT
+    all.limit = max
+    let full = expected_key_page(all)
+    let pages: Vec<StoredPage> = []
+    let i = 0u64
+    while i < full.keys.len() {
+        let end = std.num.min(i + c.limit.to_u64(), full.keys.len())
+        pages.push(StoredPage { keys: full.keys.slice(i, end), entries: full.entries.slice(i, end) })
+        i = end
+    }
+    pages
+}
+
+fn read_key_pages(c: KeyRange, fault: ScanFault) -> Vec<StoredPage> {
+    let opts = key_range_options(c, .None)
+    let names = DurablePages.new(opts)
+    let records = DurablePages.new(opts)
+    let pages: Vec<StoredPage> = []
+    provide { DurableStorage.Memory } {
+        store_key_range(c)
+        for _ in 0..=c.present.len() {
+            let .Ok(keys) = (try names.next_keys()) else { assert false; return [] }
+            let .Ok(entries) = (try records.next()) else { assert false; return [] }
+            if keys.is_none() && entries.is_none() {
+                assert (try names.next()) == .Ok(.None)
+                assert (try records.next_keys()) == .Ok(.None)
+                return pages
+            }
+            pages.push(StoredPage { keys: keys ?? [], entries: entries ?? [] })
+            if fault == .StopEarly { return pages }
+            if fault == .Repeat { names.remaining = .Some(opts.clone()) }
+            if fault == .LosePrefix && records.remaining is .Some(next) {
+                let changed = next.clone()
+                changed.prefix = ""
+                records.remaining = .Some(changed)
+            }
+        }
+        []
+    }
+}
+
+test "DurablePages matches every page of ordered keys and values in both directions" (seed: u64) {
+    verify.compare<KeyRange, Vec<StoredPage>>(
+        .{ name: "durable_pages", seed: seed ^ 995u64, trials: 128 },
+        draw_key_range, { c => read_key_pages(c, .None) }, expected_key_pages,
+    )
+}
+
+test "DurablePages catches a repeated cursor, a lost prefix and a premature stop" {
+    let faults: Vec<(str, ScanFault)> = [
+        ("repeat_cursor", .Repeat), ("drop_prefix", .LosePrefix), ("stop_early", .StopEarly),
+    ]
+    for (name, fault) in faults {
+        let verdict = verify.check_compare<KeyRange, Vec<StoredPage>>(
+            .{ name: name.clone(), seed: 995, trials: 512 },
+            draw_key_range, { c => read_key_pages(c, fault) }, expected_key_pages,
+        )
+        verify.breaks(name, verdict, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
+layer DurableBatch.Interrupted(stale: bool): DurableBatch {
+    fn list_entries(_opts: DurableListOptions) -> Vec<DurableEntry> fails { DurableStorageError } {
+        if stale { return [DurableEntry { key: "a", value: [] }] }
+        fail .HostFailure
+    }
+    fn get_many(_keys: [str]) -> Vec<Option<Vec<u8>>> fails { DurableStorageError } { fail .Unavailable }
+    fn compare_exchange_many(_changes: [DurableChange]) -> bool fails { DurableStorageError, DuplicateDurableKey } {
+        fail .Unavailable
+    }
+}
+
+test "DurablePages retries the same range after a failed read or a stale page" {
+    let pages = DurablePages.new(DurableListOptions { limit: 1u32 })
+    provide { DurableStorage.Memory } {
+        DurableStorage.put("a", [])?
+        DurableStorage.put("b", [1u8])?
+        assert pages.next_keys()? == .Some(["a"])
+        provide { DurableBatch.Interrupted(false) } {
+            assert (try pages.next()) == .Err(.HostFailure)
+        }
+        provide { DurableBatch.Interrupted(true) } {
+            assert (try pages.next()) == .Err(.BadWire)
+        }
+        assert pages.next()? == .Some([DurableEntry { key: "b", value: [1u8] }])
+        assert pages.next_keys()?.is_none()
+        provide { DurableBatch.Interrupted(false) } {
+            assert pages.next()?.is_none()
+        }
+    }
+}
+
+test "DurablePages shares one cursor across entry and key reads and stops after a short page" {
+    provide { DurableStorage.Memory } {
+        for key in ["", "a", "a/0", "a/1", "a/茶", "b"] { DurableStorage.put(key, [])? }
+        let pages = DurablePages.new(DurableListOptions { limit: 2u32, end: .Some("b") })
+        assert pages.next_keys()? == .Some(["", "a"])
+        assert DurableStorage.delete("a")?
+        assert pages.next()? == .Some([
+            DurableEntry { key: "a/0", value: [] },
+            DurableEntry { key: "a/1", value: [] },
+        ])
+        assert pages.next_keys()? == .Some(["a/茶"])
+        DurableStorage.put("a/🍵", [3u8])?
+        assert pages.next()?.is_none()
+        assert pages.next_keys()?.is_none()
+        let reverse = DurablePages.new(DurableListOptions { limit: 2u32, prefix: "a/", reverse: true })
+        let .Some(entries) = reverse.next()? else { assert false; return }
+        assert entries == [DurableEntry { key: "a/🍵", value: [3u8] }, DurableEntry { key: "a/茶", value: [] }]
+        assert DurableStorage.delete("a/茶")?
+        assert reverse.next_keys()? == .Some(["a/1", "a/0"])
+        assert reverse.next()?.is_none()
+        DurableStorage.put("a/", [4u8])?
+        assert reverse.next_keys()?.is_none()
     }
 }
 

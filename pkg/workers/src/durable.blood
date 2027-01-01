@@ -179,6 +179,34 @@ pub fn DurableListOptions.resume_after(opts: DurableListOptions, key: str) -> Op
     .Some(next)
 }
 
+pub struct DurablePages {
+    priv remaining: Option<DurableListOptions>
+}
+
+pub fn DurablePages.new(options: DurableListOptions) -> DurablePages {
+    DurablePages { remaining: .Some(options.clone()) }
+}
+
+pub fn DurablePages.next(mut pages: DurablePages) -> Option<Vec<DurableEntry>> needs { DurableBatch } fails { DurableStorageError } {
+    let .Some(opts) = pages.remaining else { return .None }
+    let entries = DurableBatch.list_entries(opts)?
+    opts.validate_entries(entries.view_of())?
+    pages.remaining = if entries.len() == opts.limit.to_u64() {
+        opts.resume_after(entries[entries.len() - 1u64].key)
+    } else { .None }
+    if entries.is_empty() { .None } else { .Some(entries) }
+}
+
+pub fn DurablePages.next_keys(mut pages: DurablePages) -> Option<Vec<str>> needs { DurableStorage } fails { DurableStorageError } {
+    let .Some(opts) = pages.remaining else { return .None }
+    let keys = DurableStorage.list_keys(opts)?
+    opts.validate_page(keys.view_of())?
+    pages.remaining = if keys.len() == opts.limit.to_u64() {
+        opts.resume_after(keys[keys.len() - 1u64])
+    } else { .None }
+    if keys.is_empty() { .None } else { .Some(keys) }
+}
+
 fn durable_has_next_key(opts: DurableListOptions, key: str) -> bool needs { DurableStorage } fails { DurableStorageError } {
     let .Some(probe) = opts.resume_after(key) else { fail .BadWire }
     let one: DurableListLimit = 1u32

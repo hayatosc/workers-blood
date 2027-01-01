@@ -176,7 +176,7 @@ describe('Durable Object storage and RPC', () => {
     )
   })
 
-  it('reads bounded entries with their bytes in both directions through Wasm', async () => {
+  it('pages through bounded entries with their bytes in both directions through Wasm', async () => {
     const stub = exports.JobObject.getByName('entries')
     const report = Uint8Array.from({ length: 5120 }, (_, i) => i % 251)
     await runInDurableObject(stub, (_instance, state) => {
@@ -194,10 +194,11 @@ describe('Durable Object storage and RPC', () => {
     const first = { key: 'result/a/1', value: [...report] }
     const middle = { key: 'result/a/茶', value: [] }
     const last = { key: 'result/a/🍵', value: [255, 0] }
-    expect(await read('prefix=a/')).toEqual([first, middle, last])
-    expect(await read('prefix=a/&cursor=a/1')).toEqual([middle, last])
-    expect(await read('prefix=a/&reverse=1&cursor=a/🍵')).toEqual([middle, first])
-    expect(await read('prefix=a/&cursor=a/🍵')).toEqual([])
+    expect(await read('prefix=a/')).toEqual([[first, middle], [last], null])
+    expect(await read('prefix=a/&reverse=1')).toEqual([[last, middle], [first], null])
+    expect(await read('prefix=a/&cursor=a/1')).toEqual([[middle, last], null, null])
+    expect(await read('prefix=a/&reverse=1&cursor=a/🍵')).toEqual([[middle, first], null, null])
+    expect(await read('prefix=a/&cursor=a/🍵')).toEqual([null, null, null])
   })
 
   it('returns an ordered binary snapshot through the Wasm bridge after eviction', async () => {

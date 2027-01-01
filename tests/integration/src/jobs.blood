@@ -218,8 +218,15 @@ pub fn handle_job_object(req: workers.Request) -> workers.Response needs { worke
     }
     if req.path == "/job/entries" {
         let .Ok(opts) = result_options(req) else { return workers.Response.bad_request("invalid range") }
-        let entries = workers.DurableBatch.list_entries(opts) catch { e => return workers.Response.internal_error("entries unavailable: $e") }
-        return workers.Response.json(workers.status_ok(), entries)
+        let size: workers.DurableListLimit = 2u32
+        opts.limit = size
+        let pages = workers.DurablePages.new(opts)
+        let output: Vec<Option<Vec<workers.DurableEntry>>> = []
+        for _ in 0..3 {
+            let page = pages.next() catch { e => return workers.Response.internal_error("entries unavailable: $e") }
+            output.push(move page)
+        }
+        return workers.Response.json(workers.status_ok(), output)
     }
     if req.path == "/job/snapshot" {
         let keys = req.json<Vec<str>>() catch {
