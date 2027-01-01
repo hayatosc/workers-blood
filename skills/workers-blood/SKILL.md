@@ -50,7 +50,7 @@ Read `pages_route<P>()` as a `PagesRoute<P>` with `function_path` and typed `par
 | --- | --- |
 | `wb_handle_fetch` | Buffered HTTP. `dispatch_fetch` accepts a handler returning `workers.Response`. Use `dispatch_stream` instead if you need a linear `ResponseToken` with a buffered request. |
 | `wb_handle_stream` | Takes precedence over `wb_handle_fetch` for every request. The request contains headers but no buffered body. Use `dispatch_stream` and `request_body()` for the optional `BodyStream`. |
-| `wb_handle_body` | Producer for `BodyStream.generate<T>`. Decode its payload with `decode_task<T>` and emit bytes with `write_body_chunk`. |
+| `wb_handle_body` | Producer for `BodyStream.generate<T>`. Decode its payload with `decode_task<T>` and emit bytes with `write_body_chunk`. Return on a write failure. Unclaimed streams are released when the last handler, task or transferred producer finishes. |
 | `wb_handle_task` | Receives `wait_until` or `wait_until_json` payloads in a separate Wasm instance after registration succeeds. If registration fails, the caller retains any streams in the payload. Report task failure with `fail_event`. |
 | `wb_handle_scheduled` | Call `dispatch_scheduled`. `ScheduledEvent` exposes `cron`, `scheduled_time_ms` and `no_retry()` for the active controller. |
 | `wb_handle_email` | Use `dispatch_email` with a handler taking `move IncomingEmail` and returning `EmailDisposition`. Choose `accept()`, `reject(reason)`, `forward(destination)`, `reply(move content)` or `retry()` exactly once. |

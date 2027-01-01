@@ -963,6 +963,58 @@ describe('invocation resources', () => {
     },
   )
 
+  it('lets a background task take a generated branch after the foreground ends', async () => {
+    const ctx = new Invocation({})
+    const { signal } = new AbortController()
+    const inputCancel = vi.fn<() => void>()
+    const outputCancel = vi.fn<() => void>()
+    const input = ctx.streams.add(new ReadableStream({ cancel: inputCancel }))
+    const output = ctx.streams.add(new ReadableStream({ cancel: outputCancel }), signal)
+    const producer = Promise.withResolvers<void>()
+    const running = ctx.runEntry(() => producer.promise, signal)
+    const startTask = Promise.withResolvers<number>()
+    const task = ctx.runEntry(async () => ctx.streams.take(await startTask.promise))
+    const branches = await ctx.runEntry(() => ctx.streams.run('stream.tee', output.id))
+    expect(branches).toEqual(json({ first: { id: 3 }, second: { id: 4 } }))
+    expect(inputCancel).not.toHaveBeenCalled()
+    startTask.resolve(3)
+    const branch = await task
+    expect(await ctx.streams.run('stream.used', input.id)).toEqual(json(false))
+    await branch.cancel()
+    producer.resolve()
+    await running
+    expect(inputCancel).toHaveBeenCalledOnce()
+    expect(outputCancel).toHaveBeenCalledOnce()
+  })
+
+  it('releases unclaimed producer chains only after the last transferred producer finishes', async () => {
+    const ctx = new Invocation({})
+    const cancel = vi.fn<() => void>()
+    const unused = vi.fn<() => void>()
+    ctx.streams.add(new ReadableStream({ cancel }))
+    const signals = Array.from({ length: 3 }, () => new AbortController().signal)
+    const gates = signals.map(() => Promise.withResolvers<void>())
+    const runs = signals.map((signal, i) => ctx.runEntry(() => gates[i].promise, signal))
+    const active = await ctx.runEntry(async () => {
+      const left = ctx.streams.add(new ReadableStream(), signals[0])
+      const right = ctx.streams.add(new ReadableStream(), signals[1])
+      const last = ctx.streams.add(new ReadableStream({ cancel: unused }), signals[2])
+      await ctx.streams.run('stream.tee', last.id)
+      return [ctx.streams.take(left.id), ctx.streams.take(right.id)]
+    })
+    gates[0].resolve()
+    await runs[0]
+    expect(cancel).not.toHaveBeenCalled()
+    expect(unused).not.toHaveBeenCalled()
+    gates[1].resolve()
+    await runs[1]
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(unused).toHaveBeenCalledOnce()
+    gates[2].resolve()
+    await Promise.all([...runs, ...active.map((body) => body.cancel())])
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
   it('releases a partial read on failure without replacing the original error or closing a transferred body', async () => {
     const ctx = new Invocation({})
     const error = new Error('handler failed')

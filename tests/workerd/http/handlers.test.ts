@@ -2094,6 +2094,52 @@ describe('Worker host calls on workerd', () => {
     },
   )
 
+  it.each(['drop', 'prefix'])(
+    'releases generated output and its pending input after %s',
+    async (reply) => {
+      const cancel = vi.fn<() => void>()
+      const input = new ReadableStream<Uint8Array>({ cancel })
+      const req = new Request(`https://app/upload?reply=${reply}`, { method: 'POST', body: input })
+      const response = await worker.fetch(req, {})
+      expect(response.status).toBe(reply === 'drop' ? 204 : 200)
+      expect(await response.text()).toBe(reply === 'drop' ? '' : 'begin:')
+      expect(cancel).toHaveBeenCalledOnce()
+      expect(input.locked).toBe(false)
+    },
+  )
+
+  it('keeps generated response input available until the client reads the last chunk', async () => {
+    const started = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>()
+    const cancel = vi.fn<() => void>()
+    const input = new ReadableStream<Uint8Array>({ start: started.resolve, cancel })
+    const req = new Request('https://app/upload?reply=stream', { method: 'POST', body: input })
+    const response = await worker.fetch(req, {})
+    const controller = await started.promise
+    controller.enqueue(new TextEncoder().encode('late'))
+    controller.close()
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(
+      new TextEncoder().encode('begin:late:end'),
+    )
+    expect(cancel).not.toHaveBeenCalled()
+    expect(input.locked).toBe(false)
+  })
+
+  it('releases a blocked input when the client cancels a generated response', async () => {
+    const cancel = vi.fn<() => void>()
+    const input = new ReadableStream<Uint8Array>({ cancel })
+    const req = new Request('https://app/upload?reply=stream', { method: 'POST', body: input })
+    const response = await worker.fetch(req, {})
+    const reader = response.body?.getReader()
+    if (!reader) throw new Error('missing generated response')
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe('begin:')
+    await reader.cancel()
+    reader.releaseLock()
+    await vi.waitFor(() => {
+      expect(cancel).toHaveBeenCalledOnce()
+      expect(input.locked).toBe(false)
+    })
+  })
+
   it('streams a generated prefix before the rest of the input exists', async () => {
     const gate = Promise.withResolvers<void>()
     const input = new ReadableStream<Uint8Array>({

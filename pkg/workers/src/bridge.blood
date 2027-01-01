@@ -460,11 +460,23 @@ function readerStream(reader, teeBranch = false, prefix) {
 
 class Streams {
   sources = new Map;
+  transferred;
   nextId = 1;
-  dispose(preserve) {
+  dispose(preserve, producers) {
+    if (producers && this.transferred) {
+      for (const signal of producers)
+        if (this.transferred.has(signal))
+          return;
+    }
     for (const source of this.sources.values()) {
       if (source.ended)
         continue;
+      if (source.reading && source.reader && source.stream !== preserve) {
+        source.reader.cancel().catch(() => {
+          return;
+        });
+        continue;
+      }
       source.reader?.releaseLock();
       if (source.stream !== preserve)
         cancelUnused(source.stream);
@@ -504,6 +516,13 @@ class Streams {
     return this.get(id).signal;
   }
   take(id) {
+    const signal = this.signal(id);
+    const stream = this.takeForTransform(id);
+    if (signal)
+      (this.transferred ??= new WeakSet).add(signal);
+    return stream;
+  }
+  takeForTransform(id) {
     const source = this.get(id);
     if (source.reading)
       throw new Error("Stream read in progress");
@@ -551,14 +570,14 @@ class Streams {
     const source = this.get(id);
     switch (op) {
       case "stream.tee": {
-        const [left, right] = this.take(id).tee();
+        const [left, right] = this.takeForTransform(id).tee();
         const first = this.add(readerStream(left.getReader(), true), source.signal);
         const second = this.add(readerStream(right.getReader(), true), source.signal);
         return json({ first, second });
       }
       case "stream.compress":
       case "stream.decompress": {
-        const input = this.take(id);
+        const input = this.takeForTransform(id);
         const format = option;
         try {
           if (format !== "gzip" && format !== "deflate" && format !== "deflate-raw")
@@ -609,18 +628,34 @@ class Invocation {
   publish;
   writer;
   passThrough = false;
-  activeEntries = 0;
+  activeConsumers = 0;
+  producers;
   constructor(env) {
     this.env = env;
   }
-  async runEntry(run) {
-    this.activeEntries++;
+  async runEntry(run, producer) {
+    if (producer)
+      (this.producers ??= new Set).add(producer);
+    else
+      this.activeConsumers++;
     try {
       return await run();
     } finally {
-      if (--this.activeEntries === 0)
-        this.streams.dispose(this.passThrough ? this.request?.body : undefined);
+      if (producer)
+        this.releaseProducer(producer);
+      else {
+        this.activeConsumers--;
+        this.disposeIfIdle();
+      }
     }
+  }
+  releaseProducer(signal) {
+    this.producers?.delete(signal);
+    this.disposeIfIdle();
+  }
+  disposeIfIdle() {
+    if (this.activeConsumers === 0)
+      this.streams.dispose(this.passThrough ? this.request?.body : undefined, this.producers);
   }
   save(value) {
     const id = this.values.size + 1;
@@ -2105,7 +2140,7 @@ async function htmlAttribute(args, ctx) {
 async function rewriteHtml(stream, body, ctx) {
   const id = htmlStreamId(stream);
   const signal = ctx.streams.signal(id);
-  const source = ctx.streams.take(id);
+  const source = ctx.streams.takeForTransform(id);
   try {
     const rules = JSON.parse(decodeWireText(body));
     if (!Array.isArray(rules))
@@ -5956,9 +5991,13 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
         const stream = new TransformStream;
         const writer = stream.writable.getWriter();
         const failure = new AbortController;
+        writer.closed.catch(() => invocation.releaseProducer(failure.signal));
         const produce = async () => {
           try {
-            await runWithBytes(wasmModule, invocation, ctx, "wb_handle_body", body, writer);
+            await runWithBytes(wasmModule, invocation, ctx, "wb_handle_body", body, {
+              writer,
+              signal: failure.signal
+            });
             await writer.close();
           } catch (error) {
             failure.abort(error);
@@ -6233,7 +6272,7 @@ function runWithBytes(wasmModule, invocation, ctx, exportName, inputBytes, produ
   let capturedResponse = null;
   let capturedQueueResult = null;
   const clients = {};
-  const imports = createImports(wasmModule, invocation, clients, ctx, exportName === "wb_handle_task" || exportName === "wb_handle_rpc" || exportName === "wb_handle_workflow" || exportName === "wb_handle_workflow_step" || producer !== undefined, producer, () => instanceExports, (bytes) => {
+  const imports = createImports(wasmModule, invocation, clients, ctx, exportName === "wb_handle_task" || exportName === "wb_handle_rpc" || exportName === "wb_handle_workflow" || exportName === "wb_handle_workflow_step" || producer !== undefined, producer?.writer, () => instanceExports, (bytes) => {
     if (capturedResponse !== null)
       throw new Error("Multiple responses");
     capturedResponse = bytes;
@@ -6274,7 +6313,7 @@ function runWithBytes(wasmModule, invocation, ctx, exportName, inputBytes, produ
     if (failure)
       throw failure;
     return { capturedResponse, capturedQueueResult };
-  });
+  }, producer?.signal);
 }
 function websocketResponse(wasmModule, env, upgrade) {
   if ("response" in upgrade)

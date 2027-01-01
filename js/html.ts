@@ -101,7 +101,7 @@ export async function rewriteHtml(
 ): Promise<Uint8Array> {
   const id = htmlStreamId(stream)
   const signal = ctx.streams.signal(id)
-  const source = ctx.streams.take(id)
+  const source = ctx.streams.takeForTransform(id)
   try {
     const rules: unknown = JSON.parse(decodeWireText(body))
     if (!Array.isArray(rules)) throw new TypeError('Invalid HTML rules')

@@ -461,9 +461,13 @@ function createImports(
         const stream = new TransformStream<Uint8Array, Uint8Array>()
         const writer = stream.writable.getWriter()
         const failure = new AbortController()
+        void writer.closed.catch(() => invocation.releaseProducer(failure.signal))
         const produce = async () => {
           try {
-            await runWithBytes(wasmModule, invocation, ctx, 'wb_handle_body', body, writer)
+            await runWithBytes(wasmModule, invocation, ctx, 'wb_handle_body', body, {
+              writer,
+              signal: failure.signal,
+            })
             await writer.close()
           } catch (error) {
             failure.abort(error)
@@ -825,7 +829,7 @@ function runWithBytes(
   ctx: ExecutionContextLike | undefined,
   exportName: string,
   inputBytes: Uint8Array,
-  producer?: WritableStreamDefaultWriter<Uint8Array>,
+  producer?: { writer: WritableStreamDefaultWriter<Uint8Array>; signal: AbortSignal },
 ): Promise<{ capturedResponse: Uint8Array | null; capturedQueueResult: Uint8Array | null }> {
   let instanceExports: BloodWasmExports | null = null
   let capturedResponse: Uint8Array | null = null
@@ -841,7 +845,7 @@ function runWithBytes(
       exportName === 'wb_handle_workflow' ||
       exportName === 'wb_handle_workflow_step' ||
       producer !== undefined,
-    producer,
+    producer?.writer,
     () => instanceExports,
     (bytes) => {
       if (capturedResponse !== null) throw new Error('Multiple responses')
@@ -890,7 +894,7 @@ function runWithBytes(
 
     if (failure) throw failure
     return { capturedResponse, capturedQueueResult }
-  })
+  }, producer?.signal)
 }
 
 function websocketResponse(

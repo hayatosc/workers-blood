@@ -165,11 +165,19 @@ export function readerStream(
 
 export class Streams {
   private sources = new Map<number, Source>()
+  private transferred?: WeakSet<AbortSignal>
   private nextId = 1
 
-  dispose(preserve?: ReadableStream<Uint8Array> | null) {
+  dispose(preserve?: ReadableStream<Uint8Array> | null, producers?: Set<AbortSignal>) {
+    if (producers && this.transferred) {
+      for (const signal of producers) if (this.transferred.has(signal)) return
+    }
     for (const source of this.sources.values()) {
       if (source.ended) continue
+      if (source.reading && source.reader && source.stream !== preserve) {
+        void source.reader.cancel().catch(() => undefined)
+        continue
+      }
       source.reader?.releaseLock()
       if (source.stream !== preserve) void cancelUnused(source.stream)
     }
@@ -211,6 +219,13 @@ export class Streams {
   }
 
   take(id: number): ReadableStream<Uint8Array> {
+    const signal = this.signal(id)
+    const stream = this.takeForTransform(id)
+    if (signal) (this.transferred ??= new WeakSet()).add(signal)
+    return stream
+  }
+
+  takeForTransform(id: number): ReadableStream<Uint8Array> {
     const source = this.get(id)
     if (source.reading) throw new Error('Stream read in progress')
     this.sources.delete(id)
@@ -255,14 +270,14 @@ export class Streams {
     const source = this.get(id)
     switch (op) {
       case 'stream.tee': {
-        const [left, right] = this.take(id).tee()
+        const [left, right] = this.takeForTransform(id).tee()
         const first = this.add(readerStream(left.getReader(), true), source.signal)
         const second = this.add(readerStream(right.getReader(), true), source.signal)
         return json({ first, second })
       }
       case 'stream.compress':
       case 'stream.decompress': {
-        const input = this.take(id)
+        const input = this.takeForTransform(id)
         const format = option
         try {
           if (format !== 'gzip' && format !== 'deflate' && format !== 'deflate-raw')
@@ -317,20 +332,35 @@ export class Invocation {
   writer?: WritableStreamDefaultWriter<Uint8Array>
   passThrough = false
 
-  private activeEntries = 0
+  private activeConsumers = 0
+  private producers?: Set<AbortSignal>
 
   constructor(env: Record<string, unknown>) {
     this.env = env
   }
 
-  async runEntry<T>(run: () => Promise<T>): Promise<T> {
-    this.activeEntries++
+  async runEntry<T>(run: () => Promise<T>, producer?: AbortSignal): Promise<T> {
+    if (producer) (this.producers ??= new Set()).add(producer)
+    else this.activeConsumers++
     try {
       return await run()
     } finally {
-      if (--this.activeEntries === 0)
-        this.streams.dispose(this.passThrough ? this.request?.body : undefined)
+      if (producer) this.releaseProducer(producer)
+      else {
+        this.activeConsumers--
+        this.disposeIfIdle()
+      }
     }
+  }
+
+  releaseProducer(signal: AbortSignal) {
+    this.producers?.delete(signal)
+    this.disposeIfIdle()
+  }
+
+  private disposeIfIdle() {
+    if (this.activeConsumers === 0)
+      this.streams.dispose(this.passThrough ? this.request?.body : undefined, this.producers)
   }
 
   save(value: unknown): { id: number } {
