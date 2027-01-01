@@ -168,6 +168,18 @@ pub fn wb_handle_durable(req_bytes: [u8]) {
                 open_job_socket(req, move token)
                 return
             }
+            if req.path == "/job/ws/count" {
+                let tag = req.query_param_decoded("tag") catch { std.Malformed { .. } => {
+                    workers.host.finish_fetch(move token, workers.Response.bad_request("invalid tag"))
+                    return
+                } }
+                let response = match (try workers.host.WebSocketConnections.count_open(tag)) {
+                    .Ok(count) => workers.Response.json(workers.status_ok(), count),
+                    .Err(e) => workers.Response.internal_error("count failed: $e"),
+                }
+                workers.host.finish_fetch(move token, response)
+                return
+            }
             if req.path == "/job/ws/timeout" {
                 let response = job_websocket_timeout(req) catch { e => workers.Response.internal_error("timeout failed: $e") }
                 workers.host.finish_fetch(move token, response)

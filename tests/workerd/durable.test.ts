@@ -555,6 +555,16 @@ describe('hibernating JobObject WebSockets', () => {
     try {
       const results = sockets.map(collectUntilPong)
       await evictDurableObject(exports.JobObject.getByName(name))
+      const group = exports.JobObject.getByName(name)
+      const count = async (suffix: string): Promise<unknown> => {
+        const response = await group.fetch('https://object/job/ws/count' + suffix)
+        expect(response.status).toBe(200)
+        return response.json()
+      }
+      const counts = await Promise.all(
+        ['', '?tag=', '?tag=news', '?tag=News', '?tag=%E8%8C%B6'].map(count),
+      )
+      expect(counts).toEqual([3, 1, 1, 0, 1])
       const post = async (tag: string, body: string | Uint8Array<ArrayBuffer>, sent: number) => {
         const response = await exports.default.fetch(
           `https://app/job/broadcast?name=${name}${tag}`,

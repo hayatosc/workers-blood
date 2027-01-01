@@ -12,6 +12,7 @@ import { Invocation, json, MissingBinding } from './invocation.ts'
 import { RpcStub } from './rpc.ts'
 import {
   broadcastWebSockets,
+  countOpenWebSockets,
   forwardWebSocket,
   hibernatingWebSocket,
   WEBSOCKET_MAX_PENDING_BYTES,
@@ -100,6 +101,28 @@ describe('Durable Object handles', () => {
     )
     expect(getWebSockets).toHaveBeenLastCalledWith()
     expect(send).toHaveBeenLastCalledWith(data)
+  })
+
+  it('counts only open tagged peers without sending a frame', () => {
+    const { id } = fixture()
+    const send = vi.fn<WebSocket['send']>()
+    const getWebSockets = vi
+      .fn<(tag?: string) => Pick<WebSocket, 'readyState' | 'send'>[]>()
+      .mockReturnValue([
+        { readyState: WebSocket.CONNECTING, send },
+        { readyState: WebSocket.OPEN, send },
+        { readyState: WebSocket.CLOSING, send },
+        { readyState: WebSocket.CLOSED, send },
+      ])
+    const state = { id, getWebSockets }
+    expect(countOpenWebSockets(state, '')).toBe(1)
+    expect(getWebSockets).toHaveBeenCalledExactlyOnceWith('')
+    expect(countOpenWebSockets(state, undefined)).toBe(1)
+    expect(getWebSockets).toHaveBeenLastCalledWith()
+    expect(send).not.toHaveBeenCalled()
+    expect(() => countOpenWebSockets(state, 'x'.repeat(257))).toThrow(TypeError)
+    expect(() => countOpenWebSockets(undefined, undefined)).toThrow(MissingBinding)
+    expect(getWebSockets).toHaveBeenCalledTimes(2)
   })
 
   it('validates the broadcast tag before looking up sockets', () => {

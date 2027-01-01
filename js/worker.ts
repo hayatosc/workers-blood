@@ -55,6 +55,7 @@ import {
   websocketHeaders,
   hibernatingWebSocket,
   broadcastWebSockets,
+  countOpenWebSockets,
   forwardWebSocket,
   WebSocketClients,
   WebSocketConnection,
@@ -341,6 +342,10 @@ function createImports(
         return (invocation.sockets ??= new Sockets()).hyperdrive(op, args, env)
       case 'websocket':
         if (op.startsWith('websocket.client.')) return clients.run(op, args, body, invocation)
+        if (op === 'websocket.countOpen') {
+          if (body.length) throw new TypeError('Unexpected WebSocket count payload')
+          return json(countOpenWebSockets(invocation.durable, args.tag))
+        }
         if (op === 'websocket.broadcastText' || op === 'websocket.broadcastBinary')
           return broadcastWebSockets(
             invocation.durable,

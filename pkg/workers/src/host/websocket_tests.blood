@@ -515,6 +515,7 @@ struct BroadcastPlan {
 
 @derive(Eq, Show)
 struct BroadcastTrace {
+    open: u64
     text: WebSocketBroadcast
     binary: WebSocketBroadcast
     frames: Vec<Vec<WebSocketOutput>>
@@ -543,6 +544,7 @@ fn actual_broadcast(plan: BroadcastPlan) -> Option<BroadcastTrace> {
     let group = std.sync.Shared.new_mutex<Vec<MemWebSocket>>(move sockets)
     defer std.sync.Shared.release_mutex(move group)
     provide { WebSocketGroup.Memory(group) } {
+        let .Ok(open) = (try WebSocketConnections.count_open(plan.tag)) else { return .None }
         let .Ok(text) = (try WebSocketGroup.broadcast_text(plan.text, plan.tag)) else { return .None }
         let .Ok(binary) = (try WebSocketGroup.broadcast_bytes(plan.data, plan.tag)) else { return .None }
         let frames = std.sync.Shared.with_mutex(group) { mut members =>
@@ -550,7 +552,7 @@ fn actual_broadcast(plan: BroadcastPlan) -> Option<BroadcastTrace> {
             for i in 0..members.len() { queues.push(members[i].drain()) }
             queues
         }
-        .Some(BroadcastTrace { text, binary, frames })
+        .Some(BroadcastTrace { open, text, binary, frames })
     }
 }
 
@@ -575,7 +577,7 @@ fn expected_broadcast(plan: BroadcastPlan) -> Option<BroadcastTrace> {
         }
     }
     let report = WebSocketBroadcast { sent, skipped: selected - sent, failed: 0u64 }
-    .Some(BroadcastTrace { text: report, binary: report, frames })
+    .Some(BroadcastTrace { open: sent, text: report, binary: report, frames })
 }
 
 test "WebSocket broadcasts reach each selected open peer once in frame order" (seed: u64) {
@@ -626,10 +628,10 @@ fn send_to_inactive_group(data: Vec<u8>, tag: Option<str>) -> WebSocketBroadcast
 
 test "WebSocket broadcast filters before copying and rejects oversized tags before sending" {
     let name = std.text.repeat("é", 128u64)
-    assert broadcast_args(.None)? == "{}"
-    assert broadcast_args(.Some(""))? == r#"{"tag":""}"#
-    assert broadcast_args(.Some(name.clone()))? == "{\"tag\":\"${name}\"}"
-    assert (try broadcast_args(.Some("${name}a"))) == .Err(.Failed)
+    assert group_args(.None)? == "{}"
+    assert group_args(.Some(""))? == r#"{"tag":""}"#
+    assert group_args(.Some(name.clone()))? == "{\"tag\":\"${name}\"}"
+    assert (try group_args(.Some("${name}a"))) == .Err(.Failed)
     let closed = MemWebSocket.new(false, .Some([name.clone()]))?
     closed.disconnect()
     let open = MemWebSocket.new(false, .Some(["news"]))?
@@ -637,6 +639,9 @@ test "WebSocket broadcast filters before copying and rejects oversized tags befo
     defer std.sync.Shared.release_mutex(move group)
     provide { WebSocketGroup.Memory(group) } {
         let data = Vec.filled<u8>(65_536u64, 255u8)
+        assert WebSocketConnections.count_open(.None)? == 1u64
+        assert WebSocketConnections.count_open(.Some(name.clone()))? == 0u64
+        assert (try WebSocketConnections.count_open(.Some("${name}a"))) == .Err(.Failed)
         assert send_to_inactive_group(data, .Some(name.clone()))? == WebSocketBroadcast { sent: 0u64, skipped: 1u64, failed: 0u64 }
         assert (try WebSocketGroup.broadcast_text("no", .Some("${name}a"))) == .Err(.Failed)
         assert (try WebSocketGroup.broadcast_bytes(data, .Some("${name}a"))) == .Err(.Failed)

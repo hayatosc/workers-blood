@@ -416,36 +416,61 @@ pub struct WebSocketBroadcast {
     pub failed: u64
 }
 
+pub service WebSocketConnections {
+    fn count_open(tag: Option<str>) -> u64 fails { CallError }
+}
+
 pub service WebSocketGroup {
     fn broadcast_text(text: str, tag: Option<str>) -> WebSocketBroadcast fails { CallError }
     fn broadcast_bytes(data: Vec<u8>, tag: Option<str>) -> WebSocketBroadcast fails { CallError }
 }
 
-fn validate_broadcast_tag(tag: Option<str>) fails { CallError } {
+fn validate_group_tag(tag: Option<str>) fails { CallError } {
     if tag is .Some(name) {
         if name.len() > WEBSOCKET_MAX_TAG_BYTES { fail .Failed }
     }
 }
 
 @derive(std.Json)
-struct BroadcastOptions {
+struct GroupOptions {
     @std.Json(omit_empty)
     tag: Option<str>
 }
 
-fn broadcast_args(tag: Option<str>) -> str fails { CallError } {
-    validate_broadcast_tag(tag)?
-    std.json.encode(BroadcastOptions { tag: tag.clone() })
+fn group_args(tag: Option<str>) -> str fails { CallError } {
+    validate_group_tag(tag)?
+    std.json.encode(GroupOptions { tag: tag.clone() })
 }
 
-pub layer WebSocketGroup.Live: WebSocketGroup needs { Host } {
+pub layer WebSocketGroup.Live: WebSocketGroup, WebSocketConnections needs { Host } {
+    fn count_open(tag: Option<str>) -> u64 fails { CallError } {
+        call_json<u64>("websocket.countOpen", group_args(tag)?, [])?
+    }
+
     fn broadcast_text(text: str, tag: Option<str>) -> WebSocketBroadcast fails { CallError } {
-        call_json_bytes<WebSocketBroadcast>("websocket.broadcastText", broadcast_args(tag)?, text)?
+        call_json_bytes<WebSocketBroadcast>("websocket.broadcastText", group_args(tag)?, text)?
     }
 
     fn broadcast_bytes(data: Vec<u8>, tag: Option<str>) -> WebSocketBroadcast fails { CallError } {
-        call_json<WebSocketBroadcast>("websocket.broadcastBinary", broadcast_args(tag)?, data)?
+        call_json<WebSocketBroadcast>("websocket.broadcastBinary", group_args(tag)?, data)?
     }
+}
+
+@budget(max_heap_allocs: 0)
+fn belongs_to_group(peer: MemWebSocket, tag: Option<str>) -> bool {
+    let .Some(tags) = peer.tags else { return false }
+    if tag is .Some(name) { return tags.contains(name) }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+fn count_open_peers(peers: [MemWebSocket], tag: Option<str>) -> u64
+    ensures { count => count <= peers.len() } {
+    let count = 0u64
+    for peer in peers {
+        if !peer.closed && belongs_to_group(peer, tag) { count += 1u64 }
+    }
+    count
 }
 
 fn broadcast_frames(mut sockets: Vec<MemWebSocket>, tag: Option<str>, build: () -> WebSocketOutput) -> WebSocketBroadcast
@@ -453,10 +478,7 @@ fn broadcast_frames(mut sockets: Vec<MemWebSocket>, tag: Option<str>, build: () 
     let sent = 0u64
     let skipped = 0u64
     for i in 0..sockets.len() {
-        let .Some(tags) = sockets[i].tags else { continue }
-        if tag is .Some(name) {
-            if !tags.contains(name) { continue }
-        }
+        if !belongs_to_group(sockets[i], tag) { continue }
         if sockets[i].closed {
             skipped = skipped + 1u64
             continue
@@ -467,16 +489,21 @@ fn broadcast_frames(mut sockets: Vec<MemWebSocket>, tag: Option<str>, build: () 
     WebSocketBroadcast { sent, skipped, failed: 0u64 }
 }
 
-pub layer WebSocketGroup.Memory(sockets: std.sync.Shared<std.sync.Mutex<Vec<MemWebSocket>>>): WebSocketGroup {
+pub layer WebSocketGroup.Memory(sockets: std.sync.Shared<std.sync.Mutex<Vec<MemWebSocket>>>): WebSocketGroup, WebSocketConnections {
+    fn count_open(tag: Option<str>) -> u64 fails { CallError } {
+        validate_group_tag(tag)?
+        std.sync.Shared.with_mutex(sockets) { peers => count_open_peers(peers.view_of(), tag) }
+    }
+
     fn broadcast_text(text: str, tag: Option<str>) -> WebSocketBroadcast fails { CallError } {
-        validate_broadcast_tag(tag)?
+        validate_group_tag(tag)?
         std.sync.Shared.with_mutex(sockets) { mut peers =>
             broadcast_frames(mut peers, tag) { => .Text(text.clone()) }
         }
     }
 
     fn broadcast_bytes(data: Vec<u8>, tag: Option<str>) -> WebSocketBroadcast fails { CallError } {
-        validate_broadcast_tag(tag)?
+        validate_group_tag(tag)?
         std.sync.Shared.with_mutex(sockets) { mut peers =>
             broadcast_frames(mut peers, tag) { => .Binary(data.clone()) }
         }

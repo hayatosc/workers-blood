@@ -54,14 +54,26 @@ export function webSocketCloseFrame(
   return frame(2, json({ code, reason, was_clean: wasClean }))
 }
 
+function groupMembers(state: DurableObjectStateLike | undefined, tag: unknown) {
+  if (!state?.getWebSockets) throw new MissingBinding('No active Durable Object')
+  if (tag !== undefined && !validTag(tag)) throw new TypeError('Invalid WebSocket tag')
+  return tag === undefined ? state.getWebSockets() : state.getWebSockets(tag)
+}
+
+export function countOpenWebSockets(state: DurableObjectStateLike | undefined, tag: unknown) {
+  let count = 0
+  for (const peer of groupMembers(state, tag)) {
+    if (peer.readyState === WebSocket.OPEN) count++
+  }
+  return count
+}
+
 export function broadcastWebSockets(
   state: DurableObjectStateLike | undefined,
   tag: unknown,
   data: string | Uint8Array<ArrayBuffer>,
 ): Uint8Array {
-  if (!state?.getWebSockets) throw new MissingBinding('No active Durable Object')
-  if (tag !== undefined && !validTag(tag)) throw new TypeError('Invalid WebSocket tag')
-  const peers = tag === undefined ? state.getWebSockets() : state.getWebSockets(tag)
+  const peers = groupMembers(state, tag)
   const result = { sent: 0, skipped: 0, failed: 0 }
   for (const peer of peers) {
     if (peer.readyState !== WebSocket.OPEN) {
