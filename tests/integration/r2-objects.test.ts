@@ -673,6 +673,52 @@ describe('r2-objects Worker on local R2', () => {
     expect(await staleRange.text()).toBe('abcdef')
   })
 
+  it.each(['GET', 'HEAD'])(
+    'evaluates upload dates after the corresponding ETag conditions on %s',
+    async (method) => {
+      const key = 'reports/today'
+      const meta = await env.BUCKET.put(key, 'abcdef', {
+        httpMetadata: { cacheControl: 'public, max-age=60', contentType: 'text/plain' },
+      })
+      const tag = meta.httpEtag
+      const date = meta.uploaded.toUTCString()
+      const earlier = new Date(meta.uploaded.getTime() - 1000).toUTCString()
+      const read = (headers: Record<string, string>) =>
+        call('/download/' + key, { method, headers })
+      const cached = await read({ 'if-modified-since': date })
+      expect(cached.status).toBe(304)
+      expect(cached.headers.get('last-modified')).toBe(date)
+      expect(cached.headers.get('etag')).toBe(tag)
+      expect(cached.headers.get('cache-control')).toBe('public, max-age=60')
+      expect(cached.body).toBeNull()
+      const loaded = await read({ 'if-unmodified-since': date, 'if-modified-since': earlier })
+      expect(loaded.status).toBe(200)
+      expect(loaded.headers.get('last-modified')).toBe(date)
+      expect(await loaded.text()).toBe(method === 'GET' ? 'abcdef' : '')
+      const stale = await read({ 'if-unmodified-since': earlier, 'if-none-match': tag })
+      expect(stale.status).toBe(412)
+      expect(stale.headers.get('etag')).toBe(tag)
+      expect(await stale.text()).toBe('')
+      expect((await read({ 'if-match': tag, 'if-unmodified-since': earlier })).status).toBe(200)
+      expect((await read({ 'if-none-match': '"old"', 'if-modified-since': date })).status).toBe(200)
+      expect((await read({ 'if-match': tag, 'if-modified-since': date })).status).toBe(304)
+      expect((await read({ 'if-modified-since': 'invalid' })).status).toBe(200)
+      expect((await read({ 'if-modified-since': 'Wed, 31 Dec 1969 23:59:59 GMT' })).status).toBe(
+        200,
+      )
+      expect((await read({ 'if-unmodified-since': 'Wed, 31 Dec 1969 23:59:58 GMT' })).status).toBe(
+        412,
+      )
+      expect((await read({ 'if-modified-since': 'Fri, 31 Dec 9999 23:59:59 GMT' })).status).toBe(
+        304,
+      )
+      expect((await read({ 'if-unmodified-since': 'Fri, 31 Dec 9999 23:59:59 GMT' })).status).toBe(
+        200,
+      )
+      expect((await read({ 'if-unmodified-since': earlier, range: 'bytes=90-' })).status).toBe(412)
+    },
+  )
+
   it.each(['GET', 'HEAD'])('evaluates If-Match before If-None-Match on %s', async (method) => {
     const put = await call('/bucket/conditions', {
       method: 'PUT',
@@ -852,6 +898,39 @@ it('uses only metadata for HEAD and transfers cancellation to the original downl
   const reader = result.body?.getReader()
   expect((await reader?.read())?.value).toEqual(Uint8Array.of(10))
   await reader?.cancel()
+  expect(cancel).toHaveBeenCalledOnce()
+})
+
+it('drops a ranged body without pulling when its date condition fails after If-Range', async () => {
+  const cancel = vi.fn<() => void>()
+  const pull = vi.fn<() => void>()
+  const body = new ReadableStream<Uint8Array>({ pull, cancel }, { highWaterMark: 0 })
+  const get = vi.fn<() => Promise<unknown>>().mockResolvedValue({
+    key: 'part',
+    version: 'v1',
+    size: 6,
+    etag: 'current',
+    httpEtag: '"current"',
+    uploaded: new Date(1999),
+    range: { offset: 1, length: 2 },
+    body,
+  })
+  const headers = {
+    range: 'bytes=1-2',
+    'if-range': '"current"',
+    'if-modified-since': new Date(1000).toUTCString(),
+  }
+  const head = vi.fn<() => Promise<unknown>>()
+  const response = await worker.fetch(new Request('https://app/download/part', { headers }), {
+    BUCKET: { get, head },
+  })
+  expect(response.status).toBe(304)
+  expect(response.headers.get('last-modified')).toBe(headers['if-modified-since'])
+  expect(response.headers.has('content-range')).toBe(false)
+  expect(head).not.toHaveBeenCalled()
+  expect(response.body).toBeNull()
+  expect(get).toHaveBeenCalledOnce()
+  expect(pull).not.toHaveBeenCalled()
   expect(cancel).toHaveBeenCalledOnce()
 })
 

@@ -106,7 +106,7 @@ pub struct R2Metadata {
     pub storage_class: Option<R2StorageClass> = .None
 }
 
-fn r2_expires(ms: i64) -> str {
+fn r2_http_date(ms: i64) -> str {
     let day = std.i64.div_floor(ms, 86_400_000i64)
     let millis = std.i64.rem_floor(ms, 86_400_000i64)
     let utc = std.time.utc(std.time.Timestamp { ns: millis * 1_000_000i64 })
@@ -125,7 +125,7 @@ fn r2_header_values(http: R2HttpMetadata, f: |str, str| -> () fails E) fails E {
 pub fn R2Metadata.write_http_metadata(metadata: R2Metadata, mut headers: workers.Headers) fails { workers.HeaderError } {
     r2_header_values(metadata.http_metadata) { _name, value => workers.HeaderValue.validate(value)? }?
     r2_header_values(metadata.http_metadata) { name, value => headers.set(name, value) }
-    if metadata.http_metadata.cache_expiry_ms is .Some(ms) { headers.set("expires", r2_expires(ms)) }
+    if metadata.http_metadata.cache_expiry_ms is .Some(ms) { headers.set("expires", r2_http_date(ms)) }
 }
 
 /// Only get returns a body. Read chunks until empty, or cancel, within this invocation.
@@ -519,9 +519,69 @@ pub fn R2Bucket.get_with_options(bucket: R2Bucket, key: workers.R2Key, options: 
     decode_r2_get(call("r2.get", std.json.encode(args), [])?)?
 }
 
-fn r2_tag_condition(tags: Option<R2EtagHeaders>) -> Option<R2Conditional> {
-    if tags.is_none() { return .None }
-    .Some(R2Conditional { etag_headers: tags.clone() })
+struct R2ReadConditions {
+    tags: Option<R2EtagHeaders>
+    modified_since: Option<i64> = .None
+    unmodified_since: Option<i64> = .None
+}
+
+fn r2_date_field(headers: workers.Headers, name: str) -> Option<i64> {
+    let values = headers.get_all(name)
+    if values.len() != 1u64 { return .None }
+    workers.http_date_seconds(values[0])
+}
+
+fn r2_read_conditions(headers: workers.Headers) -> R2ReadConditions fails { R2InvalidEtag } {
+    let tags = R2EtagHeaders.from_headers(headers)?
+    let has_match = false
+    let has_exclusion = false
+    if tags is .Some(fields) {
+        has_match = fields.if_match.is_some()
+        has_exclusion = fields.if_none_match.is_some()
+    }
+    R2ReadConditions {
+        tags,
+        modified_since: if has_exclusion { .None } else { r2_date_field(headers, "if-modified-since") },
+        unmodified_since: if has_match { .None } else { r2_date_field(headers, "if-unmodified-since") },
+    }
+}
+
+fn r2_timestamp_ms(seconds: i64) -> Option<i64> {
+    if seconds < 0i64 || seconds > std.i64.MAX / 1_000_000_000i64 { return .None }
+    .Some(seconds * 1000i64)
+}
+
+fn R2ReadConditions.only_if(checks: R2ReadConditions) -> Option<R2Conditional> {
+    if checks.tags.is_some() { return .Some(R2Conditional { etag_headers: checks.tags.clone() }) }
+    let after: Option<i64> = match checks.modified_since {
+        .Some(sec) => r2_timestamp_ms(sec),
+        .None => .None,
+    }
+    let before: Option<i64> = match checks.unmodified_since {
+        .Some(sec) => r2_timestamp_ms(sec + 1i64),
+        .None => .None,
+    }
+    if after.is_none() && before.is_none() { return .None }
+    .Some(R2Conditional {
+        uploaded_before_ms: before, uploaded_after_ms: after, seconds_granularity: true,
+    })
+}
+
+@derive(Copy, Eq, Show)
+enum R2ReadDecision { Send, Failed, NotModified }
+
+@budget(max_heap_allocs: 0)
+fn R2ReadConditions.evaluate(checks: R2ReadConditions, metadata: R2Metadata) -> R2ReadDecision {
+    let tags = match checks.tags {
+        .Some(fields) => fields.evaluate(metadata.http_etag),
+        .None => R2EtagCheck.Pass,
+    }
+    if tags == .IfMatchFailed { return .Failed }
+    let uploaded = std.i64.div_floor(metadata.uploaded_ms, 1000i64)
+    if checks.unmodified_since is .Some(limit) && uploaded > limit { return .Failed }
+    if tags == .IfNoneMatchFailed { return .NotModified }
+    if checks.modified_since is .Some(limit) && uploaded <= limit { return .NotModified }
+    .Send
 }
 
 fn r2_buffered(move head: workers.Response) -> StreamingResponse {
@@ -531,6 +591,7 @@ fn r2_buffered(move head: workers.Response) -> StreamingResponse {
 fn r2_object_headers(metadata: R2Metadata) -> workers.Headers fails { CallError } {
     let headers = workers.Headers.new()
     headers.try_set("etag", metadata.http_etag) catch { _ => fail .BadWire }
+    headers.set("last-modified", r2_http_date(metadata.uploaded_ms))
     metadata.write_http_metadata(mut headers) catch { _ => fail .BadWire }
     headers
 }
@@ -556,30 +617,36 @@ fn r2_object_head(metadata: R2Metadata, returned: Option<R2ReturnedRange>) -> wo
     workers.Response { status: workers.status_ok(), headers, body: [], encode_body }
 }
 
-fn select_r2_object(req: workers.Request, bucket: R2Bucket, key: workers.R2Key, tags: Option<R2EtagHeaders>) -> R2GetResult needs { Host } fails { CallError, R2InvalidRange } {
-    let options = R2GetOptions { only_if: r2_tag_condition(tags) }
+fn select_r2_object(
+    req: workers.Request, bucket: R2Bucket, key: workers.R2Key, checks: R2ReadConditions,
+) -> R2GetResult needs { Host } fails { CallError, R2InvalidRange } {
+    let options = R2GetOptions { only_if: checks.only_if() }
     let .Some(value) = req.header("range") else { return bucket.get_with_options(key, options)? }
     if req.header("if-range") is .Some(validator) {
-        let guard = R2EtagHeaders.for_range(validator, tags)
+        let guard = R2EtagHeaders.for_range(validator, checks.tags)
         if guard.is_none() { return bucket.get_with_options(key, options)? }
         let guarded = R2GetOptions {
-            only_if: r2_tag_condition(guard), range: .Some(R2Range.from_header(value)),
+            only_if: .Some(R2Conditional { etag_headers: guard }),
+            range: .Some(R2Range.from_header(value)),
         }
         let result = bucket.get_with_options(key, guarded)?
-        if result is .PreconditionFailed { .. } { return bucket.get_with_options(key, options)? }
+        if result is .PreconditionFailed { metadata } && checks.evaluate(metadata) == .Send {
+            return bucket.get_with_options(key, options)?
+        }
         return result
     }
     options.range = .Some(R2Range.from_header(value))
     bucket.get_with_options(key, options)?
 }
 
-fn r2_failed_condition(metadata: R2Metadata, check: R2EtagCheck) -> workers.Response fails { CallError } {
+fn r2_failed_condition(metadata: R2Metadata, check: R2ReadDecision) -> workers.Response fails { CallError } {
     let headers = workers.Headers.new()
     headers.try_set("etag", metadata.http_etag) catch { _ => fail .BadWire }
+    headers.set("last-modified", r2_http_date(metadata.uploaded_ms))
     let status: workers.StatusCode = match check {
-        .Pass => fail .BadWire,
-        .IfMatchFailed => 412u16,
-        .IfNoneMatchFailed => {
+        .Send => fail .BadWire,
+        .Failed => 412u16,
+        .NotModified => {
             let stored = r2_object_headers(metadata)?
             for name in ["cache-control", "expires"] {
                 if stored.get(name) is .Some(value) { headers.set(name, value) }
@@ -594,20 +661,20 @@ pub fn R2Bucket.download(bucket: R2Bucket, key: workers.R2Key, req: workers.Requ
     if req.method != .Get && req.method != .Head {
         return r2_buffered(workers.Response.method_not_allowed().with_header("allow", "GET, HEAD"))
     }
-    let tags = R2EtagHeaders.from_headers(req.headers) catch {
+    let checks = r2_read_conditions(req.headers) catch {
         R2InvalidEtag {} => return r2_buffered(workers.Response.bad_request("invalid ETag condition")),
     }
     if req.method == .Head {
         let .Some(head) = bucket.head(key)? else { return r2_buffered(workers.Response.not_found("object not found")) }
-        if tags is .Some(guard) {
-            let check = guard.evaluate(head.http_etag)
-            if check != .Pass { return r2_buffered(r2_failed_condition(head, check)?) }
-        }
+        let check = checks.evaluate(head)
+        if check != .Send { return r2_buffered(r2_failed_condition(head, check)?) }
         return r2_buffered(r2_object_head(head, .None)?)
     }
-    let result = select_r2_object(req, bucket, key, tags) catch {
+    let result = select_r2_object(req, bucket, key, checks) catch {
         R2InvalidRange {} => {
             let .Some(head) = bucket.head(key)? else { return r2_buffered(workers.Response.not_found("object not found")) }
+            let check = checks.evaluate(head)
+            if check != .Send { return r2_buffered(r2_failed_condition(head, check)?) }
             let size = head.size
             let resp = workers.Response.text(416, "range not satisfiable")
             return r2_buffered(workers.Response.with_header(move resp, "content-range", "bytes */$size"))
@@ -617,10 +684,14 @@ pub fn R2Bucket.download(bucket: R2Bucket, key: workers.R2Key, req: workers.Requ
     match move result {
         .NotFound => r2_buffered(workers.Response.not_found("object not found")),
         .PreconditionFailed { metadata } => {
-            let .Some(guard) = tags else { fail .BadWire }
-            r2_buffered(r2_failed_condition(metadata, guard.evaluate(metadata.http_etag))?)
+            r2_buffered(r2_failed_condition(metadata, checks.evaluate(metadata))?)
         }
         .Found { object, range: returned } => {
+            let check = checks.evaluate(object.metadata)
+            if check != .Send {
+                object.body.discard() ?? ()
+                return r2_buffered(r2_failed_condition(object.metadata, check)?)
+            }
             let head = r2_object_head(object.metadata, returned) catch { e => {
                 object.body.discard() ?? ()
                 fail e

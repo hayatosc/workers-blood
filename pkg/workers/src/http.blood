@@ -244,6 +244,34 @@ pub fn Headers.len(h: Headers) -> u64 {
     count
 }
 
+fn http_date_seconds(value: str) -> Option<i64> {
+    if value.len() != 29u64 { return .None }
+    for i in 0u64..value.len() {
+        if value.byte(i) >= 128u8 { return .None }
+    }
+    let name: view str = value[8..11]
+    for index in 1u64..13u64 {
+        let .Some(month) = std.time.Month.check(index.to_u8()) else { return .None }
+        if std.time.month_short(month) != name { continue }
+        let parsed: Option<std.time.DateTime> = try {
+            let year = std.num.parse_i32(value[12..16])?
+            let .Some(day) = std.time.Day.check(std.num.parse_u8(value[5..7])?) else { return .None }
+            let date = std.time.date(year, month, day)?
+            let .Some(hour) = std.time.Hour.check(std.num.parse_u8(value[17..19])?) else { return .None }
+            let .Some(minute) = std.time.Minute.check(std.num.parse_u8(value[20..22])?) else { return .None }
+            let .Some(second) = std.time.Second.check(std.num.parse_u8(value[23..25])?) else { return .None }
+            let time = std.time.TimeOfDay { hour, minute, second, nano: 0 }
+            std.time.DateTime { date, time }
+        }
+        let .Some(utc) = parsed else { return .None }
+        if std.time.format_civil(utc, "%a, %d %b %Y %T GMT") != value { return .None }
+        let seconds = std.time.days_from_civil(utc.date) * 86_400i64 + utc.time.hour.to_i64() * 3600i64
+            + utc.time.minute.to_i64() * 60i64 + utc.time.second.to_i64()
+        return .Some(seconds)
+    }
+    .None
+}
+
 fn skip_etag_space(s: str, start: u64) -> u64 {
     let i = start
     while i < s.len() && (s.byte(i) == ' ' || s.byte(i) == '\t') { i += 1 }

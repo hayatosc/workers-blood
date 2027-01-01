@@ -42,32 +42,6 @@ struct CacheKey {
     url: str
 }
 
-fn cache_date(value: str) -> Option<std.time.DateTime> {
-    if value.len() != 29u64 { return .None }
-    for i in 0u64..value.len() {
-        if value.byte(i) >= 128u8 { return .None }
-    }
-    let name: view str = value[8..11]
-    for index in 1u64..13u64 {
-        let .Some(month) = std.time.Month.check(index.to_u8()) else { return .None }
-        if std.time.month_short(month) != name { continue }
-        let parsed: Option<std.time.DateTime> = try {
-            let year = std.num.parse_i32(value[12..16])?
-            let .Some(day) = std.time.Day.check(std.num.parse_u8(value[5..7])?) else { return .None }
-            let date = std.time.date(year, month, day)?
-            let .Some(hour) = std.time.Hour.check(std.num.parse_u8(value[17..19])?) else { return .None }
-            let .Some(minute) = std.time.Minute.check(std.num.parse_u8(value[20..22])?) else { return .None }
-            let .Some(second) = std.time.Second.check(std.num.parse_u8(value[23..25])?) else { return .None }
-            let time = std.time.TimeOfDay { hour, minute, second, nano: 0 }
-            std.time.DateTime { date, time }
-        }
-        let .Some(utc) = parsed else { return .None }
-        if std.time.format_civil(utc, "%a, %d %b %Y %T GMT") == value { return .Some(utc) }
-        return .None
-    }
-    .None
-}
-
 fn cache_not_modified(request: Headers, stored: Headers) -> bool {
     let conditions = request.get_all("if-none-match")
     if !conditions.is_empty() {
@@ -78,8 +52,8 @@ fn cache_not_modified(request: Headers, stored: Headers) -> bool {
     let since = request.get_all("if-modified-since")
     if since.len() != 1u64 { return false }
     let .Some(modified) = stored.get("last-modified") else { return false }
-    let .Some(limit) = cache_date(since[0]) else { return false }
-    let .Some(timestamp) = cache_date(modified) else { return false }
+    let .Some(limit) = http_date_seconds(since[0]) else { return false }
+    let .Some(timestamp) = http_date_seconds(modified) else { return false }
     timestamp <= limit
 }
 
@@ -210,12 +184,9 @@ const CACHE_SECOND: u64 = 1_000_000_000u64
 
 fn cache_time(header: Option<str>) -> Option<u64> {
     let .Some(value) = header else { return .None }
-    let .Some(dt) = cache_date(value) else { return .None }
-    let days = std.time.days_from_civil(dt.date)
-    if days < 0i64 { return .Some(0u64) }
-    let seconds = days.to_u64() * 86_400u64 + dt.time.hour.to_u64() * 3600u64
-        + dt.time.minute.to_u64() * 60u64 + dt.time.second.to_u64()
-    .Some(seconds.saturating_mul(CACHE_SECOND))
+    let .Some(seconds) = http_date_seconds(value) else { return .None }
+    if seconds < 0i64 { return .Some(0u64) }
+    .Some(seconds.to_u64().saturating_mul(CACHE_SECOND))
 }
 
 @derive(Copy)

@@ -159,7 +159,11 @@ declare module 'cloudflare:workers' {
   }
   export interface R2Test {
     get(key: string): Promise<R2TestObject | null>
-    put(key: string, value: string): Promise<{ readonly version: string }>
+    put(
+      key: string,
+      value: string,
+      options?: Pick<R2TestObject, 'httpMetadata'>,
+    ): Promise<{ readonly version: string; readonly httpEtag: string; readonly uploaded: Date }>
     head(key: string): Promise<{ readonly version: string } | null>
   }
   export interface TestEnv {

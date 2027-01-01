@@ -658,14 +658,14 @@ test "R2Metadata formats Expires like Date.toUTCString across the JavaScript dat
         (1_900_000_000_000i64, "Sun, 17 Mar 2030 17:46:40 GMT"),
         (8_640_000_000_000_000i64, "Sat, 13 Sep 275760 00:00:00 GMT"),
     ]
-    for (ms, expected) in samples { assert r2_expires(ms) == expected }
+    for (ms, expected) in samples { assert r2_http_date(ms) == expected }
 }
 
 test "R2Metadata only replaces supplied HTTP fields and leaves existing headers intact on failure" (seed: u64) {
     verify.property(seed: seed ^ 607u64, trials: 120) { mut t =>
         let object = draw_r2_metadata(mut t)
         let expiry: Option<str> = match object.http_metadata.cache_expiry_ms {
-            .Some(ms) => .Some(r2_expires(ms)),
+            .Some(ms) => .Some(r2_http_date(ms)),
             .None => .None,
         }
         let fields: Vec<(str, Option<str>)> = [
@@ -712,7 +712,7 @@ test "R2Metadata Expires agrees with UTC timestamps for positive and negative fr
         let ms = t.int_span(-9_223_372_036_854i64, 9_223_372_036_854i64)
         let utc = std.time.utc(std.time.Timestamp { ns: ms * 1_000_000i64 })
         let expected = std.time.format_civil(utc, "%a, %d %b %Y %H:%M:%S GMT")
-        r2_expires(ms) == expected
+        r2_http_date(ms) == expected
     }
 }
 
@@ -855,6 +855,83 @@ fn accepts_returned_range(input: ReturnedRangeCase) -> bool {
 fn fits_object(input: ReturnedRangeCase) -> bool {
     let .Ok(end) = (try std.u64.checked_add(input.offset, input.length)) else { return false }
     end <= input.size
+}
+
+@derive(Copy, Eq, Show)
+struct R2ReadCase {
+    seconds: i64
+    millis: i64
+    match_tag: u64
+    exclude_tag: u64
+    modified: u64
+    unmodified: u64
+}
+
+fn draw_read_case(mut t: std.Tape) -> R2ReadCase {
+    R2ReadCase {
+        seconds: t.int_span(-2_208_988_800i64, 32_503_680_000i64),
+        millis: t.int_span(0i64, 999i64),
+        match_tag: t.pick(3), exclude_tag: t.pick(3), modified: t.pick(6), unmodified: t.pick(6),
+    }
+}
+
+fn add_read_date(mut headers: workers.Headers, name: str, seconds: i64, value: u64) {
+    if value == 0u64 { return }
+    let ms = (seconds + value.to_i64() - 2i64) * 1000i64
+    headers.append(name, if value == 4u64 { "invalid" } else { r2_http_date(ms) })
+    if value == 5u64 { headers.append(name, r2_http_date(ms)) }
+}
+
+fn expected_r2_read(c: R2ReadCase) -> R2ReadDecision {
+    let changed = if c.match_tag != 0u64 { c.match_tag == 2u64 } else { c.unmodified == 1u64 }
+    let cached = if c.exclude_tag != 0u64 { c.exclude_tag == 1u64 } else { c.modified == 2u64 || c.modified == 3u64 }
+    if changed { return .Failed }
+    if cached { return .NotModified }
+    .Send
+}
+
+@derive(Copy, Eq)
+enum R2ReadFault { None, RoundUp, IgnoreMatch, IgnoreExclusion, InvertOrder }
+
+fn observed_r2_read(c: R2ReadCase, fault: R2ReadFault) -> R2ReadDecision {
+    let headers = workers.Headers.new()
+    if c.match_tag != 0u64 && fault != .IgnoreMatch {
+        headers.set("if-match", if c.match_tag == 1u64 { "\"v\"" } else { "\"old\"" })
+    }
+    if c.exclude_tag != 0u64 && fault != .IgnoreExclusion {
+        headers.set("if-none-match", if c.exclude_tag == 1u64 { "W/\"v\"" } else { "\"old\"" })
+    }
+    add_read_date(mut headers, "if-modified-since", c.seconds, c.modified)
+    add_read_date(mut headers, "if-unmodified-since", c.seconds, c.unmodified)
+    let .Ok(checks) = (try r2_read_conditions(headers)) else { assert false; return .Failed }
+    let ms = c.seconds * 1000i64 + c.millis
+    let metadata = R2Metadata {
+        key: "k", version: "v", size: 1, etag: "v", http_etag: "\"v\"",
+        uploaded_ms: if fault == .RoundUp { ms + 999i64 } else { ms },
+    }
+    if fault == .InvertOrder && c.exclude_tag == 1u64 { return .NotModified }
+    checks.evaluate(metadata)
+}
+
+test "R2 download dates use whole seconds and yield to the corresponding ETag condition" (seed: u64) {
+    verify.compare<R2ReadCase, R2ReadDecision>(
+        .{ name: "r2_read_conditions", seed: seed ^ 218u64, trials: 128 },
+        draw_read_case, { c => observed_r2_read(c, .None) }, expected_r2_read,
+    )
+}
+
+test "R2 download dates detect rounding, dropped conditions and reversed priority" {
+    let faults: Vec<(str, R2ReadFault)> = [
+        ("round_up", .RoundUp), ("drop_match", .IgnoreMatch), ("drop_exclusion", .IgnoreExclusion),
+        ("check_exclusion_first", .InvertOrder),
+    ]
+    for (name, fault) in faults {
+        let proof = verify.check_compare<R2ReadCase, R2ReadDecision>(
+            .{ name: name.clone(), seed: 218u64, trials: 256 },
+            draw_read_case, { c => observed_r2_read(c, fault) }, expected_r2_read,
+        )
+        verify.breaks(name, proof, kind: .Some(.DiffDiverge)).assert_caught()
+    }
 }
 
 fn download_headers(c: ReturnedRangeCase) -> Option<(u16, str, Option<str>)> {
