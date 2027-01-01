@@ -11,10 +11,16 @@ import {
 } from '../../js/worker.ts'
 import mod from './app.wasm'
 
-const fetchJob = createDurableObjectFetch(mod)
+const fetchObject = createDurableObjectFetch(mod)
 const jobSockets = createDurableObjectWebSocket(mod)
 const alarmJob = createDurableObjectAlarm(mod)
 const describeJob = createRpcHandler(mod)
+
+export class TodoObject extends DurableObject<WorkerEnv> {
+  fetch(request: Request): Promise<Response> {
+    return fetchObject(request, this.env, this.ctx)
+  }
+}
 
 export class JobObject extends DurableObject<WorkerEnv> {
   describe(job: { task: string }) {
@@ -43,7 +49,7 @@ export class JobObject extends DurableObject<WorkerEnv> {
   }
 
   fetch(request: Request): Promise<Response> {
-    return fetchJob(request, this.env, this.ctx)
+    return fetchObject(request, this.env, this.ctx)
   }
 }
 
@@ -52,6 +58,10 @@ const worker = createWorker(mod)
 export default {
   ...worker,
   fetch(request: Request, env: WorkerEnv, ctx?: ExecutionContextLike) {
-    return worker.fetch(request, { ...env, JOB_OBJECT: exports.JobObject }, ctx)
+    return worker.fetch(
+      request,
+      { ...env, JOB_OBJECT: exports.JobObject, TODO_OBJECT: exports.TodoObject },
+      ctx,
+    )
   },
 }

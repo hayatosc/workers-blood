@@ -53,18 +53,6 @@ fn session_todos(req: workers.Request) -> workers.Response needs { workers.host.
 }
 
 fn handle(req: workers.Request) -> workers.Response needs { workers.host.Host, sql.Db } {
-    let list = req.query_param_unique("list") catch {
-        std.Malformed { .. } => return workers.Response.bad_request("invalid query"),
-        workers.DuplicateQueryParam { .. } => return workers.Response.bad_request("expected one list name"),
-    }
-    if list is .Some(name) {
-        if name.trim_view().is_empty() { return workers.Response.bad_request("expected one list name") }
-        return try {
-            workers.host.DurableObjectStub.get_by_name("TODO_OBJECT", name)?.fetch(req)?
-        } catch {
-            e => workers.Response.internal_error("todo object unavailable: $e"),
-        }
-    }
     if req.path == "/todos/session" {
         return session_todos(req) catch {
             sql.Error.Usage => workers.Response.bad_request("invalid session"),
@@ -72,28 +60,12 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.host.Host, s
         }
     }
     if req.path == "/todos/batch" && !(req.method is .Delete) { return import_todos(req) }
-    if req.path != "/todos/exec" { return d1_todos.handle(req) }
-    if !(req.method is .Post) { return workers.Response.method_not_allowed() }
-    let title = d1_todos.parse_title(req) catch { resp => return resp }
-    return try {
-        let result = workers.d1.exec("DB", sql"INSERT INTO todos(title) VALUES($title)")?
-        workers.Response.json(workers.status_created(), result)
-    } catch {
-        sql.Error.UniqueViolation => workers.Response.text(409, "todo already exists"),
-        e => workers.Response.internal_error("insert failed: $e"),
-    }
+    d1_todos.handle(req)
 }
 
 @export("wb_handle_fetch")
 pub fn wb_handle_fetch(req_bytes: [u8]) {
     provide { workers.host.Host, workers.d1.Live("DB") } {
         workers.host.dispatch_fetch(req_bytes, handle)
-    }
-}
-
-@export("wb_handle_durable")
-pub fn wb_handle_durable(req_bytes: [u8]) {
-    provide { workers.host.Host, workers.d1.DurableLive } {
-        workers.host.dispatch_fetch(req_bytes, d1_todos.handle)
     }
 }

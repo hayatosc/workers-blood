@@ -1,39 +1,11 @@
-import { reset, runInDurableObject } from 'cloudflare:test'
+import { reset } from 'cloudflare:test'
 import { env, exports } from 'cloudflare:workers'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { parseTodo, parseTodoList } from './todos.ts'
 import worker from '../../examples/d1-todos/worker.ts'
 
 const call = (path: string, init?: RequestInit) =>
   exports.default.fetch(`http://example.com${path}`, init)
-
-interface Todo {
-  id: number
-  title: string
-  done: number
-}
-
-function parseTodo(raw: unknown): Todo {
-  if (
-    typeof raw === 'object' &&
-    raw !== null &&
-    'id' in raw &&
-    typeof raw.id === 'number' &&
-    'title' in raw &&
-    typeof raw.title === 'string' &&
-    'done' in raw &&
-    typeof raw.done === 'number'
-  ) {
-    return { id: raw.id, title: raw.title, done: raw.done }
-  }
-  throw new Error(`unexpected todo payload: ${JSON.stringify(raw)}`)
-}
-
-function parseTodoList(raw: unknown): { todos: unknown[] } {
-  if (typeof raw === 'object' && raw !== null && 'todos' in raw && Array.isArray(raw.todos)) {
-    return { todos: raw.todos }
-  }
-  throw new Error(`unexpected todo list payload: ${JSON.stringify(raw)}`)
-}
 
 afterEach(reset)
 
@@ -88,26 +60,6 @@ describe('d1-todos Worker on local D1', () => {
     expect(row).toEqual({ title, bytes: 'EFBBBF41' })
     expect(todo.title).toBe(title)
     expect(parseTodoList(await (await call('/todos')).json()).todos).toContainEqual(todo)
-  })
-
-  it('returns affected rows and the last insert id from the same D1 run', async () => {
-    expect((await call('/init', { method: 'POST' })).status).toBe(200)
-    const insert = async (title: string): Promise<unknown> => {
-      const response = await call('/todos/exec', {
-        method: 'POST',
-        body: JSON.stringify({ title }),
-      })
-      expect(response.status).toBe(201)
-      return response.json()
-    }
-    await insert('first')
-    const result = await insert("second's title")
-    const row = await env.DB.prepare('SELECT id, COUNT(*) AS n FROM todos WHERE title = ?')
-      .bind("second's title")
-      .first()
-    expect(row?.n).toBe(1)
-    expect(row?.id).toBeGreaterThan(1)
-    expect(result).toEqual({ changes: 1, last_insert_id: row?.id })
   })
 
   it('reads a bound session write and resumes from the D1 bookmark on another request', async () => {
@@ -196,22 +148,6 @@ describe('d1-todos Worker on local D1', () => {
     expect(batch).toHaveBeenCalledOnce()
     expect(getBookmark).not.toHaveBeenCalled()
     expect(response.headers.has('x-d1-bookmark')).toBe(false)
-  })
-
-  it('does not report a failed write as created or replay it through Wasm', async () => {
-    const run = vi.fn<() => Promise<unknown>>().mockResolvedValue({
-      success: false,
-      error: 'UNIQUE constraint failed: todos.id',
-      meta: { changes: 1, last_row_id: 42 },
-    })
-    const req = new Request('https://app/todos/exec', {
-      method: 'POST',
-      body: JSON.stringify({ title: 'one attempt' }),
-    })
-    const db = { prepare: () => ({ bind: () => ({ run }) }) }
-    const response = await worker.fetch(req, { DB: db })
-    expect(response.status).toBe(409)
-    expect(run).toHaveBeenCalledOnce()
   })
 
   it('validates all IDs and titles before submitting a batch', async () => {
@@ -309,96 +245,4 @@ describe('d1-todos Worker on local D1', () => {
       .first()
     expect(count).toEqual({ n: 1 })
   })
-})
-
-describe('d1-todos on SQLite-backed Durable Objects', () => {
-  it('uses one database per list and keeps shared D1 separate', async () => {
-    const named = '?list=%E8%8C%B6%2B1'
-    const other = '?list=%E8%8C%B6+1'
-    const init = await Promise.all(
-      [named, other, ''].map((query) => call('/init' + query, { method: 'POST' })),
-    )
-    expect(await Promise.all(init.map((res) => res.text()))).toEqual([
-      'initialized',
-      'initialized',
-      'initialized',
-    ])
-    expect(await (await call('/todos')).json()).toEqual({ todos: [] })
-    const title = '\uFEFF' + '茶'.repeat(2048)
-    const created = await call('/todos' + named, {
-      method: 'POST',
-      body: JSON.stringify({ title }),
-    })
-    expect(created.status).toBe(201)
-    expect(await created.json()).toEqual({ id: 1, title, done: 0 })
-    expect((await call('/todos/1/done' + named, { method: 'POST' })).status).toBe(200)
-    expect((await call('/todos/2/done' + named, { method: 'POST' })).status).toBe(404)
-    expect(await (await call('/todos' + named)).json()).toEqual({
-      todos: [{ id: 1, title, done: 1 }],
-    })
-    expect(await (await call('/todos' + other)).json()).toEqual({ todos: [] })
-    expect(await (await call('/todos')).json()).toEqual({ todos: [] })
-    expect((await call('/todos/1' + named, { method: 'DELETE' })).status).toBe(204)
-    expect((await call('/todos/1' + named, { method: 'DELETE' })).status).toBe(404)
-  })
-
-  it('keeps concurrent inserts distinct and returns missing or repeated delete slots in order', async () => {
-    expect((await call('/init?list=parallel', { method: 'POST' })).status).toBe(200)
-    const titles = Array.from({ length: 8 }, (_, i) => '並列-' + String(i))
-    const rows = await Promise.all(
-      titles.map(async (title) => {
-        const res = await call('/todos?list=parallel', {
-          method: 'POST',
-          body: JSON.stringify({ title }),
-        })
-        expect(res.status).toBe(201)
-        return parseTodo(await res.json())
-      }),
-    )
-    expect(rows.map((row) => row.title)).toEqual(titles)
-    expect(new Set(rows.map((row) => row.id)).size).toBe(titles.length)
-    const remove = await call(
-      `/todos/batch?list=parallel&id=${rows[5].id}&id=42&id=${rows[2].id}&id=${rows[5].id}`,
-      { method: 'DELETE' },
-    )
-    expect(remove.status).toBe(200)
-    expect(await remove.json()).toEqual([rows[5], null, rows[2], null])
-    const list = parseTodoList(await (await call('/todos?list=parallel')).json())
-    expect(list.todos).toHaveLength(6)
-    expect(list.todos).not.toContainEqual(rows[5])
-    expect(list.todos).not.toContainEqual(rows[2])
-  })
-
-  it('rolls back the first deletion when a later trigger aborts the batch', async () => {
-    expect((await call('/init?list=guard', { method: 'POST' })).status).toBe(200)
-    const stub = exports.TodoObject.getByName('guard')
-    await runInDurableObject(stub, (_instance, state) => {
-      state.storage.sql
-        .exec(
-          `
-        INSERT INTO todos(title) VALUES ('first'), ('second');
-        CREATE TRIGGER keep_second BEFORE DELETE ON todos WHEN OLD.id = 2
-        BEGIN SELECT RAISE(ABORT, 'keep second'); END;
-      `,
-        )
-        .close()
-    })
-    const res = await call('/todos/batch?list=guard&id=1&id=2', { method: 'DELETE' })
-    expect(res.status).toBe(500)
-    expect(await res.text()).toContain('batch delete failed')
-    expect(await (await call('/todos?list=guard')).json()).toEqual({
-      todos: [
-        { id: 1, title: 'first', done: 0 },
-        { id: 2, title: 'second', done: 0 },
-      ],
-    })
-    expect((await call('/todos/1?list=guard', { method: 'DELETE' })).status).toBe(204)
-  })
-
-  it.each(['list=', 'list=%20', 'list=%zz', 'list=a&list=b', 'list=a&l%69st=a'])(
-    'rejects ambiguous or malformed list names %s',
-    async (query) => {
-      expect((await call('/init?' + query, { method: 'POST' })).status).toBe(400)
-    },
-  )
 })

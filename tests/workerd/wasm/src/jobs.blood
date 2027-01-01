@@ -113,24 +113,6 @@ pub fn wb_handle_rpc(bytes: [u8]) {
     }
 }
 
-@export("wb_handle_durable")
-pub fn wb_handle_durable(req_bytes: [u8]) {
-    provide {
-        workers.host.Host,
-        workers.host.DurableStorageHost,
-        workers.host.DurableAlarmHost,
-        workers.host.WebSocketGroup.Live,
-    } {
-        workers.host.dispatch_stream(req_bytes) { req, move token =>
-            if req.path == "/job/ws" {
-                open_job_socket(req, move token)
-                return
-            }
-            workers.host.finish_fetch(move token, integration.handle_job_object(req))
-        }
-    }
-}
-
 @export("wb_handle_alarm")
 pub fn wb_handle_alarm(bytes: [u8]) {
     provide { workers.host.Host, workers.host.DurableStorageHost } {

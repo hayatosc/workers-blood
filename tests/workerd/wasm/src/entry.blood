@@ -1,6 +1,10 @@
 namespace workerd_test
 
-fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs { workers.host.Host } {
+fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs { workers.host.Host, sql.Db } {
+    if todo_route(req.path) {
+        workers.host.finish_fetch(move token, handle_todos(req))
+        return
+    }
     if req.path == "/job/exchange" {
         let response = exchange_job(req) catch {
             workers.host.CallError.Timeout => workers.Response.text(504u16, "job socket timed out"),
@@ -42,7 +46,30 @@ fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs {
 
 @export("wb_handle_fetch")
 pub fn wb_handle_fetch(bytes: [u8]) {
-    provide { workers.host.Host } {
+    provide { workers.host.Host, workers.d1.Live("DB") } {
         workers.host.dispatch_stream(bytes, respond)
+    }
+}
+
+@export("wb_handle_durable")
+pub fn wb_handle_durable(req_bytes: [u8]) {
+    provide {
+        workers.host.Host,
+        workers.d1.DurableLive,
+        workers.host.DurableStorageHost,
+        workers.host.DurableAlarmHost,
+        workers.host.WebSocketGroup.Live,
+    } {
+        workers.host.dispatch_stream(req_bytes) { req, move token =>
+            if todo_route(req.path) {
+                workers.host.finish_fetch(move token, d1_todos.handle(req))
+                return
+            }
+            if req.path == "/job/ws" {
+                open_job_socket(req, move token)
+                return
+            }
+            workers.host.finish_fetch(move token, integration.handle_job_object(req))
+        }
     }
 }
