@@ -112,10 +112,10 @@ Install only the adapters you need. A package's own capability ceiling must cove
 blood pkg add github:hayatosc/workers-blood --branch main --path pkg/d1 --name workers.d1 --caps Clock --allow-ffi
 
 # HTTP: Blood's http.App and @derive(http.Api)
-blood pkg add github:hayatosc/workers-blood --branch main --path pkg/http --name workers.http --caps Clock,Fs,Net,Process,Random,Scheduler
+blood pkg add github:hayatosc/workers-blood --branch main --path pkg/http --name workers.http --caps Clock,Fs,Net,Process,Random,Scheduler --allow-ffi
 ```
 
-D1 calls the Workers host, so `--allow-ffi` is required on the adapter as well as on `workers`. A consumer that reaches `sql` through `workers.d1` needs `Grant { via: ["workers.d1", "sql"], source: .Blood, caps: [.Clock] }`. The HTTP adapter can also require grants for `http`, `schedule`, `tls` and `tls.io`. The paths in this repository's [workspace](workspace.blood) reflect its own direct dependencies.
+Blood requires `--allow-ffi` on both adapters as well as on `workers`. A consumer that reaches `sql` through `workers.d1` needs `Grant { via: ["workers.d1", "sql"], source: .Blood, caps: [.Clock] }`. The HTTP adapter can also require grants for `http`, `schedule`, `tls` and `tls.io`. The paths in this repository's [workspace](workspace.blood) reflect its own direct dependencies.
 
 ### Connect Wasm to the runtime
 
