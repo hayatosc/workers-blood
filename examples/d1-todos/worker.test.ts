@@ -1,6 +1,6 @@
-import { runInDurableObject } from 'cloudflare:test'
+import { reset, runInDurableObject } from 'cloudflare:test'
 import { env, exports } from 'cloudflare:workers'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import worker from './worker.ts'
 
 const call = (path: string, init?: RequestInit) =>
@@ -35,6 +35,8 @@ function parseTodoList(raw: unknown): { todos: unknown[] } {
   throw new Error(`unexpected todo list payload: ${JSON.stringify(raw)}`)
 }
 
+afterEach(reset)
+
 describe('d1-todos Worker on real Cloudflare D1 (Vitest workerd)', () => {
   it('runs Blood sql.Db CRUD queries end-to-end on D1', async () => {
     expect((await call('/health')).status).toBe(200)
@@ -57,7 +59,6 @@ describe('d1-todos Worker on real Cloudflare D1 (Vitest workerd)', () => {
     expect(todo.title).toBe('ship workers-blood')
     expect(todo.done).toBe(0)
 
-    // Verify directly against real D1 binding in workerd.
     const row = await env.DB.prepare('SELECT id, title, done FROM todos WHERE id = ?')
       .bind(todo.id)
       .first()
@@ -131,7 +132,7 @@ describe('d1-todos Worker on real Cloudflare D1 (Vitest workerd)', () => {
     expect(resumed.status).toBe(200)
     expect(resumed.headers.get('x-d1-bookmark')).toBeTruthy()
     const todos = parseTodoList(await resumed.json()).todos.map(parseTodo)
-    expect(todos.filter((row) => row.title === title)).toEqual([todo])
+    expect(todos).toEqual([todo])
   })
 
   it('keeps each concurrent session read paired with its own insert', async () => {
@@ -248,10 +249,7 @@ describe('d1-todos Worker on real Cloudflare D1 (Vitest workerd)', () => {
       todos.map(({ id }) => ({ changes: 1, last_insert_id: id })),
     )
     const rows = parseTodoList(await (await call('/todos')).json()).todos.map(parseTodo)
-    const imported = new Set(todos.map(({ id }) => id))
-    expect(rows.filter(({ id }) => imported.has(id))).toEqual(
-      todos.toReversed().map(({ id, title }) => ({ id, title, done: 0 })),
-    )
+    expect(rows).toEqual(todos.toReversed().map(({ id, title }) => ({ id, title, done: 0 })))
   })
 
   it('rolls back earlier writes when a later prepared insert violates a unique constraint', async () => {
@@ -325,7 +323,7 @@ describe('d1-todos on SQLite-backed Durable Objects', () => {
       'initialized',
       'initialized',
     ])
-    const before = await (await call('/todos')).text()
+    expect(await (await call('/todos')).json()).toEqual({ todos: [] })
     const title = '\uFEFF' + '茶'.repeat(2048)
     const created = await call('/todos' + named, {
       method: 'POST',
@@ -339,7 +337,7 @@ describe('d1-todos on SQLite-backed Durable Objects', () => {
       todos: [{ id: 1, title, done: 1 }],
     })
     expect(await (await call('/todos' + other)).json()).toEqual({ todos: [] })
-    expect(await (await call('/todos')).text()).toBe(before)
+    expect(await (await call('/todos')).json()).toEqual({ todos: [] })
     expect((await call('/todos/1' + named, { method: 'DELETE' })).status).toBe(204)
     expect((await call('/todos/1' + named, { method: 'DELETE' })).status).toBe(404)
   })

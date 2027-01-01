@@ -179,6 +179,7 @@ declare module 'cloudflare:workers' {
 
 declare module 'cloudflare:test' {
   import type { DurableObjectState, DurableObjectStub, TestEnv } from 'cloudflare:workers'
+  export function reset(): Promise<void>
   export interface WorkflowInstanceModifier {
     disableRetryDelays(): Promise<void>
     mockStepError(step: { name: string }, error: Error, times: number): Promise<void>
