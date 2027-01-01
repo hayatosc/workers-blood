@@ -852,6 +852,79 @@ describe('outbound WebSocket clients', () => {
   })
 })
 
+describe('stream read timeouts', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it.each(['stream.read', 'stream.readInto'])(
+    'expires %s even when the source ignores cancellation',
+    async (op) => {
+      const streams = new Streams()
+      const cancel = vi.fn<() => Promise<void>>(() => new Promise<void>(() => {}))
+      const input = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(empty)
+        },
+        cancel,
+      })
+      const { id } = streams.add(input)
+      const reading = streams.run(op, id, 1, 10)
+      await vi.advanceTimersByTimeAsync(9)
+      expect(cancel).not.toHaveBeenCalled()
+      expect(vi.getTimerCount()).toBe(1)
+      await Promise.all([
+        expect(reading).rejects.toMatchObject({ name: 'TimeoutError' }),
+        vi.advanceTimersByTimeAsync(1),
+      ])
+      expect(cancel).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ name: 'TimeoutError' }),
+      )
+      expect(vi.getTimerCount()).toBe(0)
+      expect(input.locked).toBe(false)
+      expect(() => streams.take(id)).toThrow('Unknown stream')
+    },
+  )
+
+  it('clears timers for data, saved bytes, EOF and failed reads', async () => {
+    const streams = new Streams()
+    const cancel = vi.fn<() => void>()
+    const { id } = streams.add(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(Uint8Array.of(1, 2))
+          controller.close()
+        },
+        cancel,
+      }),
+    )
+    await Promise.all(
+      [null, -1, 0.5, '1', 0x80000000].map((timeout) =>
+        expect(streams.run('stream.readInto', id, 1, timeout)).rejects.toThrow('timeout'),
+      ),
+    )
+    expect(await streams.run('stream.readInto', id, 1, 2)).toEqual(Uint8Array.of(1))
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(30)
+    expect(await streams.run('stream.read', id, undefined, 2)).toEqual(Uint8Array.of(2))
+    expect(await streams.run('stream.read', id, undefined, 2)).toHaveLength(0)
+    expect(vi.getTimerCount()).toBe(0)
+    expect(cancel).not.toHaveBeenCalled()
+    const bad = streams.add(
+      new ReadableStream<Uint8Array>({
+        pull(controller) {
+          controller.error(new Error('broken'))
+        },
+      }),
+    )
+    await expect(streams.run('stream.read', bad.id, undefined, 2)).rejects.toThrow('broken')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+})
+
 describe('invocation resources', () => {
   it('reads into successive buffers without pulling past the unread part of a chunk', async () => {
     const streams = new Streams()

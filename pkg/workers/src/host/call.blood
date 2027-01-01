@@ -200,18 +200,29 @@ pub fn write_body_chunk(chunk: Vec<u8>) needs { Host } fails { CallError } {
     call_empty("body.write", "{}", chunk.view_of())?
 }
 
-pub fn BodyStream.read(stream: BodyStream) -> Vec<u8> needs { Host } fails { CallError } {
-    call("stream.read", std.json.encode(stream), [])?
+@derive(std.Json, Copy)
+struct StreamReadArgs {
+    id: u32
+    timeout_ms: FetchTimeout
+}
+
+fn stream_read_args(stream: BodyStream, timeout_ms: FetchTimeout) -> str {
+    if timeout_ms == 0u32 { return std.json.encode(stream) }
+    std.json.encode(StreamReadArgs { id: stream.id, timeout_ms })
+}
+
+pub fn BodyStream.read(stream: BodyStream, timeout_ms: FetchTimeout = 0u32) -> Vec<u8> needs { Host } fails { CallError } {
+    call("stream.read", stream_read_args(stream, timeout_ms), [])?
 }
 
 fn read_stream_into(args: str, mut out: [u8]) -> i32 needs { Host } {
     Host.call("stream.readInto", args, [], mut out)
 }
 
-pub fn BodyStream.read_into(stream: BodyStream, mut out: [u8]) -> u64 needs { Host } fails { CallError }
+pub fn BodyStream.read_into(stream: BodyStream, mut out: [u8], timeout_ms: FetchTimeout = 0u32) -> u64 needs { Host } fails { CallError }
     ensures { n => n <= out.len } {
     if out.len == 0u64 { return 0u64 }
-    let rc = read_stream_into(std.json.encode(stream), mut out)
+    let rc = read_stream_into(stream_read_args(stream, timeout_ms), mut out)
     inline_size(rc, out.len)?
 }
 

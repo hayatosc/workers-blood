@@ -415,6 +415,13 @@ async function cancelUnused(stream) {
       return;
     });
 }
+function timeoutMs(value, operation) {
+  if (value === undefined)
+    return;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 2147483647)
+    throw new TypeError(`Invalid ${operation} timeout`);
+  return value;
+}
 function readerStream(reader, teeBranch = false, prefix) {
   let cancelled = false;
   let pending = prefix;
@@ -531,22 +538,34 @@ class Streams {
       return new ReadableStream({ start: (c) => c.close() });
     return source.reader ? readerStream(source.reader, false, source.pending) : source.stream;
   }
-  async read(id, source, capacity) {
+  async read(id, source, capacity, timeout) {
     if (source.ended)
       return new Uint8Array;
     if (source.reading)
       throw new Error("Stream read in progress");
     const reader = source.reader ??= source.stream.getReader();
     source.reading = true;
+    let timer;
+    let expired;
     try {
       let bytes = source.pending;
       if (!bytes) {
+        if (timeout) {
+          timer = setTimeout(() => {
+            expired = new DOMException("Stream read timed out", "TimeoutError");
+            reader.cancel(expired).catch(() => {
+              return;
+            });
+          }, timeout);
+        }
         for await (const chunk of readerChunks(reader)) {
           if (chunk.byteLength) {
             bytes = chunk;
             break;
           }
         }
+        if (expired)
+          throw expired;
       }
       if (!bytes) {
         reader.releaseLock();
@@ -559,12 +578,14 @@ class Streams {
     } catch (error) {
       this.sources.delete(id);
       reader.releaseLock();
-      throw error;
+      throw expired ?? error;
     } finally {
+      if (timer !== undefined)
+        clearTimeout(timer);
       source.reading = false;
     }
   }
-  async run(op, id, option) {
+  async run(op, id, option, timeout) {
     if (typeof id !== "number")
       throw new TypeError("Invalid stream id");
     const source = this.get(id);
@@ -598,11 +619,11 @@ class Streams {
         await source.stream.cancel();
         return new Uint8Array;
       case "stream.read":
-        return this.read(id, source, Infinity);
+        return this.read(id, source, Infinity, timeoutMs(timeout, "stream read"));
       case "stream.readInto":
         if (typeof option !== "number" || !Number.isSafeInteger(option) || option <= 0)
           throw new TypeError("Invalid read capacity");
-        return this.read(id, source, option);
+        return this.read(id, source, option, timeoutMs(timeout, "stream read"));
       default:
         throw new Error("Unknown stream operation");
     }
@@ -2405,9 +2426,8 @@ function requestSignal(ctx) {
   return ctx.request.signal;
 }
 function fetchCancellation(ctx, args) {
-  const { timeout_ms: timeout, cancel_on_disconnect: cancel } = args;
-  if (timeout !== undefined && (typeof timeout !== "number" || !Number.isInteger(timeout) || timeout < 0 || timeout > 2147483647))
-    throw new TypeError("Invalid fetch timeout");
+  const timeout = timeoutMs(args.timeout_ms, "fetch");
+  const cancel = args.cancel_on_disconnect;
   if (cancel !== undefined && typeof cancel !== "boolean")
     throw new TypeError("Invalid disconnect option");
   const client = cancel ? requestSignal(ctx) : undefined;
@@ -5934,7 +5954,7 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
           throw new Error("Missing WebSocket connection");
         return invocation.websocket.run(op, args, body);
       case "stream":
-        return invocation.streams.run(op, args.id, op === "stream.readInto" ? capacity : args.format);
+        return invocation.streams.run(op, args.id, op === "stream.readInto" ? capacity : args.format, args.timeout_ms);
       case "pages": {
         if (!invocation.request || !isPagesContext(ctx))
           throw new MissingBinding("Missing Pages context");

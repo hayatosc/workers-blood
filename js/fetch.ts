@@ -8,6 +8,7 @@ import {
   isRecord,
   json,
   MissingBinding,
+  timeoutMs,
   type Invocation,
 } from './invocation.ts'
 
@@ -319,15 +320,8 @@ function requestSignal(ctx: Invocation) {
 }
 
 export function fetchCancellation(ctx: Invocation, args: Record<string, unknown>) {
-  const { timeout_ms: timeout, cancel_on_disconnect: cancel } = args
-  if (
-    timeout !== undefined &&
-    (typeof timeout !== 'number' ||
-      !Number.isInteger(timeout) ||
-      timeout < 0 ||
-      timeout > 0x7fffffff)
-  )
-    throw new TypeError('Invalid fetch timeout')
+  const timeout = timeoutMs(args.timeout_ms, 'fetch')
+  const cancel = args.cancel_on_disconnect
   if (cancel !== undefined && typeof cancel !== 'boolean')
     throw new TypeError('Invalid disconnect option')
   const client = cancel ? requestSignal(ctx) : undefined

@@ -111,6 +111,13 @@ export async function cancelUnused(stream: ReadableStream<Uint8Array> | null | u
   if (stream && !stream.locked) await stream.cancel().catch(() => undefined)
 }
 
+export function timeoutMs(value: unknown, operation: string): number | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 0x7fffffff)
+    throw new TypeError(`Invalid ${operation} timeout`)
+  return value
+}
+
 interface Source {
   stream: ReadableStream<Uint8Array>
   signal?: AbortSignal
@@ -233,20 +240,34 @@ export class Streams {
     return source.reader ? readerStream(source.reader, false, source.pending) : source.stream
   }
 
-  private async read(id: number, source: Source, capacity: number): Promise<Uint8Array> {
+  private async read(
+    id: number,
+    source: Source,
+    capacity: number,
+    timeout?: number,
+  ): Promise<Uint8Array> {
     if (source.ended) return new Uint8Array()
     if (source.reading) throw new Error('Stream read in progress')
     const reader = (source.reader ??= source.stream.getReader())
     source.reading = true
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let expired: DOMException | undefined
     try {
       let bytes = source.pending
       if (!bytes) {
+        if (timeout) {
+          timer = setTimeout(() => {
+            expired = new DOMException('Stream read timed out', 'TimeoutError')
+            void reader.cancel(expired).catch(() => undefined)
+          }, timeout)
+        }
         for await (const chunk of readerChunks(reader)) {
           if (chunk.byteLength) {
             bytes = chunk
             break
           }
         }
+        if (expired) throw expired
       }
       if (!bytes) {
         reader.releaseLock()
@@ -259,13 +280,14 @@ export class Streams {
     } catch (error) {
       this.sources.delete(id)
       reader.releaseLock()
-      throw error
+      throw expired ?? error
     } finally {
+      if (timer !== undefined) clearTimeout(timer)
       source.reading = false
     }
   }
 
-  async run(op: string, id: unknown, option?: unknown): Promise<Uint8Array> {
+  async run(op: string, id: unknown, option?: unknown, timeout?: unknown): Promise<Uint8Array> {
     if (typeof id !== 'number') throw new TypeError('Invalid stream id')
     const source = this.get(id)
     switch (op) {
@@ -301,11 +323,11 @@ export class Streams {
         await source.stream.cancel()
         return new Uint8Array()
       case 'stream.read':
-        return this.read(id, source, Infinity)
+        return this.read(id, source, Infinity, timeoutMs(timeout, 'stream read'))
       case 'stream.readInto':
         if (typeof option !== 'number' || !Number.isSafeInteger(option) || option <= 0)
           throw new TypeError('Invalid read capacity')
-        return this.read(id, source, option)
+        return this.read(id, source, option, timeoutMs(timeout, 'stream read'))
       default:
         throw new Error('Unknown stream operation')
     }

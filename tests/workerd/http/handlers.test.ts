@@ -574,6 +574,11 @@ describe('HTMLRewriter streams on workerd', () => {
   })
 })
 
+declare const IdentityTransformStream: new () => TransformStream<
+  ArrayBuffer | ArrayBufferView,
+  Uint8Array
+>
+
 describe('bounded reads into Wasm', () => {
   it.each([1, 2, 3, 4, 5, 131076])(
     'returns the unread payload after a split at %i',
@@ -596,10 +601,39 @@ describe('bounded reads into Wasm', () => {
     },
   )
 
+  it('cancels a stalled request before the prefix is complete', async () => {
+    const cancel = vi.fn<() => void>()
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('DA'))
+      },
+      cancel,
+    })
+    const response = await worker.fetch(
+      new Request('https://app/framed-payload', { method: 'POST', body }),
+      {},
+    )
+    expect(response.status).toBe(408)
+    expect(await response.text()).toBe('prefix timed out')
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(body.locked).toBe(false)
+  })
+
   it('reports EOF before the buffer is full', async () => {
     const response = await call('/framed-payload', { method: 'POST', body: 'DAT' })
     expect(response.status).toBe(400)
     expect(await response.text()).toBe('truncated prefix')
+  })
+
+  it('reports a timeout on a stalled native workerd byte stream', async () => {
+    const streams = new Streams()
+    const { readable } = new IdentityTransformStream()
+    const { id } = streams.add(readable)
+    await expect(streams.run('stream.read', id, undefined, 20)).rejects.toMatchObject({
+      name: 'TimeoutError',
+    })
+    expect(readable.locked).toBe(false)
+    expect(() => streams.take(id)).toThrow('Unknown stream')
   })
 })
 

@@ -585,7 +585,10 @@ fn stream(req: workers.Request) -> workers.host.StreamingResponse needs { worker
         let prefix: [u8; 4] = [0u8; 4]
         let filled = 0u64
         while filled < 4u64 {
-            let n = body.read_into(mut prefix[filled..4u64])?
+            let n = body.read_into(mut prefix[filled..4u64], workers.host.FetchTimeout(100u32)) catch {
+                workers.host.CallError.Timeout => return buffered(workers.Response.text(408u16, "prefix timed out")),
+                e => fail e,
+            }
             if n == 0u64 { return buffered(workers.Response.bad_request("truncated prefix")) }
             filled += n
         }

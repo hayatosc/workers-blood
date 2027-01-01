@@ -404,6 +404,7 @@ function createImports(
           op,
           args.id,
           op === 'stream.readInto' ? capacity : args.format,
+          args.timeout_ms,
         )
       case 'pages': {
         if (!invocation.request || !isPagesContext(ctx))
