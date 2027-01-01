@@ -56,6 +56,33 @@ describe('Stream library', () => {
     expect(dispose).toHaveBeenCalledTimes(2)
   })
 
+  it('sends clip ranges in whole seconds and keeps structured errors from the binding', async () => {
+    const error = { name: 'BadRequestError', code: 10001, statusCode: 400, message: 'too long' }
+    const clip = vi.fn<(id: string, range: unknown) => Promise<unknown>>().mockRejectedValue(error)
+    const ctx = new Invocation({ STREAM: { clip } })
+    const args = { binding: 'STREAM', id: 'source' }
+    const invalid = [
+      [1, 1],
+      [4, 1],
+      [-1, 1],
+      [0, 1.5],
+      [0, Infinity],
+      [0, 2 ** 32],
+    ]
+    await Promise.all(
+      invalid.map(([startTimeSeconds, endTimeSeconds]) =>
+        expect(
+          runVideoCall('video.clip', { ...args, startTimeSeconds, endTimeSeconds }, ctx),
+        ).rejects.toThrow('Invalid Stream clip'),
+      ),
+    )
+    expect(clip).not.toHaveBeenCalled()
+    const range = { startTimeSeconds: 0, endTimeSeconds: 45 }
+    const reply = await runVideoCall('video.clip', { ...args, ...range }, ctx)
+    expect(clip).toHaveBeenCalledExactlyOnceWith('source', range)
+    expect(decodePlainJson(reply)).toEqual({ result: null, error })
+  })
+
   it.each(['generate', 'delete'])('validates the download type before %s', async (action) => {
     const video = vi.fn<() => unknown>()
     const ctx = new Invocation({ STREAM: { video } })

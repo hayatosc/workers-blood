@@ -528,6 +528,30 @@ pub fn StreamVideoRef.details(video: StreamVideoRef) -> StreamVideo needs { Host
     item
 }
 
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct StreamClipArgs {
+    binding: str
+    id: str
+    start_time_seconds: u32
+    end_time_seconds: u32
+}
+
+fn clip_args(video: StreamVideoRef, start_time_seconds: u32, end_time_seconds: u32) -> StreamClipArgs fails { CallError }
+    ensures { args => args.start_time_seconds == start_time_seconds && args.end_time_seconds == end_time_seconds && args.start_time_seconds < args.end_time_seconds } {
+    if start_time_seconds >= end_time_seconds { fail .Failed }
+    StreamClipArgs { binding: video.binding.clone(), id: video.id.clone(), start_time_seconds, end_time_seconds }
+}
+
+pub fn StreamVideoRef.clip(video: StreamVideoRef, start_time_seconds: u32, end_time_seconds: u32) -> StreamVideo needs { Host } fails { CallError, StreamError } {
+    let args = clip_args(video, start_time_seconds, end_time_seconds)?
+    let reply = call_json<StreamReply<StreamVideo>>("video.clip", std.json.encode(args), [])?
+    let clip = stream_result(move reply)?
+    let .Some(source) = clip.clipped_from_id else { fail .BadWire }
+    if source != video.id || clip.id == video.id || is_js_blank(clip.id) { fail .BadWire }
+    clip
+}
+
 pub fn Stream.videos(library: Stream, move query: StreamVideoQuery = StreamVideoQuery {}) -> Vec<StreamVideo> needs { Host } fails { CallError, StreamError } {
     if !valid_video_query(query) { fail .Failed }
     let limit = query.limit

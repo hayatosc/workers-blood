@@ -406,8 +406,21 @@ export async function runVideoCall(op: string, args: Record<string, unknown>, ct
         return json({ result, error: null })
       })
     }
-    if (!hasMethod(library, 'video') || typeof args.id !== 'string' || !args.id.trim())
+    if (typeof args.id !== 'string' || !args.id.trim())
       throw new TypeError('Invalid Stream video request')
+    if (op === 'video.clip') {
+      const { startTimeSeconds, endTimeSeconds } = args
+      if (
+        !hasMethod(library, 'clip') ||
+        !(startTimeSeconds === 0 || positiveU32(startTimeSeconds)) ||
+        !positiveU32(endTimeSeconds) ||
+        startTimeSeconds >= endTimeSeconds
+      )
+        throw new TypeError('Invalid Stream clip')
+      const result = await library.clip(args.id, { startTimeSeconds, endTimeSeconds })
+      return json({ result, error: null })
+    }
+    if (!hasMethod(library, 'video')) throw new TypeError('Invalid Stream video request')
     if (
       op === 'video.downloads' ||
       op === 'video.download.generate' ||

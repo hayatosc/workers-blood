@@ -306,6 +306,11 @@ fn stream_library(req: workers.Request) -> workers.host.StreamingResponse needs 
     let library = workers.host.Stream { binding: "STREAM" }
     if req.query_param("id") is .Some(id) {
         let video = library.video(id)?
+        if req.method == .Post && req.query_param("start") is .Some(value) {
+            let start = std.num.parse_u32(value) catch { _ => fail .Failed }
+            let end = std.num.parse_u32(req.query_param("end") ?? "") catch { _ => fail .Failed }
+            return buffered(workers.Response.json(201u16, video.clip(start, end)?))
+        }
         if req.query_param("caption") is .Some(language) {
             if req.method == .Put {
                 let .Some(input) = workers.host.request_body()? else { fail .Failed }

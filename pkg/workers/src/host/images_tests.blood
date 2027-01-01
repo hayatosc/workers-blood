@@ -1,5 +1,53 @@
 namespace workers.host
 
+fn draw_clip(mut t: std.Tape) -> (u32, u32) {
+    let start = t.draw<u32>()
+    match t.pick(5u64) {
+        0u64 => (start, start),
+        1u64 => (0u32, start),
+        2u64 => (start, std.u32.MAX),
+        _ => (start, t.draw<u32>()),
+    }
+}
+
+fn observed_clip(range: (u32, u32)) -> Option<str> {
+    let (start, end) = range
+    let video = Stream { binding: "LIBRARY" }.video("one") ?? return .None
+    let args = clip_args(video, start, end) ?? return .None
+    .Some(std.json.encode(args))
+}
+
+fn expected_clip(range: (u32, u32)) -> Option<str> {
+    let (start, end) = range
+    if end <= start { return .None }
+    .Some("{\"binding\":\"LIBRARY\",\"id\":\"one\",\"startTimeSeconds\":$start,\"endTimeSeconds\":$end}")
+}
+
+test "Stream clips keep exact whole seconds and require a nonempty interval" (seed: u64) {
+    verify.compare<(u32, u32), Option<str>>(
+        .{ name: "clip_interval", seed, trials: 128 }, draw_clip, observed_clip, expected_clip,
+    )
+}
+
+test "Stream clips detect reversed endpoints and accepting empty ranges" {
+    for name in ["reverse", "empty"] {
+        let verdict = verify.check_compare<(u32, u32), Option<str>>(
+            .{ name: name.clone(), seed: 513, trials: 64 },
+            draw_clip, { range =>
+                let (start, end) = range
+                if name == "reverse" { return observed_clip((end, start)) }
+                if start == end {
+                    return .Some(std.json.encode(StreamClipArgs {
+                        binding: "LIBRARY", id: "one", start_time_seconds: start, end_time_seconds: end,
+                    }))
+                }
+                observed_clip(range)
+            }, expected_clip,
+        )
+        verify.breaks(name, verdict, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
 test "Stream caption queries preserve language tags and optional track fields" {
     let video = Stream { binding: "CLIPS" }.video("one")?
     assert caption_args(video, .None)? == r#"{"binding":"CLIPS","id":"one"}"#

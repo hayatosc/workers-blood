@@ -12,7 +12,7 @@ import { createPagesFunction } from '../../../js/worker.ts'
 import { PIPELINE_MAX_BYTES } from '../../../js/analytics.ts'
 import { upgradeWebSocket } from '../../../js/websocket.ts'
 import { htmlAttribute, rewriteHtml } from '../../../js/html.ts'
-import { Invocation, json, Streams } from '../../../js/invocation.ts'
+import { Invocation, isRecord, json, Streams } from '../../../js/invocation.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 afterEach(reset)
@@ -437,6 +437,25 @@ describe('Stream video library on workerd', () => {
     const time = encodeURIComponent(video.created)
     expect(await (await call(`/videos?after=${time}`)).json()).toEqual([item])
     expect(await (await call(`/videos?before=${time}`)).json()).toEqual([])
+  })
+
+  it('creates a new clip with a duration and source reference while keeping the source', async () => {
+    const { id } = await env.STREAM.upload(new Blob(['lecture']).stream(), {
+      meta: { title: '講義' },
+    })
+    const source = `/videos?id=${id}`
+    const response = await call(`${source}&start=7&end=23`, { method: 'POST' })
+    expect(response.status).toBe(201)
+    const clip: unknown = await response.json()
+    expect(clip).toMatchObject({ clippedFromId: id, duration: 16 })
+    if (!isRecord(clip) || typeof clip.id !== 'string') throw new TypeError('Missing clip id')
+    expect(clip.id).not.toBe(id)
+    expect(await (await call(`/videos?id=${clip.id}`)).json()).toEqual(clip)
+    expect(await (await call(source)).json()).toMatchObject({
+      id,
+      clippedFromId: null,
+      meta: { title: '講義' },
+    })
   })
 
   it('uploads, filters, reads and deletes a WebVTT track through Blood', async () => {
