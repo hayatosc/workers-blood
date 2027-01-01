@@ -407,6 +407,7 @@ describe('R2Bucket host calls', () => {
         ) => Promise<typeof object | null>
       >(),
       list: vi.fn<(options: unknown) => Promise<unknown>>(),
+      createMultipartUpload: vi.fn<(key: string, options: unknown) => Promise<unknown>>(),
       delete: vi.fn<(key: string) => Promise<void>>(),
     }
     const ctx = new Invocation({ BUCKET: bucket })
@@ -414,6 +415,51 @@ describe('R2Bucket host calls', () => {
       runR2Call(op, { binding: 'BUCKET', key: object.key, options }, body, ctx)
     return { bucket, ctx, call }
   }
+
+  it('creates multipart uploads with the requested HTTP metadata, custom metadata and storage class', async () => {
+    const { bucket, call } = fixture()
+    bucket.createMultipartUpload.mockResolvedValue({ uploadId: 'upload/茶' })
+    const options = {
+      http_metadata: metadata.http_metadata,
+      custom_metadata: customMetadata,
+      storage_class: 'InfrequentAccess',
+    }
+    expect(await call('r2.createMultipart', options)).toEqual(json('upload/茶'))
+    expect(bucket.createMultipartUpload).toHaveBeenCalledExactlyOnceWith(object.key, {
+      httpMetadata,
+      customMetadata,
+      storageClass: 'InfrequentAccess',
+    })
+    await call('r2.createMultipart', { http_metadata: {} })
+    expect(bucket.createMultipartUpload).toHaveBeenLastCalledWith(object.key, {
+      customMetadata: {},
+    })
+  })
+
+  it.each([
+    { md5: '5d41402abc4b2a76b9719d911017c592' },
+    { checksum: { algorithm: 'sha256', hex: '00'.repeat(32) } },
+    { storage_class: 'archive' },
+    { custom_metadata: { version: 2 } },
+    { http_metadata: { cache_expiry_ms: 'tomorrow' } },
+  ])('rejects invalid multipart options %j before starting an upload', async (extra) => {
+    const { bucket, call } = fixture()
+    await expect(call('r2.createMultipart', { http_metadata: {}, ...extra })).rejects.toThrow(
+      TypeError,
+    )
+    expect(bucket.createMultipartUpload).not.toHaveBeenCalled()
+  })
+
+  it.each([null, {}, { uploadId: '' }, { uploadId: 4 }])(
+    'rejects an unusable multipart reply %j',
+    async (reply) => {
+      const { bucket, call } = fixture()
+      bucket.createMultipartUpload.mockResolvedValueOnce(reply)
+      await expect(call('r2.createMultipart', { http_metadata: {} })).rejects.toThrow(
+        'Invalid R2 upload ID',
+      )
+    },
+  )
 
   it('opens a binding, round-trips metadata and forwards raw put bytes with MD5', async () => {
     const { bucket, call } = fixture()

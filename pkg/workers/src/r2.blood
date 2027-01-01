@@ -124,6 +124,15 @@ pub fn validate_multipart_parts(parts: [R2UploadedPart]) fails { R2Error } {
 
 pub fn r2_begin_multipart(binding: str, key: R2Key, content_type: Option<str>) -> R2Multipart needs { R2 } fails { R2Error } {
     let upload_id = R2.create_multipart(binding, key, content_type)?
+    multipart_handle(binding, key, move upload_id)?
+}
+
+pub fn r2_resume_multipart(binding: str, key: R2Key, upload_id: str) -> R2Multipart fails { R2Error } {
+    multipart_handle(binding, key, upload_id.clone())?
+}
+
+fn multipart_handle(binding: str, key: R2Key, move upload_id: str) -> R2Multipart fails { R2Error } {
+    if upload_id.is_empty() { fail .PreconditionFailed { reason: "missing R2 upload id" } }
     R2Multipart { binding: binding.clone(), key: key.clone(), upload_id, _sealed: 0u8 }
 }
 

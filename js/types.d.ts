@@ -147,6 +147,8 @@ declare module 'cloudflare:workers' {
     send(body: unknown, opts?: { contentType?: string; delaySeconds?: number }): Promise<void>
   }
   export interface R2TestObject {
+    readonly httpMetadata?: { contentType?: string; cacheControl?: string }
+    readonly customMetadata?: Record<string, string>
     text(): Promise<string>
   }
   export interface R2Test {

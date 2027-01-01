@@ -662,9 +662,11 @@ function returnedRange(value: unknown, size: number) {
   return { offset: value.offset, length: value.length }
 }
 
-function putOptions(options: unknown) {
+function writeOptions(options: unknown, mode: 'put' | 'multipart') {
   if (!isRecord(options) || !isRecord(options.http_metadata))
-    throw new TypeError('Invalid R2 put options')
+    throw new TypeError('Invalid R2 write options')
+  if (mode === 'multipart' && ('md5' in options || 'checksum' in options))
+    throw new TypeError('Invalid R2 multipart checksum')
   const http = options.http_metadata
   const fields = {
     contentType: optionalString(http.content_type),
@@ -686,7 +688,7 @@ function putOptions(options: unknown) {
     ...(Object.keys(httpMetadata).length && { httpMetadata }),
     ...(storageClass && { storageClass }),
     customMetadata: customMetadata(options.custom_metadata),
-    ...checksumOption(options),
+    ...(mode === 'put' && checksumOption(options)),
   }
 }
 
@@ -747,7 +749,7 @@ async function putObject(
     const bucket = binding(ctx.env, args.binding)
     if (!isRecord(bucket) || !isBucketMethod(bucket.put)) throw new TypeError('Invalid R2 bucket')
     const key = objectKey(args.key)
-    const options = putOptions(args.options)
+    const options = writeOptions(args.options, 'put')
     const onlyIf = guarded ? conditional(args.only_if) : undefined
     const head = await bucket.put(key, value, onlyIf ? { ...options, onlyIf } : options)
     if (onlyIf && head === null) return json(null)
@@ -814,6 +816,16 @@ export async function runR2Call(
   }
   const key = objectKey(args.key)
   switch (op) {
+    case 'r2.createMultipart': {
+      if (!isBucketMethod(bucket.createMultipartUpload)) throw new TypeError('Invalid R2 bucket')
+      const upload = await bucket.createMultipartUpload(
+        key,
+        writeOptions(args.options, 'multipart'),
+      )
+      if (!isRecord(upload) || typeof upload.uploadId !== 'string' || !upload.uploadId)
+        throw new TypeError('Invalid R2 upload ID')
+      return json(upload.uploadId)
+    }
     case 'r2.head': {
       if (!isBucketMethod(bucket.head)) throw new TypeError('Invalid R2 bucket')
       const head = await bucket.head(key)

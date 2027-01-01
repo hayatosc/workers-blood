@@ -19,7 +19,10 @@ it('combines a streamed R2 object and a buffered final part in one upload', asyn
     String(source.length + new TextEncoder().encode(suffix).length),
   )
   expect(response.status).toBe(200)
-  expect(await (await env.BUCKET.get('combined'))?.text()).toBe(source + suffix)
+  const object = await env.BUCKET.get('combined')
+  expect(await object?.text()).toBe(source + suffix)
+  expect(object?.httpMetadata).toMatchObject({ contentType: 'text/plain', cacheControl: 'private' })
+  expect(object?.customMetadata).toEqual({ source: 'prefix' })
 })
 
 it('aborts a failed streamed upload once and preserves the original error', async () => {
@@ -30,6 +33,9 @@ it('aborts a failed streamed upload once and preserves the original error', asyn
   const abort = vi
     .fn<R2MultipartUploadLike['abort']>()
     .mockRejectedValue(new Error('cleanup failed'))
+  const createMultipartUpload = vi
+    .fn<(key: string, options: unknown) => Promise<{ uploadId: string }>>()
+    .mockResolvedValue({ uploadId: 'interrupted' })
   const resumeMultipartUpload = vi.fn<
     (key: string, id: string) => Pick<R2MultipartUploadLike, 'uploadPart' | 'abort'>
   >(() => ({ uploadPart, abort }))
@@ -43,13 +49,18 @@ it('aborts a failed streamed upload once and preserves the original error', asyn
       BUCKET: {
         head: (key: string) => env.BUCKET.head(key),
         get: () => env.BUCKET.get('prefix'),
-        createMultipartUpload: () => Promise.resolve({ uploadId: 'interrupted' }),
+        createMultipartUpload,
         resumeMultipartUpload,
       },
     },
   )
   expect(await response.text()).toContain('UploadNotFound')
   expect(response.status).toBe(500)
+  expect(createMultipartUpload).toHaveBeenCalledExactlyOnceWith('combined', {
+    httpMetadata: { contentType: 'text/plain', cacheControl: 'private' },
+    customMetadata: { source: 'prefix' },
+    storageClass: 'Standard',
+  })
   expect(uploadPart).toHaveBeenCalledExactlyOnceWith(1, expect.any(ReadableStream))
   expect(abort).toHaveBeenCalledOnce()
   expect(resumeMultipartUpload.mock.calls).toEqual([

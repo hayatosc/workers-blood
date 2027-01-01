@@ -77,6 +77,22 @@ test "R2 storage classes use the Workers spelling and omit unspecified bucket de
     }
 }
 
+test "R2 multipart metadata agrees with a single PUT without checksums" (seed: u64) {
+    verify.property(seed: seed ^ 928u64, trials: 128) { mut t =>
+        let source = draw_r2_metadata(mut t)
+        let options = R2MultipartOptions {
+            http_metadata: source.http_metadata.clone(),
+            custom_metadata: source.custom_metadata.clone(),
+            storage_class: source.storage_class,
+        }
+        let encoded = std.json.encode(options)
+        let .Ok(put) = (try std.json.decode<R2BucketPutOptions>(encoded)) else { return false }
+        put.http_metadata == source.http_metadata && put.custom_metadata == source.custom_metadata
+            && put.storage_class == source.storage_class && put.md5.is_none() && put.checksum.is_none()
+            && (try std.json.decode<R2MultipartOptions>(encoded)) == .Ok(options)
+    }
+}
+
 test "R2Bucket.put encodes HTTP and custom metadata with the digest" {
     let options = R2BucketPutOptions {
         http_metadata: R2HttpMetadata { content_type: .Some("text/plain"), cache_expiry_ms: .Some(1700000000123i64) },

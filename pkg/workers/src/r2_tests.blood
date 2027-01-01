@@ -178,6 +178,27 @@ test "multipart identity keeps binding, key and opaque upload ID distinct" {
     assert store.active_uploads() == 0
 }
 
+test "R2 resumes a prior request's upload without creating another one" {
+    provide { R2.Memory } {
+        let key = R2Key.parse("document")?
+        let id = R2.create_multipart("B", key, .Some("text/plain"))?
+        let part = R2.upload_part("B", key, id, 1u16, std.bytes.of_str("hello"))?
+        let upload = r2_resume_multipart("B", key, id)?
+        let head = R2Multipart.complete(move upload, [part])?
+        assert head.size == 5 && head.content_type == .Some("text/plain")
+        let expired = r2_resume_multipart("B", key, id)?
+        assert (try R2Multipart.abort(move expired)) == .Err(.UploadNotFound { upload_id: id })
+        let pending = R2.create_multipart("B", key, .None)?
+        let resumed = r2_resume_multipart("B", key, pending)?
+        R2Multipart.abort(move resumed)?
+        assert R2.head("B", key)? == .Some(head)
+        match (try r2_resume_multipart("B", key, "")) {
+            .Ok(upload) => { R2Multipart.abort(move upload)?; assert false }
+            .Err(err) => assert err is .PreconditionFailed { .. },
+        }
+    }
+}
+
 test "R2 completion uses the selected parts and allows a small last part after replacement" {
     let store = MemR2Store.new()
     let key = R2Key.parse("replace")?

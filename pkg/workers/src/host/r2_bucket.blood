@@ -63,6 +63,14 @@ pub enum R2StorageClass {
 }
 
 @derive(std.Json, Eq)
+pub struct R2MultipartOptions {
+    pub http_metadata: R2HttpMetadata = R2HttpMetadata {}
+    pub custom_metadata: Map<str, str> = Map.new<str, str>()
+    @std.Json(omit_empty)
+    pub storage_class: Option<R2StorageClass> = .None
+}
+
+@derive(std.Json, Eq)
 pub struct R2BucketPutOptions {
     pub http_metadata: R2HttpMetadata = R2HttpMetadata {}
     pub custom_metadata: Map<str, str> = Map.new<str, str>()
@@ -173,6 +181,13 @@ struct R2KeyArgs {
 }
 
 @derive(std.Json)
+struct R2MultipartArgs {
+    binding: str
+    key: str
+    options: R2MultipartOptions
+}
+
+@derive(std.Json)
 struct R2PutArgs {
     binding: str
     key: str
@@ -215,6 +230,19 @@ fn R2Bucket.put_args(bucket: R2Bucket, key: workers.R2Key, options: R2BucketPutO
     if !options.valid_checksum() { fail .Failed }
     if only_if is .Some(condition) && !condition.valid() { fail .Failed }
     R2PutArgs { binding: bucket.binding.clone(), key: key.as_str(), options: options.clone(), only_if }
+}
+
+pub fn R2Bucket.create_multipart(bucket: R2Bucket, key: workers.R2Key, options: R2MultipartOptions = R2MultipartOptions {}) -> str needs { Host } fails { CallError }
+    ensures { id => !id.is_empty() } {
+    let args = R2MultipartArgs { binding: bucket.binding.clone(), key: key.as_str(), options: options.clone() }
+    let id = call_json<str>("r2.createMultipart", std.json.encode(args), [])?
+    if id.is_empty() { fail .BadWire }
+    id
+}
+
+pub fn R2Bucket.begin_multipart(bucket: R2Bucket, key: workers.R2Key, options: R2MultipartOptions = R2MultipartOptions {}) -> workers.R2Multipart needs { Host } fails { CallError } {
+    let id = bucket.create_multipart(key, options)?
+    workers.r2_resume_multipart(bucket.binding, key, id) catch { _ => fail .BadWire }
 }
 
 pub fn R2Bucket.put(bucket: R2Bucket, key: workers.R2Key, body: Vec<u8>, options: R2BucketPutOptions = R2BucketPutOptions {}) -> R2Metadata needs { Host } fails { CallError } {
