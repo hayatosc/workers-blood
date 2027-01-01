@@ -1,5 +1,5 @@
 import { decodeRequest, decodeWireText } from './abi.ts'
-import { fetchTarget, fetchTimeout, withFetchTimeout } from './fetch.ts'
+import { fetchCancellation, fetchTarget, withFetchSignal } from './fetch.ts'
 import { cancelUnused, json, MissingBinding, type Invocation } from './invocation.ts'
 import { RpcStub } from './rpc.ts'
 import type { DurableObjectStateLike } from './worker.ts'
@@ -239,7 +239,7 @@ export class WebSocketClients {
     const request = decodeRequest(body, 'strict')
     if (request.method !== 'GET' || request.body) throw new TypeError('Invalid WebSocket request')
     request.headers.set('upgrade', 'websocket')
-    return withFetchTimeout(fetchTimeout(args.timeout_ms), undefined, async (signal) => {
+    return withFetchSignal(fetchCancellation(ctx, args), undefined, async (signal) => {
       const response = await target.fetch(
         new Request(request, { redirect: redirect === 'follow' ? 'follow' : 'manual', signal }),
       )

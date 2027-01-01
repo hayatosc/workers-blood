@@ -27,6 +27,27 @@ const call = (path: string, init?: RequestInit) =>
 const timedFetch = (fetch: (request: Request) => Response | Promise<Response>) =>
   worker.fetch(new Request('https://app/timed'), { SERVICE: { fetch } })
 
+it('propagates the incoming abort through Blood to the subrequest and skips a canceled request', async () => {
+  const client = new AbortController()
+  const request = () => new Request('https://app/disconnect', { signal: client.signal })
+  const pending = Promise.withResolvers<Response>()
+  const started = Promise.withResolvers<AbortSignal>()
+  const fetch = vi.fn<(request: Request) => Promise<Response>>((outbound) => {
+    started.resolve(outbound.signal)
+    return pending.promise
+  })
+  const bindings = { SERVICE: { fetch } }
+  const result = worker.fetch(request(), bindings)
+  const signal = await started.promise
+  expect(signal.aborted).toBe(false)
+  client.abort()
+  expect((await result).status).toBe(499)
+  expect(signal.aborted).toBe(true)
+  pending.resolve(new Response('late'))
+  expect((await worker.fetch(request(), bindings)).status).toBe(499)
+  expect(fetch).toHaveBeenCalledOnce()
+})
+
 it('enforces a Blood fetch timeout while waiting for headers or a buffered response body', async () => {
   const pending = Promise.withResolvers<Response>()
   const stalled = vi.fn<(request: Request) => Promise<Response>>().mockReturnValue(pending.promise)

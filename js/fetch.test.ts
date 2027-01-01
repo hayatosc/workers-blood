@@ -161,6 +161,117 @@ describe('fetch timeouts', () => {
   })
 })
 
+describe('incoming request cancellation', () => {
+  it('observes a disconnect without canceling independent work by default', async () => {
+    const ctx = new Invocation({})
+    const aborted = () => runFetchCall('request.aborted', {}, empty, ctx)
+    await expect(aborted()).rejects.toThrow(MissingBinding)
+    const client = new AbortController()
+    ctx.request = new Request('https://app/', { signal: client.signal })
+    expect(await aborted()).toEqual(json(false))
+    client.abort()
+    expect(await aborted()).toEqual(json(true))
+    const fetch = vi
+      .fn<(request: Request) => Promise<Response>>()
+      .mockResolvedValue(new Response('ok'))
+    const { id: target } = ctx.save({ fetch })
+    const req = await encodeRequest(new Request('https://service/'))
+    const result = await runFetchCall('fetch.send', { target, redirect: 'manual' }, req, ctx)
+    expect(await decodeResponse(result).text()).toBe('ok')
+    expect(fetch.mock.calls[0][0].signal.aborted).toBe(false)
+  })
+
+  it('checks the disconnect option before consuming the upload', async () => {
+    const ctx = new Invocation({})
+    const fetch = vi.fn<() => Promise<Response>>()
+    const { id: target } = ctx.save({ fetch })
+    const source = new ReadableStream<Uint8Array>()
+    const { id: stream } = ctx.streams.add(source)
+    const req = await encodeRequest(new Request('https://service/', { method: 'POST' }))
+    const send = (cancel_on_disconnect: unknown) =>
+      runFetchCall(
+        'fetch.stream',
+        { target, stream, redirect: 'manual', cancel_on_disconnect },
+        req,
+        ctx,
+      )
+    await expect(send('yes')).rejects.toThrow(TypeError)
+    await expect(send(true)).rejects.toThrow(MissingBinding)
+    const failure = new Error('gone')
+    ctx.request = new Request('https://app/', { signal: AbortSignal.abort(failure) })
+    await expect(send(true)).rejects.toBe(failure)
+    expect(ctx.streams.take(stream)).toBe(source)
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it.each(['client', 'upload'])(
+    'honors the first %s failure with both signals and a timer',
+    async (first) => {
+      const ctx = new Invocation({})
+      const client = new AbortController()
+      const producer = new AbortController()
+      ctx.request = new Request('https://app/', { signal: client.signal })
+      const cancel = vi.fn<() => void>()
+      const { id: stream } = ctx.streams.add(
+        new ReadableStream<Uint8Array>({ cancel }),
+        producer.signal,
+      )
+      const pending = Promise.withResolvers<Response>()
+      const fetch = vi
+        .fn<(request: Request) => Promise<Response>>()
+        .mockReturnValue(pending.promise)
+      const { id: target } = ctx.save({ fetch })
+      const req = await encodeRequest(new Request('https://service/', { method: 'POST' }))
+      const result = runFetchCall(
+        'fetch.stream',
+        { target, stream, redirect: 'manual', cancel_on_disconnect: true, timeout_ms: 5000 },
+        req,
+        ctx,
+      )
+      const failure = new Error(first)
+      const [early, late] = first === 'client' ? [client, producer] : [producer, client]
+      early.abort(failure)
+      late.abort()
+      await expect(result).rejects.toBe(failure)
+      expect(fetch.mock.calls[0][0].signal.reason).toBe(failure)
+      expect(cancel).toHaveBeenCalledOnce()
+      pending.resolve(new Response(null))
+    },
+  )
+
+  it('interrupts a buffered read without a timeout', async () => {
+    const ctx = new Invocation({})
+    const client = new AbortController()
+    ctx.request = new Request('https://app/', { signal: client.signal })
+    const reading = Promise.withResolvers<void>()
+    const cancel = vi.fn<() => void>()
+    const response = new Response(
+      new ReadableStream<Uint8Array>(
+        {
+          pull() {
+            reading.resolve()
+          },
+          cancel,
+        },
+        { highWaterMark: 0 },
+      ),
+    )
+    const { id: target } = ctx.save({ fetch: () => response })
+    const req = await encodeRequest(new Request('https://service/'))
+    const result = runFetchCall(
+      'fetch.send',
+      { target, redirect: 'manual', cancel_on_disconnect: true },
+      req,
+      ctx,
+    )
+    await reading.promise
+    client.abort()
+    await expect(result).rejects.toMatchObject({ name: 'AbortError' })
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(response.body?.locked).toBe(false)
+  })
+})
+
 describe('request form data', () => {
   const formType = 'application/x-www-form-urlencoded'
   const submit = (ctx: Invocation, id: number, limit: number) =>
@@ -344,10 +455,28 @@ function websocketClient() {
     return run('open', { target, redirect: 'manual' }, (await encodeRequest(req)).slice())
   }
   const receive = (timeout = 0, id = 1) => run('receive', { id, timeout_ms: timeout })
-  return { clients, peer, fetch, run, open, receive, target }
+  return { clients, peer, fetch, run, open, receive, target, ctx }
 }
 
 describe('outbound WebSocket clients', () => {
+  it('observes a disconnect while opening an outbound WebSocket without a deadline', async () => {
+    const { target, ctx, fetch, run } = websocketClient()
+    const controller = new AbortController()
+    ctx.request = new Request('https://app/', { signal: controller.signal })
+    const pending = Promise.withResolvers<Response>()
+    fetch.mockReturnValueOnce(pending.promise)
+    const req = await encodeRequest(new Request('https://service/ws'))
+    const opening = run(
+      'open',
+      { target, redirect: 'manual', cancel_on_disconnect: true },
+      req.slice(),
+    )
+    controller.abort()
+    await expect(opening).rejects.toMatchObject({ name: 'AbortError' })
+    expect(fetch.mock.calls[0][0].signal.aborted).toBe(true)
+    pending.resolve(new Response(null, { status: 400 }))
+  })
+
   it('aborts a stalled handshake and closes a late upgrade without publishing a handle', async () => {
     vi.useFakeTimers()
     try {

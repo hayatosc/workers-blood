@@ -7,6 +7,7 @@ import {
   encodePlainJson,
   isRecord,
   json,
+  MissingBinding,
   type Invocation,
 } from './invocation.ts'
 
@@ -145,7 +146,13 @@ async function readFormStream(ctx: Invocation, args: Record<string, unknown>) {
   }
 }
 
-export function fetchTimeout(timeout: unknown): number | undefined {
+function requestSignal(ctx: Invocation) {
+  if (!ctx.request?.signal) throw new MissingBinding('Missing incoming request signal')
+  return ctx.request.signal
+}
+
+export function fetchCancellation(ctx: Invocation, args: Record<string, unknown>) {
+  const { timeout_ms: timeout, cancel_on_disconnect: cancel } = args
   if (
     timeout !== undefined &&
     (typeof timeout !== 'number' ||
@@ -154,25 +161,32 @@ export function fetchTimeout(timeout: unknown): number | undefined {
       timeout > 0x7fffffff)
   )
     throw new TypeError('Invalid fetch timeout')
-  return timeout
+  if (cancel !== undefined && typeof cancel !== 'boolean')
+    throw new TypeError('Invalid disconnect option')
+  const client = cancel ? requestSignal(ctx) : undefined
+  client?.throwIfAborted()
+  return { timeout, client }
 }
 
-export async function withFetchTimeout(
-  ms: number | undefined,
+export async function withFetchSignal(
+  { timeout, client }: ReturnType<typeof fetchCancellation>,
   producer: AbortSignal | undefined,
   send: (signal: AbortSignal | undefined) => Promise<Uint8Array>,
 ) {
-  if (!ms) return send(producer)
-  const controller = new AbortController()
-  const signal = producer ? AbortSignal.any([producer, controller.signal]) : controller.signal
+  if (!timeout && !client) return send(producer)
+  const controller = timeout ? new AbortController() : undefined
+  const signals = [client, producer, controller?.signal].filter((s) => s !== undefined)
+  const signal = signals.length === 1 ? signals[0] : AbortSignal.any(signals)
   signal.throwIfAborted()
   const aborted = Promise.withResolvers<never>()
   const stop = () => aborted.reject(signal.reason)
   signal.addEventListener('abort', stop, { once: true })
-  const timer = setTimeout(
-    () => controller.abort(new DOMException('Fetch timed out', 'TimeoutError')),
-    ms,
-  )
+  const timer = controller
+    ? setTimeout(
+        () => controller.abort(new DOMException('Fetch timed out', 'TimeoutError')),
+        timeout,
+      )
+    : undefined
   try {
     return await Promise.race([send(signal), aborted.promise])
   } finally {
@@ -246,6 +260,8 @@ export async function runFetchCall(
     }
     case 'request.formStream':
       return readFormStream(ctx, args)
+    case 'request.aborted':
+      return json(requestSignal(ctx).aborted)
     case 'request.body': {
       const stream = ctx.request?.body
       if (!stream) return json(null)
@@ -262,7 +278,7 @@ export async function runFetchCall(
       const encoding = args.encode_response_body
       if (encoding !== undefined && encoding !== 'automatic' && encoding !== 'manual')
         throw new TypeError('Invalid response body encoding')
-      const timeout = fetchTimeout(args.timeout_ms)
+      const cancellation = fetchCancellation(ctx, args)
       const init: RequestInit & { duplex?: string } = {
         redirect: redirect === 'error' ? 'manual' : redirect,
       }
@@ -283,7 +299,7 @@ export async function runFetchCall(
       }
       let response: Response | undefined
       try {
-        return await withFetchTimeout(timeout, producer, async (signal) => {
+        return await withFetchSignal(cancellation, producer, async (signal) => {
           const request = new Request(req, { ...init, signal })
           if (input) input = request.body ?? input
           response =
@@ -302,12 +318,16 @@ export async function runFetchCall(
             undefined,
             response.statusText,
             encoding,
-            timeout ? signal : undefined,
+            cancellation.timeout || cancellation.client ? signal : undefined,
           )
         })
       } catch (error) {
         const cleanup = cancelUnused(response ? response.body : input)
-        if (!(error instanceof DOMException && error.name === 'TimeoutError')) await cleanup
+        if (
+          !cancellation.client?.aborted &&
+          !(error instanceof DOMException && error.name === 'TimeoutError')
+        )
+          await cleanup
         throw error
       }
     }

@@ -277,6 +277,10 @@ pub fn request_body() -> Option<BodyStream> needs { Host } fails { CallError } {
     call_json<Option<BodyStream>>("request.body", "{}", [])?
 }
 
+pub fn request_aborted() -> bool needs { Host } fails { CallError } {
+    call_bool("request.aborted", "{}")?
+}
+
 pub fn dispatch_stream(bytes: [u8], handler: (workers.Request, move ResponseToken) -> () from { handler }) needs { Host } {
     let token = begin_fetch()
     let req = workers.decode_request(bytes) catch { e => {

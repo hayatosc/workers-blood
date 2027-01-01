@@ -177,6 +177,19 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
         "/service-socket" => service_socket(req)?,
         _ if req.path.starts_with("/kv/") => provide { workers.host.KvHost } { http_fixture.lookup(req) },
         "/health" => workers.Response.ok_text("ok"),
+        "/disconnect" => {
+            let client = workers.host.FetchClient.service("SERVICE")?
+            client.cancel_on_disconnect = true
+            client.timeout_ms = workers.host.FetchTimeout(1000u32)
+            let request = workers.Request.new(.Get, "https://service/data") catch { _ => fail .Failed }
+            client.fetch(request) catch {
+                workers.host.CallError.Failed => {
+                    if !workers.host.request_aborted()? { fail .Failed }
+                    workers.Response.text(499u16, "disconnected")
+                },
+                e => fail e,
+            }
+        },
         "/timed" => {
             let client = workers.host.FetchClient.service("SERVICE")?
             client.timeout_ms = workers.host.FetchTimeout(25u32)

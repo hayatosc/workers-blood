@@ -1649,21 +1649,32 @@ async function readFormStream(ctx, args) {
     reader.releaseLock();
   }
 }
-function fetchTimeout(timeout) {
+function requestSignal(ctx) {
+  if (!ctx.request?.signal)
+    throw new MissingBinding("Missing incoming request signal");
+  return ctx.request.signal;
+}
+function fetchCancellation(ctx, args) {
+  const { timeout_ms: timeout, cancel_on_disconnect: cancel } = args;
   if (timeout !== undefined && (typeof timeout !== "number" || !Number.isInteger(timeout) || timeout < 0 || timeout > 2147483647))
     throw new TypeError("Invalid fetch timeout");
-  return timeout;
+  if (cancel !== undefined && typeof cancel !== "boolean")
+    throw new TypeError("Invalid disconnect option");
+  const client = cancel ? requestSignal(ctx) : undefined;
+  client?.throwIfAborted();
+  return { timeout, client };
 }
-async function withFetchTimeout(ms, producer, send) {
-  if (!ms)
+async function withFetchSignal({ timeout, client }, producer, send) {
+  if (!timeout && !client)
     return send(producer);
-  const controller = new AbortController;
-  const signal = producer ? AbortSignal.any([producer, controller.signal]) : controller.signal;
+  const controller = timeout ? new AbortController : undefined;
+  const signals = [client, producer, controller?.signal].filter((s) => s !== undefined);
+  const signal = signals.length === 1 ? signals[0] : AbortSignal.any(signals);
   signal.throwIfAborted();
   const aborted = Promise.withResolvers();
   const stop = () => aborted.reject(signal.reason);
   signal.addEventListener("abort", stop, { once: true });
-  const timer = setTimeout(() => controller.abort(new DOMException("Fetch timed out", "TimeoutError")), ms);
+  const timer = controller ? setTimeout(() => controller.abort(new DOMException("Fetch timed out", "TimeoutError")), timeout) : undefined;
   try {
     return await Promise.race([send(signal), aborted.promise]);
   } finally {
@@ -1730,6 +1741,8 @@ async function runFetchCall(op, args, body, ctx) {
     }
     case "request.formStream":
       return readFormStream(ctx, args);
+    case "request.aborted":
+      return json(requestSignal(ctx).aborted);
     case "request.body": {
       const stream = ctx.request?.body;
       if (!stream)
@@ -1748,7 +1761,7 @@ async function runFetchCall(op, args, body, ctx) {
       const encoding = args.encode_response_body;
       if (encoding !== undefined && encoding !== "automatic" && encoding !== "manual")
         throw new TypeError("Invalid response body encoding");
-      const timeout = fetchTimeout(args.timeout_ms);
+      const cancellation = fetchCancellation(ctx, args);
       const init = {
         redirect: redirect === "error" ? "manual" : redirect
       };
@@ -1770,7 +1783,7 @@ async function runFetchCall(op, args, body, ctx) {
       }
       let response;
       try {
-        return await withFetchTimeout(timeout, producer, async (signal) => {
+        return await withFetchSignal(cancellation, producer, async (signal) => {
           const request = new Request(req, { ...init, signal });
           if (input)
             input = request.body ?? input;
@@ -1783,11 +1796,11 @@ async function runFetchCall(op, args, body, ctx) {
             throw new Error("Unexpected redirect");
           if (op === "fetch.stream")
             return ctx.streams.encodeResponse(response, encoding);
-          return encodeResponse(response, undefined, response.statusText, encoding, timeout ? signal : undefined);
+          return encodeResponse(response, undefined, response.statusText, encoding, cancellation.timeout || cancellation.client ? signal : undefined);
         });
       } catch (error) {
         const cleanup = cancelUnused(response ? response.body : input);
-        if (!(error instanceof DOMException && error.name === "TimeoutError"))
+        if (!cancellation.client?.aborted && !(error instanceof DOMException && error.name === "TimeoutError"))
           await cleanup;
         throw error;
       }
@@ -4542,7 +4555,7 @@ class WebSocketClients {
     if (request.method !== "GET" || request.body)
       throw new TypeError("Invalid WebSocket request");
     request.headers.set("upgrade", "websocket");
-    return withFetchTimeout(fetchTimeout(args.timeout_ms), undefined, async (signal) => {
+    return withFetchSignal(fetchCancellation(ctx, args), undefined, async (signal) => {
       const response = await target.fetch(new Request(request, { redirect: redirect === "follow" ? "follow" : "manual", signal }));
       if (!(response instanceof Response))
         throw new TypeError("Invalid WebSocket response");
