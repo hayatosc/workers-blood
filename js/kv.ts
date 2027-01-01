@@ -1,4 +1,4 @@
-import { binding, cancelUnused, isRecord, json, type Invocation } from './invocation.ts'
+import { binding, cancelUnused, isRecord, json, plainJson, type Invocation } from './invocation.ts'
 
 const KV_BULK_MAX_KEYS = 100
 const KV_METADATA_MAX_BYTES = 1024
@@ -65,7 +65,7 @@ function kvKey(key: unknown): string {
 function metadataOptions(encoded: unknown) {
   if (encoded === undefined) return {}
   if (typeof encoded !== 'string') throw new TypeError('Invalid KV metadata')
-  const metadata: unknown = JSON.parse(encoded)
+  const metadata = plainJson(JSON.parse(encoded))
   if (json(metadata).length > KV_METADATA_MAX_BYTES) throw new TypeError('KV metadata too large')
   return { metadata }
 }
@@ -79,7 +79,7 @@ function metadataResult(entry: unknown) {
   ) {
     throw new TypeError('Invalid KV metadata result')
   }
-  return { value: entry.value, metadata: entry.metadata }
+  return { value: entry.value, metadata: plainJson(entry.metadata) }
 }
 
 function listKey(key: unknown, includeMetadata: boolean) {
@@ -87,7 +87,7 @@ function listKey(key: unknown, includeMetadata: boolean) {
   return {
     name: kvKey(key.name),
     expiration: numberOption(key.expiration, 'expiration') ?? 0,
-    ...(includeMetadata && { metadata: key.metadata ?? null }),
+    ...(includeMetadata && { metadata: plainJson(key.metadata ?? null) }),
   }
 }
 
@@ -137,10 +137,9 @@ export async function runKvCall(
     const { value, metadata } = entry
     if (value === null && metadata === null) return json(null)
     if (!(value instanceof ReadableStream)) throw new TypeError('Invalid KV stream')
-    let encoded: string | undefined
+    let encoded: string
     try {
-      encoded = JSON.stringify(metadata)
-      if (encoded === undefined) throw new TypeError('Invalid KV metadata result')
+      encoded = JSON.stringify(plainJson(metadata))
     } catch (error) {
       await cancelUnused(value)
       throw error

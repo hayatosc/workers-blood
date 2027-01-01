@@ -290,10 +290,12 @@ function checkNumber(value, kind) {
   if (!Number.isFinite(value) || Number.isInteger(value) && !Number.isSafeInteger(value))
     throw new TypeError(`Invalid ${kind} number`);
 }
-function decodePlainJson(bytes, kind = "JSON") {
-  const value = JSON.parse(decodeWireText(bytes));
+function plainJson(value, kind = "JSON") {
   checkJson(value, kind, new Set);
   return value;
+}
+function decodePlainJson(bytes, kind = "JSON") {
+  return plainJson(JSON.parse(decodeWireText(bytes)), kind);
 }
 function isDisposable(value) {
   return (isRecord(value) || typeof value === "function") && Symbol.dispose in value && typeof value[Symbol.dispose] === "function";
@@ -328,8 +330,7 @@ function checkJson(value, kind, parents) {
   parents.delete(value);
 }
 function encodePlainJson(value, kind = "JSON") {
-  checkJson(value, kind, new Set);
-  return json(value);
+  return json(plainJson(value, kind));
 }
 
 class MissingBinding extends Error {
@@ -1244,7 +1245,7 @@ function metadataOptions(encoded) {
     return {};
   if (typeof encoded !== "string")
     throw new TypeError("Invalid KV metadata");
-  const metadata = JSON.parse(encoded);
+  const metadata = plainJson(JSON.parse(encoded));
   if (json(metadata).length > KV_METADATA_MAX_BYTES)
     throw new TypeError("KV metadata too large");
   return { metadata };
@@ -1253,7 +1254,7 @@ function metadataResult(entry) {
   if (!isRecord(entry) || entry.value !== null && typeof entry.value !== "string" || entry.metadata === undefined || entry.value === null && entry.metadata !== null) {
     throw new TypeError("Invalid KV metadata result");
   }
-  return { value: entry.value, metadata: entry.metadata };
+  return { value: entry.value, metadata: plainJson(entry.metadata) };
 }
 function listKey(key, includeMetadata) {
   if (!isRecord(key))
@@ -1261,7 +1262,7 @@ function listKey(key, includeMetadata) {
   return {
     name: kvKey(key.name),
     expiration: numberOption(key.expiration, "expiration") ?? 0,
-    ...includeMetadata && { metadata: key.metadata ?? null }
+    ...includeMetadata && { metadata: plainJson(key.metadata ?? null) }
   };
 }
 async function runKvCall(op, args, body, ctx) {
@@ -1306,9 +1307,7 @@ async function runKvCall(op, args, body, ctx) {
       throw new TypeError("Invalid KV stream");
     let encoded;
     try {
-      encoded = JSON.stringify(metadata);
-      if (encoded === undefined)
-        throw new TypeError("Invalid KV metadata result");
+      encoded = JSON.stringify(plainJson(metadata));
     } catch (error) {
       await cancelUnused(value);
       throw error;

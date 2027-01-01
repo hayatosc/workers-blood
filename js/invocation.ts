@@ -28,10 +28,13 @@ type JsonKind = 'RPC' | 'JSON'
 export type JsonValue =
   null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }
 
-export function decodePlainJson(bytes: Uint8Array, kind: JsonKind = 'JSON'): JsonValue {
-  const value: unknown = JSON.parse(decodeWireText(bytes))
+export function plainJson(value: unknown, kind: JsonKind = 'JSON'): JsonValue {
   checkJson(value, kind, new Set())
   return value
+}
+
+export function decodePlainJson(bytes: Uint8Array, kind: JsonKind = 'JSON'): JsonValue {
+  return plainJson(JSON.parse(decodeWireText(bytes)), kind)
 }
 
 export function isDisposable(value: unknown): value is Disposable {
@@ -74,8 +77,7 @@ function checkJson(
 }
 
 export function encodePlainJson(value: unknown, kind: JsonKind = 'JSON'): Uint8Array {
-  checkJson(value, kind, new Set())
-  return json(value)
+  return json(plainJson(value, kind))
 }
 
 export class MissingBinding extends Error {}

@@ -162,6 +162,47 @@ describe('KV namespace calls', () => {
     expect(kv.put).toHaveBeenCalledTimes(2)
   })
 
+  it('rejects lossy metadata before calling put and preserves large IDs encoded as text', async () => {
+    const { call, kv } = namespace()
+    await Promise.all(
+      ['{"id":9007199254740993}', '[-9007199254740993]', '1e500'].map((metadata_json) =>
+        expect(call('kv.put', { key: 'a', metadata_json })).rejects.toThrow(TypeError),
+      ),
+    )
+    expect(kv.put).not.toHaveBeenCalled()
+    const metadata = { id: '18446744073709551615', n: Number.MAX_SAFE_INTEGER }
+    await call('kv.put', { key: 'a', metadata_json: JSON.stringify(metadata) })
+    expect(kv.put).toHaveBeenCalledExactlyOnceWith('a', new Uint8Array(), { metadata })
+  })
+
+  it.each([{ id: 2 ** 53 }, [NaN], new Date(0), new Map()].map((metadata) => ({ metadata })))(
+    'rejects lossy metadata on individual, bulk, stream and list reads %#',
+    async ({ metadata }) => {
+      const { call, kv, ctx } = namespace()
+      const cancel = vi.fn<() => void>()
+      const value = new ReadableStream<Uint8Array>({ cancel })
+      const text = { value: 'v', metadata }
+      kv.getWithMetadata
+        .mockResolvedValueOnce(text)
+        .mockResolvedValueOnce(new Map([['a', text]]))
+        .mockResolvedValueOnce({ value, metadata })
+      kv.list.mockResolvedValue({ keys: [{ name: 'a', metadata }], list_complete: true })
+      await expect(call('kv.metadata', { key: 'a' })).rejects.toThrow(TypeError)
+      await expect(call('kv.bulk_metadata', { keys: ['a'] })).rejects.toThrow(TypeError)
+      await expect(call('kv.stream_metadata', { key: 'a' })).rejects.toThrow(TypeError)
+      expect(cancel).toHaveBeenCalledOnce()
+      expect(() => ctx.streams.take(1)).toThrow('Unknown stream')
+      await expect(call('kv.list_metadata')).rejects.toThrow(TypeError)
+      expect(await call('kv.list')).toEqual(
+        json({
+          keys: [{ name: 'a', expiration: 0 }],
+          list_complete: true,
+          cursor: '',
+        }),
+      )
+    },
+  )
+
   it('distinguishes misses, false metadata and empty text in one ordered bulk read', async () => {
     const { call, kv } = namespace()
     const empty = { value: '', metadata: null }
