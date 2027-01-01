@@ -22,18 +22,21 @@ fn decode_cache_match(result: Vec<u8>) -> workers.Response fails { workers.Cache
     workers.decode_response(result.view_of()) catch { _ => fail .BadWire }
 }
 
-pub fn cache_put_stream(name: Option<str>, req: workers.Request, resp: StreamingResponse) needs { Host } fails { workers.CacheError } {
-    workers.validate_cache_put(req, resp.head) catch { err => {
-        if resp.body is .Some(stream) {
+fn put_cache_response(name: Option<str>, req: workers.Request, head: workers.Response, source: Option<BodyStream>) needs { Host } fails { workers.CacheError } {
+    workers.validate_cache_put(req, head) catch { err => {
+        if source is .Some(stream) {
             stream.cancel() catch { _ => fail err }
         }
         fail err
     } }
-    let body = workers.encode_request(req)
-    let stream = match resp.body { .Some(s) => s.id, .None => 0u32 }
-    let args = CacheArgs { name: name.clone(), request_len: body.len(), stream }
-    body.append_copy(workers.encode_response(resp.head))
+    let (request_len, body) = workers.encode_cache_put(req, head)
+    let stream = match source { .Some(s) => s.id, .None => 0u32 }
+    let args = CacheArgs { name: name.clone(), request_len, stream }
     call_ack("cache.put", std.json.encode(args), body.view_of()) catch { e => fail cache_error(e) }
+}
+
+pub fn cache_put_stream(name: Option<str>, req: workers.Request, resp: StreamingResponse) needs { Host } fails { workers.CacheError } {
+    put_cache_response(name, req, resp.head, resp.body)?
 }
 
 pub fn cache_match_stream(name: Option<str>, req: workers.Request, opts: workers.CacheQueryOptions = workers.CacheQueryOptions {}) -> StreamingResponse needs { Host } fails { workers.CacheError } {
@@ -45,7 +48,7 @@ pub fn cache_match_stream(name: Option<str>, req: workers.Request, opts: workers
 
 pub layer CacheHost: workers.Cache needs { Host } {
     fn put(name: Option<str>, req: workers.Request, resp: workers.Response) fails { workers.CacheError } {
-        cache_put_stream(name, req, StreamingResponse { head: resp.clone(), body: .None })?
+        put_cache_response(name, req, resp, .None)?
     }
 
     fn match_request(name: Option<str>, req: workers.Request, opts: workers.CacheQueryOptions) -> workers.Response fails { workers.CacheError } {

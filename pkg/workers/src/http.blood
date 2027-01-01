@@ -29,7 +29,7 @@ pub fn Method.parse(raw: str) -> Method {
     }
 }
 
-pub fn Method.as_str(m: Method) -> str {
+fn Method.wire_name(m: Method) -> view str from { m } {
     match m {
         .Get => "GET",
         .Post => "POST",
@@ -38,8 +38,12 @@ pub fn Method.as_str(m: Method) -> str {
         .Delete => "DELETE",
         .Head => "HEAD",
         .Options => "OPTIONS",
-        .Custom { name } => name.clone(),
+        .Custom { name } => name[..],
     }
+}
+
+pub fn Method.as_str(m: Method) -> str {
+    m.wire_name().to_owned()
 }
 
 /// Valid HTTP status code constrained by refinement type (`100..=599`).

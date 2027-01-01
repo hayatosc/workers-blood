@@ -88,12 +88,22 @@ fn write_str(mut buf: std.bytes.Bytes, s: str) {
     buf.push_str(s)
 }
 
+fn headers_wire_size(headers: Headers) -> u64 {
+    let size = 4u64
+    headers.for_each { name, value => size += 8u64 + name.len() + value.len() }
+    size
+}
+
 fn write_headers(mut buf: std.bytes.Bytes, headers: Headers) {
-    buf.push_u32_le(headers.len().to_u32())
+    let start = buf.len()
+    buf.push_u32_le(0u32)
+    let count = 0u32
     headers.for_each { name, value =>
         write_str(mut buf, name)
         write_str(mut buf, value)
+        count += 1u32
     }
+    buf.put_u32_le(start, count)
 }
 
 fn read_headers(mut r: std.bytes.Reader) -> Headers fails { AbiError } {
@@ -113,17 +123,36 @@ fn read_http_body(mut r: std.bytes.Reader) -> Vec<u8> fails { AbiError } {
     body.to_vec()
 }
 
-pub fn encode_request(req: Request) -> Vec<u8> {
-    let buf = std.bytes.Bytes.new()
+fn request_wire_size(req: Request) -> u64 {
+    let fields = req.method.wire_name().len() + req.url.len() + req.path.len() + req.query.len()
+    5u64 + 4u64 * 4u64 + fields + headers_wire_size(req.headers) + 4u64 + req.body.len()
+}
+
+fn write_request(mut buf: std.bytes.Bytes, req: Request) {
     buf.push_u32_le(ABI_MAGIC)
     buf.push_byte(ABI_KIND_REQUEST)
-    write_str(mut buf, Method.as_str(req.method))
+    write_str(mut buf, req.method.wire_name())
     write_str(mut buf, req.url)
     write_str(mut buf, req.path)
     write_str(mut buf, req.query)
     write_headers(mut buf, req.headers)
     write_bytes(mut buf, req.body.view_of())
+}
+
+@budget(max_heap_allocs: 1)
+pub fn encode_request(req: Request) -> Vec<u8> {
+    let buf = std.bytes.Bytes.with_capacity(request_wire_size(req))
+    write_request(mut buf, req)
     std.bytes.Bytes.into_vec(move buf)
+}
+
+@budget(max_heap_allocs: 1)
+pub fn encode_cache_put(req: Request, resp: Response) -> (u64, Vec<u8>) {
+    let buf = std.bytes.Bytes.with_capacity(request_wire_size(req) + response_wire_size(resp))
+    write_request(mut buf, req)
+    let split = buf.len()
+    write_response(mut buf, resp)
+    (split, std.bytes.Bytes.into_vec(move buf))
 }
 
 pub fn decode_request(data: [u8]) -> Request fails { AbiError } {
@@ -141,8 +170,12 @@ pub fn decode_request(data: [u8]) -> Request fails { AbiError } {
     Request { method, url, path, query, headers, body }
 }
 
-pub fn encode_response(resp: Response) -> Vec<u8> {
-    let buf = std.bytes.Bytes.new()
+fn response_wire_size(resp: Response) -> u64 {
+    let text = if resp.status_text.is_empty() { 0u64 } else { 4u64 + resp.status_text.len() }
+    7u64 + text + headers_wire_size(resp.headers) + 4u64 + resp.body.len()
+}
+
+fn write_response(mut buf: std.bytes.Bytes, resp: Response) {
     buf.push_u32_le(ABI_MAGIC)
     let has_text = !resp.status_text.is_empty()
     buf.push_byte(if has_text { ABI_KIND_RESPONSE_TEXT } else { ABI_KIND_RESPONSE })
@@ -151,6 +184,12 @@ pub fn encode_response(resp: Response) -> Vec<u8> {
     if has_text { write_str(mut buf, resp.status_text) }
     write_headers(mut buf, resp.headers)
     write_bytes(mut buf, resp.body.view_of())
+}
+
+@budget(max_heap_allocs: 1)
+pub fn encode_response(resp: Response) -> Vec<u8> {
+    let buf = std.bytes.Bytes.with_capacity(response_wire_size(resp))
+    write_response(mut buf, resp)
     std.bytes.Bytes.into_vec(move buf)
 }
 

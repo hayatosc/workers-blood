@@ -77,6 +77,54 @@ fn draw_abi_headers(mut t: std.Tape) -> Headers {
     headers
 }
 
+test "WKB1 encodes a cache pair and each frame with one output allocation" {
+    let req = Request.new(.Get, "https://example.com/tea?type=warm")?
+    let resp = Response.new(201u16, Headers.new(), Vec.filled<u8>(262_144u64, 255u8))
+    resp.status_text = "Freshly brewed"
+    let value = std.text.repeat("x", 1024u64)
+    for _i in 0..16 {
+        req.headers.append("Accept", value)
+        resp.headers.append("Set-Cookie", value)
+    }
+    let before = std.perf.heap_allocs()
+    let (split, bytes) = encode_cache_put(req, resp)
+    let used = std.perf.heap_allocs() - before
+    assert used == 1u64
+    let mark = std.perf.heap_allocs()
+    let request = encode_request(req)
+    let response = encode_response(resp)
+    assert std.perf.heap_allocs() - mark == 2u64
+    assert split == request.len()
+    assert std.bytes.eq(bytes.view_of()[0..split], request.view_of())
+    assert std.bytes.eq(bytes.view_of()[split..], response.view_of())
+    req.method = .Custom { name: std.text.repeat("M", 128u64) }
+    let custom = std.perf.heap_allocs()
+    let frame = encode_request(req)
+    assert std.perf.heap_allocs() - custom == 1u64
+    assert decode_request(frame.view_of())?.method == req.method
+}
+
+test "WKB1 cache boundaries match both standalone frames and their predicted byte sizes" (seed: u64) {
+    verify.property(seed: seed ^ 990u64, trials: 120) { mut t =>
+        let req = Request {
+            method: testing.method(mut t),
+            url: t.utf8(96), path: t.utf8(64), query: t.utf8(64),
+            headers: draw_abi_headers(mut t), body: t.bytes(128),
+        }
+        let resp = Response {
+            status: 200u16, status_text: if t.bool() { t.utf8(40) } else { "" },
+            headers: draw_abi_headers(mut t), body: t.bytes(256),
+        }
+        let (split, bytes) = encode_cache_put(req, resp)
+        let request = encode_request(req)
+        let response = encode_response(resp)
+        split == request.len() && split == request_wire_size(req)
+            && bytes.len() == split + response_wire_size(resp)
+            && std.bytes.eq(bytes.view_of()[0..split], request.view_of())
+            && std.bytes.eq(bytes.view_of()[split..], response.view_of())
+    }
+}
+
 test "abi request round-trips under property testing" (seed: u64) {
     verify.property(seed: seed ^ 101u64, trials: 120) { mut t =>
         let method = testing.method(mut t)
