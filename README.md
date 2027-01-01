@@ -60,7 +60,7 @@ pub fn wb_handle_fetch(bytes: [u8]) {
 | Storage and data | KV including metadata and bulk reads, R2 including multipart and conditional operations, Cache, D1 including sessions and bookmarks, SQLite-backed Durable Object storage, Secrets Store and Hyperdrive |
 | Distributed systems | Queues, Durable Object storage and RPC, service bindings, loopback RPC, dispatch namespaces, rate limiting and Workflows |
 | Networking and protocols | TCP and UDP sockets, inbound connect handlers, inbound and outbound WebSockets, Email Workers and Pages Functions |
-| AI, media and observability | Images, Media Transformations, Workers AI, AI Search, Vectorize, Basin Pipelines and Analytics Engine |
+| AI, media and observability | Images, Media Transformations, Cloudflare Stream, Workers AI, AI Search, Vectorize, Basin Pipelines and Analytics Engine |
 | Blood ecosystem adapters | `workers.d1` for `sql.Db`; `workers.http` for `http.App`, `@derive(http.Api)` and server-sent events |
 
 The [SDK guide](skills/workers-blood/SKILL.md) covers the host-boundary rules. For detailed behavior, read the example or test closest to the feature.
