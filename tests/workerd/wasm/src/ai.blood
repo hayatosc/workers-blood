@@ -1,5 +1,18 @@
 namespace workerd_test
 
+fn model_catalog(req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError } {
+    let ai = workers.host.Ai { binding: "TEST_AI" }
+    if req.query.is_empty() {
+        return workers.Response.json(workers.status_ok(), ai.models()?)
+    }
+    let query = workers.host.AiModelQuery {
+        author: .Some("example"), hide_experimental: .Some(false), page: .Some(2u32), per_page: .Some(10u32),
+        search: .Some(req.query_param_decoded("q") catch { std.Malformed { .. } => return workers.Response.bad_request("invalid query") } ?? ""),
+        source: .Some(0u32), task: .Some("Text Generation"),
+    }
+    workers.Response.json(workers.status_ok(), ai.models(query)?)
+}
+
 fn convert_file(req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError } {
     let ai = workers.host.Ai { binding: "TEST_AI" }
     if req.method == .Get {

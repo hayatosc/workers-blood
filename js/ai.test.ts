@@ -14,6 +14,67 @@ function mockAi() {
   return { ctx, run, call }
 }
 
+describe('Workers AI model catalog', () => {
+  const args = { binding: 'MODEL' }
+  function catalog() {
+    const models = vi.fn<(query: unknown) => Promise<unknown>>().mockResolvedValue([])
+    const ctx = new Invocation({ MODEL: { models } })
+    const list = (query: unknown) => runAiCall('ai.models', args, json(query), ctx)
+    return { models, list }
+  }
+
+  it('forwards one typed query without requiring an inference binding', async () => {
+    const { models, list } = catalog()
+    const filters = {
+      author: '',
+      search: 'tea & cake',
+      task: 'Text Generation',
+      hide_experimental: false,
+      page: 1,
+      per_page: 200,
+      source: 0,
+    }
+    expect(await list(filters)).toEqual(json([]))
+    expect(models).toHaveBeenCalledExactlyOnceWith(filters)
+  })
+
+  it.each([
+    null,
+    [],
+    { page: 0 },
+    { page: 1.5 },
+    { per_page: 0 },
+    { source: -1 },
+    { source: 2 ** 32 },
+    { search: false },
+    { task: [] },
+    { hide_experimental: 0 },
+    { format: 'other' },
+  ])('rejects an invalid filter set %j before querying', async (query) => {
+    const { models, list } = catalog()
+    await expect(list(query)).rejects.toThrow(TypeError)
+    expect(models).not.toHaveBeenCalled()
+  })
+
+  it('requires an array of JSON values and leaves service errors intact', async () => {
+    const { models, list } = catalog()
+    const error = new Error('no catalog')
+    models
+      .mockResolvedValueOnce({ result: [] })
+      .mockResolvedValueOnce([{ source: Number.MAX_SAFE_INTEGER + 1 }])
+      .mockRejectedValueOnce(error)
+    await expect(list({})).rejects.toThrow(TypeError)
+    await expect(list({})).rejects.toThrow(TypeError)
+    await expect(list({})).rejects.toBe(error)
+    await expect(runAiCall('ai.models', args, json({}), new Invocation({}))).rejects.toThrow(
+      MissingBinding,
+    )
+    await expect(
+      runAiCall('ai.models', args, json({}), new Invocation({ MODEL: {} })),
+    ).rejects.toThrow(TypeError)
+  })
+})
+
 describe('Workers AI document conversion', () => {
   const name = 'index.html'
   const media = 'text/html'

@@ -2,6 +2,52 @@ import { describe, expect, it, vi } from 'vitest'
 import worker from './worker.ts'
 
 describe('Workers AI with a local binding on workerd', () => {
+  it('lists models with optional filters and returns typed nested metadata in catalog order', async () => {
+    const task = { id: 'task-1', name: 'Text Generation', description: 'Generates text' }
+    const first = {
+      id: 'model-1',
+      name: 'example/word',
+      description: '茶🍵'.repeat(1000),
+      source: 0,
+      task,
+      tags: ['text', 'public'],
+      properties: [{ property_id: 'context', value: '8192' }],
+    }
+    const second = {
+      ...first,
+      id: 'model-2',
+      name: 'example/short',
+      description: '',
+      tags: [],
+      properties: [],
+    }
+    const models = vi
+      .fn<(query: unknown) => Promise<unknown>>()
+      .mockResolvedValueOnce([{ ...first, extra: 'ignored' }, second])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ ...first, task: { id: 'missing-name' } }])
+      .mockRejectedValueOnce(new Error('catalog unavailable'))
+    const list = (query = '') =>
+      worker.fetch(new Request('https://app/ai/models' + query), { TEST_AI: { models } })
+    const page = await list('?q=tea+%E9%9B%AA')
+    expect(page.status).toBe(200)
+    expect(await page.json()).toEqual([first, second])
+    expect(models).toHaveBeenNthCalledWith(1, {
+      author: 'example',
+      hide_experimental: false,
+      page: 2,
+      per_page: 10,
+      search: 'tea 雪',
+      source: 0,
+      task: 'Text Generation',
+    })
+    expect(await (await list()).json()).toEqual([])
+    expect(models).toHaveBeenNthCalledWith(2, {})
+    expect((await list()).status).toBe(500)
+    expect((await list()).status).toBe(500)
+    expect(models).toHaveBeenCalledTimes(4)
+  })
+
   const prompt = 'こんにちは "Blood"'
   const request = (path = '/ai') =>
     new Request(`https://example.com${path}`, {

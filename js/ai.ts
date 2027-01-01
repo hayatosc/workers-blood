@@ -18,6 +18,34 @@ function isAi(value: unknown): value is AiBinding {
   return isRecord(value) && typeof value.run === 'function'
 }
 
+function hasModels(
+  value: unknown,
+): value is { models(query: Record<string, unknown>): Promise<unknown> } {
+  return isRecord(value) && typeof value.models === 'function'
+}
+
+function modelFilter([key, value]: [string, unknown]) {
+  switch (key) {
+    case 'author':
+    case 'search':
+    case 'task':
+      return typeof value === 'string'
+    case 'hide_experimental':
+      return typeof value === 'boolean'
+    case 'source':
+    case 'page':
+    case 'per_page':
+      return (
+        typeof value === 'number' &&
+        Number.isInteger(value) &&
+        value >= (key === 'source' ? 0 : 1) &&
+        value <= 0xffffffff
+      )
+    default:
+      return false
+  }
+}
+
 function isAiStream(value: unknown): value is ReadableStream<Uint8Array> {
   return value instanceof ReadableStream
 }
@@ -178,6 +206,16 @@ export async function runAiCall(
 ): Promise<Uint8Array> {
   if (op === 'ai.toMarkdown' || op === 'ai.toMarkdownBatch' || op === 'ai.markdownFormats')
     return convertDocument(op, args, body, ctx)
+  if (op === 'ai.models') {
+    const ai = binding(ctx.env, args.binding)
+    if (!hasModels(ai)) throw new TypeError('Invalid AI models binding')
+    const query = decodePlainJson(body)
+    if (!isRecord(query) || Array.isArray(query) || !Object.entries(query).every(modelFilter))
+      throw new TypeError('Invalid AI model query')
+    const models = await ai.models(query)
+    if (!Array.isArray(models)) throw new TypeError('Invalid AI model list')
+    return encodePlainJson(models)
+  }
   if (op !== 'ai.run' && op !== 'ai.stream' && op !== 'ai.binary' && op !== 'ai.raw') {
     throw new TypeError(`Unknown AI operation: ${op}`)
   }

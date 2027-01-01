@@ -1,5 +1,35 @@
 namespace workers.host
 
+test "model filters omit absent values and preserve explicit false, zero and empty strings" {
+    assert AiPage.check(0u32).is_none()
+    assert AiPage.check(std.u32.MAX).is_some()
+    assert std.json.encode(model_filters(AiModelQuery {})) == "{}"
+    let query = AiModelQuery { hide_experimental: .Some(false), search: .Some(""), source: .Some(0u32) }
+    assert std.json.encode(model_filters(query)) == r#"{"hide_experimental":false,"search":"","source":0}"#
+}
+
+test "catalog query encoding preserves pagination independently of task and source filters" (seed: u64) {
+    verify.property(seed: seed ^ 763u64, trials: 128) { mut t =>
+        let page = t.uint_span(1, 4294967295).to_u32()
+        let size = t.uint_span(1, 4294967295).to_u32()
+        let .Some(current) = AiPage.check(page) else { return false }
+        let .Some(count) = AiPage.check(size) else { return false }
+        let query = AiModelQuery {
+            page: .Some(current), per_page: .Some(count),
+            author: if t.bool() { .Some(t.utf8(32)) } else { .None },
+            task: if t.bool() { .Some(t.utf8(32)) } else { .None },
+            search: if t.bool() { .Some(t.utf8(48)) } else { .None },
+            hide_experimental: if t.bool() { .Some(t.bool()) } else { .None },
+            source: if t.bool() { .Some(t.pick(5).to_u32()) } else { .None },
+        }
+        let data = encode_host_json(model_filters(query))
+        let .Ok(filters) = (try decode_host_json<AiModelFilters>(data.view_of())) else { return false }
+        filters.page == .Some(page) && filters.per_page == .Some(size)
+            && filters.author == query.author && filters.task == query.task && filters.search == query.search
+            && filters.hide_experimental == query.hide_experimental && filters.source == query.source
+    }
+}
+
 @derive(Eq, Show)
 struct DocumentSample {
     name: str

@@ -5,6 +5,76 @@ pub struct Ai {
     pub binding: str
 }
 
+pub type AiPage = u32 where self >= 1u32
+
+pub struct AiModelQuery {
+    pub author: Option<str> = .None
+    pub hide_experimental: Option<bool> = .None
+    pub page: Option<AiPage> = .None
+    pub per_page: Option<AiPage> = .None
+    pub search: Option<str> = .None
+    pub source: Option<u32> = .None
+    pub task: Option<str> = .None
+}
+
+@derive(std.Json, Eq, Show)
+struct AiModelFilters {
+    @std.Json(omit_empty)
+    author: Option<str>
+    @std.Json(omit_empty)
+    hide_experimental: Option<bool>
+    @std.Json(omit_empty)
+    page: Option<u32>
+    @std.Json(omit_empty)
+    per_page: Option<u32>
+    @std.Json(omit_empty)
+    search: Option<str>
+    @std.Json(omit_empty)
+    source: Option<u32>
+    @std.Json(omit_empty)
+    task: Option<str>
+}
+
+fn model_filters(query: AiModelQuery) -> AiModelFilters {
+    AiModelFilters {
+        author: query.author.clone(),
+        hide_experimental: query.hide_experimental,
+        page: match query.page { .Some(p) => .Some(p), .None => .None },
+        per_page: match query.per_page { .Some(n) => .Some(n), .None => .None },
+        search: query.search.clone(),
+        source: query.source,
+        task: query.task.clone(),
+    }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AiModelTask {
+    pub id: str
+    pub name: str
+    pub description: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AiModelProperty {
+    pub property_id: str
+    pub value: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AiModel {
+    pub id: str
+    pub source: u32
+    pub name: str
+    pub description: str
+    pub task: AiModelTask
+    pub tags: Vec<str>
+    pub properties: Vec<AiModelProperty>
+}
+
+pub fn Ai.models(ai: Ai, query: AiModelQuery = AiModelQuery {}) -> Vec<AiModel> needs { Host } fails { CallError } {
+    call_json<Vec<AiModel>>("ai.models", std.json.encode(ai), encode_host_json(model_filters(query)))?
+}
+
 @derive(std.Json, Eq)
 pub struct AiGatewayOptions {
     pub id: str
