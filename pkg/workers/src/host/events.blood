@@ -111,6 +111,92 @@ pub fn rate_limit(binding: str, key: str, delta: RateLimitDelta = 1u32) -> bool 
     call_bool("binding.limit", std.json.encode(args))?
 }
 
+pub service RateLimiter {
+    fn limit(binding: str, key: str, delta: RateLimitDelta = 1u32) -> bool fails { CallError }
+}
+
+pub layer RateLimiter.Live: RateLimiter needs { Host } {
+    fn limit(binding: str, key: str, delta: RateLimitDelta) -> bool fails { CallError } {
+        rate_limit(binding, key, delta)?
+    }
+}
+
+@derive(Copy, Eq, Hash)
+pub enum RateLimitPeriod {
+    TenSeconds
+    Minute
+}
+
+@derive(Copy)
+pub struct RateLimitRule {
+    pub namespace_id: std.NonZeroU64
+    pub limit: std.NonZeroU32
+    pub period: RateLimitPeriod
+}
+
+@derive(Copy, Eq, Hash)
+struct RateWindow {
+    namespace_id: u64
+    period: RateLimitPeriod
+}
+
+struct RateCounts {
+    epoch: u64
+    counts: Map<str, u64>
+}
+
+pub struct MemRateLimits {
+    priv rules: Map<str, RateLimitRule>
+    priv windows: Map<RateWindow, RateCounts>
+}
+
+pub fn MemRateLimits.new() -> MemRateLimits {
+    MemRateLimits { rules: Map.new<str, RateLimitRule>(), windows: Map.new<RateWindow, RateCounts>() }
+}
+
+pub fn MemRateLimits.bind(mut limits: MemRateLimits, binding: str, rule: RateLimitRule) {
+    limits.rules.insert_str_view(binding, rule)
+}
+
+fn rate_check(mut limits: MemRateLimits, binding: str, key: str, delta: RateLimitDelta, now_ns: u64) -> Result<bool, CallError> {
+    let .Some(rule) = limits.rules.get_cloned_str(binding) else { return .Err(.MissingBinding) }
+    let window = RateWindow { namespace_id: rule.namespace_id, period: rule.period }
+    let duration = match rule.period {
+        .TenSeconds => 10_000_000_000u64,
+        .Minute => 60_000_000_000u64,
+    }
+    let epoch = now_ns / duration
+    let index = limits.windows.ensure(window, RateCounts { epoch, counts: Map.new<str, u64>() })
+    let allowed = false
+    limits.windows.with_value_mut(index) { mut bucket =>
+        if bucket.epoch != epoch {
+            bucket.epoch = epoch
+            bucket.counts.clear()
+        }
+        let i = bucket.counts.ensure_str(key, 0u64)
+        bucket.counts.with_value_mut(i) { mut count =>
+            if count < rule.limit.to_u64() {
+                count += delta.to_u64()
+                allowed = true
+            }
+        }
+    }
+    .Ok(allowed)
+}
+
+pub layer RateLimiter.Memory(state: std.sync.Shared<std.sync.Mutex<MemRateLimits>>): RateLimiter needs { std.sys.Clock.TestControl } {
+    fn limit(binding: str, key: str, delta: RateLimitDelta) -> bool fails { CallError } {
+        let now = std.sys.Clock.Test.reading()
+        let decision = std.sync.Shared.with_mutex(state) { mut limits =>
+            rate_check(mut limits, binding, key, delta, now)
+        }
+        match decision {
+            .Ok(allowed) => allowed,
+            .Err(e) => fail e,
+        }
+    }
+}
+
 @derive(std.Json, Eq, Show)
 pub struct VersionMetadata {
     pub id: str

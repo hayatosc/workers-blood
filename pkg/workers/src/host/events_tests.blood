@@ -167,6 +167,59 @@ test "rate limit costs are positive and preserve the key across the host boundar
     }
 }
 
+test "RateLimiter.Memory accounts for the whole weight after admission across shared bindings" {
+    let limits = MemRateLimits.new()
+    limits.bind("A", RateLimitRule { namespace_id: 1u64, period: .TenSeconds, limit: 3u32 })
+    limits.bind("ALIAS", RateLimitRule { namespace_id: 1u64, period: .TenSeconds, limit: 5u32 })
+    limits.bind("B", RateLimitRule { namespace_id: 2u64, period: .TenSeconds, limit: 3u32 })
+    limits.bind("LONG", RateLimitRule { namespace_id: 1u64, period: .Minute, limit: 1u32 })
+    let state = std.sync.Shared.new_mutex<MemRateLimits>(move limits)
+    defer std.sync.Shared.release_mutex(move state)
+    provide { std.sys.Clock.Test, RateLimiter.Memory(state) } {
+        assert (try RateLimiter.limit("MISSING", "猫")) == .Err(.MissingBinding)
+        std.sys.Clock.Test.advance(std.time.seconds(9))
+        assert RateLimiter.limit("A", "猫")?
+        assert RateLimiter.limit("A", "猫", 3u32)?
+        assert !RateLimiter.limit("A", "猫", 5u32)?
+        assert RateLimiter.limit("ALIAS", "猫")?
+        assert !RateLimiter.limit("ALIAS", "猫")?
+        assert RateLimiter.limit("A", "猫犬", 3u32)?
+        assert RateLimiter.limit("B", "猫", 3u32)?
+        assert RateLimiter.limit("LONG", "猫")?
+        std.sys.Clock.Test.advance(std.time.seconds(1))
+        assert RateLimiter.limit("A", "猫")?
+        assert RateLimiter.limit("A", "猫犬")?
+        assert RateLimiter.limit("B", "猫")?
+        assert !RateLimiter.limit("LONG", "猫")?
+        std.sys.Clock.Test.advance(std.time.seconds(50))
+        assert RateLimiter.limit("LONG", "猫")?
+    }
+}
+
+test "RateLimiter.Memory never wraps a counter on the largest admissible weight" {
+    let limits = MemRateLimits.new()
+    limits.bind("FULL", RateLimitRule { namespace_id: 1u64, period: .Minute, limit: 4294967295u32 })
+    assert rate_check(mut limits, "FULL", "", 4294967294u32, 0u64) == .Ok(true)
+    assert rate_check(mut limits, "FULL", "", 4294967295u32, 59_999_999_999u64) == .Ok(true)
+    assert rate_check(mut limits, "FULL", "", 1u32, 59_999_999_999u64) == .Ok(false)
+    assert rate_check(mut limits, "FULL", "", 4294967295u32, 60_000_000_000u64) == .Ok(true)
+    assert rate_check(mut limits, "FULL", "", 1u32, std.u64.MAX) == .Ok(true)
+}
+
+@budget(max_heap_allocs: 0)
+fn check_existing_rate_key(mut limits: MemRateLimits, key: str) -> bool {
+    rate_check(mut limits, "A", key, 1u32, 1u64) == .Ok(true)
+        && rate_check(mut limits, "A", key, 1u32, 2u64) == .Ok(false)
+}
+
+test "RateLimiter.Memory reuses an existing counter without copying a long key" {
+    let limits = MemRateLimits.new()
+    limits.bind("A", RateLimitRule { namespace_id: 1u64, period: .Minute, limit: 2u32 })
+    let key = std.text.repeat("雪", 4096u64)
+    assert rate_check(mut limits, "A", key, 1u32, 0u64) == .Ok(true)
+    assert check_existing_rate_key(mut limits, key)
+}
+
 fn draw_reply_code(mut t: std.Tape) -> i32 {
     match t.pick(10) {
         0 => std.i32.MIN,
