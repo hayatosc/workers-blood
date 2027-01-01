@@ -157,6 +157,46 @@ test "DurableStorage key pages reject duplicates, oversize pages and invalid bou
     assert (try opts.validate_page(["b"])) == .Err(.BadWire)
 }
 
+test "DurableStorage key pages resume within the original prefix and bounds" {
+    let opts = DurableListOptions {
+        prefix: "a/", start: .At("a/1"), end: .Some("a/5"), limit: 2u32,
+    }
+    for key in ["a/0", "a/5", "b", ""] { assert opts.resume_after(key).is_none() }
+    provide { DurableStorage.Memory } {
+        assert durable_key_page(opts)? == DurableKeyPage { keys: [], cursor: .None }
+        for key in ["a/0", "a/4", "a/3", "a/5", "a/2", "a/1", "b"] {
+            DurableStorage.put(key, [])?
+        }
+        assert durable_key_page(opts)? == DurableKeyPage { keys: ["a/1", "a/2"], cursor: .Some("a/2") }
+        assert durable_has_next_key(opts, "a/2")?
+        assert !durable_has_next_key(opts, "a/4")?
+        let .Some(next) = opts.resume_after("a/2") else { assert false; return }
+        assert next.resume_after("a/2").is_none()
+        assert durable_key_page(next)? == DurableKeyPage { keys: ["a/3", "a/4"], cursor: .None }
+        opts.reverse = true
+        assert durable_key_page(opts)? == DurableKeyPage { keys: ["a/4", "a/3"], cursor: .Some("a/3") }
+        assert durable_has_next_key(opts, "a/2")?
+        assert !durable_has_next_key(opts, "a/1")?
+        let .Some(prev) = opts.resume_after("a/3") else { assert false; return }
+        assert prev.resume_after("a/3").is_none()
+        assert DurableStorage.delete("a/3")?
+        assert durable_key_page(prev)? == DurableKeyPage { keys: ["a/2", "a/1"], cursor: .None }
+        let all = DurableListOptions { limit: DURABLE_LIST_MAX_LIMIT }
+        assert durable_key_page(all)?.keys == ["a/0", "a/1", "a/2", "a/4", "a/5", "b"]
+    }
+}
+
+test "DurableStorage key pages distinguish the empty cursor from exhaustion" {
+    provide { DurableStorage.Memory } {
+        DurableStorage.put("", [])?
+        DurableStorage.put("\0", [])?
+        let opts = DurableListOptions { limit: 1u32 }
+        assert durable_key_page(opts)? == DurableKeyPage { keys: [""], cursor: .Some("") }
+        let .Some(next) = opts.resume_after("") else { assert false; return }
+        assert durable_key_page(next)? == DurableKeyPage { keys: ["\0"], cursor: .None }
+    }
+}
+
 test "DurableStorage isolates instances and keeps distinct UTF-8 keys" {
     provide { DurableStorage.Memory } {
         DurableStorage.put("job", [])?

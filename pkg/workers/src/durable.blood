@@ -99,6 +99,45 @@ pub service DurableStorage {
     fn compare_exchange(key: str, expected: Option<Vec<u8>>, replacement: Option<Vec<u8>>) -> bool fails { DurableStorageError }
 }
 
+@derive(std.Json, Eq, Show)
+pub struct DurableKeyPage {
+    pub keys: Vec<str>
+    pub cursor: Option<str>
+}
+
+pub fn DurableListOptions.resume_after(opts: DurableListOptions, key: str) -> Option<DurableListOptions> {
+    if !durable_key_in_range(opts, key) { return .None }
+    let next = opts.clone()
+    if next.reverse { next.end = .Some(key.clone()) }
+    else { next.start = .After(key.clone()) }
+    .Some(next)
+}
+
+fn durable_has_next_key(opts: DurableListOptions, key: str) -> bool needs { DurableStorage } fails { DurableStorageError } {
+    let .Some(probe) = opts.resume_after(key) else { fail .BadWire }
+    let one: DurableListLimit = 1u32
+    probe.limit = one
+    let more = DurableStorage.list_keys(probe)?
+    probe.validate_page(more.view_of())?
+    !more.is_empty()
+}
+
+pub fn durable_key_page(opts: DurableListOptions) -> DurableKeyPage needs { DurableStorage } fails { DurableStorageError }
+    ensures { page => page.keys.len() <= opts.limit.to_u64() } {
+    let probe = opts.clone()
+    probe.limit = DurableListLimit.check(opts.limit + 1u32) ?? opts.limit
+    let keys = DurableStorage.list_keys(probe)?
+    probe.validate_page(keys.view_of())?
+    if keys.len() < probe.limit.to_u64() { return DurableKeyPage { keys, cursor: .None } }
+    let count = opts.limit.to_u64()
+    keys.truncate(count)
+    let last = keys[count - 1u64].clone()
+    if opts.limit == probe.limit && !durable_has_next_key(opts, last)? {
+        return DurableKeyPage { keys, cursor: .None }
+    }
+    DurableKeyPage { keys, cursor: .Some(last) }
+}
+
 pub fn durable_get_text(key: str) -> Option<str> needs { DurableStorage } fails { DurableStorageError, std.Malformed } {
     let .Some(bytes) = DurableStorage.get(key)? else { return .None }
     .Some(std.bytes.Bytes.into_str(std.bytes.Bytes.from_vec(move bytes))?)
