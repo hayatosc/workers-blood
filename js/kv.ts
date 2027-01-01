@@ -1,6 +1,7 @@
 import { binding, cancelUnused, isRecord, json, plainJson, type Invocation } from './invocation.ts'
 
 const KV_BULK_MAX_KEYS = 100
+const KV_BULK_MAX_BYTES = 25 * 1024 * 1024
 const KV_METADATA_MAX_BYTES = 1024
 const encoder = new TextEncoder()
 
@@ -14,6 +15,7 @@ interface KvNamespace {
     options: { type: 'text'; cacheTtl?: number },
   ): Promise<unknown>
   get(key: string, options: { type: 'text'; cacheTtl?: number }): Promise<string | null>
+  get(keys: string[], options: { type: 'text'; cacheTtl?: number }): Promise<unknown>
   get(
     key: string,
     options: { type: 'stream'; cacheTtl?: number },
@@ -70,6 +72,11 @@ function metadataOptions(encoded: unknown) {
   return { metadata }
 }
 
+function textResult(value: unknown) {
+  if (value !== null && typeof value !== 'string') throw new TypeError('Invalid KV text')
+  return value
+}
+
 function metadataResult(entry: unknown) {
   if (
     !isRecord(entry) ||
@@ -80,6 +87,10 @@ function metadataResult(entry: unknown) {
     throw new TypeError('Invalid KV metadata result')
   }
   return { value: entry.value, metadata: plainJson(entry.metadata) }
+}
+
+function bulkMetadataResult(entry: unknown) {
+  return entry === null ? { value: null, metadata: null } : metadataResult(entry)
 }
 
 function listKey(key: unknown, includeMetadata: boolean) {
@@ -147,25 +158,33 @@ export async function runKvCall(
     return json({ value: ctx.streams.add(value), metadata_json: encoded })
   }
 
-  if (op === 'kv.metadata' || op === 'kv.bulk_metadata') {
-    if (typeof ns.getWithMetadata !== 'function') throw new TypeError('Invalid KV namespace')
+  if (op === 'kv.metadata' || op === 'kv.bulk_metadata' || op === 'kv.bulk_text') {
     const options = { type: 'text' as const, ...cacheOptions(args) }
     if (op === 'kv.metadata') {
+      if (typeof ns.getWithMetadata !== 'function') throw new TypeError('Invalid KV namespace')
       return json(metadataResult(await ns.getWithMetadata(kvKey(args.key), options)))
     }
     if (!Array.isArray(args.keys) || args.keys.length > KV_BULK_MAX_KEYS) {
       throw new TypeError('Invalid KV bulk keys')
     }
     const keys = args.keys.map(kvKey)
-    if (!keys.length) return json([])
-    const entries = await ns.getWithMetadata(keys, options)
+    if (!keys.length) return json({ size: 0, values: [] })
+    const entries: unknown =
+      op === 'kv.bulk_text'
+        ? await ns.get(keys, options)
+        : await ns.getWithMetadata?.(keys, options)
     if (!(entries instanceof Map)) throw new TypeError('Invalid KV bulk result')
-    return json(
-      keys.map((key) => {
-        const entry: unknown = entries.get(key)
-        return entry === null ? { value: null, metadata: null } : metadataResult(entry)
-      }),
-    )
+    const values = []
+    let size = 0
+    for (const key of keys) {
+      const entry: unknown = entries.get(key)
+      const result = op === 'kv.bulk_text' ? textResult(entry) : bulkMetadataResult(entry)
+      const value = typeof result === 'string' ? result : result?.value
+      if (value) size += encoder.encode(value).length
+      if (size > KV_BULK_MAX_BYTES) return json({ size, values: [] })
+      values.push(result)
+    }
+    return json({ size, values })
   }
 
   const key = kvKey(args.key)
@@ -175,8 +194,7 @@ export async function runKvCall(
       const options = cacheOptions(args)
       if (op === 'kv.text') {
         const text = await ns.get(key, { type: 'text', ...options })
-        if (text !== null && typeof text !== 'string') throw new TypeError('Invalid KV text')
-        return json(text)
+        return json(textResult(text))
       }
       const value = await ns.get(key, { type: 'stream', ...options })
       if (value === null) return json(null)

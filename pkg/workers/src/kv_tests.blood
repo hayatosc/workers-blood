@@ -106,6 +106,76 @@ test "KV misses and empty prefix results do not copy unrelated values" {
     assert store.get("KV", saved, 0u64) == .Some(data)
 }
 
+test "KvBulk shares writes and preserves order, duplicates, native text and expiry" {
+    let a = KvKey.parse("雪")?
+    let b = KvKey.parse("empty")?
+    let c = KvKey.parse("absent")?
+    let keys: Vec<KvKey> = [b.clone(), a.clone(), c.clone(), a.clone()]
+    provide { std.sys.Clock.Test, Kv.Memory } {
+        Kv.put("KV", a, [255u8], .Some(60u64))?
+        KvNamespace.put_with_options("KV", b, [], .{})?
+        kv_put_text("ALT", c, "other", .None)?
+        let before: Vec<Option<str>> = [.Some(""), .Some("�"), .None, .Some("�")]
+        assert KvBulk.get_text("KV", keys, .{ cache_ttl: 30u64 })? == before
+        std.sys.Clock.Test.advance(std.time.seconds(60))
+        let after: Vec<Option<str>> = [.Some(""), .None, .None, .None]
+        assert KvBulk.get_text("KV", keys, .{})? == after
+        assert KvBulk.get_text("KV", [], .{})?.is_empty()
+        assert KvBulk.get_text("KV", Vec.filled<KvKey>(100, b.clone()), .{})?.len() == 100u64
+        let rejected = try {
+            let _ = KvBulk.get_text("KV", [], .{ cache_ttl: 29u64 })?
+            false
+        } catch {
+            KvError.InvalidTtl { ttl } => ttl == 29u64,
+            e => fail e,
+        }
+        assert rejected
+        let _ = KvBulk.get_text("KV", Vec.filled<KvKey>(101, b), .{}) catch {
+            workers.host.KvTooManyKeys { count } => { assert count == 101u64; return },
+            e => fail e,
+        }
+        assert false
+    }
+}
+
+test "KvBulk counts repeated text at the exact byte limit and fails on the first excess" {
+    let key = KvKey.parse("repeated")?
+    let last = KvKey.parse("last")?
+    let keys = Vec.filled<KvKey>(99, key.clone())
+    keys.push(last.clone())
+    let block = std.text.repeat("é", KV_VALUE_MAX_BYTES / 200u64)
+    provide { std.sys.Clock.Test, Kv.Memory } {
+        kv_put_text("KV", key, block, .None)?
+        kv_put_text("KV", last, block, .None)?
+        assert KvBulk.get_text("KV", keys, .{})?.len() == 100u64
+        kv_put_text("KV", last, "${block}x", .None)?
+        let _ = KvBulk.get_text("KV", keys, .{}) catch {
+            KvError.ValueTooLarge { size } => { assert size == KV_VALUE_MAX_BYTES + 1u64; return },
+            e => fail e,
+        }
+        assert false
+    }
+}
+
+test "KV JSON batches distinguish misses from JSON null and decode large integers in Blood" {
+    let a = KvKey.parse("a")?
+    let b = KvKey.parse("b")?
+    let c = KvKey.parse("c")?
+    let keys: Vec<KvKey> = [c.clone(), b.clone(), a.clone(), a.clone()]
+    provide { std.sys.Clock.Test, Kv.Memory } {
+        kv_put_json<u64>("KV", a, std.u64.MAX, .None)?
+        kv_put_text("KV", b, "null", .None)?
+        let n: Option<u64> = .Some(std.u64.MAX)
+        let expected: Vec<Option<Option<u64>>> = [.None, .Some(.None), .Some(n), .Some(n)]
+        assert kv_get_json_batch<Option<u64>>("KV", keys)? == expected
+        let _ = kv_get_json_batch<u64>("KV", keys) catch {
+            std.json.Bad { .. } => return,
+            e => fail e,
+        }
+        assert false
+    }
+}
+
 test "Kv.Memory expires keys deterministically with TestClock" {
     provide { std.sys.Clock.Test, Kv.Memory } {
         let key = KvKey.parse("session:1")?

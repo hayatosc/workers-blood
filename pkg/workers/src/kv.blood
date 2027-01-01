@@ -68,6 +68,12 @@ pub fn KvGetOptions.checked_cache_ttl(opts: KvGetOptions) -> KvCacheTtl fails { 
     ttl
 }
 
+pub fn KvGetOptions.checked_bulk_cache_ttl(opts: KvGetOptions, count: u64) -> KvCacheTtl fails { KvError, workers.host.KvTooManyKeys }
+    ensures { ttl => count <= workers.host.KV_BULK_MAX_KEYS && ttl == opts.cache_ttl } {
+    if count > workers.host.KV_BULK_MAX_KEYS { fail workers.host.KvTooManyKeys { count } }
+    opts.checked_cache_ttl()?
+}
+
 /// `expiration` is Unix time in seconds (zero means unset). Relative TTL takes precedence.
 @derive(Copy)
 pub struct KvPutOptions {
@@ -122,6 +128,24 @@ pub service KvNamespace {
     fn get_with_options(binding: str, key: KvKey, opts: KvGetOptions) -> Option<Vec<u8>> fails { KvError }
     fn put_with_options(binding: str, key: KvKey, value: Vec<u8>, opts: KvPutOptions) fails { KvError }
     fn list(binding: str, opts: KvListOptions) -> KvListResult fails { KvError }
+}
+
+pub service KvBulk {
+    fn get_text(binding: str, keys: Vec<KvKey>, opts: KvGetOptions) -> Vec<Option<str>> fails { KvError, workers.host.KvTooManyKeys }
+}
+
+pub fn kv_get_json_batch<T: std.Json>(binding: str, keys: Vec<KvKey>, opts: KvGetOptions = KvGetOptions {}) -> Vec<Option<T>> needs { KvBulk } fails { KvError, workers.host.KvTooManyKeys, std.json.Bad }
+    ensures { result => result.len() == keys.len() } {
+    let values = KvBulk.get_text(binding, keys, opts)?
+    if values.len() != keys.len() { fail .HostFailure { code: -4 } }
+    let out = Vec.with_capacity<Option<T>>(values.len())
+    for value in values {
+        match value {
+            .None => out.push(.None),
+            .Some(text) => out.push(.Some(std.json.decode<T>(text)?)),
+        }
+    }
+    out
 }
 
 pub fn kv_get_text(binding: str, key: KvKey) -> Option<str> needs { Kv } fails { KvError } {
@@ -261,8 +285,34 @@ pub fn MemKvStore.list(mut st: MemKvStore, binding: str, opts: KvListOptions, no
     KvListResult { keys, list_complete: true, cursor: "" }
 }
 
-pub layer Kv.Memory: Kv, KvNamespace needs { std.sys.Clock.TestControl } {
+fn MemKvStore.get_text_batch(mut st: MemKvStore, binding: str, keys: Vec<KvKey>, now_ns: u64) -> Vec<Option<str>> fails { KvError }
+    ensures { result => result.len() == keys.len() } {
+    let out = Vec.with_capacity<Option<str>>(keys.len())
+    let size = 0u64
+    for key in keys {
+        match move st.get(binding, key, now_ns) {
+            .None => out.push(.None),
+            .Some(bytes) => {
+                let text = std.bytes.Bytes.into_str_lossy(std.bytes.Bytes.from_vec(move bytes))
+                size += text.len()
+                validate_kv_value_len(size)?
+                out.push(.Some(text))
+            }
+        }
+    }
+    out
+}
+
+pub layer Kv.Memory: Kv, KvNamespace, KvBulk needs { std.sys.Clock.TestControl } {
     let state: std.sync.Shared<std.sync.Mutex<MemKvStore>> = std.sync.Shared.new_mutex<MemKvStore>(MemKvStore.new())
+
+    fn get_text(binding: str, keys: Vec<KvKey>, opts: KvGetOptions) -> Vec<Option<str>> fails { KvError, workers.host.KvTooManyKeys } {
+        let _ = opts.checked_bulk_cache_ttl(keys.len())?
+        if keys.is_empty() { return [] }
+        std.sync.Shared.with_mutex(state) { mut st =>
+            st.get_text_batch(binding, keys, std.sys.Clock.Test.reading())?
+        }
+    }
 
     fn get(binding: str, key: KvKey) -> Option<Vec<u8>> fails { KvError } {
         let now = std.sys.Clock.Test.reading()

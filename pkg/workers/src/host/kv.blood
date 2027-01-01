@@ -1,6 +1,13 @@
 /// JSPI host layer implementing `workers.Kv` and invocation-scoped KV readers.
 namespace workers.host
 
+pub const KV_BULK_MAX_KEYS: u64 = 100u64
+
+@derive(Copy)
+pub struct KvTooManyKeys {
+    pub count: u64
+}
+
 @derive(std.Json)
 struct KvKeyArgs {
     binding: str
@@ -110,7 +117,41 @@ fn kv_list_page(binding: str, opts: workers.KvListOptions) -> workers.KvListResu
     kv_call<workers.KvListResult>(binding, "kv.list", std.json.encode(args), [])?
 }
 
-pub layer KvHost: workers.Kv, workers.KvNamespace needs { Host } {
+@derive(std.Json)
+struct KvBulkArgs {
+    binding: str
+    keys: Vec<str>
+    cache_ttl: u64
+}
+
+fn kv_bulk_args(binding: str, keys: Vec<workers.KvKey>, opts: workers.KvGetOptions) -> KvBulkArgs fails { workers.KvError, KvTooManyKeys } {
+    let cache_ttl = opts.checked_bulk_cache_ttl(keys.len())?
+    let names = Vec.with_capacity<str>(keys.len())
+    for key in keys { names.push(key.as_str()) }
+    KvBulkArgs { binding: binding.clone(), keys: names, cache_ttl }
+}
+
+@derive(std.Json)
+struct KvBulkReply<T> {
+    size: u64
+    values: Vec<T>
+}
+
+fn kv_bulk_read<T: std.Json>(op: str, binding: str, keys: Vec<workers.KvKey>, opts: workers.KvGetOptions) -> Vec<T> needs { Host } fails { workers.KvError, KvTooManyKeys }
+    ensures { result => result.len() == keys.len() } {
+    let args = kv_bulk_args(binding, keys, opts)?
+    if keys.is_empty() { return [] }
+    let reply = kv_call<KvBulkReply<T>>(binding, op, std.json.encode(args), [])?
+    workers.validate_kv_value_len(reply.size)?
+    if reply.values.len() != keys.len() { fail .HostFailure { code: -4 } }
+    reply.values
+}
+
+pub layer KvHost: workers.Kv, workers.KvNamespace, workers.KvBulk needs { Host } {
+    fn get_text(binding: str, keys: Vec<workers.KvKey>, opts: workers.KvGetOptions) -> Vec<Option<str>> fails { workers.KvError, KvTooManyKeys } {
+        kv_bulk_read<Option<str>>("kv.bulk_text", binding, keys, opts)?
+    }
+
     fn check_binding(binding: str) fails { workers.KvError } {
         let args = KvKeyArgs { binding: binding.clone(), key: "" }
         kv_ack("kv.check", args, [])?

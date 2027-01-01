@@ -1,16 +1,10 @@
 namespace workers.host
 
 pub const KV_METADATA_MAX_BYTES: u64 = 1024u64
-pub const KV_BULK_MAX_KEYS: u64 = 100u64
 
 @derive(Copy)
 pub struct KvMetadataTooLarge {
     pub size: u64
-}
-
-@derive(Copy)
-pub struct KvTooManyKeys {
-    pub count: u64
 }
 
 @derive(std.Json)
@@ -66,13 +60,6 @@ pub fn kv_list_with_metadata<T: std.Json>(binding: str, opts: workers.KvListOpti
     kv_call<KvListWithMetadata<T>>(binding, "kv.list_metadata", std.json.encode(args), [])?
 }
 
-@derive(std.Json)
-struct KvBulkArgs {
-    binding: str
-    keys: Vec<str>
-    cache_ttl: u64
-}
-
 fn kv_encode_metadata<T: std.Json>(metadata: T) -> str fails { KvMetadataTooLarge } {
     let encoded = std.json.encode<T>(metadata)
     if encoded.len() > KV_METADATA_MAX_BYTES { fail KvMetadataTooLarge { size: encoded.len() } }
@@ -96,17 +83,6 @@ pub fn kv_get_string_with_metadata<T: std.Json>(binding: str, key: workers.KvKey
     kv_call<KvStringWithMetadata<T>>(binding, "kv.metadata", std.json.encode(args), [])?
 }
 
-fn kv_bulk_args(binding: str, keys: Vec<workers.KvKey>, opts: workers.KvGetOptions) -> KvBulkArgs fails { workers.KvError, KvTooManyKeys } {
-    if keys.len() > KV_BULK_MAX_KEYS { fail KvTooManyKeys { count: keys.len() } }
-    let names: Vec<str> = []
-    for key in keys { names.push(key.as_str()) }
-    KvBulkArgs { binding: binding.clone(), keys: names, cache_ttl: opts.checked_cache_ttl()? }
-}
-
 pub fn kv_get_strings_with_metadata<T: std.Json>(binding: str, keys: Vec<workers.KvKey>, opts: workers.KvGetOptions = workers.KvGetOptions {}) -> Vec<KvStringWithMetadata<T>> needs { Host } fails { workers.KvError, KvTooManyKeys } {
-    let args = kv_bulk_args(binding, keys, opts)?
-    if keys.is_empty() { return [] }
-    let entries = kv_call<Vec<KvStringWithMetadata<T>>>(binding, "kv.bulk_metadata", std.json.encode(args), [])?
-    if entries.len() != keys.len() { fail workers.KvError.HostFailure { code: -4 } }
-    entries
+    kv_bulk_read<KvStringWithMetadata<T>>("kv.bulk_metadata", binding, keys, opts)?
 }
