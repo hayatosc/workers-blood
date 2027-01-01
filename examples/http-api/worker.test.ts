@@ -551,7 +551,9 @@ describe('http-api (@derive(http.Api)) Worker on workerd (Vitest)', () => {
     expect((await call('/ws')).status).toBe(400)
     const headers = { upgrade: 'websocket', 'sec-websocket-protocol': 'other, blood.v1' }
     expect((await call('/ws?protocol=blood.v2', { headers })).status).toBe(400)
-    const response = await call('/ws?protocol=blood.v1', { headers })
+    expect((await call('/ws?protocol=blood.v1&proto%63ol=other', { headers })).status).toBe(400)
+    expect((await call('/ws?protocol=%FF', { headers })).status).toBe(400)
+    const response = await call('/ws?proto%63ol=blood%2Ev1', { headers })
     expect(response.status).toBe(101)
     expect(response.headers.get('sec-websocket-protocol')).toBe('blood.v1')
     const socket = response.webSocket

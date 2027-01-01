@@ -461,7 +461,11 @@ fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs {
         return
     }
     if req.path == "/ws" {
-        workers.host.upgrade_websocket<u64>(move token, 0u64, req.query_param("protocol"))
+        let protocol = req.query_param_unique("protocol") catch { std.Malformed { .. } | workers.DuplicateQueryParam { .. } => {
+            workers.host.finish_fetch(move token, workers.Response.bad_request("invalid protocol"))
+            return
+        } }
+        workers.host.upgrade_websocket<u64>(move token, 0u64, protocol)
         return
     }
     if req.path == "/stream" || req.path == "/upload" || req.path == "/dispatch" {

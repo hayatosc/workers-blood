@@ -44,10 +44,10 @@ fn open_job_socket(req: workers.Request, move token: workers.host.ResponseToken)
         workers.host.finish_fetch(move token, workers.Response.bad_request("invalid tag"))
         return
     }
-    let .Ok(protocol) = (try req.query_param_decoded("protocol")) else {
+    let protocol = req.query_param_unique("protocol") catch { std.Malformed { .. } | workers.DuplicateQueryParam { .. } => {
         workers.host.finish_fetch(move token, workers.Response.bad_request("invalid protocol"))
         return
-    }
+    } }
     configure_heartbeat() catch { e => {
         workers.host.finish_fetch(move token, workers.Response.internal_error("heartbeat unavailable: $e"))
         return

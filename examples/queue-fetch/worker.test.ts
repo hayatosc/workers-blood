@@ -1154,16 +1154,20 @@ describe('hibernating JobObject WebSockets', () => {
       exports.default.fetch(url + 'name=a&name=b', { headers }),
       exports.default.fetch(url + 'name=%ZZ', { headers }),
       exports.default.fetch(url + 'name=a&protocol=other', { headers }),
+      exports.default.fetch(url + 'name=a&protocol=jobs.v1&proto%63ol=echo', {
+        headers: { ...headers, 'sec-websocket-protocol': 'jobs.v1, echo' },
+      }),
     ])
-    expect(responses.map((r) => r.status)).toEqual([400, 400, 400, 400, 400])
+    expect(responses.map((r) => r.status)).toEqual([400, 400, 400, 400, 400, 400])
     expect(await responses[4].text()).toBe('invalid WebSocket upgrade')
+    expect(await responses[5].text()).toBe('invalid protocol')
   })
 
   it('restores per-connection counters and tags after an actual object eviction', async () => {
     const name = 'room'
     const id = exports.JobObject.idFromName(name).toString()
     const stub = exports.JobObject.getByName(name)
-    const a = await openJobSocket(name, 'protocol=jobs.v1&tag=%E8%8C%B6&tag=%E8%8C%B6')
+    const a = await openJobSocket(name, 'protocol=jobs%2Ev1&tag=%E8%8C%B6&tag=%E8%8C%B6')
     const b = await openJobSocket(name, '')
     try {
       expect(a.protocol).toBe('jobs.v1')
