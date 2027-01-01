@@ -56,6 +56,12 @@ pub struct R2Checksums {
     pub sha512: Option<str> = .None
 }
 
+@derive(Copy, Eq, Show, std.Json)
+pub enum R2StorageClass {
+    Standard,
+    InfrequentAccess,
+}
+
 @derive(std.Json, Eq)
 pub struct R2BucketPutOptions {
     pub http_metadata: R2HttpMetadata = R2HttpMetadata {}
@@ -63,6 +69,8 @@ pub struct R2BucketPutOptions {
     pub md5: Option<str> = .None
     @std.Json(omit_empty)
     pub checksum: Option<R2Checksum> = .None
+    @std.Json(omit_empty)
+    pub storage_class: Option<R2StorageClass> = .None
 }
 
 @budget(max_heap_allocs: 0)
@@ -86,6 +94,8 @@ pub struct R2Metadata {
     pub http_metadata: R2HttpMetadata
     pub custom_metadata: Map<str, str>
     pub checksums: R2Checksums = R2Checksums {}
+    @std.Json(omit_empty)
+    pub storage_class: Option<R2StorageClass> = .None
 }
 
 fn r2_expires(ms: i64) -> str {

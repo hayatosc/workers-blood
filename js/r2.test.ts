@@ -740,6 +740,71 @@ describe('R2Bucket host calls', () => {
     expect(bucket.put).not.toHaveBeenCalled()
   })
 
+  it.each(['Standard', 'InfrequentAccess'])(
+    'carries %s on guarded streams, buffers, heads and pages',
+    async (storageClass) => {
+      const { bucket, ctx, call } = fixture()
+      const options = { http_metadata: {}, storage_class: storageClass }
+      const stored = { ...object, storageClass }
+      const expected = { ...metadata, storage_class: storageClass }
+      bucket.put.mockResolvedValue(stored)
+      const body = Uint8Array.of(1)
+      expect(await call('r2.put', options, body)).toEqual(json(expected))
+      expect(bucket.put).toHaveBeenCalledExactlyOnceWith(object.key, body, {
+        customMetadata: {},
+        storageClass,
+      })
+      const input = new ReadableStream<Uint8Array>({ start: (controller) => controller.close() })
+      const { id: stream } = ctx.streams.add(input)
+      const args = {
+        binding: 'BUCKET',
+        key: object.key,
+        options,
+        only_if: { etag_does_not_match: '*' },
+        stream,
+      }
+      expect(await runR2Call('r2.putStreamIf', args, new Uint8Array(), ctx)).toEqual(json(expected))
+      expect(bucket.put).toHaveBeenLastCalledWith(object.key, input, {
+        customMetadata: {},
+        storageClass,
+        onlyIf: { etagDoesNotMatch: '*' },
+      })
+      bucket.head.mockResolvedValueOnce(stored)
+      expect(await call('r2.head')).toEqual(json(expected))
+      bucket.list.mockResolvedValueOnce({
+        objects: [stored],
+        truncated: false,
+        delimitedPrefixes: [],
+      })
+      expect(await call('r2.list', {})).toEqual(
+        json({ objects: [expected], truncated: false, cursor: null, delimited_prefixes: [] }),
+      )
+    },
+  )
+
+  it.each(['', 'STANDARD_IA', 'standard', 'Infrequent Access', 0, false])(
+    'rejects an invalid storage class %o before upload',
+    async (storage_class) => {
+      const { bucket, call } = fixture()
+      await expect(call('r2.put', { http_metadata: {}, storage_class })).rejects.toThrow(
+        'Invalid R2 storage class',
+      )
+      expect(bucket.put).not.toHaveBeenCalled()
+    },
+  )
+
+  it('omits unreported storage classes and cancels malformed reads', async () => {
+    const { bucket, call } = fixture()
+    const missing = { ...object, storageClass: '' }
+    bucket.head.mockResolvedValueOnce(missing)
+    expect(await call('r2.head')).toEqual(json(metadata))
+    const cancel = vi.fn<() => void>()
+    const invalid = { ...object, storageClass: 0, body: new ReadableStream<Uint8Array>({ cancel }) }
+    bucket.get.mockResolvedValueOnce(invalid)
+    await expect(call('r2.get')).rejects.toThrow('Invalid R2 storage class')
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
   it('requests metadata in listings and preserves prefixes and opaque cursors', async () => {
     const { bucket, call } = fixture()
     const options = { prefix: 'notes/', delimiter: '/', cursor: 'abc+=', limit: 2 }

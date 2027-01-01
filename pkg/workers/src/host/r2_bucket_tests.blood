@@ -29,6 +29,21 @@ test "R2Bucket.delete_many preserves validated keys and enforces the 1000-key bo
     assert err.count == 1001u64
 }
 
+test "R2 storage classes use the Workers spelling and omit unspecified bucket defaults" {
+    let options = R2BucketPutOptions {}
+    assert !std.json.encode(options).contains("storage_class")
+    assert std.json.decode<R2BucketPutOptions>("{}")?.storage_class.is_none()
+    for (storage, value) in [(R2StorageClass.Standard, "Standard"), (.InfrequentAccess, "InfrequentAccess")] {
+        options.storage_class = .Some(storage)
+        let encoded = std.json.encode(options)
+        assert encoded.contains("\"storage_class\":\"$value\"")
+        assert std.json.decode<R2BucketPutOptions>(encoded)? == options
+    }
+    for value in ["", "standard", "STANDARD_IA", "Infrequent Access", "Archive"] {
+        assert (try std.json.decode<R2BucketPutOptions>("{\"storage_class\":\"$value\"}")).is_err()
+    }
+}
+
 test "R2Bucket.put encodes HTTP and custom metadata with the digest" {
     let options = R2BucketPutOptions {
         http_metadata: R2HttpMetadata { content_type: .Some("text/plain"), cache_expiry_ms: .Some(1700000000123i64) },
@@ -502,6 +517,11 @@ fn draw_r2_metadata(mut t: std.Tape) -> R2Metadata {
             cache_expiry_ms: expiry,
         },
         custom_metadata: custom,
+        storage_class: match t.pick(3) {
+            0 => .None,
+            1 => .Some(.Standard),
+            _ => .Some(.InfrequentAccess),
+        },
     }
 }
 

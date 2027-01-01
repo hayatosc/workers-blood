@@ -3279,6 +3279,13 @@ function optionalString(value) {
     throw new TypeError("Invalid R2 string");
   return value;
 }
+function r2StorageClass(value) {
+  if (value === undefined || value === null)
+    return;
+  if (value === "Standard" || value === "InfrequentAccess")
+    return value;
+  throw new TypeError("Invalid R2 storage class");
+}
 function customMetadata(value) {
   if (value === null || value === undefined)
     return {};
@@ -3358,7 +3365,8 @@ function objectMetadata(value) {
       cache_expiry_ms: http.cacheExpiry === undefined || http.cacheExpiry === null ? null : milliseconds(http.cacheExpiry)
     },
     custom_metadata: customMetadata(value.customMetadata),
-    checksums: storedChecksums(value.checksums)
+    checksums: storedChecksums(value.checksums),
+    storage_class: value.storageClass === "" ? undefined : r2StorageClass(value.storageClass)
   };
 }
 function r2Date(value) {
@@ -3471,8 +3479,10 @@ function putOptions(options) {
   if (expiry !== null && expiry !== undefined) {
     httpMetadata.cacheExpiry = r2Date(expiry);
   }
+  const storageClass = r2StorageClass(options.storage_class);
   return {
     ...Object.keys(httpMetadata).length && { httpMetadata },
+    ...storageClass && { storageClass },
     customMetadata: customMetadata(options.custom_metadata),
     ...checksumOption(options)
   };

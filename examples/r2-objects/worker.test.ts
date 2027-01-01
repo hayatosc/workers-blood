@@ -728,6 +728,33 @@ describe('r2-objects Worker on real Cloudflare R2 (Vitest workerd)', () => {
   })
 })
 
+it.each(['Standard', 'InfrequentAccess'])(
+  'keeps the bucket default and reports the returned %s class through Wasm',
+  async (storageClass) => {
+    const meta = {
+      key: 'file',
+      version: 'v1',
+      size: 1,
+      etag: 'a',
+      httpEtag: '"a"',
+      uploaded: new Date(0),
+      storageClass,
+    }
+    const head = vi.fn<() => Promise<unknown>>().mockResolvedValue(meta)
+    const put = vi.fn<() => Promise<unknown>>().mockResolvedValue(meta)
+    const BUCKET = { head, put }
+    const write = await worker.fetch(
+      new Request('https://app/bucket/file', { method: 'PUT', body: Uint8Array.of(1) }),
+      { BUCKET },
+    )
+    expect(put).toHaveBeenCalledExactlyOnceWith('file', Uint8Array.of(1), { customMetadata: {} })
+    expect(await write.json()).toMatchObject({ storage_class: storageClass })
+    const read = await worker.fetch(new Request('https://app/bucket/file?metadata'), { BUCKET })
+    expect(await read.json()).toMatchObject({ storage_class: storageClass })
+    expect(head).toHaveBeenCalledExactlyOnceWith('file')
+  },
+)
+
 it('uses only metadata for HEAD and transfers cancellation to the original download stream', async () => {
   const meta = {
     key: 'audio',

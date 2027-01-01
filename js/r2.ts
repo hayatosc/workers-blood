@@ -420,6 +420,12 @@ function optionalString(value: unknown): string | null {
   return value
 }
 
+function r2StorageClass(value: unknown) {
+  if (value === undefined || value === null) return undefined
+  if (value === 'Standard' || value === 'InfrequentAccess') return value
+  throw new TypeError('Invalid R2 storage class')
+}
+
 function customMetadata(value: unknown) {
   if (value === null || value === undefined) return {}
   if (
@@ -521,6 +527,7 @@ function objectMetadata(value: unknown) {
     },
     custom_metadata: customMetadata(value.customMetadata),
     checksums: storedChecksums(value.checksums),
+    storage_class: value.storageClass === '' ? undefined : r2StorageClass(value.storageClass),
   }
 }
 
@@ -629,8 +636,10 @@ function putOptions(options: unknown) {
   if (expiry !== null && expiry !== undefined) {
     httpMetadata.cacheExpiry = r2Date(expiry)
   }
+  const storageClass = r2StorageClass(options.storage_class)
   return {
     ...(Object.keys(httpMetadata).length && { httpMetadata }),
+    ...(storageClass && { storageClass }),
     customMetadata: customMetadata(options.custom_metadata),
     ...checksumOption(options),
   }
