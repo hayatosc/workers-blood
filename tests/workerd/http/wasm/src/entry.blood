@@ -780,6 +780,7 @@ fn echo_connection(incoming: workers.host.IncomingSocket) needs { workers.host.H
     match incoming {
         .Tcp(socket) => {
             let local = socket.local_addr()? ?? ""
+            if local != "echo.example:9000" { return http_fixture.h2_echo(socket)? }
             loop {
                 let bytes = socket.read()?
                 if bytes.is_empty() { break }

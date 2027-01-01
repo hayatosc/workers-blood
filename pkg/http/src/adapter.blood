@@ -205,3 +205,69 @@ pub fn read_sse(stream: workers.host.BodyStream, on_event: http.SseEvent -> bool
     if !complete { stream.cancel()? }
     complete
 }
+
+fn flush_h2(
+    mut output: std.bytes.Bytes,
+    write: Vec<u8> -> Result<u64, workers.host.CallError> from { write }
+) fails { workers.host.CallError } {
+    if output.len() == 0u64 { return }
+    let bytes = std.bytes.Bytes.into_vec(std.mem.replace(mut output, std.bytes.Bytes.new()))
+    match write(bytes) {
+        .Ok(n) => { if n != bytes.len() { fail .BadWire } },
+        .Err(err) => fail err,
+    }
+}
+
+fn dispatch_h2(
+    mut conn: http.H2Conn, input: [u8], mut at: u64, mut output: std.bytes.Bytes,
+    handle: (move http.H2Message) -> http.H2Message from { handle }
+) fails { http.H2Error } {
+    let event = conn.receive(input, mut at, mut output) catch { err => {
+        if err.stream == 0u32 { fail err }
+        return
+    } }
+    let .Some(.Message { stream, message }) = move event else { return }
+    let response = handle(move message)
+    if !response.headers.is_empty() && http.h2.parse_status_bytes(response.headers[0].value.view_of()) is .Some(code) && code < 200u16 {
+        conn.reset(stream, .Internal, mut output)
+        fail http.H2Error { stream, code: .Protocol }
+    }
+    conn.respond(stream, move response, mut output) catch { err => {
+        conn.reset(stream, .Internal, mut output)
+        fail err
+    } }
+}
+
+fn run_h2(
+    config: http.H2Config,
+    read: () -> Result<Vec<u8>, workers.host.CallError> from { read },
+    write: Vec<u8> -> Result<u64, workers.host.CallError> from { write },
+    handle: (move http.H2Message) -> http.H2Message from { handle }
+) fails { workers.host.CallError, http.H2Error } {
+    if config.mode is .Streaming { fail http.H2Error { stream: 0u32, code: .Protocol } }
+    let output = std.bytes.Bytes.new()
+    let conn = http.H2Conn.open(.Server, config, mut output)
+    flush_h2(mut output, write)?
+    loop {
+        let chunk = match read() { .Ok(data) => data, .Err(err) => fail err }
+        if chunk.is_empty() {
+            conn.finish()?
+            return
+        }
+        let at = 0u64
+        while at < chunk.len() {
+            let result = try dispatch_h2(mut conn, chunk.view_of(), mut at, mut output, handle)
+            let sent = try flush_h2(mut output, write)
+            if result is .Err(err) { fail err }
+            if sent is .Err(err) { fail err }
+            if conn.draining() && conn.active() == 0u64 { return }
+        }
+    }
+}
+
+pub fn serve_h2(
+    socket: workers.host.Socket, config: http.H2Config,
+    handle: (move http.H2Message) -> http.H2Message from { handle }
+) needs { workers.host.Host } fails { workers.host.CallError, http.H2Error } {
+    run_h2(config, { => try socket.read() }, { bytes => try socket.write(bytes) }, handle)?
+}

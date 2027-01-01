@@ -20,6 +20,18 @@ pub fn lookup(req: workers.Request) -> workers.Response needs { workers.Kv } {
     }
 }
 
+pub fn h2_echo(socket: workers.host.Socket) needs { workers.host.Host } fails { workers.host.CallError } {
+    workers.http.serve_h2(socket, http.H2Config {}) { move request =>
+        let response = http.H2Message.response(200u16, request.body.view_of())
+        response.headers.push(http.H2Field.new("x-worker", "blood"))
+        response.trailers.push(http.H2Field.new("x-length", "${request.body.len()}"))
+        response
+    } catch {
+        http.H2Error { .. } => fail .Failed,
+        err => fail err,
+    }
+}
+
 pub fn updates(move token: workers.host.ResponseToken) needs { workers.host.Host } {
     let stream = workers.http.start_sse(move token)
     try {

@@ -3,10 +3,12 @@ import { createSocket } from 'node:dgram'
 import { once } from 'node:events'
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer as httpServer } from 'node:http'
+import { connect as connectH2 } from 'node:http2'
 import { createServer, type Server, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { buffer } from 'node:stream/consumers'
 import { createSecureContext, createServer as tlsServer, TLSSocket } from 'node:tls'
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest'
 import { bridgeBloodPath, extractEmbeddedJs, repoRoot } from '../scripts/gen-bridge.ts'
@@ -16,6 +18,7 @@ const received: string[] = []
 let databaseConnections = 0
 let databaseClosed = 0
 let base: string
+let h2Port: number
 let udpPort: number
 let stop: (() => Promise<void>) | undefined
 
@@ -127,6 +130,7 @@ const config :Workerd.Config = (
   ],
   sockets = [
     (name = "http", address = "127.0.0.1:0", http = (), service = "app"),
+    (name = "h2", address = "127.0.0.1:0", tcp = (), service = "app"),
     (name = "udp", address = "127.0.0.1:0", udp = (idleTimeoutMs = 500), service = "app")
   ]);`,
   )
@@ -152,8 +156,9 @@ const config :Workerd.Config = (
     )
       continue
     if (event.socket === 'http') base = `http://127.0.0.1:${event.port}`
+    if (event.socket === 'h2') h2Port = event.port
     if (event.socket === 'udp') udpPort = event.port
-    if (base && udpPort) return
+    if (base && h2Port && udpPort) return
   }
   throw new Error('workerd did not start its listeners')
 }, 15000)
@@ -164,6 +169,45 @@ afterAll(async () => {
 })
 
 describe('generated bridge on local workerd', () => {
+  it('multiplexes HTTP/2 streams with trailers across flow control windows on TCP ingress', async () => {
+    const session = connectH2(`http://127.0.0.1:${h2Port}`)
+    try {
+      await once(session, 'connect')
+      const bodies = [
+        Buffer.alloc(0),
+        Buffer.from('茶🍵'),
+        Buffer.alloc(196608, 0xab),
+        Buffer.alloc(90000, 0xff),
+      ]
+      await Promise.all(
+        bodies.map(async (body, index) => {
+          const stream = session.request({ ':path': `/echo/${index}`, ':method': 'POST' })
+          let status: number | undefined
+          let worker: string | string[] | undefined
+          let length: string | string[] | undefined
+          stream.once('response', (headers) => {
+            status = headers[':status']
+            worker = headers['x-worker']
+          })
+          stream.once('trailers', (headers) => {
+            length = headers['x-length']
+          })
+          const reply = buffer(stream)
+          stream.end(body)
+          expect((await reply).equals(body)).toBe(true)
+          expect(status).toBe(200)
+          expect(worker).toBe('blood')
+          expect(length).toBe(String(body.length))
+        }),
+      )
+      const closed = once(session, 'close')
+      session.close()
+      await closed
+    } finally {
+      session.destroy()
+    }
+  })
+
   it('echoes binary and empty datagrams through a local UDP listener', async () => {
     const client = createSocket('udp4')
     const packets = [Uint8Array.of(0, 255, 1), new Uint8Array(), Uint8Array.of(2, 0)]

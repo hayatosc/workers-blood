@@ -1,5 +1,159 @@
 namespace workers.http
 
+@derive(Eq, Show)
+struct H2Exchange {
+    bodies: Vec<Vec<u8>>
+    width: u64
+    goaway: bool
+}
+
+fn draw_h2_exchange(mut t: std.Tape) -> H2Exchange {
+    let bodies: Vec<Vec<u8>> = []
+    for _ in 0u64..t.uint_span(1u64, 4u64) { bodies.push(t.bytes(96)) }
+    H2Exchange { bodies, width: t.uint_span(1u64, 256u64), goaway: t.bool() }
+}
+
+fn h2_request(body: Vec<u8>) -> http.H2Message {
+    http.H2Message {
+        headers: [
+            http.H2Field.new(":method", "POST"),
+            http.H2Field.new(":scheme", "http"),
+            http.H2Field.new(":authority", "echo.example"),
+            http.H2Field.new(":path", "/echo"),
+        ],
+        body: body.clone(),
+    }
+}
+
+fn h2_replies(exchange: H2Exchange, drop_write: bool = false) -> Option<Vec<Vec<u8>>> {
+    let wire = std.bytes.Bytes.new()
+    let config = http.H2Config { max_streams: 4u32 }
+    let client = http.H2Conn.open(.Client, config, mut wire)
+    for body in exchange.bodies {
+        if (try client.request(h2_request(body), mut wire)).is_err() { return .None }
+    }
+    if exchange.goaway { client.drain(mut wire) }
+    let responses = std.bytes.Bytes.new()
+    let next = 0u64
+    let eof = false
+    run_h2(config, { =>
+        if eof { return .Err(.Failed) }
+        let start = next
+        next = std.num.min(next + exchange.width, wire.len())
+        eof = start == next
+        .Ok(wire.view_range(start, next).to_vec())
+    }, { bytes =>
+        if !drop_write || responses.len() == 0u64 { responses.push_bytes(bytes.view_of()) }
+        .Ok(bytes.len())
+    }, { move request =>
+        http.H2Message.response(200u16, request.body.view_of())
+    }) catch {
+        http.H2Error { .. } => return .None,
+        workers.host.CallError.Failed | workers.host.CallError.Timeout |
+        workers.host.CallError.MissingBinding | workers.host.CallError.BadWire => return .None,
+    }
+    if next != wire.len() || eof == exchange.goaway { return .None }
+    let replies: Vec<Vec<u8>> = []
+    let at = 0u64
+    let ack = std.bytes.Bytes.new()
+    while at < responses.len() {
+        let .Ok(event) = (try client.receive(responses.view_of(), mut at, mut ack)) else { return .None }
+        if move event is .Some(.Message { stream, message }) {
+            if stream.to_u64() != replies.len() * 2u64 + 1u64 { return .None }
+            replies.push(move message.body)
+        }
+    }
+    if (try client.finish()).is_err() { return .None }
+    .Some(replies)
+}
+
+test "HTTP/2 replies preserve stream IDs and bodies through arbitrary chunking and GOAWAY" (seed: u64) {
+    verify.compare<H2Exchange, Option<Vec<Vec<u8>>>>(
+        .{ name: "h2_roundtrip", seed: seed ^ 703u64, trials: 32 },
+        draw_h2_exchange, { exchange => h2_replies(exchange) }, { exchange => .Some(exchange.bodies.clone()) },
+    )
+}
+
+test "HTTP/2 exchange detects dropped writes after the opening settings" {
+    let result = verify.check_compare<H2Exchange, Option<Vec<Vec<u8>>>>(
+        .{ name: "drop_write", seed: 703, trials: 32 },
+        draw_h2_exchange, { exchange => h2_replies(exchange, true) }, { exchange => .Some(exchange.bodies.clone()) },
+    )
+    verify.breaks("drop_write", result, kind: .Some(.DiffDiverge)).assert_caught()
+}
+
+test "HTTP/2 isolates header resets and 413 responses from later requests in the same read" {
+    let wire = std.bytes.Bytes.new()
+    let client = http.H2Conn.open(.Client, http.H2Config {}, mut wire)
+    let extra = h2_request([])
+    extra.headers.push(http.H2Field.new("x-extra", "value"))
+    let crowded = client.request(move extra, mut wire)?
+    let rejected = client.request(h2_request([0u8, 1, 2]), mut wire)?
+    let accepted = client.request(h2_request([3u8, 4]), mut wire)?
+    let input = std.bytes.Bytes.into_vec(move wire)
+    let responses = std.bytes.Bytes.new()
+    let handled = 0u64
+    run_h2(http.H2Config { max_body: 2u64, max_header_fields: 4u64 },
+        { => .Ok(std.mem.take(mut input)) },
+        { bytes => responses.push_bytes(bytes.view_of()); .Ok(bytes.len()) },
+        { move req =>
+            handled += 1u64
+            http.H2Message.response(200u16, req.body.view_of())
+        },
+    )?
+    assert handled == 1u64
+    let ack = std.bytes.Bytes.new()
+    let at = 0u64
+    let first = client.receive(responses.view_of(), mut at, mut ack)?
+    let .Some(.Reset { stream: reset, .. }) = first else { assert false; return }
+    assert reset == crowded
+    let second = client.receive(responses.view_of(), mut at, mut ack)?
+    let .Some(.Message { stream: refused, message: error }) = second else { assert false; return }
+    assert refused == rejected && error.headers[0].value == std.bytes.of_str("413")
+    let next = client.receive(responses.view_of(), mut at, mut ack)?
+    let .Some(.Message { stream, message }) = next else { assert false; return }
+    assert stream == accepted && message.body == [3u8, 4]
+    client.finish()?
+}
+
+test "HTTP/2 handles transport errors, missing bytes and invalid interim-only responses" {
+    let wire = std.bytes.Bytes.new()
+    let client = http.H2Conn.open(.Client, http.H2Config {}, mut wire)
+    let stream = client.request(h2_request([42u8]), mut wire)?
+    let data = std.bytes.Bytes.into_vec(move wire)
+    let config = http.H2Config {}
+    for fault in ["streaming", "write", "timeout", "truncated", "interim"] {
+        let input = data.clone()
+        if fault == "truncated" { input.truncate(input.len() - 1u64) }
+        let reads = 0u64
+        let writes = 0u64
+        let mode = if fault == "streaming" { http.H2Config.streaming() } else { config }
+        run_h2(mode, { =>
+            reads += 1u64
+            if fault == "timeout" { return .Err(.Timeout) }
+            .Ok(std.mem.take(mut input))
+        }, { bytes =>
+            writes += 1u64
+            if fault == "write" { return .Err(.Failed) }
+            .Ok(bytes.len())
+        }, { move _ => http.H2Message.response(103u16, []) }) catch {
+            workers.host.CallError.Failed => { assert fault == "write" && reads == 0u64; continue },
+            workers.host.CallError.Timeout => { assert fault == "timeout" && writes == 1u64; continue },
+            http.H2Error { stream: id, code: .Protocol } => {
+                match fault {
+                    "streaming" => { assert reads == 0u64 && writes == 0u64 },
+                    "truncated" => { assert reads == 2u64 && id == 0u32 },
+                    "interim" => { assert id == stream && writes >= 2u64 },
+                    _ => { assert false },
+                }
+                continue
+            },
+            err => fail err,
+        }
+        assert false
+    }
+}
+
 @derive(std.Json, Eq, Show)
 struct EchoReply {
     greeting: str
