@@ -28,7 +28,61 @@ pub fn dispatch_job_rpc(bytes: [u8]) needs { workers.host.Host, workers.DurableA
     }
 }
 
+const RESULT_PREFIX: str = "result/"
+const RESULT_PAGE_SIZE: u32 = 20u32
+
+@derive(std.Json, Eq, Show)
+struct JobResultPage {
+    keys: Vec<str>
+    cursor: Option<str>
+}
+
+fn result_options(req: workers.Request) -> Result<workers.DurableListOptions, str> {
+    let prefix = (req.query_param_unique("prefix") catch { _ => return .Err("invalid result prefix") }) ?? ""
+    let direction = (req.query_param_unique("reverse") catch { _ => return .Err("invalid direction") }) ?? "0"
+    if direction != "0" && direction != "1" { return .Err("expected reverse=0 or reverse=1") }
+    let opts = workers.DurableListOptions {
+        limit: RESULT_PAGE_SIZE + 1u32,
+        prefix: "$RESULT_PREFIX$prefix",
+        reverse: direction == "1",
+    }
+    let cursor = req.query_param_unique("cursor") catch { _ => return .Err("invalid result cursor") }
+    if cursor is .Some(key) {
+        if key.is_empty() || !key.starts_with(prefix) { return .Err("invalid result cursor") }
+        if opts.reverse { opts.end = .Some("$RESULT_PREFIX$key") }
+        else { opts.start = .After("$RESULT_PREFIX$key") }
+    }
+    .Ok(opts)
+}
+
+fn job_results(req: workers.Request) -> workers.Response needs { workers.DurableStorage } fails { workers.DurableStorageError } {
+    if req.method != .Get && req.method != .Head { return workers.Response.method_not_allowed() }
+    let opts = match result_options(req) {
+        .Ok(options) => options,
+        .Err(reason) => return workers.Response.bad_request(reason),
+    }
+    let stored = workers.DurableStorage.list_keys(opts)?
+    let page = JobResultPage { keys: [], cursor: .None }
+    for name in stored {
+        if page.keys.len() == RESULT_PAGE_SIZE.to_u64() {
+            page.cursor = .Some(page.keys[page.keys.len() - 1u64].clone())
+            break
+        }
+        let key: view str = name[RESULT_PREFIX.len()..]
+        page.keys.push(key.to_owned())
+    }
+    workers.Response.json(workers.status_ok(), page).with_header("cache-control", "no-store")
+}
+
 fn job_result(req: workers.Request) -> workers.Response needs { workers.DurableStorage } fails { workers.DurableStorageError } {
+    let param = req.query_param_unique("key") catch {
+        std.Malformed { .. } | workers.DuplicateQueryParam { .. } => return workers.Response.bad_request("invalid result key")
+    }
+    let key = match param {
+        .None => "result",
+        .Some(name) if name.is_empty() => return workers.Response.bad_request("empty result key"),
+        .Some(name) => "$RESULT_PREFIX$name",
+    }
     let conditions = req.headers.get_all("if-none-match")
     if req.headers.has("if-match") || !conditions.is_empty() &&
         (req.method != .Put || conditions.len() != 1 || conditions[0].trim_view() != "*") {
@@ -36,21 +90,21 @@ fn job_result(req: workers.Request) -> workers.Response needs { workers.DurableS
     }
     match req.method {
         .Get | .Head => {
-            let .Some(value) = workers.DurableStorage.get("result")? else { return workers.Response.not_found("no result") }
+            let .Some(value) = workers.DurableStorage.get(key)? else { return workers.Response.not_found("no result") }
             workers.Response.bytes(workers.status_ok(), "application/octet-stream", move value)
                 .with_header("cache-control", "no-store")
         }
         .Put if !conditions.is_empty() => {
-            let created = workers.DurableStorage.compare_exchange("result", .None, .Some(req.body.clone()))?
+            let created = workers.DurableStorage.compare_exchange(key, .None, .Some(req.body.clone()))?
             if !created { return workers.Response.text(412u16, "result already exists") }
             workers.Response.new(workers.status_created(), workers.Headers.new(), [])
         }
         .Put => {
-            workers.DurableStorage.put("result", req.body)?
+            workers.DurableStorage.put(key, req.body)?
             workers.Response.no_content()
         }
         .Delete => {
-            if !workers.DurableStorage.delete("result")? { return workers.Response.not_found("no result") }
+            if !workers.DurableStorage.delete(key)? { return workers.Response.not_found("no result") }
             workers.Response.no_content()
         }
         _ => workers.Response.method_not_allowed(),
@@ -148,6 +202,9 @@ pub fn handle_job_object(req: workers.Request) -> workers.Response needs { worke
             e => workers.Response.internal_error("alarm unavailable: $e"),
         }
     }
+    if req.path == "/job/results" {
+        return job_results(req) catch { e => workers.Response.internal_error("results unavailable: $e") }
+    }
     if req.path == "/job/result" {
         return job_result(req) catch { e => workers.Response.internal_error("result unavailable: $e") }
     }
@@ -174,7 +231,7 @@ fn describe_job(req: workers.Request) -> workers.Response needs { workers.host.H
 }
 
 pub fn handle_with_batch(req: workers.Request) -> workers.Response needs { workers.host.Host, workers.Fetcher, workers.ExecutionContext, workers.Queue } {
-    if req.path == "/job/result" || req.path == "/job/alarm" || req.path == "/job/broadcast" {
+    if req.path == "/job/result" || req.path == "/job/results" || req.path == "/job/alarm" || req.path == "/job/broadcast" {
         return forward_job_request(req) catch { e => workers.Response.internal_error("job unavailable: $e") }
     }
     if req.method == .Get && req.path == "/job" {

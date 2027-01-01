@@ -115,6 +115,45 @@ test "job broadcasts reject malformed requests before contacting any peer" {
     }
 }
 
+test "named result pages expose each matching key exactly once and stop at exact page boundaries" {
+    for n in [0u64, 1u64, 19u64, 20u64, 21u64, 40u64, 41u64] {
+        provide { workers.DurableStorage.Memory } {
+            workers.DurableStorage.put("result", [])?
+            workers.DurableStorage.put("result/other", [])?
+            workers.DurableStorage.put("alarm", [])?
+            let expected: Vec<str> = []
+            for i in 0..n {
+                let name = "part-${1000u64 + i}"
+                expected.push(name.clone())
+                let put = make_req(.Put, "/job/result", "key=$name", "ok")
+                assert job_result(put)?.status == 204u16
+            }
+            for reverse in ["0", "1"] {
+                if reverse == "1" { expected.reverse() }
+                let base = "prefix=part-&reverse=$reverse"
+                let query = base.clone()
+                let seen: Vec<str> = []
+                for _ in 0u64..3u64 {
+                    let response = job_results(make_req(.Get, "/job/results", query, ""))?
+                    assert response.status == 200u16
+                    let JobResultPage { keys, cursor } = std.json.decode_bytes<JobResultPage>(response.body.view_of())?
+                    let count = keys.len()
+                    seen.append_move(move keys)
+                    if seen.len() == n {
+                        assert cursor.is_none()
+                        break
+                    }
+                    assert count == 20u64
+                    let .Some(last) = cursor else { assert false; return }
+                    assert last == seen[seen.len() - 1u64]
+                    query = "$base&cursor=$last"
+                }
+                assert seen == expected
+            }
+        }
+    }
+}
+
 test "conditional job results preserve the first value and reject ambiguous write conditions" {
     provide { workers.DurableStorage.Memory } {
         let create = make_req(.Put, "/job/result", "", "first")

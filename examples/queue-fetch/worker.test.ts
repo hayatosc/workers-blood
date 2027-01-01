@@ -191,6 +191,79 @@ describe('queue-fetch Worker on real workerd (Vitest)', () => {
     expect(new Uint8Array(await winner.arrayBuffer())).toEqual(candidates[results.indexOf(201)])
   })
 
+  it('paginates named results without exposing alarm keys, default results or other objects', async () => {
+    const list = 'https://app/job/results?name=index'
+    const base = 'https://app/job/result?name=index'
+    const stub = exports.JobObject.getByName('index')
+    const first = Array.from({ length: 19 }, (_, i) => `report-${100 + i}`)
+    await runInDurableObject(stub, (_instance, state) => {
+      const { kv } = state.storage
+      kv.put('alarm', { counter: 3 })
+      kv.put('result', new Uint8Array())
+      kv.put('result/other', new Uint8Array())
+      for (const key of first) kv.put(`result/${key}`, new Uint8Array())
+    })
+    const middle = 'report-茶 +&/#'
+    const last = 'report-🍵'
+    const item = (key: string) => `${base}&key=${encodeURIComponent(key)}`
+    const put = (key: string) =>
+      exports.default.fetch(item(key), {
+        method: 'PUT',
+        body: key,
+        headers: { 'If-None-Match': '*' },
+      })
+    expect((await put(middle)).status).toBe(201)
+    expect((await put(last)).status).toBe(201)
+    expect((await put(middle)).status).toBe(412)
+    await evictDurableObject(stub)
+    const stored = await exports.default.fetch(item(middle))
+    expect(new Uint8Array(await stored.arrayBuffer())).toEqual(new TextEncoder().encode(middle))
+    const page = async (query = ''): Promise<unknown> =>
+      (await exports.default.fetch(`${list}&prefix=report-${query}`)).json()
+    expect(await page()).toEqual({ keys: [...first, middle], cursor: middle })
+    expect(await page('&reverse=1')).toEqual({
+      keys: [last, middle, ...first.slice(1).toReversed()],
+      cursor: first[1],
+    })
+    expect(await page(`&reverse=1&cursor=${first[1]}`)).toEqual({ keys: [first[0]], cursor: null })
+    expect((await exports.default.fetch(item(middle), { method: 'DELETE' })).status).toBe(204)
+    expect(await page(`&cursor=${encodeURIComponent(middle)}`)).toEqual({
+      keys: [last],
+      cursor: null,
+    })
+    expect(await page()).toEqual({ keys: [...first, last], cursor: null })
+    const response = await exports.default.fetch(list)
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(await response.json()).toEqual({ keys: ['other', ...first], cursor: first[18] })
+    expect(
+      await (await exports.default.fetch('https://app/job/results?name=other')).json(),
+    ).toEqual({
+      keys: [],
+      cursor: null,
+    })
+  })
+
+  it.each(['cursor=', 'reverse=2', 'prefix=x&cursor=y', 'prefix=a&prefix=b', 'cursor=%ff'])(
+    'rejects an invalid result range %s',
+    async (query) => {
+      const url = `https://app/job/results?name=empty&${query}`
+      expect((await exports.default.fetch(url)).status).toBe(400)
+    },
+  )
+
+  it('rejects repeated and empty result keys before changing the default result', async () => {
+    const url = 'https://app/job/result?name=empty'
+    const put = (query: string) =>
+      exports.default.fetch(`${url}&${query}`, { method: 'PUT', body: 'bad' })
+    expect((await put('key=')).status).toBe(400)
+    expect((await put('key=a&%6Bey=b')).status).toBe(400)
+    expect((await exports.default.fetch(url)).status).toBe(404)
+    expect(
+      (await exports.default.fetch('https://app/job/results?name=empty', { method: 'POST' }))
+        .status,
+    ).toBe(405)
+  })
+
   it('persists large and empty results across object requests and isolates decoded names', async () => {
     const url = 'https://app/job/result?name=%E8%8C%B6%2B1'
     const other = 'https://app/job/result?name=%E8%8C%B6+1'
