@@ -610,9 +610,84 @@ pub fn Stream.video(library: Stream, id: str) -> StreamVideoRef fails { CallErro
 
 pub fn StreamVideoRef.details(video: StreamVideoRef) -> StreamVideo needs { Host } fails { CallError, StreamError } {
     let reply = call_json<StreamReply<StreamVideo>>("video.details", std.json.encode(video), [])?
+    video_result(video, move reply)?
+}
+
+fn video_result(video: StreamVideoRef, move reply: StreamReply<StreamVideo>) -> StreamVideo fails { CallError, StreamError } {
     let item = stream_result(move reply)?
     if item.id != video.id { fail .BadWire }
     item
+}
+
+pub enum StreamDeletion { Keep, Clear, At(str) }
+
+pub struct StreamVideoUpdate {
+    pub creator: Option<str> = .None
+    pub meta: Option<Map<str, str>> = .None
+    pub allowed_origins: Option<Vec<str>> = .None
+    pub require_signed_urls: Option<bool> = .None
+    pub max_duration_seconds: Option<u32> = .None
+    pub thumbnail_timestamp_pct: Option<StreamFraction> = .None
+    pub scheduled_deletion: StreamDeletion = .Keep
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct StreamVideoPatch {
+    @std.Json(omit_empty)
+    creator: Option<str>
+    @std.Json(omit_empty)
+    meta: Option<Map<str, str>>
+    @std.Json(omit_empty)
+    allowed_origins: Option<Vec<str>>
+    @std.Json(rename: "requireSignedURLs", omit_empty)
+    require_signed_urls: Option<bool>
+    @std.Json(omit_empty)
+    max_duration_seconds: Option<u32>
+    @std.Json(omit_empty)
+    thumbnail_timestamp_pct: Option<f64>
+    @std.Json(omit_empty)
+    scheduled_deletion: Option<Option<str>>
+}
+
+@derive(std.Json)
+struct StreamVideoUpdateArgs {
+    binding: str
+    id: str
+    patch: StreamVideoPatch
+}
+
+@budget(max_heap_allocs: 0)
+fn video_patch(move update: StreamVideoUpdate) -> StreamVideoPatch fails { CallError } {
+    let StreamVideoUpdate {
+        creator, meta, allowed_origins, require_signed_urls, max_duration_seconds,
+        thumbnail_timestamp_pct, scheduled_deletion,
+    } = update
+    let deletion: Option<Option<str>> = match move scheduled_deletion {
+        .Keep => .None,
+        .Clear => .Some(.None),
+        .At(time) => {
+            let _ = std.time.parse_rfc3339(time) catch { _ => fail .Failed }
+            .Some(.Some(time))
+        },
+    }
+    StreamVideoPatch {
+        creator, meta, allowed_origins, require_signed_urls, max_duration_seconds,
+        thumbnail_timestamp_pct: match thumbnail_timestamp_pct { .Some(n) => .Some(n), .None => .None },
+        scheduled_deletion: deletion,
+    }
+}
+
+pub fn StreamVideoRef.update(video: StreamVideoRef, move update: StreamVideoUpdate) -> StreamVideo needs { Host } fails { CallError, StreamError } {
+    let args = StreamVideoUpdateArgs {
+        binding: video.binding.clone(), id: video.id.clone(), patch: video_patch(move update)?,
+    }
+    let reply = call_json<StreamReply<StreamVideo>>("video.update", std.json.encode(args), [])?
+    video_result(video, move reply)?
+}
+
+pub fn StreamVideoRef.delete(video: StreamVideoRef) needs { Host } fails { CallError, StreamError } {
+    stream_ack("video.delete", std.json.encode(video))?
 }
 
 @derive(std.Json)

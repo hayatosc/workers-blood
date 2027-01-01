@@ -173,7 +173,12 @@ declare module 'cloudflare:workers' {
     STREAM: {
       upload(
         body: ReadableStream<Uint8Array>,
-        options: { meta: Record<string, string> },
+        options: {
+          meta: Record<string, string>
+          creator?: string
+          allowedOrigins?: string[]
+          thumbnailTimestampPct?: number
+        },
       ): Promise<{ id: string; created: string }>
       video(id: string): {
         captions: { upload(language: string, data: ReadableStream<Uint8Array>): Promise<unknown> }

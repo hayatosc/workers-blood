@@ -5,6 +5,65 @@ import { Invocation, MissingBinding, decodePlainJson, json } from './invocation.
 type Inspect = (stream: ReadableStream<Uint8Array>) => Promise<unknown>
 
 describe('Stream library', () => {
+  it('keeps explicit empty update fields and disposes each scoped video after a write', async () => {
+    const error = { name: 'NotFoundError', message: 'gone', code: 10003, statusCode: 404 }
+    const dispose = vi.fn<() => void>()
+    const update = vi.fn<(patch: unknown) => Promise<unknown>>().mockResolvedValue({ id: 'clip' })
+    const remove = vi
+      .fn<() => Promise<void>>()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(Object.assign(new Error(error.message), error))
+    const video = () => ({ update, delete: remove, [Symbol.dispose]: dispose })
+    const ctx = new Invocation({ STREAM: { video } })
+    const ref = { binding: 'STREAM', id: 'clip' }
+    const patch = {
+      creator: 'alice',
+      meta: {},
+      allowedOrigins: [],
+      requireSignedURLs: false,
+      maxDurationSeconds: 30,
+      thumbnailTimestampPct: 0,
+      scheduledDeletion: null,
+    }
+    expect(await runVideoCall('video.update', { ...ref, patch }, ctx)).toEqual(
+      json({ result: { id: 'clip' }, error: null }),
+    )
+    expect(update).toHaveBeenCalledExactlyOnceWith(patch)
+    expect(remove).not.toHaveBeenCalled()
+    expect(await runVideoCall('video.delete', ref, ctx)).toEqual(
+      json({ result: true, error: null }),
+    )
+    expect(decodePlainJson(await runVideoCall('video.delete', ref, ctx))).toEqual({
+      result: null,
+      error,
+    })
+    expect(remove).toHaveBeenCalledTimes(2)
+    expect(dispose).toHaveBeenCalledTimes(3)
+  })
+
+  it.each(
+    [
+      undefined,
+      null,
+      [],
+      { id: 'other' },
+      { creator: true },
+      { allowedOrigins: [null] },
+      { requireSignedURLs: 'false' },
+      { meta: { a: 1 } },
+      { meta: [] },
+      { scheduledDeletion: '' },
+      { maxDurationSeconds: 1.1 },
+      { thumbnailTimestampPct: 1.1 },
+    ].map((patch) => ({ patch })),
+  )('rejects malformed video changes before opening a video %#', async ({ patch }) => {
+    const video = vi.fn<() => unknown>()
+    const ctx = new Invocation({ STREAM: { video } })
+    const args = { binding: 'STREAM', id: 'clip', patch }
+    await expect(runVideoCall('video.update', args, ctx)).rejects.toThrow('Invalid Stream update')
+    expect(video).not.toHaveBeenCalled()
+  })
+
   it('sends watermark options separately from the stream handle and releases failed uploads', async () => {
     const error = { name: 'QuotaReachedError', message: 'full', code: 10001, statusCode: 413 }
     const dispose = vi.fn<() => void>()

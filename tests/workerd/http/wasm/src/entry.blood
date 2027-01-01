@@ -357,6 +357,27 @@ fn stream_library(req: workers.Request) -> workers.host.StreamingResponse needs 
             } else { video.downloads()? }
             return buffered(workers.Response.json(workers.status_ok(), files))
         }
+        if req.method == .Patch {
+            let patch = workers.host.StreamVideoUpdate {}
+            let deletion = req.query_param_decoded("deleteAt") catch { _ => fail .Failed }
+            if req.query_param("clear").is_some() {
+                patch.scheduled_deletion = .Clear
+                patch.meta = .Some(Map.new<str, str>())
+                patch.allowed_origins = .Some([])
+            } else if deletion is .Some(time) {
+                patch.scheduled_deletion = .At(time)
+            } else {
+                let meta = Map.new<str, str>()
+                meta.insert("title", "煎茶")
+                patch.meta = .Some(meta)
+                patch.thumbnail_timestamp_pct = .Some(workers.host.StreamFraction(0.0))
+            }
+            return buffered(workers.Response.json(workers.status_ok(), video.update(move patch)?))
+        }
+        if req.method == .Delete && req.query_param("view").is_none() {
+            video.delete()?
+            return buffered(workers.Response.no_content())
+        }
         let response = match req.query_param("view") ?? "details" {
             "captions" => workers.Response.json(workers.status_ok(), video.captions(req.query_param("language"))?),
             _ => workers.Response.json(workers.status_ok(), video.details()?),

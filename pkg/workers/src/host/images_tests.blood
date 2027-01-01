@@ -1,5 +1,66 @@
 namespace workers.host
 
+fn draw_deletion(mut t: std.Tape) -> (u64, u64) {
+    (t.pick(4), t.uint_span(100_000_000, 999_999_999))
+}
+
+fn expected_deletion(input: (u64, u64)) -> Option<str> {
+    let (kind, nanos) = input
+    match kind {
+        0 => .Some("{}"),
+        1 => .Some(r#"{"scheduledDeletion":null}"#),
+        2 => .Some("{\"scheduledDeletion\":\"2032-02-29T15:04:05.$nanos+09:00\"}"),
+        _ => .None,
+    }
+}
+
+fn deletion_json(input: (u64, u64), fault: str = "") -> Option<str> {
+    let (kind, nanos) = input
+    let scheduled_deletion: StreamDeletion = match kind {
+        0 => .Keep,
+        1 => .Clear,
+        2 => .At("2032-02-29T15:04:05.$nanos+09:00"),
+        _ => .At("2031-02-29T15:04:05.$nanos+09:00"),
+    }
+    let patch = video_patch(StreamVideoUpdate { scheduled_deletion }) ?? return .None
+    if fault == "forget_clear" && kind == 1u64 { patch.scheduled_deletion = .None }
+    if fault == "clear_omitted" && kind == 0u64 { patch.scheduled_deletion = .Some(.None) }
+    .Some(std.json.encode(patch))
+}
+
+test "Stream updates preserve deletion intent and reject nonexistent dates" (seed: u64) {
+    verify.compare<(u64, u64), Option<str>>(
+        .{ name: "scheduled_deletion", seed, trials: 64 }, draw_deletion,
+        { input => deletion_json(input) }, expected_deletion,
+    )
+}
+
+test "Stream update checks detect a lost or unintended deletion reset" {
+    for name in ["forget_clear", "clear_omitted"] {
+        let verdict = verify.check_compare<(u64, u64), Option<str>>(
+            .{ name: name.clone(), seed: 444, trials: 32 }, draw_deletion,
+            { input => deletion_json(input, name) }, expected_deletion,
+        )
+        verify.breaks(name, verdict, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
+test "Stream video patches keep empty collections, false and zero values" {
+    let update = StreamVideoUpdate {
+        creator: .Some("茶"), meta: .Some(Map.new<str, str>()), allowed_origins: .Some([]),
+        require_signed_urls: .Some(false), max_duration_seconds: .Some(123u32),
+        thumbnail_timestamp_pct: StreamFraction.check(0.0),
+    }
+    let patch = video_patch(move update)?
+    let saved = std.json.decode<StreamVideoPatch>(std.json.encode(patch))?
+    assert saved.creator == .Some("茶")
+    assert saved.meta is .Some(meta) && meta.len() == 0u64
+    assert saved.allowed_origins is .Some(origins) && origins.is_empty()
+    assert saved.require_signed_urls == .Some(false)
+    assert saved.max_duration_seconds == .Some(123u32)
+    assert saved.thumbnail_timestamp_pct == .Some(0.0)
+}
+
 fn draw_watermark(mut t: std.Tape) -> (u64, u64, u64) {
     (t.pick(4u64), t.pick(4u64), t.pick(4u64))
 }

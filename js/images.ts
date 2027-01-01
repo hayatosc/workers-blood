@@ -397,6 +397,36 @@ function videoCaptions(
   })
 }
 
+function videoPatch(patch: unknown) {
+  if (!isRecord(patch) || Array.isArray(patch)) throw new TypeError('Invalid Stream update')
+  for (const [key, value] of Object.entries(patch)) {
+    if (key === 'creator' && typeof value === 'string') continue
+    if (key === 'thumbnailTimestampPct' && isFraction(value)) continue
+    if (key === 'maxDurationSeconds' && (value === 0 || positiveU32(value))) continue
+    if (key === 'requireSignedURLs' && typeof value === 'boolean') continue
+    if (
+      key === 'scheduledDeletion' &&
+      (value === null || (typeof value === 'string' && value.trim()))
+    )
+      continue
+    if (
+      key === 'allowedOrigins' &&
+      Array.isArray(value) &&
+      value.every((origin) => typeof origin === 'string')
+    )
+      continue
+    if (
+      key === 'meta' &&
+      isRecord(value) &&
+      !Array.isArray(value) &&
+      Object.values(value).every((item) => typeof item === 'string')
+    )
+      continue
+    throw new TypeError('Invalid Stream update')
+  }
+  return patch
+}
+
 const watermarkPositions = new Set(['upperRight', 'upperLeft', 'lowerLeft', 'lowerRight', 'center'])
 
 function watermarkOptions(args: Record<string, unknown>) {
@@ -477,6 +507,20 @@ export async function runVideoCall(op: string, args: Record<string, unknown>, ct
       return json({ result, error: null })
     }
     if (!hasMethod(library, 'video')) throw new TypeError('Invalid Stream video request')
+    if (op === 'video.update') {
+      const patch = videoPatch(args.patch)
+      return await withVideoHandle(library.video(args.id), async (video) => {
+        if (!hasMethod(video, 'update')) throw new TypeError('Invalid Stream video')
+        return json({ result: await video.update(patch), error: null })
+      })
+    }
+    if (op === 'video.delete') {
+      return await withVideoHandle(library.video(args.id), async (video) => {
+        if (!hasMethod(video, 'delete')) throw new TypeError('Invalid Stream video')
+        await video.delete()
+        return json({ result: true, error: null })
+      })
+    }
     if (
       op === 'video.downloads' ||
       op === 'video.download.generate' ||

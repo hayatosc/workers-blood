@@ -2110,6 +2110,28 @@ function videoCaptions(op, video, language, stream, ctx) {
     return json({ result: ctx.streams.add(body), error: null });
   });
 }
+function videoPatch(patch) {
+  if (!isRecord(patch) || Array.isArray(patch))
+    throw new TypeError("Invalid Stream update");
+  for (const [key, value] of Object.entries(patch)) {
+    if (key === "creator" && typeof value === "string")
+      continue;
+    if (key === "thumbnailTimestampPct" && isFraction(value))
+      continue;
+    if (key === "maxDurationSeconds" && (value === 0 || positiveU32(value)))
+      continue;
+    if (key === "requireSignedURLs" && typeof value === "boolean")
+      continue;
+    if (key === "scheduledDeletion" && (value === null || typeof value === "string" && value.trim()))
+      continue;
+    if (key === "allowedOrigins" && Array.isArray(value) && value.every((origin) => typeof origin === "string"))
+      continue;
+    if (key === "meta" && isRecord(value) && !Array.isArray(value) && Object.values(value).every((item) => typeof item === "string"))
+      continue;
+    throw new TypeError("Invalid Stream update");
+  }
+  return patch;
+}
 var watermarkPositions = new Set(["upperRight", "upperLeft", "lowerLeft", "lowerRight", "center"]);
 function watermarkOptions(args) {
   const options = {};
@@ -2186,6 +2208,22 @@ async function runVideoCall(op, args, ctx) {
     }
     if (!hasMethod(library, "video"))
       throw new TypeError("Invalid Stream video request");
+    if (op === "video.update") {
+      const patch = videoPatch(args.patch);
+      return await withVideoHandle(library.video(args.id), async (video) => {
+        if (!hasMethod(video, "update"))
+          throw new TypeError("Invalid Stream video");
+        return json({ result: await video.update(patch), error: null });
+      });
+    }
+    if (op === "video.delete") {
+      return await withVideoHandle(library.video(args.id), async (video) => {
+        if (!hasMethod(video, "delete"))
+          throw new TypeError("Invalid Stream video");
+        await video.delete();
+        return json({ result: true, error: null });
+      });
+    }
     if (op === "video.downloads" || op === "video.download.generate" || op === "video.download.delete") {
       const { kind } = args;
       if (op !== "video.downloads" && kind !== "default" && kind !== "audio")

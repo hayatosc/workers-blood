@@ -465,6 +465,42 @@ describe('Stream video library on workerd', () => {
     expect(await (await call(`/videos?before=${time}`)).json()).toEqual([])
   })
 
+  it('patches only supplied fields, clears a deletion schedule and removes the video', async () => {
+    const { id } = await env.STREAM.upload(new Blob(['lesson']).stream(), {
+      meta: { title: 'old' },
+      creator: 'a',
+      allowedOrigins: ['media.example'],
+      thumbnailTimestampPct: 0.5,
+    })
+    const url = `/videos?id=${id}`
+    const patch = async (query: string) => {
+      const response = await call(url + query, { method: 'PATCH' })
+      expect(response.status).toBe(200)
+      const result: unknown = await response.json()
+      return result
+    }
+    const scheduledDeletion = '2099-12-31T00:00:00Z'
+    expect(await patch('&deleteAt=' + encodeURIComponent(scheduledDeletion))).toMatchObject({
+      scheduledDeletion,
+      meta: { title: 'old' },
+      thumbnailTimestampPct: 0.5,
+    })
+    expect(await patch('')).toMatchObject({
+      id,
+      scheduledDeletion,
+      creator: 'a',
+      meta: { title: '煎茶' },
+      thumbnailTimestampPct: 0,
+      allowedOrigins: ['media.example'],
+    })
+    const cleared = await patch('&clear=1')
+    expect(cleared).toMatchObject({ id, creator: 'a', scheduledDeletion: null, allowedOrigins: [] })
+    expect(cleared).toHaveProperty('meta', {})
+    expect(await (await call(url)).json()).toEqual(cleared)
+    expect((await call(url, { method: 'DELETE' })).status).toBe(204)
+    expect(await (await call('/videos')).json()).toEqual([])
+  })
+
   it('creates a new clip with a duration and source reference while keeping the source', async () => {
     const { id } = await env.STREAM.upload(new Blob(['lecture']).stream(), {
       meta: { title: '講義' },
