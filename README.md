@@ -57,6 +57,8 @@ With a [Hyperdrive binding](https://developers.cloudflare.com/hyperdrive/configu
 
 For `GET /private` in `http-api`, configure `ACCESS_TOKEN` as a [Secrets Store binding](https://developers.cloudflare.com/secrets-store/integrations/workers/) and send a matching Bearer token over HTTPS. The example returns `401` for a missing or invalid token and `503` if the binding lookup fails.
 
+For `GET /welcome?name=Ada` in `http-api`, put a trusted UTF-8 template such as `Hello, <span data-name hidden></span>!` in the `KV` binding under `welcome.html`. [HTMLRewriter](https://developers.cloudflare.com/workers/runtime-apis/html-rewriter/) streams the page with the name inserted as text. An absent name defaults to `visitor`. A missing template returns `404`.
+
 Send raw image bytes to either Images route in `http-api`. The resize example accepts a single width from 1 to 1,024 pixels and streams a still WebP. Tests use the [offline Images binding](https://developers.cloudflare.com/images/optimization/binding/#interact-with-your-images-binding-locally).
 
 The `http-api` Tail handler writes one `METRICS` point per producer with the script name, outcome, HTTP status (0 if absent), log count and exception count. It checks the 250-point invocation limit and every point's size before writing. A dataset error during delivery can still leave earlier writes in place. Tests pass simulated events through Wasm. To receive live events, [connect a producer Worker](https://developers.cloudflare.com/workers/observability/logs/tail-workers/) to the Tail Worker.

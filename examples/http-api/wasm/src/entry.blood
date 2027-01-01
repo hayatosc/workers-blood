@@ -326,6 +326,32 @@ fn buffered(move head: workers.Response) -> workers.host.StreamingResponse {
     workers.host.StreamingResponse { head, body: .None }
 }
 
+fn welcome_page(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError } {
+    if req.method != .Get && req.method != .Head { return buffered(workers.Response.method_not_allowed()) }
+    let name = (req.query_param_unique("name") catch {
+        std.Malformed { .. } | workers.DuplicateQueryParam { .. } => return buffered(workers.Response.bad_request("invalid name"))
+    }) ?? "visitor"
+    let key = workers.KvKey.parse("welcome.html") catch { _ => fail .Failed }
+    let source = workers.host.kv_get_reader("KV", key, workers.KvGetOptions {}) catch {
+        workers.KvError.BindingNotFound { .. } => fail .MissingBinding,
+        _ => fail .Failed,
+    }
+    let .Some(template) = source else { return buffered(workers.Response.not_found("missing welcome template")) }
+    let head = workers.Response.new(workers.status_ok(), workers.Headers.new(), [])
+        .with_header("content-type", "text/html; charset=utf-8")
+        .with_header("cache-control", "no-store")
+    if req.method == .Head {
+        template.cancel()?
+        return buffered(head)
+    }
+    let rules: Vec<workers.host.HtmlRule> = [
+        workers.host.HtmlRule { selector: "span[data-name]", action: .SetText { text: name } },
+        workers.host.HtmlRule { selector: "span[data-name]", action: .RemoveAttribute { name: "hidden" } },
+    ]
+    let body = template.rewrite_html(rules)?
+    workers.host.StreamingResponse { head, body: .Some(body) }
+}
+
 fn image_response(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError, workers.host.ImagesError } {
     if req.method != .Post { return buffered(workers.Response.method_not_allowed()) }
     let width: Option<workers.host.ImageDimension> = if req.path == "/images/resize" {
@@ -372,6 +398,14 @@ fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs {
         let response = pages(req) catch {
             workers.host.CallError.MissingBinding => buffered(workers.Response.not_found("missing Pages context")),
             err => buffered(workers.Response.internal_error("Pages error: $err")),
+        }
+        response.finish(move token)
+        return
+    }
+    if req.path == "/welcome" {
+        let response = welcome_page(req) catch {
+            workers.host.CallError.MissingBinding => buffered(workers.Response.text(503u16, "template store unavailable")),
+            err => buffered(workers.Response.internal_error("template error: $err")),
         }
         response.finish(move token)
         return

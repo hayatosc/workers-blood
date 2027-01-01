@@ -43,6 +43,58 @@ const gif = Uint8Array.from(atob('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw
 )
 
 describe('HTMLRewriter streams on workerd', () => {
+  it('defaults only a missing name and leaves unrelated elements intact', async () => {
+    await env.KV.put('welcome.html', '<span data-name hidden>old</span><span>plain</span>')
+    expect(await (await call('/welcome')).text()).toBe(
+      '<span data-name>visitor</span><span>plain</span>',
+    )
+    expect(await (await call('/welcome?name=')).text()).toBe(
+      '<span data-name></span><span>plain</span>',
+    )
+  })
+
+  it('streams a KV template through Blood with escaped names and no stale length', async () => {
+    const padding = 'a'.repeat(1_048_577)
+    await env.KV.put('welcome.html', `<p>${padding}</p><span data-name hidden>guest</span>`)
+    const name = encodeURIComponent('お茶 & <b>東京</b>')
+    const response = await call(`/welcome?name=${name}`)
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toBe('text/html; charset=utf-8')
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(response.headers.get('content-length')).toBeNull()
+    const output = await response.text()
+    expect(output.slice(3, 3 + padding.length) === padding).toBe(true)
+    expect(output.slice(3 + padding.length)).toBe(
+      '</p><span data-name>お茶 &amp; &lt;b&gt;東京&lt;/b&gt;</span>',
+    )
+  })
+
+  it('rejects invalid names before reading KV and cancels a template on HEAD', async () => {
+    const cancel = vi.fn<() => void>()
+    const source = new ReadableStream<Uint8Array>({ cancel })
+    const get = vi
+      .fn<() => Promise<ReadableStream<Uint8Array> | null>>()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(source)
+    const unused = vi.fn<() => void>()
+    const KV = { get, list: unused, put: unused, delete: unused }
+    const welcome = (query: string, method = 'GET') =>
+      worker.fetch(new Request(`https://app/welcome${query}`, { method }), { KV })
+    expect((await welcome('?name=%FF')).status).toBe(400)
+    expect((await welcome('?name=a&%6eame=b')).status).toBe(400)
+    expect((await welcome('', 'POST')).status).toBe(405)
+    expect(get).not.toHaveBeenCalled()
+    expect((await worker.fetch(new Request('https://app/welcome'), {})).status).toBe(503)
+    expect((await welcome('')).status).toBe(404)
+    const response = await welcome('', 'HEAD')
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toBe('text/html; charset=utf-8')
+    expect(response.body).toBeNull()
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(get).toHaveBeenLastCalledWith('welcome.html', { type: 'stream' })
+  })
+
   it('matches selectors across UTF-8 splits and runs ordered text and attribute edits', async () => {
     const ctx = new Invocation({})
     const bytes = new TextEncoder().encode(
