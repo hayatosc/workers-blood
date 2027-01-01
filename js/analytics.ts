@@ -15,8 +15,10 @@ export const PIPELINE_MAX_BYTES = 5000000
 
 const encoder = new TextEncoder()
 
+type Field = string | ArrayBuffer
+
 function isDataset(value: unknown): value is {
-  writeDataPoint(point: { blobs: (string | null)[]; indexes: string[]; doubles: number[] }): void
+  writeDataPoint(point: { blobs: (Field | null)[]; indexes: Field[]; doubles: number[] }): void
 } {
   return isRecord(value) && typeof value.writeDataPoint === 'function'
 }
@@ -46,18 +48,14 @@ export async function runAnalyticsCall(
   op: string,
   args: Record<string, unknown>,
   ctx: Invocation,
+  body?: Uint8Array,
 ): Promise<Uint8Array> {
   const target = binding(ctx.env, args.binding)
-  if (op === 'analytics.write') {
+  if (op === 'analytics.write' || op === 'analytics.writeBytes') {
     const point = args.point
     if (!isDataset(target) || !isRecord(point))
       throw new TypeError('Invalid Analytics Engine dataset or point')
     const { index, blobs, doubles } = point
-    if (
-      index !== null &&
-      (typeof index !== 'string' || encoder.encode(index).length > ANALYTICS_MAX_INDEX_BYTES)
-    )
-      throw new TypeError('Invalid Analytics Engine index')
     if (
       !Array.isArray(blobs) ||
       blobs.length > ANALYTICS_MAX_COLUMNS ||
@@ -65,14 +63,29 @@ export async function runAnalyticsCall(
       doubles.length > ANALYTICS_MAX_COLUMNS
     )
       throw new TypeError('Invalid Analytics Engine columns')
-    let total = 0
-    const strings = blobs.map((blob: unknown) => {
-      if (blob === null) return null
-      if (typeof blob !== 'string') throw new TypeError('Invalid Analytics Engine blob')
-      total += encoder.encode(blob).length
-      return blob
-    })
-    if (total > ANALYTICS_MAX_BLOB_BYTES) throw new TypeError('Analytics Engine payload too large')
+    const binary = op === 'analytics.writeBytes'
+    if (binary ? !body : body?.length) throw new TypeError('Invalid Analytics Engine body')
+    let offset = 0
+    const field = (value: unknown, limit: number, label: string): Field => {
+      if (binary && body) {
+        if (!count(value) || value > limit || value > body.length - offset)
+          throw new TypeError(`Invalid Analytics Engine ${label}`)
+        const start = offset
+        offset += value
+        return new Uint8Array(body.subarray(start, offset)).buffer
+      }
+      if (typeof value !== 'string') throw new TypeError(`Invalid Analytics Engine ${label}`)
+      const size = encoder.encode(value).length
+      if (size > limit) throw new TypeError(`Invalid Analytics Engine ${label}`)
+      offset += size
+      return value
+    }
+    const indexes = index === null ? [] : [field(index, ANALYTICS_MAX_INDEX_BYTES, 'index')]
+    const end = offset + ANALYTICS_MAX_BLOB_BYTES
+    const values = blobs.map((v: unknown) =>
+      v === null ? null : field(v, end - offset, 'blob payload'),
+    )
+    if (binary && body?.length !== offset) throw new TypeError('Invalid Analytics Engine body')
     const numbers = doubles.map((value: unknown) => {
       if (typeof value !== 'number' || !Number.isFinite(value))
         throw new TypeError('Invalid Analytics Engine double')
@@ -82,8 +95,8 @@ export async function runAnalyticsCall(
       throw new Error('Analytics Engine write limit exceeded')
     ctx.analyticsWrites++
     target.writeDataPoint({
-      blobs: strings,
-      indexes: index === null ? [] : [index],
+      blobs: values,
+      indexes,
       doubles: numbers,
     })
     return new Uint8Array()

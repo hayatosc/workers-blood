@@ -2080,6 +2080,32 @@ describe('Worker host calls on workerd', () => {
     expect(send).toHaveBeenCalledExactlyOnceWith(records)
   })
 
+  it('writes binary Analytics Engine columns up to the byte limit through Wasm', async () => {
+    const writeDataPoint =
+      vi.fn<
+        (point: {
+          indexes: ArrayBuffer[]
+          blobs: [ArrayBuffer, null, ArrayBuffer]
+          doubles: number[]
+        }) => void
+      >()
+    const post = (body: Uint8Array<ArrayBuffer>) =>
+      worker.fetch(new Request('https://app/metrics/bytes', { method: 'POST', body }), {
+        METRICS: { writeDataPoint },
+      })
+    const bytes = Uint8Array.from({ length: 16384 }, (_, i) => 255 - (i % 256))
+    expect((await post(bytes)).status).toBe(204)
+    const [point] = writeDataPoint.mock.calls[0]
+    expect(new Uint8Array(point.indexes[0])).toEqual(Uint8Array.of(255, 0))
+    expect(point.blobs[0].byteLength).toBe(0)
+    expect(point.blobs[1]).toBeNull()
+    expect(new Uint8Array(point.blobs[2])).toEqual(bytes)
+    expect(point.doubles).toEqual([-1.5, 0])
+    expect((await post(new Uint8Array(16385))).status).toBe(413)
+    expect(writeDataPoint).toHaveBeenCalledOnce()
+    expect((await call('/metrics/bytes', { method: 'POST', body: bytes })).status).toBe(204)
+  })
+
   it('writes Analytics Engine points and reads typed Analytics SQL results without replay', async () => {
     expect((await call('/metrics', { method: 'POST' })).status).toBe(204)
     const writeDataPoint = vi.fn<() => void>()

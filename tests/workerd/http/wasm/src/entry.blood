@@ -516,6 +516,23 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
             }
             workers.Response.no_content()
         },
+        "/metrics/bytes" => {
+            let .Some(stream) = workers.host.request_body()? else { return workers.Response.bad_request("missing data") }
+            let bytes = stream.collect(workers.host.ANALYTICS_MAX_BLOB_BYTES + 1u64) catch {
+                workers.host.BodyTooLarge { .. } => return workers.Response.text(413u16, "blob too large"),
+                e => fail e,
+            }
+            let point = workers.host.BinaryAnalyticsPoint {
+                index: .Some([255u8, 0u8]),
+                blobs: [.Some([]), .None, .Some(move bytes)],
+                doubles: [-1.5, 0.0],
+            }
+            if !point.valid() { return workers.Response.text(413u16, "blob too large") }
+            provide { workers.host.AnalyticsEngine.Live } {
+                workers.host.AnalyticsBytes.write_bytes("METRICS", point)?
+            }
+            workers.Response.no_content()
+        },
         "/metrics" if req.method == .Post => {
             workers.host.write_data_point("METRICS", workers.host.AnalyticsPoint {
                 index: .Some("api"),

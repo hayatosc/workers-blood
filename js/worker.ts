@@ -336,7 +336,7 @@ function createImports(
       case 'durable':
         return runDurableCall(op, args, body, invocation)
       case 'analytics':
-        return runAnalyticsCall(op, args, invocation)
+        return runAnalyticsCall(op, args, invocation, body)
       case 'pipeline':
         if (op === 'pipeline.send') return sendPipeline(invocation, args.name, body)
         throw new TypeError('Unknown Pipeline operation')

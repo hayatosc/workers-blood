@@ -111,6 +111,8 @@ enum DatasetAction {
     WriteA
     WriteB
     Invalid
+    Binary
+    Oversized
 }
 
 @derive(Copy)
@@ -123,10 +125,12 @@ impl verify.Model<u64, DatasetAction> for AnalyticsBudget {
         out.push(.WriteA)
         out.push(.WriteB)
         out.push(.Invalid)
+        out.push(.Binary)
+        out.push(.Oversized)
     }
 
     fn step(_model: AnalyticsBudget, left: u64, action: DatasetAction) -> Option<u64> {
-        if left == 0u64 || action == .Invalid { return .Some(left) }
+        if left == 0u64 || action == .Invalid || action == .Oversized { return .Some(left) }
         .Some(left - 1u64)
     }
 }
@@ -143,12 +147,15 @@ enum DatasetFault {
     SkipLast
     WrongDataset
     HideFailure
+    SplitQuota
+    DropNull
 }
 
 struct DatasetSut {
     log: MemAnalyticsLog = MemAnalyticsLog.new()
     result: Result<(), CallError> = .Ok(())
     records: Vec<AnalyticsWrite> = []
+    binary: Vec<BinaryAnalyticsWrite> = []
     fault: DatasetFault = .None
 }
 
@@ -159,6 +166,7 @@ impl verify.Snapshot<u64> for DatasetSut {
         sut.log = MemAnalyticsLog { remaining: left, pending: [] }
         sut.result = .Ok(())
         sut.records = []
+        sut.binary = []
     }
 }
 
@@ -167,6 +175,7 @@ impl verify.Sut<u64, DatasetAction> for DatasetSut {
         sut.log = MemAnalyticsLog.new()
         sut.result = .Ok(())
         sut.records = []
+        sut.binary = []
     }
 
     fn apply(mut sut: DatasetSut, action: DatasetAction) fails { verify.Refused } {
@@ -177,6 +186,13 @@ impl verify.Sut<u64, DatasetAction> for DatasetSut {
         let value = if invalid { std.f64.NAN } else { 1.5 }
         if sut.fault == .SkipLast && sut.observe() == 1u64 {
             sut.result = .Err(.Failed)
+        } else if action == .Binary || action == .Oversized {
+            let key: Vec<u8> = if action == .Binary { [255u8, 0u8] } else { Vec.filled<u8>(97u64, 1u8) }
+            let point = BinaryAnalyticsPoint { index: .Some(key), blobs: [.Some([]), .None, .Some([128u8])], doubles: [value] }
+            if sut.fault == .DropNull { point.blobs[1] = .Some([]) }
+            sut.result = provide { AnalyticsEngine.Memory(state) } {
+                try AnalyticsBytes.write_bytes(dataset, point)
+            }
         } else {
             sut.result = provide { AnalyticsEngine.Memory(state) } {
                 try AnalyticsEngine.write(dataset, AnalyticsPoint { doubles: [value] })
@@ -184,7 +200,9 @@ impl verify.Sut<u64, DatasetAction> for DatasetSut {
         }
         if sut.fault == .HideFailure { sut.result = .Ok(()) }
         sut.records = std.sync.Shared.with_mutex(state) { mut log => log.drain() }
+        sut.binary = std.sync.Shared.with_mutex(state) { mut log => log.drain_bytes() }
         sut.log = std.sync.Shared.with_mutex(state) { log => log.clone() }
+        if sut.fault == .SplitQuota && action == .Binary && sut.result.is_ok() { sut.log.remaining += 1u64 }
         if sut.fault == .RefundOnDrain {
             sut.log = MemAnalyticsLog.new()
         }
@@ -196,9 +214,17 @@ impl verify.Sut<u64, DatasetAction> for DatasetSut {
 }
 
 fn analytics_write_matches(left: u64, action: DatasetAction, sut: DatasetSut) -> bool {
-    if left == 0u64 || action == .Invalid { return sut.result == .Err(.Failed) && sut.records.is_empty() }
+    if left == 0u64 || action == .Invalid || action == .Oversized {
+        return sut.result == .Err(.Failed) && sut.records.is_empty() && sut.binary.is_empty()
+    }
+    if action == .Binary {
+        return sut.result.is_ok() && sut.records.is_empty() && sut.binary.len() == 1u64
+            && sut.binary[0].binding == "A" && sut.binary[0].point.index == .Some([255u8, 0u8])
+            && sut.binary[0].point.blobs == [.Some([]), .None, .Some([128u8])]
+            && sut.binary[0].point.doubles == [1.5]
+    }
     let dataset = if action == .WriteB { "B" } else { "A" }
-    sut.result.is_ok() && sut.records.len() == 1u64
+    sut.result.is_ok() && sut.binary.is_empty() && sut.records.len() == 1u64
         && sut.records[0].binding == dataset && sut.records[0].point.doubles == [1.5]
 }
 
@@ -206,7 +232,7 @@ test "AnalyticsEngine.Memory refines every remaining write count across two data
     let spec = verify.spec<AnalyticsBudget, u64, DatasetAction>(AnalyticsBudget {})
     let space = spec.explore(.{ name: "analytics_budget", max_states: .Some(251u64), deadlock: true })
     assert space.states_len() == 251u64
-    assert space.generated_edges() == 753u64
+    assert space.generated_edges() == 1255u64
     let sut = DatasetSut {}
     spec.refine_out(space, mut sut, .{ name: "analytics_write" }, { left => left }, analytics_write_matches)
     let mutants: Vec<(str, DatasetFault, verify.FailureKind)> = [
@@ -215,12 +241,58 @@ test "AnalyticsEngine.Memory refines every remaining write count across two data
         ("reject_last_slot", .SkipLast, .ConformDrift),
         ("wrong_dataset", .WrongDataset, .ConformOutput),
         ("hide_rejection", .HideFailure, .ConformOutput),
+        ("separate_binary_counter", .SplitQuota, .ConformDrift),
+        ("null_to_empty", .DropNull, .ConformOutput),
     ]
     for (name, fault, kind) in mutants {
         sut.fault = fault
         let result = spec.try_refine_out(space, mut sut, .{ name: name.clone() }, { left => left }, analytics_write_matches)
         verify.breaks(name, result, kind: .Some(kind.clone())).assert_caught()
     }
+}
+
+test "binary analytics packs arbitrary bytes in column order with distinct null and empty fields" (seed: u64) {
+    verify.property(seed: seed ^ 2159u64, trials: 96) { mut t =>
+        let raw = t.bytes(512)
+        let index: Option<u64> = if t.bool() { .Some(t.uint_span(0, std.num.min(raw.len(), 100u64))) } else { .None }
+        let point = BinaryAnalyticsPoint { doubles: [1.5, -2.0] }
+        if index is .Some(n) { point.index = .Some(raw.slice(0, n)) }
+        let offset = index ?? 0u64
+        let lengths: Vec<Option<u64>> = []
+        for _ in 0..t.pick(21) {
+            if t.bool() {
+                lengths.push(.None)
+                point.blobs.push(.None)
+            } else {
+                let end = t.uint_span(offset, raw.len())
+                lengths.push(.Some(end - offset))
+                point.blobs.push(.Some(raw.slice(offset, end)))
+                offset = end
+            }
+        }
+        lengths.push(.Some(raw.len() - offset))
+        point.blobs.push(.Some(raw.slice(offset, raw.len())))
+        let valid = (index ?? 0u64) <= 96u64 && lengths.len() <= 20u64
+        if point.valid() != valid { return false }
+        let result = try analytics_bytes_payload("DATA", point)
+        let .Ok((args, body)) = move result else { return !valid }
+        valid && body == raw && args.binding == "DATA" && args.point.index == index
+            && args.point.blobs == lengths && args.point.doubles == point.doubles
+    }
+}
+
+test "binary analytics checks the combined byte budget independently of the index" {
+    let point = BinaryAnalyticsPoint {
+        index: .Some(Vec.filled<u8>(96u64, 255u8)),
+        blobs: [.Some(Vec.filled<u8>(16383u64, 128u8)), .None, .Some([0u8])],
+    }
+    let (_, data) = analytics_bytes_payload("D", point)?
+    assert data.len() == 16480u64 && data[96] == 128u8 && data[16479] == 0u8
+    point.blobs.push(.Some([0u8]))
+    assert (try analytics_bytes_payload("D", point)) is .Err(.Failed)
+    point.blobs = []
+    point.doubles = [std.f64.NEG_INFINITY]
+    assert !point.valid()
 }
 
 test "AnalyticsPoint rejects non-finite doubles before JSON encoding" {

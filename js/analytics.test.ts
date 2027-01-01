@@ -92,15 +92,70 @@ describe('Workers Analytics', () => {
     expect(ctx.analyticsWrites).toBe(1)
     expect(writeDataPoint).toHaveBeenCalledOnce()
   })
+  it('preserves arbitrary index bytes, empty buffers and nulls without retaining the input', async () => {
+    const writeDataPoint = vi.fn<() => void>()
+    const ctx = new Invocation({ DATA: { writeDataPoint } })
+    const input = Buffer.from([99, 0, 255, 1, 2, 128, 3, 98])
+    const point = { index: 2, blobs: [null, 0, 1, 3], doubles: [0, -1.5] }
+    await runAnalyticsCall(
+      'analytics.writeBytes',
+      { binding: 'DATA', point },
+      ctx,
+      input.subarray(1, -1),
+    )
+    input.fill(0)
+    expect(writeDataPoint).toHaveBeenCalledExactlyOnceWith({
+      indexes: [Uint8Array.of(0, 255).buffer],
+      blobs: [null, new ArrayBuffer(0), Uint8Array.of(1).buffer, Uint8Array.of(2, 128, 3).buffer],
+      doubles: [0, -1.5],
+    })
+    expect(ctx.analyticsWrites).toBe(1)
+  })
+
+  it.each([
+    [97, [], 97],
+    [null, [16385], 16385],
+    [1, [2], 2],
+    [1, [1], 3],
+    [0, [-1], 0],
+    ['str', [0], 0],
+    [null, [1.5], 2],
+    [null, [null, 'str'], 0],
+    [null, Array.from({ length: 21 }, () => 0), 0],
+  ])(
+    'rejects malformed binary point index %j, blobs %j and size %i before writing',
+    async (index, blobs, size) => {
+      const writeDataPoint = vi.fn<() => void>()
+      const ctx = new Invocation({ DATA: { writeDataPoint } })
+      const point = { index, blobs, doubles: [] }
+      await expect(
+        runAnalyticsCall(
+          'analytics.writeBytes',
+          { binding: 'DATA', point },
+          ctx,
+          new Uint8Array(size),
+        ),
+      ).rejects.toThrow('Analytics Engine')
+      expect(writeDataPoint).not.toHaveBeenCalled()
+      expect(ctx.analyticsWrites).toBe(0)
+    },
+  )
+
   it('counts writes across datasets but not across invocations', async () => {
     const writeDataPoint = vi.fn<() => void>()
     const env = { A: { writeDataPoint }, B: { writeDataPoint } }
     const ctx = new Invocation(env)
     const point = { index: null, blobs: [], doubles: [1] }
     await Promise.all(
-      Array.from({ length: 250 }, (_, i) =>
+      Array.from({ length: 249 }, (_, i) =>
         runAnalyticsCall('analytics.write', { binding: i % 2 ? 'A' : 'B', point }, ctx),
       ),
+    )
+    const binary = { binding: 'A', point: { index: 96, blobs: [16384], doubles: [] } }
+    const bytes = new Uint8Array(96 + 16384)
+    await runAnalyticsCall('analytics.writeBytes', binary, ctx, bytes)
+    await expect(runAnalyticsCall('analytics.writeBytes', binary, ctx, bytes)).rejects.toThrow(
+      'limit',
     )
     await expect(runAnalyticsCall('analytics.write', { binding: 'A', point }, ctx)).rejects.toThrow(
       'limit',
