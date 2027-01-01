@@ -607,6 +607,66 @@ describe('SQLite-backed Durable Object storage', () => {
   })
 })
 
+const currentBookmark = (ctx: Invocation) =>
+  runDurableCall('durable.bookmark.current', {}, empty, ctx)
+const lookupBookmark = (ctx: Invocation, time_ms: unknown) =>
+  runDurableCall('durable.bookmark.forTime', { time_ms }, empty, ctx)
+
+describe('Durable Object bookmarks', () => {
+  const id = { toString: () => text }
+  it('distinguishes now from epoch zero and preserves the storage receiver', async () => {
+    const ctx = new Invocation({})
+    ctx.durable = {
+      id,
+      storage: {
+        getCurrentBookmark() {
+          expect(this).toBe(ctx.durable?.storage)
+          return Promise.resolve('abc-DEF')
+        },
+        getBookmarkForTime(time) {
+          expect(this).toBe(ctx.durable?.storage)
+          return Promise.resolve('time-' + String(time))
+        },
+      },
+    }
+    expect(await currentBookmark(ctx)).toEqual(json('abc-DEF'))
+    expect(await lookupBookmark(ctx, 0)).toEqual(json('time-0'))
+    expect(await lookupBookmark(ctx, 1_777_777_777_777)).toEqual(json('time-1777777777777'))
+  })
+
+  it('checks timestamps and request bodies before querying storage', async () => {
+    const ctx = new Invocation({})
+    const getBookmarkForTime = vi.fn<(time: number) => Promise<string>>()
+    ctx.durable = { id, storage: { getBookmarkForTime } }
+    const invalid = [null, undefined, '0', 3.5, Number.NaN, -Infinity, 8_640_000_000_000_001]
+    await Promise.all(
+      invalid.map((time) => expect(lookupBookmark(ctx, time)).rejects.toThrow(TypeError)),
+    )
+    await expect(
+      runDurableCall('durable.bookmark.forTime', { time_ms: 1 }, Uint8Array.of(1), ctx),
+    ).rejects.toThrow(TypeError)
+    expect(getBookmarkForTime).not.toHaveBeenCalled()
+    await expect(currentBookmark(ctx)).rejects.toThrow(MissingBinding)
+    await expect(lookupBookmark(new Invocation({}), 0)).rejects.toThrow(MissingBinding)
+  })
+
+  it('rejects malformed results and propagates a retention error', async () => {
+    const ctx = new Invocation({})
+    const error = new Error('time outside retention period')
+    const getCurrentBookmark = vi
+      .fn<() => Promise<string>>()
+      .mockResolvedValueOnce('  ')
+      .mockResolvedValueOnce('\ud800')
+    ctx.durable = {
+      id,
+      storage: { getCurrentBookmark, getBookmarkForTime: () => Promise.reject(error) },
+    }
+    await expect(currentBookmark(ctx)).rejects.toThrow(TypeError)
+    await expect(currentBookmark(ctx)).rejects.toThrow(TypeError)
+    await expect(lookupBookmark(ctx, 1)).rejects.toBe(error)
+  })
+})
+
 describe('Durable Object alarm storage', () => {
   it('distinguishes missing metadata, an initial delivery and a retry', () => {
     expect(encodeDurableAlarm(undefined)).toEqual(json(null))

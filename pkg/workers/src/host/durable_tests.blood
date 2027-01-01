@@ -1,5 +1,16 @@
 namespace workers.host
 
+test "bookmark queries use the containing millisecond without rounding into a later state" (seed: u64) {
+    verify.property(seed: seed ^ 847u64, trials: 128) { mut t =>
+        let ms = t.int_span(-9_223_372_036_854i64, 9_223_372_036_853i64)
+        let ns = ms * 1_000_000i64 + t.int_span(0i64, 999_999i64)
+        let value = bookmark_time(std.time.Timestamp { ns })
+        value == ms && std.json.encode(DurableBookmarkArgs { time_ms: value }) == "{\"time_ms\":$ms}"
+    }
+    assert bookmark_time(std.time.Timestamp { ns: std.i64.MIN }) == -9_223_372_036_855i64
+    assert bookmark_time(std.time.Timestamp { ns: std.i64.MAX }) == 9_223_372_036_854i64
+}
+
 test "DurableObjectId accepts exactly 64 ASCII hex digits before native namespace validation" (seed: u64) {
     verify.property(seed: seed ^ 721u64, trials: 150) { mut t =>
         let raw = t.bytes(96)

@@ -7,6 +7,8 @@ import {
 import { exports } from 'cloudflare:workers'
 import { afterEach, describe, expect, it } from 'vitest'
 import { runDurableCall } from '../../js/durable.ts'
+import { createDurableObjectFetch } from '../../js/worker.ts'
+import mod from './app.wasm'
 import { Invocation, json } from '../../js/invocation.ts'
 import { WebSocketConnection } from '../../js/websocket.ts'
 
@@ -23,6 +25,40 @@ async function describeJob(query: string): Promise<unknown> {
 }
 
 describe('Durable Object storage and RPC', () => {
+  it('returns ordered SQLite bookmarks across eviction', async () => {
+    const stub = exports.JobObject.getByName('bookmarks')
+    const current = async () => {
+      const response = await stub.fetch('https://object/job/bookmark')
+      expect(response.status).toBe(200)
+      return response.text()
+    }
+    const first = await current()
+    expect(first.length).toBeGreaterThan(0)
+    await evictDurableObject(stub)
+    const second = await current()
+    expect(first < second).toBe(true)
+  })
+
+  it('looks up a timestamp through Wasm and preserves an opaque bookmark', async () => {
+    const fetchObject = createDurableObjectFetch(mod)
+    const id = exports.JobObject.idFromName('history')
+    const at = '2026-11-29T01:02:03.456789Z'
+    const url = 'https://object/job/bookmark?at=' + at
+    const timestamps: number[] = []
+    const storage = {
+      getBookmarkForTime(timestamp: number) {
+        timestamps.push(timestamp)
+        return Promise.resolve('0000-AB-CD')
+      },
+    }
+    const response = await fetchObject(new Request(url), {}, { id, storage })
+    expect(response.status).toBe(200)
+    expect(await response.text()).toBe('0000-AB-CD')
+    expect(timestamps).toEqual([Date.parse(at)])
+    const missing = await fetchObject(new Request(url), {}, { id })
+    expect(missing.status).toBe(503)
+  })
+
   it('routes typed RPC and fetch to named, restored and unique Durable Objects', async () => {
     const url = 'https://app/job?'
     const call = (query: string) => exports.default.fetch(url + query)

@@ -126,6 +126,17 @@ pub fn wb_handle_fetch(bytes: [u8]) {
     }
 }
 
+fn bookmark(req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError } {
+    let value = match req.query_param("at") {
+        .None => workers.host.durable_current_bookmark()?,
+        .Some(text) => {
+            let time = std.time.parse_rfc3339(text) catch { std.Malformed { .. } => return workers.Response.bad_request("invalid timestamp") }
+            workers.host.durable_bookmark_for_time(time)?
+        },
+    }
+    workers.Response.ok_text(value)
+}
+
 @export("wb_handle_durable")
 pub fn wb_handle_durable(req_bytes: [u8]) {
     provide {
@@ -138,6 +149,14 @@ pub fn wb_handle_durable(req_bytes: [u8]) {
         workers.host.dispatch_stream(req_bytes) { req, move token =>
             if todo_route(req.path) {
                 workers.host.finish_fetch(move token, d1_todos.handle(req))
+                return
+            }
+            if req.path == "/job/bookmark" {
+                let response = bookmark(req) catch {
+                    workers.host.CallError.MissingBinding => workers.Response.text(503u16, "bookmarks unavailable"),
+                    e => workers.Response.internal_error("bookmark failed: $e"),
+                }
+                workers.host.finish_fetch(move token, response)
                 return
             }
             if req.path == "/job/ws" {

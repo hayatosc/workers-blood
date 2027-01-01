@@ -108,6 +108,8 @@ interface DurableListOptions {
 
 export interface DurableStorageLike {
   readonly sql?: DurableSqlLike
+  getCurrentBookmark?(): Promise<string>
+  getBookmarkForTime?(timestamp: number): Promise<string>
   getAlarm?(): Promise<number | null>
   setAlarm?(time: number): Promise<void>
   deleteAlarm?(): Promise<void>
@@ -369,6 +371,24 @@ export async function runDurableCall(
 ): Promise<Uint8Array> {
   if (op.startsWith('durable.alarm.')) return runAlarmCall(op, args, body, ctx.durable?.storage)
   if (op.startsWith('durable.storage.')) return runStorageCall(op, args, body, ctx.durable?.storage)
+  if (op === 'durable.bookmark.current' || op === 'durable.bookmark.forTime') {
+    if (body.length) throw new TypeError('Unexpected bookmark payload')
+    const storage = ctx.durable?.storage
+    let bookmark: string
+    if (op === 'durable.bookmark.current') {
+      if (!storage?.getCurrentBookmark) throw new MissingBinding('No current bookmark API')
+      bookmark = await storage.getCurrentBookmark()
+    } else {
+      if (!storage?.getBookmarkForTime) throw new MissingBinding('No bookmark lookup API')
+      const ms = args.time_ms
+      if (typeof ms !== 'number' || !Number.isInteger(ms) || Math.abs(ms) > 8_640_000_000_000_000)
+        throw new TypeError('Invalid bookmark time')
+      bookmark = await storage.getBookmarkForTime(ms)
+    }
+    if (typeof bookmark !== 'string' || !bookmark.trim() || !bookmark.isWellFormed())
+      throw new TypeError('Invalid Durable Object bookmark')
+    return json(bookmark)
+  }
   if (op === 'durable.websocketTimeout.get' || op === 'durable.websocketTimeout.set') {
     const state = ctx.durable
     if (body.length) throw new TypeError('Unexpected WebSocket timeout payload')
