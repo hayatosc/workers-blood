@@ -122,3 +122,86 @@ pub fn analytics_query<Row: std.Json, P: std.Json>(binding: str, query: str, mov
     if result.rows != result.data.len() { fail .BadWire }
     result
 }
+
+pub const PIPELINE_MAX_BYTES: u64 = 5000000u64
+
+@derive(Copy, Eq, Show)
+pub enum PipelineInvalid {
+    TooLarge { bytes: u64 }
+    Record { index: u64 }
+}
+
+@derive(Eq, Show)
+pub struct PipelineBatch {
+    pub binding: str
+    priv payload: str
+}
+
+pub fn PipelineBatch.records<T: std.Json>(batch: PipelineBatch) -> Vec<T> fails { std.json.Bad } {
+    std.json.decode<Vec<T>>(batch.payload)?
+}
+
+fn pipeline_value(mut input: std.json.Pull, kind: std.json.Kind) -> bool fails { std.json.Bad } {
+    match kind {
+        .Number => {
+            let value = input.read_f64()?
+            return value >= -9_007_199_254_740_991.0 && value <= 9_007_199_254_740_991.0
+        }
+        .Array => {
+            input.enter_array()?
+            loop {
+                let .Some(child) = input.next_elem_kind()? else { break }
+                if !pipeline_value(mut input, child)? { return false }
+            }
+        }
+        .Object => {
+            input.enter_object()?
+            loop {
+                let .Some(_) = input.next_field_key()? else { break }
+                let child = input.peek_kind()?
+                if !pipeline_value(mut input, child)? { return false }
+            }
+        }
+        _ => input.skip_value()?,
+    }
+    true
+}
+
+fn pipeline_record(mut input: std.json.Pull) -> bool fails { std.json.Bad } {
+    if input.next_elem_kind()? != .Some(.Object) { return false }
+    pipeline_value(mut input, .Object)?
+}
+
+fn pipeline_batch(binding: str, move payload: str, count: u64) -> PipelineBatch fails { PipelineInvalid }
+    ensures { batch => batch.payload.len() <= PIPELINE_MAX_BYTES } {
+    if payload.len() > PIPELINE_MAX_BYTES { fail .TooLarge { bytes: payload.len() } }
+    let input = std.json.Pull.new(payload)
+    input.enter_array() catch { _ => fail .Record { index: 0 } }
+    for index in 0..count {
+        if (try pipeline_record(mut input)) != .Ok(true) { fail .Record { index } }
+    }
+    if (try input.next_elem_kind()) != .Ok(.None) || !input.at_end() { fail .Record { index: count } }
+    PipelineBatch { binding: binding.clone(), payload }
+}
+
+pub service Pipeline {
+    fn submit(batch: PipelineBatch) fails { CallError }
+}
+
+pub fn Pipeline.send<T: std.Json>(binding: str, records: Vec<T>) needs { Pipeline } fails { CallError, PipelineInvalid } {
+    if records.is_empty() { return }
+    let batch = pipeline_batch(binding, std.json.encode(records), records.len())?
+    Pipeline.submit(batch)?
+}
+
+pub layer Pipeline.Live: Pipeline needs { Host } {
+    fn submit(batch: PipelineBatch) fails { CallError } {
+        call_empty("pipeline.send", binding_name(batch.binding), batch.payload)?
+    }
+}
+
+pub layer Pipeline.Memory(log: std.sync.Shared<std.sync.Mutex<Vec<PipelineBatch>>>): Pipeline {
+    fn submit(batch: PipelineBatch) fails { CallError } {
+        std.sync.Shared.with_mutex(log) { mut pending => pending.push(batch.clone()) }
+    }
+}

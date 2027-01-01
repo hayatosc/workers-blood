@@ -1,5 +1,76 @@
 namespace workers.host
 
+@derive(std.Json, Eq, Show)
+struct PipelineEvent {
+    label: str
+    seq: Vec<u64>
+    active: bool
+    note: Option<str>
+}
+
+test "Pipeline.Memory retains the submitted binding, batch boundaries and record order" (seed: u64) {
+    verify.property(seed: seed ^ 2081u64, trials: 96) { mut t =>
+        let events: Vec<PipelineEvent> = []
+        for i in 0..t.pick(12) {
+            events.push(PipelineEvent {
+                label: t.utf8(24),
+                seq: [i, t.uint_span(0, 9_007_199_254_740_991u64)],
+                active: t.bool(),
+                note: if t.bool() { .Some(t.utf8(16)) } else { .None },
+            })
+        }
+        let log = std.sync.Shared.new_mutex<Vec<PipelineBatch>>([])
+        defer std.sync.Shared.release_mutex(move log)
+        provide { Pipeline.Memory(log) } {
+            let a: Option<()> = try Pipeline.send<PipelineEvent>("A", events)
+            let b: Option<()> = try Pipeline.send<PipelineEvent>("B", events)
+            if a.is_none() || b.is_none() { return false }
+        }
+        std.sync.Shared.with_mutex(log) { batches =>
+            if events.is_empty() { return batches.is_empty() }
+            if batches.len() != 2 || batches[0].binding != "A" || batches[1].binding != "B" { return false }
+            for batch in batches {
+                let .Ok(decoded) = (try PipelineBatch.records<PipelineEvent>(batch)) else { return false }
+                if decoded != events { return false }
+            }
+            true
+        }
+    }
+}
+
+test "Pipeline rejects the entire batch at the first invalid record or unsafe nested number" {
+    let log = std.sync.Shared.new_mutex<Vec<PipelineBatch>>([])
+    defer std.sync.Shared.release_mutex(move log)
+    let first = PipelineEvent { label: "tea", seq: [1], active: true, note: .None }
+    let next = PipelineEvent { label: "茶", seq: [2, 9_007_199_254_740_992u64], active: false, note: .None }
+    provide { Pipeline.Memory(log) } {
+        let invalid: Option<()> = try Pipeline.send<PipelineEvent>("A", [first, next])
+        assert invalid.is_none()
+        let scalar: Option<()> = try Pipeline.send<str>("B", ["text"])
+        assert scalar.is_none()
+    }
+    assert std.sync.Shared.with_mutex(log) { batches => batches.is_empty() }
+    for invalid in ["null", "[]", "1", r#"{"a":[{"n":-9007199254740992}]}"#] {
+        let value = "[{},$invalid]"
+        assert (try pipeline_batch("A", move value, 2)) == .Err(.Record { index: 1 })
+    }
+    let safe = r#"[{"nested":[{"n":-9007199254740991},1.5,true,null]}]"#
+    assert (try pipeline_batch("A", move safe, 1)).is_ok()
+}
+
+test "Pipeline counts the complete UTF-8 payload including JSON framing" {
+    let start = r#"[{"v":""#
+    let end = r#""}]"#
+    let available = PIPELINE_MAX_BYTES - start.len() - end.len()
+    let data = std.text.repeat("é", available / 2u64)
+    if available % 2u64 == 1u64 { data.push("x") }
+    let exact = "$start$data$end"
+    assert exact.len() == PIPELINE_MAX_BYTES
+    assert (try pipeline_batch("S", move exact, 1)).is_ok()
+    let over = "$start${data}x$end"
+    assert (try pipeline_batch("S", move over, 1)) == .Err(.TooLarge { bytes: PIPELINE_MAX_BYTES + 1u64 })
+}
+
 test "AnalyticsEngine.Memory records snapshots and shares the invocation budget across datasets and drains" {
     let state = std.sync.Shared.new_mutex<MemAnalyticsLog>(MemAnalyticsLog.new())
     defer std.sync.Shared.release_mutex(move state)

@@ -1,9 +1,17 @@
-import { binding, encodePlainJson, isRecord, json, type Invocation } from './invocation.ts'
+import {
+  binding,
+  decodePlainJson,
+  encodePlainJson,
+  isRecord,
+  json,
+  type Invocation,
+} from './invocation.ts'
 
 export const ANALYTICS_MAX_COLUMNS = 20
 export const ANALYTICS_MAX_INDEX_BYTES = 96
 export const ANALYTICS_MAX_BLOB_BYTES = 16384
 export const ANALYTICS_MAX_WRITES = 250
+export const PIPELINE_MAX_BYTES = 5000000
 
 const encoder = new TextEncoder()
 
@@ -114,4 +122,25 @@ export async function runAnalyticsCall(
   )
     throw new TypeError('Invalid Analytics SQL statistics')
   return encodePlainJson({ result, retryable: false })
+}
+
+function isPipeline(value: unknown): value is { send(records: unknown[]): Promise<void> } {
+  return isRecord(value) && typeof value.send === 'function'
+}
+
+export async function sendPipeline(
+  ctx: Invocation,
+  name: unknown,
+  body: Uint8Array,
+): Promise<Uint8Array> {
+  if (body.byteLength > PIPELINE_MAX_BYTES) throw new RangeError('Pipeline batch too large')
+  const records = decodePlainJson(body)
+  if (!Array.isArray(records) || !records.every((item) => isRecord(item) && !Array.isArray(item)))
+    throw new TypeError('Expected Pipeline records')
+  if (records.length) {
+    const stream = binding(ctx.env, name)
+    if (!isPipeline(stream)) throw new TypeError('Invalid Pipeline binding')
+    await stream.send(records)
+  }
+  return new Uint8Array()
 }

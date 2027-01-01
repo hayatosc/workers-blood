@@ -3869,6 +3869,7 @@ var ANALYTICS_MAX_COLUMNS = 20;
 var ANALYTICS_MAX_INDEX_BYTES = 96;
 var ANALYTICS_MAX_BLOB_BYTES = 16384;
 var ANALYTICS_MAX_WRITES = 250;
+var PIPELINE_MAX_BYTES = 5000000;
 var encoder8 = new TextEncoder;
 function isDataset(value) {
   return isRecord(value) && typeof value.writeDataPoint === "function";
@@ -3934,6 +3935,23 @@ async function runAnalyticsCall(op, args, ctx) {
   if (typeof elapsed_ms !== "number" || !Number.isFinite(elapsed_ms) || elapsed_ms < 0 || !count(rows_read) || !count(bytes_read))
     throw new TypeError("Invalid Analytics SQL statistics");
   return encodePlainJson({ result, retryable: false });
+}
+function isPipeline(value) {
+  return isRecord(value) && typeof value.send === "function";
+}
+async function sendPipeline(ctx, name, body) {
+  if (body.byteLength > PIPELINE_MAX_BYTES)
+    throw new RangeError("Pipeline batch too large");
+  const records = decodePlainJson(body);
+  if (!Array.isArray(records) || !records.every((item) => isRecord(item) && !Array.isArray(item)))
+    throw new TypeError("Expected Pipeline records");
+  if (records.length) {
+    const stream = binding(ctx.env, name);
+    if (!isPipeline(stream))
+      throw new TypeError("Invalid Pipeline binding");
+    await stream.send(records);
+  }
+  return new Uint8Array;
 }
 
 // js/trap.ts
@@ -4490,6 +4508,10 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
         return runDurableCall(op, args, body, invocation);
       case "analytics":
         return runAnalyticsCall(op, args, invocation);
+      case "pipeline":
+        if (op === "pipeline.send")
+          return sendPipeline(invocation, args.name, body);
+        throw new TypeError("Unknown Pipeline operation");
       case "cache":
         return runCacheCall(op, args, body, invocation, defer);
       case "workflow":

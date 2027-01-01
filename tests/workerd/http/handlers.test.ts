@@ -694,6 +694,32 @@ describe('Worker host calls on workerd', () => {
     expect(invalid.status).toBe(500)
   })
 
+  it('submits typed Pipeline records to a local stream and awaits the binding result', async () => {
+    const records = [
+      { name: '茶'.repeat(2048), sequence: 1 },
+      { name: 'delivered', sequence: 2 },
+    ]
+    const body = JSON.stringify(records)
+    const local = await call('/events', { method: 'POST', body })
+    expect(local.status).toBe(204)
+    const send = vi
+      .fn<() => Promise<void>>()
+      .mockResolvedValueOnce()
+      .mockRejectedValueOnce(new Error('busy'))
+    const submit = (data: string) =>
+      worker.fetch(new Request('https://app/events', { method: 'POST', body: data }), {
+        EVENTS: { send },
+      })
+    expect((await submit(body)).status).toBe(204)
+    expect(send).toHaveBeenCalledExactlyOnceWith(records)
+    const failed = await submit(body)
+    expect(failed.status).toBe(500)
+    expect(await failed.text()).toContain('CallError.Failed')
+    expect((await submit('[{"name":"n","sequence":9007199254740992}]')).status).toBe(400)
+    expect((await submit('[]')).status).toBe(204)
+    expect(send).toHaveBeenCalledTimes(2)
+  })
+
   it('writes Analytics Engine points and reads typed Analytics SQL results without replay', async () => {
     expect((await call('/metrics', { method: 'POST' })).status).toBe(204)
     const writeDataPoint = vi.fn<() => void>()

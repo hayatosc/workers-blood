@@ -15,6 +15,7 @@ export default defineConfig({
       LIMIT: bindings.rateLimit({ namespace: '1001', simple: { limit: 3, period: 60 } }),
       VERSION: bindings.versionMetadata(),
       METRICS: bindings.analyticsEngineDataset({ name: 'workers_blood_metrics' }),
+      EVENTS: bindings.pipeline({ streamId: '0123456789abcdef0123456789abcdef' }),
     },
   },
 })

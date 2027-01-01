@@ -5,9 +5,52 @@ import {
   ANALYTICS_MAX_INDEX_BYTES,
   ANALYTICS_MAX_BLOB_BYTES,
   ANALYTICS_MAX_WRITES,
+  PIPELINE_MAX_BYTES,
   runAnalyticsCall,
+  sendPipeline,
 } from './analytics.ts'
 import { Invocation, json, MissingBinding } from './invocation.ts'
+
+describe('Basin Pipelines', () => {
+  it('submits one ordered batch and waits for confirmation', async () => {
+    const gate = Promise.withResolvers<void>()
+    const send = vi.fn<() => Promise<void>>().mockReturnValue(gate.promise)
+    const ctx = new Invocation({ EVENTS: { send } })
+    const records = [
+      { item: 'tea', counts: [1, 2] },
+      { item: '茶', note: null },
+    ]
+    const result = sendPipeline(ctx, 'EVENTS', json(records))
+    expect(send).toHaveBeenCalledExactlyOnceWith(records)
+    expect(await Promise.race([result, Promise.resolve('pending')])).toBe('pending')
+    gate.resolve()
+    expect(await result).toEqual(new Uint8Array())
+  })
+
+  it('validates all records before sending and skips empty batches', async () => {
+    const send = vi.fn<() => Promise<void>>()
+    const ctx = new Invocation({ EVENTS: { send } })
+    await sendPipeline(ctx, 'EVENTS', json([]))
+    await Promise.all(
+      [{}, [null], ['bad'], [{}, []], [{ nested: [2 ** 53] }]].map((input) =>
+        expect(sendPipeline(ctx, 'EVENTS', json(input))).rejects.toThrow(TypeError),
+      ),
+    )
+    await expect(
+      sendPipeline(ctx, 'EVENTS', new Uint8Array(PIPELINE_MAX_BYTES + 1)),
+    ).rejects.toThrow(RangeError)
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('distinguishes missing bindings and propagates rejected sends without replay', async () => {
+    const send = vi.fn<() => Promise<void>>().mockRejectedValue(new Error('busy'))
+    const ctx = new Invocation({ EVENTS: { send } })
+    const data = json([{ id: 1 }])
+    await expect(sendPipeline(ctx, 'MISSING', data)).rejects.toThrow(MissingBinding)
+    await expect(sendPipeline(ctx, 'EVENTS', data)).rejects.toThrow('busy')
+    expect(send).toHaveBeenCalledOnce()
+  })
+})
 
 describe('Workers Analytics', () => {
   it('keeps column, byte and write limits in sync with Blood', () => {
@@ -20,6 +63,7 @@ describe('Workers Analytics', () => {
       ANALYTICS_MAX_INDEX_BYTES,
       ANALYTICS_MAX_BLOB_BYTES,
       ANALYTICS_MAX_WRITES,
+      PIPELINE_MAX_BYTES,
     })) {
       expect(lines).toContain(`pub const ${name}: u64 = ${limit}u64`)
     }

@@ -47,7 +47,7 @@ import {
   type QueueBatchLike,
 } from './queue.ts'
 import { runR2Call, runR2, type R2BucketLike } from './r2.ts'
-import { runAnalyticsCall } from './analytics.ts'
+import { runAnalyticsCall, sendPipeline } from './analytics.ts'
 import { formatTrap, type BloodTrapExports } from './trap.ts'
 import {
   upgradeWebSocket,
@@ -324,6 +324,9 @@ function createImports(
         return runDurableCall(op, args, body, invocation)
       case 'analytics':
         return runAnalyticsCall(op, args, invocation)
+      case 'pipeline':
+        if (op === 'pipeline.send') return sendPipeline(invocation, args.name, body)
+        throw new TypeError('Unknown Pipeline operation')
       case 'cache':
         return runCacheCall(op, args, body, invocation, defer)
       case 'workflow':
