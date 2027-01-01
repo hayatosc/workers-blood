@@ -19,15 +19,14 @@ pub fn wb_handle_fetch(req_bytes: [u8]) {
 }
 
 fn forward_job_socket(req: workers.Request, move token: workers.host.ResponseToken) needs { workers.host.Host } {
-    let .Ok(names) = (try req.query_params_decoded("name")) else {
-        workers.host.finish_fetch(move token, workers.Response.bad_request("invalid job name"))
-        return
+    let name = match queue_fetch.job_name(req) {
+        .Ok(name) => name,
+        .Err(reason) => {
+            workers.host.finish_fetch(move token, workers.Response.bad_request(reason))
+            return
+        }
     }
-    if names.len() != 1 || names[0].is_empty() {
-        workers.host.finish_fetch(move token, workers.Response.bad_request("expected one job name"))
-        return
-    }
-    let stub = workers.host.DurableObjectStub.get_by_name("JOB_OBJECT", names[0]) catch { e => {
+    let stub = workers.host.DurableObjectStub.get_by_name("JOB_OBJECT", name) catch { e => {
         workers.host.finish_fetch(move token, workers.Response.text(502u16, "job unavailable: $e"))
         return
     } }

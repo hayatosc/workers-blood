@@ -95,19 +95,32 @@ fn job_alarm(req: workers.Request) -> workers.Response needs { workers.DurableAl
     }
 }
 
+pub fn job_name(req: workers.Request) -> Result<str, str> {
+    let value = req.query_param_unique("name") catch {
+        std.Malformed { .. } => return .Err("invalid job name"),
+        workers.DuplicateQueryParam { .. } => return .Err("expected one job name"),
+    }
+    let .Some(name) = value else { return .Err("expected one job name") }
+    if name.is_empty() { return .Err("expected one job name") }
+    .Ok(name)
+}
+
 fn forward_job_request(req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError } {
-    let .Ok(names) = (try req.query_params_decoded("name")) else { return workers.Response.bad_request("invalid job name") }
-    if names.len() != 1 || names[0].is_empty() { return workers.Response.bad_request("expected one job name") }
-    workers.host.DurableObjectStub.get_by_name("JOB_OBJECT", names[0])?.fetch(req)?
+    match job_name(req) {
+        .Ok(name) => workers.host.DurableObjectStub.get_by_name("JOB_OBJECT", name)?.fetch(req)?,
+        .Err(reason) => workers.Response.bad_request(reason),
+    }
 }
 
 fn broadcast_job(req: workers.Request) -> workers.Response needs { workers.host.WebSocketGroup } fails { workers.host.CallError } {
     if req.method != .Post { return workers.Response.method_not_allowed() }
-    let .Ok(tags) = (try req.query_params_decoded("tag")) else { return workers.Response.bad_request("invalid tag") }
-    if tags.len() > 1 || tags.len() == 1 && tags[0].len() > workers.host.WEBSOCKET_MAX_TAG_BYTES {
+    let tag = req.query_param_unique("tag") catch {
+        std.Malformed { .. } => return workers.Response.bad_request("invalid tag"),
+        workers.DuplicateQueryParam { .. } => return workers.Response.bad_request("expected at most one tag of up to 256 bytes"),
+    }
+    if tag is .Some(name) && name.len() > workers.host.WEBSOCKET_MAX_TAG_BYTES {
         return workers.Response.bad_request("expected at most one tag of up to 256 bytes")
     }
-    let tag: Option<str> = if tags.is_empty() { .None } else { .Some(tags[0].clone()) }
     let content_type = req.headers.get("content-type") ?? ""
     let media = match try std.text.split_once(content_type, ";") {
         .Ok(pair) => pair.before.clone(),

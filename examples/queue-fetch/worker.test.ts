@@ -219,7 +219,7 @@ describe('queue-fetch Worker on real workerd (Vitest)', () => {
     expect((await exports.default.fetch(url, { method: 'DELETE' })).status).toBe(404)
   })
 
-  it.each(['', 'name=', 'name=a&name=b', 'name=%ff'])(
+  it.each(['', 'name=', 'name=a&name=b', 'name=a&%6Eame=a', 'name=%ff'])(
     'requires one valid job result name for %s',
     async (query) => {
       const res = await exports.default.fetch(`https://app/job/result?${query}`, {

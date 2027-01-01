@@ -397,7 +397,7 @@ describe('d1-todos on SQLite-backed Durable Objects', () => {
     expect((await call('/todos/1?list=guard', { method: 'DELETE' })).status).toBe(204)
   })
 
-  it.each(['list=', 'list=%20', 'list=%zz', 'list=a&list=b'])(
+  it.each(['list=', 'list=%20', 'list=%zz', 'list=a&list=b', 'list=a&l%69st=a'])(
     'rejects ambiguous or malformed list names %s',
     async (query) => {
       expect((await call('/init?' + query, { method: 'POST' })).status).toBe(400)
