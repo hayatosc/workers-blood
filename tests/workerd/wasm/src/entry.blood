@@ -1,6 +1,26 @@
 namespace workerd_test
 
 fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs { workers.host.Host } {
+    if req.path == "/job/exchange" {
+        let response = exchange_job(req) catch {
+            workers.host.CallError.Timeout => workers.Response.text(504u16, "job socket timed out"),
+            e => workers.Response.text(502u16, "job socket failed: $e"),
+        }
+        workers.host.finish_fetch(move token, response)
+        return
+    }
+    if req.path == "/job/ws" {
+        forward_job_socket(req, move token)
+        return
+    }
+    if req.path == "/job" || req.path.starts_with("/job/") {
+        workers.host.finish_fetch(move token, integration.handle_jobs(req))
+        return
+    }
+    if req.path == "/enqueue/batch" {
+        workers.host.finish_fetch(move token, integration.mixed_batch(req))
+        return
+    }
     if req.path.starts_with("/vectors/") {
         workers.host.finish_fetch(move token, vector_request(req))
         return

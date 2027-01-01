@@ -1,0 +1,419 @@
+import {
+  createExecutionContext,
+  createMessageBatch,
+  getQueueResult,
+  reset,
+  waitOnExecutionContext,
+} from 'cloudflare:test'
+import { env } from 'cloudflare:workers'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import * as queueWire from '../../js/queue.ts'
+import { createWorker } from '../../js/worker.ts'
+import mod from './app.wasm'
+import worker from './worker.ts'
+
+afterEach(reset)
+
+async function deliveredJobs() {
+  const { keys } = await env.KV.list({ prefix: 'q:' })
+  const values = await Promise.all(keys.map(({ name }) => env.KV.get(name)))
+  return values.toSorted((a, b) => (a === b ? 0 : String(a) < String(b) ? -1 : 1))
+}
+
+async function forward(bodies: unknown[]) {
+  const batch = createMessageBatch(
+    'forward',
+    bodies.map((body, index) => ({
+      id: `v8-${index}`,
+      timestamp: new Date(),
+      attempts: 1,
+      body,
+    })),
+  )
+  const ctx = createExecutionContext()
+  await worker.queue(batch, { JOBS: env.NAMES }, ctx)
+  return getQueueResult(batch, ctx)
+}
+
+function legacyWorker() {
+  const legacyExports = WebAssembly.Module.exports(mod).filter(
+    ({ name }) => name !== 'wb_handle_queue_v8',
+  )
+  const list = vi.spyOn(WebAssembly.Module, 'exports').mockReturnValueOnce(legacyExports)
+  try {
+    return createWorker(mod)
+  } finally {
+    list.mockRestore()
+  }
+}
+
+describe('typed queue calls through JSPI', () => {
+  it('processes queue batches via linear QueueMessage handler (ack + retry)', async () => {
+    const batch = createMessageBatch('jobs', [
+      { id: 'm-ack', timestamp: new Date(1700000000000), attempts: 1, body: 'hello-queue' },
+      { id: 'm-retry', timestamp: new Date(1700000000001), attempts: 1, body: 'retry:later' },
+    ])
+    const retryOpts: Array<{ delaySeconds?: number } | undefined> = []
+    const origRetry = batch.messages[1].retry.bind(batch.messages[1])
+    batch.messages[1].retry = (opts) => {
+      retryOpts.push(opts)
+      return origRetry(opts)
+    }
+    const ctx = createExecutionContext()
+    await worker.queue(batch, env, ctx)
+    const result = await getQueueResult(batch, ctx)
+
+    expect(result.ackAll).toBe(false)
+    expect(result.retryBatch.retry).toBe(false)
+    expect(result.explicitAcks).toContain('m-ack')
+    // getQueueResult records only `{ msgId }`, so verify delaySeconds via the wrapped retry call.
+    expect(result.retryMessages).toEqual([{ msgId: 'm-retry' }])
+    expect(retryOpts).toEqual([{ delaySeconds: 10 }])
+    expect(await env.KV.get('q:m-ack')).toBe('hello-queue')
+    expect(await env.KV.get('q:m-retry')).toBeNull()
+  })
+
+  it('commits each ack before the next handler, even if that delivery fails', async () => {
+    const batch = createMessageBatch('jobs', [
+      { id: 'first', timestamp: new Date(), attempts: 1, body: 'a' },
+      { id: 'second', timestamp: new Date(), attempts: 1, body: 'b' },
+    ])
+    const first = vi.spyOn(batch.messages[0], 'ack')
+    const second = vi.spyOn(batch.messages[1], 'ack').mockImplementation(() => {
+      throw new Error('failed')
+    })
+    const written: number[] = []
+    const put = vi.spyOn(env.KV, 'put').mockImplementation(() => {
+      written.push(first.mock.calls.length)
+      return Promise.resolve()
+    })
+    try {
+      await expect(worker.queue(batch, env, createExecutionContext())).rejects.toThrow(
+        'could not apply queue disposition',
+      )
+      expect(written).toEqual([0, 1])
+      expect(first).toHaveBeenCalledOnce()
+      expect(second).toHaveBeenCalledOnce()
+    } finally {
+      put.mockRestore()
+    }
+  })
+
+  it('rejects oversized aggregate payloads before sending', async () => {
+    const request = new Request('https://app/enqueue/batch', {
+      method: 'POST',
+      body: 'a'.repeat(90000),
+    })
+    const response = await worker.fetch(request, env)
+    expect(response.status).toBe(400)
+    expect(await response.text()).toBe('batch too large: 270011 bytes (maximum 256000)')
+  })
+
+  it('rejects a truncated WKQ1 envelope even when no dispositions are expected', async () => {
+    const legacy = legacyWorker()
+    const batch = createMessageBatch('jobs', [])
+    const wire = queueWire.encodeQueueBatch(batch)
+    const broken = vi.spyOn(queueWire, 'encodeQueueBatch').mockReturnValueOnce(wire.slice(0, -1))
+    try {
+      await expect(legacy.queue(batch, env, createExecutionContext())).rejects.toThrow(
+        'invalid queue batch',
+      )
+    } finally {
+      broken.mockRestore()
+    }
+    await legacy.queue(batch, env, createExecutionContext())
+  })
+
+  it.each([false, true])(
+    'rejects invalid final delivery metadata before processing the first message with v8=%s',
+    async (v8) => {
+      const consumer = v8 ? worker : legacyWorker()
+      const batch = createMessageBatch('jobs', [
+        { id: 'first', timestamp: new Date(), attempts: 1, body: 'ready' },
+        { id: 'last', timestamp: new Date(), attempts: 1, body: '' },
+      ])
+      const wire = queueWire.encodeQueueBatch(batch, v8)
+      new DataView(wire.buffer, wire.byteOffset, wire.byteLength).setUint32(
+        wire.length - 8,
+        0,
+        true,
+      )
+      const broken = vi.spyOn(queueWire, 'encodeQueueBatch').mockReturnValueOnce(wire)
+      const put = vi.spyOn(env.KV, 'put').mockResolvedValue(undefined)
+      const ack = vi.spyOn(batch.messages[0], 'ack')
+      const retry = vi.spyOn(batch.messages[0], 'retry')
+      try {
+        await expect(consumer.queue(batch, env, createExecutionContext())).rejects.toThrow(
+          v8 ? 'queue handler failed' : 'invalid queue batch',
+        )
+        expect(put).not.toHaveBeenCalled()
+        expect(ack).not.toHaveBeenCalled()
+        expect(retry).not.toHaveBeenCalled()
+      } finally {
+        retry.mockRestore()
+        ack.mockRestore()
+        put.mockRestore()
+        broken.mockRestore()
+      }
+    },
+  )
+
+  it('commits legacy dispositions only after the entire Blood handler succeeds', async () => {
+    const legacy = legacyWorker()
+    const batch = createMessageBatch('jobs', [
+      { id: 'before', timestamp: new Date(), attempts: 1, body: 'persisted' },
+      { id: 'retry', timestamp: new Date(), attempts: 1, body: 'retry:later' },
+      { id: 'failure', timestamp: new Date(), attempts: 1, body: 'not stored' },
+    ])
+    const first = vi.spyOn(batch.messages[0], 'ack')
+    const retry = vi.spyOn(batch.messages[1], 'retry')
+    const last = vi.spyOn(batch.messages[2], 'ack')
+    const put = vi
+      .spyOn(env.KV, 'put')
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('store unavailable'))
+    try {
+      await expect(legacy.queue(batch, env, createExecutionContext())).rejects.toThrow(
+        'queue storage failed',
+      )
+      expect(put).toHaveBeenCalledTimes(2)
+      expect(first).not.toHaveBeenCalled()
+      expect(retry).not.toHaveBeenCalled()
+      expect(last).not.toHaveBeenCalled()
+    } finally {
+      put.mockRestore()
+    }
+    const ctx = createExecutionContext()
+    await legacy.queue(batch, env, ctx)
+    const result = await getQueueResult(batch, ctx)
+    expect(result.explicitAcks).toEqual(['before', 'failure'])
+    expect(result.retryMessages).toEqual([{ msgId: 'retry' }])
+  })
+
+  it('rejects a legacy handler returning without any result rather than implicitly acknowledging it', async () => {
+    const legacy = legacyWorker()
+    const batch = createMessageBatch('jobs', [
+      { id: 'missing', timestamp: new Date(), attempts: 1, body: 'lost' },
+    ])
+    const ack = vi.spyOn(batch.messages[0], 'ack')
+    const all = vi.spyOn(batch, 'ackAll')
+    const entry = vi.spyOn(WebAssembly, 'promising').mockReturnValueOnce(async () => {})
+    try {
+      await expect(legacy.queue(batch, env, createExecutionContext())).rejects.toThrow(
+        'worker returned no queue dispositions',
+      )
+      expect(ack).not.toHaveBeenCalled()
+      expect(all).not.toHaveBeenCalled()
+    } finally {
+      entry.mockRestore()
+    }
+    const ctx = createExecutionContext()
+    await legacy.queue(batch, env, ctx)
+    expect((await getQueueResult(batch, ctx)).explicitAcks).toEqual(['missing'])
+  })
+
+  it('allows an explicitly dispatched empty batch', async () => {
+    const batch = createMessageBatch('jobs', [])
+    const ctx = createExecutionContext()
+    await worker.queue(batch, env, ctx)
+    expect((await getQueueResult(batch, ctx)).outcome).toBe('ok')
+  })
+
+  it('leaves implicit deliveries to waitUntil while committing explicit acks', async () => {
+    const batch = createMessageBatch('deferred', [
+      { id: 'now', timestamp: new Date(), attempts: 1, body: 'immediate' },
+      { id: 'later', timestamp: new Date(), attempts: 1, body: 'stored after delivery' },
+    ])
+    const ctx = createExecutionContext()
+    await worker.queue(batch, env, ctx)
+    const result = await getQueueResult(batch, ctx)
+    expect(result.outcome).toBe('ok')
+    expect(result.explicitAcks).toEqual(['now'])
+    expect(result.ackAll).toBe(false)
+    expect(result.retryMessages).toEqual([])
+    expect(await env.KV.get('q:task')).toBe('stored after delivery')
+  })
+
+  it('allows a fully implicit batch to complete without any explicit dispositions', async () => {
+    const batch = createMessageBatch('deferred', [
+      { id: 'success', timestamp: new Date(), attempts: 1, body: 'complete' },
+    ])
+    const ctx = createExecutionContext()
+    await worker.queue(batch, env, ctx)
+    const result = await getQueueResult(batch, ctx)
+    expect(result.explicitAcks).toEqual([])
+    expect(result.ackAll).toBe(false)
+    expect(result.retryBatch.retry).toBe(false)
+    expect(result.retryMessages).toEqual([])
+    expect(await env.KV.get('q:task')).toBe('complete')
+  })
+
+  it('accepts a fully implicit batch but propagates failed background work', async () => {
+    const batch = createMessageBatch('deferred', [
+      { id: 'only', timestamp: new Date(), attempts: 1, body: 'pending' },
+    ])
+    const ctx = createExecutionContext()
+    const ack = vi.spyOn(batch.messages[0], 'ack')
+    await worker.queue(batch, {}, ctx)
+    await expect(getQueueResult(batch, ctx)).rejects.toThrow('queue task failed')
+    expect(ack).not.toHaveBeenCalled()
+  })
+
+  it('forwards a cyclic V8 handle in waitUntil through the real producer before implicit ack', async () => {
+    const cycle: unknown[] = [77n]
+    cycle.push(cycle)
+    const batch = createMessageBatch('forward-later', [
+      { id: 'later-v8', timestamp: new Date(), attempts: 1, body: { name: 'later', cycle } },
+    ])
+    const ctx = createExecutionContext()
+    const send = vi.spyOn(env.NAMES, 'send')
+    try {
+      await worker.queue(batch, { JOBS: env.NAMES }, ctx)
+      const result = await getQueueResult(batch, ctx)
+      expect(send).toHaveBeenCalledOnce()
+      expect(send.mock.calls[0][0]).toBe(batch.messages[0].body)
+      expect(send.mock.calls[0][1]).toEqual({ contentType: 'v8' })
+      expect(result.outcome).toBe('ok')
+      expect(result.ackAll).toBe(false)
+      expect(result.explicitAcks).toEqual([])
+      expect(result.retryMessages).toEqual([])
+      expect(result.retryBatch.retry).toBe(false)
+      await expect.poll(deliveredJobs, { timeout: 4000 }).toEqual(['later'])
+    } finally {
+      send.mockRestore()
+    }
+  })
+
+  it('leaves a failed deferred V8 send unacknowledged for platform retry', async () => {
+    const value: Record<string, unknown> = { big: 77n, tooLarge: 'x'.repeat(129 * 1024) }
+    value.self = value
+    const batch = createMessageBatch('forward-later', [
+      { id: 'bad-v8', timestamp: new Date(), attempts: 1, body: value },
+    ])
+    const ctx = createExecutionContext()
+    const ack = vi.spyOn(batch.messages[0], 'ack')
+    const ackAll = vi.spyOn(batch, 'ackAll')
+    const send = vi.spyOn(env.JOBS, 'send')
+    try {
+      await worker.queue(batch, env, ctx)
+      await expect(getQueueResult(batch, ctx)).rejects.toThrow('queue task failed')
+      expect(send.mock.calls[0][0]).toBe(batch.messages[0].body)
+      expect(ack).not.toHaveBeenCalled()
+      expect(ackAll).not.toHaveBeenCalled()
+    } finally {
+      send.mockRestore()
+    }
+  })
+
+  it('delivers all three mixed batch messages to KV across per-message and inherited delays', async () => {
+    const req = new Request('https://app/enqueue/batch', { method: 'POST', body: 'real batch' })
+    const ctx = createExecutionContext()
+    const response = await worker.fetch(req, env, ctx)
+    await waitOnExecutionContext(ctx)
+    expect(await response.text()).toBe('enqueued batch')
+    await expect
+      .poll(deliveredJobs, { timeout: 30000, interval: 250 })
+      .toEqual(['real batch', 'real batch', '{"task":"real batch"}'])
+  }, 35000)
+
+  it('forwards V8 names through a local Queue to the typed consumer', async () => {
+    const item = { name: 'from V8', date: new Date(1234) }
+    expect((await forward([item])).ackAll).toBe(true)
+    expect((await forward([item, { name: 'second' }])).ackAll).toBe(true)
+    const rejected = await forward(['x'.repeat(129 * 1024)])
+    expect(rejected.retryBatch.retry).toBe(true)
+    expect(rejected.ackAll).toBe(false)
+    await expect.poll(deliveredJobs, { timeout: 4000 }).toEqual(['from V8', 'from V8', 'second'])
+  })
+
+  it('issues one mixed batch with independent and inherited delays', async () => {
+    const sendBatch = vi
+      .fn<(messages: unknown[], options: unknown) => Promise<void>>()
+      .mockResolvedValue(undefined)
+    const ctx = createExecutionContext()
+    const response = await worker.fetch(
+      new Request('http://example.com/enqueue/batch', { method: 'POST', body: 'job-42' }),
+      { JOBS: { send: vi.fn<() => void>(), sendBatch } },
+      ctx,
+    )
+    await waitOnExecutionContext(ctx)
+    expect(response.status).toBe(200)
+    expect(sendBatch).toHaveBeenCalledExactlyOnceWith(
+      [
+        { body: 'job-42', contentType: 'text' },
+        { body: { task: 'job-42' }, contentType: 'json', delaySeconds: 3 },
+        { body: new TextEncoder().encode('job-42'), contentType: 'bytes', delaySeconds: 0 },
+      ],
+      { delaySeconds: 20 },
+    )
+  })
+
+  it('consumes JSON and byte array bodies via typed lookups and linear dispositions', async () => {
+    const batch = createMessageBatch('jobs', [
+      { id: 'job-json', timestamp: new Date(), attempts: 2, body: { task: 'email' } },
+      {
+        id: 'job-bytes',
+        timestamp: new Date(),
+        attempts: 1,
+        body: new TextEncoder().encode('a'.repeat(5000)),
+      },
+    ])
+    const ctx = createExecutionContext()
+    await worker.queue(batch, env, ctx)
+    const result = await getQueueResult(batch, ctx)
+    expect(result.explicitAcks).toEqual(['job-json', 'job-bytes'])
+    expect(await env.KV.get('q:job-json')).toBe('{"task":"email"}')
+    expect(await env.KV.get('q:job-bytes')).toBe('a'.repeat(5000))
+  })
+
+  it('reads a property without serializing cyclic V8 siblings and retries missing or mistyped fields', async () => {
+    const value: Record<string, unknown> = { name: 'Ada', count: 42n }
+    value.self = value
+    const batch = createMessageBatch('names', [
+      { id: 'named', timestamp: new Date(), attempts: 1, body: value },
+      { id: 'missing', timestamp: new Date(), attempts: 1, body: { count: 1n } },
+      { id: 'invalid', timestamp: new Date(), attempts: 1, body: { name: 3 } },
+    ])
+    const ctx = createExecutionContext()
+    await worker.queue(batch, env, ctx)
+    const result = await getQueueResult(batch, ctx)
+    expect(result.explicitAcks).toEqual(['named'])
+    expect(result.retryMessages).toEqual([{ msgId: 'missing' }, { msgId: 'invalid' }])
+    expect(await env.KV.get('q:named')).toBe('Ada')
+  })
+
+  it('forwards cyclic V8 values by reference then acknowledges the whole batch', async () => {
+    const cycle: unknown[] = [42n]
+    cycle.push(cycle)
+    const batch = createMessageBatch('forward', [
+      { id: 'job-cycle', timestamp: new Date(), attempts: 1, body: cycle },
+      { id: 'job-v8', timestamp: new Date(), attempts: 1, body: 55n },
+    ])
+    const sendBatch = vi
+      .fn<(messages: Array<{ body: unknown; contentType: string }>) => Promise<void>>()
+      .mockResolvedValue(undefined)
+    const ctx = createExecutionContext()
+    await worker.queue(batch, { JOBS: { send: vi.fn<() => void>(), sendBatch } }, ctx)
+    const result = await getQueueResult(batch, ctx)
+    expect(result.ackAll).toBe(true)
+    expect(result.explicitAcks).toEqual([])
+    expect(sendBatch).toHaveBeenCalledTimes(1)
+    expect(sendBatch.mock.calls[0][0][0].contentType).toBe('v8')
+    expect(sendBatch.mock.calls[0][0][0].body).toBe(batch.messages[0].body)
+  })
+
+  it('retries the whole batch with a delay if forwarding fails', async () => {
+    const batch = createMessageBatch('forward', [
+      { id: 'job-fail', timestamp: new Date(), attempts: 1, body: 42n },
+    ])
+    const retry = vi.spyOn(batch, 'retryAll')
+    const ctx = createExecutionContext()
+    const send = vi.fn<() => Promise<void>>().mockRejectedValue(new Error('unavailable'))
+    await worker.queue(batch, { JOBS: { send, sendBatch: vi.fn<() => void>() } }, ctx)
+    expect(send).toHaveBeenCalledExactlyOnceWith(42n, { contentType: 'v8' })
+    const result = await getQueueResult(batch, ctx)
+    expect(retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 15 })
+    expect(result.retryBatch.retry).toBe(true)
+    expect(result.retryMessages).toEqual([])
+  })
+})

@@ -4,8 +4,6 @@ Package {
     name: "queue_fetch"
     src: "src"
     caps: []
-    test_caps: [.Clock, .Stdio]
-    test_deps: [Dep { name: "verify", source: .Blood, caps: [] }]
     deps: [
         Dep { name: "workers", allow_ffi: true, caps: [] }
     ]

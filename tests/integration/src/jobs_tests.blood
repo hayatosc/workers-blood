@@ -1,94 +1,4 @@
-namespace queue_fetch
-
-fn make_req(method: workers.Method, path: str, query: str, body: str) -> workers.Request {
-    let url = "https://worker.example.com"
-    url.push(path)
-    if !query.is_empty() {
-        url.push("?")
-        url.push(query)
-    }
-    workers.Request {
-        method: method.clone(),
-        url,
-        path: path.clone(),
-        query: query.clone(),
-        headers: workers.Headers.new(),
-        body: std.bytes.of_str(body),
-    }
-}
-
-test "handle_fetch proxies upstream, schedules waitUntil, and enqueues jobs" {
-    let routes = Map.new<str, workers.Response>()
-    routes.insert("GET https://upstream.example.com/hello", workers.Response.ok_text("from-upstream"))
-    let ctx_log = std.sync.Shared.new_mutex<workers.MemCtxLog>(workers.MemCtxLog.new())
-    let queue_log = std.sync.Shared.new_mutex<workers.MemQueueLog>(workers.MemQueueLog.new())
-
-    provide {
-        std.sys.Clock.Test,
-        workers.Kv.Memory,
-        workers.Fetcher.Memory(routes),
-        workers.ExecutionContext.Memory(ctx_log),
-        workers.Queue.Memory(queue_log),
-    } {
-        let health = handle_fetch(make_req(.Get, "/health", "", ""))
-        assert health.status == 200u16
-
-        let proxied = handle_fetch(make_req(.Get, "/proxy", "url=https://upstream.example.com/hello", ""))
-        assert proxied.status == 200u16
-        assert (try std.text.from_utf8(proxied.body)) == .Ok("from-upstream")
-
-        let audit = handle_fetch(make_req(.Post, "/audit/evt1", "", "payload-1"))
-        assert audit.status == 202u16
-
-        let enq = handle_fetch(make_req(.Post, "/enqueue", "", "job-payload"))
-        assert enq.status == 202u16
-
-        let pending = std.sync.Shared.with_mutex(ctx_log) { mut l => l.drain() }
-        assert pending.len() == 1
-        let ran: Option<()> = try workers.run_background_tasks(pending)
-        assert ran.is_some()
-
-        let k = match (try workers.KvKey.parse("evt1")) {
-            .Ok(v) => v,
-            .Err(_) => {
-                assert false
-                return
-            }
-        }
-        assert (try workers.kv_get_text("KV", k)) == .Ok(.Some("payload-1"))
-        let deletion = handle_fetch(make_req(.Delete, "/audit/evt1", "", ""))
-        assert deletion.status == 202u16
-        assert (try workers.kv_get_text("KV", k)) == .Ok(.Some("payload-1"))
-        let deletes = std.sync.Shared.with_mutex(ctx_log) { mut l => l.drain() }
-        assert deletes.len() == 1
-        let completed: Option<()> = try workers.run_background_tasks(deletes)
-        assert completed.is_some()
-        assert (try workers.kv_get_text("KV", k)) == .Ok(.None)
-    }
-
-    let sent = std.sync.Shared.with_mutex(queue_log) { l => l.messages() }
-    std.sync.Shared.release_mutex(move ctx_log)
-    std.sync.Shared.release_mutex(move queue_log)
-    assert sent.len() == 1
-    assert sent[0].binding == "JOBS"
-    assert (try std.text.from_utf8(sent[0].body)) == .Ok("job-payload")
-}
-
-test "handle_queue acks normal messages into KV and retries retry: messages" {
-    provide { std.sys.Clock.Test, workers.Kv.Memory } {
-        let m1 = workers.QueueMessage.new<Vec<u8>>("id-ok", std.bytes.of_str("process-me"))
-        assert handle_queue("jobs", move m1) == .Acked
-
-        let m2 = workers.QueueMessage.new<Vec<u8>>("id-retry", std.bytes.of_str("retry:transient"))
-        assert handle_queue("jobs", move m2) == .Retried { delay_sec: 10u64 }
-
-        let k = workers.KvKey.parse("q:id-ok")?
-        assert workers.kv_get_text("KV", k)? == .Some("process-me")
-
-        let k2 = workers.KvKey.parse("q:id-retry")?
-        assert workers.kv_get_text("KV", k2)? == .None
-    }
-}
+namespace integration
 
 test "job WebSocket sessions keep request and reply frames independent without a host" (seed: u64) {
     verify.property(seed: seed ^ 822u64, trials: 128) { mut t =>
@@ -121,14 +31,14 @@ test "job broadcasts reject malformed requests before contacting any peer" {
     let group = std.sync.Shared.new_mutex<Vec<workers.host.MemWebSocket>>([socket])
     defer std.sync.Shared.release_mutex(move group)
     provide { workers.host.WebSocketGroup.Memory(group) } {
-        assert broadcast_job(make_req(.Get, "/job/broadcast", "", ""))?.status == 405u16
+        assert broadcast_job(queue_request(.Get, "/job/broadcast", "", ""))?.status == 405u16
         let long_tag = std.text.repeat("x", 257u64)
         for query in ["tag=news&tag=news", "tag=%FF", "tag=%", "tag=$long_tag"] {
-            let req = make_req(.Post, "/job/broadcast", query, "invalid")
+            let req = queue_request(.Post, "/job/broadcast", query, "invalid")
             req.headers.append("Content-Type", "text/plain")
             assert broadcast_job(req)?.status == 400u16
         }
-        let req = make_req(.Post, "/job/broadcast", "", "")
+        let req = queue_request(.Post, "/job/broadcast", "", "")
         assert broadcast_job(req)?.status == 415u16
         req.body = [255u8]
         req.headers.set("Content-Type", "text/plain")
@@ -151,7 +61,7 @@ test "named result pages expose each matching key exactly once and stop at exact
             for i in 0..n {
                 let name = "part-${1000u64 + i}"
                 expected.push(name.clone())
-                let put = make_req(.Put, "/job/result", "key=$name", "ok")
+                let put = queue_request(.Put, "/job/result", "key=$name", "ok")
                 assert job_result(put)?.status == 204u16
             }
             for reverse in ["0", "1"] {
@@ -160,7 +70,7 @@ test "named result pages expose each matching key exactly once and stop at exact
                 let query = base.clone()
                 let seen: Vec<str> = []
                 for _ in 0u64..3u64 {
-                    let response = job_results(make_req(.Get, "/job/results", query, ""))?
+                    let response = job_results(queue_request(.Get, "/job/results", query, ""))?
                     assert response.status == 200u16
                     let workers.DurableKeyPage { keys, cursor } = std.json.decode_bytes<workers.DurableKeyPage>(response.body.view_of())?
                     let count = keys.len()
@@ -182,19 +92,19 @@ test "named result pages expose each matching key exactly once and stop at exact
 
 test "conditional job results preserve the first value and reject ambiguous write conditions" {
     provide { workers.DurableStorage.Memory } {
-        let create = make_req(.Put, "/job/result", "", "first")
+        let create = queue_request(.Put, "/job/result", "", "first")
         create.headers.append("If-None-Match", "*")
         assert job_result(create)?.status == 201u16
         create.body = std.bytes.of_str("second")
         assert job_result(create)?.status == 412u16
         create.headers.append("If-None-Match", "*")
         assert job_result(create)?.status == 400u16
-        let get = make_req(.Get, "/job/result", "", "")
+        let get = queue_request(.Get, "/job/result", "", "")
         assert job_result(get)?.body == std.bytes.of_str("first")
-        assert job_result(make_req(.Put, "/job/result", "", ""))?.status == 204u16
+        assert job_result(queue_request(.Put, "/job/result", "", ""))?.status == 204u16
         let empty = job_result(get)?
         assert empty.status == 200u16 && empty.body.is_empty()
-        let delete = make_req(.Delete, "/job/result", "", "")
+        let delete = queue_request(.Delete, "/job/result", "", "")
         assert job_result(delete)?.status == 204u16
         assert job_result(delete)?.status == 404u16
         assert job_result(get)?.status == 404u16
@@ -203,11 +113,11 @@ test "conditional job results preserve the first value and reject ambiguous writ
 
 test "alarm scheduling, retries and storage snapshots keep independent state" {
     provide { std.sys.Clock.Test, workers.DurableStorage.Memory, workers.DurableAlarm.Memory } {
-        let read = make_req(.Get, "/job/alarm", "", "")
-        assert job_alarm(make_req(.Put, "/job/alarm", "", "4102444800123"))?.status == 204u16
+        let read = queue_request(.Get, "/job/alarm", "", "")
+        assert job_alarm(queue_request(.Put, "/job/alarm", "", "4102444800123"))?.status == 204u16
         let pending = std.json.decode_bytes<JobAlarmStatus>(job_alarm(read)?.body.view_of())?
         assert pending.scheduled_time_ms == .Some(4_102_444_800_123u64) && pending.last.is_none()
-        assert job_alarm(make_req(.Delete, "/job/alarm", "", ""))?.status == 204u16
+        assert job_alarm(queue_request(.Delete, "/job/alarm", "", ""))?.status == 204u16
         let retry = workers.host.DurableAlarmInfo {
             retry_count: 2, is_retry: true, scheduled_time_ms: pending.scheduled_time_ms,
         }

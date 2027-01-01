@@ -7,13 +7,11 @@ export default defineConfig({
       {
         plugins: [
           cloudflareTest({
-            config: false,
+            config: './tests/workerd/cloudflare.config.ts',
             remoteBindings: false,
             miniflare: {
-              compatibilityDate: '2026-09-23',
-              kvNamespaces: ['INBOX', 'KV'],
-              bindings: { MAIL_RECIPIENT: 'inbox@example.com' },
-              modulesRules: [{ type: 'CompiledWasm', include: ['**/*.wasm'] }],
+              queueProducers: { NAMES: 'names' },
+              queueConsumers: { names: {} },
             },
           }),
         ],
@@ -75,10 +73,6 @@ export default defineConfig({
           cloudflareTest({
             remoteBindings: false,
             config: './examples/queue-fetch/cloudflare.config.ts',
-            miniflare: {
-              queueProducers: { NAMES: 'names' },
-              queueConsumers: { names: {} },
-            },
           }),
         ],
         test: {

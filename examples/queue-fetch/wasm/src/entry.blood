@@ -1,198 +1,24 @@
 namespace queue_fetch.wasm
 
+fn handle(req: workers.Request) -> workers.Response needs { workers.host.Host, workers.Fetcher, workers.ExecutionContext, workers.Queue } {
+    if req.method == .Get && req.path == "/metrics" {
+        let jobs = workers.host.QueueProducer.open("JOBS") catch { e => return workers.Response.internal_error("queue unavailable: $e") }
+        let metrics = jobs.metrics() catch { e => return workers.Response.internal_error("queue metrics unavailable: $e") }
+        return workers.Response.json(workers.status_ok(), metrics)
+    }
+    queue_fetch.handle_fetch(req)
+}
+
 @export("wb_handle_fetch")
-pub fn wb_handle_fetch(req_bytes: [u8]) {
-    provide {
-        workers.host.Host,
-        workers.host.FetcherHost,
-        workers.host.ExecutionContextHost,
-        workers.host.QueueHost,
-    } {
-        workers.host.dispatch_stream(req_bytes) { req, move token =>
-            if req.path == "/job/exchange" {
-                let response = exchange_job(req) catch {
-                    workers.host.CallError.Timeout => workers.Response.text(504u16, "job socket timed out"),
-                    e => workers.Response.text(502u16, "job socket failed: $e"),
-                }
-                workers.host.finish_fetch(move token, response)
-                return
-            }
-            if req.path == "/job/ws" {
-                forward_job_socket(req, move token)
-                return
-            }
-            workers.host.finish_fetch(move token, queue_fetch.handle_with_batch(req))
-        }
-    }
-}
-
-fn exchange_job(req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError } {
-    if req.method != .Post { return workers.Response.method_not_allowed() }
-    let name = match queue_fetch.job_name(req) {
-        .Ok(name) => name,
-        .Err(reason) => return workers.Response.bad_request(reason),
-    }
-    let text = match queue_fetch.job_frame_text(req) {
-        .Ok(text) => text,
-        .Err(response) => return response,
-    }
-    let target = workers.Request.new(.Get, "https://job/job/ws?protocol=jobs.v1") catch { _ => fail .Failed }
-    target.headers.set("sec-websocket-protocol", "jobs.v1")
-    let client = workers.host.FetchClient.durable_object("JOB_OBJECT", name)?
-    let socket = client.connect_websocket(target)?
-    let result = provide { workers.host.WebSocketSession.Live(socket) } { try queue_fetch.send_job_frame(text, req.body.view_of()) }
-    workers.host.WebSocketClient.close(move socket) catch { err => {
-        if result is .Err(e) { fail e }
-        fail err
-    } }
-    match move result {
-        .Ok(response) => response,
-        .Err(e) => fail e,
-    }
-}
-
-fn forward_job_socket(req: workers.Request, move token: workers.host.ResponseToken) needs { workers.host.Host } {
-    let name = match queue_fetch.job_name(req) {
-        .Ok(name) => name,
-        .Err(reason) => {
-            workers.host.finish_fetch(move token, workers.Response.bad_request(reason))
-            return
-        }
-    }
-    let stub = workers.host.DurableObjectStub.get_by_name("JOB_OBJECT", name) catch { e => {
-        workers.host.finish_fetch(move token, workers.Response.text(502u16, "job unavailable: $e"))
-        return
-    } }
-    stub.forward_websocket(move token)
-}
-
-fn configure_heartbeat() needs { workers.host.Host } fails { workers.host.CallError } {
-    if workers.host.WebSocketAutoResponse.get()?.is_none() {
-        workers.host.WebSocketAutoResponse { request: "ping", response: "pong" }.set()?
-    }
-}
-
-fn open_job_socket(req: workers.Request, move token: workers.host.ResponseToken) needs { workers.host.Host } {
-    let .Ok(tags) = (try req.query_params_decoded("tag")) else {
-        workers.host.finish_fetch(move token, workers.Response.bad_request("invalid tag"))
-        return
-    }
-    let protocol = req.query_param_unique("protocol") catch { std.Malformed { .. } | workers.DuplicateQueryParam { .. } => {
-        workers.host.finish_fetch(move token, workers.Response.bad_request("invalid protocol"))
-        return
-    } }
-    configure_heartbeat() catch { e => {
-        workers.host.finish_fetch(move token, workers.Response.internal_error("heartbeat unavailable: $e"))
-        return
-    } }
-    workers.host.upgrade_hibernating_websocket<u64>(move token, 0u64, tags, protocol)
-}
-
-@derive(std.Json)
-struct JobMessage {
-    sequence: u64
-    object_id: str
-    tags: Vec<str>
-    text: str
-    @std.Json(omit_empty)
-    last_ping_ms: Option<u64>
-}
-
-fn handle_job_socket(event: workers.host.WebSocketEvent) needs { workers.host.Host } fails { workers.host.CallError } {
-    match event {
-        .Text { text } if text == "bye" => {
-            let .Some(code) = workers.host.WebSocketCloseCode.check(4000u16) else { fail .Failed }
-            workers.host.websocket_close(code, "done")?
-        }
-        .Text { text } => {
-            let current = workers.host.websocket_state<u64>()?
-            if current == std.u64.MAX { fail .Failed }
-            let sequence = current + 1u64
-            let reply = JobMessage {
-                sequence,
-                object_id: workers.host.durable_object_id()?,
-                tags: workers.host.websocket_tags()?,
-                text: text.clone(),
-                last_ping_ms: workers.host.WebSocketAutoResponse.last_sent_ms()?,
-            }
-            workers.host.set_websocket_state(sequence)?
-            workers.host.websocket_send_text(std.json.encode(reply))?
-        }
-        .Binary { data } => workers.host.websocket_send_bytes(data)?,
-        .Close { .. } | .Error => (),
-    }
-}
-
-@export("wb_handle_websocket")
-pub fn wb_handle_websocket(bytes: [u8]) {
-    provide { workers.host.Host } {
-        workers.host.dispatch_websocket(bytes) { event =>
-            handle_job_socket(event) catch { e => workers.host.fail_event("job socket failed: $e") }
-        }
-    }
-}
-
-@export("wb_handle_rpc")
-pub fn wb_handle_rpc(bytes: [u8]) {
-    provide { workers.host.Host, workers.host.DurableAlarmHost } {
-        queue_fetch.dispatch_job_rpc(bytes)
-    }
-}
-
-@export("wb_handle_durable")
-pub fn wb_handle_durable(req_bytes: [u8]) {
-    provide {
-        workers.host.Host,
-        workers.host.DurableStorageHost,
-        workers.host.DurableAlarmHost,
-        workers.host.WebSocketGroup.Live,
-    } {
-        workers.host.dispatch_stream(req_bytes) { req, move token =>
-            if req.path == "/job/ws" {
-                open_job_socket(req, move token)
-                return
-            }
-            workers.host.finish_fetch(move token, queue_fetch.handle_job_object(req))
-        }
-    }
-}
-
-@export("wb_handle_alarm")
-pub fn wb_handle_alarm(bytes: [u8]) {
-    provide { workers.host.Host, workers.host.DurableStorageHost } {
-        workers.host.dispatch_alarm(bytes) { info =>
-            queue_fetch.record_job_alarm(info) catch { e => workers.host.fail_event("alarm storage failed: $e") }
-        }
+pub fn wb_handle_fetch(bytes: [u8]) {
+    provide { workers.host.Host, workers.host.FetcherHost, workers.host.ExecutionContextHost, workers.host.QueueHost } {
+        workers.host.dispatch_fetch(bytes, handle)
     }
 }
 
 @export("wb_handle_queue")
-pub fn wb_handle_queue(batch_bytes: [u8]) {
-    provide {
-        workers.host.Host,
-        workers.host.KvHost,
-    } {
-        workers.host.dispatch_queue(batch_bytes) { _queue, move msg =>
-            queue_fetch.process_message(move msg) catch { e => {
-                workers.host.fail_event("queue storage failed: $e")
-                .Retried { delay_sec: 10u64 }
-            } }
-        }
-    }
-}
-
-@export("wb_handle_queue_v8")
-pub fn wb_handle_queue_v8(batch_bytes: [u8]) {
+pub fn wb_handle_queue(bytes: [u8]) {
     provide { workers.host.Host, workers.host.KvHost } {
-        let handled: Option<()> = try queue_fetch.handle_typed_batch(batch_bytes)
-        if handled.is_none() { workers.host.fail_event("queue handler failed") }
-    }
-}
-
-@export("wb_handle_task")
-pub fn wb_handle_task(payload: [u8]) {
-    provide { workers.host.Host, workers.host.KvHost } {
-        let result: Option<()> = try queue_fetch.run_task(payload)
-        if result.is_none() { workers.host.fail_event("queue task failed") }
+        workers.host.dispatch_queue(bytes, queue_fetch.handle_queue)
     }
 }

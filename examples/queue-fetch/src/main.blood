@@ -45,7 +45,7 @@ pub fn handle_fetch(req: workers.Request) -> workers.Response needs { workers.Fe
             .None => return workers.Response.bad_request("missing url query param"),
         }
         return try {
-            let upstream = workers.Request.new(req.method, url)?.with_body(std.bytes.of_str(req.query_param("body").unwrap_or("")))
+            let upstream = workers.Request.new(req.method, url)?
             if req.query_param("background") == .Some("1") {
                 schedule(.Fetch { request: upstream })
             } else {
@@ -99,24 +99,9 @@ pub fn handle_fetch(req: workers.Request) -> workers.Response needs { workers.Fe
 }
 
 pub fn handle_queue(_queue: str, move msg: workers.QueueMessage<Vec<u8>>) -> workers.QueueDisposition needs { workers.Kv } {
-    match (try process_message(move msg)) {
-        .Ok(disposition) => disposition,
-        .Err(_) => .Retried { delay_sec: 10u64 },
+    let .Ok(key) = (try workers.KvKey.parse("q:${msg.id}")) else { return msg.retry(10) }
+    match (try workers.Kv.put("KV", key, msg.body, .None)) {
+        .Ok(_) => msg.ack(),
+        .Err(_) => msg.retry(10),
     }
-}
-
-pub fn process_message(move msg: workers.QueueMessage<Vec<u8>>) -> workers.QueueDisposition needs { workers.Kv } fails { workers.KvError } {
-    let text = match (try std.text.from_utf8_slice(msg.body.view_of())) {
-        .Ok(s) => s,
-        .Err(_) => return workers.QueueMessage.ack(move msg),
-    }
-    if text.starts_with("retry:") {
-        return workers.QueueMessage.retry(move msg, 10u64)
-    }
-    let key_str = "q:"
-    key_str.push(msg.id)
-    let value = msg.body.clone()
-    let disposition = msg.ack()
-    workers.Kv.put("KV", workers.KvKey.parse(key_str)?, value, .None)?
-    disposition
 }

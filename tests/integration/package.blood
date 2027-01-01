@@ -5,6 +5,7 @@ Package {
     test_caps: [.Clock, .Env, .Fs, .Random, .Stdio]
     deps: [Dep { name: "workers", allow_ffi: true, caps: [] }]
     test_deps: [
+        Dep { name: "queue_fetch", caps: [] }
         Dep { name: "hello_kv", caps: [] }
         Dep { name: "r2_objects", caps: [] }
         Dep { name: "d1_todos", caps: [.Clock] }
