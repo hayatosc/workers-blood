@@ -19,6 +19,10 @@ fn r2_err_response(err: workers.R2Error) -> workers.Response {
     }
 }
 
+fn has_write_precondition(headers: workers.Headers) -> bool {
+    headers.has("if-match") || headers.has("if-none-match") || headers.has("if-unmodified-since")
+}
+
 fn parse_condition(req: workers.Request) -> workers.R2Condition {
     match req.header("if-match") {
         .Some(etag) => .EtagMatches { etag },
@@ -85,6 +89,7 @@ pub fn handle(req: workers.Request) -> workers.Response needs { workers.R2 } {
             }
         }
         if req.method == .Delete {
+            if has_write_precondition(req.headers) { return workers.Response.bad_request("R2 does not support conditional deletes") }
             return try {
                 workers.R2.delete("BUCKET", key)?
                 workers.Response.no_content()
@@ -96,6 +101,7 @@ pub fn handle(req: workers.Request) -> workers.Response needs { workers.R2 } {
     }
 
     if req.method == .Post && req.path.starts_with("/multipart/") {
+        if has_write_precondition(req.headers) { return workers.Response.bad_request("R2 does not support conditional multipart uploads") }
         let key = workers.R2Key.from_path(req.path[11..req.path.len()].clone()) catch { e => return r2_err_response(e) }
         let min_part = workers.R2_MIN_PART_BYTES
         let size = req.body.len()

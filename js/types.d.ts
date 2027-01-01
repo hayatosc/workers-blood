@@ -151,7 +151,8 @@ declare module 'cloudflare:workers' {
   }
   export interface R2Test {
     get(key: string): Promise<R2TestObject | null>
-    head(key: string): Promise<unknown>
+    put(key: string, value: string): Promise<{ readonly version: string }>
+    head(key: string): Promise<{ readonly version: string } | null>
   }
   export interface TestEnv {
     TEST_GREETINGS: { create(options: { id: string }): Promise<{ id: string }> }

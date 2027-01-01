@@ -55,6 +55,25 @@ describe('r2-objects Worker on real Cloudflare R2 (Vitest workerd)', () => {
     expect((await call('/objects/doc.txt')).status).toBe(404)
   })
 
+  it.each([
+    ['If-Match', '"stale"'],
+    ['If-None-Match', '*'],
+    ['If-Unmodified-Since', 'Fri, 01 Jan 2021 00:00:00 GMT'],
+  ])('preserves every object when R2 cannot enforce %s', async (field, value) => {
+    const original = await env.BUCKET.put('report', 'keep')
+    const other = await env.BUCKET.put('other', 'keep this too')
+    const headers = { [field]: value }
+    const replies = await Promise.all([
+      call('/objects/report', { method: 'DELETE', headers }),
+      call('/bucket/report', { method: 'DELETE', headers }),
+      call('/bucket', { method: 'DELETE', headers, body: JSON.stringify(['other', 'report']) }),
+      call('/multipart/report', { method: 'POST', headers, body: 'replace' }),
+    ])
+    expect(replies.map(({ status }) => status)).toEqual([400, 400, 400, 400])
+    expect((await env.BUCKET.head('report'))?.version).toBe(original.version)
+    expect((await env.BUCKET.head('other'))?.version).toBe(other.version)
+  })
+
   it('deletes only named keys after validating the entire batch', async () => {
     const remove = (keys: string[]) =>
       call('/bucket', { method: 'DELETE', body: JSON.stringify(keys) })

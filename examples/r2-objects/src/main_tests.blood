@@ -48,6 +48,23 @@ test "R2 upload headers accept one digest and reject all pairs including repeate
     }
 }
 
+test "unsupported write preconditions preserve the original R2 object" {
+    provide { workers.R2.Memory } {
+        let path = "/objects/report"
+        let saved = handle(req_with(.Put, path, "keep", workers.Headers.new()))
+        assert saved.status == 200u16
+        for (name, value) in [("If-Match", "stale"), ("If-None-Match", "*"), ("If-Unmodified-Since", "Fri, 01 Jan 2021 00:00:00 GMT")] {
+            let headers = workers.Headers.new()
+            headers.set(name, value)
+            assert handle(req_with(.Delete, path, "", headers)).status == 400u16
+            assert handle(req_with(.Post, "/multipart/report", "replace", headers)).status == 400u16
+        }
+        let current = handle(req_with(.Get, path, "", workers.Headers.new()))
+        assert current.headers.get("etag") == saved.headers.get("etag")
+        assert current.body == std.bytes.of_str("keep")
+    }
+}
+
 test "r2_objects CRUD, ETag preconditions, and linear multipart on R2.Memory" {
     provide { workers.R2.Memory } {
         let h = workers.Headers.new()

@@ -33,6 +33,9 @@ fn upload_checksum(headers: workers.Headers) -> Option<workers.host.R2Checksum> 
 }
 
 fn bucket_request(req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError, std.Malformed } {
+    if req.method == .Delete && has_write_precondition(req.headers) {
+        return workers.Response.bad_request("R2 does not support conditional deletes")
+    }
     let bucket = workers.host.R2Bucket.open("BUCKET")?
     if req.path == "/bucket" {
         if req.method == .Delete {
