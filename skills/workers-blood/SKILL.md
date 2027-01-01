@@ -192,4 +192,4 @@ let head = workers.R2Multipart.complete(move mp, [p1, p2])?
 
 ## Verify changes
 
-Use the [repository checks](../../AGENTS.md#verification). Regenerate the bridge after runtime changes, build the affected Wasm example before running its tests, and distinguish injected test doubles from local Cloudflare bindings. For public API changes, update this guide and any affected installation instructions in the same change.
+Use the [repository checks](../../AGENTS.md#verification). Regenerate the bridge after runtime changes. Vitest builds the Wasm modules needed by the selected tests. Distinguish injected test doubles from local Cloudflare bindings. For public API changes, update this guide and any affected installation instructions in the same change.
