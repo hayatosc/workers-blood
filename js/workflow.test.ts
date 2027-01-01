@@ -44,13 +44,47 @@ describe('runWorkflowCall', () => {
     expect(Number(limit?.[1].replaceAll('_', ''))).toBe(WORKFLOW_MAX_WAIT_MS)
   })
 
+  it('routes relative sleeps and absolute deadlines without a step callback export', async () => {
+    const ctx = new Invocation({})
+    const perform = vi.fn<WorkflowStepLike['do']>()
+    const sleep = vi.fn<NonNullable<WorkflowStepLike['sleep']>>().mockResolvedValue()
+    const sleepUntil = vi.fn<NonNullable<WorkflowStepLike['sleepUntil']>>().mockResolvedValue()
+    const run = (op: string, value: unknown) =>
+      runWorkflowCall(`workflow.${op}`, { name: 'delay' }, json(value), ctx)
+    ctx.workflow = { step: { do: perform } }
+    await expect(run('sleep', 1)).rejects.toThrow(MissingBinding)
+    await expect(run('step', null)).rejects.toThrow(MissingBinding)
+    const step = { do: perform, sleep, sleepUntil }
+    ctx.workflow = { step }
+    await Promise.all([
+      ...[-1, 0.5, WORKFLOW_MAX_WAIT_MS + 1, '1s', null].map(async (value) =>
+        expect(run('sleep', value)).rejects.toThrow(TypeError),
+      ),
+      ...[-1, 1.5, 8_640_000_000_000_001].map(async (value) =>
+        expect(run('sleepUntil', value)).rejects.toThrow(TypeError),
+      ),
+    ])
+    expect(sleep).not.toHaveBeenCalled()
+    expect(sleepUntil).not.toHaveBeenCalled()
+    expect(await run('sleep', WORKFLOW_MAX_WAIT_MS)).toEqual(empty)
+    expect(sleep).toHaveBeenCalledExactlyOnceWith('delay', WORKFLOW_MAX_WAIT_MS)
+    const at = 2_000_000_000_000
+    expect(await run('sleepUntil', at)).toEqual(empty)
+    expect(sleepUntil).toHaveBeenCalledExactlyOnceWith('delay', at)
+    expect(sleep.mock.contexts).toEqual([step])
+    expect(sleepUntil.mock.contexts).toEqual([step])
+    sleepUntil.mockRejectedValueOnce(new Error('in the past'))
+    await expect(run('sleepUntil', 1)).rejects.toThrow('in the past')
+    expect(perform).not.toHaveBeenCalled()
+  })
+
   it('waits for matching typed events with default or explicit timeouts', async () => {
     const ctx = new Invocation({})
     const signal = { type: 'approval', timestamp: new Date(123), payload: { accepted: true } }
     const waitForEvent = vi
       .fn<NonNullable<WorkflowStepLike['waitForEvent']>>()
       .mockResolvedValue(signal)
-    const execute = vi.fn<WorkflowRun['execute']>()
+    const execute = vi.fn<NonNullable<WorkflowRun['execute']>>()
     const wait = (timeout_ms?: number) =>
       runWorkflowCall(
         'workflow.waitForEvent',
@@ -111,7 +145,7 @@ describe('runWorkflowCall', () => {
     const perform = vi
       .fn<WorkflowStepLike['do']>()
       .mockImplementation((name, callback) => callback({ step: { name, count: 3 }, attempt: 2 }))
-    const execute = vi.fn<WorkflowRun['execute']>().mockResolvedValue('result')
+    const execute = vi.fn<NonNullable<WorkflowRun['execute']>>().mockResolvedValue('result')
     ctx.workflow = { step: { do: perform }, execute }
     const longest = '🍵'.repeat(128)
     await Promise.all(

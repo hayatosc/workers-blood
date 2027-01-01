@@ -23,11 +23,13 @@ export interface WorkflowStepLike {
     callback: (context: WorkflowStepContextLike) => Promise<JsonValue>,
   ): Promise<unknown>
   waitForEvent?(name: string, options: { type: string; timeout?: number }): Promise<unknown>
+  sleep?(name: string, durationMs: number): Promise<void>
+  sleepUntil?(name: string, timestampMs: number): Promise<void>
 }
 
 export interface WorkflowRun {
   readonly step: WorkflowStepLike
-  execute(input: JsonValue, context: WorkflowStepContextLike): Promise<JsonValue>
+  readonly execute?: (input: JsonValue, context: WorkflowStepContextLike) => Promise<JsonValue>
 }
 
 export function workflowEvent(event: WorkflowEventLike) {
@@ -138,7 +140,12 @@ export async function runWorkflowCall(
   body: Uint8Array,
   ctx: Invocation,
 ): Promise<Uint8Array> {
-  if (op === 'workflow.step' || op === 'workflow.waitForEvent') {
+  if (
+    op === 'workflow.step' ||
+    op === 'workflow.waitForEvent' ||
+    op === 'workflow.sleep' ||
+    op === 'workflow.sleepUntil'
+  ) {
     const { workflow } = ctx
     if (!workflow) throw new MissingBinding('No active Workflow run')
     const { name } = args
@@ -148,7 +155,19 @@ export async function runWorkflowCall(
       if (char.charCodeAt(0) < 32) throw new TypeError('Invalid Workflow step name')
     const input = decodeRpcJson(body)
     if (op === 'workflow.waitForEvent') return waitForEvent(workflow.step, name, input)
-    const result = await workflow.step.do(name, (context) => workflow.execute(input, context))
+    if (op === 'workflow.sleep' || op === 'workflow.sleepUntil') {
+      const relative = op === 'workflow.sleep'
+      const method = relative ? 'sleep' : 'sleepUntil'
+      if (!workflow.step[method]) throw new MissingBinding('No Workflow sleep API')
+      const max = relative ? WORKFLOW_MAX_WAIT_MS : 8_640_000_000_000_000
+      if (typeof input !== 'number' || !Number.isInteger(input) || input < 0 || input > max)
+        throw new TypeError('Invalid Workflow sleep time')
+      await workflow.step[method](name, input)
+      return new Uint8Array()
+    }
+    const { execute } = workflow
+    if (!execute) throw new MissingBinding('Missing wb_handle_workflow_step export')
+    const result = await workflow.step.do(name, (context) => execute(input, context))
     return encodeRpcJson(result)
   }
   if (op === 'workflow.create' || op === 'workflow.createBatch' || op === 'workflow.get') {

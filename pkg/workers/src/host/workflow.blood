@@ -36,6 +36,8 @@ pub fn dispatch_workflow<I: std.Json, O: std.Json>(bytes: [u8], handler: Workflo
 
 pub const WORKFLOW_MAX_WAIT_MS: u64 = 157_788_000_000
 pub type WorkflowEventTimeout = u64 where self >= 1_000u64 && self <= WORKFLOW_MAX_WAIT_MS
+pub type WorkflowSleepDuration = u64 where self <= WORKFLOW_MAX_WAIT_MS
+pub type WorkflowDeadline = u64 where self <= 8_640_000_000_000_000u64
 
 @derive(std.Json, Eq, Show)
 pub struct WorkflowSignal<T> {
@@ -62,6 +64,8 @@ fn workflow_wait(event_type: str, timeout_ms: Option<WorkflowEventTimeout>) -> W
 pub service WorkflowSteps {
     fn execute(name: str, input: Vec<u8>) -> Vec<u8> fails { CallError }
     fn wait(name: str, event_type: str, timeout_ms: Option<WorkflowEventTimeout>) -> Vec<u8> fails { CallError }
+    fn sleep(name: str, duration_ms: WorkflowSleepDuration) fails { CallError }
+    fn sleep_until(name: str, timestamp_ms: WorkflowDeadline) fails { CallError }
 }
 
 fn validate_step_name(name: str) fails { CallError } {
@@ -94,6 +98,12 @@ pub fn WorkflowSteps.wait_for_event<T: std.Json>(name: str, event_type: str, tim
     event
 }
 
+fn sleep_live(op: str, name: str, ms: u64) needs { Host } fails { CallError } {
+    validate_step_name(name)?
+    let reply = call(op, std.json.encode(BindingName { name: name.clone() }), encode_host_json(ms))?
+    if !reply.is_empty() { fail .BadWire }
+}
+
 pub layer WorkflowSteps.Live: WorkflowSteps needs { Host } {
     fn execute(name: str, input: Vec<u8>) -> Vec<u8> fails { CallError } {
         call("workflow.step", std.json.encode(BindingName { name: name.clone() }), input)?
@@ -102,12 +112,22 @@ pub layer WorkflowSteps.Live: WorkflowSteps needs { Host } {
     fn wait(name: str, event_type: str, timeout_ms: Option<WorkflowEventTimeout>) -> Vec<u8> fails { CallError } {
         call("workflow.waitForEvent", std.json.encode(BindingName { name: name.clone() }), encode_host_json(workflow_wait(event_type, timeout_ms)))?
     }
+
+    fn sleep(name: str, duration_ms: WorkflowSleepDuration) fails { CallError } {
+        sleep_live("workflow.sleep", name, duration_ms)?
+    }
+
+    fn sleep_until(name: str, timestamp_ms: WorkflowDeadline) fails { CallError } {
+        sleep_live("workflow.sleepUntil", name, timestamp_ms)?
+    }
 }
 
 @derive(Copy, Eq)
 enum WorkflowStepKind {
     Run
     Wait
+    Sleep
+    SleepUntil
 }
 
 @derive(Eq)
@@ -134,6 +154,22 @@ pub fn WorkflowReplayStep.signal<T: std.Json>(name: str, event: WorkflowSignal<T
 pub fn WorkflowReplayStep.wait_failure(name: str, event_type: str, error: CallError, timeout_ms: Option<WorkflowEventTimeout> = .None) -> WorkflowReplayStep {
     let input = encode_host_json(workflow_wait(event_type, timeout_ms))
     WorkflowReplayStep { kind: .Wait, name: name.clone(), input, outcome: .Err(error) }
+}
+
+fn sleep_record(kind: WorkflowStepKind, name: str, ms: u64, failure: Option<CallError>) -> WorkflowReplayStep {
+    let outcome: Result<Vec<u8>, CallError> = match failure {
+        .None => .Ok([]),
+        .Some(error) => .Err(error),
+    }
+    WorkflowReplayStep { kind, name: name.clone(), input: encode_host_json(ms), outcome }
+}
+
+pub fn WorkflowReplayStep.sleep(name: str, duration_ms: WorkflowSleepDuration, failure: Option<CallError> = .None) -> WorkflowReplayStep {
+    sleep_record(.Sleep, name, duration_ms, failure)
+}
+
+pub fn WorkflowReplayStep.sleep_until(name: str, timestamp_ms: WorkflowDeadline, failure: Option<CallError> = .None) -> WorkflowReplayStep {
+    sleep_record(.SleepUntil, name, timestamp_ms, failure)
 }
 
 @derive(Eq)
@@ -181,6 +217,18 @@ pub layer WorkflowSteps.Replay(history: std.sync.Shared<std.sync.Mutex<WorkflowR
 
     fn wait(name: str, event_type: str, timeout_ms: Option<WorkflowEventTimeout>) -> Vec<u8> fails { CallError } {
         replay_result(history, .Wait, name, encode_host_json(workflow_wait(event_type, timeout_ms)))?
+    }
+
+    fn sleep(name: str, duration_ms: WorkflowSleepDuration) fails { CallError } {
+        validate_step_name(name)?
+        let ms: u64 = duration_ms
+        let _ = replay_result(history, .Sleep, name, encode_host_json(ms))?
+    }
+
+    fn sleep_until(name: str, timestamp_ms: WorkflowDeadline) fails { CallError } {
+        validate_step_name(name)?
+        let ms: u64 = timestamp_ms
+        let _ = replay_result(history, .SleepUntil, name, encode_host_json(ms))?
     }
 }
 

@@ -1472,7 +1472,7 @@ async function waitForEvent(step, name, request) {
   });
 }
 async function runWorkflowCall(op, args, body, ctx) {
-  if (op === "workflow.step" || op === "workflow.waitForEvent") {
+  if (op === "workflow.step" || op === "workflow.waitForEvent" || op === "workflow.sleep" || op === "workflow.sleepUntil") {
     const { workflow } = ctx;
     if (!workflow)
       throw new MissingBinding("No active Workflow run");
@@ -1485,7 +1485,21 @@ async function runWorkflowCall(op, args, body, ctx) {
     const input = decodeRpcJson(body);
     if (op === "workflow.waitForEvent")
       return waitForEvent(workflow.step, name, input);
-    const result = await workflow.step.do(name, (context) => workflow.execute(input, context));
+    if (op === "workflow.sleep" || op === "workflow.sleepUntil") {
+      const relative = op === "workflow.sleep";
+      const method = relative ? "sleep" : "sleepUntil";
+      if (!workflow.step[method])
+        throw new MissingBinding("No Workflow sleep API");
+      const max = relative ? WORKFLOW_MAX_WAIT_MS : 8640000000000000;
+      if (typeof input !== "number" || !Number.isInteger(input) || input < 0 || input > max)
+        throw new TypeError("Invalid Workflow sleep time");
+      await workflow.step[method](name, input);
+      return new Uint8Array;
+    }
+    const { execute } = workflow;
+    if (!execute)
+      throw new MissingBinding("Missing wb_handle_workflow_step export");
+    const result = await workflow.step.do(name, (context) => execute(input, context));
     return encodeRpcJson(result);
   }
   if (op === "workflow.create" || op === "workflow.createBatch" || op === "workflow.get") {
@@ -4159,14 +4173,15 @@ function createWorkflowStep(wasmModule) {
   };
 }
 function createWorkflow(wasmModule) {
-  if (!workerExports(wasmModule).has("wb_handle_workflow"))
+  const names = workerExports(wasmModule);
+  if (!names.has("wb_handle_workflow"))
     throw new Error("Missing wb_handle_workflow export");
-  const execute = createWorkflowStep(wasmModule);
+  const execute = names.has("wb_handle_workflow_step") ? createWorkflowStep(wasmModule) : undefined;
   return async (event, step, env, ctx) => {
     const invocation = new Invocation(env);
     invocation.workflow = {
       step,
-      execute: (input, context) => execute(input, context, env, ctx)
+      execute: execute && ((input, context) => execute(input, context, env, ctx))
     };
     return runJsonEntry(wasmModule, invocation, ctx, "wb_handle_workflow", workflowEvent(event));
   };

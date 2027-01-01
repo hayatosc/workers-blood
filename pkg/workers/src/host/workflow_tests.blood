@@ -101,6 +101,27 @@ test "Workflow waits reject invalid types, ambiguous history and timeouts outsid
     }
 }
 
+test "Workflow timers keep relative durations and absolute dates within their distinct limits" (seed: u64) {
+    verify.property(seed: seed ^ 969u64, trials: 100) { mut t =>
+        let bound = if t.bool() { 157_788_000_000u64 } else { 8_640_000_000_000_000u64 }
+        let ms = bound - 1u64 + t.pick(3)
+        WorkflowSleepDuration.check(ms).is_some() == (ms <= 157_788_000_000u64) &&
+            WorkflowDeadline.check(ms).is_some() == (ms <= 8_640_000_000_000_000u64)
+    }
+    let history = std.sync.Shared.new_mutex<WorkflowReplay>(WorkflowReplay.new([
+        WorkflowReplayStep.sleep("now", 0u64),
+        WorkflowReplayStep.sleep_until("until", 2_000_000_000_000u64),
+    ]))
+    defer std.sync.Shared.release_mutex(move history)
+    provide { WorkflowSteps.Replay(history) } {
+        assert (try WorkflowSteps.sleep("x\n", 1u64)) == .Err(.Failed)
+        assert (try WorkflowSteps.sleep_until("x\0", 1u64)) == .Err(.Failed)
+        WorkflowSteps.sleep("now", 0u64)?
+        WorkflowSteps.sleep_until("until", 2_000_000_000_000u64)?
+    }
+    assert std.sync.Shared.with_mutex(history) { state => state.is_complete() }
+}
+
 @budget(max_heap_allocs: 0)
 fn replay_output(mut history: WorkflowReplay, input: Vec<u8>) -> Result<Vec<u8>, CallError> {
     replay_step(mut history, .Run, "large", input)
@@ -127,6 +148,9 @@ struct ReplayState {
 enum ReplayAction {
     ReadOne
     ReadTwo
+    Wait
+    Sleep
+    SleepUntil
     Publish
     Restart
 }
@@ -139,7 +163,10 @@ fn expected_action(state: ReplayState) -> Option<ReplayAction> {
     match state.next {
         0 | 2 => .Some(.ReadOne),
         1 => .Some(.ReadTwo),
-        3 => .Some(.Publish),
+        3 => .Some(.Wait),
+        4 => .Some(.Sleep),
+        5 => .Some(.SleepUntil),
+        6 => .Some(.Publish),
         _ => .None,
     }
 }
@@ -150,7 +177,7 @@ impl verify.Model<ReplayState, ReplayAction> for ReplayModel {
     }
 
     fn actions(_model: ReplayModel, _state: ReplayState, mut out: Vec<ReplayAction>) {
-        for action in [ReplayAction.ReadOne, .ReadTwo, .Publish, .Restart] { out.push(action) }
+        for action in [ReplayAction.ReadOne, .ReadTwo, .Wait, .Sleep, .SleepUntil, .Publish, .Restart] { out.push(action) }
     }
 
     fn step(_model: ReplayModel, state: ReplayState, action: ReplayAction) -> Option<ReplayState> {
@@ -162,7 +189,7 @@ impl verify.Model<ReplayState, ReplayAction> for ReplayModel {
     }
 
     fn check(_model: ReplayModel, state: ReplayState, mut broken: Vec<verify.FailureId>) {
-        if state.next > 4u64 || state.complete != (state.next == 4u64 && !state.mismatched) {
+        if state.next > 7u64 || state.complete != (state.next == 7u64 && !state.mismatched) {
             broken.push(verify.FailureId.invariant("exact_history", .Custom("exact_history")))
         }
     }
@@ -177,6 +204,9 @@ fn replay_fixture() -> WorkflowReplay {
         WorkflowReplayStep.success("read", 1u32, "first"),
         WorkflowReplayStep.failure("read", 2u32, .Timeout),
         WorkflowReplayStep.success("read", 1u32, "third"),
+        WorkflowReplayStep.signal("wait", WorkflowSignal { event_type: "go", timestamp_ms: 42u64, payload: "ready" }),
+        WorkflowReplayStep.sleep("time", 1000u64),
+        WorkflowReplayStep.sleep_until("time", 1000u64, .Some(.Failed)),
         WorkflowReplayStep.success("publish", 1u32, "done"),
     ])
 }
@@ -189,6 +219,33 @@ enum ReplayFault {
     ForgetMismatch
     SkipFailure
     ReturnStale
+    SwapTimers
+    IgnoreDeadline
+}
+
+fn run_replay_action(action: ReplayAction, fault: ReplayFault) -> str needs { WorkflowSteps } fails { CallError } {
+    match action {
+        .Wait => WorkflowSteps.wait_for_event<str>("wait", "go")?.payload,
+        .Sleep => {
+            if fault == .SwapTimers {
+                WorkflowSteps.sleep_until("time", 1000u64)?
+            } else {
+                WorkflowSteps.sleep("time", 1000u64)?
+            }
+            "slept"
+        }
+        .SleepUntil => {
+            if fault == .IgnoreDeadline { WorkflowSteps.sleep_until("time", 0u64)? }
+            else { WorkflowSteps.sleep_until("time", 1000u64)? }
+            "resumed"
+        }
+        .ReadOne | .ReadTwo | .Publish => {
+            let name = if action == .Publish && fault != .IgnoreName { "publish" } else { "read" }
+            let input = if action == .ReadTwo && fault != .IgnoreInput { 2u32 } else { 1u32 }
+            WorkflowSteps.run<u32, str>(name, input)?
+        }
+        .Restart => fail .BadWire,
+    }
 }
 
 struct ReplaySut {
@@ -216,12 +273,10 @@ impl verify.Sut<ReplayState, ReplayAction> for ReplaySut {
             sut.reset()
             return
         }
-        let name = if action == .Publish && sut.fault != .IgnoreName { "publish" } else { "read" }
-        let input = if action == .ReadTwo && sut.fault != .IgnoreInput { 2u32 } else { 1u32 }
         let history = std.sync.Shared.new_mutex<WorkflowReplay>(sut.history.clone())
         defer std.sync.Shared.release_mutex(move history)
         let result = provide { WorkflowSteps.Replay(history) } {
-            try WorkflowSteps.run<u32, str>(name, input)
+            try run_replay_action(action, sut.fault)
         }
         if sut.fault != .SkipFailure || result != .Err(.Timeout) {
             sut.history = std.sync.Shared.with_mutex(history) { recorded => recorded.clone() }
@@ -236,7 +291,7 @@ impl verify.Sut<ReplayState, ReplayAction> for ReplaySut {
 
     fn observe(sut: ReplaySut) -> ReplayState {
         ReplayState {
-            next: 4u64 - sut.history.remaining(),
+            next: 7u64 - sut.history.remaining(),
             mismatched: sut.history.mismatched,
             complete: sut.history.is_complete(),
         }
@@ -250,6 +305,9 @@ fn replay_reply_matches(state: ReplayState, action: ReplayAction, sut: ReplaySut
         0 => .Ok("first"),
         1 => .Err(.Timeout),
         2 => .Ok("third"),
+        3 => .Ok("ready"),
+        4 => .Ok("slept"),
+        5 => .Err(.Failed),
         _ => .Ok("done"),
     }
     sut.output == .Some(expected)
@@ -257,8 +315,8 @@ fn replay_reply_matches(state: ReplayState, action: ReplayAction, sut: ReplaySut
 
 test "Workflow replay refines exact history consumption, restart, mismatch and recorded failures" {
     let spec = verify.spec<ReplayModel, ReplayState, ReplayAction>(ReplayModel {})
-    let space = spec.explore(.{ name: "replay", max_states: .Some(10u64), deadlock: true })
-    assert space.states_len() == 10u64 && space.generated_edges() == 40u64
+    let space = spec.explore(.{ name: "replay", max_states: .Some(16u64), deadlock: true })
+    assert space.states_len() == 16u64 && space.generated_edges() == 112u64
     let sut = ReplaySut { history: replay_fixture() }
     spec.refine_out(space, mut sut, .{ name: "workflow_replay" }, { state => state }, replay_reply_matches)
     let mutants: Vec<(str, ReplayFault, verify.FailureKind)> = [
@@ -267,6 +325,8 @@ test "Workflow replay refines exact history consumption, restart, mismatch and r
         ("forget_mismatch", .ForgetMismatch, .ConformDrift),
         ("skip_failed_step", .SkipFailure, .ConformDrift),
         ("return_first_output", .ReturnStale, .ConformOutput),
+        ("swap_relative_and_absolute_timers", .SwapTimers, .ConformDrift),
+        ("ignore_deadline", .IgnoreDeadline, .ConformDrift),
     ]
     for (name, fault, kind) in mutants {
         sut.fault = fault
