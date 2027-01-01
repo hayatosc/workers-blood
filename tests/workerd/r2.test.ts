@@ -6,6 +6,59 @@ import worker from './worker.ts'
 
 afterEach(reset)
 
+const emptyPage = (cursor: string) => ({
+  objects: [],
+  delimitedPrefixes: [],
+  truncated: true,
+  cursor,
+})
+
+it('reads object names and grouped prefixes across R2 pages in Wasm', async () => {
+  const keys = ['logs/a', 'logs/b/1', 'logs/b/2', 'logs/c', 'other/d']
+  await Promise.all(keys.map((key) => env.BUCKET.put(key, key)))
+  const response = await exports.default.fetch('https://app/r2/')
+  expect(response.status).toBe(200)
+  expect(await response.json()).toEqual(['logs/a', 'logs/b/', 'logs/c'])
+})
+
+it('resumes from an opaque cursor and stops without reading ahead', async () => {
+  const list = vi.fn<(options: unknown) => Promise<unknown>>().mockResolvedValue({
+    objects: [],
+    delimitedPrefixes: ['logs/next/'],
+    truncated: true,
+    cursor: 'more',
+  })
+  const response = await worker.fetch(new Request('https://app/r2/?first&cursor=a%2B%2F%3D'), {
+    BUCKET: { head: () => null, list },
+  })
+  expect(await response.json()).toEqual(['logs/next/'])
+  expect(list).toHaveBeenCalledExactlyOnceWith({
+    prefix: 'logs/',
+    delimiter: '/',
+    limit: 1,
+    include: [],
+    cursor: 'a+/=',
+  })
+})
+
+it('follows empty R2 pages and rejects a cycle back to the starting cursor', async () => {
+  const list = vi
+    .fn<(options: unknown) => Promise<unknown>>()
+    .mockResolvedValueOnce(emptyPage('second'))
+    .mockResolvedValueOnce(emptyPage('third'))
+    .mockResolvedValueOnce(emptyPage('first'))
+  const response = await worker.fetch(new Request('https://app/r2/?cursor=first'), {
+    BUCKET: { head: () => null, list },
+  })
+  expect(response.status).toBe(500)
+  expect(await response.text()).toBe('invalid R2 reply')
+  expect(list.mock.calls).toEqual(
+    ['first', 'second', 'third'].map((cursor) => [
+      { prefix: 'logs/', delimiter: '/', limit: 1, include: [], cursor },
+    ]),
+  )
+})
+
 it('passes file content from a multipart form to R2 and preserves repeated fields', async () => {
   const data = new FormData()
   data.append('tag', '雪')

@@ -1,6 +1,21 @@
 namespace workerd_test
 
 fn r2_request(req: workers.Request) -> workers.Response needs { workers.host.Host, workers.R2 } fails { workers.R2Error, workers.host.CallError, workers.host.BodyTooLarge, workers.host.R2InvalidRange } {
+    if req.path == "/r2/" {
+        let bucket = workers.host.R2Bucket.open("BUCKET")?
+        let cursor = req.query_param_unique("cursor") catch {
+            std.Malformed { .. } => return workers.Response.bad_request("invalid cursor"),
+            workers.DuplicateQueryParam { .. } => return workers.Response.bad_request("repeated cursor"),
+        }
+        let pages = bucket.pages(.{ prefix: .Some("logs/"), delimiter: .Some("/"), limit: .Some(1u32), include: .None, cursor })
+        let names: Vec<str> = []
+        while pages.next()? is .Some(page) {
+            for object in page.objects { names.push(object.key.clone()) }
+            for prefix in page.delimited_prefixes { names.push(prefix.clone()) }
+            if req.query_param("first").is_some() { break }
+        }
+        return workers.Response.json(workers.status_ok(), names)
+    }
     let key = workers.R2Key.from_path(req.path[4..].clone())?
     if req.method == .Patch {
         let form = workers.host.form_data(req) catch {

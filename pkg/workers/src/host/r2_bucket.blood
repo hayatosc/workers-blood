@@ -316,6 +316,36 @@ pub fn R2Bucket.list(bucket: R2Bucket, options: R2ListOptions = R2ListOptions {}
     call_json<R2Objects>("r2.list", std.json.encode(args), [])?
 }
 
+pub struct R2Pages {
+    priv bucket: R2Bucket
+    priv options: R2ListOptions
+    priv seen: std.Set<str>
+    priv done: bool
+}
+
+pub fn R2Bucket.pages(bucket: R2Bucket, options: R2ListOptions = R2ListOptions {}) -> R2Pages {
+    let seen = std.Set.new<str>()
+    if options.cursor is .Some(cursor) { let _ = seen.insert_str_view(cursor) }
+    R2Pages { bucket: bucket.clone(), options: options.clone(), seen, done: false }
+}
+
+fn R2Pages.advance(mut pages: R2Pages, page: R2Objects) fails { CallError } {
+    if !page.truncated {
+        pages.done = true
+        return
+    }
+    let .Some(cursor) = page.cursor else { fail .BadWire }
+    if cursor.is_empty() || !pages.seen.insert_str_view(cursor) { fail .BadWire }
+    pages.options.cursor = .Some(cursor.clone())
+}
+
+pub fn R2Pages.next(mut pages: R2Pages) -> Option<R2Objects> needs { Host } fails { CallError } {
+    if pages.done { return .None }
+    let page = pages.bucket.list(pages.options)?
+    pages.advance(page)?
+    .Some(page)
+}
+
 @derive(std.Json, Eq)
 pub struct R2Range {
     priv offset: Option<u64> = .None

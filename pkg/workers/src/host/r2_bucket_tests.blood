@@ -1,5 +1,80 @@
 namespace workers.host
 
+@derive(Eq, Show)
+struct R2Continuation {
+    truncated: bool
+    cursor: Option<str>
+}
+
+fn draw_r2_pages(mut t: std.Tape) -> Vec<R2Continuation> {
+    let path: Vec<R2Continuation> = []
+    let n = t.pick(12)
+    for i in 0u64..=n {
+        let cursor: Option<str> = match t.pick(12) {
+            0 => .None,
+            1 => .Some(""),
+            2 => .Some("resume"),
+            3 => .Some("a+/="),
+            _ => .Some("茶-${t.pick(i + 1u64)}"),
+        }
+        path.push(R2Continuation { truncated: i < n && t.pick(5) != 0u64, cursor })
+    }
+    path
+}
+
+fn expected_r2_pages(path: Vec<R2Continuation>) -> (u64, bool) {
+    for i in 0u64..path.len() {
+        if !path[i].truncated { return (i + 1u64, true) }
+        let .Some(cursor) = path[i].cursor else { return (i, false) }
+        if cursor == "" || cursor == "resume" { return (i, false) }
+        for j in 0u64..i {
+            if path[j].cursor == path[i].cursor { return (i, false) }
+        }
+    }
+    (path.len(), false)
+}
+
+@derive(Copy, Eq)
+enum PageFault { None, ForgetHistory, StopOnEmpty }
+
+fn follow_r2_pages(path: Vec<R2Continuation>, fault: PageFault) -> (u64, bool) {
+    let bucket = R2Bucket { binding: "B" }
+    let options = R2ListOptions { cursor: .Some("resume"), prefix: .Some("logs/"), limit: .Some(1), include: .None }
+    let pages = bucket.pages(options)
+    for i in 0u64..path.len() {
+        assert pages.options == options
+        if fault == .ForgetHistory {
+            pages.seen.clear()
+            if pages.options.cursor is .Some(token) { let _ = pages.seen.insert_str_view(token) }
+        }
+        let page = R2Objects {
+            objects: [], delimited_prefixes: [], cursor: path[i].cursor.clone(),
+            truncated: path[i].truncated && fault != .StopOnEmpty,
+        }
+        if (try pages.advance(page)).is_err() { return (i, false) }
+        if pages.done { return (i + 1u64, true) }
+        options.cursor = path[i].cursor.clone()
+    }
+    (path.len(), false)
+}
+
+test "R2 pages follow opaque cursors until completion or the first cycle" (seed: u64) {
+    verify.compare<Vec<R2Continuation>, (u64, bool)>(
+        .{ name: "r2_pages", seed: seed ^ 618u64, trials: 128 },
+        draw_r2_pages, { path => follow_r2_pages(path, .None) }, expected_r2_pages,
+    )
+}
+
+test "R2 page checks detect lost history and stopping after an empty page" {
+    for (name, fault) in [("forget_cursors", PageFault.ForgetHistory), ("stop_on_empty", .StopOnEmpty)] {
+        let verdict = verify.check_compare<Vec<R2Continuation>, (u64, bool)>(
+            .{ name: name.clone(), seed: 618, trials: 128 },
+            draw_r2_pages, { path => follow_r2_pages(path, fault) }, expected_r2_pages,
+        )
+        verify.breaks(name, verdict, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
 test "R2 listing limits survive JSON exactly in the supported range" (seed: u64) {
     verify.property(seed: seed ^ 608u64, trials: 100) { mut t =>
         let n = match t.pick(5) {
