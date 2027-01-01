@@ -1,5 +1,40 @@
 namespace workers.host
 
+test "AnalyticsEngine.Memory records snapshots and shares the invocation budget across datasets and drains" {
+    let state = std.sync.Shared.new_mutex<MemAnalyticsLog>(MemAnalyticsLog.new())
+    defer std.sync.Shared.release_mutex(move state)
+    let invalid = AnalyticsPoint { doubles: [std.f64.NAN] }
+    let point = AnalyticsPoint {
+        index: .Some("tea"), blobs: [.Some("杯"), .None, .Some("")], doubles: [1.5, -2.0],
+    }
+    provide { AnalyticsEngine.Memory(state) } {
+        assert (try AnalyticsEngine.write("A", invalid)) == .Err(.Failed)
+        AnalyticsEngine.write("A", point)?
+        point.index = .None
+        point.doubles[0] = 12.0
+        point.blobs[0] = .Some("雪")
+        AnalyticsEngine.write("B", point)?
+    }
+    let writes = std.sync.Shared.with_mutex(state) { mut log => log.drain() }
+    assert writes.len() == 2u64
+    assert writes[0].binding == "A" && writes[0].point.index == .Some("tea")
+    assert writes[0].point.blobs == [.Some("杯"), .None, .Some("")]
+    assert writes[0].point.doubles == [1.5, -2.0]
+    assert writes[1].binding == "B" && writes[1].point.index.is_none()
+    assert writes[1].point.blobs == point.blobs && writes[1].point.doubles == point.doubles
+    assert std.sync.Shared.with_mutex(state) { log => log.remaining() } == 248u64
+    provide { AnalyticsEngine.Memory(state) } {
+        for _ in 0u64..248u64 { AnalyticsEngine.write("B", point)? }
+        assert (try AnalyticsEngine.write("A", point)) == .Err(.Failed)
+        assert (try AnalyticsEngine.write("B", point)) == .Err(.Failed)
+    }
+    std.sync.Shared.with_mutex(state) { mut log =>
+        assert log.remaining() == 0u64
+        assert log.drain().len() == 248u64
+        assert log.drain().is_empty()
+    }
+}
+
 test "AnalyticsPoint rejects non-finite doubles before JSON encoding" {
     for value in [std.f64.NAN, std.f64.INFINITY, std.f64.NEG_INFINITY] {
         let point = AnalyticsPoint { doubles: [1.0, value, 2.0] }

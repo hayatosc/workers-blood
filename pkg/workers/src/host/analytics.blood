@@ -13,9 +13,9 @@ pub struct AnalyticsPoint {
 }
 
 @derive(std.Json)
-struct AnalyticsWrite {
-    binding: str
-    point: AnalyticsPoint
+pub struct AnalyticsWrite {
+    pub binding: str
+    pub point: AnalyticsPoint
 }
 
 @budget(max_heap_allocs: 0)
@@ -41,6 +41,46 @@ pub fn write_data_point(binding: str, point: AnalyticsPoint) needs { Host } fail
     if !point.valid() { fail .Failed }
     let args = AnalyticsWrite { binding: binding.clone(), point: point.clone() }
     call_empty("analytics.write", std.json.encode(args))?
+}
+
+pub service AnalyticsEngine {
+    fn write(binding: str, point: AnalyticsPoint) fails { CallError }
+}
+
+pub layer AnalyticsEngine.Live: AnalyticsEngine needs { Host } {
+    fn write(binding: str, point: AnalyticsPoint) fails { CallError } {
+        write_data_point(binding, point)?
+    }
+}
+
+pub struct MemAnalyticsLog {
+    priv remaining: u64
+    priv pending: Vec<AnalyticsWrite>
+}
+
+pub fn MemAnalyticsLog.new() -> MemAnalyticsLog {
+    MemAnalyticsLog { remaining: ANALYTICS_MAX_WRITES, pending: [] }
+}
+
+pub fn MemAnalyticsLog.remaining(log: MemAnalyticsLog) -> u64 {
+    log.remaining
+}
+
+pub fn MemAnalyticsLog.drain(mut log: MemAnalyticsLog) -> Vec<AnalyticsWrite> {
+    std.mem.take(mut log.pending)
+}
+
+pub layer AnalyticsEngine.Memory(state: std.sync.Shared<std.sync.Mutex<MemAnalyticsLog>>): AnalyticsEngine {
+    fn write(binding: str, point: AnalyticsPoint) fails { CallError } {
+        if !point.valid() { fail .Failed }
+        let written = std.sync.Shared.with_mutex(state) { mut log =>
+            if log.remaining == 0u64 { return false }
+            log.pending.push(AnalyticsWrite { binding: binding.clone(), point: point.clone() })
+            log.remaining -= 1u64
+            true
+        }
+        if !written { fail .Failed }
+    }
 }
 
 @derive(std.Json, Copy)
