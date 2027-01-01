@@ -20,14 +20,44 @@ pub fn lookup(req: workers.Request) -> workers.Response needs { workers.Kv } {
     }
 }
 
-pub fn lookup_client(key: str) -> workers.Response needs { workers.Fetcher } {
-    provide { workers.http.FetchCall } {
-        let client = KvApi.Http.Client { base: "https://internal" }
-        let value = client.get_kv(key) catch {
-            http.ClientError.Response { status: 404u16, kind: .Status, .. } => return workers.Response.not_found("missing key"),
-            http.ClientError.Request { .. } | http.ClientError.Response { .. } => return workers.Response.text(502u16, "lookup failed"),
-        }
-        workers.Response.ok_text(value)
+pub fn lookup_client(key: str) -> workers.Response needs { http.Call } {
+    let client = KvApi.Http.Client { base: "https://internal" }
+    let value = client.get_kv(key) catch {
+        http.ClientError.Response { status: 404u16, kind: .Status, .. } => return workers.Response.not_found("missing key"),
+        http.ClientError.Request { .. } | http.ClientError.Response { .. } => return workers.Response.text(502u16, "lookup failed"),
+    }
+    workers.Response.ok_text(value)
+}
+
+fn upstream(mode: str) -> workers.Response needs { http.Call, std.sys.Clock } fails { http.ClientError } {
+    let timeout = http.ClientTimeout {
+        headers_ms: if mode == "headers" { 30u64 } else { 0u64 },
+        idle_ms: if mode == "idle" { 30u64 } else { 0u64 },
+        total_ms: if mode == "total" || mode == "expired" { 40u64 } else { 0u64 },
+    }
+    let limit = if mode == "limit" { 16u64 } else { 65537u64 }
+    let req = http.ClientRequest.post("https://internal/data").with_text_body("茶")
+        .with_timeout(timeout).with_max_response_bytes(limit)
+    if mode == "prefix" || mode == "expired" {
+        let (_, _, body) = http.OpenedResponse.into_parts(http.Call.open(req)?)
+        defer http.Call.close_body_quiet(move body)
+        if mode == "expired" { std.time.sleep(std.time.millis(60i64)) }
+        let empty = http.Call.read_body(mut body, 0u64)?
+        if empty.done || !empty.data.is_empty() { return workers.Response.internal_error("unexpected read") }
+        let chunk = http.Call.read_body(mut body, 4u64)?
+        return workers.Response.bytes(200u16, "application/octet-stream", move chunk.data)
+    }
+    let response = http.Call.execute(req)?
+    let status = workers.StatusCode.check(response.status) ?? workers.status_internal_error()
+    workers.Response.bytes(status, "application/octet-stream", move response.body)
+}
+
+pub fn stream_client(mode: str) -> workers.Response needs { http.Call, std.sys.Clock } {
+    upstream(mode) catch {
+        http.ClientError.Response { kind: .BodyTooLarge { seen, max }, .. } => workers.Response.text(413u16, "$seen/$max"),
+        http.ClientError.Request { kind: .Timeout { phase }, .. } => workers.Response.text(504u16, "$phase"),
+        http.ClientError.Request { kind: .BodyRead { .. }, .. } => workers.Response.text(502u16, "body"),
+        http.ClientError.Request { .. } | http.ClientError.Response { .. } => workers.Response.text(502u16, "upstream"),
     }
 }
 

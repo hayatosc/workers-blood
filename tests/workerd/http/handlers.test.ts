@@ -183,19 +183,130 @@ it('reads directly seeded KV bindings inside @derive(http.Api)', async () => {
   expect((await call('/kv/missing')).status).toBe(404)
 })
 
-const lookup = (key: string) =>
-  worker.fetch(new Request(`https://app/api-client?key=${encodeURIComponent(key)}`), {
+const lookup = (key: string, options: string) =>
+  worker.fetch(new Request(`https://app/api-client?key=${encodeURIComponent(key)}${options}`), {
     SERVICE: exports.default,
   })
 
-it('calls the generated HTTP client through a service binding into the generated KV app', async () => {
-  await env.KV.put('日本 茶', '煎茶')
-  const hit = await lookup('日本 茶')
-  expect(hit.status).toBe(200)
-  expect(await hit.text()).toBe('煎茶')
-  const miss = await lookup('absent')
-  expect(miss.status).toBe(404)
-  expect(await miss.text()).toBe('missing key')
+it.each(['', '&stream=1'])(
+  'calls the generated HTTP client through a service binding into the generated KV app %s',
+  async (options) => {
+    await env.KV.put('日本 茶', '煎茶')
+    const hit = await lookup('日本 茶', options)
+    expect(hit.status).toBe(200)
+    expect(await hit.text()).toBe('煎茶')
+    const miss = await lookup('absent', options)
+    expect(miss.status).toBe(404)
+    expect(await miss.text()).toBe('missing key')
+  },
+)
+
+const streamClient = (mode: string, fetch: (request: Request) => Response | Promise<Response>) =>
+  worker.fetch(new Request(`https://app/api-stream?mode=${mode}`), { SERVICE: { fetch } })
+
+describe('StreamCall', () => {
+  it('sends a typed body and drains an exact-size reply through bounded reads', async () => {
+    const bytes = Uint8Array.from({ length: 65537 }, (_, i) => i % 251)
+    const send = vi.fn<(request: Request) => Response>(() => new Response(bytes, { status: 201 }))
+    const { response, sizes } = await measuredReads(() => streamClient('full', send))
+    expect(send).toHaveBeenCalledOnce()
+    const [request] = send.mock.calls[0]
+    expect(request.method).toBe('POST')
+    expect(request.url).toBe('https://internal/data')
+    expect(request.headers.get('content-type')).toBe('text/plain; charset=utf-8')
+    expect(await request.text()).toBe('茶')
+    expect(response.status).toBe(201)
+    expect(await response.arrayBuffer()).toEqual(bytes.buffer)
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(16384)
+    expect(sizes.at(-1)).toBe(0)
+  })
+
+  it.each([
+    { mode: 'prefix', size: 4, status: 200, text: 'DATA' },
+    { mode: 'limit', size: 17, status: 413, text: '17/16' },
+  ])('cancels after $size bytes in $mode mode', async ({ mode, size, status, text }) => {
+    const cancel = vi.fn<() => void>()
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const bytes = new Uint8Array(1024 * 1024)
+        bytes.set(new TextEncoder().encode('DATA'))
+        controller.enqueue(bytes)
+      },
+      cancel,
+    })
+    const { response, sizes } = await measuredReads(() =>
+      streamClient(mode, () => new Response(body)),
+    )
+    expect(response.status).toBe(status)
+    expect(await response.arrayBuffer()).toEqual(new TextEncoder().encode(text).buffer)
+    expect(sizes).toEqual([size])
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(body.locked).toBe(false)
+  })
+
+  it('returns an empty response without trying to read', async () => {
+    const { response, sizes } = await measuredReads(() =>
+      streamClient('full', () => new Response(null, { status: 204 })),
+    )
+    expect(response.status).toBe(204)
+    expect(sizes).toEqual([])
+  })
+
+  it.each(['limit', 'expired'])(
+    'returns the %s error before stalled cleanup finishes',
+    async (mode) => {
+      const cleanup = Promise.withResolvers<void>()
+      const cancel = vi.fn<() => Promise<void>>(() => cleanup.promise)
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array(32))
+        },
+        cancel,
+      })
+      try {
+        const response = await streamClient(mode, () => new Response(body))
+        expect(response.status).toBe(mode === 'limit' ? 413 : 504)
+        expect(cancel).toHaveBeenCalledOnce()
+        expect(body.locked).toBe(false)
+      } finally {
+        cleanup.resolve()
+      }
+    },
+  )
+
+  it('reports response header timeouts separately from body timeouts', async () => {
+    const response = await streamClient('headers', () => new Promise<Response>(() => {}))
+    expect(response.status).toBe(504)
+    expect(await response.text()).toBe('TimeoutPhase.Header')
+  })
+
+  it.each([
+    { mode: 'idle', phase: 'Idle' },
+    { mode: 'total', phase: 'Total' },
+    { mode: 'expired', phase: 'Total' },
+  ])('reports the $mode deadline and closes the stream', async ({ mode, phase }) => {
+    const cancel = vi.fn<() => void>()
+    const body = new ReadableStream<Uint8Array>({ cancel })
+    const response = await streamClient(mode, () => new Response(body))
+    expect(response.status).toBe(504)
+    expect(await response.text()).toBe(`TimeoutPhase.${phase}`)
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(body.locked).toBe(false)
+  })
+
+  it('keeps a failed body distinct from an upstream connection failure', async () => {
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.error(new Error('read failed'))
+      },
+    })
+    const response = await streamClient('full', () => new Response(body))
+    expect(response.status).toBe(502)
+    expect(await response.text()).toBe('body')
+    expect(body.locked).toBe(false)
+    const failure = await streamClient('full', () => Promise.reject(new Error('offline')))
+    expect(await failure.text()).toBe('upstream')
+  })
 })
 
 it('stores JSON and KV metadata together and reads every digit of a u64 in Blood', async () => {

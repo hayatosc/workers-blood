@@ -258,6 +258,135 @@ pub layer FetchCall: http.Call needs { workers.Fetcher } {
     }
 }
 
+@derive(Copy, Eq, Show)
+struct CallTimeout {
+    delay: workers.host.FetchTimeout
+    phase: http.TimeoutPhase
+}
+
+@budget(max_heap_allocs: 0)
+fn first_limit(a: u64, b: u64) -> u64
+    ensures { n => (n == 0u64) == (a == 0u64 && b == 0u64) && (a == 0u64 || n <= a) && (b == 0u64 || n <= b) } {
+    if a == 0u64 { return b }
+    if b == 0u64 { return a }
+    std.num.min(a, b)
+}
+
+@budget(max_heap_allocs: 0)
+fn call_timeout(phase: http.TimeoutPhase, phase_ms: u64, total_ms: u64, elapsed_ns: u64) -> Option<CallTimeout> {
+    let elapsed = elapsed_ns / 1_000_000u64
+    if total_ms != 0u64 && elapsed >= total_ms { return .None }
+    let left = if total_ms == 0u64 { 0u64 } else { total_ms - elapsed }
+    let ms = first_limit(phase_ms, left)
+    let reason = if left > 0u64 && ms == left { http.TimeoutPhase.Total } else { phase }
+    let delay = workers.host.FetchTimeout(std.num.min(ms, 2_147_483_647u64).to_u32())
+    .Some(CallTimeout { delay, phase: reason })
+}
+
+struct StreamBody {
+    method: http.Method
+    url: str
+    start_ns: u64
+    timeout: http.ClientTimeout
+    stream: Option<workers.host.BodyStream>
+    failed: bool = false
+}
+
+fn StreamBody.error(body: StreamBody, move kind: http.RequestError) -> http.ClientError {
+    http.ClientError.Request { method: body.method, url: body.url.clone(), kind }
+}
+
+fn discard_stream(stream: Option<workers.host.BodyStream>) needs { workers.host.Host } {
+    if stream is .Some(source) { source.discard() ?? () }
+}
+
+fn StreamBody.read(mut body: StreamBody, max_bytes: u64) -> http.ClientBodyChunk needs { workers.host.Host, std.sys.Clock } fails { http.ClientError }
+    ensures { chunk => chunk.data.len() <= max_bytes } {
+    if body.failed { fail body.error(.BodyRead { detail: "response stream failed" }) }
+    let .Some(source) = body.stream else { return http.ClientBodyChunk { data: [], done: true } }
+    if max_bytes == 0u64 { return http.ClientBodyChunk { data: [], done: false } }
+    let elapsed = std.sys.Clock.now() - body.start_ns
+    let .Some(limit) = call_timeout(.Idle, body.timeout.idle_ms, body.timeout.total_ms, elapsed) else {
+        discard_stream(body.stream.take())
+        body.failed = true
+        fail body.error(.Timeout { phase: .Total })
+    }
+    let size = std.num.min(max_bytes, http.CLIENT_READ_CHUNK_BYTES)
+    let data = Vec.filled<u8>(size, 0u8)
+    let n = source.read_into(mut data.items.slice_mut(0u64, size), limit.delay) catch {
+        e => {
+            body.stream = .None
+            body.failed = true
+            if e == workers.host.CallError.Timeout { fail body.error(.Timeout { phase: limit.phase }) }
+            fail body.error(.BodyRead { detail: "stream read failed: $e" })
+        },
+    }
+    data.truncate(n)
+    if n == 0u64 { discard_stream(body.stream.take()) }
+    http.ClientBodyChunk { data, done: n == 0u64 }
+}
+
+fn close_stream_bodies(move store: std.sync.Mutex<std.SlotMap<Option<StreamBody>>>) needs { workers.host.Host } {
+    let bodies = std.SlotMap.into_values(std.sync.Mutex.into_inner(move store))
+    for slot in bodies {
+        if slot is .Some(body) { discard_stream(body.stream) }
+    }
+}
+
+pub layer StreamCall(client: workers.host.FetchClient): http.Call needs { workers.host.Host, std.sys.Clock } {
+    let cap: http.BodyMintCap = http.next_client_issuer()
+    let store: std.sync.Mutex<std.SlotMap<Option<StreamBody>>> = std.sync.Mutex.new<std.SlotMap<Option<StreamBody>>>(std.SlotMap.new<Option<StreamBody>>())
+    defer close_stream_bodies(move store)
+
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        let request = fetch_request(req)?
+        let headers_ms = first_limit(req.timeout.headers_ms, client.timeout_ms.to_u64())
+        let .Some(limit) = call_timeout(.Header, headers_ms, req.timeout.total_ms, 0u64) else {
+            fail request_error(req, .Timeout { phase: .Total })
+        }
+        let fetcher = client
+        fetcher.timeout_ms = limit.delay
+        let start_ns = std.sys.Clock.now()
+        let response = fetcher.stream(request) catch {
+            workers.host.CallError.Timeout => fail request_error(req, .Timeout { phase: limit.phase }),
+            e => fail request_error(req, .Transport { detail: "fetch failed: $e" }),
+        }
+        errdefer discard_stream(response.body)
+        let headers = client_headers(req, response.head)?
+        let body = StreamBody { method: req.method, url: req.url.clone(), start_ns, timeout: req.timeout, stream: response.body }
+        let key = std.sync.Mutex.with(store) { mut bodies => bodies.insert(.Some(move body)) }
+        http.OpenedResponse.new(response.head.status, move headers, body_handle(cap, key))
+    }
+
+    fn read_body(mut handle: http.BodyHandle, max_bytes: u64) -> http.ClientBodyChunk fails { http.ClientError } {
+        let key = body_key<Option<StreamBody>>(http.BodyHandle.parts(cap, handle))?
+        let current: Option<StreamBody> = std.sync.Mutex.with(store) { mut bodies =>
+            let .Some(i) = bodies.index_of(key) else { return .None }
+            let slots = bodies.values_mut()
+            slots[i].take()
+        }
+        let body = current ?? fail invalid_handle()
+        let result = try body.read(max_bytes)
+        let restored = std.sync.Mutex.with(store) { mut bodies =>
+            let .Some(i) = bodies.index_of(key) else { return false }
+            let slots = bodies.values_mut()
+            slots[i] = .Some(move body)
+            true
+        }
+        if !restored { fail invalid_handle() }
+        match move result { .Ok(chunk) => chunk, .Err(e) => fail e }
+    }
+
+    fn close_body(move handle: http.BodyHandle) fails { http.ClientError } {
+        let key = body_key<Option<StreamBody>>(http.BodyHandle.unpack(cap, move handle))?
+        let closed = std.sync.Mutex.with(store) { mut bodies => bodies.remove(key) }
+        let .Some(.Some(body)) = closed else { fail invalid_handle() }
+        if body.stream is .Some(source) {
+            source.discard() catch { e => fail body.error(.BodyRead { detail: "stream close failed: $e" }) }
+        }
+    }
+}
+
 pub linear struct SseWriter {
     priv writer: workers.host.ResponseWriter
 }

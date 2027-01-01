@@ -508,9 +508,15 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
         "/api-client" => {
             let key = req.query_param_decoded("key") catch { _ => fail .Failed }
             let client = workers.host.FetchClient.service("SERVICE")?
-            provide { workers.host.BoundFetcher(client) } {
-                http_fixture.lookup_client(key ?? "note")
+            if req.query_param("stream").is_some() {
+                provide { workers.http.StreamCall(client) } { http_fixture.lookup_client(key ?? "note") }
+            } else {
+                provide { workers.host.BoundFetcher(client), workers.http.FetchCall } { http_fixture.lookup_client(key ?? "note") }
             }
+        },
+        "/api-stream" => {
+            let client = workers.host.FetchClient.service("SERVICE")?
+            provide { workers.http.StreamCall(client) } { http_fixture.stream_client(req.query_param("mode") ?? "full") }
         },
         "/service-json" => {
             let client = workers.host.FetchClient.service("SERVICE")?

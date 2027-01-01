@@ -396,6 +396,91 @@ test "FetchCall detects a dropped byte and zero-length reads mistaken for EOF" {
     }
 }
 
+@derive(Copy, Eq, Show)
+struct DeadlineCase {
+    phase: http.TimeoutPhase
+    client: u64
+    local: u64
+    total: u64
+    elapsed: u64
+}
+
+fn draw_deadline(mut t: std.Tape) -> DeadlineCase {
+    let local = match t.pick(4u64) {
+        0u64 => 0u64,
+        1u64 => t.draw<u64>(),
+        _ => t.pick(30_000u64),
+    }
+    let total = match t.pick(5u64) {
+        0u64 => 0u64,
+        1u64 => local,
+        2u64 => t.draw<u64>(),
+        _ => t.pick(60_000u64),
+    }
+    let elapsed = if t.bool() { 0u64 } else { t.pick(60_000_000_000u64) }
+    let phase = if t.bool() { http.TimeoutPhase.Header } else { http.TimeoutPhase.Idle }
+    let client = if phase == .Header && t.bool() { t.pick(35_000u64) } else { 0u64 }
+    DeadlineCase { phase, client, local, total, elapsed }
+}
+
+fn expected_deadline(c: DeadlineCase) -> Option<(u64, http.TimeoutPhase)> {
+    let ms = std.u64.MAX
+    let phase = c.phase
+    if c.client > 0u64 { ms = c.client }
+    if c.local > 0u64 && c.local < ms { ms = c.local }
+    if c.total > 0u64 {
+        let used = c.elapsed / 1_000_000u64
+        if used >= c.total { return .None }
+        if c.total - used <= ms {
+            phase = .Total
+            ms = c.total - used
+        }
+    }
+    if c.local == 0u64 && c.client == 0u64 && c.total == 0u64 { ms = 0u64 }
+    .Some((std.num.min(ms, 2_147_483_647u64), phase))
+}
+
+fn observed_deadline(c: DeadlineCase) -> Option<(u64, http.TimeoutPhase)> {
+    let limit = first_limit(c.local, c.client)
+    let .Some(timeout) = call_timeout(c.phase, limit, c.total, c.elapsed) else { return .None }
+    .Some((timeout.delay.to_u64(), timeout.phase))
+}
+
+test "StreamCall picks the first active deadline across the client, phase and total" (seed: u64) {
+    verify.compare<DeadlineCase, Option<(u64, http.TimeoutPhase)>>(
+        .{ name: "call_deadline", seed, trials: 128 }, draw_deadline, observed_deadline, expected_deadline,
+    )
+}
+
+test "StreamCall rejects deadlines that restart the total window or ignore the client" {
+    for name in ["restart_total", "skip_client"] {
+        let verdict = verify.check_compare<DeadlineCase, Option<(u64, http.TimeoutPhase)>>(
+            .{ name: name.clone(), seed: 461, trials: 128 },
+            draw_deadline, { sample =>
+                let c = sample
+                if name == "restart_total" { c.elapsed = 0u64 } else { c.client = 0u64 }
+                observed_deadline(c)
+            }, expected_deadline,
+        )
+        verify.breaks(name, verdict, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
+test "StreamCall slot generations survive the HTTP handle round trip" {
+    let cap = http.next_client_issuer()
+    let slots = std.SlotMap.new<u64>()
+    let old = slots.insert(5u64)
+    let first = body_handle(cap, old)
+    assert slots.remove(old) == .Some(5u64)
+    let live = slots.insert(6u64)
+    let stale = body_key<u64>(http.BodyHandle.unpack(cap, move first))?
+    let second = body_handle(cap, live)
+    let current = body_key<u64>(http.BodyHandle.unpack(cap, move second))?
+    assert stale.raw() == old.raw() && current.raw() == live.raw()
+    assert slots.remove(stale).is_none()
+    assert slots.remove(current) == .Some(6u64)
+}
+
 test "workers.http dispatches @derive(http.Api) service via handle_app" {
     let entries: Map<str, str> = Map.new<str, str>()
     entries.insert("GREETING", "konnichiwa")

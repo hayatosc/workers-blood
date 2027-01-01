@@ -989,6 +989,31 @@ describe('invocation resources', () => {
     },
   )
 
+  it.each(['stream.cancel', 'stream.discard'])(
+    'releases the handle on cleanup failure with %s',
+    async (op) => {
+      const streams = new Streams()
+      const cancel = vi.fn<() => Promise<void>>().mockRejectedValue(new Error('cleanup failed'))
+      const input = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(Uint8Array.of(1, 2, 3))
+        },
+        cancel,
+      })
+      const { id } = streams.add(input)
+      expect(await streams.run('stream.readInto', id, 1)).toEqual(Uint8Array.of(1))
+      const [result] = await Promise.allSettled([streams.run(op, id)])
+      expect(result).toEqual(
+        op === 'stream.cancel'
+          ? { status: 'rejected', reason: new Error('cleanup failed') }
+          : { status: 'fulfilled', value: empty },
+      )
+      expect(cancel).toHaveBeenCalledOnce()
+      expect(input.locked).toBe(false)
+      expect(() => streams.take(id)).toThrow('Unknown stream')
+    },
+  )
+
   it('does not let a second read or transfer skip over an in-flight bounded read', async () => {
     const streams = new Streams()
     const source = Promise.withResolvers<Uint8Array>()

@@ -317,10 +317,12 @@ export class Streams {
       }
       case 'stream.used':
         return json(Boolean(source.reader || source.ended))
+      case 'stream.discard':
       case 'stream.cancel':
         this.sources.delete(id)
         source.reader?.releaseLock()
-        await source.stream.cancel()
+        if (op === 'stream.discard') void cancelUnused(source.stream)
+        else await source.stream.cancel()
         return new Uint8Array()
       case 'stream.read':
         return this.read(id, source, Infinity, timeoutMs(timeout, 'stream read'))

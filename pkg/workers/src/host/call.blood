@@ -489,6 +489,10 @@ pub fn BodyStream.cancel(stream: BodyStream) needs { Host } fails { CallError } 
     call_empty("stream.cancel", std.json.encode(stream))?
 }
 
+pub fn BodyStream.discard(stream: BodyStream) needs { Host } fails { CallError } {
+    call_empty("stream.discard", std.json.encode(stream))?
+}
+
 pub fn BodyStream.used(stream: BodyStream) -> bool needs { Host } fails { CallError } {
     call_bool("stream.used", std.json.encode(stream))?
 }
