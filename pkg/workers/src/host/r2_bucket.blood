@@ -91,8 +91,8 @@ pub struct R2Metadata {
     pub etag: str
     pub http_etag: str
     pub uploaded_ms: i64
-    pub http_metadata: R2HttpMetadata
-    pub custom_metadata: Map<str, str>
+    pub http_metadata: R2HttpMetadata = R2HttpMetadata {}
+    pub custom_metadata: Map<str, str> = Map.new<str, str>()
     pub checksums: R2Checksums = R2Checksums {}
     @std.Json(omit_empty)
     pub storage_class: Option<R2StorageClass> = .None
@@ -133,12 +133,22 @@ pub fn R2ObjectBody.body_used(obj: R2ObjectBody) -> bool needs { Host } fails { 
 
 pub type R2ListLimit = u32 where self >= 1u32 && self <= 1000u32
 
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub enum R2ListInclude {
+    All,
+    Http,
+    Custom,
+    None,
+}
+
 @derive(std.Json, Eq)
 pub struct R2ListOptions {
     pub prefix: Option<str> = .None
     pub delimiter: Option<str> = .None
     pub cursor: Option<str> = .None
     pub limit: Option<u32> = .None
+    pub include: R2ListInclude = .All
 }
 
 @derive(std.Json, Eq)

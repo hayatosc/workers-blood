@@ -9,13 +9,27 @@ test "R2 listing limits survive JSON exactly in the supported range" (seed: u64)
             3 => 1001u32,
             _ => t.uint_span(0, 2000).to_u32(),
         }
-        let options = R2ListOptions { limit: .Some(n), cursor: .Some(t.utf8(48)) }
+        let include: R2ListInclude = match t.pick(4) { 0 => .None, 1 => .Http, 2 => .Custom, _ => .All }
+        let options = R2ListOptions { limit: .Some(n), cursor: .Some(t.utf8(48)), include }
         let result = try r2_list_args("B", options)
         if n == 0u32 || n > 1000u32 { return result is .Err(.Failed) }
         let .Ok(args) = result else { return false }
         let .Ok(decoded) = (try std.json.decode<R2ListArgs>(std.json.encode(args))) else { return false }
         decoded.options == options && decoded.binding == "B"
     }
+}
+
+test "R2 listings allow compact objects and default to including both metadata sets" {
+    assert std.json.decode<R2ListOptions>("{}")?.include == .All
+    for (include, name) in [(R2ListInclude.All, "all"), (.Custom, "custom"), (.Http, "http"), (.None, "none")] {
+        let args = r2_list_args("BUCKET", R2ListOptions { include })?
+        assert std.json.encode(args).contains("\"include\":\"$name\"")
+    }
+    let meta = std.json.decode<R2Metadata>(r#"{"key":"k","version":"v","size":1,"etag":"a","http_etag":"\"a\"","uploaded_ms":0}"#)?
+    assert meta.http_metadata == R2HttpMetadata {}
+    assert meta.custom_metadata.len() == 0u64
+    assert meta.etag == "a" && meta.key == "k"
+    assert (try std.json.decode<R2ListOptions>(r#"{"include":"unknown"}"#)).is_err()
 }
 
 test "R2Bucket.delete_many preserves validated keys and enforces the 1000-key boundary" {

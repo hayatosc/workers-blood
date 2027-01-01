@@ -492,7 +492,23 @@ function storedChecksums(value: unknown) {
   return checksums
 }
 
-function objectMetadata(value: unknown) {
+function storedHttpMetadata(value: unknown) {
+  const http = value ?? {}
+  if (!isRecord(http)) throw new TypeError('Invalid R2 HTTP metadata')
+  return {
+    content_type: optionalString(http.contentType),
+    content_language: optionalString(http.contentLanguage),
+    content_disposition: optionalString(http.contentDisposition),
+    content_encoding: optionalString(http.contentEncoding),
+    cache_control: optionalString(http.cacheControl),
+    cache_expiry_ms:
+      http.cacheExpiry === undefined || http.cacheExpiry === null
+        ? null
+        : milliseconds(http.cacheExpiry),
+  }
+}
+
+function objectMetadata(value: unknown, include?: string[]) {
   if (
     !isRecord(value) ||
     typeof value.key !== 'string' ||
@@ -505,8 +521,6 @@ function objectMetadata(value: unknown) {
   ) {
     throw new TypeError('Invalid R2 object')
   }
-  const http = value.httpMetadata ?? {}
-  if (!isRecord(http)) throw new TypeError('Invalid R2 HTTP metadata')
   return {
     key: value.key,
     version: value.version,
@@ -514,18 +528,14 @@ function objectMetadata(value: unknown) {
     etag: value.etag,
     http_etag: value.httpEtag,
     uploaded_ms: milliseconds(value.uploaded),
-    http_metadata: {
-      content_type: optionalString(http.contentType),
-      content_language: optionalString(http.contentLanguage),
-      content_disposition: optionalString(http.contentDisposition),
-      content_encoding: optionalString(http.contentEncoding),
-      cache_control: optionalString(http.cacheControl),
-      cache_expiry_ms:
-        http.cacheExpiry === undefined || http.cacheExpiry === null
-          ? null
-          : milliseconds(http.cacheExpiry),
-    },
-    custom_metadata: customMetadata(value.customMetadata),
+    http_metadata:
+      !include || include.includes('httpMetadata')
+        ? storedHttpMetadata(value.httpMetadata)
+        : undefined,
+    custom_metadata:
+      !include || include.includes('customMetadata')
+        ? customMetadata(value.customMetadata)
+        : undefined,
     checksums: storedChecksums(value.checksums),
     storage_class: value.storageClass === '' ? undefined : r2StorageClass(value.storageClass),
   }
@@ -645,6 +655,22 @@ function putOptions(options: unknown) {
   }
 }
 
+function listIncludes(value: unknown) {
+  switch (value) {
+    case undefined:
+    case 'all':
+      return ['httpMetadata', 'customMetadata']
+    case 'http':
+      return ['httpMetadata']
+    case 'custom':
+      return ['customMetadata']
+    case 'none':
+      return []
+    default:
+      throw new TypeError('Invalid R2 list include')
+  }
+}
+
 function listOptions(options: unknown) {
   if (!isRecord(options)) throw new TypeError('Invalid R2 list options')
   const prefix = optionalString(options.prefix)
@@ -659,7 +685,7 @@ function listOptions(options: unknown) {
     throw new TypeError('Invalid R2 list limit')
   }
   return {
-    include: ['httpMetadata', 'customMetadata'],
+    include: listIncludes(options.include),
     ...(prefix && { prefix }),
     ...(delimiter && { delimiter }),
     ...(cursor && { cursor }),
@@ -735,7 +761,7 @@ export async function runR2Call(
       throw new TypeError('Missing or repeated R2 list cursor')
     }
     return json({
-      objects: page.objects.map(objectMetadata),
+      objects: page.objects.map((item) => objectMetadata(item, options.include)),
       truncated: page.truncated,
       cursor,
       delimited_prefixes: page.delimitedPrefixes,

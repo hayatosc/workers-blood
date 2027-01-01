@@ -805,6 +805,53 @@ describe('R2Bucket host calls', () => {
     expect(cancel).toHaveBeenCalledOnce()
   })
 
+  it.each([
+    { include: 'all', fields: ['httpMetadata', 'customMetadata'] },
+    { include: 'http', fields: ['httpMetadata'] },
+    { include: 'custom', fields: ['customMetadata'] },
+    { include: 'none', fields: [] },
+  ])(
+    'requests and serializes only the $include metadata selection',
+    async ({ include, fields }) => {
+      const { bucket, call } = fixture()
+      const stored = {
+        ...object,
+        get httpMetadata() {
+          if (!fields.includes('httpMetadata')) throw new Error('unexpected HTTP metadata access')
+          return httpMetadata
+        },
+        get customMetadata() {
+          if (!fields.includes('customMetadata'))
+            throw new Error('unexpected custom metadata access')
+          return customMetadata
+        },
+      }
+      bucket.list.mockResolvedValueOnce({
+        objects: [stored],
+        truncated: false,
+        delimitedPrefixes: [],
+      })
+      const compact = {
+        ...metadata,
+        http_metadata: fields.includes('httpMetadata') ? metadata.http_metadata : undefined,
+        custom_metadata: fields.includes('customMetadata') ? metadata.custom_metadata : undefined,
+      }
+      expect(await call('r2.list', { include })).toEqual(
+        json({ objects: [compact], truncated: false, cursor: null, delimited_prefixes: [] }),
+      )
+      expect(bucket.list).toHaveBeenCalledExactlyOnceWith({ include: fields })
+    },
+  )
+
+  it.each([null, 1, 'unknown', ['httpMetadata']])(
+    'rejects invalid list selections %# before R2',
+    async (include) => {
+      const { bucket, call } = fixture()
+      await expect(call('r2.list', { include })).rejects.toThrow('Invalid R2 list include')
+      expect(bucket.list).not.toHaveBeenCalled()
+    },
+  )
+
   it('requests metadata in listings and preserves prefixes and opaque cursors', async () => {
     const { bucket, call } = fixture()
     const options = { prefix: 'notes/', delimiter: '/', cursor: 'abc+=', limit: 2 }
