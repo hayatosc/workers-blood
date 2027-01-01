@@ -3,7 +3,10 @@ Package {
     src: "src"
     entry: "workerd_test.wb_handle_fetch"
     caps: []
-    deps: [Dep { name: "workers", allow_ffi: true, caps: [] }]
+    deps: [
+        Dep { name: "workers", allow_ffi: true, caps: [] }
+        Dep { name: "integration", caps: [] }
+    ]
     ffi: Ffi {
         symbols: ["wb_*"]
         common: Link { ld_flags: ["--allow-undefined"] }

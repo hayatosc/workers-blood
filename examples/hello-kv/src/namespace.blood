@@ -19,47 +19,6 @@ pub fn download(encoded_key: str) -> workers.host.StreamingResponse needs { work
     workers.host.StreamingResponse { head, body: .Some(entry.value) }
 }
 
-@derive(std.Json, Copy)
-struct InboxMetadata {
-    raw_size: u64
-    has_subject: bool
-}
-
-pub fn send_heartbeat(time_ms: u64, move sender: str, move recipient: str) -> str needs { workers.Env, workers.host.EmailSender } fails { workers.host.EmailSendError } {
-    let message = greeting()
-    workers.host.EmailSender.send("REPORT_EMAIL", workers.host.OutgoingEmail {
-        content: workers.host.EmailContent {
-            sender: workers.host.EmailAddress { email: sender, name: .Some("Worker heartbeat") },
-            subject: "Scheduled heartbeat",
-            body: .Text { text: "$message\nScheduled time (Unix ms): $time_ms" },
-        },
-        to: [workers.host.EmailAddress { email: recipient }],
-    })?
-}
-
-pub fn receive_email(move message: workers.host.IncomingEmail) -> workers.host.EmailDisposition needs { workers.Env, workers.host.Host } {
-    let .Some(recipient) = workers.Env.get("MAIL_RECIPIENT") else { return message.retry() }
-    if workers.host.is_js_blank(recipient) { return message.retry() }
-    if message.envelope.recipient != recipient { return message.reject("Unknown recipient") }
-    if workers.Env.get("MAIL_FORWARD_TO") is .Some(destination) {
-        if message.envelope.can_be_forwarded == .Some(false) || workers.host.is_js_blank(destination) { return message.retry() }
-        return message.forward(destination)
-    }
-    let size = message.envelope.raw_size
-    if size > workers.KV_VALUE_MAX_BYTES { return message.reject("Message exceeds 25 MiB") }
-    let .Ok(key) = (try workers.KvKey.parse("latest.eml")) else { return message.retry() }
-    let .Ok(subject) = (try message.header("subject")) else { return message.retry() }
-    let .Ok(raw) = (try message.raw()) else { return message.retry() }
-    let collected: Option<Vec<u8>> = try raw.collect(size)
-    let .Some(bytes) = collected else { return message.retry() }
-    if bytes.len() != size { return message.retry() }
-    let metadata = InboxMetadata { raw_size: size, has_subject: subject.is_some() }
-    let opts = workers.KvPutOptions { expiration_ttl: .Some(3600u64) }
-    let stored: Option<()> = try workers.host.kv_put_with_metadata("INBOX", key, bytes, metadata, opts)
-    if stored.is_none() { return message.retry() }
-    message.accept()
-}
-
 pub fn handle_with_namespace(req: workers.Request) -> workers.Response needs { workers.Env, workers.Kv, workers.KvNamespace, workers.KvBulk, workers.host.Host } {
     if req.path != "/namespace" && !req.path.starts_with("/namespace/") { return handle(req) }
     namespace_request(req) catch {

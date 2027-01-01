@@ -1,6 +1,6 @@
-namespace r2_objects
+namespace integration
 
-fn req_with(method: workers.Method, path: str, body: str, headers: workers.Headers) -> workers.Request {
+fn object_request(method: workers.Method, path: str, body: str, headers: workers.Headers) -> workers.Request {
     let url = "https://worker.example.com"
     url.push(path)
     workers.Request {
@@ -13,54 +13,31 @@ fn req_with(method: workers.Method, path: str, body: str, headers: workers.Heade
     }
 }
 
-test "R2 upload headers accept one digest and reject all pairs including repeated fields" {
-    let fields = [
-        ("X-MD5", workers.host.R2ChecksumAlgorithm.Md5, 32u64),
-        ("X-Sha1", .Sha1, 40u64), ("X-Sha256", .Sha256, 64u64),
-        ("X-Sha384", .Sha384, 96u64), ("X-Sha512", .Sha512, 128u64),
-    ]
-    let headers = workers.Headers.new()
-    headers.set("x-author", "Ada")
-    assert upload_checksum(headers)?.is_none()
-    for (name, algorithm, width) in fields {
-        let hex = std.text.repeat("F", width)
-        let single = headers.clone()
-        single.append(name, hex)
-        let .Some(checksum) = upload_checksum(single)? else { assert false; return }
-        assert checksum.algorithm == algorithm && checksum.hex == hex
-        for (other, _algorithm, length) in fields {
-            let pair = single.clone()
-            pair.append(std.text.ascii_lower_str(other), std.text.repeat("a", length))
-            assert (try upload_checksum(pair)) is .Err(InvalidChecksum {})
-        }
-    }
-}
-
 test "simple ETag guards distinguish a cached read from a blocked write" {
     provide { workers.R2.Memory } {
         let path = "/objects/report"
-        let saved = handle(req_with(.Put, path, "keep", workers.Headers.new()))
+        let saved = r2_objects.handle(object_request(.Put, path, "keep", workers.Headers.new()))
         let raw = std.text.from_utf8(saved.body)?
         let tag = "\"$raw\""
         assert saved.headers.get("etag") == .Some(tag.clone())
         for test_tag in ["*", raw, tag, "W/$tag", "\t$tag "] {
             let headers = workers.Headers.new()
             headers.set("if-none-match", test_tag)
-            let cached = handle(req_with(.Get, path, "", headers))
+            let cached = r2_objects.handle(object_request(.Get, path, "", headers))
             assert cached.status == 304u16 && cached.body.is_empty()
             assert cached.headers.get("etag") == saved.headers.get("etag")
-            assert handle(req_with(.Put, path, "replace", headers)).status == 412u16
+            assert r2_objects.handle(object_request(.Put, path, "replace", headers)).status == 412u16
         }
         for invalid in ["", "\"\"", "W/*", "\"*\"", "W/weak", "\"茶\"", "\"a\",\"b\"", "a,b", "\"unterminated"] {
             let headers = workers.Headers.new()
             headers.set("if-none-match", invalid)
-            assert handle(req_with(.Put, path, "replace", headers)).status == 400u16
+            assert r2_objects.handle(object_request(.Put, path, "replace", headers)).status == 400u16
         }
         let headers = workers.Headers.new()
         headers.append("If-Match", "*")
         headers.append("If-Match", "stale")
-        assert handle(req_with(.Put, path, "replace", headers)).status == 400u16
-        let current = handle(req_with(.Get, path, "", workers.Headers.new()))
+        assert r2_objects.handle(object_request(.Put, path, "replace", headers)).status == 400u16
+        let current = r2_objects.handle(object_request(.Get, path, "", workers.Headers.new()))
         assert current.body == std.bytes.of_str("keep")
     }
 }
@@ -68,15 +45,15 @@ test "simple ETag guards distinguish a cached read from a blocked write" {
 test "unsupported write preconditions preserve the original R2 object" {
     provide { workers.R2.Memory } {
         let path = "/objects/report"
-        let saved = handle(req_with(.Put, path, "keep", workers.Headers.new()))
+        let saved = r2_objects.handle(object_request(.Put, path, "keep", workers.Headers.new()))
         assert saved.status == 200u16
         for (name, value) in [("If-Match", "stale"), ("If-None-Match", "*"), ("If-Unmodified-Since", "Fri, 01 Jan 2021 00:00:00 GMT")] {
             let headers = workers.Headers.new()
             headers.set(name, value)
-            assert handle(req_with(.Delete, path, "", headers)).status == 400u16
-            assert handle(req_with(.Post, "/multipart/report", "replace", headers)).status == 400u16
+            assert r2_objects.handle(object_request(.Delete, path, "", headers)).status == 400u16
+            assert r2_objects.handle(object_request(.Post, "/multipart/report", "replace", headers)).status == 400u16
         }
-        let current = handle(req_with(.Get, path, "", workers.Headers.new()))
+        let current = r2_objects.handle(object_request(.Get, path, "", workers.Headers.new()))
         assert current.headers.get("etag") == saved.headers.get("etag")
         assert current.body == std.bytes.of_str("keep")
     }
@@ -85,7 +62,7 @@ test "unsupported write preconditions preserve the original R2 object" {
 test "r2_objects CRUD, ETag preconditions, and linear multipart on R2.Memory" {
     provide { workers.R2.Memory } {
         let h = workers.Headers.new()
-        let put1 = handle(req_with(.Put, "/objects/hello.txt", "first", h))
+        let put1 = r2_objects.handle(object_request(.Put, "/objects/hello.txt", "first", h))
         assert put1.status == 200u16
         let etag1 = match put1.headers.get("etag") {
             .Some(e) => e,
@@ -94,30 +71,30 @@ test "r2_objects CRUD, ETag preconditions, and linear multipart on R2.Memory" {
 
         let bad_h = workers.Headers.new()
         bad_h.set("if-match", "wrong-etag")
-        let put_fail = handle(req_with(.Put, "/objects/hello.txt", "nope", bad_h))
+        let put_fail = r2_objects.handle(object_request(.Put, "/objects/hello.txt", "nope", bad_h))
         assert put_fail.status == 412u16
 
         let ok_h = workers.Headers.new()
         ok_h.set("if-match", etag1)
-        let put2 = handle(req_with(.Put, "/objects/hello.txt", "second", ok_h))
+        let put2 = r2_objects.handle(object_request(.Put, "/objects/hello.txt", "second", ok_h))
         assert put2.status == 200u16
 
-        let got = handle(req_with(.Get, "/objects/hello.txt", "", workers.Headers.new()))
+        let got = r2_objects.handle(object_request(.Get, "/objects/hello.txt", "", workers.Headers.new()))
         assert got.status == 200u16
         assert (try std.text.from_utf8(got.body)) == .Ok("second")
 
-        let mp = handle(req_with(.Post, "/multipart/joined.txt", "part1-part2", workers.Headers.new()))
+        let mp = r2_objects.handle(object_request(.Post, "/multipart/joined.txt", "part1-part2", workers.Headers.new()))
         assert mp.status == 200u16
-        let got_mp = handle(req_with(.Get, "/objects/joined.txt", "", workers.Headers.new()))
+        let got_mp = r2_objects.handle(object_request(.Get, "/objects/joined.txt", "", workers.Headers.new()))
         assert got_mp.status == 200u16
         assert (try std.text.from_utf8(got_mp.body)) == .Ok("part1-part2")
 
-        let ab = handle(req_with(.Post, "/multipart-abort/cancel.txt", "", workers.Headers.new()))
+        let ab = r2_objects.handle(object_request(.Post, "/multipart-abort/cancel.txt", "", workers.Headers.new()))
         assert ab.status == 200u16
-        let got_ab = handle(req_with(.Get, "/objects/cancel.txt", "", workers.Headers.new()))
+        let got_ab = r2_objects.handle(object_request(.Get, "/objects/cancel.txt", "", workers.Headers.new()))
         assert got_ab.status == 404u16
 
-        let del = handle(req_with(.Delete, "/objects/hello.txt", "", workers.Headers.new()))
+        let del = r2_objects.handle(object_request(.Delete, "/objects/hello.txt", "", workers.Headers.new()))
         assert del.status == 204u16
     }
 }

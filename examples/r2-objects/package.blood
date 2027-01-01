@@ -3,7 +3,6 @@ Package {
     name: "r2_objects"
     src: "src"
     caps: []
-    test_caps: [.Stdio]
     deps: [
         Dep { name: "workers", allow_ffi: true, caps: [] }
     ]

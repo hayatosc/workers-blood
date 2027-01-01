@@ -1,0 +1,24 @@
+namespace workerd_test
+
+fn scheduled(event: workers.host.ScheduledEvent) needs { workers.host.Host, workers.Env, workers.host.EmailSender } {
+    let .Some(sender) = workers.Env.get("REPORT_FROM") else { return workers.host.fail_event("Missing REPORT_FROM") }
+    let .Some(recipient) = workers.Env.get("REPORT_TO") else { return workers.host.fail_event("Missing REPORT_TO") }
+    event.no_retry() catch { e => return workers.host.fail_event("noRetry failed: $e") }
+    let _ = integration.send_heartbeat(event.scheduled_time_ms, move sender, move recipient) catch {
+        err => return workers.host.fail_event("Heartbeat failed: $err")
+    }
+}
+
+@export("wb_handle_scheduled")
+pub fn wb_handle_scheduled(bytes: [u8]) {
+    provide { workers.host.Host, workers.host.EnvHost, workers.host.EmailSender.Live } {
+        workers.host.dispatch_scheduled(bytes, scheduled)
+    }
+}
+
+@export("wb_handle_email")
+pub fn wb_handle_email(bytes: [u8]) {
+    provide { workers.host.Host, workers.host.EnvHost } {
+        workers.host.dispatch_email(bytes, integration.receive_email)
+    }
+}

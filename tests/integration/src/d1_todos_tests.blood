@@ -1,6 +1,6 @@
-namespace d1_todos
+namespace integration
 
-fn make_req(method: workers.Method, path: str, body: str) -> workers.Request {
+fn todo_request(method: workers.Method, path: str, body: str) -> workers.Request {
     workers.Request {
         method: method.clone(),
         url: "https://example.com$path",
@@ -13,58 +13,58 @@ fn make_req(method: workers.Method, path: str, body: str) -> workers.Request {
 
 test "d1-todos runs identically against pure sql.sqlite.Memory in blood test" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
-        assert handle(make_req(.Get, "/health", "")).status == 200u16
-        assert handle(make_req(.Post, "/init", "")).status == 200u16
+        assert d1_todos.handle(todo_request(.Get, "/health", "")).status == 200u16
+        assert d1_todos.handle(todo_request(.Post, "/init", "")).status == 200u16
 
-        let bad = handle(make_req(.Post, "/todos", r#"{"title":""}"#))
+        let bad = d1_todos.handle(todo_request(.Post, "/todos", r#"{"title":""}"#))
         assert bad.status == 400u16
-        assert handle(make_req(.Post, "/todos", r#"{"title":"   "}"#)).status == 400u16
-        assert handle(make_req(.Delete, "/todos/9007199254740992", "")).status == 400u16
-        assert handle(make_req(.Delete, "/todos/9007199254740991", "")).status == 404u16
+        assert d1_todos.handle(todo_request(.Post, "/todos", r#"{"title":"   "}"#)).status == 400u16
+        assert d1_todos.handle(todo_request(.Delete, "/todos/9007199254740992", "")).status == 400u16
+        assert d1_todos.handle(todo_request(.Delete, "/todos/9007199254740991", "")).status == 404u16
 
-        let created = handle(make_req(.Post, "/todos", r#"{"title":"write blood"}"#))
+        let created = d1_todos.handle(todo_request(.Post, "/todos", r#"{"title":"write blood"}"#))
         assert created.status == 201u16
-        let todo = std.json.decode<Todo>(std.text.from_utf8(created.body)?)?
+        let todo = std.json.decode<d1_todos.Todo>(std.text.from_utf8(created.body)?)?
         assert todo.title == "write blood"
         assert todo.done == 0i64
 
-        let list = handle(make_req(.Get, "/todos", ""))
+        let list = d1_todos.handle(todo_request(.Get, "/todos", ""))
         assert list.status == 200u16
-        let decoded = std.json.decode<TodoList>(std.text.from_utf8(list.body)?)?
+        let decoded = std.json.decode<d1_todos.TodoList>(std.text.from_utf8(list.body)?)?
         assert decoded.todos.len() == 1u64
 
-        let done = handle(make_req(.Post, "/todos/${todo.id}/done", ""))
+        let done = d1_todos.handle(todo_request(.Post, "/todos/${todo.id}/done", ""))
         assert done.status == 200u16
 
-        let miss = handle(make_req(.Post, "/todos/999/done", ""))
+        let miss = d1_todos.handle(todo_request(.Post, "/todos/999/done", ""))
         assert miss.status == 404u16
 
-        let del = handle(make_req(.Delete, "/todos/${todo.id}", ""))
+        let del = d1_todos.handle(todo_request(.Delete, "/todos/${todo.id}", ""))
         assert del.status == 204u16
 
-        let after = std.json.decode<TodoList>(std.text.from_utf8(handle(make_req(.Get, "/todos", "")).body)?)?
+        let after = std.json.decode<d1_todos.TodoList>(std.text.from_utf8(d1_todos.handle(todo_request(.Get, "/todos", "")).body)?)?
         assert after.todos.len() == 0u64
     }
 }
 
 test "batch delete validates all IDs first and preserves positions for absent rows" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
-        init_schema()?
+        d1_todos.init_schema()?
         let _ = sql"INSERT INTO todos(id, title) VALUES(12, 'first'), (13, 'second')".exec()?
         for query in ["", "id=12&id=0", "id=12&id=%ZZ", "id=12&id=9007199254740992"] {
             let req = workers.Request.new(.Delete, "https://example.com/todos/batch?$query")?
-            assert handle(req).status == 400u16
+            assert d1_todos.handle(req).status == 400u16
         }
         let req = workers.Request.new(.Delete, "https://example.com/todos/batch?id=13&id=14&id=%31%32&id=13")?
-        let response = handle(req)
+        let response = d1_todos.handle(req)
         assert response.status == 200u16
-        let rows = std.json.decode_bytes<Vec<Option<Todo>>>(response.body.view_of())?
+        let rows = std.json.decode_bytes<Vec<Option<d1_todos.Todo>>>(response.body.view_of())?
         assert rows.len() == 4u64
-        assert rows[0] == .Some(Todo { id: 13, title: "second", done: 0 })
+        assert rows[0] == .Some(d1_todos.Todo { id: 13, title: "second", done: 0 })
         assert rows[1].is_none()
-        assert rows[2] == .Some(Todo { id: 12, title: "first", done: 0 })
+        assert rows[2] == .Some(d1_todos.Todo { id: 12, title: "first", done: 0 })
         assert rows[3].is_none()
-        assert sql"SELECT id, title, done FROM todos".query_as<Todo>()?.is_empty()
+        assert sql"SELECT id, title, done FROM todos".query_as<d1_todos.Todo>()?.is_empty()
     }
 }
 
@@ -117,20 +117,20 @@ impl verify.Named<TodoAction> for TodoModel {
     fn action_name(_m: TodoModel, a: TodoAction) -> str { std.text.show(a) }
 }
 
-fn expected_todo(s: TodoState, i: u64) -> Option<Todo> {
+fn expected_todo(s: TodoState, i: u64) -> Option<d1_todos.Todo> {
     let .Some(done) = s.done[i] else { return .None }
-    .Some(Todo { id: i.to_i64() + 1, title: if i == 0 { "first" } else { "second" }, done })
+    .Some(d1_todos.Todo { id: i.to_i64() + 1, title: if i == 0 { "first" } else { "second" }, done })
 }
 
-fn expected_todos(s: TodoState) -> Vec<Todo> {
-    let rows: Vec<Todo> = []
+fn expected_todos(s: TodoState) -> Vec<d1_todos.Todo> {
+    let rows: Vec<d1_todos.Todo> = []
     for i in 0u64..2u64 {
         if expected_todo(s, i) is .Some(todo) { rows.push(todo.clone()) }
     }
     rows
 }
 
-fn project_todos(rows: Vec<Todo>) -> TodoState {
+fn project_todos(rows: Vec<d1_todos.Todo>) -> TodoState {
     let s = TodoState { done: [.None, .None] }
     for row in rows {
         if row.id == 1 { s.done[0] = .Some(row.done) }
@@ -150,23 +150,23 @@ enum TodoMutation {
 }
 
 struct TodoObservation {
-    before: Vec<Todo>
+    before: Vec<d1_todos.Todo>
     action: TodoAction
-    after: Vec<Todo>
+    after: Vec<d1_todos.Todo>
     response: workers.Response
 }
 
 struct TodoSut {
     observations: Vec<TodoObservation>
-    rows: Vec<Todo> = []
+    rows: Vec<d1_todos.Todo> = []
     last: Option<workers.Response> = .None
     mutation: TodoMutation = .None
 }
 
-impl verify.Snapshot<Vec<Todo>> for TodoSut {
-    fn save(sut: TodoSut) -> Vec<Todo> { sut.rows.clone() }
+impl verify.Snapshot<Vec<d1_todos.Todo>> for TodoSut {
+    fn save(sut: TodoSut) -> Vec<d1_todos.Todo> { sut.rows.clone() }
 
-    fn restore(mut sut: TodoSut, move rows: Vec<Todo>) {
+    fn restore(mut sut: TodoSut, move rows: Vec<d1_todos.Todo>) {
         sut.rows = move rows
         sut.last = .None
     }
@@ -174,16 +174,16 @@ impl verify.Snapshot<Vec<Todo>> for TodoSut {
 
 fn run_todo_action(a: TodoAction) -> workers.Response needs { sql.Db } fails { workers.FetchError } {
     let req = match a {
-        .List => make_req(.Get, "/todos", ""),
-        .Finish(i) => make_req(.Post, "/todos/${1u64 + i}/done", ""),
-        .Delete(i) => make_req(.Delete, "/todos/${1u64 + i}", ""),
+        .List => todo_request(.Get, "/todos", ""),
+        .Finish(i) => todo_request(.Post, "/todos/${1u64 + i}/done", ""),
+        .Delete(i) => todo_request(.Delete, "/todos/${1u64 + i}", ""),
         .DeleteBoth(i) => workers.Request.new(.Delete, "https://example.com/todos/batch?id=${1u64 + i}&id=${2u64 - i}&id=${1u64 + i}")?,
         .InvalidBatch(i) => workers.Request.new(.Delete, "https://example.com/todos/batch?id=${1u64 + i}&id=0")?,
     }
-    handle(req)
+    d1_todos.handle(req)
 }
 
-impl verify.Sut<Vec<Todo>, TodoAction> for TodoSut {
+impl verify.Sut<Vec<d1_todos.Todo>, TodoAction> for TodoSut {
     fn reset(mut sut: TodoSut) {
         sut.rows = expected_todos(TodoState {})
         sut.last = .None
@@ -209,21 +209,21 @@ impl verify.Sut<Vec<Todo>, TodoAction> for TodoSut {
         fail verify.Refused {}
     }
 
-    fn observe(sut: TodoSut) -> Vec<Todo> { sut.rows.clone() }
+    fn observe(sut: TodoSut) -> Vec<d1_todos.Todo> { sut.rows.clone() }
 }
 
 fn todo_reply_matches(s: TodoState, a: TodoAction, sut: TodoSut) -> bool {
     let .Some(response) = sut.last else { return false }
     match a {
         .List => {
-            let .Ok(list) = (try std.json.decode_bytes<TodoList>(response.body.view_of())) else { return false }
+            let .Ok(list) = (try std.json.decode_bytes<d1_todos.TodoList>(response.body.view_of())) else { return false }
             response.status == 200u16 && list.todos == expected_todos(s)
         }
         .Finish(i) => response.status == if s.done[i].is_some() { 200u16 } else { 404u16 },
         .Delete(i) => response.status == if s.done[i].is_some() { 204u16 } else { 404u16 },
         .InvalidBatch(_) => response.status == 400u16,
         .DeleteBoth(i) => {
-            let .Ok(rows) = (try std.json.decode_bytes<Vec<Option<Todo>>>(response.body.view_of())) else { return false }
+            let .Ok(rows) = (try std.json.decode_bytes<Vec<Option<d1_todos.Todo>>>(response.body.view_of())) else { return false }
             response.status == 200u16 && rows.len() == 3u64 &&
                 rows[0] == expected_todo(s, i) && rows[1] == expected_todo(s, 1u64 - i) && rows[2].is_none()
         }
@@ -244,12 +244,12 @@ test "todo responses and SQLite state refine the two-record model" {
         model.actions(state, mut actions)
         for action in actions {
             provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
-                init_schema()?
+                d1_todos.init_schema()?
                 for row in before {
                     let _ = sql"INSERT INTO todos(id,title,done) VALUES(${row.id},${row.title},${row.done})".exec()?
                 }
                 let response = run_todo_action(action)?
-                let after = sql"SELECT id,title,done FROM todos ORDER BY id".query_as<Todo>()?
+                let after = sql"SELECT id,title,done FROM todos ORDER BY id".query_as<d1_todos.Todo>()?
                 observations.push(TodoObservation { before: before.clone(), action, after, response })
             }
         }

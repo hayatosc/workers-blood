@@ -8,8 +8,6 @@ export default defineConfig({
     env: {
       GREETING: bindings.text('Hello from Blood on Cloudflare Workers!'),
       KV: bindings.kv(),
-      MAIL_RECIPIENT: bindings.text('inbox@example.com'),
-      INBOX: bindings.kv(),
     },
   },
 })

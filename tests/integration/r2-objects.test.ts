@@ -542,6 +542,27 @@ describe('r2-objects Worker on local R2', () => {
     },
   )
 
+  it('rejects pairs of upload digests including repeated headers', async () => {
+    const fields: [string, number][] = [
+      ['md5', 32],
+      ['sha1', 40],
+      ['sha256', 64],
+      ['sha384', 96],
+      ['sha512', 128],
+    ]
+    await Promise.all(
+      fields.flatMap(([first, width]) =>
+        fields.map(async ([second, length]) => {
+          const headers = new Headers()
+          headers.append('X-' + first, 'F'.repeat(width))
+          headers.append('x-' + second, 'a'.repeat(length))
+          const response = await call('/bucket/copy?from=missing', { method: 'PUT', headers })
+          expect(response.status).toBe(400)
+        }),
+      ),
+    )
+  })
+
   it.each<Record<string, string>>([
     { 'x-sha256': 'f'.repeat(63) },
     { 'x-sha256': 'g'.repeat(64) },

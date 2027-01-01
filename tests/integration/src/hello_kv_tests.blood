@@ -1,0 +1,75 @@
+namespace integration
+
+fn kv_request(method: workers.Method, path: str, query: str, body: str) -> workers.Request {
+    workers.Request {
+        method: method.clone(),
+        url: "https://example.com$path$query",
+        path: path.clone(),
+        query: query.clone(),
+        headers: workers.Headers.new(),
+        body: std.bytes.of_str(body),
+    }
+}
+
+test "hello-kv handles routes, env greeting, KV CRUD, and TTL expiry without JS" {
+    let entries: Map<str, str> = Map.new<str, str>()
+    entries.insert("GREETING", "Hello from pure Blood test!")
+
+    provide { std.sys.Clock.Test, workers.Env.Memory(entries), workers.Kv.Memory } {
+        let root = hello_kv.handle(kv_request(.Get, "/", "", ""))
+        assert root.status == 200u16
+        let welcome = std.json.decode<hello_kv.WelcomeResponse>(std.text.from_utf8(root.body)?)?
+        assert welcome.message == "Hello from pure Blood test!"
+        assert welcome.runtime == "blood-wasm32"
+
+        let health = hello_kv.handle(kv_request(.Get, "/health", "", ""))
+        assert health.status == 200u16
+        assert std.text.from_utf8(health.body)? == "ok"
+
+        let miss = hello_kv.handle(kv_request(.Get, "/kv/foo", "", ""))
+        assert miss.status == 404u16
+
+        let bad_ttl = hello_kv.handle(kv_request(.Put, "/kv/foo", "?ttl=10", "bar"))
+        assert bad_ttl.status == 400u16
+
+        let put = hello_kv.handle(kv_request(.Put, "/kv/foo", "?ttl=60", "bar"))
+        assert put.status == 201u16
+
+        let hit = hello_kv.handle(kv_request(.Get, "/kv/foo", "", ""))
+        assert hit.status == 200u16
+        assert std.text.from_utf8(hit.body)? == "bar"
+
+        let _ = hello_kv.handle(kv_request(.Put, "/kv/user:1", "", "alice"))
+        let list = hello_kv.handle(kv_request(.Get, "/kv", "?prefix=user:", ""))
+        assert list.status == 200u16
+        let decoded_list = std.json.decode<hello_kv.KeyListResponse>(std.text.from_utf8(list.body)?)?
+        assert decoded_list.keys == ["user:1"]
+
+        std.sys.Clock.Test.advance(std.time.seconds(60))
+        let expired = hello_kv.handle(kv_request(.Get, "/kv/foo", "", ""))
+        assert expired.status == 404u16
+
+        let del = hello_kv.handle(kv_request(.Delete, "/kv/user:1", "", ""))
+        assert del.status == 204u16
+        let gone = hello_kv.handle(kv_request(.Get, "/kv/user:1", "", ""))
+        assert gone.status == 404u16
+    }
+}
+
+test "health accepts only GET across generated wire requests" (seed: u64) {
+    verify.property(seed: seed ^ 702u64, trials: 128) { mut tape =>
+        let .Ok(req) = (try workers.testing.request(mut tape, "https://example.com/health")) else { return false }
+        provide { std.sys.Clock.Test, workers.Env.Memory(Map.new<str, str>()), workers.Kv.Memory } {
+            let .Ok(resp) = (try workers.testing.dispatch(req, hello_kv.handle)) else { return false }
+            if req.method == .Get { resp.status == 200 && resp.body == std.bytes.of_str("ok") } else { resp.status == 405 }
+        }
+    }
+}
+
+test "hello-kv rejects invalid KV keys and wrong methods" {
+    provide { std.sys.Clock.Test, workers.Env.Memory(Map.new<str, str>()), workers.Kv.Memory } {
+        assert hello_kv.handle(kv_request(.Put, "/kv/..", "", "x")).status == 400u16
+        assert hello_kv.handle(kv_request(.Post, "/health", "", "")).status == 405u16
+        assert hello_kv.handle(kv_request(.Get, "/missing", "", "")).status == 404u16
+    }
+}
