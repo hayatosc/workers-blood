@@ -39,6 +39,7 @@ pub struct SearchMessage {
 }
 
 pub struct AiSearchOptions {
+    pub instance_ids: Option<Vec<str>> = .None
     pub retrieval_type: Option<SearchMode> = .None
     pub fusion_method: Option<SearchFusion> = .None
     pub keyword_match_mode: Option<KeywordMatch> = .None
@@ -74,6 +75,8 @@ struct SearchRetrieval {
 
 @derive(std.Json)
 struct SearchSettings {
+    @std.Json(omit_empty)
+    instance_ids: Option<Vec<str>>
     retrieval: SearchRetrieval
 }
 
@@ -114,6 +117,8 @@ pub struct SearchScores {
 @derive(std.Json)
 pub struct SearchChunk<T> {
     pub id: str
+    @std.Json(omit_empty)
+    pub instance_id: Option<str> = .None
     @std.Json(rename: "type")
     pub kind: str
     pub score: f64
@@ -124,15 +129,27 @@ pub struct SearchChunk<T> {
     pub scoring_details: Option<SearchScores> = .None
 }
 
+@derive(std.Json, Eq, Show)
+pub struct SearchInstanceError {
+    pub instance_id: str
+    pub message: str
+}
+
 @derive(std.Json)
 pub struct SearchResult<T> {
     pub search_query: str
     pub chunks: Vec<SearchChunk<T>>
+    @std.Json(omit_empty)
+    pub errors: Option<Vec<SearchInstanceError>> = .None
 }
 
 fn search_settings(move options: AiSearchOptions) -> SearchSettings fails { CallError } {
     if options.filters is .Some(filter) && !filter.is_object() { fail .Failed }
-    SearchSettings { retrieval: SearchRetrieval {
+    if options.instance_ids is .Some(ids) {
+        if ids.is_empty() || ids.len() > 10u64 { fail .Failed }
+        for id in ids { if is_js_blank(id) { fail .Failed } }
+    }
+    SearchSettings { instance_ids: move options.instance_ids, retrieval: SearchRetrieval {
         retrieval_type: options.retrieval_type, fusion_method: options.fusion_method,
         keyword_match_mode: options.keyword_match_mode,
         max_num_results: match options.max_num_results { .Some(n) => .Some(n), .None => .None },
@@ -143,8 +160,23 @@ fn search_settings(move options: AiSearchOptions) -> SearchSettings fails { Call
     } }
 }
 
-fn validate_search_chunks<T>(chunks: [SearchChunk<T>]) fails { CallError } {
+fn search_args(index: AiSearch, settings: SearchSettings) -> str fails { CallError } {
+    if index.instance.is_some() && settings.instance_ids.is_some() { fail .Failed }
+    std.json.encode(index)
+}
+
+@budget(max_heap_allocs: 0)
+fn validate_search_chunks<T>(chunks: [SearchChunk<T>], ids: Option<Vec<str>> = .None, errors: Option<Vec<SearchInstanceError>> = .None) fails { CallError } {
+    if ids is .Some(names) && errors is .Some(failures) {
+        for error in failures {
+            if !names.contains(error.instance_id) { fail .BadWire }
+        }
+    }
     for chunk in chunks {
+        if ids is .Some(names) {
+            let .Some(id) = chunk.instance_id else { fail .BadWire }
+            if !names.contains(id) { fail .BadWire }
+        }
         if SearchThreshold.check(chunk.score).is_none() { fail .BadWire }
         if chunk.scoring_details is .Some(details) {
             if details.vector_score is .Some(n) && SearchThreshold.check(n).is_none() { fail .BadWire }
@@ -154,8 +186,9 @@ fn validate_search_chunks<T>(chunks: [SearchChunk<T>]) fails { CallError } {
 }
 
 fn run_search<T: std.Json>(index: AiSearch, request: SearchRequest) -> SearchResult<T> needs { Host } fails { CallError } {
-    let result = call_json<SearchResult<T>>("ai.search", std.json.encode(index), encode_host_json(request))?
-    validate_search_chunks<T>(result.chunks.view_of())?
+    let args = search_args(index, request.ai_search_options)?
+    let result = call_json<SearchResult<T>>("ai.search", args, encode_host_json(request))?
+    validate_search_chunks<T>(result.chunks.view_of(), request.ai_search_options.instance_ids, result.errors)?
     result
 }
 
@@ -213,25 +246,28 @@ pub struct SearchCompletion<T> {
     @std.Json(omit_empty)
     pub usage: Option<SearchUsage> = .None
     pub chunks: Vec<SearchChunk<T>>
+    @std.Json(omit_empty)
+    pub errors: Option<Vec<SearchInstanceError>> = .None
 }
 
-fn search_chat_body(move messages: Vec<SearchMessage>, move options: AiSearchOptions, move model: Option<str>) -> Vec<u8> fails { CallError } {
-    let request = SearchChatRequest {
+fn search_chat_request(move messages: Vec<SearchMessage>, move options: AiSearchOptions, move model: Option<str>) -> SearchChatRequest fails { CallError } {
+    SearchChatRequest {
         messages: move messages, model: move model, ai_search_options: search_settings(move options)?,
     }
-    encode_host_json(request)
 }
 
 pub fn AiSearch.chat_completions<T: std.Json>(index: AiSearch, move messages: Vec<SearchMessage>, move options: AiSearchOptions = AiSearchOptions {}, move model: Option<str> = .None) -> SearchCompletion<T> needs { Host } fails { CallError } {
-    let body = search_chat_body(move messages, move options, move model)?
-    let result = call_json<SearchCompletion<T>>("ai.searchChat", std.json.encode(index), body)?
-    validate_search_chunks<T>(result.chunks.view_of())?
+    let request = search_chat_request(move messages, move options, move model)?
+    let args = search_args(index, request.ai_search_options)?
+    let result = call_json<SearchCompletion<T>>("ai.searchChat", args, encode_host_json(request))?
+    validate_search_chunks<T>(result.chunks.view_of(), request.ai_search_options.instance_ids, result.errors)?
     result
 }
 
 pub fn AiSearch.chat_stream(index: AiSearch, move messages: Vec<SearchMessage>, move options: AiSearchOptions = AiSearchOptions {}, move model: Option<str> = .None) -> BodyStream needs { Host } fails { CallError } {
-    let body = search_chat_body(move messages, move options, move model)?
-    call_json<BodyStream>("ai.searchStream", std.json.encode(index), body)?
+    let request = search_chat_request(move messages, move options, move model)?
+    let args = search_args(index, request.ai_search_options)?
+    call_json<BodyStream>("ai.searchStream", args, encode_host_json(request))?
 }
 
 pub type AiPage = u32 where self >= 1u32

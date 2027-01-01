@@ -1298,7 +1298,7 @@ function retrievalField([key, value]) {
       return false;
   }
 }
-function searchInput(body, chat) {
+function searchInput(body, chat, named) {
   const input = decodePlainJson(body);
   if (!isRecord(input) || Array.isArray(input))
     throw new TypeError("Invalid AI Search input");
@@ -1311,7 +1311,9 @@ function searchInput(body, chat) {
   if (options !== undefined) {
     if (!isRecord(options) || Array.isArray(options))
       throw new TypeError("Invalid AI Search options");
-    const { retrieval } = options;
+    const { retrieval, instance_ids: ids } = options;
+    if (ids !== undefined && (named || !Array.isArray(ids) || !ids.length || ids.length > 10 || ids.some((id) => typeof id !== "string" || !id.trim())))
+      throw new TypeError("Invalid AI Search instances");
     if (retrieval !== undefined && (!isRecord(retrieval) || Array.isArray(retrieval) || !Object.entries(retrieval).every(retrievalField)))
       throw new TypeError("Invalid AI Search retrieval");
   }
@@ -1321,7 +1323,7 @@ function hasChat(value) {
   return isRecord(value) && typeof value.chatCompletions === "function";
 }
 async function runSearch(op, args, body, ctx) {
-  const input = searchInput(body, op !== "ai.search");
+  const input = searchInput(body, op !== "ai.search", args.instance !== undefined);
   const index = searchInstance(ctx, args);
   if (op === "ai.search") {
     if (!hasSearch(index))

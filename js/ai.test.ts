@@ -93,6 +93,34 @@ describe('AI Search', () => {
     expect(get).not.toHaveBeenCalled()
   })
 
+  it('routes multi-instance chat directly to the namespace', async () => {
+    const input = { messages, ai_search_options: { instance_ids: ['docs', 'news'] } }
+    const get = vi.fn<(name: string) => unknown>()
+    const chatCompletions = vi
+      .fn<(input: unknown) => Promise<unknown>>()
+      .mockResolvedValue(new ReadableStream())
+    const ctx = new Invocation({ SEARCH: { get, chatCompletions } })
+    await expect(runAiCall('ai.searchStream', named, json(input), ctx)).rejects.toThrow(TypeError)
+    expect(await runAiCall('ai.searchStream', args, json(input), ctx)).toEqual(json({ id: 1 }))
+    expect(chatCompletions).toHaveBeenCalledExactlyOnceWith({ ...input, stream: true })
+    expect(get).not.toHaveBeenCalled()
+    await ctx.streams.run('stream.cancel', 1)
+  })
+
+  it.each([
+    { instance_ids: null },
+    { instance_ids: [] },
+    { instance_ids: ['docs', ' '] },
+    { instance_ids: ['docs', 2] },
+    { instance_ids: Array.from({ length: 11 }, (_, i) => String(i)) },
+  ])('rejects an invalid namespace selection %j before searching', async (ai_search_options) => {
+    const search = vi.fn<(input: unknown) => Promise<unknown>>()
+    const ctx = new Invocation({ SEARCH: { search } })
+    const input = json({ ...query, ai_search_options })
+    await expect(runAiCall('ai.search', args, input, ctx)).rejects.toThrow(TypeError)
+    expect(search).not.toHaveBeenCalled()
+  })
+
   it('leaves streamed chat unread until consumed and propagates cancellation', async () => {
     const cancel = vi.fn<() => void>()
     const data = new TextEncoder().encode('event: chunks\ndata: []\n\n')

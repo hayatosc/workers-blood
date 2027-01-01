@@ -1,5 +1,42 @@
 namespace workers.host
 
+test "AI Search namespace selection accepts one through ten nonempty IDs and excludes named instances" {
+    let named = AiSearch { binding: "SEARCH", instance: .Some("docs") }
+    let namespace_binding = AiSearch { binding: "SEARCH" }
+    let ids: Vec<str> = []
+    for n in 0u64..13u64 {
+        let options = AiSearchOptions { instance_ids: .Some(ids.clone()) }
+        if n == 0u64 || n > 10u64 {
+            assert (try search_settings(move options)) is .Err(.Failed)
+        } else {
+            let settings = search_settings(move options)?
+            assert (try search_args(named, settings)) is .Err(.Failed)
+            assert search_args(namespace_binding, settings)? == r#"{"binding":"SEARCH"}"#
+            let wire = std.json.decode<SearchSettings>(std.json.encode(settings))?
+            assert wire.instance_ids == .Some(ids.clone())
+        }
+        ids.push("index-$n")
+    }
+    let blank = AiSearchOptions { instance_ids: .Some(["docs", "　"]) }
+    assert (try search_settings(move blank)) is .Err(.Failed)
+}
+
+test "AI Search accepts only requested sources for both matches and partial failures" (seed: u64) {
+    verify.property(seed: seed ^ 790u64, trials: 128) { mut t =>
+        let count = 1u64 + t.pick(10)
+        let names: Vec<str> = []
+        for i in 0u64..count { names.push("instance-$i") }
+        let hit = t.pick(12)
+        let error = t.pick(12)
+        let chunks: Vec<SearchChunk<str>> = [
+            .{ id: "id", kind: "text", score: 0.25, item: .{ key: "page" }, instance_id: .Some("instance-$hit") },
+        ]
+        let issues: Vec<SearchInstanceError> = [.{ instance_id: "instance-$error", message: "unavailable" }]
+        let outcome = try validate_search_chunks<str>(chunks.view_of(), .Some(move names), .Some(move issues))
+        if hit < count && error < count { outcome.is_ok() } else { outcome is .Err(.BadWire) }
+    }
+}
+
 fn draw_search_messages(mut t: std.Tape) -> Vec<SearchMessage> {
     let messages = t.vec<SearchMessage>(12) { mut tape =>
         let role: SearchRole = match tape.pick(5) {
@@ -12,7 +49,8 @@ fn draw_search_messages(mut t: std.Tape) -> Vec<SearchMessage> {
 }
 
 fn roundtrip_chat(messages: Vec<SearchMessage>, flatten: bool) -> Option<Vec<SearchMessage>> {
-    let .Ok(body) = (try search_chat_body(messages.clone(), AiSearchOptions {}, .Some("model"))) else { return .None }
+    let .Ok(original) = (try search_chat_request(messages.clone(), AiSearchOptions {}, .Some("model"))) else { return .None }
+    let body = encode_host_json(original)
     let .Ok(request) = (try decode_host_json<SearchChatRequest>(body.view_of())) else { return .None }
     if request.model != .Some("model") { return .None }
     let history = move request.messages

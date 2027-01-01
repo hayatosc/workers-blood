@@ -66,6 +66,41 @@ describe('AI Search on workerd with a local binding', () => {
     })
   })
 
+  it('keeps partial failures separate from ranked hits when searching multiple instances', async () => {
+    const chunks = [{ ...chunk, instance_id: 'docs' }]
+    const errors = [{ instance_id: 'archive', message: 'Unavailable' }]
+    const page = { chunks, errors, search_query: '茶' }
+    const search = vi
+      .fn<(input: unknown) => Promise<unknown>>()
+      .mockResolvedValueOnce(page)
+      .mockResolvedValueOnce({ ...page, chunks: [chunk] })
+      .mockResolvedValueOnce({
+        ...page,
+        errors: [{ instance_id: 'other', message: 'Invalid source' }],
+      })
+    const chat = { chunks, errors, choices: [{ message: { role: 'assistant', content: null } }] }
+    const chatCompletions = vi
+      .fn<(input: unknown) => Promise<unknown>>()
+      .mockResolvedValueOnce(chat)
+    const get = vi.fn<(name: string) => unknown>()
+    const invoke = (path: string) =>
+      worker.fetch(new Request('https://app/ai/' + path + '?multi=1'), {
+        TEST_SEARCH: { search, chatCompletions, get },
+      })
+    expect(await (await invoke('search')).json()).toEqual(page)
+    expect(search).toHaveBeenCalledExactlyOnceWith({
+      query: '雪と茶',
+      ai_search_options: { instance_ids: ['docs', 'archive'], retrieval: {} },
+    })
+    expect(await (await invoke('chat')).json()).toEqual(chat)
+    expect(chatCompletions.mock.calls[0]?.[0]).toMatchObject({
+      ai_search_options: { instance_ids: ['docs', 'archive'], retrieval: { max_num_results: 2 } },
+    })
+    expect(await (await invoke('search')).text()).toContain('BadWire')
+    expect(await (await invoke('search')).text()).toContain('BadWire')
+    expect(get).not.toHaveBeenCalled()
+  })
+
   it('returns chat choices, usage and typed sources together', async () => {
     const chat = {
       id: '123',

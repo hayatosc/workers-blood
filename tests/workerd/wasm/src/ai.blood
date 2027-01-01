@@ -8,8 +8,12 @@ struct SearchMetadata {
 
 fn search_docs(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError } {
     let index = workers.host.AiSearch { binding: "TEST_SEARCH", instance: req.query_param("instance") }
+    let scope = workers.host.AiSearchOptions {}
+    if req.query_param("multi").is_some() {
+        scope.instance_ids = .Some(["docs", "archive"])
+    }
     if index.instance.is_none() && req.path == "/ai/search" {
-        let result = index.search<SearchMetadata>("雪と茶")?
+        let result = index.search<SearchMetadata>("雪と茶", move scope)?
         return .{ head: workers.Response.json(workers.status_ok(), result), body: .None }
     }
     let messages: Vec<workers.host.SearchMessage> = [
@@ -18,12 +22,12 @@ fn search_docs(req: workers.Request) -> workers.host.StreamingResponse needs { w
     ]
     if req.path == "/ai/chat" {
         if req.query_param("stream").is_some() {
-            let body = index.chat_stream(move messages)?
+            let body = index.chat_stream(move messages, move scope)?
             let head = workers.Response.bytes(workers.status_ok(), "text/event-stream", [])
             return .{ head, body: .Some(body) }
         }
-        let options = workers.host.AiSearchOptions { max_num_results: .Some(2u8) }
-        let chat = index.chat_completions<SearchMetadata>(move messages, move options, .Some("test/chat"))?
+        scope.max_num_results = .Some(2u8)
+        let chat = index.chat_completions<SearchMetadata>(move messages, move scope, .Some("test/chat"))?
         return .{ head: workers.Response.json(workers.status_ok(), chat), body: .None }
     }
     let filters = std.json.decode<std.json.Value>(r#"{"category":"guide"}"#) catch { _ => fail .Failed }

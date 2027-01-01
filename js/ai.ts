@@ -76,7 +76,7 @@ function retrievalField([key, value]: [string, unknown]) {
   }
 }
 
-function searchInput(body: Uint8Array, chat: boolean) {
+function searchInput(body: Uint8Array, chat: boolean, named: boolean) {
   const input = decodePlainJson(body)
   if (!isRecord(input) || Array.isArray(input)) throw new TypeError('Invalid AI Search input')
   const { query, messages, model, ai_search_options: options } = input
@@ -93,7 +93,16 @@ function searchInput(body: Uint8Array, chat: boolean) {
   if (options !== undefined) {
     if (!isRecord(options) || Array.isArray(options))
       throw new TypeError('Invalid AI Search options')
-    const { retrieval } = options
+    const { retrieval, instance_ids: ids } = options
+    if (
+      ids !== undefined &&
+      (named ||
+        !Array.isArray(ids) ||
+        !ids.length ||
+        ids.length > 10 ||
+        ids.some((id) => typeof id !== 'string' || !id.trim()))
+    )
+      throw new TypeError('Invalid AI Search instances')
     if (
       retrieval !== undefined &&
       (!isRecord(retrieval) ||
@@ -117,7 +126,7 @@ async function runSearch(
   body: Uint8Array,
   ctx: Invocation,
 ) {
-  const input = searchInput(body, op !== 'ai.search')
+  const input = searchInput(body, op !== 'ai.search', args.instance !== undefined)
   const index = searchInstance(ctx, args)
   if (op === 'ai.search') {
     if (!hasSearch(index)) throw new TypeError('Invalid AI Search instance')
