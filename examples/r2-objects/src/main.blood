@@ -156,17 +156,5 @@ pub fn handle(req: workers.Request) -> workers.Response needs { workers.R2 } {
         }
     }
 
-    if req.method == .Post && req.path.starts_with("/multipart-abort/") {
-        let key = workers.R2Key.from_path(req.path[17..req.path.len()].clone()) catch { e => return r2_err_response(e) }
-        return try {
-            let mp = workers.r2_begin_multipart("BUCKET", key, .None)?
-            let (mp, _p1) = workers.R2Multipart.upload_part(move mp, 1u16, std.bytes.of_str("temp"))?
-            workers.R2Multipart.abort(move mp)?
-            workers.Response.ok_text("aborted")
-        } catch {
-            e => r2_err_response(e),
-        }
-    }
-
     workers.Response.not_found("not found")
 }

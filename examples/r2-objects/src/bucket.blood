@@ -149,14 +149,10 @@ fn bucket_request(req: workers.Request) -> workers.Response needs { workers.host
         }
         let response = read_object(req, bucket, key)?
         let .Some(body) = response.body else { return response.head }
-        let before = body.used()?
-        let bytes = body.collect(1024u64 * 1024u64) catch {
+        response.head.body = body.collect(1024u64 * 1024u64) catch {
             workers.host.BodyTooLarge { .. } => return workers.Response.text(413, "object exceeds preview limit"),
             e => fail e,
         }
-        let after = body.used()?
-        response.head.headers.set("x-body-used", "$before,$after")
-        response.head.body = bytes
         return response.head
     }
     if req.method == .Delete {

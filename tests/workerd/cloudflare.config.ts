@@ -10,6 +10,7 @@ export default defineConfig({
       TodoObject: exports.durableObject({ storage: 'sqlite' }),
     },
     env: {
+      BUCKET: bindings.r2(),
       DB: bindings.d1(),
       KV: bindings.kv(),
       MAIL_RECIPIENT: bindings.text('inbox@example.com'),
