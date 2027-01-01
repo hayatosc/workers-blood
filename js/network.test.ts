@@ -1,10 +1,12 @@
 import { execFileSync, spawn } from 'node:child_process'
+import { createSocket } from 'node:dgram'
 import { once } from 'node:events'
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer as httpServer } from 'node:http'
 import { createServer, type Server, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createInterface } from 'node:readline'
 import { createSecureContext, createServer as tlsServer, TLSSocket } from 'node:tls'
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest'
 import { bridgeBloodPath, extractEmbeddedJs, repoRoot } from '../scripts/gen-bridge.ts'
@@ -14,6 +16,7 @@ const received: string[] = []
 let databaseConnections = 0
 let databaseClosed = 0
 let base: string
+let udpPort: number
 let stop: (() => Promise<void>) | undefined
 
 async function listen(server: Server): Promise<string> {
@@ -111,7 +114,7 @@ beforeAll(async () => {
     `using Workerd = import "/workerd/workerd.capnp";
 const config :Workerd.Config = (
   services = [
-    (name = "app", worker = (compatibilityDate = "2026-09-23",
+    (name = "app", worker = (compatibilityDate = "2026-09-23", compatibilityFlags = ["udp_ingress"],
       modules = [(name = "entry.mjs", esModule = embed "entry.mjs"), (name = "app.wasm", wasm = embed "app.wasm")],
       bindings = [(name = "ECHO_ADDRESS", text = "${plain}"), (name = "TLS_ADDRESS", text = "${tls}"),
         (name = "STARTTLS_ADDRESS", text = "${upgrade}"), (name = "REDIRECT_URL", text = "http://${redirect}/start"),
@@ -122,7 +125,10 @@ const config :Workerd.Config = (
     (name = "database", external = (address = "${database}", tcp = ())),
     (name = "internet", network = (allow = ["local"], tlsOptions = (trustedCertificates = [embed "cert.pem"])))
   ],
-  sockets = [(name = "http", address = "127.0.0.1:0", http = (), service = "app")]);`,
+  sockets = [
+    (name = "http", address = "127.0.0.1:0", http = (), service = "app"),
+    (name = "udp", address = "127.0.0.1:0", udp = (idleTimeoutMs = 500), service = "app")
+  ]);`,
   )
   const child = spawn(
     join(repoRoot, 'node_modules/.bin/workerd'),
@@ -135,11 +141,21 @@ const config :Workerd.Config = (
     await exit
     rmSync(dir, { recursive: true, force: true })
   }
-  const event: unknown[] = await Promise.race([once(child.stdout, 'data'), exit])
-  const line = event[0]
-  const port = Buffer.isBuffer(line) && /"port":(\d+)/.exec(line.toString())?.[1]
-  if (!port) throw new Error('workerd did not start')
-  base = `http://127.0.0.1:${port}`
+  for await (const line of createInterface({ input: child.stdout })) {
+    const event: unknown = JSON.parse(line)
+    if (
+      !event ||
+      typeof event !== 'object' ||
+      !('socket' in event) ||
+      !('port' in event) ||
+      typeof event.port !== 'number'
+    )
+      continue
+    if (event.socket === 'http') base = `http://127.0.0.1:${event.port}`
+    if (event.socket === 'udp') udpPort = event.port
+    if (base && udpPort) return
+  }
+  throw new Error('workerd did not start its listeners')
 }, 15000)
 
 afterAll(async () => {
@@ -148,6 +164,20 @@ afterAll(async () => {
 })
 
 describe('generated bridge on local workerd', () => {
+  it('echoes binary and empty datagrams through a local UDP listener', async () => {
+    const client = createSocket('udp4')
+    const packets = [Uint8Array.of(0, 255, 1), new Uint8Array(), Uint8Array.of(2, 0)]
+    const replies: Uint8Array[] = []
+    client.on('message', (packet) => replies.push(new Uint8Array(packet)))
+    try {
+      for (const packet of packets) client.send(packet, udpPort, '127.0.0.1')
+      await expect.poll(() => replies).toHaveLength(packets.length)
+      expect(replies).toEqual(packets)
+    } finally {
+      client.close()
+    }
+  })
+
   it('opens and closes one local Hyperdrive socket per readiness check', async () => {
     const url = `${base}/hyperdrive`
     expect((await fetch(url, { method: 'POST' })).status).toBe(405)
