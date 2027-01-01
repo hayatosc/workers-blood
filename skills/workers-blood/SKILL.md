@@ -13,7 +13,7 @@ Use the upstream `blood` skill for language syntax, compiler diagnostics and sta
 | --- | --- | --- |
 | `workers` | HTTP, bindings, events, streams and native memory tests | `caps: []`; `wb_*` FFI; no external runtime dependency |
 | `workers.d1` | Blood `sql.Db` on D1 or SQLite-backed Durable Objects | adds `.Clock`; requires `--allow-ffi` |
-| `workers.http` | Blood `http.App` and `@derive(http.Api)` | adds `.Clock`, `.Fs`, `.Net`, `.Process`, `.Random` and `.Scheduler`; requires `--allow-ffi` |
+| `workers.http` | Blood `http.App`, `http.Call`, `@derive(http.Api)`, SSE and HTTP/2 | adds `.Clock`, `.Fs`, `.Net`, `.Process`, `.Random` and `.Scheduler`; requires `--allow-ffi` |
 
 Keep the SDK, optional adapters and embedded bridge on the same revision. If installation rejects missing transitive capabilities, use the grants printed by `blood pkg add --dry-run` rather than copying grants from documentation.
 
@@ -48,10 +48,10 @@ Do not duplicate API behavior in this skill. Read the closest runnable surface f
 
 | Area | Start with |
 | --- | --- |
-| Minimal Worker, KV and scheduled events | `examples/hello-kv` |
-| HTTP API, streaming, sockets, WebSockets and service RPC | `examples/http-api` |
-| D1 and SQLite-backed Durable Objects | `examples/d1-todos` |
-| Queues and Durable Object RPC | `examples/queue-fetch` |
+| Minimal Worker and KV | `examples/hello-kv` |
+| Typed HTTP API | `examples/http-api` |
+| D1 batches and sessions | `examples/d1-todos` |
+| Queues and outbound fetch | `examples/queue-fetch` |
 | R2 objects, multipart and conditional operations | `examples/r2-objects` |
-| Bridge edge cases | `tests/workerd` |
-| Portable native tests | `tests/integration` |
+| Bindings, events, sockets, RPC and host failures | `tests/workerd` |
+| Example regression tests | `tests/integration` |
