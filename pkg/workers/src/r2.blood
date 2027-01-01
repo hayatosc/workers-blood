@@ -69,6 +69,10 @@ pub struct R2Head {
     pub content_type: Option<str>
 }
 
+pub fn R2Head.http_etag(head: R2Head) -> str {
+    "\"${head.etag}\""
+}
+
 @derive(Eq, Show)
 pub struct R2Object {
     pub head: R2Head

@@ -1,17 +1,10 @@
 namespace r2_objects
 
-fn status_precondition_failed() -> workers.StatusCode {
-    match workers.StatusCode.check(412u16) {
-        .Some(s) => s,
-        .None => workers.status_bad_request(),
-    }
-}
-
 fn r2_err_response(err: workers.R2Error) -> workers.Response {
     match err {
         workers.R2Error.InvalidKey { reason } => workers.Response.bad_request(reason),
         workers.R2Error.InvalidPartNumber { part_number } => workers.Response.bad_request("invalid part number: $part_number"),
-        workers.R2Error.PreconditionFailed { reason } => workers.Response.text(status_precondition_failed(), reason),
+        workers.R2Error.PreconditionFailed { reason } => workers.Response.text(412u16, reason),
         workers.R2Error.UploadNotFound { upload_id } => workers.Response.not_found("upload not found: $upload_id"),
         workers.R2Error.BindingNotFound { binding } => workers.Response.internal_error("missing binding: $binding"),
         workers.R2Error.HostFailure { code } => workers.Response.internal_error("r2 host error: $code"),
@@ -23,14 +16,37 @@ fn has_write_precondition(headers: workers.Headers) -> bool {
     headers.has("if-match") || headers.has("if-none-match") || headers.has("if-unmodified-since")
 }
 
-fn parse_condition(req: workers.Request) -> workers.R2Condition {
-    match req.header("if-match") {
-        .Some(etag) => .EtagMatches { etag },
-        .None => match req.header("if-none-match") {
-            .Some(etag) => .EtagDoesNotMatch { etag },
-            .None => .None,
-        },
+fn single_etag(raw: str, weak: bool) -> str fails { workers.host.R2InvalidEtag } {
+    let value = std.text.trim_bytes(raw) { b => b == ' ' || b == '\t' }
+    if value == "*" { return value }
+    let start = if weak && value.starts_with("W/") { 2u64 } else { 0u64 }
+    let token: view str = value[start..value.len()]
+    let quoted = token.starts_with("\"")
+    if quoted && (token.len() < 3 || !token.ends_with("\"")) { fail workers.host.R2InvalidEtag {} }
+    if !quoted && (start != 0 || token.is_empty()) { fail workers.host.R2InvalidEtag {} }
+    let pad = if quoted { 1u64 } else { 0u64 }
+    let bare: view str = token[pad..token.len() - pad]
+    for i in 0..bare.len() {
+        let c = bare.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '-' && c != '_' && c != '.' { fail workers.host.R2InvalidEtag {} }
     }
+    bare.to_owned()
+}
+
+fn parse_condition(headers: workers.Headers) -> workers.R2Condition fails { workers.host.R2InvalidEtag } {
+    let matches = headers.get_all("if-match")
+    let excluded = headers.get_all("if-none-match")
+    if matches.len() + excluded.len() > 1 { fail workers.host.R2InvalidEtag {} }
+    if !matches.is_empty() { return .EtagMatches { etag: single_etag(matches[0], false)? } }
+    if headers.has("if-unmodified-since") { fail workers.host.R2InvalidEtag {} }
+    if !excluded.is_empty() { return .EtagDoesNotMatch { etag: single_etag(excluded[0], true)? } }
+    .None
+}
+
+fn not_modified(etag: str) -> workers.Response {
+    let headers = workers.Headers.new()
+    headers.set("etag", "\"$etag\"")
+    workers.Response.new(304u16, headers, [])
 }
 
 pub fn handle(req: workers.Request) -> workers.Response needs { workers.R2 } {
@@ -58,9 +74,20 @@ pub fn handle(req: workers.Request) -> workers.Response needs { workers.R2 } {
 
     if req.path.starts_with("/objects/") {
         let key = workers.R2Key.from_path(req.path[9..req.path.len()].clone()) catch { e => return r2_err_response(e) }
+        let cond = if req.method == .Get || req.method == .Put {
+            parse_condition(req.headers) catch {
+                workers.host.R2InvalidEtag {} => return workers.Response.bad_request("expected one simple R2 ETag condition"),
+            }
+        } else { workers.R2Condition.None }
         if req.method == .Get {
-            let cond = parse_condition(req)
             return try {
+                if cond is .EtagDoesNotMatch { etag } && etag == "*" {
+                    return match workers.R2.head("BUCKET", key)? {
+                        .Some(head) => not_modified(head.etag),
+                        .None => workers.Response.not_found("object not found"),
+                    }
+                }
+
                 match workers.R2.get("BUCKET", key, cond)? {
                     .Some(obj) => {
                         let ct = match obj.head.content_type {
@@ -68,23 +95,28 @@ pub fn handle(req: workers.Request) -> workers.Response needs { workers.R2 } {
                             .None => "application/octet-stream",
                         }
                         let resp = workers.Response.bytes(workers.status_ok(), ct, obj.body)
-                        workers.Response.with_header(move resp, "etag", obj.head.etag)
+                        workers.Response.with_header(move resp, "etag", obj.head.http_etag())
                     }
                     .None => workers.Response.not_found("object not found"),
                 }
             } catch {
+                workers.R2Error.PreconditionFailed { reason } => match cond {
+                    .EtagDoesNotMatch { etag } => not_modified(etag),
+                    _ => workers.Response.text(412u16, reason),
+                },
                 e => r2_err_response(e),
             }
         }
+
         if req.method == .Put {
             let opts = workers.R2PutOptions {
                 content_type: req.header("content-type"),
-                only_if: parse_condition(req),
+                only_if: cond,
             }
             return try {
                 let head = workers.R2.put("BUCKET", key, req.body, opts)?
                 let resp = workers.Response.ok_text(head.etag)
-                workers.Response.with_header(move resp, "etag", head.etag)
+                workers.Response.with_header(move resp, "etag", head.http_etag())
             } catch {
                 e => r2_err_response(e),
             }
@@ -118,7 +150,7 @@ pub fn handle(req: workers.Request) -> workers.Response needs { workers.R2 } {
                 workers.R2Multipart.complete(move mp, [p1, p2])?
             }
             let resp = workers.Response.ok_text(head.etag)
-            workers.Response.with_header(move resp, "etag", head.etag)
+            workers.Response.with_header(move resp, "etag", head.http_etag())
         } catch {
             e => r2_err_response(e),
         }

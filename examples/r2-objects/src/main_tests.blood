@@ -48,6 +48,35 @@ test "R2 upload headers accept one digest and reject all pairs including repeate
     }
 }
 
+test "simple ETag guards distinguish a cached read from a blocked write" {
+    provide { workers.R2.Memory } {
+        let path = "/objects/report"
+        let saved = handle(req_with(.Put, path, "keep", workers.Headers.new()))
+        let raw = std.text.from_utf8(saved.body)?
+        let tag = "\"$raw\""
+        assert saved.headers.get("etag") == .Some(tag.clone())
+        for test_tag in ["*", raw, tag, "W/$tag", "\t$tag "] {
+            let headers = workers.Headers.new()
+            headers.set("if-none-match", test_tag)
+            let cached = handle(req_with(.Get, path, "", headers))
+            assert cached.status == 304u16 && cached.body.is_empty()
+            assert cached.headers.get("etag") == saved.headers.get("etag")
+            assert handle(req_with(.Put, path, "replace", headers)).status == 412u16
+        }
+        for invalid in ["", "\"\"", "W/*", "\"*\"", "W/weak", "\"茶\"", "\"a\",\"b\"", "a,b", "\"unterminated"] {
+            let headers = workers.Headers.new()
+            headers.set("if-none-match", invalid)
+            assert handle(req_with(.Put, path, "replace", headers)).status == 400u16
+        }
+        let headers = workers.Headers.new()
+        headers.append("If-Match", "*")
+        headers.append("If-Match", "stale")
+        assert handle(req_with(.Put, path, "replace", headers)).status == 400u16
+        let current = handle(req_with(.Get, path, "", workers.Headers.new()))
+        assert current.body == std.bytes.of_str("keep")
+    }
+}
+
 test "unsupported write preconditions preserve the original R2 object" {
     provide { workers.R2.Memory } {
         let path = "/objects/report"

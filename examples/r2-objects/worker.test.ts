@@ -179,6 +179,40 @@ describe('r2-objects Worker on real Cloudflare R2 (Vitest workerd)', () => {
     expect(await (await env.BUCKET.get('empty'))?.text()).toBe('')
   })
 
+  it('shares quoted ETags across simple and streaming R2 paths', async () => {
+    const key = '/objects/guarded'
+    const initial = await call('/bucket/guarded', { method: 'PUT', body: 'keep' })
+    const tag = initial.headers.get('etag')
+    if (!tag) throw new Error('missing HTTP ETag')
+    const guarded = (headers: Record<string, string>) =>
+      call(key, { method: 'PUT', headers, body: 'wrong' })
+    expect((await guarded({ 'if-none-match': tag })).status).toBe(412)
+    expect((await guarded({ 'if-none-match': 'W/' + tag })).status).toBe(412)
+    const cached = await call(key, { headers: { 'if-none-match': tag } })
+    expect(cached.status).toBe(304)
+    expect(cached.headers.get('etag')).toBe(tag)
+    expect(cached.body).toBeNull()
+    const existing = await call(key, { headers: { 'if-none-match': '*' } })
+    expect(existing.status).toBe(304)
+    expect(existing.headers.get('etag')).toBe(tag)
+    expect((await guarded({ 'if-match': '*', 'if-none-match': tag })).status).toBe(400)
+    expect((await guarded({ 'if-none-match': tag + ', "other"' })).status).toBe(400)
+    expect((await guarded({ 'if-match': '"*"' })).status).toBe(400)
+    expect((await guarded({ 'if-unmodified-since': 'Fri, 01 Jan 2021 00:00:00 GMT' })).status).toBe(
+      400,
+    )
+    const read = await call(key, { headers: { 'if-match': tag } })
+    expect(read.headers.get('etag')).toBe(tag)
+    expect(await read.text()).toBe('keep')
+    const updated = await call(key, { method: 'PUT', headers: { 'if-match': tag }, body: 'new' })
+    expect(updated.status).toBe(200)
+    const raw = await updated.text()
+    expect(updated.headers.get('etag')).toBe('"' + raw + '"')
+    expect((await call(key, { headers: { 'if-match': raw } })).status).toBe(200)
+    const copied = await call('/bucket/guarded', { headers: { 'if-match': '"' + raw + '"' } })
+    expect(await copied.text()).toBe('new')
+  })
+
   it('uses wildcard ETags as existence conditions through WKR1', async () => {
     const path = '/objects/existence'
     const create = () =>
