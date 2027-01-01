@@ -935,6 +935,56 @@ fn expected_empty_reply(code: i32) -> Option<CallError> {
     .Some(.BadWire)
 }
 
+@derive(Copy, Eq, Show)
+struct InlineRead {
+    rc: i32
+    capacity: u64
+}
+
+fn draw_inline_read(mut t: std.Tape) -> InlineRead {
+    let capacity = t.pick(65537u64)
+    let rc = match t.pick(6) {
+        0 => capacity.to_i32(),
+        1 => capacity.to_i32() + 1,
+        2 => t.pick(capacity + 1u64).to_i32(),
+        3 => -4 - capacity.to_i32(),
+        _ => draw_reply_code(mut t),
+    }
+    InlineRead { rc, capacity }
+}
+
+fn expected_inline_read(input: InlineRead) -> Result<u64, CallError> {
+    if input.rc >= 0 && input.rc.to_u64() <= input.capacity { return .Ok(input.rc.to_u64()) }
+    .Err(expected_empty_reply(input.rc) ?? CallError.BadWire)
+}
+
+test "reads into a supplied buffer preserve the exact host count and reject retained replies" (seed: u64) {
+    verify.compare<InlineRead, Result<u64, CallError>>(
+        .{ name: "inline_read", seed: seed ^ 984u64, trials: 128 },
+        draw_inline_read, { input => try inline_size(input.rc, input.capacity) }, expected_inline_read,
+    )
+}
+
+test "bounded read checks catch missing short reads and oversized host results" {
+    for name in ["fill_buffer", "accept_retained", "drop_full"] {
+        let verdict = verify.check_compare<InlineRead, Result<u64, CallError>>(
+            .{ name: name.clone(), seed: 984, trials: 128 },
+            draw_inline_read,
+            { input =>
+                let size = try result_size(input.rc, input.capacity)
+                if name == "accept_retained" { return size }
+                if size is .Ok(n) {
+                    if name == "drop_full" && n == input.capacity { return .Err(.BadWire) }
+                    if name == "fill_buffer" && n < input.capacity { return .Ok(input.capacity) }
+                }
+                try inline_size(input.rc, input.capacity)
+            },
+            expected_inline_read,
+        )
+        verify.breaks(name, verdict, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
 @budget(max_heap_allocs: 0)
 fn read_empty_reply(code: i32) -> Option<CallError> {
     match (try empty_reply(code)) {

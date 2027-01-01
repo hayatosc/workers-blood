@@ -345,6 +345,35 @@ describe('HTMLRewriter streams on workerd', () => {
   })
 })
 
+describe('bounded reads into Wasm', () => {
+  it.each([1, 2, 3, 4, 5, 131076])(
+    'returns the unread payload after a split at %i',
+    async (split) => {
+      const bytes = Uint8Array.from({ length: 131076 }, (_, i) => i % 251)
+      bytes.set(new TextEncoder().encode('DATA'))
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(bytes.slice(0, split))
+          controller.enqueue(bytes.slice(split))
+          controller.close()
+        },
+      })
+      const response = await worker.fetch(
+        new Request('https://app/framed-payload', { method: 'POST', body }),
+        {},
+      )
+      expect(response.status).toBe(200)
+      expect(await response.arrayBuffer()).toEqual(bytes.slice(4).buffer)
+    },
+  )
+
+  it('reports EOF before the buffer is full', async () => {
+    const response = await call('/framed-payload', { method: 'POST', body: 'DAT' })
+    expect(response.status).toBe(400)
+    expect(await response.text()).toBe('truncated prefix')
+  })
+})
+
 describe('request body tee', () => {
   it('forwards bytes to the response and a background KV task in the same invocation', async () => {
     const ctx = createExecutionContext()

@@ -109,15 +109,27 @@ interface Source {
   stream: ReadableStream<Uint8Array>
   signal?: AbortSignal
   reader?: ReadableStreamDefaultReader<Uint8Array>
+  pending?: Uint8Array
+  reading?: boolean
   ended?: boolean
 }
 
-function readerStream(reader: ReadableStreamDefaultReader<Uint8Array>, teeBranch = false) {
+function readerStream(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  teeBranch = false,
+  prefix?: Uint8Array,
+) {
   let cancelled = false
+  let pending = prefix
   return new ReadableStream<Uint8Array>(
     {
       async pull(controller) {
         try {
+          if (pending) {
+            controller.enqueue(pending)
+            pending = undefined
+            return
+          }
           const chunk = await reader.read()
           if (cancelled) return
           if (chunk.done) {
@@ -133,9 +145,9 @@ function readerStream(reader: ReadableStreamDefaultReader<Uint8Array>, teeBranch
       async cancel(reason: unknown) {
         cancelled = true
         try {
-          const pending = reader.cancel(reason)
-          if (teeBranch) void pending.catch(() => undefined)
-          else await pending
+          const cancellation = reader.cancel(reason)
+          if (teeBranch) void cancellation.catch(() => undefined)
+          else await cancellation
         } finally {
           reader.releaseLock()
         }
@@ -194,12 +206,45 @@ export class Streams {
 
   take(id: number): ReadableStream<Uint8Array> {
     const source = this.get(id)
+    if (source.reading) throw new Error('Stream read in progress')
     this.sources.delete(id)
     if (source.ended) return new ReadableStream<Uint8Array>({ start: (c) => c.close() })
-    return source.reader ? readerStream(source.reader) : source.stream
+    return source.reader ? readerStream(source.reader, false, source.pending) : source.stream
   }
 
-  async run(op: string, id: unknown, format?: unknown): Promise<Uint8Array> {
+  private async read(id: number, source: Source, capacity: number): Promise<Uint8Array> {
+    if (source.ended) return new Uint8Array()
+    if (source.reading) throw new Error('Stream read in progress')
+    const reader = (source.reader ??= source.stream.getReader())
+    source.reading = true
+    try {
+      let bytes = source.pending
+      if (!bytes) {
+        for await (const chunk of readerChunks(reader)) {
+          if (chunk.byteLength) {
+            bytes = chunk
+            break
+          }
+        }
+      }
+      if (!bytes) {
+        reader.releaseLock()
+        source.reader = undefined
+        source.ended = true
+        return new Uint8Array()
+      }
+      source.pending = bytes.byteLength > capacity ? bytes.subarray(capacity) : undefined
+      return source.pending ? bytes.subarray(0, capacity) : bytes
+    } catch (error) {
+      this.sources.delete(id)
+      reader.releaseLock()
+      throw error
+    } finally {
+      source.reading = false
+    }
+  }
+
+  async run(op: string, id: unknown, option?: unknown): Promise<Uint8Array> {
     if (typeof id !== 'number') throw new TypeError('Invalid stream id')
     const source = this.get(id)
     switch (op) {
@@ -212,6 +257,7 @@ export class Streams {
       case 'stream.compress':
       case 'stream.decompress': {
         const input = this.take(id)
+        const format = option
         try {
           if (format !== 'gzip' && format !== 'deflate' && format !== 'deflate-raw')
             throw new TypeError('Invalid compression format')
@@ -233,23 +279,12 @@ export class Streams {
         source.reader?.releaseLock()
         await source.stream.cancel()
         return new Uint8Array()
-      case 'stream.read': {
-        if (source.ended) return new Uint8Array()
-        const reader = (source.reader ??= source.stream.getReader())
-        try {
-          for await (const chunk of readerChunks(reader)) {
-            if (chunk.byteLength) return chunk
-          }
-          reader.releaseLock()
-          source.reader = undefined
-          source.ended = true
-          return new Uint8Array()
-        } catch (error) {
-          this.sources.delete(id)
-          reader.releaseLock()
-          throw error
-        }
-      }
+      case 'stream.read':
+        return this.read(id, source, Infinity)
+      case 'stream.readInto':
+        if (typeof option !== 'number' || !Number.isSafeInteger(option) || option <= 0)
+          throw new TypeError('Invalid read capacity')
+        return this.read(id, source, option)
       default:
         throw new Error('Unknown stream operation')
     }

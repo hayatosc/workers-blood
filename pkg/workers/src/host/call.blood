@@ -17,7 +17,7 @@ pub fn is_js_blank(value: str) -> bool {
 }
 
 fn result_size(rc: i32, capacity: u64) -> u64 fails { CallError }
-    ensures { n => (rc >= 0 && n <= capacity) || (rc < -3 && n > capacity) } {
+    ensures { n => (rc >= 0 && n == rc.to_u64() && n <= capacity) || (rc < -3 && n > capacity) } {
     if rc == -3 { fail .Timeout }
     if rc == -2 { fail .MissingBinding }
     if rc == -1 { fail .Failed }
@@ -30,8 +30,16 @@ fn result_size(rc: i32, capacity: u64) -> u64 fails { CallError }
     size
 }
 
+@budget(max_heap_allocs: 0)
+fn inline_size(rc: i32, capacity: u64) -> u64 fails { CallError }
+    ensures { n => rc >= 0 && n == rc.to_u64() && n <= capacity } {
+    let size = result_size(rc, capacity)?
+    if size > capacity { fail .BadWire }
+    size
+}
+
 fn empty_reply(rc: i32) fails { CallError } {
-    if result_size(rc, 0u64)? != 0u64 { fail .BadWire }
+    let _ = inline_size(rc, 0u64)?
 }
 
 @budget(max_heap_allocs: 0)
@@ -42,8 +50,7 @@ fn call_empty(op: str, args: str, body: [u8] = []) needs { Host } fails { CallEr
 
 @budget(max_heap_allocs: 0)
 fn bool_reply(rc: i32, buf: [u8]) -> bool fails { CallError } {
-    let size = result_size(rc, buf.len())?
-    if size > buf.len() { fail .BadWire }
+    let size = inline_size(rc, buf.len())?
     let bytes = buf[0..size]
     if std.bytes.eq(bytes, "true") { return true }
     if std.bytes.eq(bytes, "false") { return false }
@@ -63,8 +70,8 @@ fn call_ack(op: str, args: str, body: [u8] = []) needs { Host } fails { CallErro
 
 @budget(max_heap_allocs: 0)
 fn uint_reply(rc: i32, buf: [u8]) -> Option<u64> fails { CallError } {
-    let size = result_size(rc, buf.len())?
-    if size == 0u64 || size > buf.len() || size > 16u64 { fail .BadWire }
+    let size = inline_size(rc, buf.len())?
+    if size == 0u64 || size > 16u64 { fail .BadWire }
     let bytes = buf[0..size]
     if std.bytes.eq(bytes, "null") { return .None }
     if bytes[0] == '+' || (size > 1u64 && bytes[0] == '0') { fail .BadWire }
@@ -195,6 +202,13 @@ pub fn write_body_chunk(chunk: Vec<u8>) needs { Host } fails { CallError } {
 
 pub fn BodyStream.read(stream: BodyStream) -> Vec<u8> needs { Host } fails { CallError } {
     call("stream.read", std.json.encode(stream), [])?
+}
+
+pub fn BodyStream.read_into(stream: BodyStream, mut out: [u8]) -> u64 needs { Host } fails { CallError }
+    ensures { n => n <= out.len } {
+    if out.len == 0u64 { return 0u64 }
+    let rc = Host.call("stream.readInto", std.json.encode(stream), [], mut out)
+    inline_size(rc, out.len)?
 }
 
 @derive(Copy)

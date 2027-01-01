@@ -533,6 +533,19 @@ fn shared_asset(req: workers.Request) -> workers.host.StreamingResponse needs { 
 }
 
 fn stream(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host, workers.Env } fails { workers.host.CallError } {
+    if req.path == "/framed-payload" {
+        let .Some(body) = workers.host.request_body()? else { return buffered(workers.Response.bad_request("missing stream")) }
+        let prefix: [u8; 4] = [0u8; 4]
+        let filled = 0u64
+        while filled < 4u64 {
+            let n = body.read_into(mut prefix[filled..4u64])?
+            if n == 0u64 { return buffered(workers.Response.bad_request("truncated prefix")) }
+            filled += n
+        }
+        if !std.bytes.eq(prefix, "DATA") { return buffered(workers.Response.bad_request("invalid prefix")) }
+        let head = workers.Response.bytes(workers.status_ok(), "application/octet-stream", [])
+        return .{ head, body: .Some(body) }
+    }
     if req.path == "/tee" {
         let .Some(body) = workers.host.request_body()? else { return buffered(workers.Response.bad_request("missing stream")) }
         let (client, copy) = body.tee()?
@@ -798,7 +811,7 @@ fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs {
         workers.host.upgrade_websocket<u64>(move token, 0u64, protocol)
         return
     }
-    if req.path == "/stream" || req.path == "/upload" || req.path == "/dispatch" || req.path == "/tee" {
+    if req.path == "/stream" || req.path == "/upload" || req.path == "/dispatch" || req.path == "/tee" || req.path == "/framed-payload" {
         let response = stream(req) catch { e => {
             workers.host.finish_fetch(move token, workers.Response.internal_error("upstream error: $e"))
             return

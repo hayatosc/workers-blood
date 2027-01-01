@@ -308,6 +308,7 @@ function createImports(
     op: string,
     args: Record<string, unknown>,
     body: Uint8Array<ArrayBuffer>,
+    capacity: number,
   ): Promise<Uint8Array> => {
     if (invocation.upgrade && op.startsWith('response.')) throw new Error('Already upgraded')
     if (background && (op.startsWith('response.') || op === 'context.pass'))
@@ -397,7 +398,11 @@ function createImports(
         if (!invocation.websocket || background) throw new Error('Missing WebSocket connection')
         return invocation.websocket.run(op, args, body)
       case 'stream':
-        return invocation.streams.run(op, args.id, args.format)
+        return invocation.streams.run(
+          op,
+          args.id,
+          op === 'stream.readInto' ? capacity : args.format,
+        )
       case 'pages': {
         if (!invocation.request || !isPagesContext(ctx))
           throw new MissingBinding('Missing Pages context')
@@ -538,7 +543,12 @@ function createImports(
             const op = readStr(exports, opPtr, opLen)
             const args: unknown = JSON.parse(readStr(exports, argsPtr, argsLen))
             if (!isRecord(args)) return -1
-            const result = await call(op, args, readBytes(exports, bodyPtr, bodyLen).slice())
+            const result = await call(
+              op,
+              args,
+              readBytes(exports, bodyPtr, bodyLen).slice(),
+              outLen >>> 0,
+            )
             return sendResult(outPtr, outLen, result)
           } catch (error) {
             if (error instanceof MissingBinding) return -2

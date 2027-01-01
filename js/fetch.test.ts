@@ -853,6 +853,93 @@ describe('outbound WebSocket clients', () => {
 })
 
 describe('invocation resources', () => {
+  it('reads into successive buffers without pulling past the unread part of a chunk', async () => {
+    const streams = new Streams()
+    const data = Uint8Array.from({ length: 65543 }, (_, i) => i % 251)
+    let pulls = 0
+    const input = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          pulls++
+          if (pulls === 1) controller.enqueue(empty)
+          else if (pulls === 2) controller.enqueue(data)
+          else {
+            controller.enqueue(Uint8Array.of(1, 3))
+            controller.close()
+          }
+        },
+      },
+      { highWaterMark: 0 },
+    )
+    const { id } = streams.add(input)
+    const header = await streams.run('stream.readInto', id, 3)
+    expect(header).toEqual(data.subarray(0, 3))
+    expect(header.buffer).toBe(data.buffer)
+    expect(await streams.run('stream.used', id)).toEqual(json(true))
+    expect(await streams.run('stream.readInto', id, 4097)).toEqual(data.subarray(3, 4100))
+    expect(await streams.run('stream.read', id)).toEqual(data.subarray(4100))
+    expect(pulls).toBe(2)
+    expect(await streams.run('stream.readInto', id, 8)).toEqual(Uint8Array.of(1, 3))
+    expect(await streams.run('stream.readInto', id, 8)).toHaveLength(0)
+    expect(await streams.run('stream.read', id)).toHaveLength(0)
+    expect(input.locked).toBe(false)
+  })
+
+  it.each(['take', 'stream.tee', 'stream.compress'])(
+    'transfers the unread prefix and following chunks with %s',
+    async (action) => {
+      const streams = new Streams()
+      const input = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(Uint8Array.of(1, 2, 3, 4, 5))
+          controller.enqueue(Uint8Array.of(6, 7))
+          controller.close()
+        },
+      })
+      const { id } = streams.add(input)
+      expect(await streams.run('stream.readInto', id, 2)).toEqual(Uint8Array.of(1, 2))
+      const expected = Uint8Array.of(3, 4, 5, 6, 7)
+      const collect = async (stream: number) =>
+        new Uint8Array(await new Response(streams.take(stream)).arrayBuffer())
+      async function transfer() {
+        if (action === 'take') return [await collect(id)]
+        if (action === 'stream.tee') {
+          await streams.run(action, id)
+          return Promise.all([collect(2), collect(3)])
+        }
+        await streams.run(action, id, 'gzip')
+        return [new Uint8Array(gunzipSync(await collect(2)))]
+      }
+      expect(await transfer()).toEqual(action === 'stream.tee' ? [expected, expected] : [expected])
+      expect(() => streams.take(id)).toThrow('Unknown stream')
+      expect(input.locked).toBe(false)
+    },
+  )
+
+  it('does not let a second read or transfer skip over an in-flight bounded read', async () => {
+    const streams = new Streams()
+    const source = Promise.withResolvers<Uint8Array>()
+    const cancel = vi.fn<() => void>()
+    const input = new ReadableStream<Uint8Array>(
+      {
+        async pull(controller) {
+          controller.enqueue(await source.promise)
+        },
+        cancel,
+      },
+      { highWaterMark: 0 },
+    )
+    const { id } = streams.add(input)
+    const first = streams.run('stream.readInto', id, 1)
+    await expect(streams.run('stream.read', id)).rejects.toThrow('in progress')
+    expect(() => streams.take(id)).toThrow('in progress')
+    source.resolve(Uint8Array.of(1, 2))
+    expect(await first).toEqual(Uint8Array.of(1))
+    await streams.run('stream.cancel', id)
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(input.locked).toBe(false)
+  })
+
   it.each([true, false])(
     'releases unused streams when the last shared entry ends, foreground first %s',
     async (foregroundFirst) => {
@@ -1300,17 +1387,18 @@ describe('invocation resources', () => {
     },
   )
 
-  it('checks every read, cancel, transfer and used trace up to four operations against a two-chunk model', async () => {
-    const actions = ['stream.read', 'stream.cancel', 'stream.used', 'take']
-    const cases = Array.from({ length: 4 ** 4 }, async (_, trace) => {
+  it('checks full and bounded reads, cancel, transfer and used against a two-chunk model', async () => {
+    const actions = ['stream.read', 'stream.readInto', 'stream.cancel', 'stream.used', 'take']
+    const bytes = Uint8Array.of(1, 2, 3, 4)
+    const cases = Array.from({ length: actions.length ** 4 }, async (_, trace) => {
       const streams = new Streams()
       const cancel = vi.fn<() => void>()
       const { id } = streams.add(
         new ReadableStream<Uint8Array>({
           start(c) {
             c.enqueue(empty)
-            c.enqueue(Uint8Array.of(1))
-            c.enqueue(Uint8Array.of(2))
+            c.enqueue(bytes.subarray(0, 2))
+            c.enqueue(bytes.subarray(2))
             c.close()
           },
           cancel,
@@ -1319,14 +1407,22 @@ describe('invocation resources', () => {
       let position = 0
       let released = false
       let cancellations = 0
-      const steps = Array.from({ length: 4 }, (_item, step) => actions[(trace >> (step * 2)) & 3])
+      const steps = Array.from(
+        { length: 4 },
+        (_item, step) => actions[Math.floor(trace / actions.length ** step) % actions.length],
+      )
       const expected = steps.map((action) => {
         if (released) return 'Unknown stream'
         if (action === 'stream.used') return json(position > 0)
-        if (action === 'stream.read') return ++position <= 2 ? Uint8Array.of(position) : empty
+        if (action === 'stream.read' || action === 'stream.readInto') {
+          const start = position
+          const count = action === 'stream.readInto' ? 1 : 2 - (position % 2)
+          position = Math.min(bytes.length, position + count)
+          return bytes.slice(start, position)
+        }
         released = true
-        if (action === 'take') return false
-        cancellations = position < 2 ? 1 : 0
+        if (action === 'take') return bytes.slice(position)
+        cancellations = position <= 2 ? 1 : 0
         return empty
       })
       const actual: unknown[] = []
@@ -1334,7 +1430,11 @@ describe('invocation resources', () => {
         if (step === steps.length) return
         const action = steps[step]
         try {
-          actual.push(action === 'take' ? streams.take(id).locked : await streams.run(action, id))
+          actual.push(
+            action === 'take'
+              ? new Uint8Array(await new Response(streams.take(id)).arrayBuffer())
+              : await streams.run(action, id, 1),
+          )
         } catch (error) {
           if (!(error instanceof Error)) throw error
           actual.push(error.message)

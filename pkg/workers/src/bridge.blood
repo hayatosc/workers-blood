@@ -409,11 +409,17 @@ async function cancelUnused(stream) {
       return;
     });
 }
-function readerStream(reader, teeBranch = false) {
+function readerStream(reader, teeBranch = false, prefix) {
   let cancelled = false;
+  let pending = prefix;
   return new ReadableStream({
     async pull(controller) {
       try {
+        if (pending) {
+          controller.enqueue(pending);
+          pending = undefined;
+          return;
+        }
         const chunk = await reader.read();
         if (cancelled)
           return;
@@ -432,13 +438,13 @@ function readerStream(reader, teeBranch = false) {
     async cancel(reason) {
       cancelled = true;
       try {
-        const pending = reader.cancel(reason);
+        const cancellation = reader.cancel(reason);
         if (teeBranch)
-          pending.catch(() => {
+          cancellation.catch(() => {
             return;
           });
         else
-          await pending;
+          await cancellation;
       } finally {
         reader.releaseLock();
       }
@@ -493,12 +499,47 @@ class Streams {
   }
   take(id) {
     const source = this.get(id);
+    if (source.reading)
+      throw new Error("Stream read in progress");
     this.sources.delete(id);
     if (source.ended)
       return new ReadableStream({ start: (c) => c.close() });
-    return source.reader ? readerStream(source.reader) : source.stream;
+    return source.reader ? readerStream(source.reader, false, source.pending) : source.stream;
   }
-  async run(op, id, format) {
+  async read(id, source, capacity) {
+    if (source.ended)
+      return new Uint8Array;
+    if (source.reading)
+      throw new Error("Stream read in progress");
+    const reader = source.reader ??= source.stream.getReader();
+    source.reading = true;
+    try {
+      let bytes = source.pending;
+      if (!bytes) {
+        for await (const chunk of readerChunks(reader)) {
+          if (chunk.byteLength) {
+            bytes = chunk;
+            break;
+          }
+        }
+      }
+      if (!bytes) {
+        reader.releaseLock();
+        source.reader = undefined;
+        source.ended = true;
+        return new Uint8Array;
+      }
+      source.pending = bytes.byteLength > capacity ? bytes.subarray(capacity) : undefined;
+      return source.pending ? bytes.subarray(0, capacity) : bytes;
+    } catch (error) {
+      this.sources.delete(id);
+      reader.releaseLock();
+      throw error;
+    } finally {
+      source.reading = false;
+    }
+  }
+  async run(op, id, option) {
     if (typeof id !== "number")
       throw new TypeError("Invalid stream id");
     const source = this.get(id);
@@ -512,6 +553,7 @@ class Streams {
       case "stream.compress":
       case "stream.decompress": {
         const input = this.take(id);
+        const format = option;
         try {
           if (format !== "gzip" && format !== "deflate" && format !== "deflate-raw")
             throw new TypeError("Invalid compression format");
@@ -530,25 +572,12 @@ class Streams {
         source.reader?.releaseLock();
         await source.stream.cancel();
         return new Uint8Array;
-      case "stream.read": {
-        if (source.ended)
-          return new Uint8Array;
-        const reader = source.reader ??= source.stream.getReader();
-        try {
-          for await (const chunk of readerChunks(reader)) {
-            if (chunk.byteLength)
-              return chunk;
-          }
-          reader.releaseLock();
-          source.reader = undefined;
-          source.ended = true;
-          return new Uint8Array;
-        } catch (error) {
-          this.sources.delete(id);
-          reader.releaseLock();
-          throw error;
-        }
-      }
+      case "stream.read":
+        return this.read(id, source, Infinity);
+      case "stream.readInto":
+        if (typeof option !== "number" || !Number.isSafeInteger(option) || option <= 0)
+          throw new TypeError("Invalid read capacity");
+        return this.read(id, source, option);
       default:
         throw new Error("Unknown stream operation");
     }
@@ -5598,7 +5627,7 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
     pending = rc < -2 ? data : undefined;
     return rc;
   };
-  const call = async (op, args, body) => {
+  const call = async (op, args, body, capacity) => {
     if (invocation.upgrade && op.startsWith("response."))
       throw new Error("Already upgraded");
     if (background && (op.startsWith("response.") || op === "context.pass"))
@@ -5671,7 +5700,7 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
           throw new Error("Missing WebSocket connection");
         return invocation.websocket.run(op, args, body);
       case "stream":
-        return invocation.streams.run(op, args.id, args.format);
+        return invocation.streams.run(op, args.id, op === "stream.readInto" ? capacity : args.format);
       case "pages": {
         if (!invocation.request || !isPagesContext(ctx))
           throw new MissingBinding("Missing Pages context");
@@ -5806,7 +5835,7 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
           const args = JSON.parse(readStr(exports, argsPtr, argsLen));
           if (!isRecord(args))
             return -1;
-          const result = await call(op, args, readBytes(exports, bodyPtr, bodyLen).slice());
+          const result = await call(op, args, readBytes(exports, bodyPtr, bodyLen).slice(), outLen >>> 0);
           return sendResult(outPtr, outLen, result);
         } catch (error) {
           if (error instanceof MissingBinding)
