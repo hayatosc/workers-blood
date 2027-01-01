@@ -441,38 +441,16 @@ fn record(key: str, value: Vec<u8>) needs { workers.host.Host, workers.Kv } {
     } catch { e => workers.host.fail_event("record failed: $e") }
 }
 
-@derive(std.Json, Copy)
-struct TraceResponse {
-    status: u16
-}
-
-@derive(std.Json, Copy)
-struct TraceEvent {
-    response: Option<TraceResponse>
-}
-
-fn tail(items: Vec<workers.host.TailItem<TraceEvent>>) needs { workers.host.Host } {
-    for item in items {
-        let status = 0u64
-        if item.event is .Some(event) {
-            if event.response is .Some(response) { status = response.status.to_u64() }
-        }
-        let point = workers.host.AnalyticsPoint {
-            index: .Some("tail"),
-            blobs: [item.script_name.clone(), .Some(item.outcome.clone())],
-            doubles: [status.to_f64(), item.logs.len().to_f64(), item.exceptions.len().to_f64()],
-        }
-        workers.host.write_data_point("METRICS", point) catch { e => {
-            workers.host.fail_event("tail metrics failed: $e")
-            return
-        } }
+fn tail(items: Vec<workers.host.TailItem<http_api.TraceEvent>>) needs { workers.host.Host } {
+    provide { workers.host.AnalyticsEngine.Live } {
+        http_api.record_tail(items) catch { e => workers.host.fail_event("tail metrics failed: $e") }
     }
 }
 
 @export("wb_handle_tail")
 pub fn wb_handle_tail(bytes: [u8]) {
     provide { workers.host.Host } {
-        workers.host.dispatch_tail<TraceEvent>(bytes, tail)
+        workers.host.dispatch_tail<http_api.TraceEvent>(bytes, tail)
     }
 }
 

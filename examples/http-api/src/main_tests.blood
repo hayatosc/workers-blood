@@ -1,5 +1,46 @@
 namespace http_api
 
+fn sample_tail_item(mut t: std.Tape) -> workers.host.TailItem<TraceEvent> {
+    let script: Option<str> = if t.bool() { .Some(t.utf8(48)) } else { .None }
+    let status = t.uint_span(100u64, 599u64).to_u16()
+    let response: Option<TraceResponse> = if t.bool() { .Some(TraceResponse { status }) } else { .None }
+    let event: Option<TraceEvent> = if t.bool() { .Some(TraceEvent { response }) } else { .None }
+    let logs = t.vec<workers.host.TailLog>(5) { mut sample =>
+        workers.host.TailLog { timestamp_ms: 0u64, level: "info", message: .Str { value: sample.utf8(32) } }
+    }
+    let exceptions = t.vec<workers.host.TailException>(3) { mut sample =>
+        workers.host.TailException { timestamp_ms: 0u64, name: "Error", message: sample.utf8(32) }
+    }
+    workers.host.TailItem {
+        script_name: script, event_timestamp_ms: .None, event, logs, exceptions,
+        outcome: if t.bool() { "ok" } else { "exception" },
+    }
+}
+
+test "Tail metrics keep producer order and only project status and counts from generated traces" (seed: u64) {
+    verify.property(seed: seed ^ 982u64, trials: 100) { mut t =>
+        let items = t.vec<workers.host.TailItem<TraceEvent>>(8, sample_tail_item)
+        let state = std.sync.Shared.new_mutex<workers.host.MemAnalyticsLog>(workers.host.MemAnalyticsLog.new())
+        defer std.sync.Shared.release_mutex(move state)
+        provide { workers.host.AnalyticsEngine.Memory(state) } {
+            if (try record_tail(items)).is_err() { return false }
+        }
+        let writes = std.sync.Shared.with_mutex(state) { mut log => log.drain() }
+        if writes.len() != items.len() { return false }
+        for i in 0..items.len() {
+            let item = items[i]
+            let status = match item.event {
+                .Some(TraceEvent { response: .Some(response) }) => response.status.to_f64(),
+                _ => 0.0,
+            }
+            if writes[i].binding != "METRICS" || writes[i].point.index != .Some("tail") { return false }
+            if writes[i].point.blobs != [item.script_name.clone(), .Some(item.outcome.clone())] { return false }
+            if writes[i].point.doubles != [status, item.logs.len().to_f64(), item.exceptions.len().to_f64()] { return false }
+        }
+        true
+    }
+}
+
 test "greeting Workflow replays the recorded result or failure for generated Unicode names" (seed: u64) {
     verify.property(seed: seed ^ 967u64, trials: 120) { mut t =>
         let name = t.utf8(80)

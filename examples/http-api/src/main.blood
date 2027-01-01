@@ -1,5 +1,36 @@
 namespace http_api
 
+@derive(std.Json, Copy)
+pub struct TraceResponse {
+    pub status: u16
+}
+
+@derive(std.Json, Copy)
+pub struct TraceEvent {
+    pub response: Option<TraceResponse>
+}
+
+pub fn record_tail(items: Vec<workers.host.TailItem<TraceEvent>>) needs { workers.host.AnalyticsEngine } fails { workers.host.CallError } {
+    if items.len() > workers.host.ANALYTICS_MAX_WRITES { fail .Failed }
+    let points = Vec.with_capacity<workers.host.AnalyticsPoint>(items.len())
+    for item in items {
+        let status = 0u64
+        if item.event is .Some(event) {
+            if event.response is .Some(response) { status = response.status.to_u64() }
+        }
+        let point = workers.host.AnalyticsPoint {
+            index: .Some("tail"),
+            blobs: [item.script_name.clone(), .Some(item.outcome.clone())],
+            doubles: [status.to_f64(), item.logs.len().to_f64(), item.exceptions.len().to_f64()],
+        }
+        if !point.valid() { fail .Failed }
+        points.push(point)
+    }
+    for point in points {
+        workers.host.AnalyticsEngine.write("METRICS", point)?
+    }
+}
+
 @derive(std.Json, Eq, Show)
 pub struct Greeting {
     pub message: str

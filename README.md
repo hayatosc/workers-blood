@@ -59,7 +59,7 @@ For `GET /private` in `http-api`, configure `ACCESS_TOKEN` as a [Secrets Store b
 
 Send raw image bytes to either Images route in `http-api`. The resize example accepts a single width from 1 to 1,024 pixels and streams a still WebP. Tests use the [offline Images binding](https://developers.cloudflare.com/images/optimization/binding/#interact-with-your-images-binding-locally).
 
-The `http-api` Tail handler writes one `METRICS` point per producer with the script name, outcome, HTTP status (0 if absent), log count and exception count. Tests pass simulated events through Wasm. To receive live events, [connect a producer Worker](https://developers.cloudflare.com/workers/observability/logs/tail-workers/) to the Tail Worker.
+The `http-api` Tail handler writes one `METRICS` point per producer with the script name, outcome, HTTP status (0 if absent), log count and exception count. It checks the 250-point invocation limit and every point's size before writing. A dataset error during delivery can still leave earlier writes in place. Tests pass simulated events through Wasm. To receive live events, [connect a producer Worker](https://developers.cloudflare.com/workers/observability/logs/tail-workers/) to the Tail Worker.
 
 For `HEAD`, the bridge returns the handler's status and headers without a body. This applies to buffered, forwarded and incremental responses. Check the method in your handler before doing expensive work to produce a body.
 

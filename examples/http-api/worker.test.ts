@@ -618,9 +618,26 @@ describe('http-api (@derive(http.Api)) Worker on workerd (Vitest)', () => {
     await worker.tail([], target)
     await expect(worker.tail([item, invalid], target)).rejects.toThrow('invalid tail events')
     await expect(
+      worker.tail([item, { ...item, scriptName: '茶'.repeat(5461) }], target),
+    ).rejects.toThrow('tail metrics failed')
+    await expect(
+      worker.tail(
+        Array.from({ length: 251 }, () => item),
+        target,
+      ),
+    ).rejects.toThrow('tail metrics failed')
+    await expect(
       worker.tail([item, { ...item, eventTimestamp: Number.NaN }], target),
     ).rejects.toThrow('Invalid tail event timestamp')
     expect(writeDataPoint).not.toHaveBeenCalled()
+    const scriptName = 'é'.repeat(8191)
+    await worker.tail([...Array.from({ length: 249 }, () => item), { ...item, scriptName }], target)
+    expect(writeDataPoint).toHaveBeenCalledTimes(250)
+    expect(writeDataPoint).toHaveBeenLastCalledWith({
+      indexes: ['tail'],
+      blobs: [scriptName, 'ok'],
+      doubles: [0, 0, 0],
+    })
   })
 
   it('forwards noRetry to the active scheduled controller before a task fails', async () => {
