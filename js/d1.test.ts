@@ -245,7 +245,7 @@ describe('SQLite-backed Durable Objects', () => {
       Uint8Array.of(5, 2, 0, 0, 0, ...bytes),
     ])
     expect(await run(request)).toEqual(encodeD1RowsOk(columns, rows))
-    expect(exec).toHaveBeenCalledWith(query, bytes.buffer)
+    expect(exec.mock.calls).toStrictEqual([[query, bytes.buffer]])
     expect(await run(buildD1Request(D1_KIND_QUERY, 'SELECT * FROM t WHERE 0'))).toEqual(
       encodeD1RowsOk(columns, []),
     )

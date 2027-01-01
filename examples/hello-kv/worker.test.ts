@@ -80,10 +80,8 @@ describe('Email Worker through Blood on workerd', () => {
       put.mockRestore()
     }
     const stored = await env.INBOX.getWithMetadata('latest.eml', 'arrayBuffer')
-    expect(stored).toMatchObject({
-      value: content.buffer,
-      metadata: { raw_size: content.length, has_subject: true },
-    })
+    expect(stored.value).toStrictEqual(content.buffer)
+    expect(stored.metadata).toEqual({ raw_size: content.length, has_subject: true })
     expect((await call('/kv/latest.eml')).status).toBe(404)
     expect((await call('/download/latest.eml')).status).toBe(404)
     expect(open).toHaveBeenCalledOnce()

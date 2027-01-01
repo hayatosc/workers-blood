@@ -300,14 +300,14 @@ describe('WKB1 ABI contract', () => {
       expect(decodeResponse(text).statusText).toBe('Already encoded')
       const buffered = decodeResponse(manual)
       expect(buffered.headers.get('content-encoding')).toBe('gzip')
-      expect(await buffered.arrayBuffer()).toEqual(bytes.buffer)
+      expect(await buffered.arrayBuffer()).toStrictEqual(bytes.buffer)
       const stream = new ReadableStream<Uint8Array>({
         start(c) {
           c.enqueue(bytes)
           c.close()
         },
       })
-      expect(await decodeResponse(head, stream).arrayBuffer()).toEqual(bytes.buffer)
+      expect(await decodeResponse(head, stream).arrayBuffer()).toStrictEqual(bytes.buffer)
       expect(decodeResponse(manual, undefined, true).body).toBeNull()
       const { response, writer } = startResponse(head)
       await writer.close()

@@ -1050,7 +1050,7 @@ describe('hibernating JobObject WebSockets', () => {
       await post('&tag=News', 'nobody', 0)
       await post('&tag=', 'blank', 1)
       await post('', bytes, 3)
-      expect(await Promise.all(results.map((finish) => finish()))).toEqual([
+      expect(await Promise.all(results.map((finish) => finish()))).toStrictEqual([
         ['\uFEFFnews', 'お茶', bytes.buffer],
         ['blank', bytes.buffer],
         [bytes.buffer],
@@ -1173,7 +1173,7 @@ describe('hibernating JobObject WebSockets', () => {
       await evictDurableObject(stub)
       expect(await exchange(b.socket, '')).toEqual({ ...right, sequence: 2, text: '' })
       const binary = new Uint8Array(8192).fill(255)
-      expect(await exchange(a.socket, binary)).toEqual(binary.buffer)
+      expect(await exchange(a.socket, binary)).toStrictEqual(binary.buffer)
       expect(await exchange(a.socket, '\uFEFFok')).toEqual({
         ...left,
         sequence: 3,

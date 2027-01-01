@@ -202,7 +202,7 @@ describe('Compression Streams on workerd', () => {
       expect(await streams.run('stream.decompress', 2, format)).toEqual(json({ id: 3 }))
       const result = await new Response(streams.take(3)).arrayBuffer()
       expect(result.byteLength).toBe(bytes.byteLength)
-      expect(result).toEqual(bytes.buffer)
+      expect(result).toStrictEqual(bytes.buffer)
       expect(() => streams.take(input.id)).toThrow('Unknown stream')
       expect(() => streams.take(2)).toThrow('Unknown stream')
     },
@@ -911,7 +911,7 @@ describe('http-api (@derive(http.Api)) Worker on workerd (Vitest)', () => {
     const first = createExecutionContext()
     expect((await worker.fetch(taskRequest(exact), env, first)).status).toBe(200)
     await waitOnExecutionContext(first)
-    expect(await env.KV.get('last-task', 'arrayBuffer')).toEqual(bytes.buffer)
+    expect(await env.KV.get('last-task', 'arrayBuffer')).toStrictEqual(bytes.buffer)
     const cancel = vi.fn<() => void>()
     const oversized = new ReadableStream<Uint8Array>({
       start(c) {
@@ -925,7 +925,7 @@ describe('http-api (@derive(http.Api)) Worker on workerd (Vitest)', () => {
     await expect(waitOnExecutionContext(second)).rejects.toThrow('65537 bytes exceeds limit')
     expect(cancel).toHaveBeenCalledOnce()
     expect(oversized.locked).toBe(false)
-    expect(await env.KV.get('last-task', 'arrayBuffer')).toEqual(bytes.buffer)
+    expect(await env.KV.get('last-task', 'arrayBuffer')).toStrictEqual(bytes.buffer)
   })
 
   it('reads incoming properties, invokes service bindings and addresses a real named object', async () => {
