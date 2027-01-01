@@ -284,12 +284,15 @@ export async function runFetchCall(
     }
     case 'binding.get':
       return json(ctx.save(binding(ctx.env, args.name)))
+    case 'binding.json':
+      return encodePlainJson(binding(ctx.env, args.name))
+    case 'value.field':
     case 'value.get': {
       const obj = ctx.value(args.id)
       const key = args.key
       if (!isRecord(obj) || typeof key !== 'string' || !Object.hasOwn(obj, key))
         throw new TypeError('Missing value property')
-      return json(ctx.save(obj[key]))
+      return op === 'value.field' ? encodePlainJson(obj[key]) : json(ctx.save(obj[key]))
     }
     case 'value.json':
       return encodePlainJson(ctx.value(args.id))

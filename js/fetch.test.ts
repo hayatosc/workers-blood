@@ -852,6 +852,22 @@ describe('invocation resources', () => {
     ).rejects.toThrow(MissingBinding)
   })
 
+  it('reads JSON bindings and fields without retaining intermediate value handles', async () => {
+    const ctx = new Invocation({ CONFIG: { locales: ['ja', 'en'] }, NONE: null, BAD: [2 ** 53] })
+    const read = (name: string) => runFetchCall('binding.json', { name }, empty, ctx)
+    expect(await read('CONFIG')).toEqual(json({ locales: ['ja', 'en'] }))
+    expect(await read('NONE')).toEqual(json(null))
+    await expect(read('BAD')).rejects.toThrow('Invalid JSON number')
+    await expect(read('MISSING')).rejects.toThrow(MissingBinding)
+    const object = ctx.save({ code: 0, missing: undefined })
+    expect(object).toEqual({ id: 1 })
+    const field = (key: string) => runFetchCall('value.field', { ...object, key }, empty, ctx)
+    expect(await field('code')).toEqual(json(0))
+    await expect(field('missing')).rejects.toThrow('Invalid JSON')
+    await expect(field('toString')).rejects.toThrow('Missing value property')
+    expect(ctx.save('next')).toEqual({ id: 2 })
+  })
+
   it('checks numbers before saving parsed JSON and keeps the next handle available on failure', async () => {
     const ctx = new Invocation({})
     const parse = (text: string) =>
@@ -874,6 +890,12 @@ describe('invocation resources', () => {
       const original = { name: '雪', extra }
       const value = ctx.save(original)
       await expect(runFetchCall('value.json', value, empty, ctx)).rejects.toThrow('Invalid JSON')
+      expect(await runFetchCall('value.field', { ...value, key: 'name' }, empty, ctx)).toEqual(
+        json('雪'),
+      )
+      await expect(
+        runFetchCall('value.field', { ...value, key: 'extra' }, empty, ctx),
+      ).rejects.toThrow('Invalid JSON')
       const member = await runFetchCall('value.get', { ...value, key: 'name' }, empty, ctx)
       const next = { id: value.id + 1 }
       expect(member).toEqual(json(next))

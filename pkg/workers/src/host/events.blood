@@ -204,7 +204,7 @@ pub struct VersionMetadata {
 }
 
 pub fn version_metadata(binding: str) -> VersionMetadata needs { Host } fails { CallError } {
-    JsValue.json<VersionMetadata>(get_binding(binding)?)?
+    get_json_binding<VersionMetadata>(binding)?
 }
 
 @derive(std.Json)
@@ -232,6 +232,10 @@ pub fn get_binding(name: str) -> JsValue needs { Host } fails { CallError } {
     call_json<JsValue>("binding.get", binding_name(name), [])?
 }
 
+pub fn get_json_binding<T: std.Json>(name: str) -> T needs { Host } fails { CallError } {
+    call_json<T>("binding.json", binding_name(name), [])?
+}
+
 pub fn JsValue.from_json<T: std.Json>(value: T) -> JsValue needs { Host } fails { CallError } {
     call_json<JsValue>("value.parse", "{}", encode_host_json(value))?
 }
@@ -247,8 +251,7 @@ pub fn JsValue.get(value: JsValue, key: str) -> JsValue needs { Host } fails { C
 }
 
 pub fn JsValue.field<T: std.Json>(value: JsValue, key: str) -> T needs { Host } fails { CallError } {
-    let member = value.get(key)?
-    JsValue.json<T>(member)?
+    call_json<T>("value.field", std.json.encode(Property { id: value.id, key: key.clone() }), [])?
 }
 
 pub fn JsValue.json<T: std.Json>(value: JsValue) -> T needs { Host } fails { CallError } {

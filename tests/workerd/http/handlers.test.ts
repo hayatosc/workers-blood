@@ -1027,6 +1027,30 @@ describe('Worker host calls on workerd', () => {
     expect(connect).toHaveBeenCalledOnce()
   })
 
+  it('reads a typed JSON binding and distinguishes absent configuration from a schema mismatch', async () => {
+    const local = await call('/catalog')
+    expect(await local.json()).toEqual({
+      locale: 'ja-JP',
+      page_size: 12,
+      featured: ['tea', 'tools'],
+    })
+    const request = new Request('https://app/catalog')
+    expect((await worker.fetch(request.clone(), {})).status).toBe(404)
+    const invalid = await worker.fetch(request.clone(), {
+      CATALOG: { locale: 'ja-JP', page_size: '12', featured: [] },
+    })
+    expect(invalid.status).toBe(422)
+    const settings = { locale: 'en-GB', page_size: 20, featured: ['茶'.repeat(2048)] }
+    const read = vi.fn<() => typeof settings>().mockReturnValue(settings)
+    const large = await worker.fetch(request, {
+      get CATALOG() {
+        return read()
+      },
+    })
+    expect(await large.json()).toEqual(settings)
+    expect(read).toHaveBeenCalledOnce()
+  })
+
   it('returns the bound Worker version and rejects malformed metadata', async () => {
     const response = await call('/version')
     expect(response.status).toBe(200)
