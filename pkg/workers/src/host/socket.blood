@@ -1,9 +1,72 @@
-/// Invocation-local Cloudflare TCP sockets via the JSPI host.
 namespace workers.host
 
 @derive(Copy, std.Json)
 pub struct Socket {
     priv id: u32
+}
+
+@derive(Copy)
+pub struct DatagramSocket {
+    priv socket: Socket
+}
+
+@derive(Copy)
+pub enum IncomingSocket {
+    Tcp(Socket)
+    Udp(DatagramSocket)
+}
+
+@derive(std.Json)
+struct IncomingSocketArgs {
+    id: u32
+    protocol: str
+}
+
+fn decode_incoming_socket(bytes: [u8]) -> IncomingSocket fails { CallError } {
+    let args = decode_host_json<IncomingSocketArgs>(bytes)?
+    if args.id == 0u32 { fail .BadWire }
+    let socket = Socket { id: args.id }
+    match args.protocol {
+        "tcp" => .Tcp(socket),
+        "udp" => .Udp(DatagramSocket { socket }),
+        _ => fail .BadWire,
+    }
+}
+
+pub fn dispatch_connect(bytes: [u8], handler: IncomingSocket -> () from { handler }) needs { Host } {
+    let incoming = decode_incoming_socket(bytes) catch { e => {
+        fail_event("invalid connect event: $e")
+        return
+    } }
+    handler(incoming)
+}
+
+@budget(max_heap_allocs: 0)
+fn decode_datagram(move frame: Vec<u8>) -> Option<Vec<u8>> fails { CallError } {
+    if frame.is_empty() { return .None }
+    let marker = frame.pop() catch { _ => fail .BadWire }
+    if marker != 1u8 { fail .BadWire }
+    .Some(frame)
+}
+
+pub fn DatagramSocket.receive(flow: DatagramSocket) -> Option<Vec<u8>> needs { Host } fails { CallError } {
+    decode_datagram(call("socket.receive", std.json.encode(flow.socket), [])?)?
+}
+
+pub fn DatagramSocket.send(flow: DatagramSocket, packet: Vec<u8>) -> u64 needs { Host } fails { CallError } {
+    flow.socket.write(packet)?
+}
+
+pub fn DatagramSocket.local_addr(flow: DatagramSocket) -> Option<str> needs { Host } fails { CallError } {
+    flow.socket.local_addr()?
+}
+
+pub fn DatagramSocket.remote_addr(flow: DatagramSocket) -> Option<str> needs { Host } fails { CallError } {
+    flow.socket.remote_addr()?
+}
+
+pub fn DatagramSocket.set_deadline(flow: DatagramSocket, deadline: u64) needs { Host } fails { CallError } {
+    flow.socket.set_deadline(deadline)?
 }
 
 pub struct Hyperdrive {

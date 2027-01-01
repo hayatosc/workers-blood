@@ -2268,21 +2268,34 @@ class SocketSide {
 
 class Connection {
   socket;
+  inbound;
   input = new SocketSide;
   output = new SocketSide;
   reader;
   writer;
   reading;
   readQueue = Promise.resolve();
-  constructor(socket) {
+  constructor(socket, inbound) {
     this.socket = socket;
+    this.inbound = inbound;
     this.reader = socket.readable.getReader();
-    this.writer = socket.writable.getWriter();
+    try {
+      this.writer = socket.writable.getWriter();
+    } catch (error) {
+      this.reader.releaseLock();
+      throw error;
+    }
   }
   async chunk() {
     const { value, done } = await this.reader.read();
     if (done)
       return new Uint8Array;
+    if (this.inbound === "udp") {
+      const packet = new Uint8Array(value.length + 1);
+      packet.set(value);
+      packet[value.length] = 1;
+      return packet;
+    }
     return value.length ? value : this.chunk();
   }
   read() {
@@ -2329,6 +2342,8 @@ class Connection {
     }
   }
   startTls() {
+    if (this.inbound)
+      throw new Error("Cannot upgrade an inbound socket");
     if (this.input.closed || this.output.closed)
       throw new Error("Socket side closed");
     if (this.reading)
@@ -2346,15 +2361,18 @@ class Connection {
       throw error;
     }
   }
-  async close() {
+  release() {
     this.input.close();
     this.output.close();
+    this.reader.releaseLock();
+    this.writer.releaseLock();
+  }
+  async close() {
+    const cancellation = this.reading && !this.input.closed ? this.reader.cancel() : undefined;
+    this.release();
     try {
-      if (this.reading)
-        await this.reader.cancel();
+      await cancellation;
     } finally {
-      this.reader.releaseLock();
-      this.writer.releaseLock();
       await this.socket.close();
     }
   }
@@ -2386,21 +2404,37 @@ class Sockets {
         throw new Error("Unknown Hyperdrive operation");
     }
   }
-  async add(socket, previous) {
+  async register(socket, previous, inbound) {
     socket.closed.catch(() => {});
     try {
       await socket.opened;
-      const connection = new Connection(socket);
+      const connection = new Connection(socket, inbound);
       if (previous) {
         connection.input.setDeadline(previous.input.deadline);
         connection.output.setDeadline(previous.output.deadline);
       }
       const id = this.nextId++;
       this.connections.set(id, connection);
-      return json({ id });
+      return id;
     } catch (error) {
       await socket.close().catch(() => {});
       throw error;
+    }
+  }
+  async add(socket, previous) {
+    return json({ id: await this.register(socket, previous) });
+  }
+  async accept(socket, handle) {
+    const protocol = socket.protocol ?? "tcp";
+    if (protocol !== "tcp" && protocol !== "udp")
+      throw new TypeError("Invalid socket protocol");
+    const id = await this.register(socket, undefined, protocol);
+    try {
+      await handle(json({ id, protocol }));
+    } finally {
+      const connection = this.connections.get(id);
+      this.connections.delete(id);
+      connection?.release();
     }
   }
   async run(op, args, body) {
@@ -2425,6 +2459,9 @@ class Sockets {
     const { socket, input, output } = connection;
     switch (op) {
       case "socket.read":
+      case "socket.receive":
+        if (op === "socket.receive" !== (connection.inbound === "udp"))
+          throw new TypeError("Socket read protocol mismatch");
         return connection.read();
       case "socket.write":
         return connection.write(body);
@@ -5100,6 +5137,13 @@ function createWorker(wasmModule) {
   const streaming = names.has("wb_handle_stream");
   const byReference = names.has("wb_handle_queue_v8");
   return {
+    ...names.has("wb_handle_connect") && {
+      async connect(socket, env, ctx) {
+        const invocation = new Invocation(env);
+        invocation.sockets = new Sockets;
+        await invocation.sockets.accept(socket, (bytes) => runWithBytes(wasmModule, invocation, ctx, "wb_handle_connect", bytes));
+      }
+    },
     async email(message, env, ctx) {
       const invocation = new Invocation(env);
       const email = new EmailDelivery(message);

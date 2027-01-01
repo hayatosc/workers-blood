@@ -556,6 +556,56 @@ describe('Workflows through Blood on workerd', () => {
   })
 })
 
+describe('Inbound sockets through Blood on workerd', () => {
+  it('echoes binary data through the service binding and replies after the peer half-closes', async () => {
+    const address = 'echo.example:9000'
+    const socket = exports.default.connect(address, { allowHalfOpen: true })
+    await socket.opened
+    const data = Uint8Array.from({ length: 8192 }, (_, i) => i % 256)
+    const response = new Response(socket.readable).arrayBuffer()
+    const writer = socket.writable.getWriter()
+    await writer.write(data)
+    await writer.close()
+    const bytes = new Uint8Array(await response)
+    expect(bytes.subarray(0, data.length)).toEqual(data)
+    expect(new TextDecoder().decode(bytes.subarray(data.length))).toBe(address)
+  })
+
+  it('echoes separate UDP packets including an empty one until the flow ends', async () => {
+    const packets = [Uint8Array.of(1, 255), new Uint8Array(), Uint8Array.of(0, 1)]
+    const replies: Uint8Array[] = []
+    const readable = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const packet of packets) controller.enqueue(packet)
+        controller.close()
+      },
+    })
+    const writable = new WritableStream<Uint8Array>({
+      write(bytes) {
+        replies.push(bytes.slice())
+      },
+    })
+    if (!worker.connect) throw new Error('Missing connect handler')
+    await worker.connect(
+      {
+        protocol: 'udp',
+        readable,
+        writable,
+        opened: Promise.resolve({}),
+        closed: Promise.resolve(),
+        close: () => Promise.resolve(),
+        startTls() {
+          throw new Error('No TLS for datagrams')
+        },
+      },
+      {},
+    )
+    expect(replies).toEqual(packets)
+    expect(readable.locked).toBe(false)
+    expect(writable.locked).toBe(false)
+  })
+})
+
 describe('Worker host calls on workerd', () => {
   it('only accepts WebSocket upgrades and offered subprotocols', async () => {
     expect((await call('/ws')).status).toBe(400)

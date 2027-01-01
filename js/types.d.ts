@@ -42,6 +42,7 @@ declare namespace WebAssembly {
 }
 
 declare module 'cloudflare:workers' {
+  import type { Socket } from 'cloudflare:sockets'
   export abstract class WorkerEntrypoint<Env = TestEnv> {
     constructor(ctx: { readonly props: unknown }, env: Env)
     protected ctx: { readonly props: unknown }
@@ -179,6 +180,7 @@ declare module 'cloudflare:workers' {
     }
     Echo: { idFromName(name: string): { toString(): string } }
     default: {
+      connect(address: string, options?: { allowHalfOpen: boolean }): Socket
       fetch(input: string | Request, init?: RequestInit): Promise<Response>
     }
   }

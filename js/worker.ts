@@ -35,6 +35,7 @@ import {
   type WorkflowStepContextLike,
 } from './workflow.ts'
 import { runVectorizeCall } from './vectorize.ts'
+import type { Socket } from 'cloudflare:sockets'
 import { Sockets } from './sockets.ts'
 import { classifyD1Error, runD1, runD1Call, type D1DatabaseLike } from './d1.ts'
 import {
@@ -98,6 +99,7 @@ export interface ScheduledEventLike {
 }
 
 export interface WorkerHandler {
+  connect?(socket: Socket, env: WorkerEnv, ctx?: ExecutionContextLike): Promise<void>
   fetch(request: Request, env: WorkerEnv, ctx?: ExecutionContextLike): Promise<Response>
   queue(batch: QueueBatchLike, env: WorkerEnv, ctx?: ExecutionContextLike): Promise<void>
 }
@@ -1073,6 +1075,15 @@ export function createWorker(wasmModule: WebAssembly.Module): EmailWorkerHandler
   const streaming = names.has('wb_handle_stream')
   const byReference = names.has('wb_handle_queue_v8')
   return {
+    ...(names.has('wb_handle_connect') && {
+      async connect(socket: Socket, env: WorkerEnv, ctx?: ExecutionContextLike) {
+        const invocation = new Invocation(env)
+        invocation.sockets = new Sockets()
+        await invocation.sockets.accept(socket, (bytes) =>
+          runWithBytes(wasmModule, invocation, ctx, 'wb_handle_connect', bytes),
+        )
+      },
+    }),
     async email(message, env, ctx) {
       const invocation = new Invocation(env)
       const email = new EmailDelivery(message)

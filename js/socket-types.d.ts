@@ -1,5 +1,6 @@
 declare module 'cloudflare:sockets' {
   export interface Socket {
+    readonly protocol?: 'tcp' | 'udp'
     readonly readable: ReadableStream<Uint8Array>
     readonly writable: WritableStream<Uint8Array>
     readonly opened: Promise<{ localAddress?: string; remoteAddress?: string }>

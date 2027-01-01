@@ -1,5 +1,58 @@
 namespace workers.host
 
+test "connect events pair nonzero invocation handles with the transport" (seed: u64) {
+    verify.property(seed: seed ^ 524u64, trials: 128) { mut t =>
+        let id = if t.pick(4) == 0 { 0u32 } else { t.draw<u32>() }
+        let protocol = match t.pick(4) {
+            0 => "tcp", 1 => "udp", 2 => "TCP", _ => t.utf8(16),
+        }
+        let wire = std.json.encode(IncomingSocketArgs { id, protocol: protocol.clone() })
+        match (try decode_incoming_socket(wire)) {
+            .Ok(.Tcp(s)) => protocol == "tcp" && s.id == id && id > 0u32,
+            .Ok(.Udp(flow)) => protocol == "udp" && flow.socket.id == id && id > 0u32,
+            .Err(.BadWire) => id == 0u32 || (protocol != "tcp" && protocol != "udp"),
+            _ => false,
+        }
+    }
+}
+
+fn draw_datagram_frame(mut t: std.Tape) -> Vec<u8> {
+    let frame = t.bytes(256)
+    match t.pick(5) {
+        0 => [],
+        1 => [1u8],
+        2 => { frame.push(0u8); frame }
+        _ => { frame.push(1u8); frame }
+    }
+}
+
+fn datagram_payload(frame: Vec<u8>) -> Result<Option<Vec<u8>>, CallError> {
+    if frame.is_empty() { return .Ok(.None) }
+    let end = frame.len() - 1u64
+    if frame[end] != 1u8 { return .Err(.BadWire) }
+    .Ok(.Some(frame.slice(0, end)))
+}
+
+test "UDP framing preserves empty datagrams and arbitrary binary tails" (seed: u64) {
+    verify.compare<Vec<u8>, Result<Option<Vec<u8>>, CallError>>(
+        .{ name: "datagrams", seed: seed ^ 525u64, trials: 128 },
+        draw_datagram_frame, { frame => try decode_datagram(frame.clone()) }, datagram_payload,
+    )
+}
+
+test "UDP framing detects a TCP decoder that drops the empty packet" {
+    let lost = verify.check_compare<Vec<u8>, Result<Option<Vec<u8>>, CallError>>(
+        .{ name: "lost_packet", seed: 525u64, trials: 64 }, draw_datagram_frame,
+        { frame =>
+            match (try decode_datagram(frame.clone())) {
+                .Ok(.Some(packet)) if packet.is_empty() => .Ok(.None),
+                result => result,
+            }
+        }, datagram_payload,
+    )
+    verify.breaks("drop_empty_packet", lost, kind: .Some(.DiffDiverge)).assert_caught()
+}
+
 test "Hyperdrive parameters keep credentials redacted and reject invalid ports" (seed: u64) {
     let blank = r#"{"host":"\ufeff　","port":5432,"database":"db","user":"guest","password":"example"}"#
     assert (try decode_hyperdrive_parameters(blank)).err() == .Some(.BadWire)

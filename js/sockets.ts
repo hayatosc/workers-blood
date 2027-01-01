@@ -58,6 +58,7 @@ class SocketSide {
 
 class Connection {
   readonly socket: Socket
+  readonly inbound?: 'tcp' | 'udp'
   readonly input = new SocketSide()
   readonly output = new SocketSide()
   private reader: ReadableStreamDefaultReader<Uint8Array>
@@ -65,15 +66,27 @@ class Connection {
   private reading?: Promise<Uint8Array>
   private readQueue = Promise.resolve()
 
-  constructor(socket: Socket) {
+  constructor(socket: Socket, inbound?: 'tcp' | 'udp') {
     this.socket = socket
+    this.inbound = inbound
     this.reader = socket.readable.getReader()
-    this.writer = socket.writable.getWriter()
+    try {
+      this.writer = socket.writable.getWriter()
+    } catch (error) {
+      this.reader.releaseLock()
+      throw error
+    }
   }
 
   private async chunk(): Promise<Uint8Array> {
     const { value, done } = await this.reader.read()
     if (done) return new Uint8Array()
+    if (this.inbound === 'udp') {
+      const packet = new Uint8Array(value.length + 1)
+      packet.set(value)
+      packet[value.length] = 1
+      return packet
+    }
     return value.length ? value : this.chunk()
   }
 
@@ -124,6 +137,7 @@ class Connection {
   }
 
   startTls(): Socket {
+    if (this.inbound) throw new Error('Cannot upgrade an inbound socket')
     if (this.input.closed || this.output.closed) throw new Error('Socket side closed')
     if (this.reading) throw new Error('Consume the pending read before upgrading TLS')
     // The runtime takes ownership of the unlocked plaintext streams during the upgrade.
@@ -142,14 +156,19 @@ class Connection {
     }
   }
 
-  async close(): Promise<void> {
+  release(): void {
     this.input.close()
     this.output.close()
+    this.reader.releaseLock()
+    this.writer.releaseLock()
+  }
+
+  async close(): Promise<void> {
+    const cancellation = this.reading && !this.input.closed ? this.reader.cancel() : undefined
+    this.release()
     try {
-      if (this.reading) await this.reader.cancel()
+      await cancellation
     } finally {
-      this.reader.releaseLock()
-      this.writer.releaseLock()
       await this.socket.close()
     }
   }
@@ -197,22 +216,43 @@ export class Sockets {
     }
   }
 
-  private async add(socket: Socket, previous?: Connection): Promise<Uint8Array> {
+  private async register(
+    socket: Socket,
+    previous?: Connection,
+    inbound?: 'tcp' | 'udp',
+  ): Promise<number> {
     // A failed dial can reject both promises. Stream errors remain visible to I/O.
     socket.closed.catch(() => {})
     try {
       await socket.opened
-      const connection = new Connection(socket)
+      const connection = new Connection(socket, inbound)
       if (previous) {
         connection.input.setDeadline(previous.input.deadline)
         connection.output.setDeadline(previous.output.deadline)
       }
       const id = this.nextId++
       this.connections.set(id, connection)
-      return json({ id })
+      return id
     } catch (error) {
       await socket.close().catch(() => {})
       throw error
+    }
+  }
+
+  private async add(socket: Socket, previous?: Connection): Promise<Uint8Array> {
+    return json({ id: await this.register(socket, previous) })
+  }
+
+  async accept(socket: Socket, handle: (bytes: Uint8Array) => Promise<unknown>): Promise<void> {
+    const protocol = socket.protocol ?? 'tcp'
+    if (protocol !== 'tcp' && protocol !== 'udp') throw new TypeError('Invalid socket protocol')
+    const id = await this.register(socket, undefined, protocol)
+    try {
+      await handle(json({ id, protocol }))
+    } finally {
+      const connection = this.connections.get(id)
+      this.connections.delete(id)
+      connection?.release()
     }
   }
 
@@ -241,6 +281,9 @@ export class Sockets {
     const { socket, input, output } = connection
     switch (op) {
       case 'socket.read':
+      case 'socket.receive':
+        if ((op === 'socket.receive') !== (connection.inbound === 'udp'))
+          throw new TypeError('Socket read protocol mismatch')
         return connection.read()
       case 'socket.write':
         return connection.write(body)

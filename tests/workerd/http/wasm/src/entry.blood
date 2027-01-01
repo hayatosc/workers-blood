@@ -515,6 +515,34 @@ fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs {
     workers.host.finish_fetch(move token, resp)
 }
 
+fn echo_connection(incoming: workers.host.IncomingSocket) needs { workers.host.Host } fails { workers.host.CallError } {
+    match incoming {
+        .Tcp(socket) => {
+            let local = socket.local_addr()? ?? ""
+            loop {
+                let bytes = socket.read()?
+                if bytes.is_empty() { break }
+                let _ = socket.write(bytes)?
+            }
+            let _ = socket.write(std.bytes.of_str(local))?
+        }
+        .Udp(flow) => {
+            while flow.receive()? is .Some(packet) {
+                let _ = flow.send(packet)?
+            }
+        }
+    }
+}
+
+@export("wb_handle_connect")
+pub fn wb_handle_connect(bytes: [u8]) {
+    provide { workers.host.Host } {
+        workers.host.dispatch_connect(bytes) { incoming =>
+            echo_connection(incoming) catch { e => workers.host.fail_event("connect failed: $e") }
+        }
+    }
+}
+
 @export("wb_handle_websocket")
 pub fn wb_handle_websocket(bytes: [u8]) {
     provide { workers.host.Host, workers.host.WebSocket.Live } {

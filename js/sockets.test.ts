@@ -12,6 +12,7 @@ const handle = { id: 1 }
 const address = 'mail.example:143'
 
 class Peer implements Socket {
+  protocol?: 'tcp' | 'udp'
   opened: Socket['opened'] = Promise.resolve({ remoteAddress: '192.0.2.1:143' })
   closed = new Promise<void>(() => {})
   close = vi.fn<Socket['close']>().mockResolvedValue(undefined)
@@ -156,6 +157,57 @@ describe('Hyperdrive', () => {
 })
 
 describe('Sockets', () => {
+  it('releases the inbound handle and stream locks when a TCP handler fails', async () => {
+    const sockets = new Sockets()
+    const peer = new Peer()
+    await expect(
+      sockets.accept(peer, async (event) => {
+        expect(event).toEqual(json({ id: 1, protocol: 'tcp' }))
+        expect(peer.readable.locked && peer.writable.locked).toBe(true)
+        await expect(sockets.run('socket.receive', handle, empty)).rejects.toThrow(
+          'protocol mismatch',
+        )
+        await expect(sockets.run('socket.start_tls', handle, empty)).rejects.toThrow('inbound')
+        throw new Error('handler failed')
+      }),
+    ).rejects.toThrow('handler failed')
+    expect(peer.readable.locked).toBe(false)
+    expect(peer.writable.locked).toBe(false)
+    await expect(sockets.run('socket.write', handle, data)).rejects.toThrow('Unknown socket')
+    expect(connect).not.toHaveBeenCalled()
+  })
+
+  it('delivers one UDP frame per packet, including empty payloads, before EOF', async () => {
+    const sockets = new Sockets()
+    const peer = new Peer()
+    peer.protocol = 'udp'
+    peer.incoming.enqueue(empty)
+    peer.incoming.enqueue(data)
+    peer.incoming.close()
+    await sockets.accept(peer, async (event) => {
+      expect(event).toEqual(json({ id: 1, protocol: 'udp' }))
+      await expect(sockets.run('socket.read', handle, empty)).rejects.toThrow('protocol mismatch')
+      const receive = () => sockets.run('socket.receive', handle, empty)
+      expect(await receive()).toEqual(Uint8Array.of(1))
+      expect(await receive()).toEqual(Uint8Array.of(...data, 1))
+      expect(await receive()).toEqual(empty)
+      await sockets.run('socket.close', handle, empty)
+    })
+    expect(peer.close).toHaveBeenCalledOnce()
+    expect(peer.readable.locked || peer.writable.locked).toBe(false)
+  })
+
+  it('releases a reader if the inbound writer was already locked', async () => {
+    const peer = new Peer()
+    const writer = peer.writable.getWriter()
+    const handler = vi.fn<(bytes: Uint8Array) => Promise<void>>()
+    await expect(new Sockets().accept(peer, handler)).rejects.toThrow(TypeError)
+    expect(handler).not.toHaveBeenCalled()
+    expect(peer.readable.locked).toBe(false)
+    expect(peer.close).toHaveBeenCalledOnce()
+    writer.releaseLock()
+  })
+
   it('passes transport options, exposes optional addresses and transfers binary chunks including EOF', async () => {
     const peer = new Peer()
     const sockets = await dial(peer, { secure_transport: 'on', allow_half_open: true })

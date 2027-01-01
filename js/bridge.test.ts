@@ -76,6 +76,13 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
     expect(actual).toBe(expected)
   })
 
+  it('exposes connect only for modules with a connection handler', async () => {
+    const { loaded, wasmMod } = await loadBridge()
+    expect(loaded.createWorker(wasmMod)).not.toHaveProperty('connect')
+    const http = await loadBridge('http')
+    expect(http.loaded.createWorker(http.wasmMod)).toHaveProperty('connect', expect.any(Function))
+  })
+
   it('requires an explicit RPC export before accepting calls', async () => {
     const { loaded, wasmMod } = await loadBridge()
     expect(() => loaded.createRpcHandler(wasmMod)).toThrow('Missing wb_handle_rpc export')
