@@ -185,6 +185,51 @@ describe('runWorkflowCall', () => {
     await expect(run('delete', handle)).rejects.toThrow('Unknown workflow operation')
   })
 
+  it('rejects unsafe parameters and event payloads before calling the binding', async () => {
+    const { instance, flow, run } = setup()
+    await Promise.all(
+      ['9007199254740993', '-9007199254740993', '1e999'].map(async (value) => {
+        const params = `{"ids":[${value}]}`
+        const item = `{"params":${params}}`
+        await expect(run('create', binding, text(item))).rejects.toThrow(TypeError)
+        await expect(run('createBatch', binding, text(`[{},${item}]`))).rejects.toThrow(TypeError)
+      }),
+    )
+    expect(flow.create).not.toHaveBeenCalled()
+    expect(flow.createBatch).not.toHaveBeenCalled()
+    await run('get', binding, text('task_1'))
+    const args = { handle: 1, event_type: 'start' }
+    await expect(run('sendEvent', args, text('{"id":9007199254740993}'))).rejects.toThrow(TypeError)
+    expect(instance.sendEvent).not.toHaveBeenCalled()
+    const payload = { safe: Number.MAX_SAFE_INTEGER, id: '9007199254740993' }
+    await run('sendEvent', args, json(payload))
+    expect(instance.sendEvent).toHaveBeenCalledExactlyOnceWith({ type: 'start', payload })
+  })
+
+  it('returns only plain JSON workflow outputs, preserving missing fields and explicit nulls', async () => {
+    const { instance, run } = setup()
+    await run('get', binding, text('task_1'))
+    const status = () => run('status', { handle: 1 })
+    await Promise.all(
+      [Number.MAX_SAFE_INTEGER + 1, NaN, Infinity, new Date(), undefined].map(async (id) => {
+        const scoped = setup()
+        await scoped.run('get', binding, text('task_1'))
+        scoped.instance.status.mockResolvedValueOnce({ status: 'complete', output: { id } })
+        await expect(scoped.run('status', { handle: 1 })).rejects.toThrow(TypeError)
+      }),
+    )
+    const complete = { status: 'complete', output: null }
+    instance.status.mockResolvedValueOnce({ ...complete, error: undefined })
+    expect(await status()).toEqual(json(complete))
+    const failed = {
+      status: 'errored',
+      error: { name: 'Error', message: 'boom' },
+      rollback: { outcome: 'complete' },
+    }
+    instance.status.mockResolvedValueOnce(failed)
+    expect(await status()).toEqual(json(failed))
+  })
+
   it('uses the instances batch form and keeps partial failures and usable handles', async () => {
     const { instance, flow, run } = setup()
     const instances = [{ id: 'task_1' }, { params: { n: 1 } }]

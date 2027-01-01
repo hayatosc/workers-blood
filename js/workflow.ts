@@ -178,7 +178,7 @@ export async function runWorkflowCall(
       const id = workflowName(decodeWireText(body))
       return json(saveInstance(ctx, checkedInstance(await workflow.get(id), id)))
     }
-    const options: unknown = JSON.parse(decodeWireText(body))
+    const options = decodeRpcJson(body)
     if (op === 'workflow.create') {
       const request = createOptions(options)
       return json(saveInstance(ctx, checkedInstance(await workflow.create(request), request.id)))
@@ -214,16 +214,17 @@ export async function runWorkflowCall(
       const result: unknown = await instance.status()
       if (!isRecord(result) || typeof result.status !== 'string')
         throw new TypeError('Invalid workflow status')
-      return json({
-        status: result.status,
-        output: result.output,
-        error: result.error,
-        rollback: result.rollback,
+      const { status, output, error, rollback } = result
+      return encodeRpcJson({
+        status,
+        ...(output !== undefined && { output }),
+        ...(error !== undefined && { error }),
+        ...(rollback !== undefined && { rollback }),
       })
     }
     case 'workflow.sendEvent': {
       if (!hasMethod(instance, 'sendEvent')) throw new TypeError('Invalid workflow instance')
-      const payload: unknown = JSON.parse(decodeWireText(body))
+      const payload = decodeRpcJson(body)
       await instance.sendEvent({ type: workflowName(args.event_type), payload })
       break
     }
