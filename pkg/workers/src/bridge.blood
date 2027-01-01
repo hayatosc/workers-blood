@@ -286,6 +286,51 @@ function json(value) {
 function isRecord(value) {
   return typeof value === "object" && value !== null;
 }
+function checkNumber(value, kind) {
+  if (!Number.isFinite(value) || Number.isInteger(value) && !Number.isSafeInteger(value))
+    throw new TypeError(`Invalid ${kind} number`);
+}
+function decodePlainJson(bytes, kind = "JSON") {
+  const value = JSON.parse(decodeWireText(bytes));
+  checkJson(value, kind, new Set);
+  return value;
+}
+function isDisposable(value) {
+  return (isRecord(value) || typeof value === "function") && Symbol.dispose in value && typeof value[Symbol.dispose] === "function";
+}
+function checkJson(value, kind, parents) {
+  if (value === null || typeof value === "string" || typeof value === "boolean")
+    return;
+  if (typeof value === "number") {
+    checkNumber(value, kind);
+    return;
+  }
+  if (!isRecord(value) || parents.has(value))
+    throw new TypeError(`Invalid ${kind} value`);
+  const proto = Object.getPrototypeOf(value);
+  const array = Array.isArray(value);
+  if (array ? proto !== Array.prototype : proto !== Object.prototype && proto !== null)
+    throw new TypeError(`Invalid ${kind} object`);
+  parents.add(value);
+  const keys = Reflect.ownKeys(value).filter((key) => kind !== "RPC" || key !== Symbol.dispose || !isDisposable(value));
+  if (array && keys.length !== value.length + 1)
+    throw new TypeError(`Invalid ${kind} array`);
+  for (const [index, key] of keys.entries()) {
+    if (array && key === "length")
+      continue;
+    if (array && key !== String(index))
+      throw new TypeError(`Invalid ${kind} index`);
+    const property = Object.getOwnPropertyDescriptor(value, key);
+    if (typeof key !== "string" || !property?.enumerable || !("value" in property))
+      throw new TypeError(`Invalid ${kind} property`);
+    checkJson(property.value, kind, parents);
+  }
+  parents.delete(value);
+}
+function encodePlainJson(value, kind = "JSON") {
+  checkJson(value, kind, new Set);
+  return json(value);
+}
 
 class MissingBinding extends Error {
 }
@@ -426,50 +471,11 @@ class Invocation {
 }
 
 // js/rpc.ts
-function checkNumber(value) {
-  if (!Number.isFinite(value) || Number.isInteger(value) && !Number.isSafeInteger(value))
-    throw new TypeError("Invalid RPC number");
-}
 function decodeRpcJson(bytes) {
-  const value = JSON.parse(decodeWireText(bytes));
-  checkJson(value, new Set);
-  return value;
-}
-function isDisposable(value) {
-  return (isRecord(value) || typeof value === "function") && Symbol.dispose in value && typeof value[Symbol.dispose] === "function";
-}
-function checkJson(value, parents) {
-  if (value === null || typeof value === "string" || typeof value === "boolean")
-    return;
-  if (typeof value === "number") {
-    checkNumber(value);
-    return;
-  }
-  if (!isRecord(value) || parents.has(value))
-    throw new TypeError("Invalid RPC value");
-  const proto = Object.getPrototypeOf(value);
-  const array = Array.isArray(value);
-  if (array ? proto !== Array.prototype : proto !== Object.prototype && proto !== null)
-    throw new TypeError("Invalid RPC object");
-  parents.add(value);
-  const keys = Reflect.ownKeys(value).filter((key) => key !== Symbol.dispose || !isDisposable(value));
-  if (array && keys.length !== value.length + 1)
-    throw new TypeError("Invalid RPC array");
-  for (const [index, key] of keys.entries()) {
-    if (array && key === "length")
-      continue;
-    if (array && key !== String(index))
-      throw new TypeError("Invalid RPC index");
-    const property = Object.getOwnPropertyDescriptor(value, key);
-    if (typeof key !== "string" || !property?.enumerable || !("value" in property))
-      throw new TypeError("Invalid RPC property");
-    checkJson(property.value, parents);
-  }
-  parents.delete(value);
+  return decodePlainJson(bytes, "RPC");
 }
 function encodeRpcJson(value) {
-  checkJson(value, new Set);
-  return json(value);
+  return encodePlainJson(value, "RPC");
 }
 var reserved = new Set([
   "prototype",
@@ -2496,7 +2502,7 @@ function encodeMessageBody(body) {
     return bytes;
   if (typeof body === "string")
     return encoder6.encode(body);
-  return encoder6.encode(JSON.stringify(body ?? null));
+  return encodePlainJson(body ?? null);
 }
 function encodeQueueBatch(batch, referencesOnly = false) {
   const w = new WireWriter;
@@ -2597,7 +2603,7 @@ function sendBody(contentType, bytes, ctx) {
     case "bytes":
       return bytes.slice();
     case "json":
-      return JSON.parse(decodeWireText(bytes));
+      return decodePlainJson(bytes);
     case "v8": {
       const ref = JSON.parse(decodeWireText(bytes));
       if (!isRecord(ref))
@@ -2740,7 +2746,7 @@ async function runQueueCall(op, args, body, ctx) {
       return bytes;
     }
     case "queue.jsonBody":
-      return json(value);
+      return encodePlainJson(value);
     case "queue.v8Body":
       return json(ctx.save(value));
     default:

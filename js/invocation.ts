@@ -1,3 +1,4 @@
+import { decodeWireText } from './abi.ts'
 import type { WebSocketConnection } from './websocket.ts'
 import type { Sockets } from './sockets.ts'
 import type { QueueBatchLike } from './queue.ts'
@@ -15,6 +16,66 @@ export function json(value: unknown): Uint8Array {
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
+}
+
+function checkNumber(value: number, kind: JsonKind) {
+  if (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value)))
+    throw new TypeError(`Invalid ${kind} number`)
+}
+
+type JsonKind = 'RPC' | 'JSON'
+
+export type JsonValue =
+  null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }
+
+export function decodePlainJson(bytes: Uint8Array, kind: JsonKind = 'JSON'): JsonValue {
+  const value: unknown = JSON.parse(decodeWireText(bytes))
+  checkJson(value, kind, new Set())
+  return value
+}
+
+export function isDisposable(value: unknown): value is Disposable {
+  return (
+    (isRecord(value) || typeof value === 'function') &&
+    Symbol.dispose in value &&
+    typeof value[Symbol.dispose] === 'function'
+  )
+}
+
+function checkJson(
+  value: unknown,
+  kind: JsonKind,
+  parents: Set<object>,
+): asserts value is JsonValue {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return
+  if (typeof value === 'number') {
+    checkNumber(value, kind)
+    return
+  }
+  if (!isRecord(value) || parents.has(value)) throw new TypeError(`Invalid ${kind} value`)
+  const proto: unknown = Object.getPrototypeOf(value)
+  const array = Array.isArray(value)
+  if (array ? proto !== Array.prototype : proto !== Object.prototype && proto !== null)
+    throw new TypeError(`Invalid ${kind} object`)
+  parents.add(value)
+  const keys = Reflect.ownKeys(value).filter(
+    (key) => kind !== 'RPC' || key !== Symbol.dispose || !isDisposable(value),
+  )
+  if (array && keys.length !== value.length + 1) throw new TypeError(`Invalid ${kind} array`)
+  for (const [index, key] of keys.entries()) {
+    if (array && key === 'length') continue
+    if (array && key !== String(index)) throw new TypeError(`Invalid ${kind} index`)
+    const property = Object.getOwnPropertyDescriptor(value, key)
+    if (typeof key !== 'string' || !property?.enumerable || !('value' in property))
+      throw new TypeError(`Invalid ${kind} property`)
+    checkJson(property.value, kind, parents)
+  }
+  parents.delete(value)
+}
+
+export function encodePlainJson(value: unknown, kind: JsonKind = 'JSON'): Uint8Array {
+  checkJson(value, kind, new Set())
+  return json(value)
 }
 
 export class MissingBinding extends Error {}

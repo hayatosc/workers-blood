@@ -219,6 +219,63 @@ describe('runQueueCall', () => {
   const empty = new Uint8Array()
   const encoder = new TextEncoder()
 
+  it('rejects unsafe JSON before a send or any part of a mixed batch is submitted', async () => {
+    const send = vi.fn<() => Promise<void>>()
+    const sendBatch = vi.fn<() => Promise<void>>()
+    const ctx = new Invocation({ JOBS: { send, sendBatch } })
+    await Promise.all(
+      ['9007199254740993', '-9007199254740993', '1e999'].map(async (value) => {
+        const body = encoder.encode(`{"ids":[${value}]}`)
+        const message = { content_type: 'json', size: body.length }
+        const args = { binding: 'JOBS', messages: [message] }
+        await expect(runQueueCall('queue.send', args, body, ctx)).rejects.toThrow(TypeError)
+        const batch = { binding: 'JOBS', messages: [{ content_type: 'text', size: 1 }, message] }
+        await expect(
+          runQueueCall('queue.sendBatch', batch, Uint8Array.of(65, ...body), ctx),
+        ).rejects.toThrow(TypeError)
+      }),
+    )
+    expect(send).not.toHaveBeenCalled()
+    expect(sendBatch).not.toHaveBeenCalled()
+    const value = { ids: [Number.MAX_SAFE_INTEGER, '9007199254740993'] }
+    const body = json(value)
+    const messages = [{ content_type: 'json', size: body.length }]
+    await runQueueCall('queue.send', { binding: 'JOBS', messages }, body, ctx)
+    expect(send).toHaveBeenCalledExactlyOnceWith(value, { contentType: 'json' })
+  })
+
+  it('rejects lossy JSON projections while allowing original objects through V8 handles', async () => {
+    const values = [
+      NaN,
+      Infinity,
+      2 ** 53,
+      undefined,
+      1n,
+      new Map(),
+      new Date(),
+      new Uint8Array([1]),
+    ]
+    await Promise.all(
+      values.map(async (value) => {
+        const body = { nested: [value] }
+        const ctx = new Invocation({})
+        ctx.batch = {
+          messages: [{ id: 'item', body, ack: vi.fn<() => void>(), retry: vi.fn<() => void>() }],
+        }
+        expect(() => encodeQueueBatch(ctx.batch ?? {})).toThrow(TypeError)
+        await expect(runQueueCall('queue.jsonBody', { id: 'item' }, empty, ctx)).rejects.toThrow(
+          TypeError,
+        )
+        const batch = decodeQueueBatchForTest(encodeQueueBatch(ctx.batch, true))
+        expect(batch.messages[0].body).toEqual(empty)
+        expect(await runQueueCall('queue.v8Body', { id: 'item' }, empty, ctx)).toEqual(
+          json({ id: 1 }),
+        )
+        expect(ctx.value(1)).toBe(body)
+      }),
+    )
+  })
+
   it('sends typed singles without stringifying JSON or copying V8 objects', async () => {
     const send = vi
       .fn<(value: unknown, options: unknown) => Promise<void>>()

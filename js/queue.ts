@@ -3,7 +3,14 @@
 // Magic: 0x31514B57 ("WKQ1") little-endian u32.
 
 import { decodeWireText, WireReader, WireWriter } from './abi.ts'
-import { binding, isRecord, json, type Invocation } from './invocation.ts'
+import {
+  binding,
+  decodePlainJson,
+  encodePlainJson,
+  isRecord,
+  json,
+  type Invocation,
+} from './invocation.ts'
 
 export const QUEUE_ABI_MAGIC = 0x31514b57
 export const QUEUE_ABI_KIND_BATCH = 1
@@ -59,7 +66,7 @@ function encodeMessageBody(body: unknown): Uint8Array {
   const bytes = messageBytes(body)
   if (bytes) return bytes
   if (typeof body === 'string') return encoder.encode(body)
-  return encoder.encode(JSON.stringify(body ?? null))
+  return encodePlainJson(body ?? null)
 }
 
 // Only wb_handle_queue_v8 opts in to metadata-only WKQ1: bodies stay on the
@@ -197,7 +204,7 @@ function sendBody(contentType: unknown, bytes: Uint8Array, ctx: Invocation): unk
     case 'bytes':
       return bytes.slice()
     case 'json':
-      return JSON.parse(decodeWireText(bytes))
+      return decodePlainJson(bytes)
     case 'v8': {
       const ref: unknown = JSON.parse(decodeWireText(bytes))
       if (!isRecord(ref)) throw new Error('invalid queue V8 reference')
@@ -346,7 +353,7 @@ export async function runQueueCall(
       return bytes
     }
     case 'queue.jsonBody':
-      return json(value)
+      return encodePlainJson(value)
     case 'queue.v8Body':
       return json(ctx.save(value))
     default:

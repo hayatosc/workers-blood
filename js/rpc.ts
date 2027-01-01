@@ -1,58 +1,22 @@
-import { decodeWireText } from './abi.ts'
-import { binding, isRecord, json, type Invocation } from './invocation.ts'
+import {
+  binding,
+  decodePlainJson,
+  encodePlainJson,
+  isDisposable,
+  isRecord,
+  json,
+  type Invocation,
+  type JsonValue,
+} from './invocation.ts'
 
-function checkNumber(value: number) {
-  if (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value)))
-    throw new TypeError('Invalid RPC number')
-}
-
-export type JsonValue =
-  null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }
+export type { JsonValue } from './invocation.ts'
 
 export function decodeRpcJson(bytes: Uint8Array): JsonValue {
-  const value: unknown = JSON.parse(decodeWireText(bytes))
-  checkJson(value, new Set())
-  return value
-}
-
-function isDisposable(value: unknown): value is Disposable {
-  return (
-    (isRecord(value) || typeof value === 'function') &&
-    Symbol.dispose in value &&
-    typeof value[Symbol.dispose] === 'function'
-  )
-}
-
-function checkJson(value: unknown, parents: Set<object>): asserts value is JsonValue {
-  if (value === null || typeof value === 'string' || typeof value === 'boolean') return
-  if (typeof value === 'number') {
-    checkNumber(value)
-    return
-  }
-  if (!isRecord(value) || parents.has(value)) throw new TypeError('Invalid RPC value')
-  const proto: unknown = Object.getPrototypeOf(value)
-  const array = Array.isArray(value)
-  if (array ? proto !== Array.prototype : proto !== Object.prototype && proto !== null)
-    throw new TypeError('Invalid RPC object')
-  parents.add(value)
-  const keys = Reflect.ownKeys(value).filter(
-    (key) => key !== Symbol.dispose || !isDisposable(value),
-  )
-  if (array && keys.length !== value.length + 1) throw new TypeError('Invalid RPC array')
-  for (const [index, key] of keys.entries()) {
-    if (array && key === 'length') continue
-    if (array && key !== String(index)) throw new TypeError('Invalid RPC index')
-    const property = Object.getOwnPropertyDescriptor(value, key)
-    if (typeof key !== 'string' || !property?.enumerable || !('value' in property))
-      throw new TypeError('Invalid RPC property')
-    checkJson(property.value, parents)
-  }
-  parents.delete(value)
+  return decodePlainJson(bytes, 'RPC')
 }
 
 export function encodeRpcJson(value: unknown): Uint8Array {
-  checkJson(value, new Set())
-  return json(value)
+  return encodePlainJson(value, 'RPC')
 }
 
 const reserved = new Set([
