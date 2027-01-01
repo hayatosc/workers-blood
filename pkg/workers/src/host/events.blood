@@ -404,8 +404,17 @@ pub fn start_response(move token: ResponseToken, head: workers.Response) -> Resp
     ResponseWriter { token }
 }
 
-pub fn ResponseWriter.write(_writer: ResponseWriter, chunk: Vec<u8>) needs { Host } fails { CallError } {
-    call_empty("response.write", "{}", chunk.view_of())?
+@budget(max_heap_allocs: 0)
+pub fn ResponseWriter.write_slice(_writer: ResponseWriter, chunk: [u8]) needs { Host } fails { CallError } {
+    call_empty("response.write", "{}", chunk)?
+}
+
+pub fn ResponseWriter.write(writer: ResponseWriter, chunk: Vec<u8>) needs { Host } fails { CallError } {
+    writer.write_slice(chunk.view_of())?
+}
+
+pub fn ResponseWriter.write_stream(_writer: ResponseWriter, body: BodyStream) needs { Host } fails { CallError } {
+    call_empty("response.writeStream", std.json.encode(body))?
 }
 
 pub fn ResponseWriter.finish(move writer: ResponseWriter) {

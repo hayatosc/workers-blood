@@ -291,12 +291,37 @@ export function decodeResponse(
 
 declare const FixedLengthStream: new (length: bigint) => TransformStream<Uint8Array, Uint8Array>
 
+function responseWriter(output?: WritableStream<Uint8Array>) {
+  let writer: WritableStreamDefaultWriter<Uint8Array> | undefined
+  const lock = () => (writer ??= output?.getWriter())
+  return {
+    write(bytes: Uint8Array) {
+      return lock()?.write(bytes)
+    },
+    async writeStream(input: ReadableStream<Uint8Array>) {
+      if (!output) {
+        void input.cancel().catch(() => undefined)
+        return
+      }
+      writer?.releaseLock()
+      writer = undefined
+      await input.pipeTo(output, { preventClose: true, preventAbort: true })
+    },
+    close() {
+      return lock()?.close()
+    },
+    abort(reason: unknown) {
+      return lock()?.abort(reason) ?? Promise.resolve()
+    },
+  }
+}
+
 export function startResponse(bytes: Uint8Array, headOnly = false) {
   const { body, init } = readResponse(bytes)
   if (headOnly) {
     return {
       response: new Response(null, init),
-      writer: new WritableStream<Uint8Array>().getWriter(),
+      writer: responseWriter(),
     }
   }
   if (body?.length !== 0) throw new Error('Unexpected response stream')
@@ -307,7 +332,7 @@ export function startResponse(bytes: Uint8Array, headOnly = false) {
       ? new FixedLengthStream(length)
       : new TransformStream<Uint8Array, Uint8Array>()
   const response = new Response(stream.readable, init)
-  return { response, writer: stream.writable.getWriter() }
+  return { response, writer: responseWriter(stream.writable) }
 }
 
 export function decodeRequest(bytes: Uint8Array, mode: 'legacy' | 'strict' = 'legacy'): Request {

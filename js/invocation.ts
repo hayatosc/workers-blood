@@ -1,4 +1,4 @@
-import { decodeWireText, encodeResponse, readerChunks } from './abi.ts'
+import { decodeWireText, encodeResponse, readerChunks, type startResponse } from './abi.ts'
 import type { WebSocketConnection } from './websocket.ts'
 import type { Sockets } from './sockets.ts'
 import type { QueueDelivery } from './queue.ts'
@@ -353,7 +353,7 @@ export class Invocation {
   requestStream?: { id: number }
   responseBody?: ReadableStream<Uint8Array>
   publish?: (response: Response) => void
-  writer?: WritableStreamDefaultWriter<Uint8Array>
+  writer?: ReturnType<typeof startResponse>['writer']
   passThrough = false
 
   private activeConsumers = 0

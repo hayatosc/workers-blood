@@ -267,12 +267,38 @@ function decodeResponse(bytes, stream, headOnly = false) {
     throw new Error("Unexpected response stream");
   return new Response(stream ?? body, init);
 }
+function responseWriter(output) {
+  let writer;
+  const lock = () => writer ??= output?.getWriter();
+  return {
+    write(bytes) {
+      return lock()?.write(bytes);
+    },
+    async writeStream(input) {
+      if (!output) {
+        input.cancel().catch(() => {
+          return;
+        });
+        return;
+      }
+      writer?.releaseLock();
+      writer = undefined;
+      await input.pipeTo(output, { preventClose: true, preventAbort: true });
+    },
+    close() {
+      return lock()?.close();
+    },
+    abort(reason) {
+      return lock()?.abort(reason) ?? Promise.resolve();
+    }
+  };
+}
 function startResponse(bytes, headOnly = false) {
   const { body, init } = readResponse(bytes);
   if (headOnly) {
     return {
       response: new Response(null, init),
-      writer: new WritableStream().getWriter()
+      writer: responseWriter()
     };
   }
   if (body?.length !== 0)
@@ -281,7 +307,7 @@ function startResponse(bytes, headOnly = false) {
   const length = raw && /^\+?\d+$/u.test(raw) ? BigInt(raw) : 0n;
   const stream = length > 0n && typeof FixedLengthStream !== "undefined" ? new FixedLengthStream(length) : new TransformStream;
   const response = new Response(stream.readable, init);
-  return { response, writer: stream.writable.getWriter() };
+  return { response, writer: responseWriter(stream.writable) };
 }
 function decodeRequest(bytes, mode = "legacy") {
   const r = new WireReader(bytes);
@@ -6124,6 +6150,11 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
         if (!invocation.writer)
           throw new Error("Missing stream writer");
         await invocation.writer.write(body);
+        break;
+      case "response.writeStream":
+        if (!invocation.writer || typeof args.id !== "number")
+          throw new Error("Invalid stream write");
+        await invocation.writer.writeStream(invocation.streams.takeForTransform(args.id));
         break;
       default:
         return runFetchCall(op, args, body, invocation);

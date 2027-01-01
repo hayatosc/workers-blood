@@ -293,6 +293,46 @@ describe('WKB1 ABI contract', () => {
     expect(await decoded.text()).toBe('7')
   })
 
+  it('interleaves writes and streams without closing the destination at source EOF', async () => {
+    const { response, writer } = startResponse(buildResponseBytes(200, []))
+    const received = response.text()
+    await writer.write(new TextEncoder().encode('['))
+    await writer.writeStream(new Blob(['茶']).stream())
+    await writer.writeStream(new Blob([]).stream())
+    await writer.write(new TextEncoder().encode(','))
+    await writer.writeStream(new Blob(['雪']).stream())
+    await writer.write(new TextEncoder().encode(']'))
+    await writer.close()
+    expect(await received).toBe('[茶,雪]')
+  })
+
+  it('propagates cancellation to a stalled input while piping to a response', async () => {
+    const { response, writer } = startResponse(buildResponseBytes(200, []))
+    const cancel = vi.fn<() => void>()
+    const source = new ReadableStream<Uint8Array>({ cancel }, { highWaterMark: 0 })
+    const piping = writer.writeStream(source)
+    expect(source.locked).toBe(true)
+    const reason = new Error('client left')
+    await Promise.all([expect(piping).rejects.toBe(reason), response.body?.cancel(reason)])
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(reason)
+    expect(source.locked).toBe(false)
+  })
+
+  it('keeps the response writable after a source fails', async () => {
+    const { response, writer } = startResponse(buildResponseBytes(200, []))
+    const received = response.text()
+    const source = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.error(new Error('upstream failed'))
+      },
+    })
+    await expect(writer.writeStream(source)).rejects.toThrow('upstream failed')
+    expect(source.locked).toBe(false)
+    await writer.write(new TextEncoder().encode('fallback'))
+    await writer.close()
+    expect(await received).toBe('fallback')
+  })
+
   it('passes manual body encoding to buffered, streamed, HEAD and chunked Workers responses only on request', async () => {
     const headers: Array<[string, string]> = [['content-encoding', 'gzip']]
     const bytes = Uint8Array.of(31, 139, 8, 0)

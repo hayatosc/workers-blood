@@ -889,6 +889,17 @@ fn log_events() needs { std.Log } {
     std.Log.error("connection failed")
 }
 
+fn service_body(skip: bool) -> workers.host.BodyStream needs { workers.host.Host } fails { workers.host.CallError } {
+    let client = workers.host.FetchClient.service("SERVICE")?
+    let request = workers.Request.new(.Get, "https://internal/items") catch { _ => fail .Failed }
+    let source = client.stream(request)?.body ?? fail .Failed
+    if skip {
+        let first: [u8; 1] = [0u8]
+        if source.read_into(mut first)? != 1u64 { fail .Failed }
+    }
+    source
+}
+
 fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs { workers.Env, workers.Cache, workers.host.Host, workers.host.ConsoleHost, std.sys.Clock } {
     if req.path == "/logs" {
         let level: std.log.Level = if req.query_param("verbose").is_some() { .Trace } else { .Info }
@@ -974,14 +985,23 @@ fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs {
         return
     }
     if req.path == "/chunks" {
+        let source: Option<workers.host.BodyStream> = if req.query_param("service").is_some() {
+            let input = service_body(req.query_param("skip").is_some()) catch { e => {
+                workers.host.finish_fetch(move token, workers.Response.internal_error("input failed: $e"))
+                return
+            } }
+            .Some(input)
+        } else { .None }
         let head = workers.Response.ok_text("")
         if req.query_param("length") is .Some(length) {
             head = head.with_header("Content-Length", length)
         }
         let writer = workers.host.start_response(move token, head)
-        for part in ["first", "second"] {
-            writer.write(std.bytes.of_str(part)) catch { e => workers.host.fail_event("write failed: $e") }
-        }
+        try {
+            writer.write_slice("first")?
+            if source is .Some(input) { writer.write_stream(input)? }
+            writer.write(std.bytes.of_str("second"))?
+        } catch { e => workers.host.fail_event("write failed: $e") }
         writer.finish()
         return
     }

@@ -808,6 +808,73 @@ describe('bounded reads into Wasm', () => {
   })
 })
 
+const writeServiceStream = (body: ReadableStream<Uint8Array>, options = '', method = 'GET') =>
+  worker.fetch(new Request(`https://app/chunks?service=1${options}`, { method }), {
+    SERVICE: { fetch: () => new Response(body) },
+  })
+
+describe('ResponseWriter stream transfer', () => {
+  it.each(['', '&length=196619'])(
+    'pipes a service body between Blood writes %s',
+    async (options) => {
+      const text = '茶'.repeat(65536)
+      const body = new Blob([text]).stream()
+      const { sizes } = await measuredReads(async () => {
+        const response = await writeServiceStream(body, options)
+        expect(response.status).toBe(200)
+        expect(await response.text()).toBe(`first${text}second`)
+        return response
+      })
+      expect(sizes).toEqual([])
+      expect(body.locked).toBe(false)
+    },
+  )
+
+  it('pipes pending bytes after a bounded prefix read and includes later chunks', async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('#茶'))
+        controller.enqueue(new TextEncoder().encode('葉'))
+        controller.close()
+      },
+    })
+    const { sizes } = await measuredReads(async () => {
+      const response = await writeServiceStream(body, '&skip=1')
+      expect(await response.text()).toBe('first茶葉second')
+      return response
+    })
+    expect(sizes).toEqual([1])
+    expect(body.locked).toBe(false)
+  })
+
+  it('cancels a stalled service body when the client leaves after the prefix', async () => {
+    const pulling = Promise.withResolvers<void>()
+    const cancel = vi.fn<() => void>()
+    const body = new ReadableStream<Uint8Array>(
+      { pull: () => pulling.resolve(), cancel },
+      { highWaterMark: 0 },
+    )
+    const response = await writeServiceStream(body)
+    const reader = response.body?.getReader()
+    if (!reader) throw new TypeError('Missing response body')
+    expect((await reader.read()).value).toEqual(new TextEncoder().encode('first'))
+    await pulling.promise
+    await reader.cancel()
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce())
+    expect(body.locked).toBe(false)
+  })
+
+  it('cancels a HEAD source without pulling it', async () => {
+    const pull = vi.fn<() => void>()
+    const cancel = vi.fn<() => void>()
+    const body = new ReadableStream<Uint8Array>({ pull, cancel }, { highWaterMark: 0 })
+    const response = await writeServiceStream(body, '', 'HEAD')
+    expect(response.body).toBeNull()
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce())
+    expect(pull).not.toHaveBeenCalled()
+  })
+})
+
 describe('request body tee', () => {
   it('forwards bytes to the response and a background KV task in the same invocation', async () => {
     const ctx = createExecutionContext()

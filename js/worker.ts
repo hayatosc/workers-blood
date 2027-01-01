@@ -507,6 +507,11 @@ function createImports(
         if (!invocation.writer) throw new Error('Missing stream writer')
         await invocation.writer.write(body)
         break
+      case 'response.writeStream':
+        if (!invocation.writer || typeof args.id !== 'number')
+          throw new Error('Invalid stream write')
+        await invocation.writer.writeStream(invocation.streams.takeForTransform(args.id))
+        break
       default:
         return runFetchCall(op, args, body, invocation)
     }
