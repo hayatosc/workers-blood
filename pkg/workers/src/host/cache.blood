@@ -33,8 +33,7 @@ pub fn cache_put_stream(name: Option<str>, req: workers.Request, resp: Streaming
     let stream = match resp.body { .Some(s) => s.id, .None => 0u32 }
     let args = CacheArgs { name: name.clone(), request_len: body.len(), stream }
     body.append_copy(workers.encode_response(resp.head))
-    let stored = call_json<bool>("cache.put", std.json.encode(args), body) catch { e => fail cache_error(e) }
-    if !stored { fail .BadWire }
+    call_ack("cache.put", std.json.encode(args), body.view_of()) catch { e => fail cache_error(e) }
 }
 
 pub fn cache_match_stream(name: Option<str>, req: workers.Request, opts: workers.CacheQueryOptions = workers.CacheQueryOptions {}) -> StreamingResponse needs { Host } fails { workers.CacheError } {
@@ -57,7 +56,7 @@ pub layer CacheHost: workers.Cache needs { Host } {
 
     fn delete(name: Option<str>, req: workers.Request, opts: workers.CacheQueryOptions) fails { workers.CacheError } {
         let args = CacheArgs { name: name.clone(), ignore_method: opts.ignore_method }
-        let removed = call_json<bool>("cache.delete", std.json.encode(args), workers.encode_request(req)) catch { e => fail cache_error(e) }
+        let removed = call_bool("cache.delete", std.json.encode(args), workers.encode_request(req).view_of()) catch { e => fail cache_error(e) }
         if !removed { fail .NotFound }
     }
 }

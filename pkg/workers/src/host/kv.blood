@@ -20,17 +20,21 @@ struct KvListArgs {
     limit: u64
 }
 
-fn kv_call<T: std.Json>(binding: str, op: str, args: str, body: Vec<u8>) -> T needs { Host } fails { workers.KvError } {
-    call_json<T>(op, args, body) catch {
-        CallError.MissingBinding => fail .BindingNotFound { binding: binding.clone() },
-        CallError.Failed => fail .HostFailure { code: -1 },
-        CallError.Timeout => fail .HostFailure { code: -3 },
-        CallError.BadWire => fail .HostFailure { code: -4 },
+fn kv_host_error(binding: str, error: CallError) -> workers.KvError {
+    match error {
+        .MissingBinding => .BindingNotFound { binding: binding.clone() },
+        .Failed => .HostFailure { code: -1 },
+        .Timeout => .HostFailure { code: -3 },
+        .BadWire => .HostFailure { code: -4 },
     }
 }
 
+fn kv_call<T: std.Json>(binding: str, op: str, args: str, body: Vec<u8>) -> T needs { Host } fails { workers.KvError } {
+    call_json<T>(op, args, body) catch { e => fail kv_host_error(binding, e) }
+}
+
 fn kv_ack(op: str, args: KvKeyArgs, body: Vec<u8>) needs { Host } fails { workers.KvError } {
-    let ok = kv_call<bool>(args.binding, op, std.json.encode(args), body)?
+    let ok = call_bool(op, std.json.encode(args), body.view_of()) catch { e => fail kv_host_error(args.binding, e) }
     if !ok {
         if args.expiration != 0u64 { fail .InvalidTtl { ttl: args.expiration } }
         fail .HostFailure { code: -4 }

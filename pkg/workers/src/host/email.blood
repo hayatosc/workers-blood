@@ -100,7 +100,7 @@ pub fn dispatch_email(bytes: [u8], handler: (move IncomingEmail) -> EmailDisposi
         fail_event("email handler requested retry")
         return
     }
-    if (try call_json<bool>(op, args, [])) != .Ok(true) {
+    if (try call_ack(op, args)).is_err() {
         fail_event("email disposition failed")
     }
 }

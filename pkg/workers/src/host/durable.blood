@@ -195,8 +195,7 @@ struct AlarmArgs {
 }
 
 fn durable_write(op: str, args: str, body: Vec<u8>) needs { Host } fails { workers.DurableStorageError } {
-    let ok = call_json<bool>(op, args, body) catch { e => fail durable_storage_error(e) }
-    if !ok { fail .BadWire }
+    call_ack(op, args, body.view_of()) catch { e => fail durable_storage_error(e) }
 }
 
 pub layer DurableAlarmHost: workers.DurableAlarm needs { Host } {
@@ -230,12 +229,12 @@ pub layer DurableStorageHost: workers.DurableStorage needs { Host } {
 
     fn delete(key: str) -> bool fails { workers.DurableStorageError } {
         let args = std.json.encode(StorageKey { key: key.clone() })
-        call_json<bool>("durable.storage.delete", args, []) catch { e => fail durable_storage_error(e) }
+        call_bool("durable.storage.delete", args) catch { e => fail durable_storage_error(e) }
     }
 
     fn compare_exchange(key: str, expected: Option<Vec<u8>>, replacement: Option<Vec<u8>>) -> bool fails { workers.DurableStorageError } {
         let (args, body) = encode_exchange(key, expected, replacement)
-        call_json<bool>("durable.storage.exchange", std.json.encode(args), body) catch { e => fail durable_storage_error(e) }
+        call_bool("durable.storage.exchange", std.json.encode(args), body.view_of()) catch { e => fail durable_storage_error(e) }
     }
 }
 

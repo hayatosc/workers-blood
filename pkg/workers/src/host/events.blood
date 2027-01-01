@@ -108,7 +108,7 @@ struct RateLimitArgs {
 
 pub fn rate_limit(binding: str, key: str, delta: RateLimitDelta = 1u32) -> bool needs { Host } fails { CallError } {
     let args = RateLimitArgs { binding: binding.clone(), key: key.clone(), delta }
-    call_json<bool>("binding.limit", std.json.encode(args), [])?
+    call_bool("binding.limit", std.json.encode(args))?
 }
 
 @derive(std.Json, Eq, Show)
