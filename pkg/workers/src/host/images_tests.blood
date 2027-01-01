@@ -5,6 +5,9 @@ test "Stream caption queries preserve language tags and optional track fields" {
     assert caption_args(video, .None)? == r#"{"binding":"CLIPS","id":"one"}"#
     assert caption_args(video, .Some("pt-BR"))? == r#"{"binding":"CLIPS","id":"one","language":"pt-BR"}"#
     assert (try caption_args(video, .Some("　"))) is .Err(CallError.Failed)
+    assert caption_args(video, .Some("ja"), .Some(42u32))? == r#"{"binding":"CLIPS","id":"one","language":"ja","stream":42}"#
+    assert (try caption_args(video, .None, .Some(42u32))) is .Err(CallError.Failed)
+    assert (try caption_args(video, .Some("ja"), .Some(0u32))) is .Err(CallError.Failed)
     let track = std.json.decode<StreamCaption>(r#"{"label":"日本語","language":"ja"}"#)?
     assert track.generated.is_none() && track.status.is_none()
     let statuses: Vec<StreamFileStatus> = [.Ready, .InProgress, .Error]

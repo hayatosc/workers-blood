@@ -439,21 +439,40 @@ describe('Stream video library on workerd', () => {
     expect(await (await call(`/videos?before=${time}`)).json()).toEqual([])
   })
 
-  it('filters tracks by language and streams the entire WebVTT file through Blood', async () => {
+  it('uploads, filters, reads and deletes a WebVTT track through Blood', async () => {
     const { id } = await env.STREAM.upload(new Blob(['lesson']).stream(), { meta: {} })
     const url = `/videos?id=${id}`
     const tracks = `${url}&view=captions`
     expect(await (await call(tracks)).json()).toEqual([])
     const text = `WEBVTT\n\n00:00:01.000 --> 00:00:03.000\n${'お茶'.repeat(24_000)}\n`
-    await env.STREAM.video(id).captions.upload('ja', new Blob([text]).stream())
+    const track = `${url}&caption=ja`
+    const { response: created, sizes } = await measuredReads(() =>
+      call(track, { method: 'PUT', body: text, headers: { 'content-type': 'text/vtt' } }),
+    )
+    expect(created.status).toBe(201)
+    expect(sizes).toEqual([])
+    const uploaded: unknown = await created.json()
+    expect(uploaded).toMatchObject({ language: 'ja', generated: false, status: 'ready' })
     const listed: unknown = await (await call(tracks)).json()
-    expect(listed).toMatchObject([{ language: 'ja', generated: false, status: 'ready' }])
+    expect(listed).toEqual([uploaded])
     expect(await (await call(`${tracks}&language=ja`)).json()).toEqual(listed)
     expect(await (await call(`${tracks}&language=en`)).json()).toEqual([])
-    const response = await call(`${url}&caption=ja`)
+    const response = await call(track)
     expect(response.status).toBe(200)
     expect(response.headers.get('content-type')).toBe('text/vtt; charset=utf-8')
     expect(await response.text()).toBe(text)
+    expect((await call(track, { method: 'DELETE' })).status).toBe(204)
+    expect(await (await call(tracks)).json()).toEqual([])
+  })
+
+  it('requests caption generation and reads the local track state', async () => {
+    const { id } = await env.STREAM.upload(new Blob(['lesson']).stream(), { meta: {} })
+    const url = `/videos?id=${id}`
+    const generated = await call(`${url}&caption=pt-BR`, { method: 'POST' })
+    expect(generated.status).toBe(202)
+    const track: unknown = await generated.json()
+    expect(track).toMatchObject({ language: 'pt-BR', generated: true, status: 'ready' })
+    expect(await (await call(`${url}&view=captions`)).json()).toEqual([track])
   })
 
   it('distinguishes absent video and audio downloads from ready ones', async () => {

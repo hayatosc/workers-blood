@@ -342,6 +342,7 @@ async function videoFiles(
   op: string,
   video: Record<string, unknown>,
   language: string | undefined,
+  stream: number | undefined,
   ctx: Invocation,
 ) {
   if (op === 'video.downloads') {
@@ -351,6 +352,24 @@ async function videoFiles(
     })
   }
   return withVideoHandle(video.captions, async (captions) => {
+    if (stream !== undefined) {
+      if (!hasMethod(captions, 'upload')) throw new TypeError('Invalid Stream captions')
+      const input = ctx.streams.take(stream)
+      try {
+        return json({ result: await captions.upload(language, input), error: null })
+      } finally {
+        void cancelUnused(input)
+      }
+    }
+    if (op === 'video.caption.generate') {
+      if (!hasMethod(captions, 'generate')) throw new TypeError('Invalid Stream captions')
+      return json({ result: await captions.generate(language), error: null })
+    }
+    if (op === 'video.caption.delete') {
+      if (!hasMethod(captions, 'delete')) throw new TypeError('Invalid Stream captions')
+      await captions.delete(language)
+      return json({ result: true, error: null })
+    }
     if (op === 'video.captions') {
       if (!hasMethod(captions, 'list')) throw new TypeError('Invalid Stream captions')
       const result = language === undefined ? await captions.list() : await captions.list(language)
@@ -377,16 +396,27 @@ export async function runVideoCall(op: string, args: Record<string, unknown>, ct
         return json({ result, error: null })
       })
     }
+    const track = [
+      'video.caption',
+      'video.caption.upload',
+      'video.caption.generate',
+      'video.caption.delete',
+    ].includes(op)
     if (
-      !['video.details', 'video.captions', 'video.caption', 'video.downloads'].includes(op) ||
+      (!track && !['video.details', 'video.captions', 'video.downloads'].includes(op)) ||
       !hasMethod(library, 'video') ||
       typeof args.id !== 'string' ||
       !args.id.trim()
     )
       throw new TypeError('Invalid Stream video request')
-    const language = captionLanguage(args.language, op === 'video.caption')
+    const language = captionLanguage(args.language, track)
+    let stream: number | undefined
+    if (op === 'video.caption.upload') {
+      if (!positiveU32(args.stream)) throw new TypeError('Invalid caption stream')
+      stream = args.stream
+    }
     return await withVideoHandle(library.video(args.id), async (video) => {
-      if (op !== 'video.details') return videoFiles(op, video, language, ctx)
+      if (op !== 'video.details') return videoFiles(op, video, language, stream, ctx)
       if (!hasMethod(video, 'details')) throw new TypeError('Invalid Stream video')
       return json({ result: await video.details(), error: null })
     })

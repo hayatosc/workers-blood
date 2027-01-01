@@ -76,6 +76,42 @@ describe('Stream library', () => {
     expect(() => ctx.streams.take(1)).toThrow('Unknown stream')
   })
 
+  it('passes the original caption stream and disposes handles after an RPC failure', async () => {
+    const released: string[] = []
+    const problem = { name: 'BadRequestError', code: 400, message: 'bad cue', statusCode: 400 }
+    const uploadCaption = vi
+      .fn<(language: string, source: ReadableStream<Uint8Array>) => Promise<unknown>>()
+      .mockRejectedValue(Object.assign(new Error(problem.message), problem))
+    const captions = { upload: uploadCaption, [Symbol.dispose]: () => released.push('captions') }
+    const video = () => ({ captions, [Symbol.dispose]: () => released.push('video') })
+    const ctx = new Invocation({ STREAM: { video } })
+    const cancel = vi.fn<() => Promise<void>>().mockRejectedValue(new Error('cleanup'))
+    const pull = vi.fn<() => void>()
+    const source = new ReadableStream<Uint8Array>({ pull, cancel }, { highWaterMark: 0 })
+    const { id: stream } = ctx.streams.add(source)
+    const args = { binding: 'STREAM', id: 'one', language: 'pt-BR', stream }
+    const reply = await runVideoCall('video.caption.upload', args, ctx)
+    expect(decodePlainJson(reply)).toEqual({ result: null, error: problem })
+    expect(uploadCaption).toHaveBeenCalledExactlyOnceWith('pt-BR', source)
+    expect(pull).not.toHaveBeenCalled()
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(released).toEqual(['captions', 'video'])
+    expect(() => ctx.streams.take(stream)).toThrow('Unknown stream')
+  })
+
+  it('keeps the caption stream available if the upload method is unavailable', async () => {
+    const video = vi.fn<() => unknown>(() => ({ captions: {} }))
+    const ctx = new Invocation({ STREAM: { video } })
+    const source = new ReadableStream<Uint8Array>()
+    const { id: stream } = ctx.streams.add(source)
+    const args = { binding: 'STREAM', id: 'one', language: 'ja', stream }
+    await expect(runVideoCall('video.caption.upload', args, ctx)).rejects.toThrow(
+      'Invalid Stream captions',
+    )
+    expect(ctx.streams.take(stream)).toBe(source)
+    await source.cancel()
+  })
+
   it('rejects blank language tags before opening a video', async () => {
     const video = vi.fn<() => unknown>()
     const ctx = new Invocation({ STREAM: { video } })
@@ -85,6 +121,13 @@ describe('Stream library', () => {
     )
     await expect(runVideoCall('video.captions', args, ctx)).rejects.toThrow(
       'Invalid caption language',
+    )
+    await Promise.all(
+      ['upload', 'generate', 'delete'].map((action) =>
+        expect(runVideoCall(`video.caption.${action}`, args, ctx)).rejects.toThrow(
+          'Invalid caption language',
+        ),
+      ),
     )
     expect(video).not.toHaveBeenCalled()
   })

@@ -307,6 +307,17 @@ fn stream_library(req: workers.Request) -> workers.host.StreamingResponse needs 
     if req.query_param("id") is .Some(id) {
         let video = library.video(id)?
         if req.query_param("caption") is .Some(language) {
+            if req.method == .Put {
+                let .Some(input) = workers.host.request_body()? else { fail .Failed }
+                return buffered(workers.Response.json(201u16, video.upload_caption(language, input)?))
+            }
+            if req.method == .Post {
+                return buffered(workers.Response.json(202u16, video.generate_caption(language)?))
+            }
+            if req.method == .Delete {
+                video.delete_caption(language)?
+                return buffered(workers.Response.no_content())
+            }
             let body = video.caption(language)?
             let head = workers.Response.bytes(workers.status_ok(), "text/vtt; charset=utf-8", [])
             return workers.host.StreamingResponse { head, body: .Some(body) }

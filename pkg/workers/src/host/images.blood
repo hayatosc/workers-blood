@@ -563,11 +563,39 @@ struct StreamCaptionArgs {
     id: str
     @std.Json(omit_empty)
     language: Option<str>
+    @std.Json(omit_empty)
+    stream: Option<u32>
 }
 
-fn caption_args(video: StreamVideoRef, move language: Option<str>) -> str fails { CallError } {
+fn caption_args(video: StreamVideoRef, move language: Option<str>, stream: Option<u32> = .None) -> str fails { CallError } {
     if language is .Some(tag) && is_js_blank(tag) { fail .Failed }
-    std.json.encode(StreamCaptionArgs { binding: video.binding.clone(), id: video.id.clone(), language })
+    if stream.is_some() && (language.is_none() || stream == .Some(0u32)) { fail .Failed }
+    std.json.encode(StreamCaptionArgs { binding: video.binding.clone(), id: video.id.clone(), language, stream })
+}
+
+fn stream_ack(op: str, args: str) needs { Host } fails { CallError, StreamError } {
+    let reply = call_json<StreamReply<bool>>(op, args, [])?
+    if !stream_result(move reply)? { fail .BadWire }
+}
+
+fn write_caption(op: str, video: StreamVideoRef, language: str, stream: Option<u32>) -> StreamCaption needs { Host } fails { CallError, StreamError } {
+    let args = caption_args(video, .Some(language.clone()), stream)?
+    let reply = call_json<StreamReply<StreamCaption>>(op, args, [])?
+    let track = stream_result(move reply)?
+    if is_js_blank(track.language) { fail .BadWire }
+    track
+}
+
+pub fn StreamVideoRef.upload_caption(video: StreamVideoRef, language: str, input: BodyStream) -> StreamCaption needs { Host } fails { CallError, StreamError } {
+    write_caption("video.caption.upload", video, language, .Some(input.id))?
+}
+
+pub fn StreamVideoRef.generate_caption(video: StreamVideoRef, language: str) -> StreamCaption needs { Host } fails { CallError, StreamError } {
+    write_caption("video.caption.generate", video, language, .None)?
+}
+
+pub fn StreamVideoRef.delete_caption(video: StreamVideoRef, language: str) needs { Host } fails { CallError, StreamError } {
+    stream_ack("video.caption.delete", caption_args(video, .Some(language.clone()))?)?
 }
 
 pub fn StreamVideoRef.captions(video: StreamVideoRef, language: Option<str> = .None) -> Vec<StreamCaption> needs { Host } fails { CallError, StreamError } {
