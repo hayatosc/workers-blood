@@ -136,7 +136,7 @@ test "named result pages expose each matching key exactly once and stop at exact
                 for _ in 0u64..3u64 {
                     let response = job_results(make_req(.Get, "/job/results", query, ""))?
                     assert response.status == 200u16
-                    let JobResultPage { keys, cursor } = std.json.decode_bytes<JobResultPage>(response.body.view_of())?
+                    let workers.DurableKeyPage { keys, cursor } = std.json.decode_bytes<workers.DurableKeyPage>(response.body.view_of())?
                     let count = keys.len()
                     seen.append_move(move keys)
                     if seen.len() == n {
