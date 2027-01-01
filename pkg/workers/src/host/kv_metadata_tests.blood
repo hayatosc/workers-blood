@@ -55,6 +55,96 @@ test "KvStringWithMetadata decodes typed metadata and rejects mismatched schemas
     assert (try std.json.decode<KvStringWithMetadata<KvTestMetadata>>(bad)).is_err()
 }
 
+@derive(Show)
+struct KvTaggedBatch {
+    rows: Vec<Option<KvJsonWithMetadata<Option<u64>, str>>>
+    invalid: bool
+}
+
+@budget(max_heap_allocs: 1)
+fn decode_tagged_numbers(move entries: Vec<KvStringWithMetadata<str>>) -> Vec<Option<KvJsonWithMetadata<u64, str>>> fails { std.json.Bad } {
+    decode_kv_json_entries<u64, str>(move entries)?
+}
+
+test "KV JSON batch decoding moves metadata into one result buffer" {
+    let tag = std.text.repeat("data", 250u64)
+    let entries = Vec.filled(KV_BULK_MAX_KEYS, KvStringWithMetadata {
+        value: .Some("18446744073709551615"), metadata: .Some(tag.clone()),
+    })
+    let rows = decode_tagged_numbers(move entries)?
+    assert rows.len() == KV_BULK_MAX_KEYS
+    let expected: Option<str> = .Some(tag)
+    for row in rows {
+        let .Some(hit) = row else { assert false; return }
+        assert hit.value == std.u64.MAX && hit.metadata == expected
+    }
+}
+
+fn draw_tagged_batch(mut t: std.Tape) -> KvTaggedBatch {
+    let rows: Vec<Option<KvJsonWithMetadata<Option<u64>, str>>> = []
+    for _ in 0u64..t.pick(12) {
+        if t.pick(4) == 0u64 { rows.push(.None); continue }
+        let value: Option<u64> = if t.bool() { .Some(t.pick_any()) } else { .None }
+        let metadata: Option<str> = if t.bool() { .Some(t.utf8(40)) } else { .None }
+        rows.push(.Some(KvJsonWithMetadata { value, metadata }))
+    }
+    KvTaggedBatch { rows, invalid: t.pick(4) == 0u64 }
+}
+
+@derive(Eq, Show)
+enum KvTaggedRead {
+    Rows(Vec<Option<KvJsonWithMetadata<Option<u64>, str>>>)
+    Invalid
+}
+
+@derive(Copy, Eq)
+enum KvTaggedFault { None, LoseNull, LoseMetadata, SkipBadRow }
+
+fn read_tagged_batch(c: KvTaggedBatch, fault: KvTaggedFault) -> KvTaggedRead {
+    let entries: Vec<KvStringWithMetadata<str>> = []
+    for row in c.rows {
+        if row is .Some(hit) && (fault != .LoseNull || hit.value.is_some()) {
+            entries.push(KvStringWithMetadata {
+                value: .Some(std.json.encode(hit.value)),
+                metadata: if fault == .LoseMetadata { .None } else { hit.metadata.clone() },
+            })
+        } else {
+            entries.push(KvStringWithMetadata { value: .None, metadata: .None })
+        }
+    }
+    if c.invalid && fault != .SkipBadRow {
+        entries.push(KvStringWithMetadata { value: .Some("false"), metadata: .None })
+    }
+    match try decode_kv_json_entries<Option<u64>, str>(move entries) {
+        .Ok(rows) => .Rows(rows),
+        .Err(_) => .Invalid,
+    }
+}
+
+fn expected_tagged_batch(c: KvTaggedBatch) -> KvTaggedRead {
+    if c.invalid { .Invalid } else { .Rows(c.rows.clone()) }
+}
+
+test "KV JSON batches retain typed metadata and nullable values at every position" (seed: u64) {
+    verify.compare<KvTaggedBatch, KvTaggedRead>(
+        .{ name: "kv_json_metadata", seed: seed ^ 846u64, trials: 100 },
+        draw_tagged_batch, { c => read_tagged_batch(c, .None) }, expected_tagged_batch,
+    )
+}
+
+test "KV JSON batches detect lost nulls, dropped metadata and partial success" {
+    let mutants: Vec<(str, KvTaggedFault)> = [
+        ("lose_null", .LoseNull), ("lose_metadata", .LoseMetadata), ("skip_bad_row", .SkipBadRow),
+    ]
+    for (name, fault) in mutants {
+        let proof = verify.check_compare<KvTaggedBatch, KvTaggedRead>(
+            .{ name: name.clone(), seed: 846, trials: 100 },
+            draw_tagged_batch, { c => read_tagged_batch(c, fault) }, expected_tagged_batch,
+        )
+        verify.breaks(name, proof, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
 test "KV readers preserve stream identity and optional typed metadata" (seed: u64) {
     verify.property(seed: seed ^ 844u64, trials: 100) { mut t =>
         let stream = BodyStream { id: t.uint_span(1, 4294967295).to_u32() }

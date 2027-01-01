@@ -93,6 +93,54 @@ it('reads directly seeded KV bindings inside @derive(http.Api)', async () => {
   expect((await call('/kv/missing')).status).toBe(404)
 })
 
+it('stores JSON and KV metadata together and reads every digit of a u64 in Blood', async () => {
+  const body = '{"version":18446744073709551615}'
+  const saved = await call('/revisions', { method: 'PUT', body })
+  expect(saved.status).toBe(204)
+  const row = await env.KV.getWithMetadata('note:a', 'arrayBuffer')
+  expect(row.value).toEqual(new TextEncoder().encode(body).buffer)
+  expect(row.metadata).toEqual({ title: 'Draft' })
+  const result = await call('/revisions')
+  expect(await result.text()).toBe(`{"value":${body},"metadata":{"title":"Draft"}}`)
+  expect((await call('/revisions?key=missing')).status).toBe(404)
+})
+
+it('keeps a stored JSON null distinct from a KV miss in ordered metadata batches', async () => {
+  await env.KV.put('a', 'null', { metadata: { title: 'Empty' } })
+  await env.KV.put('b', '{"version":3}')
+  const body = JSON.stringify(['a', 'missing', 'b', 'a'])
+  const response = await call('/revisions', { method: 'POST', body })
+  const empty = { value: null, metadata: { title: 'Empty' } }
+  expect(await response.json()).toEqual([
+    empty,
+    null,
+    { value: { version: 3 }, metadata: null },
+    empty,
+  ])
+  const stored = await call('/revisions?key=a')
+  expect(await stored.json()).toEqual(empty)
+})
+
+it('fails malformed JSON after one KV bulk read with metadata and a cache TTL', async () => {
+  const keys = ['a', 'b', 'a']
+  const getWithMetadata = vi.fn<() => Promise<unknown>>().mockResolvedValue(
+    new Map([
+      ['a', { value: '{"version":1}', metadata: null }],
+      ['b', { value: '{"version":false}', metadata: null }],
+    ]),
+  )
+  const unused = vi.fn<() => void>()
+  const KV = { getWithMetadata, get: unused, put: unused, list: unused, delete: unused }
+  const request = new Request('https://app/revisions', {
+    method: 'POST',
+    body: JSON.stringify(keys),
+  })
+  const response = await worker.fetch(request, { KV })
+  expect(response.status).toBe(422)
+  expect(getWithMetadata).toHaveBeenCalledExactlyOnceWith(keys, { type: 'text', cacheTtl: 60 })
+  expect(unused).not.toHaveBeenCalled()
+})
+
 it('reads KV metadata across pages without fetching the underlying values', async () => {
   await env.KV.put('note:a', 'A', { metadata: { title: '和菓子' } })
   await env.KV.put('note:b', 'B')

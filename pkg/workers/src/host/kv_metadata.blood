@@ -13,6 +13,12 @@ pub struct KvStringWithMetadata<T> {
     pub metadata: Option<T>
 }
 
+@derive(std.Json, Eq, Show, Copy)
+pub struct KvJsonWithMetadata<V, M> {
+    pub value: V
+    pub metadata: Option<M>
+}
+
 @derive(Copy)
 pub struct KvReaderWithMetadata<T> {
     pub value: BodyStream
@@ -70,6 +76,11 @@ pub fn kv_put_with_metadata<T: std.Json>(binding: str, key: workers.KvKey, value
     kv_put_bytes(binding, key, value, opts, .Some(kv_encode_metadata<T>(metadata)?))?
 }
 
+pub fn kv_put_json_with_metadata<V: std.Json, M: std.Json>(binding: str, key: workers.KvKey, value: V, metadata: M, opts: workers.KvPutOptions = workers.KvPutOptions {}) needs { Host } fails { workers.KvError, KvMetadataTooLarge } {
+    let tag = kv_encode_metadata<M>(metadata)?
+    kv_put_bytes(binding, key, encode_host_json(value), opts, .Some(tag))?
+}
+
 pub fn kv_put_reader_with_metadata<T: std.Json>(binding: str, key: workers.KvKey, stream: BodyStream, metadata: T, opts: workers.KvPutOptions = workers.KvPutOptions {}) needs { Host } fails { workers.KvError, KvMetadataTooLarge } {
     let encoded = kv_encode_metadata<T>(metadata) catch { err => {
         stream.cancel() catch { _ => fail err }
@@ -85,4 +96,26 @@ pub fn kv_get_string_with_metadata<T: std.Json>(binding: str, key: workers.KvKey
 
 pub fn kv_get_strings_with_metadata<T: std.Json>(binding: str, keys: Vec<workers.KvKey>, opts: workers.KvGetOptions = workers.KvGetOptions {}) -> Vec<KvStringWithMetadata<T>> needs { Host } fails { workers.KvError, KvTooManyKeys } {
     kv_bulk_read<KvStringWithMetadata<T>>("kv.bulk_metadata", binding, keys, opts)?
+}
+
+fn decode_kv_json_entry<V: std.Json, M>(move entry: KvStringWithMetadata<M>) -> Option<KvJsonWithMetadata<V, M>> fails { std.json.Bad } {
+    let .Some(text) = entry.value else { return .None }
+    .Some(KvJsonWithMetadata { value: std.json.decode<V>(text)?, metadata: move entry.metadata })
+}
+
+fn decode_kv_json_entries<V: std.Json, M>(move entries: Vec<KvStringWithMetadata<M>>) -> Vec<Option<KvJsonWithMetadata<V, M>>> fails { std.json.Bad } {
+    let out = Vec.with_capacity<Option<KvJsonWithMetadata<V, M>>>(entries.len())
+    for entry in move entries { out.push(decode_kv_json_entry<V, M>(move entry)?) }
+    out
+}
+
+pub fn kv_get_json_with_metadata<V: std.Json, M: std.Json>(binding: str, key: workers.KvKey, opts: workers.KvGetOptions = workers.KvGetOptions {}) -> Option<KvJsonWithMetadata<V, M>> needs { Host } fails { workers.KvError, std.json.Bad } {
+    let entry = kv_get_string_with_metadata<M>(binding, key, opts)?
+    decode_kv_json_entry<V, M>(move entry)?
+}
+
+pub fn kv_get_json_batch_with_metadata<V: std.Json, M: std.Json>(binding: str, keys: Vec<workers.KvKey>, opts: workers.KvGetOptions = workers.KvGetOptions {}) -> Vec<Option<KvJsonWithMetadata<V, M>>> needs { Host } fails { workers.KvError, KvTooManyKeys, std.json.Bad }
+    ensures { result => result.len() == keys.len() } {
+    let entries = kv_get_strings_with_metadata<M>(binding, keys, opts)?
+    decode_kv_json_entries<V, M>(move entries)?
 }

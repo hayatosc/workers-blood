@@ -209,6 +209,33 @@ struct NoteMetadata {
     title: str
 }
 
+@derive(std.Json, Copy)
+struct NoteRevision {
+    version: u64
+}
+
+fn note_revisions(req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.KvError, workers.host.KvTooManyKeys, workers.host.KvMetadataTooLarge, workers.host.CallError, workers.host.BodyTooLarge, std.Malformed, std.json.Bad } {
+    if req.method == .Post {
+        let .Some(stream) = workers.host.request_body()? else { return workers.Response.bad_request("missing keys") }
+        let keys: Vec<workers.KvKey> = []
+        for name in stream.json<Vec<str>>(65_536u64)? { keys.push(workers.KvKey.parse(name)?) }
+        let rows = workers.host.kv_get_json_batch_with_metadata<Option<NoteRevision>, NoteMetadata>("KV", keys, .{ cache_ttl: 60u64 })?
+        return workers.Response.json(workers.status_ok(), rows)
+    }
+    let key = workers.KvKey.parse(req.query_param("key") ?? "note:a")?
+    if req.method == .Put {
+        let .Some(stream) = workers.host.request_body()? else { return workers.Response.bad_request("missing revision") }
+        let value = stream.json<Option<NoteRevision>>(1024u64)?
+        let metadata = NoteMetadata { title: "Draft" }
+        workers.host.kv_put_json_with_metadata("KV", key, value, metadata)?
+        return workers.Response.no_content()
+    }
+    let .Some(entry) = workers.host.kv_get_json_with_metadata<Option<NoteRevision>, NoteMetadata>("KV", key)? else {
+        return workers.Response.not_found("missing")
+    }
+    workers.Response.json(workers.status_ok(), entry)
+}
+
 fn note_index() -> workers.Response needs { workers.host.Host } fails { workers.KvError } {
     let pages = workers.KvPages.new("KV", .{ prefix: "note:", limit: .Some(1u64) })
     let entries: Vec<workers.host.KvListKeyWithMetadata<NoteMetadata>> = []
@@ -221,6 +248,16 @@ fn note_index() -> workers.Response needs { workers.host.Host } fails { workers.
 fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers.Cache, workers.host.Host } fails { workers.host.CallError } {
     match req.path {
         "/service-socket" => service_socket(req)?,
+        "/revisions" => note_revisions(req) catch {
+            std.json.Bad { .. } => workers.Response.text(422u16, "invalid revision"),
+            workers.host.KvTooManyKeys { .. } => workers.Response.bad_request("too many keys"),
+            workers.host.KvMetadataTooLarge { .. } => workers.Response.bad_request("metadata too large"),
+            workers.host.BodyTooLarge { .. } => workers.Response.text(413u16, "input too large"),
+            std.Malformed { .. } => workers.Response.bad_request("malformed input"),
+            workers.host.CallError.MissingBinding | workers.host.CallError.BadWire |
+            workers.host.CallError.Timeout | workers.host.CallError.Failed => workers.Response.internal_error("body unavailable"),
+            e => workers.Response.internal_error("KV revision failed: $e"),
+        },
         "/kv" => note_index() catch { e => workers.Response.internal_error("KV listing failed: $e") },
         _ if req.path.starts_with("/kv/") => provide { workers.host.KvHost } { http_fixture.lookup(req) },
         "/health" => workers.Response.ok_text("ok"),
