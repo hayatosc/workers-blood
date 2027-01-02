@@ -2613,6 +2613,23 @@ describe('Worker host calls on workerd', () => {
     expect(query).toHaveBeenCalledTimes(3)
   })
 
+  it.each([{ rows: 2 }, { elapsed_ms: -0.25 }, { rows_read: -1 }, { bytes_read: 0.5 }])(
+    'rejects inconsistent Analytics SQL results in Blood for %j',
+    async ({ rows = 1, ...stats }) => {
+      const query = vi.fn<() => Promise<unknown>>().mockResolvedValue({
+        data: [{ requests: 21 }],
+        rows,
+        statistics: { elapsed_ms: 2.75, rows_read: 21, bytes_read: 1900, ...stats },
+      })
+      const response = await worker.fetch(new Request('https://app/metrics'), {
+        ANALYTICS_SQL: { query },
+      })
+      expect(response.status).toBe(500)
+      expect(await response.text()).toContain('BadWire')
+      expect(query).toHaveBeenCalledOnce()
+    },
+  )
+
   it.each(['blue', 'green'])(
     'streams a request through the %s tenant with fixed dispatch limits',
     async (tenant) => {

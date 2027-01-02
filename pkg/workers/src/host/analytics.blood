@@ -189,11 +189,14 @@ pub struct AnalyticsResult<Row> {
     pub statistics: AnalyticsStatistics
 }
 
-@derive(std.Json)
-struct AnalyticsQuery<P> {
-    binding: str
-    query: str
-    params: P
+@budget(max_heap_allocs: 1)
+fn analytics_query_args<P: std.Json>(binding: str, query: str, params: P) -> str fails { CallError } {
+    if is_js_blank(query) { fail .Failed }
+    let writer = binding_writer(binding, 19u64 + std.json.str_encoded_len(query) + host_json_size(params))
+    writer.field_str("query", query)
+    writer.field("params", params)
+    writer.end_object()
+    writer.finish()
 }
 
 @derive(std.Json)
@@ -207,11 +210,22 @@ pub struct AnalyticsQueryError {
     pub retryable: bool
 }
 
+@budget(max_heap_allocs: 0)
+fn validate_analytics_result<Row>(result: AnalyticsResult<Row>) fails { CallError }
+    ensures { _ => result.rows == result.data.len() && result.statistics.elapsed_ms >= 0.0 }
+    ensures { _ => result.statistics.rows_read <= 9_007_199_254_740_991u64 && result.statistics.bytes_read <= 9_007_199_254_740_991u64 } {
+    let stats = result.statistics
+    if result.rows != result.data.len() || !std.f64.is_finite(stats.elapsed_ms) || stats.elapsed_ms < 0.0 ||
+        stats.rows_read > 9_007_199_254_740_991u64 || stats.bytes_read > 9_007_199_254_740_991u64 {
+        fail .BadWire
+    }
+}
+
 pub fn analytics_query<Row: std.Json, P: std.Json>(binding: str, query: str, move params: P) -> AnalyticsResult<Row> needs { Host } fails { CallError, AnalyticsQueryError } {
-    let args = AnalyticsQuery<P> { binding: binding.clone(), query: query.clone(), params }
-    let reply = call_json<AnalyticsReply<Row>>("analytics.query", std.json.encode(args), [])?
-    let .Some(result) = reply.result else { fail AnalyticsQueryError { retryable: reply.retryable } }
-    if result.rows != result.data.len() { fail .BadWire }
+    let args = analytics_query_args(binding, query, params)?
+    let reply = call_json<AnalyticsReply<Row>>("analytics.query", args, [])?
+    let .Some(result) = move reply.result else { fail AnalyticsQueryError { retryable: reply.retryable } }
+    validate_analytics_result(result)?
     result
 }
 

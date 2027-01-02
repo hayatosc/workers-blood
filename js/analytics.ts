@@ -3,6 +3,7 @@ import {
   binding,
   encodePlainJson,
   hasMethod,
+  isJsonScalar,
   isObject,
   isRecord,
   json,
@@ -13,17 +14,6 @@ export const ANALYTICS_MAX_WRITES = 250
 
 function textColumn(value: unknown) {
   return value === null || typeof value === 'string'
-}
-
-function validParam(value: unknown) {
-  return (
-    value === null ||
-    typeof value === 'string' ||
-    typeof value === 'boolean' ||
-    (typeof value === 'number' &&
-      Number.isFinite(value) &&
-      (!Number.isInteger(value) || Number.isSafeInteger(value)))
-  )
 }
 
 export async function runAnalyticsCall(
@@ -69,9 +59,8 @@ export async function runAnalyticsCall(
     op !== 'analytics.query' ||
     !hasMethod(target, 'query') ||
     typeof query !== 'string' ||
-    !query.trim() ||
     !isObject(params) ||
-    !Object.values(params).every(validParam)
+    !Object.values(params).every(isJsonScalar)
   )
     throw new TypeError('Invalid Analytics SQL request')
   let result: unknown
@@ -84,19 +73,9 @@ export async function runAnalyticsCall(
     !isRecord(result) ||
     !Array.isArray(result.data) ||
     !result.data.every(isRecord) ||
-    result.rows !== result.data.length ||
     !isRecord(result.statistics)
   )
     throw new TypeError('Invalid Analytics SQL response')
-  const { elapsed_ms, rows_read, bytes_read } = result.statistics
-  if (
-    typeof elapsed_ms !== 'number' ||
-    !Number.isFinite(elapsed_ms) ||
-    elapsed_ms < 0 ||
-    !isUnsigned(rows_read) ||
-    !isUnsigned(bytes_read)
-  )
-    throw new TypeError('Invalid Analytics SQL statistics')
   return encodePlainJson({ result, retryable: false })
 }
 

@@ -251,6 +251,57 @@ test "AnalyticsEngine.Memory refines every remaining write count across two data
     }
 }
 
+@derive(std.Json)
+struct AnalyticsQueryWire<P> {
+    binding: str
+    query: str
+    params: P
+}
+
+test "Analytics SQL preserves escaped identifiers and positional or named parameters in one buffer" (seed: u64) {
+    verify.property(seed: seed ^ 8235u64, trials: 96) { mut t =>
+        let binding = t.utf8(56)
+        let sql = "SELECT ${t.utf8(112)}"
+        let values: Vec<Option<str>> = [.None, .Some(t.utf8(140))]
+        let expected = std.json.encode(AnalyticsQueryWire<Vec<Option<str>>> {
+            binding: binding.clone(), query: sql.clone(), params: values.clone(),
+        })
+        let .Ok(text) = (try analytics_query_args(binding, sql, values)) else { return false }
+        if text != expected { return false }
+        let named = Map.new<str, bool>()
+        named.insert(t.utf8(30), t.bool())
+        let .Ok(encoded) = (try analytics_query_args(binding, sql, named)) else { return false }
+        let .Ok(wire) = (try std.json.decode<AnalyticsQueryWire<Map<str, bool>>>(encoded)) else { return false }
+        wire.binding == binding && wire.query == sql && wire.params == named
+    }
+    for blank in ["", " \r\n", "　"] {
+        assert (try analytics_query_args(blank, blank, Vec.new<str>())) == .Err(.Failed)
+    }
+}
+
+test "Analytics SQL accepts matching rows and finite nonnegative statistics with exact counters" (seed: u64) {
+    verify.property(seed: seed ^ 8236u64, trials: 128) { mut t =>
+        let n = t.pick(65)
+        let reported = if t.bool() { n } else { t.pick(65) }
+        let elapsed = match t.pick(8) {
+            0 => std.f64.NAN,
+            1 => std.f64.INFINITY,
+            2 => -0.5,
+            3 => std.f64.from_bits(t.pick_any()),
+            _ => 0.25,
+        }
+        let limit = 1u64 << 53u64
+        let read = t.uint_span(limit - 2u64, limit + 1u64)
+        let bytes = t.uint_span(limit - 2u64, limit + 1u64)
+        let data = Vec.filled<u64>(n, 123u64)
+        let result = AnalyticsResult<u64> {
+            data, rows: reported, statistics: .{ elapsed_ms: elapsed, rows_read: read, bytes_read: bytes },
+        }
+        let valid = n == reported && elapsed >= 0.0 && elapsed < std.f64.INFINITY && read < limit && bytes < limit
+        (try validate_analytics_result(result)).is_ok() == valid
+    }
+}
+
 test "analytics serializes text columns as AnalyticsWrite" (seed: u64) {
     verify.property(seed: seed ^ 2179u64, trials: 96) { mut t =>
         let binding = t.utf8(32)
