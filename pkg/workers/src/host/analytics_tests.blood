@@ -251,6 +251,32 @@ test "AnalyticsEngine.Memory refines every remaining write count across two data
     }
 }
 
+test "analytics serializes text columns as AnalyticsWrite" (seed: u64) {
+    verify.property(seed: seed ^ 2179u64, trials: 96) { mut t =>
+        let binding = t.utf8(32)
+        let point = AnalyticsPoint { index: if t.bool() { .Some(t.utf8(32)) } else { .None } }
+        for _ in 0..t.pick(23) {
+            point.blobs.push(if t.bool() { .Some(t.utf8(96)) } else { .None })
+        }
+        for _ in 0..t.pick(23) { point.doubles.push(t.pick(90).to_f64() - 50.125) }
+        let .Ok(args) = (try analytics_args(binding, point)) else { return !point.valid() }
+        point.valid() && args == std.json.encode(AnalyticsWrite { binding, point })
+    }
+}
+
+@derive(std.Json)
+struct AnalyticsLayout {
+    index: Option<u64>
+    blobs: Vec<Option<u64>>
+    doubles: Vec<f64>
+}
+
+@derive(std.Json)
+struct AnalyticsBytesArgs {
+    binding: str
+    point: AnalyticsLayout
+}
+
 test "binary analytics packs arbitrary bytes in column order with distinct null and empty fields" (seed: u64) {
     verify.property(seed: seed ^ 2159u64, trials: 96) { mut t =>
         let raw = t.bytes(512)
@@ -275,7 +301,8 @@ test "binary analytics packs arbitrary bytes in column order with distinct null 
         let valid = (index ?? 0u64) <= 96u64 && lengths.len() <= 20u64
         if point.valid() != valid { return false }
         let result = try analytics_bytes_payload("DATA", point)
-        let .Ok((args, body)) = move result else { return !valid }
+        let .Ok((wire, body)) = move result else { return !valid }
+        let .Ok(args) = (try std.json.decode<AnalyticsBytesArgs>(wire)) else { return false }
         valid && body == raw && args.binding == "DATA" && args.point.index == index
             && args.point.blobs == lengths && args.point.doubles == point.doubles
     }

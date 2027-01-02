@@ -64,6 +64,21 @@ describe('Workers Analytics', () => {
     })
     expect(ctx.analyticsWrites).toBe(1)
   })
+  it.each([
+    { index: 0, blobs: [], doubles: [] },
+    { index: null, blobs: [1], doubles: [] },
+    { index: null, blobs: [], doubles: ['0'] },
+    { index: null, blobs: [], doubles: [Infinity] },
+  ])('rejects malformed text columns before counting a write', async (point) => {
+    const writeDataPoint = vi.fn<() => void>()
+    const ctx = new Invocation({ DATA: { writeDataPoint } })
+    await expect(
+      runAnalyticsCall('analytics.write', { binding: 'DATA', point }, ctx),
+    ).rejects.toThrow('Analytics Engine')
+    expect(writeDataPoint).not.toHaveBeenCalled()
+    expect(ctx.analyticsWrites).toBe(0)
+  })
+
   it('preserves arbitrary index bytes, empty buffers and nulls without retaining the input', async () => {
     const writeDataPoint = vi.fn<() => void>()
     const ctx = new Invocation({ DATA: { writeDataPoint } })

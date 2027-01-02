@@ -1173,29 +1173,28 @@ size);if(range instanceof Headers&&unsatisfiedRangeHeader(range,metadata.size))r
 ctx.streams.add(obj.body),json({metadata,body:stream,...options&&{range:actual}})}finally{if(!stream)cancelUnused(obj.body)}}case"\
 r2.delete":if(!hasMethod(bucket,"delete"))throw TypeError("Invalid R2 bucket");return await bucket.delete(key),json(!0);default:
 throw TypeError(`Unknown R2 operation: ${op}`)}}
-var ANALYTICS_MAX_WRITES=250;function validParam(value){return value===null||typeof value==="string"||typeof value==="bo\
-olean"||typeof value==="number"&&Number.isFinite(value)&&(!Number.isInteger(value)||Number.isSafeInteger(value))}async function runAnalyticsCall(op,
-args,ctx,body){let target=binding(ctx.env,args.binding);if(op==="analytics.write"||op==="analytics.writeBytes"){let point=args.
-point;if(!hasMethod(target,"writeDataPoint")||!isRecord(point))throw TypeError("Invalid Analytics Engine dataset or poin\
-t");let{index,blobs,doubles}=point;if(!Array.isArray(blobs)||!Array.isArray(doubles))throw TypeError("Invalid Analytics \
-Engine columns");let binary=op==="analytics.writeBytes";if(binary?!body:body?.length)throw TypeError("Invalid Analytics \
-Engine body");let offset=0,field=(value,label)=>{if(binary&&body){if(!isUnsigned(value,body.length-offset))throw TypeError(`\
-Invalid Analytics Engine ${label}`);let start=offset;return offset+=value,new Uint8Array(body.subarray(start,offset)).buffer}
-if(typeof value!=="string")throw TypeError(`Invalid Analytics Engine ${label}`);return value},indexes=index===null?[]:[field(index,
-"index")],values=blobs.map((v)=>v===null?null:field(v,"blob payload"));if(binary&&body?.length!==offset)throw TypeError("\
-Invalid Analytics Engine body");let numbers=doubles.map((value)=>{if(typeof value!=="number")throw TypeError("Invalid An\
-alytics Engine double");return value});if(ctx.analyticsWrites>=ANALYTICS_MAX_WRITES)throw Error("Analytics Engine write \
-limit exceeded");return ctx.analyticsWrites++,target.writeDataPoint({blobs:values,indexes,doubles:numbers}),new Uint8Array}
-let{query,params}=args;if(op!=="analytics.query"||!hasMethod(target,"query")||typeof query!=="string"||!query.trim()||!isObject(params)||
-!Object.values(params).every(validParam))throw TypeError("Invalid Analytics SQL request");let result;try{result=await target.
-query({query,params})}catch(error){return json({result:null,retryable:isRecord(error)&&error.retryable===!0})}if(!isRecord(result)||
-!Array.isArray(result.data)||!result.data.every(isRecord)||result.rows!==result.data.length||!isRecord(result.statistics))
-throw TypeError("Invalid Analytics SQL response");let{elapsed_ms,rows_read,bytes_read}=result.statistics;if(typeof elapsed_ms!==
-"number"||!Number.isFinite(elapsed_ms)||elapsed_ms<0||!isUnsigned(rows_read)||!isUnsigned(bytes_read))throw TypeError("I\
-nvalid Analytics SQL statistics");return encodePlainJson({result,retryable:!1})}async function sendPipeline(ctx,name,body){
-let records=JSON.parse(decodeWireText(body));if(!Array.isArray(records))throw TypeError("Expected Pipeline records");if(records.
-length){let stream=binding(ctx.env,name);if(!hasMethod(stream,"send"))throw TypeError("Invalid Pipeline binding");await stream.
-send(records)}return new Uint8Array}
+var ANALYTICS_MAX_WRITES=250;function textColumn(value){return value===null||typeof value==="string"}function validParam(value){
+return value===null||typeof value==="string"||typeof value==="boolean"||typeof value==="number"&&Number.isFinite(value)&&
+(!Number.isInteger(value)||Number.isSafeInteger(value))}async function runAnalyticsCall(op,args,ctx,body){let target=binding(ctx.
+env,args.binding);if(op==="analytics.write"||op==="analytics.writeBytes"){let point=args.point;if(!hasMethod(target,"wri\
+teDataPoint")||!isRecord(point))throw TypeError("Invalid Analytics Engine dataset or point");let{doubles}=point,{index,blobs}=point;
+if(!Array.isArray(blobs)||!Array.isArray(doubles)||!doubles.every(Number.isFinite))throw TypeError("Invalid Analytics En\
+gine columns");if(op==="analytics.writeBytes"){if(!body)throw TypeError("Invalid Analytics Engine body");let offset=0,field=(size)=>{
+if(size===null)return null;if(!isUnsigned(size,body.length-offset))throw TypeError("Invalid Analytics Engine field size");
+let start=offset;return offset+=size,new Uint8Array(body.subarray(start,offset)).buffer};if(index=field(index),blobs=blobs.
+map(field),offset!==body.length)throw TypeError("Invalid Analytics Engine body")}else if(body?.length||!textColumn(index)||
+!blobs.every(textColumn))throw TypeError("Invalid Analytics Engine text columns");if(ctx.analyticsWrites>=ANALYTICS_MAX_WRITES)
+throw Error("Analytics Engine write limit exceeded");return ctx.analyticsWrites++,target.writeDataPoint({indexes:index===
+null?[]:[index],blobs,doubles}),new Uint8Array}let{query,params}=args;if(op!=="analytics.query"||!hasMethod(target,"quer\
+y")||typeof query!=="string"||!query.trim()||!isObject(params)||!Object.values(params).every(validParam))throw TypeError("\
+Invalid Analytics SQL request");let result;try{result=await target.query({query,params})}catch(error){return json({result:null,
+retryable:isRecord(error)&&error.retryable===!0})}if(!isRecord(result)||!Array.isArray(result.data)||!result.data.every(isRecord)||
+result.rows!==result.data.length||!isRecord(result.statistics))throw TypeError("Invalid Analytics SQL response");let{elapsed_ms,
+rows_read,bytes_read}=result.statistics;if(typeof elapsed_ms!=="number"||!Number.isFinite(elapsed_ms)||elapsed_ms<0||!isUnsigned(rows_read)||
+!isUnsigned(bytes_read))throw TypeError("Invalid Analytics SQL statistics");return encodePlainJson({result,retryable:!1})}
+async function sendPipeline(ctx,name,body){let records=JSON.parse(decodeWireText(body));if(!Array.isArray(records))throw TypeError("\
+Expected Pipeline records");if(records.length){let stream=binding(ctx.env,name);if(!hasMethod(stream,"send"))throw TypeError("\
+Invalid Pipeline binding");await stream.send(records)}return new Uint8Array}
 var decoder2=new TextDecoder;function decodeTrap(exports){if(!exports||typeof exports.__blood_last_trap_ptr!=="function"||
 !exports.memory)return null;let ptr;try{ptr=exports.__blood_last_trap_ptr()>>>0}catch{return null}let buf=exports.memory.
 buffer;if(!ptr||ptr+16>buf.byteLength)return null;let view=new DataView(buf,ptr,16),kind=view.getUint32(0,!0),exprId=view.

@@ -65,44 +65,46 @@ pub fn BinaryAnalyticsPoint.valid(point: BinaryAnalyticsPoint) -> bool {
     point.size().is_some()
 }
 
-@derive(std.Json)
-struct AnalyticsLayout {
-    index: Option<u64>
-    blobs: Vec<Option<u64>>
-    doubles: Vec<f64>
-}
-
-@derive(std.Json)
-struct AnalyticsBytesArgs {
-    binding: str
-    point: AnalyticsLayout
-}
-
 fn append_analytics_field(mut body: std.bytes.Bytes, field: Option<Vec<u8>>) -> Option<u64> {
     let .Some(bytes) = field else { return .None }
     body.push_bytes(bytes.view_of())
     .Some(bytes.len())
 }
 
-fn analytics_bytes_payload(binding: str, point: BinaryAnalyticsPoint) -> (AnalyticsBytesArgs, Vec<u8>) fails { CallError } {
+@budget(max_heap_allocs: 2)
+fn analytics_bytes_payload(binding: str, point: BinaryAnalyticsPoint) -> (str, Vec<u8>) fails { CallError } {
     let .Some(size) = point.size() else { fail .Failed }
     let body = std.bytes.Bytes.with_capacity(size)
-    let index = append_analytics_field(mut body, point.index)
-    let blobs = Vec.with_capacity<Option<u64>>(point.blobs.len())
-    for field in point.blobs { blobs.push(append_analytics_field(mut body, field)) }
-    let layout = AnalyticsLayout { index, blobs, doubles: point.doubles.clone() }
-    (AnalyticsBytesArgs { binding: binding.clone(), point: layout }, std.bytes.Bytes.into_vec(move body))
+    let writer = binding_writer(binding, 64u64 + 6u64 * point.blobs.len() + host_json_size(point.doubles))
+    writer.key("point")
+    writer.begin_object()
+    writer.field("index", append_analytics_field(mut body, point.index))
+    writer.key("blobs")
+    writer.begin_array()
+    for field in point.blobs { writer.value(append_analytics_field(mut body, field)) }
+    writer.end_array()
+    writer.field("doubles", point.doubles)
+    writer.end_object()
+    writer.end_object()
+    (writer.finish(), std.bytes.Bytes.into_vec(move body))
 }
 
 pub fn write_data_point_bytes(binding: str, point: BinaryAnalyticsPoint) needs { Host } fails { CallError } {
     let (args, body) = analytics_bytes_payload(binding, point)?
-    call_empty("analytics.writeBytes", std.json.encode(args), body.view_of())?
+    call_empty("analytics.writeBytes", args, body.view_of())?
+}
+
+@budget(max_heap_allocs: 1)
+fn analytics_args(binding: str, point: AnalyticsPoint) -> str fails { CallError } {
+    if !point.valid() { fail .Failed }
+    let writer = binding_writer(binding, 9u64 + host_json_size(point))
+    writer.field("point", point)
+    writer.end_object()
+    writer.finish()
 }
 
 pub fn write_data_point(binding: str, point: AnalyticsPoint) needs { Host } fails { CallError } {
-    if !point.valid() { fail .Failed }
-    let args = AnalyticsWrite { binding: binding.clone(), point: point.clone() }
-    call_empty("analytics.write", std.json.encode(args))?
+    call_empty("analytics.write", analytics_args(binding, point)?)?
 }
 
 pub service AnalyticsEngine {
