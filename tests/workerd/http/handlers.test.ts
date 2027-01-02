@@ -618,6 +618,16 @@ describe('HTMLRewriter streams on workerd', () => {
     expect(await response.json()).toBe('')
   })
 
+  it('counts complete UTF-8 characters across long HTML text nodes', async () => {
+    const first = '水'.repeat(1365) + '🍵'
+    const second = '茶'.repeat(8192)
+    const body = `<article>${first}<b>${second}</b></article>`
+    const limit = new TextEncoder().encode(first + second).length
+    const read = (size: number) => call(`/excerpt?limit=${size}`, { method: 'POST', body })
+    expect(await (await read(limit)).json()).toBe(first + second)
+    expect((await read(limit - 1)).status).toBe(413)
+  })
+
   it.each([
     { selector: '', limit: 10 },
     { selector: '[', limit: 10 },
