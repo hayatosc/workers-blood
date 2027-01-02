@@ -679,6 +679,32 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
     await Promise.all(pending)
   })
 
+  it('writes a suspended KV result into the current Wasm memory after growth', async () => {
+    const { loaded, wasmMod } = await loadBridge()
+    const worker = loaded.createWorker(wasmMod)
+    const instantiate = vi.spyOn(WebAssembly, 'instantiate')
+    const data = Uint8Array.of(0, 255, 18, 39)
+    const get = vi.fn<() => Promise<ReadableStream<Uint8Array>>>(async () => {
+      const instance = instantiate.mock.results[0]
+      if (instance.type !== 'return') throw new Error('Missing Wasm instance')
+      const { memory } = (await instance.value).exports
+      if (!(memory instanceof WebAssembly.Memory)) throw new Error('Missing Wasm memory')
+      memory.grow(1)
+      return new Blob([data]).stream()
+    })
+    try {
+      const unused = vi.fn<() => void>()
+      const response = await worker.fetch(new Request('https://app/kv/key'), {
+        KV: { get, put: unused, delete: unused, list: unused },
+      })
+      expect(get).toHaveBeenCalledExactlyOnceWith('key', { type: 'stream' })
+      expect(response.status).toBe(200)
+      expect(new Uint8Array(await response.arrayBuffer())).toEqual(data)
+    } finally {
+      instantiate.mockRestore()
+    }
+  })
+
   it('links only requested JSPI imports and isolates each invocation', async () => {
     const { loaded, wasmMod } = await loadBridge()
     const worker = loaded.createWorker(wasmMod)

@@ -240,31 +240,6 @@ function linkImports(
   return { env }
 }
 
-function readBytes(exports: BloodWasmExports, ptr: number, len: number): Uint8Array {
-  const p = ptr >>> 0
-  const n = len >>> 0
-  return new Uint8Array(exports.memory.buffer, p, n)
-}
-
-function readStr(exports: BloodWasmExports, ptr: number, len: number): string {
-  return decodeWireText(readBytes(exports, ptr, len))
-}
-
-function writeOut(
-  exports: BloodWasmExports,
-  outPtr: number,
-  outLen: number,
-  data: Uint8Array,
-): number {
-  const cap = outLen >>> 0
-  if (data.byteLength > cap) {
-    // Signal required buffer length using the negative encoding expected by `pkg/workers/src/host/host.blood`.
-    return -(data.byteLength + 3)
-  }
-  new Uint8Array(exports.memory.buffer, outPtr >>> 0, data.byteLength).set(data)
-  return data.byteLength
-}
-
 function writeConsole(record: Record<string, unknown>) {
   switch (record.level) {
     case 'trace':
@@ -281,16 +256,20 @@ function writeConsole(record: Record<string, unknown>) {
   }
 }
 
-function requireExports(getExports: () => BloodWasmExports | null): BloodWasmExports {
-  const exports = getExports()
-  if (!exports) throw new Error('wasm exports accessed before instantiation')
-  return exports
-}
-
-interface EntryClients {
+class WasmEntry {
+  exports?: BloodWasmExports
   spans?: TraceSpans
   websockets?: WebSocketClients
   subscriptions?: WorkflowSubscriptions
+
+  bytes(ptr: number, len: number) {
+    if (!this.exports) throw new Error('wasm exports accessed before instantiation')
+    return new Uint8Array(this.exports.memory.buffer, ptr >>> 0, len >>> 0)
+  }
+
+  text(ptr: number, len: number) {
+    return decodeWireText(this.bytes(ptr, len))
+  }
 }
 
 interface BodyProducer {
@@ -307,31 +286,28 @@ async function runKvWrite(write: (() => Promise<void>) | undefined) {
 function createImports(
   wasmModule: WebAssembly.Module,
   invocation: Invocation,
-  clients: EntryClients,
+  entry: WasmEntry,
   ctx: ExecutionContextLike | undefined,
   background: boolean,
   producer: BodyProducer | undefined,
-  getExports: () => BloodWasmExports | null,
   onResponse: (response: Uint8Array | RpcReply) => void,
   onQueueResult: (bytes: Uint8Array) => void,
 ): WebAssembly.JspiImports {
   const { env } = invocation
   let pending: Uint8Array | undefined
   let lastTimeNs = 0n
-  const copyResult = (outPtr: number, outLen: number, data: Uint8Array) =>
-    writeOut(requireExports(getExports), outPtr, outLen, data)
+  function copyResult(outPtr: number, outLen: number, data: Uint8Array) {
+    if (data.byteLength > outLen >>> 0) return -(data.byteLength + 3)
+    entry.bytes(outPtr, data.byteLength).set(data)
+    return data.byteLength
+  }
   const sendResult: typeof copyResult = (outPtr, outLen, data) => {
     const rc = copyResult(outPtr, outLen, data)
     pending = rc < -2 ? data : undefined
     return rc
   }
-  function readBinding<T>(
-    exports: BloodWasmExports,
-    ptr: number,
-    len: number,
-    check: (value: unknown) => value is T,
-  ) {
-    const value = lookupBinding(env, readStr(exports, ptr, len))
+  function readBinding<T>(ptr: number, len: number, check: (value: unknown) => value is T) {
+    const value = lookupBinding(env, entry.text(ptr, len))
     return check(value) ? value : undefined
   }
 
@@ -348,10 +324,9 @@ function createImports(
       outPtr: number,
       outLen: number,
     ) => {
-      const exports = requireExports(getExports)
-      const target = readBinding(exports, nsPtr, nsLen, check)
+      const target = readBinding(nsPtr, nsLen, check)
       if (!target) return -2
-      const result = await read(target, readBytes(exports, ptr, len))
+      const result = await read(target, entry.bytes(ptr, len))
       return result === undefined ? -1 : reply(outPtr, outLen, result)
     }
   }
@@ -401,7 +376,7 @@ function createImports(
         throw new TypeError('Unknown Pipeline operation')
       case 'workflow':
         if (op.startsWith('workflow.subscription.'))
-          return (clients.subscriptions ??= new WorkflowSubscriptions()).run(
+          return (entry.subscriptions ??= new WorkflowSubscriptions()).run(
             op,
             args,
             wasmBody,
@@ -421,7 +396,7 @@ function createImports(
         return (invocation.sockets ??= new Sockets()).hyperdrive(op, args, env)
       case 'websocket':
         if (op.startsWith('websocket.client.'))
-          return (clients.websockets ??= new WebSocketClients()).run(op, args, wasmBody, invocation)
+          return (entry.websockets ??= new WebSocketClients()).run(op, args, wasmBody, invocation)
         if (op === 'websocket.countOpen') {
           if (wasmBody.length) throw new TypeError('Unexpected WebSocket count payload')
           return json(countOpenWebSockets(invocation.durable, args.tag))
@@ -451,7 +426,7 @@ function createImports(
             }
             return new Uint8Array()
           }
-          if (!isWasmFunction(requireExports(getExports).wb_handle_websocket))
+          if (!isWasmFunction(entry.exports?.wb_handle_websocket))
             throw new Error('Missing WebSocket handler')
           const headers = websocketHeaders(invocation.request, args.protocol)
           const body = wasmBody.slice()
@@ -539,8 +514,7 @@ function createImports(
         invocation.passThrough = true
         break
       case 'body.generate': {
-        if (!isWasmFunction(requireExports(getExports).wb_handle_body))
-          throw new Error('Missing body producer')
+        if (!isWasmFunction(entry.exports?.wb_handle_body)) throw new Error('Missing body producer')
         const body = wasmBody.slice()
         const stream = generatedBodyStream(args.length)
         const failure = new AbortController()
@@ -578,8 +552,7 @@ function createImports(
         await producer.writer.writeStream(invocation.streams.takeForTransform(args.id))
         break
       case 'context.task': {
-        if (!isWasmFunction(requireExports(getExports).wb_handle_task))
-          throw new Error('Missing task handler')
+        if (!isWasmFunction(entry.exports?.wb_handle_task)) throw new Error('Missing task handler')
         const body = wasmBody.slice()
         if (defer(() => runWithBytes(wasmModule, invocation, ctx, 'wb_handle_task', body)) !== 0)
           throw new Error('Failed to register task')
@@ -614,8 +587,7 @@ function createImports(
   const fetchImport =
     (withStatus: boolean) =>
     async (reqPtr: number, reqLen: number, outPtr: number, outLen: number) => {
-      const exports = requireExports(getExports)
-      const reqBytes = readBytes(exports, reqPtr, reqLen)
+      const reqBytes = entry.bytes(reqPtr, reqLen)
       try {
         const resp = await globalThis.fetch(decodeRequest(reqBytes))
         const out = await encodeResponse(resp, undefined, withStatus ? resp.statusText : '')
@@ -650,21 +622,19 @@ function createImports(
     valLen: number,
     ttlSec: number | bigint,
   ) => {
-    const exports = requireExports(getExports)
-    const ns = readBinding(exports, nsPtr, nsLen, isKvNamespace)
+    const ns = readBinding(nsPtr, nsLen, isKvNamespace)
     if (!ns) return undefined
-    const key = readStr(exports, keyPtr, keyLen)
-    const value = readBytes(exports, valPtr, valLen).slice()
+    const key = entry.text(keyPtr, keyLen)
+    const value = entry.bytes(valPtr, valLen).slice()
     const ttl = Number(ttlSec)
     const opts = ttl > 0 ? { expirationTtl: ttl } : undefined
     return () => ns.put(key, value, opts)
   }
 
   const kvDelete = (nsPtr: number, nsLen: number, keyPtr: number, keyLen: number) => {
-    const exports = requireExports(getExports)
-    const ns = readBinding(exports, nsPtr, nsLen, isKvNamespace)
+    const ns = readBinding(nsPtr, nsLen, isKvNamespace)
     if (!ns) return undefined
-    const key = readStr(exports, keyPtr, keyLen)
+    const key = entry.text(keyPtr, keyLen)
     return () => ns.delete(key)
   }
 
@@ -677,7 +647,7 @@ function createImports(
         return data ? copyResult(outPtr, outLen, data) : -1
       },
       wb_fail_event(ptr: number, len: number) {
-        throw new Error(readStr(requireExports(getExports), ptr, len))
+        throw new Error(entry.text(ptr, len))
       },
       wb_now_ns() {
         const ms = performance.now()
@@ -703,9 +673,8 @@ function createImports(
         try {
           const span = ctx?.tracing?.getActiveSpan()
           if (!span?.isTraced) return
-          const exports = requireExports(getExports)
-          if (nameLen) span.updateName?.(readStr(exports, namePtr, nameLen))
-          spanFields(span, JSON.parse(readStr(exports, fieldsPtr, fieldsLen)))
+          if (nameLen) span.updateName?.(entry.text(namePtr, nameLen))
+          spanFields(span, JSON.parse(entry.text(fieldsPtr, fieldsLen)))
         } catch {
           return
         }
@@ -713,36 +682,33 @@ function createImports(
       wb_span_begin(ptr: number, len: number, outPtr: number, outLen: number) {
         try {
           if (!ctx?.tracing) return 0
-          const exports = requireExports(getExports)
-          const record: unknown = JSON.parse(readStr(exports, ptr, len))
-          const spans = (clients.spans ??= new TraceSpans(ctx.tracing))
-          return spans.begin(record, (bytes) => writeOut(exports, outPtr, outLen, bytes))
+          const record: unknown = JSON.parse(entry.text(ptr, len))
+          const spans = (entry.spans ??= new TraceSpans(ctx.tracing))
+          return spans.begin(record, (bytes) => copyResult(outPtr, outLen, bytes))
         } catch {
           return -1
         }
       },
       wb_span_end(ptr: number, len: number) {
         try {
-          clients.spans?.end(JSON.parse(readStr(requireExports(getExports), ptr, len)))
+          entry.spans?.end(JSON.parse(entry.text(ptr, len)))
         } catch {
           return
         }
       },
       wb_console(ptr: number, len: number) {
-        const record: unknown = JSON.parse(readStr(requireExports(getExports), ptr, len))
+        const record: unknown = JSON.parse(entry.text(ptr, len))
         if (!isRecord(record) || typeof record.message !== 'string')
           throw new TypeError('Invalid log record')
-        if (!clients.spans || typeof record.span_id !== 'string') return writeConsole(record)
-        return clients.spans.emit(record.trace_id, record.span_id, () => writeConsole(record))
+        if (!entry.spans || typeof record.span_id !== 'string') return writeConsole(record)
+        return entry.spans.emit(record.trace_id, record.span_id, () => writeConsole(record))
       },
       wb_write_response(ptr: number, len: number) {
-        const exports = requireExports(getExports)
-        onResponse(readBytes(exports, ptr, len).slice())
+        onResponse(entry.bytes(ptr, len).slice())
       },
       wb_write_response_parts(ptr: number, len: number, bodyPtr: number, bodyLen: number) {
-        const exports = requireExports(getExports)
-        const head = readBytes(exports, ptr, len)
-        const body = readBytes(exports, bodyPtr, bodyLen)
+        const head = entry.bytes(ptr, len)
+        const body = entry.bytes(bodyPtr, bodyLen)
         const output = new Uint8Array(head.byteLength + body.byteLength)
         output.set(head)
         output.set(body, head.byteLength)
@@ -752,27 +718,23 @@ function createImports(
         onResponse({ id: id >>> 0 })
       },
       wb_write_rpc_response(ptr: number, len: number, id: number) {
-        const exports = requireExports(getExports)
-        onResponse({ id: id >>> 0, head: readBytes(exports, ptr, len).slice() })
+        onResponse({ id: id >>> 0, head: entry.bytes(ptr, len).slice() })
       },
       wb_write_queue_result(ptr: number, len: number) {
-        const exports = requireExports(getExports)
-        onQueueResult(readBytes(exports, ptr, len).slice())
+        onQueueResult(entry.bytes(ptr, len).slice())
       },
       wb_env_get(keyPtr: number, keyLen: number, outPtr: number, outLen: number) {
-        const exports = requireExports(getExports)
-        const key = readStr(exports, keyPtr, keyLen)
+        const key = entry.text(keyPtr, keyLen)
         const val = env ? lookupBinding(env, key) : undefined
         if (typeof val !== 'string') return -1
         if (val.length * 3 <= outLen >>> 0) {
           pending = undefined
-          return encoder.encodeInto(val, readBytes(exports, outPtr, outLen)).written
+          return encoder.encodeInto(val, entry.bytes(outPtr, outLen)).written
         }
         return sendResult(outPtr, outLen, encoder.encode(val))
       },
       wb_ctx_wait_until_fetch(reqPtr: number, reqLen: number) {
-        const exports = requireExports(getExports)
-        const reqBytes = readBytes(exports, reqPtr, reqLen)
+        const reqBytes = entry.bytes(reqPtr, reqLen)
         try {
           const req = decodeRequest(reqBytes)
           return defer(async () => {
@@ -798,12 +760,11 @@ function createImports(
         outPtr: number,
         outLen: number,
       ) {
-        const exports = requireExports(getExports)
         try {
-          const op = readStr(exports, opPtr, opLen)
-          const args: unknown = JSON.parse(readStr(exports, argsPtr, argsLen))
+          const op = entry.text(opPtr, opLen)
+          const args: unknown = JSON.parse(entry.text(argsPtr, argsLen))
           if (!isRecord(args)) return -1
-          const result = await call(op, args, readBytes(exports, bodyPtr, bodyLen), outLen >>> 0)
+          const result = await call(op, args, entry.bytes(bodyPtr, bodyLen), outLen >>> 0)
           return sendResult(outPtr, outLen, result)
         } catch (error) {
           if (error instanceof MissingBinding) return -2
@@ -834,9 +795,8 @@ function createImports(
       ),
       wb_d1_run: bindingImport(isD1Database, runD1, sendResult),
       async wb_d1_exec_script(nsPtr: number, nsLen: number, scriptPtr: number, scriptLen: number) {
-        const exports = requireExports(getExports)
-        const script = readStr(exports, scriptPtr, scriptLen)
-        const db = readBinding(exports, nsPtr, nsLen, isD1Database)
+        const script = entry.text(scriptPtr, scriptLen)
+        const db = readBinding(nsPtr, nsLen, isD1Database)
         if (!db || typeof db.exec !== 'function') return -2
         try {
           await db.exec(script)
@@ -854,12 +814,11 @@ function createImports(
         bodyLen: number,
         delaySec: number | bigint,
       ) {
-        const exports = requireExports(getExports)
-        const queue = readBinding(exports, nsPtr, nsLen, isRecord)
+        const queue = readBinding(nsPtr, nsLen, isRecord)
         if (!hasMethod(queue, 'send')) return -2
         const delay = Number(delaySec)
         try {
-          const body = readBytes(exports, bodyPtr, bodyLen).slice()
+          const body = entry.bytes(bodyPtr, bodyLen).slice()
           await queue.send(body, {
             contentType: 'bytes',
             ...(delay > 0 && { delaySeconds: delay }),
@@ -890,15 +849,14 @@ function runWithBytes(
   capturedQueueResult: Uint8Array | null
   rpcResult?: ReadableStream<Uint8Array> | Response
 }> {
-  let instanceExports: BloodWasmExports | null = null
   let capturedResponse: Uint8Array | null = null
   let rpcReply: RpcReply | undefined
   let capturedQueueResult: Uint8Array | null = null
-  const clients: EntryClients = {}
+  const entry = new WasmEntry()
   const imports = createImports(
     wasmModule,
     invocation,
-    clients,
+    entry,
     ctx,
     exportName === 'wb_handle_task' ||
       exportName === 'wb_handle_rpc' ||
@@ -907,7 +865,6 @@ function runWithBytes(
       exportName === 'wb_handle_workflow_rollback' ||
       producer !== undefined,
     producer,
-    () => instanceExports,
     (response) => {
       if (capturedResponse !== null || rpcReply !== undefined) throw new Error('Multiple responses')
       if (response instanceof Uint8Array) capturedResponse = response
@@ -924,7 +881,7 @@ function runWithBytes(
   return invocation.runEntry(async () => {
     const { exports } = await WebAssembly.instantiate(wasmModule, imports)
     checkBloodExports(exports)
-    instanceExports = exports
+    entry.exports = exports
     const allocSize = Math.max(1, inputBytes.byteLength)
     let ptr = 0
     let failure: Error | undefined
@@ -934,14 +891,14 @@ function runWithBytes(
       if (!isWasmFunction(fn)) throw new Error(`wasm module does not export ${exportName}`)
       ptr = exports.blood_alloc(allocSize, 16) >>> 0
       if (!ptr) throw new Error('wasm allocation failed')
-      new Uint8Array(exports.memory.buffer, ptr, inputBytes.byteLength).set(inputBytes)
+      entry.bytes(ptr, inputBytes.byteLength).set(inputBytes)
       await WebAssembly.promising(fn)(ptr, inputBytes.byteLength)
     } catch (err) {
       failure = formatTrap(exports, err)
     } finally {
-      clients.spans?.dispose()
-      clients.websockets?.dispose()
-      clients.subscriptions?.dispose()
+      entry.spans?.dispose()
+      entry.websockets?.dispose()
+      entry.subscriptions?.dispose()
       if (ptr) {
         try {
           exports.blood_free(ptr, allocSize)
