@@ -115,6 +115,11 @@ it('round-trips Vectorize V2 through Wasm with an invocation-local binding', asy
   )
   expect(index.query).not.toHaveBeenCalled()
   expect(index.queryById).not.toHaveBeenCalled()
+  const defaults = { topK: 5, returnMetadata: 'all', returnValues: true }
+  expect(await (await post('query', vector.values)).json()).toEqual(result)
+  expect(index.query).toHaveBeenCalledExactlyOnceWith(vector.values, defaults)
+  expect(await (await post('query-by-id', vector.id)).json()).toEqual(result)
+  expect(index.queryById).toHaveBeenCalledExactlyOnceWith(vector.id, defaults)
   const params = '?namespace=b%6Foks&l%61bel=scien%63e'
   expect(await (await post(`query${params}`, vector.values)).json()).toEqual(result)
   expect(index.query).toHaveBeenCalledWith(vector.values, options)

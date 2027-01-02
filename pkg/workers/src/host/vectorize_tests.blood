@@ -98,7 +98,10 @@ test "VectorizeVector.validate checks generated metadata shapes and nesting dept
 
 test "vectorize_query_args encodes V2 options" {
     let query = VectorizeQuery<VectorizeTestMetadata> { return_metadata: .Indexed, top_k: 100, r#namespace: .Some("books") }
+    let before = std.perf.heap_allocs()
     let encoded = vectorize_query_args("INDEX", query)?
+    assert std.perf.heap_allocs() - before == 1u64
+    assert !encoded.contains(r#""filter":"#)
     assert encoded.contains(r#""namespace":"books""#)
     assert encoded.contains(r#""topK":100"#) && encoded.contains(r#""returnValues":false"#)
     assert encoded.contains(r#""returnMetadata":"indexed""#)
@@ -119,7 +122,11 @@ test "vectorize_vectors and vectorize_query_args measure compact JSON bytes" {
     let label = ""
     for _i in 0..1017 { label.push("é") }
     let query = VectorizeQuery<VectorizeTestMetadata> { filter: .Some(VectorizeTestMetadata { label: label.clone() }) }
-    let _ = vectorize_query_args("INDEX", query)?
+    let before = std.perf.heap_allocs()
+    let encoded = vectorize_query_args("INDEX", query)?
+    assert std.perf.heap_allocs() - before <= 4u64
+    assert encoded.contains("\"filter\":{\"label\":\"$label\"}")
+    assert !encoded.contains(r#""namespace":"#)
     label.push("é")
     query.filter = .Some(VectorizeTestMetadata { label: label.clone() })
     assert (try vectorize_query_args("INDEX", query)).is_err()

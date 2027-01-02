@@ -266,9 +266,7 @@ pub layer KvHost: workers.Kv, workers.KvNamespace, workers.KvBulk needs { Host }
     }
 
     fn check_binding(binding: str) fails { workers.KvError } {
-        let writer = binding_writer(binding, 0u64)
-        writer.end_object()
-        kv_ack(binding, "kv.check", writer.finish())?
+        kv_ack(binding, "kv.check", binding_args(binding))?
     }
 
     fn get(binding: str, key: workers.KvKey) -> Option<Vec<u8>> fails { workers.KvError } {

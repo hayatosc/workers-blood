@@ -150,6 +150,13 @@ fn binding_writer(binding: str, spare: u64) -> std.json.Writer {
     writer
 }
 
+@budget(max_heap_allocs: 1)
+fn binding_args(binding: str) -> str {
+    let writer = binding_writer(binding, 0u64)
+    writer.end_object()
+    writer.finish()
+}
+
 fn binding_key_writer(binding: str, key: str, spare: u64 = 0u64) -> std.json.Writer {
     let writer = binding_writer(binding, 8u64 + std.json.str_encoded_len(key) + spare)
     writer.field_str("key", key)
