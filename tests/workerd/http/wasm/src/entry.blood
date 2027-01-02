@@ -983,8 +983,9 @@ fn form_response(req: workers.Request) -> workers.host.StreamingResponse needs {
         form.entries.push(.{ name: "tag", value: .Text { value: "reviewed" } })
         return client.send_form(target, move form)?
     }
-    if form.get("upload") is .Some(.File { body, mime_type, .. }) {
-        let head = workers.Response.bytes(workers.status_ok(), mime_type, [])
+    if form.get_view("upload") is .Some(.File { body, mime_type, .. }) {
+        let content_type: view str = mime_type
+        let head = workers.Response.bytes(workers.status_ok(), content_type.to_owned(), [])
         return workers.host.StreamingResponse { head, body: .Some(body) }
     }
     buffered(workers.Response.json(workers.status_ok(), form.get_all("q")))

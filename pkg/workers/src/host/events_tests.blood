@@ -245,6 +245,29 @@ test "form lookups preserve mixed file and text entries in submission order" (se
     )
 }
 
+test "borrowed form visits stop at the first callback failure and preserve every matching value" (seed: u64) {
+    verify.property(seed: seed ^ 817u64, trials: 128) { mut t =>
+        let form = draw_form(mut t)
+        let expected = tag_reference(form)
+        let stop = t.pick(expected.all.len() + 1)
+        let visited = 0u64
+        let before = std.perf.heap_allocs()
+        let first = match (form.get_view("tag"), expected.first) {
+            (.None, .None) => true,
+            (.Some(actual), .Some(want)) => actual == want,
+            _ => false,
+        }
+        let result = try form.for_each_value("tag") { value =>
+            if visited >= expected.all.len() || value != expected.all[visited] { fail CallError.BadWire }
+            visited += 1u64
+            if visited > stop { fail CallError.Failed }
+        }
+        if !first || std.perf.heap_allocs() != before { return false }
+        if stop == expected.all.len() { return result.is_ok() && visited == stop }
+        result == .Err(.Failed) && visited == stop + 1
+    }
+}
+
 test "form lookups catch last-value wins and collapsed repetitions" {
     for last in [true, false] {
         let name = if last { "last_form_value" } else { "deduplicated_form_values" }

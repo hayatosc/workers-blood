@@ -21,19 +21,31 @@ pub struct FormData {
     pub entries: Vec<FormEntry>
 }
 
-pub fn FormData.get(form: FormData, name: str) -> Option<FormValue> {
+@budget(max_heap_allocs: 0)
+pub fn FormData.get_view(form: FormData, name: str) -> Option<view FormValue> from { form } {
     for entry in form.entries {
-        if entry.name == name { return .Some(entry.value.clone()) }
+        if entry.name == name { return .Some(entry.value) }
     }
     .None
+}
+
+pub fn FormData.get(form: FormData, name: str) -> Option<FormValue> {
+    match form.get_view(name) {
+        .Some(value) => .Some(value.to_owned()),
+        .None => .None,
+    }
+}
+
+pub fn FormData.for_each_value(form: FormData, name: str, visit: |FormValue| -> () fails E) fails E {
+    for entry in form.entries {
+        if entry.name == name { visit(entry.value)? }
+    }
 }
 
 pub fn FormData.get_all(form: FormData, name: str) -> Vec<FormValue>
     ensures { values => values.len() <= form.entries.len() } {
     let values: Vec<FormValue> = []
-    for entry in form.entries {
-        if entry.name == name { values.push(entry.value.clone()) }
-    }
+    form.for_each_value(name) { value => values.push(value.clone()) }
     values
 }
 
