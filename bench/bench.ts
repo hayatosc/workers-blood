@@ -120,7 +120,7 @@ try {
   console.table({ plain, blood })
 } finally {
   agent.destroy()
-  server.kill()
+  server.kill('SIGKILL')
   await closed
   rmSync(dir, { recursive: true, force: true })
 }
