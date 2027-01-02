@@ -714,7 +714,7 @@ pub linear struct WorkflowSubscription {
 
 pub fn WorkflowInstance.subscribe(instance: WorkflowInstance, options: WorkflowSubscriptionOptions = WorkflowSubscriptionOptions {}) -> WorkflowSubscription needs { Host } fails { CallError } {
     if (options.cursor ?? 0u64) > 9_007_199_254_740_991u64 { fail .Failed }
-    let handle = call_json<JsValue>("workflow.subscription.open", std.json.encode(instance), encode_host_json(options))?
+    let handle = call_handle("workflow.subscription.open", std.json.encode(instance), encode_host_json(options).view_of())?
     WorkflowSubscription { handle }
 }
 

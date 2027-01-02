@@ -118,11 +118,11 @@ fn dispatch_args(binding: str, script: str, options: DispatchOptions) -> str fai
 
 pub fn FetchClient.dispatch(binding: str, script: str, options: DispatchOptions = DispatchOptions {}, redirect: Redirect = .Manual) -> FetchClient needs { Host } fails { CallError } {
     let args = dispatch_args(binding, script, options)?
-    bound_client(call_json<JsValue>("binding.dispatch", args, [])?, redirect)?
+    bound_client(call_handle("binding.dispatch", args)?, redirect)?
 }
 
 pub fn FetchClient.pages_next() -> FetchClient needs { Host } fails { CallError } {
-    bound_client(call_json<JsValue>("pages.next", "{}", [])?, .Manual)?
+    bound_client(call_handle("pages.next", "{}")?, .Manual)?
 }
 
 pub fn FetchClient.with_binding(value: JsValue, redirect: Redirect) -> FetchClient {

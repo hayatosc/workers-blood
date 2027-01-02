@@ -2190,6 +2190,29 @@ test "stream handle fields match standard JSON across decimal widths and optiona
     }
 }
 
+fn round_trip_handle<T: std.Json>(value: T) -> T fails { CallError } {
+    receive_handle<T> { mut out =>
+        let size = 0u64
+        std.Json.to_json(value, mut out, mut size)
+        size.to_i32()
+    }?
+}
+
+test "inline handle replies fit the largest IDs and preserve null and host errors" {
+    let stream = BodyStream { id: std.u32.MAX }
+    let pair = StreamBranches { first: .{ id: std.u32.MAX - 1u32 }, second: stream }
+    let part = StreamPart { body: stream, size: std.u32.MAX }
+    assert round_trip_handle(pair)? == pair
+    assert round_trip_handle<Option<StreamPart>>(.Some(part))? == .Some(part)
+    assert round_trip_handle<Option<BodyStream>>(.None)?.is_none()
+    assert round_trip_handle<Option<BodyStream>>(.Some(stream))? == .Some(stream)
+    assert round_trip_handle(JsValue { id: std.u32.MAX })?.id == std.u32.MAX
+    for rc in [-1i32, -2i32, -3i32, -80i32, 0i32, 80i32] {
+        let result = try receive_handle<BodyStream> { mut _out => rc }
+        assert result == .Err(expected_empty_reply(rc) ?? CallError.BadWire)
+    }
+}
+
 test "stream parts preserve independent size and timeout fields" (seed: u64) {
     verify.property(seed: seed ^ 812u64, trials: 128) { mut t =>
         let id = t.uint_span(1, 4_294_967_294).to_u32()
@@ -2206,8 +2229,7 @@ test "stream parts preserve independent size and timeout fields" (seed: u64) {
         let body = BodyStream { id: t.uint_span(id.to_u64() + 1u64, 4_294_967_295).to_u32() }
         let count = t.uint_span(1, raw.to_u64()).to_u32()
         let part = StreamPart { body, size: count }
-        let bytes = encode_host_json(part)
-        let .Ok(reply) = (try decode_host_json<Option<StreamPart>>(bytes.view_of())) else { return false }
+        let .Ok(reply) = (try round_trip_handle<Option<StreamPart>>(.Some(part))) else { return false }
         (try checked_stream_part(source, size, reply)) == .Ok(.Some(part))
     }
 }
@@ -2252,7 +2274,7 @@ test "stream branches round trip through JSON throughout the handle range" (seed
         let second = t.uint_span(first + 1u64, 4294967295u64)
         let source = BodyStream { id: input.to_u32() }
         let pair = StreamBranches { first: .{ id: first.to_u32() }, second: .{ id: second.to_u32() } }
-        let .Ok(decoded) = (try std.json.decode<StreamBranches>(std.json.encode(pair))) else { return false }
+        let .Ok(decoded) = (try round_trip_handle(pair)) else { return false }
         if (try stream_branches(source, decoded)) != .Ok(pair) { return false }
         let aliased = StreamBranches { first: decoded.first, second: decoded.first }
         (try stream_branches(source, aliased)) == .Err(.BadWire)

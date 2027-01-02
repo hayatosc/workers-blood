@@ -56,7 +56,7 @@ fn validate_cache_transfer(source: Option<BodyStream>, client: Option<BodyStream
 
 pub fn cache_put_and_forward(name: Option<str>, req: workers.Request, move resp: StreamingResponse) -> StreamingResponse needs { Host } fails { workers.CacheError } {
     let (args, body) = cache_packet(name, req, resp.head, resp.body)?
-    let client = call_json<Option<BodyStream>>("cache.defer", args, body) catch { e => fail cache_error(e) }
+    let client = call_optional_stream("cache.defer", args, body.view_of()) catch { e => fail cache_error(e) }
     validate_cache_transfer(resp.body, client)?
     resp.body = client
     resp

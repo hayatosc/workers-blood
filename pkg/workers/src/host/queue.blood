@@ -289,7 +289,7 @@ pub fn queue_json_body<T: std.Json>(id: str) -> T needs { Host } fails { CallErr
 /// Export `wb_handle_queue_v8` instead of `wb_handle_queue` to receive metadata
 /// only and access arbitrary structured-clone values, including cycles, by id.
 pub fn queue_v8_body(id: str) -> JsValue needs { Host } fails { CallError } {
-    call_json<JsValue>("queue.v8Body", std.json.encode(QueueBodyArgs { id: id.clone() }), [])?
+    call_handle("queue.v8Body", std.json.encode(QueueBodyArgs { id: id.clone() }))?
 }
 
 pub fn queue_ack_all() needs { Host } fails { CallError } {

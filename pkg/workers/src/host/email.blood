@@ -369,11 +369,10 @@ pub fn IncomingEmail.header(_message: IncomingEmail, name: str) -> Option<str> n
     call_json<Option<str>>("email.header", std.json.encode(BindingName { name: name.clone() }), [])?
 }
 
+@budget(max_heap_allocs: 0)
 pub fn IncomingEmail.raw(_message: IncomingEmail) -> BodyStream needs { Host } fails { CallError }
     ensures { stream => stream.id != 0u32 } {
-    let stream = call_json<BodyStream>("email.raw", "{}", [])?
-    if stream.id == 0u32 { fail .BadWire }
-    stream
+    call_stream("email.raw", "{}")?
 }
 
 @derive(std.Json)

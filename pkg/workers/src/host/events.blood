@@ -465,7 +465,7 @@ pub fn get_secret(name: str) -> std.Redacted<str> needs { Host } fails { CallErr
 }
 
 pub fn get_binding(name: str) -> JsValue needs { Host } fails { CallError } {
-    call_json<JsValue>("binding.get", binding_name(name), [])?
+    call_handle("binding.get", binding_name(name))?
 }
 
 pub fn get_json_binding<T: std.Json>(name: str) -> T needs { Host } fails { CallError } {
@@ -473,7 +473,7 @@ pub fn get_json_binding<T: std.Json>(name: str) -> T needs { Host } fails { Call
 }
 
 pub fn JsValue.from_json<T: std.Json>(value: T) -> JsValue needs { Host } fails { CallError } {
-    call_json<JsValue>("value.parse", "{}", encode_host_json(value))?
+    call_handle("value.parse", "{}", encode_host_json(value).view_of())?
 }
 
 @derive(std.Json)
@@ -483,7 +483,7 @@ struct Property {
 }
 
 pub fn JsValue.get(value: JsValue, key: str) -> JsValue needs { Host } fails { CallError } {
-    call_json<JsValue>("value.get", std.json.encode(Property { id: value.id, key: key.clone() }), [])?
+    call_handle("value.get", std.json.encode(Property { id: value.id, key: key.clone() }))?
 }
 
 pub fn JsValue.field<T: std.Json>(value: JsValue, key: str) -> T needs { Host } fails { CallError } {
@@ -608,8 +608,9 @@ pub fn request_metadata() -> Option<RequestMetadata> needs { Host } fails { Call
     call_json<Option<RequestMetadata>>("request.metadata", "{}", [])?
 }
 
+@budget(max_heap_allocs: 0)
 pub fn request_body() -> Option<BodyStream> needs { Host } fails { CallError } {
-    call_json<Option<BodyStream>>("request.body", "{}", [])?
+    call_optional_stream("request.body", "{}")?
 }
 
 pub fn request_aborted() -> bool needs { Host } fails { CallError } {

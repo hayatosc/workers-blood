@@ -191,6 +191,40 @@ pub struct BodyStream {
     pub id: u32
 }
 
+fn receive_handle<T: std.Json>(read: (mut [u8]) -> i32 from { read }) -> T fails { CallError } {
+    let out: [u8; 64] = [0u8; 64]
+    let rc = read(mut out)
+    let size = inline_size(rc, out.len())?
+    decode_host_json<T>(out[0..size])?
+}
+
+fn call_handle_json<T: std.Json>(op: str, args: [u8], body: [u8] = []) -> T needs { Host } fails { CallError } {
+    receive_handle<T> { mut out => Host.call(op, args, body, mut out) }?
+}
+
+@budget(max_heap_allocs: 0)
+fn call_handle(op: str, args: [u8], body: [u8] = []) -> JsValue needs { Host } fails { CallError }
+    ensures { handle => handle.id > 0u32 } {
+    let handle = call_handle_json<JsValue>(op, args, body)?
+    if handle.id == 0u32 { fail .BadWire }
+    handle
+}
+
+@budget(max_heap_allocs: 0)
+fn call_stream(op: str, args: [u8], body: [u8] = []) -> BodyStream needs { Host } fails { CallError }
+    ensures { stream => stream.id > 0u32 } {
+    let handle = call_handle(op, args, body)?
+    BodyStream { id: handle.id }
+}
+
+@budget(max_heap_allocs: 0)
+fn call_optional_stream(op: str, args: [u8], body: [u8] = []) -> Option<BodyStream> needs { Host } fails { CallError }
+    ensures { result => match result { .Some(stream) => stream.id > 0u32, .None => true } } {
+    let result = call_handle_json<Option<BodyStream>>(op, args, body)?
+    if result is .Some(stream) && stream.id == 0u32 { fail .BadWire }
+    result
+}
+
 @derive(std.Json, Copy, Eq, Show)
 @std.Json(rename_all: "kebab-case")
 pub enum CompressionFormat { Gzip, Deflate, DeflateRaw }
@@ -221,15 +255,17 @@ fn stream_branches(source: BodyStream, outputs: StreamBranches) -> StreamBranche
     outputs
 }
 
+@budget(max_heap_allocs: 0)
 pub fn BodyStream.tee(stream: BodyStream) -> (BodyStream, BodyStream) needs { Host } fails { CallError } {
-    let result = call_json<StreamBranches>("stream.tee", std.json.encode(stream), [])?
+    let (args, size) = handle_args(stream.id)
+    let result = call_handle_json<StreamBranches>("stream.tee", args[0..size])?
     let pair = stream_branches(stream, result)?
     (pair.first, pair.second)
 }
 
 fn stream_codec(op: str, stream: BodyStream, format: CompressionFormat) -> BodyStream needs { Host } fails { CallError } {
     let args = StreamCodecArgs { id: stream.id, format }
-    let output = call_json<BodyStream>(op, std.json.encode(args), [])?
+    let output = call_stream(op, std.json.encode(args))?
     transformed_stream(stream, output)?
 }
 
@@ -252,7 +288,7 @@ struct FixedLengthArgs {
 pub fn BodyStream.with_length(stream: BodyStream, length: BodyLength) -> BodyStream needs { Host } fails { CallError }
     ensures { output => output.id != 0u32 && output.id != stream.id } {
     let args = FixedLengthArgs { id: stream.id, length }
-    let result = call_json<BodyStream>("stream.withLength", std.json.encode(args), [])?
+    let result = call_stream("stream.withLength", std.json.encode(args))?
     transformed_stream(stream, result)?
 }
 
@@ -270,9 +306,7 @@ fn generated_body_args(length: Option<BodyLength>) -> str {
 
 pub fn BodyStream.generate<T: std.Json>(payload: T, length: Option<BodyLength> = .None) -> BodyStream needs { Host } fails { CallError }
     ensures { stream => stream.id != 0u32 } {
-    let stream = call_json<BodyStream>("body.generate", generated_body_args(length), encode_host_json(payload))?
-    if stream.id == 0u32 { fail .BadWire }
-    stream
+    call_stream("body.generate", generated_body_args(length), encode_host_json(payload).view_of())?
 }
 
 @budget(max_heap_allocs: 0)
@@ -314,9 +348,10 @@ fn checked_stream_part(source: BodyStream, capacity: std.NonZeroU32, reply: Opti
     reply
 }
 
+@budget(max_heap_allocs: 0)
 pub fn BodyStream.read_part(stream: BodyStream, size: std.NonZeroU32, timeout_ms: FetchTimeout = 0u32) -> Option<StreamPart> needs { Host } fails { CallError } {
     let (args, len) = handle_args(stream.id, timeout_ms, .Some(size))
-    let reply = call_json_bytes<Option<StreamPart>>("stream.part", args[0..len], [])?
+    let reply = call_handle_json<Option<StreamPart>>("stream.part", args[0..len])?
     checked_stream_part(stream, size, reply)?
 }
 
@@ -543,7 +578,8 @@ fn collect_body(limit: u64, exchange: |CollectOp, mut [u8]| -> i32 from { exchan
 
 pub fn BodyStream.collect(stream: BodyStream, limit: u64) -> Vec<u8> needs { Host } fails { CallError, BodyTooLarge }
     ensures { data => data.len() <= limit } {
-    let args = std.json.encode(stream)
+    let (data, len) = handle_args(stream.id)
+    let args = data[0..len]
     collect_body(limit) { op, mut out =>
         match op {
             .Read => Host.call("stream.read", args, [], mut out),

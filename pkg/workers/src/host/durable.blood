@@ -198,7 +198,7 @@ struct DurableGetArgs {
 
 pub fn DurableObjectId.get(id: DurableObjectId, location: DurableLocation = .Default, retry: DurableRetry = DurableRetry {}) -> DurableObjectStub needs { Host } fails { CallError } {
     let args = DurableGetArgs { id: id.handle, options: durable_stub_options(location, retry) }
-    durable_stub(call_json<JsValue>("durable.stub", std.json.encode(args), [])?)?
+    durable_stub(call_handle("durable.stub", std.json.encode(args))?)?
 }
 
 @budget(max_heap_allocs: 1)
@@ -212,7 +212,7 @@ fn durable_name_args(binding: str, name: str, options: Option<DurableStubOptions
 
 pub fn DurableObjectStub.get_by_name(binding: str, name: str, location: DurableLocation = .Default, retry: DurableRetry = DurableRetry {}) -> DurableObjectStub needs { Host } fails { CallError } {
     let args = durable_name_args(binding, name, durable_stub_options(location, retry))
-    durable_stub(call_json<JsValue>("durable.get", args, [])?)?
+    durable_stub(call_handle("durable.get", args)?)?
 }
 
 pub fn DurableObjectStub.client(stub: DurableObjectStub, redirect: Redirect = .Manual) -> FetchClient {

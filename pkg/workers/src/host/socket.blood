@@ -108,12 +108,18 @@ pub fn Hyperdrive.parameters(drive: Hyperdrive) -> HyperdriveParameters needs { 
     decode_hyperdrive_parameters(bytes.view_of())?
 }
 
+@budget(max_heap_allocs: 0)
+fn call_socket(op: str, args: [u8]) -> Socket needs { Host } fails { CallError } {
+    let handle = call_handle(op, args)?
+    Socket { id: handle.id }
+}
+
 pub fn Hyperdrive.connection_string(drive: Hyperdrive) -> std.Redacted<str> needs { Host } fails { CallError } {
     call_json<std.Redacted<str>>("hyperdrive.connection_string", binding_name(drive.binding), [])?
 }
 
 pub fn Hyperdrive.connect(drive: Hyperdrive) -> Socket needs { Host } fails { CallError } {
-    call_json<Socket>("hyperdrive.connect", binding_name(drive.binding), [])?
+    call_socket("hyperdrive.connect", binding_name(drive.binding))?
 }
 
 @derive(std.Json)
@@ -139,9 +145,7 @@ fn open_socket(address: str, options: workers.SocketOptions, service: Option<u32
         id: service,
     }
     let op = if service.is_some() { "service.connect" } else { "socket.connect" }
-    let socket = call_json<Socket>(op, std.json.encode(args), [])?
-    if socket.id == 0u32 { fail .BadWire }
-    socket
+    call_socket(op, std.json.encode(args))?
 }
 
 pub fn Socket.connect(address: str, options: workers.SocketOptions) -> Socket needs { Host } fails { CallError } {
@@ -209,8 +213,10 @@ pub fn Socket.write_slice(socket: Socket, bytes: [u8]) -> u64 needs { Host } fai
 }
 
 /// Upgrade a `.StartTls` socket. The new socket inherits both deadlines and replaces the old handle.
+@budget(max_heap_allocs: 0)
 pub fn Socket.start_tls(socket: Socket) -> Socket needs { Host } fails { CallError } {
-    call_json<Socket>("socket.start_tls", std.json.encode(socket), [])?
+    let (args, size) = handle_args(socket.id)
+    call_socket("socket.start_tls", args[0..size])?
 }
 
 pub fn Socket.local_addr(socket: Socket) -> Option<str> needs { Host } fails { CallError } {

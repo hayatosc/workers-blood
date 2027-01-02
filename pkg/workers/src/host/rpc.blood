@@ -27,8 +27,7 @@ fn rpc_call<A: std.Json, R: std.Json>(op: str, id: u32, method: str, args: Vec<A
 }
 
 fn open_service(op: str, name: str, props: Vec<u8>) -> RpcService needs { Host } fails { CallError } {
-    let handle = call_json<JsValue>(op, std.json.encode(BindingName { name: name.clone() }), props)?
-    if handle.id == 0 { fail .BadWire }
+    let handle = call_handle(op, std.json.encode(BindingName { name: name.clone() }), props.view_of())?
     RpcService { handle }
 }
 
@@ -58,7 +57,7 @@ fn checked_rpc_client(id: u32, value: JsValue, redirect: Redirect) -> FetchClien
 
 fn rpc_client(id: u32, method: str, redirect: Redirect) -> FetchClient needs { Host } fails { CallError } {
     let target = rpc_args(id, method, .None)?
-    let value = call_json<JsValue>("rpc.client", std.json.encode(target), [])?
+    let value = call_handle("rpc.client", std.json.encode(target))?
     checked_rpc_client(id, value, redirect)?
 }
 
@@ -103,10 +102,9 @@ pub fn RpcService.rpc_response<A: std.Json>(service: RpcService, method: str, ar
     rpc_response<A>("service.rpcResponse", service.handle.id, method, args, body)?
 }
 
+@budget(max_heap_allocs: 0)
 pub fn rpc_body() -> Option<BodyStream> needs { Host } fails { CallError } {
-    let body = call_json<Option<BodyStream>>("rpc.body", "{}", [])?
-    if body is .Some(input) { let _ = checked_rpc_stream(input)? }
-    body
+    call_optional_stream("rpc.body", "{}")?
 }
 
 pub fn context_props<T: std.Json>() -> Option<T> needs { Host } fails { CallError } {

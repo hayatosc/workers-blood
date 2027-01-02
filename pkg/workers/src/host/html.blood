@@ -145,6 +145,7 @@ pub fn BodyStream.rewrite_html(stream: BodyStream, rules: Vec<HtmlRule>) -> Body
             fail .Failed
         }
     }
-    let output = call_json<BodyStream>("html.rewrite", std.json.encode(stream), encode_host_json(rules))?
+    let (args, size) = handle_args(stream.id)
+    let output = call_stream("html.rewrite", args[0..size], encode_host_json(rules).view_of())?
     transformed_stream(stream, output)?
 }

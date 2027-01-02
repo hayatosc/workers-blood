@@ -279,7 +279,7 @@ pub fn AiSearch.chat_completions<T: std.Json>(index: AiSearch, move messages: Ve
 pub fn AiSearch.chat_stream(index: AiSearch, move messages: Vec<SearchMessage>, move options: AiSearchOptions = AiSearchOptions {}, move model: Option<str> = .None) -> BodyStream needs { Host } fails { CallError } {
     let request = search_chat_request(move messages, move options, move model)?
     let args = search_args(index, request.ai_search_options)?
-    call_json<BodyStream>("ai.searchStream", args, encode_host_json(request))?
+    call_stream("ai.searchStream", args, encode_host_json(request).view_of())?
 }
 
 pub type AiPage = u32 where self >= 1u32
