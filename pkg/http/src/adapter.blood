@@ -453,19 +453,19 @@ pub fn SseWriter.finish(move stream: SseWriter) {
 
 fn feed_sse(
     mut parser: http.SseParser, bytes: [u8],
-    on_event: http.SseEvent -> bool from { on_event }
-) -> bool fails { http.BadReply } {
+    on_event: http.SseEvent -> bool from { on_event } fails E,
+) -> bool fails { http.BadReply, E } {
     let at = 0u64
     loop {
         let .Some(event) = parser.step(bytes, mut at)? else { return true }
-        if !on_event(event) { return false }
+        if !on_event(event)? { return false }
     }
 }
 
 pub fn read_sse(
     stream: workers.host.BodyStream, read_timeout_ms: workers.host.FetchTimeout = 0u32,
-    on_event: http.SseEvent -> bool from { on_event }
-) -> bool needs { workers.host.Host } fails { workers.host.CallError, http.BadReply } {
+    on_event: http.SseEvent -> bool from { on_event } fails E,
+) -> bool needs { workers.host.Host } fails { workers.host.CallError, http.BadReply, E } {
     let parser = http.SseParser.new()
     stream.read_chunks(read_timeout_ms) { bytes => feed_sse(mut parser, bytes, on_event)? }?
 }

@@ -1150,6 +1150,10 @@ test "event framing detects a lost ID reset" {
     verify.breaks("sse_lost_reset", result, kind: .Some(.DiffDiverge)).assert_caught()
 }
 
+struct RejectedEvent {
+    data: str
+}
+
 test "event consumption is independent of every byte split and stops before reading again" {
     let first = "id: 8\r\nevent: delta\r\ndata: 茶🍵\r\n\r"
     let wire = "$first\n: beat\n\ndata: 後\n\ndata: partial"
@@ -1157,20 +1161,29 @@ test "event consumption is independent of every byte split and stops before read
     let delta = http.SseEvent { event: "delta", id: "8", data: "茶🍵" }
     let next = http.SseEvent { id: "8", data: "後" }
     for cut in 1u64..bytes.len() {
-        for stop in [false, true] {
+        for (stop, reject) in [(false, false), (true, false), (true, true)] {
             let parser = http.SseParser.new()
             let at = 0u64
             let seen: Vec<http.SseEvent> = []
             let complete = true
+            let rejected: Option<str> = .None
             for end in [cut, bytes.len()] {
                 complete = feed_sse(mut parser, bytes[at..end]) { event =>
                     seen.push(event.clone())
+                    if reject { fail RejectedEvent { data: event.data.clone() } }
                     !stop
-                }?
+                } catch {
+                    RejectedEvent { data } => {
+                        rejected = .Some(data)
+                        false
+                    },
+                    err => fail err,
+                }
                 at = end
                 if !complete { break }
             }
             assert complete == !stop
+            assert rejected == (if reject { .Some("茶🍵") } else { .None })
             if stop {
                 assert seen == [delta.clone()]
                 assert at == (if cut < first.len() { bytes.len() } else { cut })

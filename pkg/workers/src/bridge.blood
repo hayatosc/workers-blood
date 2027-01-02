@@ -117,14 +117,15 @@ return bound;if(typeof name==="string"&&ctx.exports&&!(name in Object.prototype)
 return own}throw new MissingBinding("Binding not found")}async function cancelUnused(stream){if(stream&&!stream.locked)await stream.
 cancel().catch(()=>{return})}function timeoutMs(value,operation){if(value===void 0)return;if(!isUnsigned(value,2147483647))
 throw TypeError(`Invalid ${operation} timeout`);return value}function takeChunk(source,bytes,capacity){return source.pending=
-bytes.byteLength>capacity?bytes.subarray(capacity):void 0,source.pending?bytes.subarray(0,capacity):bytes}function appendChunk(part,
-chunk){let offset=part.byteLength;part.buffer.resize(offset+chunk.byteLength),part.set(chunk,offset)}function readerStream(reader,
-teeBranch=!1,prefix){let cancelled=!1,pending=prefix;return new ReadableStream({async pull(controller){try{if(pending){controller.
-enqueue(pending),pending=void 0;return}let chunk=await reader.read();if(cancelled)return;if(chunk.done)reader.releaseLock(),
-controller.close();else controller.enqueue(chunk.value)}catch(error){if(cancelled)return;throw reader.releaseLock(),error}},
-cancel(reason){cancelled=!0;try{let cancellation=reader.cancel(reason);if(!teeBranch)return cancellation;cancellation.catch(()=>{
-return});return}finally{reader.releaseLock()}}},{highWaterMark:0})}class Streams{sources=new Map;transferred;nextId=1;dispose(preserve,
-producers){if(producers&&this.transferred){for(let signal of producers)if(this.transferred.has(signal))return}for(let source of this.
+bytes.byteLength>capacity?bytes.subarray(capacity):void 0,source.pending?bytes.subarray(0,capacity):bytes}function appendChunk(chunk,
+capacity,part){part??=new Uint8Array(new ArrayBuffer(0,{maxByteLength:capacity}));let offset=part.byteLength;return part.
+buffer.resize(offset+chunk.byteLength),part.set(chunk,offset),part}function readerStream(reader,teeBranch=!1,prefix){let cancelled=!1,
+pending=prefix;return new ReadableStream({async pull(controller){try{if(pending){controller.enqueue(pending),pending=void 0;
+return}let chunk=await reader.read();if(cancelled)return;if(chunk.done)reader.releaseLock(),controller.close();else controller.
+enqueue(chunk.value)}catch(error){if(cancelled)return;throw reader.releaseLock(),error}},cancel(reason){cancelled=!0;try{
+let cancellation=reader.cancel(reason);if(!teeBranch)return cancellation;cancellation.catch(()=>{return});return}finally{
+reader.releaseLock()}}},{highWaterMark:0})}class Streams{sources=new Map;transferred;nextId=1;dispose(preserve,producers){
+if(producers&&this.transferred){for(let signal of producers)if(this.transferred.has(signal))return}for(let source of this.
 sources.values()){if(source.ended)continue;if(source.reading&&source.reader&&source.stream!==preserve){source.reader.cancel().
 catch(()=>{return});continue}if(source.reader?.releaseLock(),source.stream!==preserve)cancelUnused(source.stream)}this.sources.
 clear()}add(stream,signal){if(stream.locked)throw TypeError("Stream already locked");let id=this.nextId++;return this.sources.
@@ -138,16 +139,16 @@ stream=this.detach(id,source);if(source.signal)(this.transferred??=new WeakSet).
 return this.detach(id,this.transferable(id))}detach(id,source){if(this.sources.delete(id),source.ended)return new ReadableStream({start:(c)=>c.
 close()});return source.reader?readerStream(source.reader,!1,source.pending):source.stream}async read(id,source,capacity,
 timeout,fill=!1){if(source.ended)return new Uint8Array;if(source.reading)throw Error("Stream read in progress");let reader=source.
-reader??=source.stream.getReader();source.reading=!0;let timer,expired;try{let part=fill?new Uint8Array(new ArrayBuffer(0,
-{maxByteLength:capacity})):void 0;if(source.pending){if(!part||source.pending.byteLength>=capacity)return takeChunk(source,
-source.pending,capacity);appendChunk(part,source.pending),source.pending=void 0}if(timeout)timer=setTimeout(()=>{expired=
-new DOMException("Stream read timed out","TimeoutError"),reader.cancel(expired).catch(()=>{return})},timeout);for await(let chunk of readerChunks(reader)){
-if(expired)throw expired;if(!chunk.byteLength)continue;let bytes=takeChunk(source,chunk,capacity-(part?.byteLength??0));
-if(!part||bytes.byteLength===capacity)return bytes;if(appendChunk(part,bytes),part.byteLength===capacity)return part}if(expired)
-throw expired;return reader.releaseLock(),source.reader=void 0,source.ended=!0,part??new Uint8Array}catch(error){throw this.
-sources.delete(id),reader.releaseLock(),expired??error}finally{if(timer!==void 0)clearTimeout(timer);source.reading=!1}}async collect(id,
-limit){if(typeof id!=="number")throw TypeError("Invalid stream id");let source=this.get(id),bytes=await this.read(id,source,
-limit+1,void 0,!0);if(!this.sources.has(id))throw Error("Unknown stream");if(bytes.byteLength<=limit)return bytes;let size=bytes.
+reader??=source.stream.getReader();source.reading=!0;let timer,expired;try{let part;if(source.pending){if(!fill||source.
+pending.byteLength>=capacity)return takeChunk(source,source.pending,capacity);part=appendChunk(source.pending,capacity),
+source.pending=void 0}if(timeout)timer=setTimeout(()=>{expired=new DOMException("Stream read timed out","TimeoutError"),
+reader.cancel(expired).catch(()=>{return})},timeout);for await(let chunk of readerChunks(reader)){if(expired)throw expired;
+if(!chunk.byteLength)continue;let bytes=takeChunk(source,chunk,capacity-(part?.byteLength??0));if(!fill||bytes.byteLength===
+capacity)return bytes;if(part=appendChunk(bytes,capacity,part),part.byteLength===capacity)return part}if(expired)throw expired;
+return reader.releaseLock(),source.reader=void 0,source.ended=!0,part??new Uint8Array}catch(error){throw this.sources.delete(id),
+reader.releaseLock(),expired??error}finally{if(timer!==void 0)clearTimeout(timer);source.reading=!1}}async collect(id,limit){
+if(typeof id!=="number")throw TypeError("Invalid stream id");let source=this.get(id),bytes=await this.read(id,source,limit+
+1,void 0,!0);if(!this.sources.has(id))throw Error("Unknown stream");if(bytes.byteLength<=limit)return bytes;let size=bytes.
 byteLength+(source.pending?.byteLength??0);return await this.run("stream.discard",id),size}async run(op,id,option,timeout){
 if(typeof id!=="number")throw TypeError("Invalid stream id");let source=this.get(id);switch(op){case"stream.tee":{let[left,
 right]=this.takeForTransform(id).tee(),first=this.add(readerStream(left.getReader(),!0),source.signal),second=this.add(readerStream(right.

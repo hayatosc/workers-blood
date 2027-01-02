@@ -552,10 +552,12 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
             let last = 0u64
             let complete = stream.read_json_values<StreamEvent>(128u64, 100u32) { move event =>
                 count += 1u64
+                if event.name == "reject" { fail http_fixture.RejectedEvent { index: event.sequence } }
                 last = event.sequence
                 event.name != "end"
             } catch {
                 workers.host.CallError.Timeout => return workers.Response.text(408u16, "event timed out"),
+                http_fixture.RejectedEvent { index } => return workers.Response.text(409u16, "rejected $index"),
                 workers.host.JsonFrameError { at, reason: .ValueTooLarge } => return workers.Response.text(413u16, "oversized at $at"),
                 workers.host.JsonFrameError { at, .. } => return workers.Response.bad_request("invalid at $at"),
                 std.json.Bad { at, .. } => return workers.Response.text(422u16, "schema at $at"),

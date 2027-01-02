@@ -91,23 +91,49 @@ async function measuredReads(read: () => Promise<Response>) {
 }
 
 it.each([
-  { format: 'NDJSON', prefix: '{"name":"end","sequence":1}\n', read: readEventLog },
-  { format: 'SSE', prefix: 'data: [DONE]\n\n', read: readEvents },
-])('stops $format before copying the remaining megabyte into Wasm', async ({ prefix, read }) => {
-  const bytes = new Uint8Array(1024 * 1024)
-  bytes.set(new TextEncoder().encode(prefix))
-  const cancel = vi.fn<() => void>()
-  const body = new ReadableStream<Uint8Array>({
-    start(controller) {
-      controller.enqueue(bytes)
-    },
-    cancel,
-  })
-  const { response, sizes } = await measuredReads(() => read(body))
-  expect(response.status).toBe(200)
-  expect(sizes).toEqual([8192])
-  expect(cancel).toHaveBeenCalledOnce()
-})
+  {
+    format: 'NDJSON',
+    prefix: '{"name":"end","sequence":1}\n',
+    read: readEventLog,
+    status: 200,
+    expected: '1 1 false',
+  },
+  { format: 'SSE', prefix: 'data: [DONE]\n\n', read: readEvents, status: 200, expected: '[]' },
+  {
+    format: 'rejected NDJSON',
+    prefix: '{"name":"start","sequence":0}\n{"name":"reject","sequence":1}\n',
+    read: readEventLog,
+    status: 409,
+    expected: 'rejected 1',
+  },
+  {
+    format: 'rejected SSE',
+    prefix: 'data: first\n\nevent: reject\ndata: second\n\n',
+    read: readEvents,
+    status: 409,
+    expected: 'rejected 1',
+  },
+])(
+  'stops $format before copying the remaining megabyte into Wasm',
+  async ({ prefix, read, status, expected }) => {
+    const bytes = new Uint8Array(1024 * 1024)
+    bytes.set(new TextEncoder().encode(prefix))
+    const cancel = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+    if (status === 409) cancel.mockRejectedValueOnce(new Error('cleanup failed'))
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes)
+      },
+      cancel,
+    })
+    const { response, sizes } = await measuredReads(() => read(body))
+    expect(response.status).toBe(status)
+    expect(await response.text()).toBe(expected)
+    expect(body.locked).toBe(false)
+    expect(sizes).toEqual([8192])
+    expect(cancel).toHaveBeenCalledOnce()
+  },
+)
 
 it.each([
   {

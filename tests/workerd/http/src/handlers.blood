@@ -216,14 +216,21 @@ pub fn updates(move token: workers.host.ResponseToken) needs { workers.host.Host
     stream.finish()
 }
 
+@derive(Copy)
+pub struct RejectedEvent {
+    pub index: u64
+}
+
 pub fn read_updates(body: workers.host.BodyStream) -> workers.Response needs { workers.host.Host } {
     let data: Vec<str> = []
     let complete = workers.http.read_sse(body, 100u32) { event =>
+        if event.event == "reject" { fail RejectedEvent { index: data.len() } }
         if event.data == "[DONE]" { return false }
         data.push("${event.event}:${event.id}:${event.data}")
         true
     } catch {
         workers.host.CallError.Timeout => return workers.Response.text(408u16, "event timed out"),
+        RejectedEvent { index } => return workers.Response.text(409u16, "rejected $index"),
         http.BadReply { .. } => return workers.Response.bad_request("invalid event"),
         err => return workers.Response.text(502u16, "read failed: $err"),
     }

@@ -213,10 +213,12 @@ function takeChunk(source: Source, bytes: Uint8Array, capacity: number) {
   return source.pending ? bytes.subarray(0, capacity) : bytes
 }
 
-function appendChunk(part: Uint8Array<ArrayBuffer>, chunk: Uint8Array) {
+function appendChunk(chunk: Uint8Array, capacity: number, part?: Uint8Array<ArrayBuffer>) {
+  part ??= new Uint8Array(new ArrayBuffer(0, { maxByteLength: capacity }))
   const offset = part.byteLength
   part.buffer.resize(offset + chunk.byteLength)
   part.set(chunk, offset)
+  return part
 }
 
 export function readerStream(
@@ -357,13 +359,11 @@ export class Streams {
     let timer: ReturnType<typeof setTimeout> | undefined
     let expired: DOMException | undefined
     try {
-      const part = fill
-        ? new Uint8Array(new ArrayBuffer(0, { maxByteLength: capacity }))
-        : undefined
+      let part: Uint8Array<ArrayBuffer> | undefined
       if (source.pending) {
-        if (!part || source.pending.byteLength >= capacity)
+        if (!fill || source.pending.byteLength >= capacity)
           return takeChunk(source, source.pending, capacity)
-        appendChunk(part, source.pending)
+        part = appendChunk(source.pending, capacity)
         source.pending = undefined
       }
       if (timeout) {
@@ -376,8 +376,8 @@ export class Streams {
         if (expired) throw expired
         if (!chunk.byteLength) continue
         const bytes = takeChunk(source, chunk, capacity - (part?.byteLength ?? 0))
-        if (!part || bytes.byteLength === capacity) return bytes
-        appendChunk(part, bytes)
+        if (!fill || bytes.byteLength === capacity) return bytes
+        part = appendChunk(bytes, capacity, part)
         if (part.byteLength === capacity) return part
       }
       if (expired) throw expired
