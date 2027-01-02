@@ -99,7 +99,7 @@ fn decode_vectorize_info(bytes: [u8]) -> VectorizeIndexInfo fails { CallError }
 
 pub fn vectorize_describe(binding: str) -> VectorizeIndexInfo needs { Host } fails { CallError } {
     let args = binding_args(binding)
-    decode_vectorize_info(call("vectorize.describe", args, [])?)?
+    call_decoded<VectorizeIndexInfo>("vectorize.describe", args, [], decode_vectorize_info)?
 }
 
 @derive(Copy, Eq, Show)
@@ -292,12 +292,12 @@ fn vectorize_query_args<F: std.Json>(binding: str, query: VectorizeQuery<F>) -> 
 
 pub fn vectorize_insert<T: std.Json>(binding: str, vectors: Vec<VectorizeVector<T>>) -> VectorizeMutation needs { Host } fails { CallError, VectorizeInvalid } {
     vectorize_vectors(vectors)?
-    decode_vectorize_mutation(call("vectorize.insert", binding_args(binding), encode_host_json(vectors))?.view_of())?
+    call_decoded<VectorizeMutation>("vectorize.insert", binding_args(binding), encode_host_json(vectors), decode_vectorize_mutation)?
 }
 
 pub fn vectorize_upsert<T: std.Json>(binding: str, vectors: Vec<VectorizeVector<T>>) -> VectorizeMutation needs { Host } fails { CallError, VectorizeInvalid } {
     vectorize_vectors(vectors)?
-    decode_vectorize_mutation(call("vectorize.upsert", binding_args(binding), encode_host_json(vectors))?.view_of())?
+    call_decoded<VectorizeMutation>("vectorize.upsert", binding_args(binding), encode_host_json(vectors), decode_vectorize_mutation)?
 }
 
 pub fn vectorize_get_by_ids<T: std.Json>(binding: str, ids: Vec<str>) -> Vec<VectorizeVector<T>> needs { Host } fails { CallError, VectorizeInvalid } {
@@ -309,7 +309,7 @@ pub fn vectorize_get_by_ids<T: std.Json>(binding: str, ids: Vec<str>) -> Vec<Vec
 
 pub fn vectorize_delete_by_ids(binding: str, ids: Vec<str>) -> VectorizeMutation needs { Host } fails { CallError, VectorizeInvalid } {
     vectorize_ids(ids)?
-    decode_vectorize_mutation(call("vectorize.delete_by_ids", binding_args(binding), encode_host_json(ids))?.view_of())?
+    call_decoded<VectorizeMutation>("vectorize.delete_by_ids", binding_args(binding), encode_host_json(ids), decode_vectorize_mutation)?
 }
 
 pub fn vectorize_query<T: std.Json, F: std.Json>(binding: str, values: Vec<f64>, query: VectorizeQuery<F>) -> VectorizeMatches<T> needs { Host } fails { CallError, VectorizeInvalid } {

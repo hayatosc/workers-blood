@@ -141,8 +141,11 @@ pub fn BodyStream.html_attributes(stream: BodyStream, queries: Vec<HtmlAttribute
         stream.discard()?
         return []
     }
-    let bytes = call("html.attributes", std.json.encode(stream), encode_host_json(queries))?
-    html_values(bytes.view_of(), queries.len())?
+    let (args, size) = handle_args(stream.id)
+    let count = queries.len()
+    call_decoded<Vec<Option<str>>>("html.attributes", args[0..size], encode_host_json(queries)) { bytes =>
+        html_values(bytes, count)?
+    }?
 }
 
 pub fn BodyStream.rewrite_html(stream: BodyStream, rules: Vec<HtmlRule>) -> BodyStream needs { Host } fails { CallError } {
