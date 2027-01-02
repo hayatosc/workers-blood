@@ -434,3 +434,78 @@ pub fn BrowserRun.links(
     let (links, meta) = browser_result<Vec<str>>(response)?
     BrowserLinks { links, meta }
 }
+
+@derive(std.Json, Eq, Show)
+pub struct BrowserAttribute {
+    pub name: str
+    pub value: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BrowserElement {
+    pub attributes: Vec<BrowserAttribute>
+    pub html: str
+    @std.Json(omit_empty)
+    pub text: Option<str> = .None
+    pub left: f64
+    pub top: f64
+    @std.Json(omit_empty)
+    pub width: Option<f64> = .None
+    @std.Json(omit_empty)
+    pub height: Option<f64> = .None
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BrowserMatches {
+    pub selector: str
+    pub results: Vec<BrowserElement>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BrowserScrape {
+    pub groups: Vec<BrowserMatches>
+    pub meta: Option<BrowserPageInfo>
+}
+
+@budget(max_heap_allocs: 1)
+fn browser_scrape_args(binding: str, source: str, selectors: [str]) -> str fails { CallError } {
+    if selectors.is_empty() { fail .Failed }
+    let extra = 14u64
+    for selector in selectors {
+        if is_js_blank(selector) { fail .Failed }
+        extra += 14u64 + std.json.str_encoded_len(selector)
+    }
+    browser_args(binding, source, extra) { mut fields =>
+        fields.field_array("elements") { mut elements =>
+            for selector in selectors {
+                elements.object { mut element => element.field_str("selector", selector) }
+            }
+        }
+    }
+}
+
+fn browser_scrape_result(response: workers.Response, selectors: [str]) -> BrowserScrape fails { CallError, BrowserRunError }
+    ensures { page => page.groups.len() == selectors.len() } {
+    let (groups, meta) = browser_result<Vec<BrowserMatches>>(response)?
+    if groups.len() != selectors.len() { fail CallError.BadWire }
+    for i in 0u64..groups.len() {
+        if groups[i].selector != selectors[i] { fail CallError.BadWire }
+        for element in groups[i].results {
+            if !std.f64.is_finite(element.left) || !std.f64.is_finite(element.top) { fail CallError.BadWire }
+            for size in [element.width, element.height] {
+                if size is .Some(n) && (n < 0.0 || !std.f64.is_finite(n)) { fail CallError.BadWire }
+            }
+        }
+    }
+    BrowserScrape { groups, meta }
+}
+
+pub fn BrowserRun.scrape(
+    browser: BrowserRun, page: BrowserPage, selectors: [str], response_limit: u64, read_timeout_ms: FetchTimeout = 0u32,
+) -> BrowserScrape needs { Host } fails { CallError, BodyTooLarge, BrowserRunError }
+    ensures { result => result.groups.len() == selectors.len() } {
+    let (source, input) = browser_source(page)?
+    let args = browser_scrape_args(browser.binding, source, selectors)?
+    let response = browser_response("browser.scrape", args, input, response_limit, read_timeout_ms)?
+    browser_scrape_result(response, selectors)?
+}

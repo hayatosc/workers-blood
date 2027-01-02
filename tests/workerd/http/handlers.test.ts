@@ -695,6 +695,31 @@ describe('Browser Run on workerd', () => {
     },
   )
 
+  it('reads rendered matches and distinguishes missing dimensions from hidden elements', async () => {
+    const selectors = ['.price', 'svg text', 'li']
+    const item = {
+      attributes: [{ name: 'class', value: 'price' }],
+      html: '¥500',
+      left: -2.5,
+      top: 4,
+    }
+    const elements = [
+      [{ ...item, text: '', width: 0, height: 0 }],
+      [{ attributes: [], html: '茶', left: 5, top: 2.75 }],
+      [],
+    ]
+    const groups = selectors.map((selector, i) => ({ selector, results: elements[i] }))
+    const quickAction = vi
+      .fn<() => Promise<Response>>()
+      .mockResolvedValue(Response.json({ success: true, result: groups }))
+    const response = await readPage('scrape', quickAction)
+    expect(quickAction).toHaveBeenCalledExactlyOnceWith('scrape', {
+      html: page,
+      elements: selectors.map((selector) => ({ selector })),
+    })
+    expect(await response.json()).toEqual({ groups, meta: null })
+  })
+
   it('returns filtered links in order alongside the page metadata', async () => {
     const links = ['https://example.org/茶', '/relative', '#details']
     const meta = { finalUrl: 'https://example.org/tea' }

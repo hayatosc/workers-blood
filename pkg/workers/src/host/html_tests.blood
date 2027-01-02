@@ -371,3 +371,40 @@ test "Browser Run links use the binding defaults unless a filter is selected" {
     let local = browser_links_args("Pages", "url", .{ exclude_external: true })
     assert local == r#"{"binding":"Pages","source":"url","options":{"excludeExternalLinks":true}}"#
 }
+
+test "Browser Run encodes one entry per selector with one allocation" (seed: u64) {
+    verify.property(seed: seed ^ 427u64, trials: 80) { mut t =>
+        let binding = t.utf8(48)
+        let selectors: Vec<str> = []
+        let groups: Vec<BrowserMatches> = []
+        for _ in 0u64..t.uint_span(1, 20) {
+            let selector = ".item${t.utf8(48)}"
+            groups.push(BrowserMatches { selector: selector.clone(), results: [] })
+            selectors.push(move selector)
+        }
+        let before = std.perf.heap_allocs()
+        let .Ok(args) = (try browser_scrape_args(binding, "html", selectors.view_of())) else { return false }
+        if std.perf.heap_allocs() - before != 1u64 { return false }
+        let expected: Vec<str> = []
+        for selector in selectors { expected.push("{\"selector\":${std.json.encode(selector)}}") }
+        let items = std.text.join(expected, ",")
+        if args != "{\"binding\":${std.json.encode(binding)},\"source\":\"html\",\"options\":{\"elements\":[$items]}}" { return false }
+        let reply = BrowserReply<Vec<BrowserMatches>> { success: true, result: .Some(groups.clone()) }
+        let page = workers.Response.json(workers.status_ok(), reply)
+        let result: Option<BrowserScrape> = try browser_scrape_result(page, selectors.view_of())
+        result == .Some(BrowserScrape { groups, meta: .None })
+    }
+}
+
+test "Browser Run checks selector correspondence and rejects invalid element dimensions" {
+    assert (try browser_scrape_args("B", "url", [])).err() == .Some(.Failed)
+    assert (try browser_scrape_args("B", "url", ["a", "  "])).err() == .Some(.Failed)
+    for data in [
+        r#"{"success":true,"result":[]}"#,
+        r#"{"success":true,"result":[{"selector":"a","results":[]}]}"#,
+        r#"{"success":true,"result":[{"selector":"p","results":[{"attributes":[],"html":"","left":-1,"top":2,"height":-1}]}]}"#,
+    ] {
+        let output: Option<BrowserScrape> = try browser_scrape_result(workers.Response.ok_text(data), ["p"])
+        assert output.is_none()
+    }
+}

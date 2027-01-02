@@ -810,6 +810,7 @@ fn stream(req: workers.Request) -> workers.host.StreamingResponse needs { worker
             let response = try {
                 let ok = workers.status_ok()
                 match format {
+                    "scrape" => workers.Response.json(ok, browser.scrape(.Html(html), [".price", "svg text", "li"], 8192u64)?),
                     "links" => workers.Response.json(ok, browser.links(.Html(html), 8192u64, .{
                         visible_only: true, exclude_external: true,
                     })?),
