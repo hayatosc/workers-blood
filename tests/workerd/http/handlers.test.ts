@@ -2331,6 +2331,27 @@ describe('Worker host calls on workerd', () => {
     },
   )
 
+  it.each(['dat', 'data:AB', 'data:ABCD\r', 'data:ABCD\r\n'])(
+    'cancels a stalled frame read after %s',
+    async (prefix) => {
+      const cancel = vi.fn<() => void>()
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(prefix))
+        },
+        cancel,
+      })
+      const response = await worker.fetch(
+        new Request('https://app/frame', { method: 'POST', body }),
+        {},
+      )
+      expect(response.status).toBe(408)
+      expect(await response.text()).toBe('frame timed out')
+      expect(cancel).toHaveBeenCalledOnce()
+      expect(body.locked).toBe(false)
+    },
+  )
+
   it.each(['dat', 'data:AB', 'data:ABCD\r'])(
     'propagates a failed body read after %s',
     async (prefix) => {

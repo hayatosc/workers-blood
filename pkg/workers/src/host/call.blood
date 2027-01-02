@@ -494,14 +494,14 @@ pub fn BodyStream.read_chunks(
 
 @derive(Copy)
 enum ByteSource {
-    Body(BodyStream)
+    Body { stream: BodyStream, timeout_ms: FetchTimeout }
     Tcp(Socket)
 }
 
 fn ByteSource.append(source: ByteSource, mut bytes: Vec<u8>, capacity: u64) needs { Host } fails { CallError } {
     let _ = bytes.write_zeroed_u8(capacity) { mut out =>
         match source {
-            .Body(stream) => stream.read_into(mut out)?,
+            .Body { stream, timeout_ms } => stream.read_into(mut out, timeout_ms)?,
             .Tcp(socket) => socket.read_into(mut out)?,
         }
     }
@@ -519,8 +519,8 @@ pub struct UnexpectedEof {
     pub available: u64
 }
 
-pub fn BodyStream.reader(stream: BodyStream) -> StreamReader {
-    StreamReader { source: .Body(stream) }
+pub fn BodyStream.reader(stream: BodyStream, read_timeout_ms: FetchTimeout = 0u32) -> StreamReader {
+    StreamReader { source: .Body { stream, timeout_ms: read_timeout_ms } }
 }
 
 pub fn Socket.reader(socket: Socket) -> StreamReader {
@@ -572,7 +572,7 @@ pub fn StreamReader.read(mut reader: StreamReader) -> Vec<u8> needs { Host } fai
     if reader.available() > 0u64 { return reader.take(reader.available()) }
     if reader.ended { return [] }
     let chunk = match reader.source {
-        .Body(stream) => stream.read()?,
+        .Body { stream, timeout_ms } => stream.read(timeout_ms)?,
         .Tcp(socket) => socket.read()?,
     }
     reader.ended = chunk.is_empty()

@@ -313,7 +313,8 @@ test "stream reader refines every timeout and retry position including buffered 
 
 @budget(max_heap_allocs: 0)
 fn take_pending_bytes(move chunk: Vec<u8>, step: ReaderAction) -> ReaderOutcome {
-    let reader = StreamReader { source: .Body(BodyStream { id: 1u32 }), pending: move chunk }
+    let reader = BodyStream { id: 1u32 }.reader()
+    reader.pending = move chunk
     run_reader_step(mut reader, step, false, { mut _pending, _capacity => .Err(.Failed) })
 }
 
