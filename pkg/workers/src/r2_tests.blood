@@ -1,5 +1,51 @@
 namespace workers
 
+test "R2 conditions accept one simple tag and keep HTTP comparison strength" (seed: u64) {
+    verify.property(seed: seed ^ 615u64, trials: 128) { mut t =>
+        let headers = Headers.new()
+        let exclude = t.bool()
+        let field = if exclude { "If-None-Match" } else { "If-Match" }
+        let tag = "file_${t.draw<u64>()}-${t.draw<u32>()}.md"
+        let quoted = "\"$tag\""
+        let input = match t.pick(7) {
+            0 => tag.clone(),
+            1 => quoted.clone(),
+            2 => "W/$quoted",
+            3 => "*",
+            4 => "$quoted, \"next\"",
+            5 => "W/$tag",
+            _ => "\"$tag/extra\"",
+        }
+        headers.set(field, " \t$input\t")
+        let parsed = try R2Condition.from_headers(headers)
+        if input == tag || input == quoted || input == "*" || (exclude && input == "W/$quoted") {
+            let expected = if input == "*" { "*" } else { tag }
+            let .Ok(only_if) = parsed else { return false }
+            if exclude { return only_if == .EtagDoesNotMatch { etag: expected } }
+            return only_if == .EtagMatches { etag: expected }
+        }
+        parsed.is_err()
+    }
+}
+
+test "R2 conditions reject ambiguous headers before copying tag values" {
+    let headers = Headers.new()
+    assert R2Condition.from_headers(headers)? == .None
+    headers.set("If-Unmodified-Since", "Wed, 21 Oct 2015 07:28:00 GMT")
+    assert (try R2Condition.from_headers(headers)).is_err()
+    headers.set("If-Match", "\"version\"")
+    assert R2Condition.from_headers(headers)? == .EtagMatches { etag: "version" }
+    headers.set("If-None-Match", "*")
+    assert (try R2Condition.from_headers(headers)).is_err()
+    let repeated = Headers.new()
+    let tag = std.text.repeat("a", 2048u64)
+    repeated.append("If-None-Match", tag)
+    repeated.append("If-None-Match", tag)
+    let before = std.perf.heap_allocs()
+    assert (try R2Condition.from_headers(repeated)).is_err()
+    assert std.perf.heap_allocs() == before
+}
+
 @budget(max_heap_allocs: 0)
 fn r2_lookups_without_body_copies(store: MemR2Store, key: R2Key, missing: R2Key) -> bool fails { R2Error } {
     let .Some(head) = store.head("B", key) else { return false }

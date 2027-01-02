@@ -51,6 +51,44 @@ pub enum R2Condition {
     EtagDoesNotMatch { etag: str }
 }
 
+@budget(max_heap_allocs: 1)
+fn single_r2_etag(raw: str, allow_weak: bool) -> str fails { workers.host.R2InvalidEtag }
+    ensures { tag => tag.len() > 0 && tag.len() <= raw.len() } {
+    let start = skip_etag_space(raw, 0u64)
+    if start < raw.len() && raw.byte(start) == '*' && skip_etag_space(raw, start + 1u64) == raw.len() { return "*" }
+    let value: view str = raw[start..]
+    let weak = value.starts_with("W/")
+    if weak { start += 2u64 }
+    let quoted = start < raw.len() && raw.byte(start) == '"'
+    if weak && (!allow_weak || !quoted) { fail workers.host.R2InvalidEtag {} }
+    if quoted { start += 1u64 }
+    let end = start
+    while end < raw.len() {
+        let c = raw.byte(end)
+        if !std.text.is_ascii_alnum(c) && c != '-' && c != '_' && c != '.' { break }
+        end += 1u64
+    }
+    if end == start || (quoted && (end == raw.len() || raw.byte(end) != '"')) { fail workers.host.R2InvalidEtag {} }
+    let next = if quoted { end + 1u64 } else { end }
+    if skip_etag_space(raw, next) != raw.len() { fail workers.host.R2InvalidEtag {} }
+    let tag: view str = raw[start..end]
+    tag.to_owned()
+}
+
+@budget(max_heap_allocs: 1)
+pub fn R2Condition.from_headers(headers: Headers) -> R2Condition fails { workers.host.R2InvalidEtag } {
+    if headers.get_all_view("if-match") is .Some(values) {
+        if values.len() != 1 || headers.has("if-none-match") { fail workers.host.R2InvalidEtag {} }
+        return .EtagMatches { etag: single_r2_etag(values[0], false)? }
+    }
+    if headers.has("if-unmodified-since") { fail workers.host.R2InvalidEtag {} }
+    if headers.get_all_view("if-none-match") is .Some(values) {
+        if values.len() != 1 { fail workers.host.R2InvalidEtag {} }
+        return .EtagDoesNotMatch { etag: single_r2_etag(values[0], true)? }
+    }
+    .None
+}
+
 @derive(Eq, Show)
 pub struct R2PutOptions {
     pub content_type: Option<str>

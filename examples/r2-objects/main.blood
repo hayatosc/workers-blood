@@ -16,33 +16,6 @@ fn has_write_precondition(headers: workers.Headers) -> bool {
     headers.has("if-match") || headers.has("if-none-match") || headers.has("if-unmodified-since")
 }
 
-fn single_etag(raw: str, weak: bool) -> str fails { workers.host.R2InvalidEtag } {
-    let value = std.text.trim_bytes(raw) { b => b == ' ' || b == '\t' }
-    if value == "*" { return value }
-    let start = if weak && value.starts_with("W/") { 2u64 } else { 0u64 }
-    let token: view str = value[start..value.len()]
-    let quoted = token.starts_with("\"")
-    if quoted && (token.len() < 3 || !token.ends_with("\"")) { fail workers.host.R2InvalidEtag {} }
-    if !quoted && (start != 0 || token.is_empty()) { fail workers.host.R2InvalidEtag {} }
-    let pad = if quoted { 1u64 } else { 0u64 }
-    let bare: view str = token[pad..token.len() - pad]
-    for i in 0..bare.len() {
-        let c = bare.byte(i)
-        if !std.text.is_ascii_alnum(c) && c != '-' && c != '_' && c != '.' { fail workers.host.R2InvalidEtag {} }
-    }
-    bare.to_owned()
-}
-
-fn parse_condition(headers: workers.Headers) -> workers.R2Condition fails { workers.host.R2InvalidEtag } {
-    let matches = headers.get_all("if-match")
-    let excluded = headers.get_all("if-none-match")
-    if matches.len() + excluded.len() > 1 { fail workers.host.R2InvalidEtag {} }
-    if !matches.is_empty() { return .EtagMatches { etag: single_etag(matches[0], false)? } }
-    if headers.has("if-unmodified-since") { fail workers.host.R2InvalidEtag {} }
-    if !excluded.is_empty() { return .EtagDoesNotMatch { etag: single_etag(excluded[0], true)? } }
-    .None
-}
-
 fn not_modified(etag: str) -> workers.Response {
     let headers = workers.Headers.new()
     headers.set("etag", "\"$etag\"")
@@ -69,9 +42,9 @@ pub fn handle(req: workers.Request) -> workers.Response needs { workers.R2 } {
     }
 
     if req.path.starts_with("/objects/") {
-        let key = workers.R2Key.from_path(req.path[9..req.path.len()].clone()) catch { e => return r2_err_response(e) }
+        let key = workers.R2Key.from_path(req.path[9..]) catch { e => return r2_err_response(e) }
         let cond = if req.method == .Get || req.method == .Put {
-            parse_condition(req.headers) catch {
+            workers.R2Condition.from_headers(req.headers) catch {
                 workers.host.R2InvalidEtag {} => return workers.Response.bad_request("expected one simple R2 ETag condition"),
             }
         } else { workers.R2Condition.None }
