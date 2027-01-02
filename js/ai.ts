@@ -1,4 +1,4 @@
-import { bodyBytes, decodeWireText, positiveU32 } from './abi.ts'
+import { isUnsigned, bodyBytes, decodeWireText, positiveU32 } from './abi.ts'
 import {
   binding,
   bindingMethod,
@@ -89,13 +89,7 @@ async function runSearchItems(
   if (!isRecord(result)) throw new TypeError('Invalid AI Search document')
   const { body: stream, filename, contentType, size } = result
   if (!isBodyStream(stream)) throw new TypeError('Invalid AI Search document stream')
-  if (
-    typeof filename !== 'string' ||
-    typeof contentType !== 'string' ||
-    typeof size !== 'number' ||
-    !Number.isSafeInteger(size) ||
-    size < 0
-  ) {
+  if (typeof filename !== 'string' || typeof contentType !== 'string' || !isUnsigned(size)) {
     void cancelUnused(stream)
     throw new TypeError('Invalid AI Search document metadata')
   }
@@ -198,9 +192,7 @@ function conversionResult(value: unknown, name: string) {
   if (
     (format === 'markdown' || format === 'text') &&
     typeof data === 'string' &&
-    typeof tokens === 'number' &&
-    Number.isSafeInteger(tokens) &&
-    tokens >= 0 &&
+    isUnsigned(tokens) &&
     error === undefined
   )
     return { id, name, mime_type, format, tokens, data }
@@ -220,13 +212,7 @@ function markdownBatch(documents: unknown, body: Uint8Array) {
   const files = Array.from(documents, (doc: unknown) => {
     if (!isRecord(doc)) throw new TypeError('Invalid conversion document')
     const { size } = doc
-    if (
-      typeof size !== 'number' ||
-      !Number.isSafeInteger(size) ||
-      size < 0 ||
-      size > body.length - offset
-    )
-      throw new TypeError('Invalid document size')
+    if (!isUnsigned(size, body.length - offset)) throw new TypeError('Invalid document size')
     const data = body.subarray(offset, offset + size)
     offset += size
     return markdownFile(doc.name, doc.mime_type, data)

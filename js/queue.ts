@@ -2,7 +2,7 @@
 //
 // Magic: 0x31514B57 ("WKQ1") little-endian u32.
 
-import { decodeWireText, positiveU32, WireReader, WireWriter } from './abi.ts'
+import { isUnsigned, decodeWireText, positiveU32, WireReader, WireWriter } from './abi.ts'
 import {
   binding,
   decodePlainJson,
@@ -97,7 +97,7 @@ function queueFrame<T extends QueueInput>(
       throw new TypeError('Invalid queue message ID')
     byId.set(id, msg)
     const ts = timestamp instanceof Date ? timestamp.getTime() : (timestamp ?? 0)
-    if (!Number.isSafeInteger(ts) || ts < 0) throw new TypeError('Invalid queue timestamp')
+    if (!isUnsigned(ts)) throw new TypeError('Invalid queue timestamp')
     if (!positiveU32(attempts)) throw new TypeError('Invalid queue attempts')
     w.writeStr(id)
     w.writeU64(ts)
@@ -199,12 +199,7 @@ function sendRequests(items: unknown, body: Uint8Array, ctx: Invocation) {
   const requests = items.map((item: unknown) => {
     if (!isRecord(item)) throw new Error('invalid queue message')
     const size = item.size
-    if (
-      typeof size !== 'number' ||
-      !Number.isInteger(size) ||
-      size < 0 ||
-      size > body.length - offset
-    ) {
+    if (!isUnsigned(size, body.length - offset)) {
       throw new Error('invalid queue message size')
     }
     const contentType = item.content_type

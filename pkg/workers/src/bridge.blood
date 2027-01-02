@@ -31,14 +31,17 @@ function decodeWireText(bytes) {
 function bodyBytes(data) {
   return data.buffer instanceof ArrayBuffer ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data);
 }
-function isUnsigned(value, max) {
-  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= max;
+function isUnsigned(value, max = Number.MAX_SAFE_INTEGER) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= max;
+}
+function positiveInteger(value, max) {
+  return isUnsigned(value, max) && value > 0;
 }
 function isU32(value) {
   return isUnsigned(value, 4294967295);
 }
 function positiveU32(value) {
-  return isU32(value) && value > 0;
+  return positiveInteger(value, 4294967295);
 }
 function optionalU32(value) {
   return value === undefined || isU32(value);
@@ -588,7 +591,7 @@ async function cancelUnused(stream) {
 function timeoutMs(value, operation) {
   if (value === undefined)
     return;
-  if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 2147483647)
+  if (!isUnsigned(value, 2147483647))
     throw new TypeError(`Invalid ${operation} timeout`);
   return value;
 }
@@ -839,7 +842,7 @@ class Streams {
         return json({ body, size: bytes.byteLength });
       }
       case "stream.readInto":
-        if (typeof option !== "number" || !Number.isSafeInteger(option) || option <= 0)
+        if (!positiveInteger(option))
           throw new TypeError("Invalid read capacity");
         return this.read(id, source, option, timeoutMs(timeout, "stream read"));
       default:
@@ -1769,7 +1772,7 @@ class EmailDelivery {
   action;
   constructor(message) {
     const { from, to, rawSize, canBeForwarded } = message;
-    if (!singleLine(from) || !singleLine(to) || !to.trim() || !Number.isSafeInteger(rawSize) || rawSize < 0 || canBeForwarded !== undefined && typeof canBeForwarded !== "boolean")
+    if (!singleLine(from) || !singleLine(to) || !to.trim() || !isUnsigned(rawSize) || canBeForwarded !== undefined && typeof canBeForwarded !== "boolean")
       throw new TypeError("Invalid email envelope");
     this.message = message;
     this.canForward = canBeForwarded !== false;
@@ -1913,7 +1916,7 @@ async function runSearchItems(op, args, body, ctx) {
   const { body: stream, filename, contentType, size } = result;
   if (!isBodyStream(stream))
     throw new TypeError("Invalid AI Search document stream");
-  if (typeof filename !== "string" || typeof contentType !== "string" || typeof size !== "number" || !Number.isSafeInteger(size) || size < 0) {
+  if (typeof filename !== "string" || typeof contentType !== "string" || !isUnsigned(size)) {
     cancelUnused(stream);
     throw new TypeError("Invalid AI Search document metadata");
   }
@@ -1989,7 +1992,7 @@ function conversionResult(value, name) {
     throw new TypeError("Invalid conversion media type");
   if (format === "error" && typeof error === "string" && tokens === undefined && data === undefined)
     return { id, name, mime_type, format, error };
-  if ((format === "markdown" || format === "text") && typeof data === "string" && typeof tokens === "number" && Number.isSafeInteger(tokens) && tokens >= 0 && error === undefined)
+  if ((format === "markdown" || format === "text") && typeof data === "string" && isUnsigned(tokens) && error === undefined)
     return { id, name, mime_type, format, tokens, data };
   throw new TypeError("Invalid conversion result");
 }
@@ -2006,7 +2009,7 @@ function markdownBatch(documents, body) {
     if (!isRecord(doc))
       throw new TypeError("Invalid conversion document");
     const { size } = doc;
-    if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0 || size > body.length - offset)
+    if (!isUnsigned(size, body.length - offset))
       throw new TypeError("Invalid document size");
     const data = body.subarray(offset, offset + size);
     offset += size;
@@ -2090,9 +2093,6 @@ async function runAiCall(op, args, body, ctx) {
 }
 
 // js/images.ts
-function positiveInteger(value) {
-  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
-}
 function isImageType(value) {
   return typeof value === "string" && /^image\/[a-z0-9.+-]+$/.test(value);
 }
@@ -2513,7 +2513,7 @@ async function htmlText(args, ctx) {
   await inspectHtml(ctx, args.id, (rewriter, stop) => {
     if (typeof selector !== "string" || !selector.trim())
       throw new TypeError("Invalid HTML selector");
-    if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 0)
+    if (!isUnsigned(limit))
       throw new TypeError("Invalid HTML text limit");
     const scratch = new Uint8Array(Math.max(4, Math.min(limit, 4096)));
     const finish = () => {
@@ -2772,7 +2772,7 @@ Content-Disposition: form-data; name="${formParameter(formLineBreaks(entry.name)
       continue;
     }
     const { filename, mime_type, size, body } = item;
-    if (item.kind !== "file" || typeof filename !== "string" || typeof mime_type !== "string" || /[^ -~]/.test(mime_type) || typeof size !== "number" || !Number.isSafeInteger(size) || size < 0 || !isRecord(body) || typeof body.id !== "number" || !Number.isSafeInteger(body.id) || ids.has(body.id))
+    if (item.kind !== "file" || typeof filename !== "string" || typeof mime_type !== "string" || /[^ -~]/.test(mime_type) || !isUnsigned(size) || !isRecord(body) || typeof body.id !== "number" || !Number.isSafeInteger(body.id) || ids.has(body.id))
       throw new TypeError("Invalid form file");
     const id = body.id;
     ids.add(id);
@@ -2798,7 +2798,7 @@ Content-Type: ${type}\r
 }
 async function readFormStream(ctx, args) {
   const { id, limit, content_type } = args;
-  if (typeof id !== "number" || typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 0 || typeof content_type !== "string")
+  if (typeof id !== "number" || !isUnsigned(limit) || typeof content_type !== "string")
     throw new TypeError("Invalid form stream");
   const reader = ctx.streams.take(id).getReader();
   let size = 0;
@@ -3035,7 +3035,7 @@ async function runFetchCall(op, args, body, ctx) {
           headers.delete("content-length");
           init.headers = headers;
         } else {
-          if (typeof stream !== "number" || !Number.isSafeInteger(stream) || stream < 1)
+          if (!positiveInteger(stream))
             throw new TypeError("Invalid fetch stream");
           producer = ctx.streams.signal(stream);
           input = ctx.streams.take(stream);
@@ -3294,13 +3294,13 @@ async function cacheFor(name) {
 async function runCacheCall(op, args, body, ctx, defer) {
   if (op === "cache.put" || op === "cache.defer") {
     const { request_len: split, stream } = args;
-    if (stream !== undefined && (typeof stream !== "number" || !Number.isSafeInteger(stream) || stream < 0))
+    if (stream !== undefined && !isUnsigned(stream))
       throw new TypeError("Invalid cache stream");
     const signal = stream && op === "cache.defer" ? ctx.streams.signal(stream) : undefined;
     let input = stream ? ctx.streams.take(stream) : undefined;
     let client = null;
     try {
-      if (typeof split !== "number" || !Number.isSafeInteger(split) || split <= 0 || split >= body.length) {
+      if (!positiveInteger(split) || split >= body.length) {
         throw new TypeError("Invalid cache request length");
       }
       const request = decodeRequest(body.subarray(0, split), "strict");
@@ -3456,7 +3456,7 @@ async function waitForEvent(step, name, request) {
   if (!isRecord(event) || event.type !== type || !(event.timestamp instanceof Date))
     throw new TypeError("Invalid Workflow event");
   const time = event.timestamp.getTime();
-  if (!Number.isSafeInteger(time) || time < 0)
+  if (!isUnsigned(time))
     throw new TypeError("Invalid Workflow event");
   return encodeRpcJson({
     event_type: type,
@@ -3475,7 +3475,7 @@ function subscriptionEvent(sub, result) {
     return json(null);
   }
   const event = result.value;
-  if (!isRecord(event) || event.instanceId !== sub.instanceId || typeof event.type !== "string" || typeof event.eventId !== "number" || !Number.isSafeInteger(event.eventId) || event.eventId <= sub.cursor || typeof event.timestamp !== "number" || !Number.isSafeInteger(event.timestamp) || event.timestamp < 0)
+  if (!isRecord(event) || event.instanceId !== sub.instanceId || typeof event.type !== "string" || typeof event.eventId !== "number" || !Number.isSafeInteger(event.eventId) || event.eventId <= sub.cursor || !isUnsigned(event.timestamp))
     throw new TypeError("Invalid Workflow subscription event");
   const { params, output, ...fields } = event;
   const encoded = encodeRpcJson({
@@ -3498,7 +3498,7 @@ class WorkflowSubscriptions {
     if (!isRecord(options))
       throw new TypeError("Invalid Workflow subscription");
     const { cursor, filter } = options;
-    if (cursor !== undefined && (typeof cursor !== "number" || !Number.isSafeInteger(cursor) || cursor < 0))
+    if (cursor !== undefined && !isUnsigned(cursor))
       throw new TypeError("Invalid Workflow cursor");
     if (filter !== undefined && (!Array.isArray(filter) || !filter.every((kind) => typeof kind === "string")))
       throw new TypeError("Invalid Workflow event filter");
@@ -4039,7 +4039,7 @@ class Sockets {
         if (op === "socket.receive" !== (connection.inbound === "udp"))
           throw new TypeError("Socket read protocol mismatch");
         if (op === "socket.readInto") {
-          if (!Number.isSafeInteger(capacity) || capacity < 1 || capacity > 2147483647)
+          if (!positiveInteger(capacity, 2147483647))
             throw new TypeError("Invalid socket read capacity");
           return connection.read(capacity);
         }
@@ -4058,7 +4058,7 @@ class Sockets {
       case "socket.set_deadline":
       case "socket.set_read_deadline":
       case "socket.set_write_deadline":
-        if (typeof deadline !== "number" || !Number.isSafeInteger(deadline) || deadline < 0) {
+        if (!isUnsigned(deadline)) {
           throw new TypeError("Invalid socket deadline");
         }
         if (op !== "socket.set_write_deadline")
@@ -4329,7 +4329,7 @@ function writeExecResult(w, meta) {
   }
 }
 function counter(value) {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+  return isUnsigned(value) ? value : undefined;
 }
 function milliseconds(value) {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
@@ -4450,7 +4450,7 @@ function directChanges(db) {
   try {
     const [row] = cursor.raw();
     const count = row?.[0];
-    if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0)
+    if (!isUnsigned(count))
       throw new TypeError("Invalid SQLite change count");
     return count;
   } finally {
@@ -4586,7 +4586,7 @@ function queueFrame(batch, referencesOnly) {
       throw new TypeError("Invalid queue message ID");
     byId.set(id, msg);
     const ts = timestamp instanceof Date ? timestamp.getTime() : timestamp ?? 0;
-    if (!Number.isSafeInteger(ts) || ts < 0)
+    if (!isUnsigned(ts))
       throw new TypeError("Invalid queue timestamp");
     if (!positiveU32(attempts))
       throw new TypeError("Invalid queue attempts");
@@ -4688,7 +4688,7 @@ function sendRequests(items, body, ctx) {
     if (!isRecord(item))
       throw new Error("invalid queue message");
     const size = item.size;
-    if (typeof size !== "number" || !Number.isInteger(size) || size < 0 || size > body.length - offset) {
+    if (!isUnsigned(size, body.length - offset)) {
       throw new Error("invalid queue message size");
     }
     const contentType = item.content_type;
@@ -5182,7 +5182,7 @@ function storedHttpMetadata(value) {
   };
 }
 function objectMetadata(value, include) {
-  if (!isRecord(value) || typeof value.key !== "string" || typeof value.version !== "string" || typeof value.etag !== "string" || typeof value.httpEtag !== "string" || typeof value.size !== "number" || !Number.isSafeInteger(value.size) || value.size < 0) {
+  if (!isRecord(value) || typeof value.key !== "string" || typeof value.version !== "string" || typeof value.etag !== "string" || typeof value.httpEtag !== "string" || !isUnsigned(value.size)) {
     throw new TypeError("Invalid R2 object");
   }
   return {
@@ -5199,7 +5199,7 @@ function objectMetadata(value, include) {
   };
 }
 function r2Date(value) {
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+  if (!isUnsigned(value)) {
     throw new TypeError("Invalid R2 date");
   }
   return new Date(value);
@@ -5227,16 +5227,13 @@ function conditional(value) {
     options.uploadedAfter = r2Date(uploadedAfter);
   return options;
 }
-function byteCount(value) {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
 function requestedRange(value) {
   if (typeof value === "string")
     return new Headers({ range: value });
   if (!isRecord(value))
     return null;
   const fields = Object.entries(value);
-  if (!fields.length || fields.some(([key, n]) => !["offset", "length", "suffix"].includes(key) || !byteCount(n)))
+  if (!fields.length || fields.some(([key, n]) => !["offset", "length", "suffix"].includes(key) || !isUnsigned(n)))
     return null;
   return value;
 }
@@ -5250,7 +5247,7 @@ function unsatisfiedRangeHeader(headers, size) {
 function returnedRange(value, size) {
   if (value === undefined || value === null)
     return null;
-  if (!isRecord(value) || !byteCount(value.offset) || !byteCount(value.length) || value.length > size - value.offset) {
+  if (!isRecord(value) || !isUnsigned(value.offset) || !isUnsigned(value.length) || value.length > size - value.offset) {
     throw new TypeError("Invalid R2 returned range");
   }
   return { offset: value.offset, length: value.length };
@@ -5321,7 +5318,7 @@ async function putObject(ctx, args, value, guarded) {
 }
 async function runR2Call(op, args, body, ctx) {
   if (op === "r2.putStream" || op === "r2.putStreamIf") {
-    if (!byteCount(args.stream) || !args.stream || body.byteLength !== 0) {
+    if (!positiveInteger(args.stream) || body.byteLength !== 0) {
       throw new TypeError("Invalid R2 upload stream");
     }
     return putObject(ctx, args, ctx.streams.take(args.stream), op === "r2.putStreamIf");
@@ -5431,9 +5428,6 @@ var ANALYTICS_MAX_WRITES = 250;
 function validParam(value) {
   return value === null || typeof value === "string" || typeof value === "boolean" || typeof value === "number" && Number.isFinite(value) && (!Number.isInteger(value) || Number.isSafeInteger(value));
 }
-function count(value) {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
 async function runAnalyticsCall(op, args, ctx, body) {
   const target = binding(ctx.env, args.binding);
   if (op === "analytics.write" || op === "analytics.writeBytes") {
@@ -5449,7 +5443,7 @@ async function runAnalyticsCall(op, args, ctx, body) {
     let offset = 0;
     const field = (value, label) => {
       if (binary && body) {
-        if (!count(value) || value > body.length - offset)
+        if (!isUnsigned(value, body.length - offset))
           throw new TypeError(`Invalid Analytics Engine ${label}`);
         const start = offset;
         offset += value;
@@ -5490,7 +5484,7 @@ async function runAnalyticsCall(op, args, ctx, body) {
   if (!isRecord(result) || !Array.isArray(result.data) || !result.data.every(isRecord) || result.rows !== result.data.length || !isRecord(result.statistics))
     throw new TypeError("Invalid Analytics SQL response");
   const { elapsed_ms, rows_read, bytes_read } = result.statistics;
-  if (typeof elapsed_ms !== "number" || !Number.isFinite(elapsed_ms) || elapsed_ms < 0 || !count(rows_read) || !count(bytes_read))
+  if (typeof elapsed_ms !== "number" || !Number.isFinite(elapsed_ms) || elapsed_ms < 0 || !isUnsigned(rows_read) || !isUnsigned(bytes_read))
     throw new TypeError("Invalid Analytics SQL statistics");
   return encodePlainJson({ result, retryable: false });
 }
@@ -5902,7 +5896,7 @@ class WebSocketConnection {
       if (last === null)
         return json(null);
       const ms = last.getTime();
-      if (!Number.isSafeInteger(ms) || ms < 0)
+      if (!isUnsigned(ms))
         throw new TypeError("Invalid auto-response timestamp");
       return json(ms);
     }
@@ -6797,7 +6791,7 @@ function createWorker(wasmModule) {
     },
     async tail(events, env, ctx) {
       for (const { eventTimestamp, cpuTime, wallTime } of events) {
-        if (eventTimestamp !== null && (!Number.isSafeInteger(eventTimestamp) || eventTimestamp < 0))
+        if (eventTimestamp !== null && !isUnsigned(eventTimestamp))
           throw new TypeError("Invalid tail event timestamp");
         for (const time of [cpuTime, wallTime]) {
           if (!optionalU32(time))
@@ -6807,7 +6801,7 @@ function createWorker(wasmModule) {
       await runWithBytes(wasmModule, new Invocation(env), ctx, "wb_handle_tail", json(events));
     },
     async scheduled(event, env, ctx) {
-      if (!Number.isSafeInteger(event.scheduledTime) || event.scheduledTime < 0 || typeof event.cron !== "string")
+      if (!isUnsigned(event.scheduledTime) || typeof event.cron !== "string")
         throw new TypeError("Invalid scheduled event");
       const invocation = new Invocation(env);
       invocation.noRetry = event.noRetry?.bind(event);

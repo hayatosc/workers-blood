@@ -1,4 +1,10 @@
-import { decodeRequest, decodeResponse, encodeResponse } from './abi.ts'
+import {
+  positiveInteger,
+  isUnsigned,
+  decodeRequest,
+  decodeResponse,
+  encodeResponse,
+} from './abi.ts'
 import { cancelUnused, json, type Invocation } from './invocation.ts'
 
 async function cacheFor(name: unknown): Promise<Cache> {
@@ -20,21 +26,12 @@ export async function runCacheCall(
   if (op === 'cache.put' || op === 'cache.defer') {
     // The two consecutive WKB1 envelopes contain the request key and response.
     const { request_len: split, stream } = args
-    if (
-      stream !== undefined &&
-      (typeof stream !== 'number' || !Number.isSafeInteger(stream) || stream < 0)
-    )
-      throw new TypeError('Invalid cache stream')
+    if (stream !== undefined && !isUnsigned(stream)) throw new TypeError('Invalid cache stream')
     const signal = stream && op === 'cache.defer' ? ctx.streams.signal(stream) : undefined
     let input = stream ? ctx.streams.take(stream) : undefined
     let client: ReadableStream<Uint8Array> | null = null
     try {
-      if (
-        typeof split !== 'number' ||
-        !Number.isSafeInteger(split) ||
-        split <= 0 ||
-        split >= body.length
-      ) {
+      if (!positiveInteger(split) || split >= body.length) {
         throw new TypeError('Invalid cache request length')
       }
       const request = decodeRequest(body.subarray(0, split), 'strict')

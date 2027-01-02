@@ -1,4 +1,6 @@
 import {
+  positiveInteger,
+  isUnsigned,
   bodyBytes,
   decodeWireText,
   encodeResponse,
@@ -168,8 +170,7 @@ export async function cancelUnused(stream: ReadableStream<Uint8Array> | null | u
 
 export function timeoutMs(value: unknown, operation: string): number | undefined {
   if (value === undefined) return undefined
-  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 0x7fffffff)
-    throw new TypeError(`Invalid ${operation} timeout`)
+  if (!isUnsigned(value, 0x7fff_ffff)) throw new TypeError(`Invalid ${operation} timeout`)
   return value
 }
 
@@ -423,8 +424,7 @@ export class Streams {
         return json({ body, size: bytes.byteLength })
       }
       case 'stream.readInto':
-        if (typeof option !== 'number' || !Number.isSafeInteger(option) || option <= 0)
-          throw new TypeError('Invalid read capacity')
+        if (!positiveInteger(option)) throw new TypeError('Invalid read capacity')
         return this.read(id, source, option, timeoutMs(timeout, 'stream read'))
       default:
         throw new Error('Unknown stream operation')

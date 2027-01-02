@@ -1,4 +1,12 @@
-import { bodyBytes, decodeRequest, encodeResponse, optionalU32, readerChunks } from './abi.ts'
+import {
+  positiveInteger,
+  isUnsigned,
+  bodyBytes,
+  decodeRequest,
+  encodeResponse,
+  optionalU32,
+  readerChunks,
+} from './abi.ts'
 import {
   binding,
   cancelUnused,
@@ -205,9 +213,7 @@ function encodeForm(ctx: Invocation, form: unknown) {
       typeof filename !== 'string' ||
       typeof mime_type !== 'string' ||
       /[^ -~]/.test(mime_type) ||
-      typeof size !== 'number' ||
-      !Number.isSafeInteger(size) ||
-      size < 0 ||
+      !isUnsigned(size) ||
       !isRecord(body) ||
       typeof body.id !== 'number' ||
       !Number.isSafeInteger(body.id) ||
@@ -236,13 +242,7 @@ function encodeForm(ctx: Invocation, form: unknown) {
 
 async function readFormStream(ctx: Invocation, args: Record<string, unknown>) {
   const { id, limit, content_type } = args
-  if (
-    typeof id !== 'number' ||
-    typeof limit !== 'number' ||
-    !Number.isSafeInteger(limit) ||
-    limit < 0 ||
-    typeof content_type !== 'string'
-  )
+  if (typeof id !== 'number' || !isUnsigned(limit) || typeof content_type !== 'string')
     throw new TypeError('Invalid form stream')
   const reader = ctx.streams.take(id).getReader()
   let size = 0
@@ -486,8 +486,7 @@ export async function runFetchCall(
           headers.delete('content-length')
           init.headers = headers
         } else {
-          if (typeof stream !== 'number' || !Number.isSafeInteger(stream) || stream < 1)
-            throw new TypeError('Invalid fetch stream')
+          if (!positiveInteger(stream)) throw new TypeError('Invalid fetch stream')
           producer = ctx.streams.signal(stream)
           input = ctx.streams.take(stream)
         }

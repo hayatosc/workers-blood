@@ -1,3 +1,4 @@
+import { isUnsigned } from './abi.ts'
 import {
   binding,
   bindingMethod,
@@ -201,8 +202,7 @@ export class EmailDelivery {
       !singleLine(from) ||
       !singleLine(to) ||
       !to.trim() ||
-      !Number.isSafeInteger(rawSize) ||
-      rawSize < 0 ||
+      !isUnsigned(rawSize) ||
       (canBeForwarded !== undefined && typeof canBeForwarded !== 'boolean')
     )
       throw new TypeError('Invalid email envelope')

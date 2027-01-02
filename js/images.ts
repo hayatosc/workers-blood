@@ -1,4 +1,4 @@
-import { isU32, positiveU32 } from './abi.ts'
+import { positiveInteger, isU32, positiveU32 } from './abi.ts'
 import {
   binding,
   bindingMethod,
@@ -24,10 +24,6 @@ interface Transformer {
     contentType(): string
     image(): ReadableStream<Uint8Array>
   }>
-}
-
-function positiveInteger(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
 }
 
 function isImageType(value: unknown): value is string {

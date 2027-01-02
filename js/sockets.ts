@@ -1,5 +1,5 @@
 import type { Socket, connect as cloudflareConnect } from 'cloudflare:sockets'
-import { positiveU32 } from './abi.ts'
+import { positiveInteger, isUnsigned, positiveU32 } from './abi.ts'
 import { binding, isRecord, json } from './invocation.ts'
 import type { RpcStub } from './rpc.ts'
 
@@ -352,7 +352,7 @@ export class Sockets {
         if ((op === 'socket.receive') !== (connection.inbound === 'udp'))
           throw new TypeError('Socket read protocol mismatch')
         if (op === 'socket.readInto') {
-          if (!Number.isSafeInteger(capacity) || capacity < 1 || capacity > 0x7fffffff)
+          if (!positiveInteger(capacity, 0x7fff_ffff))
             throw new TypeError('Invalid socket read capacity')
           return connection.read(capacity)
         }
@@ -371,7 +371,7 @@ export class Sockets {
       case 'socket.set_deadline':
       case 'socket.set_read_deadline':
       case 'socket.set_write_deadline':
-        if (typeof deadline !== 'number' || !Number.isSafeInteger(deadline) || deadline < 0) {
+        if (!isUnsigned(deadline)) {
           throw new TypeError('Invalid socket deadline')
         }
         if (op !== 'socket.set_write_deadline') input.setDeadline(deadline)

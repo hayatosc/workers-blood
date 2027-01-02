@@ -1,4 +1,4 @@
-import { WireReader, WireWriter } from './abi.ts'
+import { positiveInteger, isUnsigned, WireReader, WireWriter } from './abi.ts'
 import {
   binding,
   cancelUnused,
@@ -489,9 +489,7 @@ function objectMetadata(value: unknown, include?: string[]) {
     typeof value.version !== 'string' ||
     typeof value.etag !== 'string' ||
     typeof value.httpEtag !== 'string' ||
-    typeof value.size !== 'number' ||
-    !Number.isSafeInteger(value.size) ||
-    value.size < 0
+    !isUnsigned(value.size)
   ) {
     throw new TypeError('Invalid R2 object')
   }
@@ -516,7 +514,7 @@ function objectMetadata(value: unknown, include?: string[]) {
 }
 
 function r2Date(value: unknown) {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+  if (!isUnsigned(value)) {
     throw new TypeError('Invalid R2 date')
   }
   return new Date(value)
@@ -542,17 +540,13 @@ function conditional(value: unknown) {
   return options
 }
 
-function byteCount(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
-}
-
 function requestedRange(value: unknown) {
   if (typeof value === 'string') return new Headers({ range: value })
   if (!isRecord(value)) return null
   const fields = Object.entries(value)
   if (
     !fields.length ||
-    fields.some(([key, n]) => !['offset', 'length', 'suffix'].includes(key) || !byteCount(n))
+    fields.some(([key, n]) => !['offset', 'length', 'suffix'].includes(key) || !isUnsigned(n))
   )
     return null
   return value
@@ -569,8 +563,8 @@ function returnedRange(value: unknown, size: number) {
   if (value === undefined || value === null) return null
   if (
     !isRecord(value) ||
-    !byteCount(value.offset) ||
-    !byteCount(value.length) ||
+    !isUnsigned(value.offset) ||
+    !isUnsigned(value.length) ||
     value.length > size - value.offset
   ) {
     throw new TypeError('Invalid R2 returned range')
@@ -658,7 +652,7 @@ export async function runR2Call(
   ctx: Invocation,
 ): Promise<Uint8Array> {
   if (op === 'r2.putStream' || op === 'r2.putStreamIf') {
-    if (!byteCount(args.stream) || !args.stream || body.byteLength !== 0) {
+    if (!positiveInteger(args.stream) || body.byteLength !== 0) {
       throw new TypeError('Invalid R2 upload stream')
     }
     return putObject(ctx, args, ctx.streams.take(args.stream), op === 'r2.putStreamIf')

@@ -5,6 +5,7 @@
 // and `WebAssembly.promising`), supported by Cloudflare `workerd` and Node 24+.
 
 import {
+  isUnsigned,
   encodeRequest,
   decodeResponse,
   decodeRequest,
@@ -1277,10 +1278,7 @@ export function createWorker(wasmModule: WebAssembly.Module): EmailWorkerHandler
     },
     async tail(events, env, ctx) {
       for (const { eventTimestamp, cpuTime, wallTime } of events) {
-        if (
-          eventTimestamp !== null &&
-          (!Number.isSafeInteger(eventTimestamp) || eventTimestamp < 0)
-        )
+        if (eventTimestamp !== null && !isUnsigned(eventTimestamp))
           throw new TypeError('Invalid tail event timestamp')
         for (const time of [cpuTime, wallTime]) {
           if (!optionalU32(time)) throw new TypeError('Invalid tail execution time')
@@ -1289,11 +1287,7 @@ export function createWorker(wasmModule: WebAssembly.Module): EmailWorkerHandler
       await runWithBytes(wasmModule, new Invocation(env), ctx, 'wb_handle_tail', json(events))
     },
     async scheduled(event, env, ctx) {
-      if (
-        !Number.isSafeInteger(event.scheduledTime) ||
-        event.scheduledTime < 0 ||
-        typeof event.cron !== 'string'
-      )
+      if (!isUnsigned(event.scheduledTime) || typeof event.cron !== 'string')
         throw new TypeError('Invalid scheduled event')
       const invocation = new Invocation(env)
       invocation.noRetry = event.noRetry?.bind(event)

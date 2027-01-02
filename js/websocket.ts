@@ -1,4 +1,4 @@
-import { decodeRequest, decodeWireText, utf8ByteLength } from './abi.ts'
+import { isUnsigned, decodeRequest, decodeWireText, utf8ByteLength } from './abi.ts'
 import { fetchCancellation, fetchRequestInit, fetchTarget, withFetchSignal } from './fetch.ts'
 import { cancelUnused, json, MissingBinding, timeoutMs, type Invocation } from './invocation.ts'
 import { RpcStub } from './rpc.ts'
@@ -398,8 +398,7 @@ export class WebSocketConnection {
       const last = this.state.getWebSocketAutoResponseTimestamp(this.socket)
       if (last === null) return json(null)
       const ms = last.getTime()
-      if (!Number.isSafeInteger(ms) || ms < 0)
-        throw new TypeError('Invalid auto-response timestamp')
+      if (!isUnsigned(ms)) throw new TypeError('Invalid auto-response timestamp')
       return json(ms)
     }
     if (op === 'websocket.setState') {

@@ -1,4 +1,4 @@
-import { decodeWireText, positiveU32, utf8ByteLength } from './abi.ts'
+import { isUnsigned, decodeWireText, positiveU32, utf8ByteLength } from './abi.ts'
 import { cancelUnused, isRecord, json, readerStream, type Invocation } from './invocation.ts'
 
 type TextOp = 'setInnerContent' | 'prepend' | 'append' | 'before' | 'after' | 'replace'
@@ -121,8 +121,7 @@ export async function htmlText(args: Record<string, unknown>, ctx: Invocation) {
   await inspectHtml(ctx, args.id, (rewriter, stop) => {
     if (typeof selector !== 'string' || !selector.trim())
       throw new TypeError('Invalid HTML selector')
-    if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 0)
-      throw new TypeError('Invalid HTML text limit')
+    if (!isUnsigned(limit)) throw new TypeError('Invalid HTML text limit')
     const scratch = new Uint8Array(Math.max(4, Math.min(limit, 4096)))
     const finish = () => {
       if (done) return

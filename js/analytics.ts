@@ -1,4 +1,4 @@
-import { decodeWireText } from './abi.ts'
+import { isUnsigned, decodeWireText } from './abi.ts'
 import {
   binding,
   encodePlainJson,
@@ -24,10 +24,6 @@ function validParam(value: unknown) {
   )
 }
 
-function count(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
-}
-
 export async function runAnalyticsCall(
   op: string,
   args: Record<string, unknown>,
@@ -47,7 +43,7 @@ export async function runAnalyticsCall(
     let offset = 0
     const field = (value: unknown, label: string): Field => {
       if (binary && body) {
-        if (!count(value) || value > body.length - offset)
+        if (!isUnsigned(value, body.length - offset))
           throw new TypeError(`Invalid Analytics Engine ${label}`)
         const start = offset
         offset += value
@@ -102,8 +98,8 @@ export async function runAnalyticsCall(
     typeof elapsed_ms !== 'number' ||
     !Number.isFinite(elapsed_ms) ||
     elapsed_ms < 0 ||
-    !count(rows_read) ||
-    !count(bytes_read)
+    !isUnsigned(rows_read) ||
+    !isUnsigned(bytes_read)
   )
     throw new TypeError('Invalid Analytics SQL statistics')
   return encodePlainJson({ result, retryable: false })

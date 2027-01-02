@@ -38,8 +38,12 @@ export function bodyBytes(data: Uint8Array): Uint8Array<ArrayBuffer> {
     : new Uint8Array(data)
 }
 
-function isUnsigned(value: unknown, max: number): value is number {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= max
+export function isUnsigned(value: unknown, max = Number.MAX_SAFE_INTEGER): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= max
+}
+
+export function positiveInteger(value: unknown, max?: number): value is number {
+  return isUnsigned(value, max) && value > 0
 }
 
 export function isU32(value: unknown): value is number {
@@ -47,7 +51,7 @@ export function isU32(value: unknown): value is number {
 }
 
 export function positiveU32(value: unknown): value is number {
-  return isU32(value) && value > 0
+  return positiveInteger(value, 0xffff_ffff)
 }
 
 export function optionalU32(value: unknown): value is number | undefined {

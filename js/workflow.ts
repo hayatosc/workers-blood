@@ -1,4 +1,4 @@
-import { decodeWireText, isU32 } from './abi.ts'
+import { isUnsigned, decodeWireText, isU32 } from './abi.ts'
 import {
   binding,
   bindingMethod,
@@ -191,7 +191,7 @@ async function waitForEvent(
   if (!isRecord(event) || event.type !== type || !(event.timestamp instanceof Date))
     throw new TypeError('Invalid Workflow event')
   const time = event.timestamp.getTime()
-  if (!Number.isSafeInteger(time) || time < 0) throw new TypeError('Invalid Workflow event')
+  if (!isUnsigned(time)) throw new TypeError('Invalid Workflow event')
   return encodeRpcJson({
     event_type: type,
     timestamp_ms: time,
@@ -225,9 +225,7 @@ function subscriptionEvent(sub: Subscription, result: unknown) {
     typeof event.eventId !== 'number' ||
     !Number.isSafeInteger(event.eventId) ||
     event.eventId <= sub.cursor ||
-    typeof event.timestamp !== 'number' ||
-    !Number.isSafeInteger(event.timestamp) ||
-    event.timestamp < 0
+    !isUnsigned(event.timestamp)
   )
     throw new TypeError('Invalid Workflow subscription event')
   const { params, output, ...fields } = event
@@ -250,11 +248,7 @@ export class WorkflowSubscriptions {
     const options = decodeRpcJson(body)
     if (!isRecord(options)) throw new TypeError('Invalid Workflow subscription')
     const { cursor, filter } = options
-    if (
-      cursor !== undefined &&
-      (typeof cursor !== 'number' || !Number.isSafeInteger(cursor) || cursor < 0)
-    )
-      throw new TypeError('Invalid Workflow cursor')
+    if (cursor !== undefined && !isUnsigned(cursor)) throw new TypeError('Invalid Workflow cursor')
     if (
       filter !== undefined &&
       (!Array.isArray(filter) || !filter.every((kind) => typeof kind === 'string'))

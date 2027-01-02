@@ -33,7 +33,7 @@
 //     row_count: u32 LE
 //     rows:      row_count * col_count * (tag: u8, payload)
 
-import { WireReader, WireWriter } from './abi.ts'
+import { isUnsigned, WireReader, WireWriter } from './abi.ts'
 import type { DurableSqlLike, DurableStorageLike } from './durable.ts'
 import {
   binding,
@@ -351,7 +351,7 @@ function writeExecResult(w: D1Writer, meta?: D1Meta): void {
 }
 
 function counter(value: number | undefined): number | undefined {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+  return isUnsigned(value) ? value : undefined
 }
 
 function milliseconds(value: number | undefined): number | undefined {
@@ -478,8 +478,7 @@ function directChanges(db: DurableSqlLike): number {
   try {
     const [row] = cursor.raw()
     const count = row?.[0]
-    if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0)
-      throw new TypeError('Invalid SQLite change count')
+    if (!isUnsigned(count)) throw new TypeError('Invalid SQLite change count')
     return count
   } finally {
     cursor.close()
