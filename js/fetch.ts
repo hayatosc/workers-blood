@@ -1,7 +1,6 @@
-import { decodeRequest, encodeResponse, readerChunks } from './abi.ts'
+import { bodyBytes, decodeRequest, encodeResponse, readerChunks } from './abi.ts'
 import {
   binding,
-  bodyBytes,
   cancelUnused,
   decodePlainJson,
   encodePlainJson,

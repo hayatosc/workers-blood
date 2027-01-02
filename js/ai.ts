@@ -1,7 +1,6 @@
-import { decodeWireText } from './abi.ts'
+import { bodyBytes, decodeWireText } from './abi.ts'
 import {
   binding,
-  bodyBytes,
   cancelUnused,
   decodePlainJson,
   encodePlainJson,

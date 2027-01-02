@@ -16,6 +16,9 @@ var decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 function decodeWireText(bytes) {
   return decoder.decode(bytes);
 }
+function bodyBytes(data) {
+  return data.buffer instanceof ArrayBuffer ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data);
+}
 function checkUnsigned(value, max) {
   if (!Number.isInteger(value) || value < 0 || value > max)
     throw new RangeError("Invalid unsigned integer");
@@ -253,7 +256,7 @@ function readResponse(bytes) {
   }
   const statusText = kind === ABI_KIND_RESPONSE ? undefined : r.readStr();
   const headers = readHeaders(r);
-  const body = r.readBytes();
+  const body = r.readView();
   if (r.pos !== bytes.byteLength) {
     throw new Error(`ABI trailing bytes: ${bytes.byteLength - r.pos}`);
   }
@@ -277,7 +280,7 @@ function decodeResponse(bytes, stream, headOnly = false) {
   }
   if (stream && body?.length !== 0)
     throw new Error("Unexpected response stream");
-  return new Response(stream ?? body, init);
+  return new Response(stream ?? (body && bodyBytes(body)), init);
 }
 function fixedLengthStream(length) {
   if (typeof length !== "number" || !Number.isSafeInteger(length) || length < 0)
@@ -380,7 +383,7 @@ function decodeRequest(bytes, mode = "legacy") {
   r.readStr();
   r.readStr();
   const headers = readHeaders(r);
-  const body = r.readBytes();
+  const body = r.readView();
   if (r.pos !== bytes.byteLength) {
     throw new Error(`ABI trailing bytes: ${bytes.byteLength - r.pos}`);
   }
@@ -388,7 +391,7 @@ function decodeRequest(bytes, mode = "legacy") {
   return new Request(url, {
     method,
     headers,
-    body: !omitBody && body.byteLength ? body : undefined
+    body: !omitBody && body.byteLength ? bodyBytes(body) : undefined
   });
 }
 async function encodeResponse(response, streamId, statusText = response.statusText, encodeBody = "automatic", signal) {
@@ -415,9 +418,6 @@ async function encodeResponse(response, streamId, statusText = response.statusTe
 
 // js/invocation.ts
 var encoder2 = new TextEncoder;
-function bodyBytes(data) {
-  return data.buffer instanceof ArrayBuffer ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : data.slice();
-}
 function json(value) {
   const text = JSON.stringify(value);
   if (text === undefined)
@@ -6286,12 +6286,18 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
     pending = rc < -2 ? data : undefined;
     return rc;
   };
-  const call = async (op, args, body, capacity) => {
+  const call = async (op, args, wasmBody, capacity) => {
     if (invocation.upgrade && op.startsWith("response."))
       throw new Error("Already upgraded");
     if (background && (op.startsWith("response.") || op === "context.pass"))
       throw new Error("Not a foreground fetch");
-    switch (op.split(".")[0]) {
+    const group = op.split(".", 1)[0];
+    if (group === "fetch")
+      return runFetchCall(op, args, wasmBody, invocation);
+    if (group === "cache")
+      return runCacheCall(op, args, wasmBody, invocation, defer);
+    const body = wasmBody.slice();
+    switch (group) {
       case "email":
         if (op === "email.send")
           return sendEmail(invocation, args.name, body);
@@ -6320,8 +6326,6 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
         if (op === "pipeline.send")
           return sendPipeline(invocation, args.name, body);
         throw new TypeError("Unknown Pipeline operation");
-      case "cache":
-        return runCacheCall(op, args, body, invocation, defer);
       case "workflow":
         if (op.startsWith("workflow.subscription."))
           return (clients.subscriptions ??= new WorkflowSubscriptions).run(op, args, body, invocation);
@@ -6504,7 +6508,7 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
   };
   const fetchImport = (withStatus) => suspending(async (reqPtr, reqLen, outPtr, outLen) => {
     const exports = requireExports(getExports);
-    const reqBytes = readBytes(exports, reqPtr, reqLen).slice();
+    const reqBytes = readBytes(exports, reqPtr, reqLen);
     try {
       const resp = await globalThis.fetch(decodeRequest(reqBytes));
       const out = await encodeResponse(resp, undefined, withStatus ? resp.statusText : "");
@@ -6535,7 +6539,7 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
           const args = JSON.parse(readStr(exports, argsPtr, argsLen));
           if (!isRecord(args))
             return -1;
-          const result = await call(op, args, readBytes(exports, bodyPtr, bodyLen).slice(), outLen >>> 0);
+          const result = await call(op, args, readBytes(exports, bodyPtr, bodyLen), outLen >>> 0);
           return sendResult(outPtr, outLen, result);
         } catch (error) {
           if (error instanceof MissingBinding)
@@ -6680,7 +6684,7 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
       wb_fetch_status: fetchImport(true),
       wb_ctx_wait_until_fetch(reqPtr, reqLen) {
         const exports = requireExports(getExports);
-        const reqBytes = readBytes(exports, reqPtr, reqLen).slice();
+        const reqBytes = readBytes(exports, reqPtr, reqLen);
         try {
           const req = decodeRequest(reqBytes);
           return defer(async () => {

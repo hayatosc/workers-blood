@@ -17,6 +17,12 @@ export function decodeWireText(bytes: Uint8Array): string {
   return decoder.decode(bytes)
 }
 
+export function bodyBytes(data: Uint8Array): Uint8Array<ArrayBuffer> {
+  return data.buffer instanceof ArrayBuffer
+    ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+    : new Uint8Array(data)
+}
+
 function checkUnsigned(value: number, max: number): void {
   if (!Number.isInteger(value) || value < 0 || value > max)
     throw new RangeError('Invalid unsigned integer')
@@ -162,7 +168,7 @@ export class WireReader {
     return v
   }
 
-  private readView(limit?: number): Uint8Array {
+  readView(limit?: number): Uint8Array {
     const n = this.readU32()
     if (limit !== undefined && n > limit) throw new Error(`${this.protocol} field too large`)
     this.ensure(n)
@@ -271,7 +277,7 @@ function readResponse(bytes: Uint8Array) {
   }
   const statusText = kind === ABI_KIND_RESPONSE ? undefined : r.readStr()
   const headers = readHeaders(r)
-  const body = r.readBytes()
+  const body = r.readView()
   if (r.pos !== bytes.byteLength) {
     throw new Error(`ABI trailing bytes: ${bytes.byteLength - r.pos}`)
   }
@@ -297,7 +303,7 @@ export function decodeResponse(
     return new Response(null, init)
   }
   if (stream && body?.length !== 0) throw new Error('Unexpected response stream')
-  return new Response(stream ?? body, init)
+  return new Response(stream ?? (body && bodyBytes(body)), init)
 }
 
 export function fixedLengthStream(length: unknown) {
@@ -398,7 +404,7 @@ export function decodeRequest(bytes: Uint8Array, mode: 'legacy' | 'strict' = 'le
   r.readStr() // path (derived from url)
   r.readStr() // query (derived from url)
   const headers = readHeaders(r)
-  const body = r.readBytes()
+  const body = r.readView()
   if (r.pos !== bytes.byteLength) {
     throw new Error(`ABI trailing bytes: ${bytes.byteLength - r.pos}`)
   }
@@ -406,7 +412,7 @@ export function decodeRequest(bytes: Uint8Array, mode: 'legacy' | 'strict' = 'le
   return new Request(url, {
     method,
     headers,
-    body: !omitBody && body.byteLength ? body : undefined,
+    body: !omitBody && body.byteLength ? bodyBytes(body) : undefined,
   })
 }
 

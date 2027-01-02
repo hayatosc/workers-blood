@@ -322,13 +322,17 @@ function createImports(
   const call = async (
     op: string,
     args: Record<string, unknown>,
-    body: Uint8Array<ArrayBuffer>,
+    wasmBody: Uint8Array,
     capacity: number,
   ): Promise<Uint8Array> => {
     if (invocation.upgrade && op.startsWith('response.')) throw new Error('Already upgraded')
     if (background && (op.startsWith('response.') || op === 'context.pass'))
       throw new Error('Not a foreground fetch')
-    switch (op.split('.')[0]) {
+    const group = op.split('.', 1)[0]
+    if (group === 'fetch') return runFetchCall(op, args, wasmBody, invocation)
+    if (group === 'cache') return runCacheCall(op, args, wasmBody, invocation, defer)
+    const body = wasmBody.slice()
+    switch (group) {
       case 'email':
         if (op === 'email.send') return sendEmail(invocation, args.name, body)
         if (background || !invocation.email) throw new Error('No active email delivery')
@@ -354,8 +358,6 @@ function createImports(
       case 'pipeline':
         if (op === 'pipeline.send') return sendPipeline(invocation, args.name, body)
         throw new TypeError('Unknown Pipeline operation')
-      case 'cache':
-        return runCacheCall(op, args, body, invocation, defer)
       case 'workflow':
         if (op.startsWith('workflow.subscription.'))
           return (clients.subscriptions ??= new WorkflowSubscriptions()).run(
@@ -556,7 +558,7 @@ function createImports(
   const fetchImport = (withStatus: boolean) =>
     suspending(async (reqPtr: number, reqLen: number, outPtr: number, outLen: number) => {
       const exports = requireExports(getExports)
-      const reqBytes = readBytes(exports, reqPtr, reqLen).slice()
+      const reqBytes = readBytes(exports, reqPtr, reqLen)
       try {
         const resp = await globalThis.fetch(decodeRequest(reqBytes))
         const out = await encodeResponse(resp, undefined, withStatus ? resp.statusText : '')
@@ -596,12 +598,7 @@ function createImports(
             const op = readStr(exports, opPtr, opLen)
             const args: unknown = JSON.parse(readStr(exports, argsPtr, argsLen))
             if (!isRecord(args)) return -1
-            const result = await call(
-              op,
-              args,
-              readBytes(exports, bodyPtr, bodyLen).slice(),
-              outLen >>> 0,
-            )
+            const result = await call(op, args, readBytes(exports, bodyPtr, bodyLen), outLen >>> 0)
             return sendResult(outPtr, outLen, result)
           } catch (error) {
             if (error instanceof MissingBinding) return -2
@@ -789,7 +786,7 @@ function createImports(
 
       wb_ctx_wait_until_fetch(reqPtr: number, reqLen: number) {
         const exports = requireExports(getExports)
-        const reqBytes = readBytes(exports, reqPtr, reqLen).slice()
+        const reqBytes = readBytes(exports, reqPtr, reqLen)
         try {
           const req = decodeRequest(reqBytes)
           return defer(async () => {

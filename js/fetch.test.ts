@@ -1018,6 +1018,21 @@ describe('stream read timeouts', () => {
 })
 
 describe('invocation resources', () => {
+  it.each(['fetch.send', 'fetch.stream'])(
+    'captures the %s payload before dispatch can suspend',
+    async (op) => {
+      const ctx = new Invocation({})
+      const fetch = vi.fn<(req: Request) => Response>(() => new Response(null, { status: 204 }))
+      const { id: target } = ctx.save({ fetch })
+      const body = Uint8Array.of(255, 0, 65)
+      const frame = await encodeRequest(new Request('https://service/', { method: 'POST', body }))
+      const pending = runFetchCall(op, { target, redirect: 'manual' }, frame, ctx)
+      frame.fill(0)
+      await pending
+      expect(await fetch.mock.calls[0][0].bytes()).toEqual(body)
+    },
+  )
+
   it('reads into successive buffers without pulling past the unread part of a chunk', async () => {
     const streams = new Streams()
     const data = Uint8Array.from({ length: 65543 }, (_, i) => i % 251)

@@ -151,7 +151,9 @@ describe('runCacheCall', () => {
   it('puts both WKB1 envelopes in the default cache', async () => {
     const { cache, open } = stubCaches()
     const { body, args } = await putBody()
-    expect(await runCacheCall('cache.put', args, body, ctx)).toEqual(json(true))
+    const put = runCacheCall('cache.put', args, body, ctx)
+    body.fill(1)
+    expect(await put).toEqual(json(true))
     expect(open).not.toHaveBeenCalled()
     expect(cache.put).toHaveBeenCalledOnce()
     const [key, response] = cache.put.mock.calls[0]

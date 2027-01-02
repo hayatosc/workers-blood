@@ -234,6 +234,27 @@ describe('WKB1 ABI contract', () => {
     expect(pos).toBe(bytes.byteLength)
   })
 
+  it('decodes HTTP bodies before Wasm memory changes without a second wire copy', async () => {
+    const payload = Uint8Array.of(0, 255, 10, 3)
+    const request = new Request('https://example.com/upload', { method: 'PUT', body: payload })
+    const req = await encodeRequest(request)
+    const res = await encodeResponse(new Response(payload))
+    const memory = new WebAssembly.Memory({ initial: 1 })
+    const frame = new Uint8Array(memory.buffer, 13, Math.max(req.length, res.length))
+    using copies = vi.spyOn(WireReader.prototype, 'readBytes')
+    frame.set(req)
+    const decoded = decodeRequest(frame.subarray(0, req.length), 'strict')
+    frame.set(res)
+    const reply = decodeResponse(frame.subarray(0, res.length))
+    const head = decodeResponse(frame.subarray(0, res.length), undefined, true)
+    frame.fill(9)
+    memory.grow(1)
+    expect(await decoded.bytes()).toEqual(payload)
+    expect(await reply.bytes()).toEqual(payload)
+    expect(head.body).toBeNull()
+    expect(copies).not.toHaveBeenCalled()
+  })
+
   it('keeps the header count and body aligned when names and values grow the writer', async () => {
     const headers = new Headers()
     for (let i = 0; i < 48; i++) headers.set(`x-test-${i}`, 'x'.repeat(i * 3 + 1))

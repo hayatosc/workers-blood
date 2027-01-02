@@ -1,4 +1,5 @@
 import {
+  bodyBytes,
   decodeWireText,
   encodeResponse,
   fixedLengthStream,
@@ -14,12 +15,6 @@ import type { EmailDelivery } from './email.ts'
 import type { WorkflowRun } from './workflow.ts'
 
 const encoder = new TextEncoder()
-
-export function bodyBytes(data: Uint8Array): Uint8Array<ArrayBuffer> {
-  return data.buffer instanceof ArrayBuffer
-    ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
-    : data.slice()
-}
 
 export function json(value: unknown): Uint8Array {
   const text = JSON.stringify(value)
