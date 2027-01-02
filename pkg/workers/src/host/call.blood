@@ -736,8 +736,8 @@ pub struct JsonFrameError {
 
 fn feed_json_values<T: std.Json + std.Storable>(
     mut framer: std.json.Framer, chunk: [u8],
-    on_value: (move T) -> bool from { on_value }
-) -> bool fails { JsonFrameError, std.json.Bad } {
+    on_value: (move T) -> bool from { on_value } fails E,
+) -> bool fails { JsonFrameError, std.json.Bad, E } {
     let at = 0u64
     loop {
         let tail = chunk[at..chunk.len]
@@ -748,7 +748,7 @@ fn feed_json_values<T: std.Json + std.Storable>(
                     bad.at += framer.stream_offset() - bytes.len
                     fail bad
                 } }
-                if !on_value(move value) { return false }
+                if !on_value(move value)? { return false }
                 at += consumed
             },
             .NeedMore | .Eof => return true,
@@ -759,8 +759,8 @@ fn feed_json_values<T: std.Json + std.Storable>(
 
 pub fn BodyStream.read_json_values<T: std.Json + std.Storable>(
     stream: BodyStream, max_value_bytes: u64, read_timeout_ms: FetchTimeout = 0u32,
-    on_value: (move T) -> bool from { on_value }
-) -> bool needs { Host } fails { CallError, JsonFrameError, std.json.Bad } {
+    on_value: (move T) -> bool from { on_value } fails E,
+) -> bool needs { Host } fails { CallError, JsonFrameError, std.json.Bad, E } {
     let framer = std.json.Framer.with_options(.{ max_value_bytes: .Some(max_value_bytes) })
     let complete = stream.read_chunks(read_timeout_ms) { chunk => feed_json_values<T>(mut framer, chunk, on_value)? }?
     if !complete { return false }

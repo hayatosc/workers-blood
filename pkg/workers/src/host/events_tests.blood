@@ -1590,12 +1590,16 @@ struct JsonValuePlan {
     width: u64
     limit: u64
     stop_after: u64
+    reject: bool
 }
+
+@derive(Copy, Eq, Show)
+enum JsonValueEnd { Complete, Stopped, Rejected(u64), Invalid(JsonFrameError) }
 
 @derive(Eq, Show)
 struct JsonValueTrace {
     values: Vec<u64>
-    result: Result<bool, JsonFrameError>
+    result: JsonValueEnd
 }
 
 fn draw_json_values(mut t: std.Tape) -> JsonValuePlan {
@@ -1605,7 +1609,7 @@ fn draw_json_values(mut t: std.Tape) -> JsonValuePlan {
     }
     JsonValuePlan {
         values, width: t.uint_span(1u64, 36u64), limit: if t.bool() { 20u64 } else { t.pick(21) },
-        stop_after: t.uint_span(1u64, 10u64),
+        stop_after: t.uint_span(1u64, 10u64), reject: t.bool(),
     }
 }
 
@@ -1616,13 +1620,15 @@ fn expected_json_values(plan: JsonValuePlan) -> JsonValueTrace {
         let size = std.json.encode(n).len()
         if size > plan.limit {
             let error = JsonFrameError { at: at + plan.limit, reason: .ValueTooLarge }
-            return JsonValueTrace { values, result: .Err(error) }
+            return JsonValueTrace { values, result: .Invalid(error) }
         }
         values.push(n)
-        if values.len() == plan.stop_after { return JsonValueTrace { values, result: .Ok(false) } }
+        if values.len() == plan.stop_after {
+            return JsonValueTrace { values, result: if plan.reject { .Rejected(n) } else { .Stopped } }
+        }
         at += size + 2u64
     }
-    JsonValueTrace { values, result: .Ok(true) }
+    JsonValueTrace { values, result: .Complete }
 }
 
 fn observed_json_values(plan: JsonValuePlan) -> JsonValueTrace {
@@ -1638,37 +1644,42 @@ fn observed_json_values(plan: JsonValuePlan) -> JsonValueTrace {
         let end = std.num.min(at + plan.width, bytes.len())
         let more = feed_json_values<u64>(mut framer, bytes.view_range(at, end)) { move n =>
             values.push(n)
+            if plan.reject && values.len() == plan.stop_after { fail JsonValueEnd.Rejected(n) }
             values.len() < plan.stop_after
         } catch {
-            JsonFrameError { at: offset, reason } => return JsonValueTrace { values, result: .Err(.{ at: offset, reason }) },
-            std.json.Bad { at: offset, .. } => return JsonValueTrace { values, result: .Err(.{ at: offset, reason: .Syntax }) },
+            JsonFrameError { at: offset, reason } => return JsonValueTrace { values, result: .Invalid(.{ at: offset, reason }) },
+            std.json.Bad { at: offset, .. } => return JsonValueTrace { values, result: .Invalid(.{ at: offset, reason: .Syntax }) },
+            result => return JsonValueTrace { values, result },
         }
-        if !more || at == end { return JsonValueTrace { values, result: .Ok(more) } }
+        if !more || at == end {
+            return JsonValueTrace { values, result: if more { .Complete } else { .Stopped } }
+        }
         at = end
     }
 }
 
-test "JSON value streams preserve order, limits and early stops across arbitrary byte splits" (seed: u64) {
+test "JSON value streams preserve order, limits and callback outcomes across arbitrary byte splits" (seed: u64) {
     verify.compare<JsonValuePlan, JsonValueTrace>(
         .{ name: "JSON values", seed: seed ^ 977u64, trials: 100 },
         draw_json_values, observed_json_values, expected_json_values,
     )
 }
 
-test "JSON value streams notice lost final numbers, ignored stops and per-stream limits" {
-    for name in ["drop_final", "ignore_stop", "cumulative_limit"] {
+test "JSON value streams notice lost final numbers, ignored stops, masked errors and per-stream limits" {
+    for name in ["drop_final", "ignore_stop", "mask_error", "cumulative_limit"] {
         let proof = verify.check_compare<JsonValuePlan, JsonValueTrace>(
             .{ name: name.clone(), seed: 977, trials: 100 },
             draw_json_values,
             { plan =>
                 let seen = observed_json_values(plan)
-                if name == "drop_final" && seen.result == .Ok(true) {
+                if name == "drop_final" && seen.result == .Complete {
                     let _ = seen.values.try_pop()
                 }
-                if name == "ignore_stop" && seen.result == .Ok(false) { seen.result = .Ok(true) }
+                if name == "ignore_stop" && seen.result == .Stopped { seen.result = .Complete }
+                if name == "mask_error" && seen.result is .Rejected(_) { seen.result = .Stopped }
                 if name == "cumulative_limit" && seen.values.len() > 1u64 {
                     let size = std.json.encode(seen.values[0]).len() + std.json.encode(seen.values[1]).len()
-                    if size > plan.limit { seen.result = .Err(.{ at: plan.limit, reason: .ValueTooLarge }) }
+                    if size > plan.limit { seen.result = .Invalid(.{ at: plan.limit, reason: .ValueTooLarge }) }
                 }
                 seen
             },
