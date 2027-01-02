@@ -59,6 +59,16 @@ pub fn dispatch_queue_batch(
     publish_queue_results(results.view_of())
 }
 
+fn with_queue_id<T>(id: str, send: |[u8]| -> T from {} fails E) -> T fails E {
+    let data: [u8; 128] = [0u8; 128]
+    let size = 0u64
+    std.json.put(mut data, mut size, r#"{"id":"#)
+    std.json.put_str(mut data, mut size, id)
+    std.json.put(mut data, mut size, "}")
+    if size > data.len() { return send(string_arg("id", id))? }
+    send(data[0..size])?
+}
+
 /// Unsettled deliveries follow the outcome of the handler and all its waitUntil tasks.
 pub fn dispatch_queue_optional(
     batch: workers.RawQueueBatch,
@@ -70,10 +80,12 @@ pub fn dispatch_queue_optional(
     }
     for raw in batch.messages {
         let msg = workers.QueueMessage.with_meta<Vec<u8>>(raw.id, raw.timestamp_ms, raw.attempts, raw.body.clone())
-        let args = string_arg("id", raw.id)
-        let result = match handler(batch.queue, move msg) {
-            .Some(disp) => try call_empty("queue.dispose", args, single_queue_result(disp)),
-            .None => try call_empty("queue.implicit", args),
+        let decision = handler(batch.queue, move msg)
+        let result = try with_queue_id<()>(raw.id) { args =>
+            match decision {
+                .Some(disp) => call_empty("queue.dispose", args, single_queue_result(disp))?,
+                .None => call_empty("queue.implicit", args)?,
+            }
         }
         if result.is_err() { fail_event("could not apply queue disposition") }
     }
@@ -282,27 +294,27 @@ pub fn QueueProducer.send_batch_with_metrics(producer: QueueProducer, messages: 
 }
 
 pub fn queue_body(id: str) -> Vec<u8> needs { Host } fails { CallError } {
-    call("queue.body", string_arg("id", id), [])?
+    with_queue_id<Vec<u8>>(id) { args => call_bytes("queue.body", args, [])? }?
 }
 
 /// Look up the original delivery by `QueueMessage.id`, not the flattened WKQ1
 /// bytes. The host checks the runtime type before returning strings or bytes.
 pub fn queue_string_body(id: str) -> str needs { Host } fails { CallError } {
-    call_json<str>("queue.stringBody", string_arg("id", id), [])?
+    with_queue_id<str>(id) { args => call_json_bytes<str>("queue.stringBody", args, [])? }?
 }
 
 pub fn queue_bytes_body(id: str) -> Vec<u8> needs { Host } fails { CallError } {
-    call("queue.bytesBody", string_arg("id", id), [])?
+    with_queue_id<Vec<u8>>(id) { args => call_bytes("queue.bytesBody", args, [])? }?
 }
 
 pub fn queue_json_body<T: std.Json>(id: str) -> T needs { Host } fails { CallError } {
-    call_json<T>("queue.jsonBody", string_arg("id", id), [])?
+    with_queue_id<T>(id) { args => call_json_bytes<T>("queue.jsonBody", args, [])? }?
 }
 
 /// Export `wb_handle_queue_v8` instead of `wb_handle_queue` to receive metadata
 /// only and access arbitrary structured-clone values, including cycles, by id.
 pub fn queue_v8_body(id: str) -> JsValue needs { Host } fails { CallError } {
-    call_handle("queue.v8Body", string_arg("id", id))?
+    with_queue_id<JsValue>(id) { args => call_handle("queue.v8Body", args)? }?
 }
 
 pub fn queue_ack_all() needs { Host } fails { CallError } {
