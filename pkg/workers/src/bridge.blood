@@ -1925,96 +1925,67 @@ function searchInstance(ctx, args) {
   const source = binding(ctx.env, args.binding);
   if (args.instance === undefined)
     return source;
-  if (typeof args.instance !== "string" || !hasMethod(source, "get"))
+  if (typeof args.instance !== "string")
     throw new TypeError("Invalid AI Search namespace");
-  return source.get(args.instance);
+  return bindingMethod(source, "get")(args.instance);
 }
-function integerInRange(value, min, max) {
-  return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max;
-}
-function searchInput(body) {
-  const input = decodePlainJson(body);
-  if (!isRecord(input) || Array.isArray(input))
-    throw new TypeError("Invalid AI Search input");
-  return input;
+function aiRecord(value) {
+  if (!isRecord(value) || Array.isArray(value))
+    throw new TypeError("Invalid AI options");
+  return value;
 }
 async function runSearch(op, args, body, ctx) {
-  const input = searchInput(body);
+  const input = aiRecord(decodePlainJson(body));
   const index = searchInstance(ctx, args);
-  if (op === "ai.search") {
-    if (!hasMethod(index, "search"))
-      throw new TypeError("Invalid AI Search instance");
-    return encodePlainJson(await index.search(input));
-  }
-  if (!hasMethod(index, "chatCompletions"))
-    throw new TypeError("Invalid AI Search chat binding");
+  if (op === "ai.search")
+    return encodePlainJson(await bindingMethod(index, "search")(input));
   const stream = op === "ai.searchStream";
-  const result = await index.chatCompletions({ ...input, stream });
+  const result = await bindingMethod(index, "chatCompletions")({ ...input, stream });
   if (isBodyStream(result))
     return registerAiStream(result, stream, ctx);
   if (stream)
     throw new TypeError("Expected AI Search stream");
   return encodePlainJson(result);
 }
-function searchItems(ctx, args) {
+function searchCollection(ctx, args, key) {
   const index = searchInstance(ctx, args);
   if (!isRecord(index))
     throw new TypeError("Invalid AI Search instance");
-  return index.items;
+  return index[key];
 }
-async function searchItemPage(items, input, logs) {
-  if (!hasMethod(items, "get") || !isRecord(input) || Array.isArray(input))
-    throw new TypeError("Invalid AI Search item page");
-  const { id, limit, cursor, offset } = input;
-  if (typeof id !== "string" || typeof limit !== "number")
-    throw new TypeError("Invalid AI Search item page");
-  if (logs) {
-    if (offset !== undefined || cursor !== undefined && typeof cursor !== "string")
-      throw new TypeError("Invalid AI Search log cursor");
-    const item = items.get(id);
-    if (!hasMethod(item, "logs"))
-      throw new TypeError("Invalid AI Search log binding");
-    return encodePlainJson(await item.logs(cursor === undefined ? { limit } : { limit, cursor }));
-  }
-  if (cursor !== undefined || offset !== undefined && typeof offset !== "number")
-    throw new TypeError("Invalid AI Search chunk offset");
-  const item = items.get(id);
-  if (!hasMethod(item, "chunks"))
-    throw new TypeError("Invalid AI Search chunk binding");
-  return encodePlainJson(await item.chunks({ limit, offset }));
+function searchById(collection, id) {
+  if (typeof id !== "string")
+    throw new TypeError("Invalid AI Search ID");
+  return bindingMethod(collection, "get")(id);
 }
 async function runSearchItems(op, args, body, ctx) {
   const input = decodePlainJson(body);
-  const items = searchItems(ctx, args);
-  if (op === "ai.items") {
-    if (!hasMethod(items, "list") || !isRecord(input) || Array.isArray(input))
-      throw new TypeError("Invalid AI Search item query");
-    if (input.metadata_filter !== undefined)
-      input.metadata_filter = JSON.stringify(input.metadata_filter);
-    return encodePlainJson(await items.list(input));
-  }
-  if (op === "ai.itemLogs" || op === "ai.itemChunks")
-    return searchItemPage(items, input, op === "ai.itemLogs");
-  if (typeof input !== "string")
-    throw new TypeError("Invalid AI Search item");
+  const items = searchCollection(ctx, args, "items");
+  if (op === "ai.items")
+    return encodePlainJson(await bindingMethod(items, "list")(aiRecord(input)));
   if (op === "ai.deleteItem") {
-    if (!hasMethod(items, "delete"))
-      throw new TypeError("Invalid AI Search delete binding");
-    await items.delete(input);
+    if (typeof input !== "string")
+      throw new TypeError("Invalid AI Search item");
+    await bindingMethod(items, "delete")(input);
     return new Uint8Array;
   }
-  if (!hasMethod(items, "get"))
-    throw new TypeError("Invalid AI Search item");
-  const item = items.get(input);
-  if (op === "ai.itemInfo" || op === "ai.syncItem") {
-    const method = op === "ai.syncItem" ? "sync" : "info";
-    if (!hasMethod(item, method))
-      throw new TypeError("Invalid AI Search item");
-    return encodePlainJson(await item[method]());
+  if (op === "ai.itemLogs" || op === "ai.itemChunks") {
+    const { id, limit, cursor, offset } = aiRecord(input);
+    const logs = op === "ai.itemLogs";
+    if (typeof limit !== "number" || cursor !== undefined && (!logs || typeof cursor !== "string") || offset !== undefined && (logs || typeof offset !== "number"))
+      throw new TypeError("Invalid AI Search item page");
+    const page = bindingMethod(searchById(items, id), logs ? "logs" : "chunks");
+    const options = {
+      limit,
+      ...cursor !== undefined && { cursor },
+      ...offset !== undefined && { offset }
+    };
+    return encodePlainJson(await page(options));
   }
-  if (!hasMethod(item, "download"))
-    throw new TypeError("Invalid AI Search download");
-  const result = await item.download();
+  const item = searchById(items, input);
+  if (op !== "ai.download")
+    return encodePlainJson(await bindingMethod(item, op === "ai.syncItem" ? "sync" : "info")());
+  const result = await bindingMethod(item, "download")();
   if (!isRecord(result))
     throw new TypeError("Invalid AI Search document");
   const { body: stream, filename, contentType, size } = result;
@@ -2027,79 +1998,39 @@ async function runSearchItems(op, args, body, ctx) {
   return json({ filename, mime_type: contentType, size, body: ctx.streams.add(stream) });
 }
 async function runSearchJobs(op, args, body, ctx) {
-  const index = searchInstance(ctx, args);
-  if (!isRecord(index))
-    throw new TypeError("Invalid AI Search instance");
-  const jobs = index.jobs;
+  const jobs = searchCollection(ctx, args, "jobs");
   const input = decodePlainJson(body);
   if (op === "ai.createJob") {
-    if (!hasMethod(jobs, "create"))
-      throw new TypeError("Invalid AI Search jobs binding");
+    const create = bindingMethod(jobs, "create");
     if (input === null)
-      return encodePlainJson(await jobs.create());
+      return encodePlainJson(await create());
     if (typeof input !== "string")
       throw new TypeError("Invalid AI Search job description");
-    return encodePlainJson(await jobs.create({ description: input }));
+    return encodePlainJson(await create({ description: input }));
   }
   if (op === "ai.jobs" || op === "ai.jobLogs") {
-    if (!isRecord(input) || Array.isArray(input))
-      throw new TypeError("Invalid AI Search job query");
-    const { id, page, per_page } = input;
-    if (!Number.isSafeInteger(page) || !Number.isSafeInteger(per_page))
+    const { id, page, per_page } = aiRecord(input);
+    if (!Number.isSafeInteger(page) || !Number.isSafeInteger(per_page) || op === "ai.jobs" && id !== undefined)
       throw new TypeError("Invalid AI Search job pagination");
-    if (op === "ai.jobs") {
-      if (id !== undefined || !hasMethod(jobs, "list"))
-        throw new TypeError("Invalid AI Search job list");
-      return encodePlainJson(await jobs.list({ page, per_page }));
-    }
-    if (!hasMethod(jobs, "get") || typeof id !== "string")
-      throw new TypeError("Invalid AI Search job ID");
-    const job = jobs.get(id);
-    if (!hasMethod(job, "logs"))
-      throw new TypeError("Invalid AI Search job logs");
-    return encodePlainJson(await job.logs({ page, per_page }));
+    const query = op === "ai.jobs" ? bindingMethod(jobs, "list") : bindingMethod(searchById(jobs, id), "logs");
+    return encodePlainJson(await query({ page, per_page }));
   }
-  if (!hasMethod(jobs, "get") || typeof input !== "string")
-    throw new TypeError("Invalid AI Search job ID");
-  const job = jobs.get(input);
-  const method = op === "ai.cancelJob" ? "cancel" : "info";
-  if (!hasMethod(job, method))
-    throw new TypeError("Invalid AI Search job binding");
-  return encodePlainJson(await job[method]());
+  const job = searchById(jobs, input);
+  return encodePlainJson(await bindingMethod(job, op === "ai.cancelJob" ? "cancel" : "info")());
 }
-function uploadOptions(metadata, poll) {
-  if (metadata !== undefined && (!isRecord(metadata) || Array.isArray(metadata)))
-    throw new TypeError("Invalid AI Search metadata");
-  const options = metadata === undefined ? {} : { metadata };
-  if (poll === undefined)
-    return options;
-  if (!isRecord(poll) || Array.isArray(poll))
-    throw new TypeError("Invalid AI Search polling options");
-  const { interval_ms, timeout_ms } = poll;
-  if (interval_ms !== undefined && typeof interval_ms !== "number" || timeout_ms !== undefined && typeof timeout_ms !== "number")
-    throw new TypeError("Invalid AI Search polling time");
-  return {
-    ...options,
-    ...interval_ms !== undefined && { pollIntervalMs: interval_ms },
-    ...timeout_ms !== undefined && { timeoutMs: timeout_ms }
-  };
-}
-async function uploadSearchItem(args, body, ctx) {
-  const { name, mime_type, metadata, poll, stream } = args;
-  if (stream !== undefined && !integerInRange(stream, 1, 4294967295))
+async function uploadSearchItem(op, args, body, ctx) {
+  const { name, mime_type, stream } = args;
+  if (stream !== undefined && (typeof stream !== "number" || !Number.isInteger(stream) || stream < 1 || stream > 4294967295))
     throw new TypeError("Invalid AI Search stream");
   const source = stream === undefined ? undefined : ctx.streams.take(stream);
   try {
     if (typeof name !== "string" || mime_type !== undefined && typeof mime_type !== "string" || source && (mime_type !== undefined || body.length))
       throw new TypeError("Invalid AI Search upload");
-    const options = uploadOptions(metadata, poll);
-    const items = searchItems(ctx, args);
-    const method = poll === undefined ? "upload" : "uploadAndPoll";
-    if (!hasMethod(items, method))
-      throw new TypeError("Invalid AI Search upload binding");
+    const options = args.options === undefined ? undefined : aiRecord(args.options);
+    const items = searchCollection(ctx, args, "items");
+    const upload = bindingMethod(items, op === "ai.upload" ? "upload" : "uploadAndPoll");
     const content = source ?? (mime_type === undefined ? decodeWireText(body) : new Blob([bodyBytes(body)], { type: mime_type }));
-    const result = Object.keys(options).length ? await items[method](name, content, options) : await items[method](name, content);
-    return encodePlainJson(result);
+    return encodePlainJson(options ? await upload(name, content, options) : await upload(name, content));
   } finally {
     cancelUnused(source);
   }
@@ -2208,8 +2139,8 @@ async function convertDocument(op, args, body, ctx) {
   return json(result.map((value, index) => conversionResult(value, input[index].name)));
 }
 async function runAiCall(op, args, body, ctx) {
-  if (op === "ai.upload")
-    return uploadSearchItem(args, body, ctx);
+  if (op === "ai.upload" || op === "ai.uploadAndPoll")
+    return uploadSearchItem(op, args, body, ctx);
   if (op === "ai.jobs" || op === "ai.createJob" || op === "ai.jobInfo" || op === "ai.cancelJob" || op === "ai.jobLogs")
     return runSearchJobs(op, args, body, ctx);
   if (op === "ai.items" || op === "ai.itemInfo" || op === "ai.syncItem" || op === "ai.download" || op === "ai.itemLogs" || op === "ai.itemChunks" || op === "ai.deleteItem")
@@ -2220,12 +2151,7 @@ async function runAiCall(op, args, body, ctx) {
     return convertDocument(op, args, body, ctx);
   if (op === "ai.models") {
     const ai = binding(ctx.env, args.binding);
-    if (!hasMethod(ai, "models"))
-      throw new TypeError("Invalid AI models binding");
-    const query = decodePlainJson(body);
-    if (!isRecord(query) || Array.isArray(query))
-      throw new TypeError("Invalid AI model query");
-    const models = await ai.models(query);
+    const models = await bindingMethod(ai, "models")(aiRecord(decodePlainJson(body)));
     if (!Array.isArray(models))
       throw new TypeError("Invalid AI model list");
     return encodePlainJson(models);

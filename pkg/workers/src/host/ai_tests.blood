@@ -10,7 +10,29 @@ test "AI Search upload polling is opt-in and timings preserve service bounds" {
     assert std.json.encode(direct) == r#"{"binding":"DOCS","name":"notes.txt"}"#
     let second = SearchUpload { name: "poll.txt", content: .Text("") }
     let (wait, _) = pack_search_upload(index, move second, .Some(SearchPoll {}))
-    assert std.json.encode(wait) == r#"{"binding":"DOCS","name":"poll.txt","poll":{}}"#
+    assert std.json.encode(wait) == r#"{"binding":"DOCS","name":"poll.txt"}"#
+    let poll = SearchPoll { interval_ms: .Some(10u32), timeout_ms: .Some(600u32) }
+    let third = SearchUpload { name: "notes.txt", content: .Text("notes") }
+    let (options, _) = pack_search_upload(index, move third, .Some(poll))
+    assert std.json.encode(options) == r#"{"binding":"DOCS","name":"notes.txt","options":{"pollIntervalMs":10,"timeoutMs":600}}"#
+}
+
+test "AI Search validates upload names, metadata and stream handles before transfer" (seed: u64) {
+    verify.property(seed: seed ^ 929u64, trials: 80) { mut t =>
+        let length = match t.pick(4) {
+            0 => 0u64, 1 => 128u64, 2 => 129u64, _ => t.uint_span(1, 128),
+        }
+        let count = t.pick(8)
+        let tags = Map.new<str, str>()
+        for i in 0..count { tags.insert("k$i", "label") }
+        let id = t.pick(5).to_u32()
+        let doc = SearchUpload {
+            name: std.text.repeat("文", length),
+            metadata: .Some(tags), content: .Stream(.{ id }),
+        }
+        let valid = length > 0u64 && length <= 128u64 && count <= 5u64 && id != 0u32
+        (try validate_search_upload(doc)).is_ok() == valid
+    }
 }
 
 test "AI Search text, bytes and stream uploads preserve distinct payloads" (seed: u64) {
@@ -30,8 +52,8 @@ test "AI Search text, bytes and stream uploads preserve distinct payloads" (seed
         let poll = SearchPoll { interval_ms: .Some(1u32), timeout_ms: .Some(300_000u32) }
         let (args, body) = pack_search_upload(index, move doc, .Some(poll))
         let .Ok(wire) = (try std.json.decode<SearchUploadArgs>(std.json.encode(args))) else { return false }
-        let .Some(timing) = wire.poll else { return false }
-        if wire.name != name || wire.instance != index.instance || timing.interval_ms != .Some(1u32) ||
+        let .Some(timing) = wire.options else { return false }
+        if wire.name != name || wire.instance != index.instance || timing.poll_interval_ms != .Some(1u32) ||
             timing.timeout_ms != .Some(300_000u32) { return false }
         match mode {
             0 => wire.stream.is_none() && wire.mime_type.is_none() && std.bytes.eq(body.view_of(), text),
@@ -50,6 +72,9 @@ test "AI Search item filters leave absent pagination alone and encode every inde
         let encoded = std.json.encode(search_item_filters(move query)?)
         assert encoded == "{\"sort_by\":\"modified_at\",\"status\":\"${labels[i]}\"}"
     }
+    let tags = std.json.decode<std.json.Value>(r#"{"category":"茶"}"#)?
+    let options = search_item_filters(SearchItemQuery { metadata_filter: .Some(move tags) })?
+    assert options.metadata_filter == .Some(r#"{"category":"茶"}"#)
     let bad = std.json.decode<std.json.Value>("true")?
     assert (try search_item_filters(SearchItemQuery { metadata_filter: .Some(move bad) })) is .Err(.Failed)
 }

@@ -30,7 +30,8 @@ fn indexed_documents(index: workers.host.AiSearch, req: workers.Request) -> work
             let text = req.text() catch { _ => fail .Failed }
             .Text(text)
         }
-        let receipt = index.upload(.{ name: "notes.txt", content })?
+        let name = req.query_param("name") ?? "notes.txt"
+        let receipt = index.upload(.{ name, content })?
         return .{ head: workers.Response.json(workers.status_ok(), receipt), body: .None }
     }
     if req.method == .Delete {

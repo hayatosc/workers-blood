@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { Streams } from '../../js/invocation.ts'
 import worker from './worker.ts'
 
 describe('AI Search on workerd with a local binding', () => {
@@ -187,6 +188,28 @@ describe('AI Search on workerd with a local binding', () => {
     expect(await (await post('?copy=source')).json()).toEqual(receipt)
     expect(get).toHaveBeenCalledExactlyOnceWith('source')
     expect(upload).toHaveBeenCalledTimes(2)
+  })
+
+  it('releases a transferred document when Blood rejects its new name', async () => {
+    const cancel = vi.fn<() => void>()
+    const body = new ReadableStream<Uint8Array>({ cancel })
+    const download = () => ({ body, filename: 'source.txt', size: 7, contentType: 'text/plain' })
+    const upload = vi.fn<() => Promise<unknown>>()
+    const dispose = vi.spyOn(Streams.prototype, 'dispose')
+    try {
+      const response = await worker.fetch(
+        new Request('https://app/ai/items?copy=source&name=' + 'a'.repeat(129), { method: 'POST' }),
+        { TEST_SEARCH: { items: { get: () => ({ download }), upload } } },
+      )
+      expect(response.status).toBe(500)
+      expect(await response.text()).toContain('Failed')
+      expect(upload).not.toHaveBeenCalled()
+      expect(cancel).toHaveBeenCalledOnce()
+      expect(body.locked).toBe(false)
+      expect(cancel).toHaveBeenCalledBefore(dispose)
+    } finally {
+      dispose.mockRestore()
+    }
   })
 
   it('polls once through the binding and returns the actual document status', async () => {

@@ -137,8 +137,8 @@ describe('AI Search documents', () => {
     const ctx = new Invocation({ SEARCH: { items: { uploadAndPoll } } })
     const text = '\ufeff茶'
     await runAiCall(
-      'ai.upload',
-      { ...args, name: 'notes', poll: {} },
+      'ai.uploadAndPoll',
+      { ...args, name: 'notes' },
       new TextEncoder().encode(text),
       ctx,
     )

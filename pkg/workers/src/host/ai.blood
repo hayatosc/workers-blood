@@ -323,16 +323,20 @@ struct SearchItemFilters {
     @std.Json(omit_empty)
     item_id: Option<str>
     @std.Json(omit_empty)
-    metadata_filter: Option<std.json.Value>
+    metadata_filter: Option<str>
 }
 
 fn search_item_filters(move query: SearchItemQuery) -> SearchItemFilters fails { CallError } {
-    if query.metadata_filter is .Some(filter) && !filter.is_object() { fail .Failed }
+    let metadata_filter: Option<str> = match move query.metadata_filter {
+        .Some(filter) if filter.is_object() => .Some(filter.encode()),
+        .Some(_) => fail .Failed,
+        .None => .None,
+    }
     SearchItemFilters {
         page: match query.page { .Some(n) => .Some(n), .None => .None },
         per_page: match query.per_page { .Some(n) => .Some(n), .None => .None },
         sort_by: query.sort_by, status: query.status, search: move query.search, source: move query.source,
-        key: move query.key, item_id: move query.item_id, metadata_filter: move query.metadata_filter,
+        key: move query.key, item_id: move query.item_id, metadata_filter,
     }
 }
 
@@ -560,12 +564,15 @@ pub struct SearchReceipt {
     pub key: str
 }
 
-@derive(std.Json, Copy)
-struct SearchPollArgs {
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct SearchUploadOptions {
     @std.Json(omit_empty)
-    interval_ms: Option<u32>
+    metadata: Option<Map<str, str>>
     @std.Json(omit_empty)
-    timeout_ms: Option<u32>
+    poll_interval_ms: Option<u32> = .None
+    @std.Json(omit_empty)
+    timeout_ms: Option<u32> = .None
 }
 
 @derive(std.Json)
@@ -575,25 +582,24 @@ struct SearchUploadArgs {
     instance: Option<str>
     name: str
     @std.Json(omit_empty)
-    metadata: Option<Map<str, str>>
+    options: Option<SearchUploadOptions> = .None
     @std.Json(omit_empty)
     mime_type: Option<str> = .None
     @std.Json(omit_empty)
     stream: Option<u32> = .None
-    @std.Json(omit_empty)
-    poll: Option<SearchPollArgs> = .None
 }
 
 fn pack_search_upload(index: AiSearch, move document: SearchUpload, poll: Option<SearchPoll>) -> (SearchUploadArgs, Vec<u8>) {
     let args = SearchUploadArgs {
-        binding: index.binding.clone(), instance: index.instance.clone(),
-        name: move document.name, metadata: move document.metadata,
+        binding: index.binding.clone(), instance: index.instance.clone(), name: move document.name,
     }
+    let options = SearchUploadOptions { metadata: move document.metadata }
     if poll is .Some(p) {
-        args.poll = .Some(SearchPollArgs {
-            interval_ms: match p.interval_ms { .Some(n) => .Some(n), .None => .None },
-            timeout_ms: match p.timeout_ms { .Some(n) => .Some(n), .None => .None },
-        })
+        if p.interval_ms is .Some(n) { options.poll_interval_ms = .Some(n) }
+        if p.timeout_ms is .Some(n) { options.timeout_ms = .Some(n) }
+    }
+    if options.metadata.is_some() || options.poll_interval_ms.is_some() || options.timeout_ms.is_some() {
+        args.options = .Some(move options)
     }
     let bytes: Vec<u8> = match move document.content {
         .Text(text) => std.bytes.Bytes.into_vec(std.text.into_bytes(move text)),
@@ -609,12 +615,29 @@ fn pack_search_upload(index: AiSearch, move document: SearchUpload, poll: Option
     (args, bytes)
 }
 
-fn upload_search_document<T: std.Json>(index: AiSearch, move document: SearchUpload, poll: Option<SearchPoll>) -> T needs { Host } fails { CallError } {
+@budget(max_heap_allocs: 0)
+fn validate_search_upload(document: SearchUpload) fails { CallError } {
     if is_js_blank(document.name) || std.text.char_count(document.name) > 128u64 { fail .Failed }
     if document.metadata is .Some(metadata) && metadata.len() > 5u64 { fail .Failed }
+    let size = match document.content {
+        .File { data, .. } => data.len(),
+        .Text(text) => text.len(),
+        .Stream(stream) => {
+            if stream.id == 0u32 { fail .BadWire }
+            0u64
+        },
+    }
+    if size > 10_485_760u64 { fail .Failed }
+}
+
+fn upload_search_document<T: std.Json>(index: AiSearch, move document: SearchUpload, poll: Option<SearchPoll>) -> T needs { Host } fails { CallError } {
+    validate_search_upload(document) catch { err => {
+        if document.content is .Stream(source) && source.id != 0u32 { source.discard() ?? () }
+        fail err
+    } }
     let (args, data) = pack_search_upload(index, move document, poll)
-    if data.len() > 10_485_760u64 { fail .Failed }
-    call_json<T>("ai.upload", std.json.encode(args), data)?
+    let op = if poll.is_some() { "ai.uploadAndPoll" } else { "ai.upload" }
+    call_json<T>(op, std.json.encode(args), data)?
 }
 
 pub fn AiSearch.upload(index: AiSearch, move document: SearchUpload) -> SearchReceipt needs { Host } fails { CallError } {
