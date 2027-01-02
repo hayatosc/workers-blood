@@ -269,13 +269,20 @@ fn rpc_greet(input: RpcInput) -> Result<Vec<str>, str> {
     .Ok(out)
 }
 
-test "RPC streams retain every nonzero stream ID independently of the stub handle" (seed: u64) {
+test "RPC streams retain distinct nonzero input and output IDs" (seed: u64) {
     verify.property(seed: seed ^ 593u64, trials: 128) { mut t =>
         let id = if t.pick(4) == 0 { 0u32 } else { t.uint_span(1, 4294967295).to_u32() }
         let wire = std.json.encode(JsValue { id })
         let .Ok(stream) = (try decode_host_json<BodyStream>(wire)) else { return false }
-        if id == 0u32 { return (try checked_rpc_stream(stream)) == .Err(.BadWire) }
-        (try checked_rpc_stream(stream)) == .Ok(BodyStream { id })
+        let input: Option<BodyStream> = match t.pick(4) {
+            0 => .None,
+            1 => .Some(BodyStream { id: 0 }),
+            2 => .Some(stream),
+            _ => .Some(BodyStream { id: t.uint_span(1, 4294967295).to_u32() }),
+        }
+        let accepted = id != 0 && input != .Some(BodyStream { id: 0 }) && input != .Some(BodyStream { id })
+        let expected: Result<BodyStream, CallError> = if accepted { .Ok(BodyStream { id }) } else { .Err(.BadWire) }
+        (try checked_rpc_stream(stream, input)) == expected
     }
 }
 

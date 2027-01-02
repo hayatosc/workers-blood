@@ -762,6 +762,7 @@ class Invocation {
   analyticsWrites = 0;
   request;
   requestStream;
+  rpcInput;
   responseBody;
   publish;
   writer;
@@ -848,7 +849,19 @@ class RpcStub {
       throw new TypeError("Service does not support TCP connections");
     return this.#stub.connect(...args);
   }
-  async rpc(method, body, streams) {
+  async call(args, body, streams, streamResult) {
+    const { method, stream } = args;
+    if (stream !== undefined && typeof stream !== "number")
+      throw new TypeError("Invalid RPC stream");
+    const input = stream === undefined ? undefined : streams.take(stream);
+    try {
+      return await this.rpc(method, body, streamResult ? streams : undefined, input);
+    } catch (error) {
+      cancelUnused(input);
+      throw error;
+    }
+  }
+  async rpc(method, body, streams, input) {
     const proto = Object.getPrototypeOf(this.#stub);
     if (typeof method !== "string" || !/^[a-zA-Z_$][\w$]*$/.test(method) || method in Function.prototype || reserved.has(method) || isRecord(proto) && method in proto)
       throw new TypeError(`Invalid ${this.kind} method`);
@@ -858,7 +871,7 @@ class RpcStub {
     const fn = this.#stub[method];
     if (typeof fn !== "function")
       throw new TypeError(`Missing ${this.kind} method`);
-    const result = await Reflect.apply(fn, this.#stub, args);
+    const result = await Reflect.apply(fn, this.#stub, input ? [...args, input] : args);
     try {
       if (isBodyStream(result)) {
         if (streams)
@@ -1278,7 +1291,7 @@ async function runDurableCall(op, args, body, ctx) {
     const stub = ctx.value(args.id);
     if (!(stub instanceof DurableStub))
       throw new TypeError("Invalid Durable Object stub");
-    return stub.rpc(args.method, body, op === "durable.rpcStream" ? ctx.streams : undefined);
+    return stub.call(args, body, ctx.streams, op === "durable.rpcStream");
   }
   if (op === "durable.stub") {
     const ref = ctx.value(args.id);
@@ -6392,6 +6405,15 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
         break;
       case "context.props":
         return encodeRpcJson(ctx?.props ?? null);
+      case "rpc.body": {
+        const input = invocation.rpcInput;
+        if (input === undefined)
+          return json(null);
+        if (input === null)
+          throw new Error("RPC stream already consumed");
+        invocation.rpcInput = null;
+        return json(input);
+      }
       case "service.open":
         return openService(invocation, args.name);
       case "service.loopback":
@@ -6404,7 +6426,7 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
           throw new TypeError("Invalid service stub");
         if (op === "service.connect")
           return (invocation.sockets ??= new Sockets).connectService(service, args);
-        return service.rpc(args.method, body, op === "service.rpcStream" ? invocation.streams : undefined);
+        return service.call(args, body, invocation.streams, op === "service.rpcStream");
       }
       case "context.pass":
         if (!ctx?.passThroughOnException || !invocation.request)
@@ -6881,11 +6903,23 @@ function createWorkflow(wasmModule) {
 function createRpcHandler(wasmModule) {
   if (!workerExports(wasmModule).has("wb_handle_rpc"))
     throw new Error("Missing wb_handle_rpc export");
-  return async (input, env, ctx) => {
+  return async (input, env, ctx, body) => {
     const invocation = new Invocation(env);
     if ("storage" in ctx && "id" in ctx)
       invocation.durable = ctx;
-    const { capturedResponse, rpcStream } = await runWithBytes(wasmModule, invocation, ctx, "wb_handle_rpc", encodeRpcJson(input));
+    if (body !== undefined) {
+      if (!isBodyStream(body))
+        throw new TypeError("Invalid RPC stream");
+      invocation.rpcInput = invocation.streams.add(body);
+    }
+    let payload;
+    try {
+      payload = encodeRpcJson(input);
+    } catch (error) {
+      invocation.streams.dispose();
+      throw error;
+    }
+    const { capturedResponse, rpcStream } = await runWithBytes(wasmModule, invocation, ctx, "wb_handle_rpc", payload);
     if (rpcStream)
       return rpcStream;
     if (!capturedResponse)

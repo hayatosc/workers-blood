@@ -482,7 +482,7 @@ export async function runDurableCall(
   if (op === 'durable.rpc' || op === 'durable.rpcStream') {
     const stub = ctx.value(args.id)
     if (!(stub instanceof DurableStub)) throw new TypeError('Invalid Durable Object stub')
-    return stub.rpc(args.method, body, op === 'durable.rpcStream' ? ctx.streams : undefined)
+    return stub.call(args, body, ctx.streams, op === 'durable.rpcStream')
   }
   if (op === 'durable.stub') {
     const ref = ctx.value(args.id)

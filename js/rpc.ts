@@ -70,7 +70,30 @@ export class RpcStub {
     return this.#stub.connect(...args)
   }
 
-  async rpc(method: unknown, body: Uint8Array, streams?: Streams): Promise<Uint8Array> {
+  async call(
+    args: Record<string, unknown>,
+    body: Uint8Array,
+    streams: Streams,
+    streamResult: boolean,
+  ) {
+    const { method, stream } = args
+    if (stream !== undefined && typeof stream !== 'number')
+      throw new TypeError('Invalid RPC stream')
+    const input = stream === undefined ? undefined : streams.take(stream)
+    try {
+      return await this.rpc(method, body, streamResult ? streams : undefined, input)
+    } catch (error) {
+      void cancelUnused(input)
+      throw error
+    }
+  }
+
+  async rpc(
+    method: unknown,
+    body: Uint8Array,
+    streams?: Streams,
+    input?: ReadableStream<Uint8Array>,
+  ): Promise<Uint8Array> {
     const proto: unknown = Object.getPrototypeOf(this.#stub)
     if (
       typeof method !== 'string' ||
@@ -84,7 +107,7 @@ export class RpcStub {
     if (!Array.isArray(args)) throw new TypeError('Invalid RPC arguments')
     const fn = this.#stub[method]
     if (typeof fn !== 'function') throw new TypeError(`Missing ${this.kind} method`)
-    const result: unknown = await Reflect.apply(fn, this.#stub, args)
+    const result: unknown = await Reflect.apply(fn, this.#stub, input ? [...args, input] : args)
     try {
       if (isBodyStream(result)) {
         if (streams) return json(streams.add(result))

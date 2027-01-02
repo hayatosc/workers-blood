@@ -16,6 +16,10 @@ import {
 import mod from './app.wasm'
 
 export class Echo extends DurableObject {
+  async measure(input: ReadableStream<Uint8Array>) {
+    return (await new Response(input).bytes()).byteLength
+  }
+
   download(size: number) {
     return new Blob([Uint8Array.from({ length: size }, (_, i) => i)]).stream()
   }
@@ -30,8 +34,8 @@ export class Echo extends DurableObject {
 const rpc = createRpcHandler(mod)
 
 export class Greeter extends WorkerEntrypoint<WorkerEnv> {
-  async download(name: string) {
-    const body = await rpc({ name, stream: true }, this.env, this.ctx)
+  async download(name: string, input?: ReadableStream<Uint8Array>) {
+    const body = await rpc({ name, stream: true }, this.env, this.ctx, input)
     if (!(body instanceof ReadableStream)) throw new TypeError('Expected a greeting stream')
     return body
   }

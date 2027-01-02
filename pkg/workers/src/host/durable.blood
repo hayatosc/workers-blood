@@ -206,12 +206,13 @@ pub fn DurableObjectStub.fetch(stub: DurableObjectStub, req: workers.Request) ->
     stub.client().fetch(req)?
 }
 
-pub fn DurableObjectStub.rpc<A: std.Json, R: std.Json>(stub: DurableObjectStub, method: str, args: Vec<A>) -> R needs { Host } fails { CallError } {
-    rpc_call<A, R>("durable.rpc", stub.id, method, args)?
+pub fn DurableObjectStub.rpc<A: std.Json, R: std.Json>(stub: DurableObjectStub, method: str, args: Vec<A>, body: Option<BodyStream> = .None) -> R needs { Host } fails { CallError } {
+    rpc_call<A, R>("durable.rpc", stub.id, method, args, body)?
 }
 
-pub fn DurableObjectStub.rpc_stream<A: std.Json>(stub: DurableObjectStub, method: str, args: Vec<A>) -> BodyStream needs { Host } fails { CallError } {
-    checked_rpc_stream(rpc_call<A, BodyStream>("durable.rpcStream", stub.id, method, args)?)?
+pub fn DurableObjectStub.rpc_stream<A: std.Json>(stub: DurableObjectStub, method: str, args: Vec<A>, body: Option<BodyStream> = .None) -> BodyStream needs { Host } fails { CallError } {
+    let output = rpc_call<A, BodyStream>("durable.rpcStream", stub.id, method, args, body)?
+    checked_rpc_stream(output, body)?
 }
 
 @derive(std.Json)

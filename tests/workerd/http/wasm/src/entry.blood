@@ -213,6 +213,8 @@ fn greet(input: GreetingCall) -> Result<workers.host.RpcReply, str> needs { work
     let .Ok(.Some(props)) = (try workers.host.context_props<GreeterProps>()) else { return .Err("Missing prefix") }
     let message = "${props.prefix}, ${input.name}!"
     if input.stream != .Some(true) { return .Ok(workers.host.RpcReply.json<str>(message)) }
+    let source = workers.host.rpc_body() catch { e => return .Err("input error: $e") }
+    if source is .Some(body) { return .Ok(workers.host.RpcReply.stream(body)) }
     let body = workers.host.BodyStream.generate<str>(message) catch { e => return .Err("stream error: $e") }
     .Ok(workers.host.RpcReply.stream(body))
 }
@@ -724,12 +726,17 @@ fn shared_asset(req: workers.Request) -> workers.host.StreamingResponse needs { 
 
 fn stream(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host, workers.Env } fails { workers.host.CallError } {
     if req.path == "/rpc-stream" {
+        let source = workers.host.request_body()?
         let body = if req.query_param("object").is_some() {
             let stub = workers.host.DurableObjectStub.get_by_name("ECHO", "example")?
+            if source.is_some() {
+                let size = workers.host.DurableObjectStub.rpc<str, u32>(stub, "measure", [], source)?
+                return buffered(workers.Response.json(workers.status_ok(), size))
+            }
             workers.host.DurableObjectStub.rpc_stream<u32>(stub, "download", [196608u32])?
         } else {
             let service = workers.host.RpcService.with_props("Greeter", GreeterProps { prefix: "Welcome" })?
-            workers.host.RpcService.rpc_stream<str>(service, "download", ["緑茶"])?
+            workers.host.RpcService.rpc_stream<str>(service, "download", ["緑茶"], source)?
         }
         let head = workers.Response.bytes(workers.status_ok(), "application/octet-stream", [])
         return .{ head, body: .Some(body) }

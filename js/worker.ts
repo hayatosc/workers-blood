@@ -14,7 +14,14 @@ import {
   startResponse,
   streamWriter,
 } from './abi.ts'
-import { encodePlainJson, Invocation, isRecord, json, MissingBinding } from './invocation.ts'
+import {
+  encodePlainJson,
+  Invocation,
+  isBodyStream,
+  isRecord,
+  json,
+  MissingBinding,
+} from './invocation.ts'
 import { RpcStub, decodeRpcJson, encodeRpcJson, openService, type JsonValue } from './rpc.ts'
 import {
   encodeDurableAlarm,
@@ -449,6 +456,13 @@ function createImports(
         break
       case 'context.props':
         return encodeRpcJson(ctx?.props ?? null)
+      case 'rpc.body': {
+        const input = invocation.rpcInput
+        if (input === undefined) return json(null)
+        if (input === null) throw new Error('RPC stream already consumed')
+        invocation.rpcInput = null
+        return json(input)
+      }
       case 'service.open':
         return openService(invocation, args.name)
       case 'service.loopback':
@@ -461,11 +475,7 @@ function createImports(
           throw new TypeError('Invalid service stub')
         if (op === 'service.connect')
           return (invocation.sockets ??= new Sockets()).connectService(service, args)
-        return service.rpc(
-          args.method,
-          body,
-          op === 'service.rpcStream' ? invocation.streams : undefined,
-        )
+        return service.call(args, body, invocation.streams, op === 'service.rpcStream')
       }
       case 'context.pass':
         if (!ctx?.passThroughOnException || !invocation.request)
@@ -1117,15 +1127,27 @@ export function createRpcHandler(wasmModule: WebAssembly.Module) {
     input: unknown,
     env: WorkerEnv,
     ctx: ExecutionContextLike | DurableObjectStateLike,
+    body?: ReadableStream<Uint8Array>,
   ): Promise<unknown> => {
     const invocation = new Invocation(env)
     if ('storage' in ctx && 'id' in ctx) invocation.durable = ctx
+    if (body !== undefined) {
+      if (!isBodyStream(body)) throw new TypeError('Invalid RPC stream')
+      invocation.rpcInput = invocation.streams.add(body)
+    }
+    let payload: Uint8Array
+    try {
+      payload = encodeRpcJson(input)
+    } catch (error) {
+      invocation.streams.dispose()
+      throw error
+    }
     const { capturedResponse, rpcStream } = await runWithBytes(
       wasmModule,
       invocation,
       ctx,
       'wb_handle_rpc',
-      encodeRpcJson(input),
+      payload,
     )
     if (rpcStream) return rpcStream
     if (!capturedResponse) throw new Error('Missing wb_handle_rpc result')

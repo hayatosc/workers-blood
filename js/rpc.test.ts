@@ -57,6 +57,40 @@ describe('service bindings', () => {
     expect(() => ctx.streams.take(1)).toThrow('Unknown stream')
   })
 
+  it('transfers a trailing RPC stream once and does not reuse the original ID', async () => {
+    const ctx = new Invocation({})
+    const body = new Blob(['hello']).stream()
+    const { id } = ctx.streams.add(body)
+    const relay = vi.fn<
+      (prefix: string, body: ReadableStream<Uint8Array>) => ReadableStream<Uint8Array>
+    >((_, value) => value)
+    const stub = new RpcStub({ fetch: globalThis.fetch, relay }, 'Service')
+    const args = { method: 'relay', stream: id }
+    expect(await stub.call(args, json(['notes']), ctx.streams, true)).toEqual(json({ id: 2 }))
+    expect(relay).toHaveBeenCalledExactlyOnceWith('notes', body)
+    await expect(stub.call(args, json(['notes']), ctx.streams, true)).rejects.toThrow(
+      'Unknown stream',
+    )
+    expect(await new Response(ctx.streams.take(2)).text()).toBe('hello')
+  })
+
+  it.each([
+    ['missing', 'Missing Service method'],
+    ['fail', 'failed'],
+  ])('releases RPC inputs when %s rejects the call', async (method, reason) => {
+    const ctx = new Invocation({})
+    const fail = vi.fn<() => Promise<never>>().mockRejectedValue(new Error('failed'))
+    const stub = new RpcStub({ fetch: globalThis.fetch, fail }, 'Service')
+    const cancel = vi.fn<() => void>()
+    const { id } = ctx.streams.add(new ReadableStream<Uint8Array>({ cancel }))
+    await expect(stub.call({ method, stream: id }, json([]), ctx.streams, false)).rejects.toThrow(
+      reason,
+    )
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(() => ctx.streams.take(id)).toThrow('Unknown stream')
+    expect(fail).toHaveBeenCalledTimes(method === 'fail' ? 1 : 0)
+  })
+
   it('only applies props to an explicitly selected loopback factory', () => {
     const factory = vi.fn<() => unknown>(() => ({ fetch: globalThis.fetch }))
     const ctx = new Invocation({})

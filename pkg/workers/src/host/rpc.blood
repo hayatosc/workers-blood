@@ -9,10 +9,20 @@ pub struct RpcService {
 struct RpcArgs {
     id: u32
     method: str
+    @std.Json(omit_empty)
+    stream: Option<u32> = .None
 }
 
-fn rpc_call<A: std.Json, R: std.Json>(op: str, id: u32, method: str, args: Vec<A>) -> R needs { Host } fails { CallError } {
-    let target = RpcArgs { id, method: method.clone() }
+fn rpc_args(id: u32, method: str, body: Option<BodyStream>) -> RpcArgs fails { CallError } {
+    let stream: Option<u32> = match body {
+        .Some(input) => .Some(checked_rpc_stream(input)?.id),
+        .None => .None,
+    }
+    RpcArgs { id, method: method.clone(), stream }
+}
+
+fn rpc_call<A: std.Json, R: std.Json>(op: str, id: u32, method: str, args: Vec<A>, body: Option<BodyStream>) -> R needs { Host } fails { CallError } {
+    let target = rpc_args(id, method, body)?
     call_json<R>(op, std.json.encode(target), encode_host_json(args))?
 }
 
@@ -38,19 +48,31 @@ pub fn RpcService.client(service: RpcService, redirect: Redirect = .Manual) -> F
     FetchClient.with_binding(service.handle, redirect)
 }
 
-pub fn RpcService.rpc<A: std.Json, R: std.Json>(service: RpcService, method: str, args: Vec<A>) -> R needs { Host } fails { CallError } {
-    rpc_call<A, R>("service.rpc", service.handle.id, method, args)?
+pub fn RpcService.rpc<A: std.Json, R: std.Json>(service: RpcService, method: str, args: Vec<A>, body: Option<BodyStream> = .None) -> R needs { Host } fails { CallError } {
+    rpc_call<A, R>("service.rpc", service.handle.id, method, args, body)?
 }
 
 @budget(max_heap_allocs: 0)
-fn checked_rpc_stream(stream: BodyStream) -> BodyStream fails { CallError }
-    ensures { result => result.id == stream.id && result.id != 0u32 } {
+fn checked_rpc_stream(stream: BodyStream, source: Option<BodyStream> = .None) -> BodyStream fails { CallError }
+    ensures { result => result.id == stream.id && result.id != 0u32 }
+    ensures { result => match source {
+        .Some(input) => input.id != 0u32 && input.id != result.id,
+        .None => true,
+    } } {
+    if source is .Some(input) { return transformed_stream(input, stream)? }
     if stream.id == 0u32 { fail .BadWire }
     stream
 }
 
-pub fn RpcService.rpc_stream<A: std.Json>(service: RpcService, method: str, args: Vec<A>) -> BodyStream needs { Host } fails { CallError } {
-    checked_rpc_stream(rpc_call<A, BodyStream>("service.rpcStream", service.handle.id, method, args)?)?
+pub fn RpcService.rpc_stream<A: std.Json>(service: RpcService, method: str, args: Vec<A>, body: Option<BodyStream> = .None) -> BodyStream needs { Host } fails { CallError } {
+    let output = rpc_call<A, BodyStream>("service.rpcStream", service.handle.id, method, args, body)?
+    checked_rpc_stream(output, body)?
+}
+
+pub fn rpc_body() -> Option<BodyStream> needs { Host } fails { CallError } {
+    let body = call_json<Option<BodyStream>>("rpc.body", "{}", [])?
+    if body is .Some(input) { let _ = checked_rpc_stream(input)? }
+    body
 }
 
 pub fn context_props<T: std.Json>() -> Option<T> needs { Host } fails { CallError } {

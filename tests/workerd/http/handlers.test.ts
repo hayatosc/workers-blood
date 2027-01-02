@@ -2333,6 +2333,46 @@ describe('Worker host calls on workerd', () => {
     expect(bytes.every((byte, i) => byte === (i & 255))).toBe(true)
   })
 
+  it('passes the request stream through Blood RPC before the upload ends', async () => {
+    const ready = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>()
+    const input = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(32768).fill(37))
+        ready.resolve(controller)
+      },
+    })
+    const req = new Request('https://app/rpc-stream', { method: 'POST', body: input })
+    const response = await worker.fetch(req, env, { exports })
+    expect(response.status).toBe(200)
+    if (!response.body) throw new Error('Expected an RPC stream')
+    const controller = await ready.promise
+    const data = new Uint8Array(32770)
+    let size = 0
+    await response.body.pipeTo(
+      new WritableStream<Uint8Array>({
+        write(chunk) {
+          if (size === 0) {
+            expect(chunk.length).toBeGreaterThan(0)
+            controller.enqueue(Uint8Array.of(0, 255))
+            controller.close()
+          }
+          data.set(chunk, size)
+          size += chunk.length
+        },
+      }),
+    )
+    expect(size).toBe(data.length)
+    expect(data.subarray(0, 32768).every((byte) => byte === 37)).toBe(true)
+    expect(data.subarray(32768)).toEqual(Uint8Array.of(0, 255))
+  })
+
+  it('sends a stream as the only argument of a Durable Object RPC returning JSON', async () => {
+    const body = new Uint8Array(196608).fill(9)
+    const response = await call('/rpc-stream?object', { method: 'POST', body })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toBe(body.byteLength)
+  })
+
   it('propagates Blood handler failures over RPC without affecting the next invocation', async () => {
     const error: unknown = await exports
       .Greeter({ props: {} })

@@ -188,6 +188,19 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
     expect(await new Response(second).text()).toBe(`Hello, ${name}!`)
   })
 
+  it('releases RPC arguments when encoding, decoding or handling ends without a transfer', async () => {
+    const { loaded, wasmMod } = await loadBridge('http')
+    const greet = loaded.createRpcHandler(wasmMod)
+    const ctx = { props: { prefix: 'Hi' } }
+    const cancel = vi.fn<() => void>()
+    const input = () => new ReadableStream<Uint8Array>({ cancel })
+    await expect(greet({ name: 1n }, {}, ctx, input())).rejects.toThrow(TypeError)
+    await expect(greet({ name: 1 }, {}, ctx, input())).rejects.toThrow('invalid RPC input')
+    await expect(greet({ name: 'Tea' }, {}, {}, input())).rejects.toThrow('Missing prefix')
+    await expect(greet({ name: 'Tea' }, {}, ctx, input())).resolves.toBe('Hi, Tea!')
+    expect(cancel).toHaveBeenCalledTimes(4)
+  })
+
   it('requires an explicit Workflow step export', async () => {
     const { loaded, wasmMod } = await loadBridge()
     expect(() => loaded.createWorkflow(wasmMod)).toThrow('Missing wb_handle_workflow export')

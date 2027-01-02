@@ -391,6 +391,7 @@ export class Invocation {
   analyticsWrites = 0
   request?: Request
   requestStream?: { id: number }
+  rpcInput?: { id: number } | null
   responseBody?: ReadableStream<Uint8Array>
   publish?: (response: Response) => void
   writer?: ReturnType<typeof startResponse>['writer']
