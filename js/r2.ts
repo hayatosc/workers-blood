@@ -548,30 +548,23 @@ function r2Date(value: unknown) {
 }
 
 function conditional(value: unknown) {
-  if (!isRecord(value)) throw new TypeError('Invalid R2 condition')
-  const etagMatches = optionalString(value.etag_matches)
-  const etagDoesNotMatch = optionalString(value.etag_does_not_match)
-  const before = value.uploaded_before_ms ?? null
-  const after = value.uploaded_after_ms ?? null
-  const seconds = value.seconds_granularity
-  if (seconds !== undefined && typeof seconds !== 'boolean')
-    throw new TypeError('Invalid R2 timestamp precision')
-  const options = {
-    ...(etagMatches !== null && { etagMatches }),
-    ...(etagDoesNotMatch !== null && { etagDoesNotMatch }),
-    ...(before !== null && { uploadedBefore: r2Date(before) }),
-    ...(after !== null && { uploadedAfter: r2Date(after) }),
-    ...(seconds && { secondsGranularity: true }),
+  if (!isRecord(value) || Array.isArray(value)) throw new TypeError('Invalid R2 condition')
+  if ('if-match' in value || 'if-none-match' in value) {
+    const headers = new Headers()
+    for (const name of ['if-match', 'if-none-match']) {
+      const tag = optionalString(value[name])
+      if (tag !== null) headers.set(name, tag)
+    }
+    return headers
   }
-  const fields = value.etag_headers
-  if (fields === undefined || fields === null) return options
-  if (!isRecord(fields)) throw new TypeError('Invalid R2 condition')
-  const match = optionalString(fields.if_match)
-  const excluded = optionalString(fields.if_none_match)
-  const headers = new Headers()
-  if (match !== null) headers.set('if-match', match)
-  if (excluded !== null) headers.set('if-none-match', excluded)
-  return headers
+  const { uploadedBefore, uploadedAfter, ...options } = value
+  if (options.secondsGranularity !== undefined && typeof options.secondsGranularity !== 'boolean')
+    throw new TypeError('Invalid R2 timestamp precision')
+  optionalString(options.etagMatches)
+  optionalString(options.etagDoesNotMatch)
+  if (uploadedBefore !== undefined) options.uploadedBefore = r2Date(uploadedBefore)
+  if (uploadedAfter !== undefined) options.uploadedAfter = r2Date(uploadedAfter)
+  return options
 }
 
 function byteCount(value: unknown): value is number {
@@ -579,21 +572,15 @@ function byteCount(value: unknown): value is number {
 }
 
 function requestedRange(value: unknown) {
-  if (!isRecord(value)) return null
-  const { offset = null, length = null, suffix = null, header = null } = value
-  if (header !== null) {
-    if (typeof header !== 'string' || offset !== null || length !== null || suffix !== null)
-      return null
-    return new Headers({ range: header })
-  }
-  if (suffix !== null) {
-    if (offset !== null || length !== null || typeof suffix !== 'number') return null
-    return { suffix }
-  }
-  if (offset !== null && typeof offset !== 'number') return null
-  if (length !== null && typeof length !== 'number') return null
-  if (length === null && offset === null) return null
-  return { ...(offset !== null && { offset }), ...(length !== null && { length }) }
+  if (typeof value === 'string') return new Headers({ range: value })
+  if (!isRecord(value) || Array.isArray(value)) return null
+  const fields = Object.entries(value)
+  if (
+    !fields.length ||
+    fields.some(([key, n]) => !['offset', 'length', 'suffix'].includes(key) || !byteCount(n))
+  )
+    return null
+  return value
 }
 
 function unsatisfiedRangeHeader(headers: Headers, size: number) {
@@ -682,7 +669,7 @@ async function putObject(
     if (!isRecord(bucket) || !isBucketMethod(bucket.put)) throw new TypeError('Invalid R2 bucket')
     const key = objectKey(args.key)
     const options = writeOptions(args.options, 'put')
-    const onlyIf = guarded ? conditional(args.only_if) : undefined
+    const onlyIf = guarded ? conditional(args.onlyIf) : undefined
     const head = await bucket.put(key, value, onlyIf ? { ...options, onlyIf } : options)
     if (onlyIf && head === null) return json(null)
     const result = json(objectMetadata(head))
@@ -767,14 +754,8 @@ export async function runR2Call(
       if (!isBucketMethod(bucket.get)) throw new TypeError('Invalid R2 bucket')
       const options = args.options
       if (options !== undefined && !isRecord(options)) throw new TypeError('Invalid R2 get options')
-      const onlyIf =
-        options?.only_if === undefined || options.only_if === null
-          ? undefined
-          : conditional(options.only_if)
-      const range =
-        options?.range === undefined || options.range === null
-          ? undefined
-          : requestedRange(options.range)
+      const onlyIf = options?.onlyIf === undefined ? undefined : conditional(options.onlyIf)
+      const range = options?.range === undefined ? undefined : requestedRange(options.range)
       if (range === null) return json('invalid_range')
       let obj: unknown
       try {

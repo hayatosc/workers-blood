@@ -183,7 +183,7 @@ test "R2 binding arguments keep escaped bucket names and keys across reads and b
         let .Ok(key) = (try workers.R2Key.parse(name)) else { return false }
         let options = R2GetOptions { range: .Some(R2Range.from_offset(t.uint_span(0, 10000))) }
         let .Ok(plain) = (try std.json.decode<R2ReadArgs>(r2_key_args(bucket, key))) else { return false }
-        let .Ok(ranged) = (try r2_get_args(bucket, key, options)) else { return false }
+        let ranged = r2_get_args(bucket, key, options) catch { _ => { assert false; return false } }
         let .Ok(read) = (try std.json.decode<R2ReadArgs>(ranged)) else { return false }
         let keys: Vec<workers.R2Key> = [key.clone(), key.clone()]
         let .Ok(batch) = (try r2_delete_args(bucket.binding, keys.view_of())) else { return false }
@@ -260,12 +260,41 @@ struct R2WriteFields {
 }
 
 @derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields: true)
+struct R2WireCondition {
+    etag_matches: Option<str>
+    etag_does_not_match: Option<str>
+    @std.Json(rename: "uploadedBefore")
+    uploaded_before_ms: Option<i64>
+    @std.Json(rename: "uploadedAfter")
+    uploaded_after_ms: Option<i64>
+    seconds_granularity: bool = false
+    @std.Json(rename: "if-match")
+    if_match: Option<str>
+    @std.Json(rename: "if-none-match")
+    if_none_match: Option<str>
+}
+
+fn sent_condition(sent: Option<R2WireCondition>) -> Option<R2Conditional> {
+    let .Some(fields) = sent else { return .None }
+    let headers: Option<R2EtagHeaders> = if fields.if_match.is_some() || fields.if_none_match.is_some() {
+        .Some(R2EtagHeaders { if_match: fields.if_match.clone(), if_none_match: fields.if_none_match.clone() })
+    } else { .None }
+    .Some(R2Conditional {
+        etag_matches: fields.etag_matches.clone(), etag_does_not_match: fields.etag_does_not_match.clone(),
+        uploaded_before_ms: fields.uploaded_before_ms, uploaded_after_ms: fields.uploaded_after_ms,
+        seconds_granularity: fields.seconds_granularity, etag_headers: headers,
+    })
+}
+
+@derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 struct R2PutArgs {
     binding: str
     key: str
     options: R2WriteFields
-    only_if: Option<R2Conditional> = .None
+    @std.Json(rename: "onlyIf")
+    only_if: Option<R2WireCondition> = .None
     stream: Option<u32> = .None
 }
 
@@ -647,7 +676,7 @@ test "R2Conditional checks raw fields, HTTP conditions, precision and binding da
                         match built {
                             .Ok(args) => {
                                 let wire = std.json.decode<R2PutArgs>(args)?
-                                assert valid && wire.only_if == .Some(condition)
+                                assert valid && sent_condition(wire.only_if) == .Some(condition)
                             },
                             .Err(err) => assert !valid && err == .Failed,
                         }
@@ -754,7 +783,7 @@ test "conditional R2 writes carry metadata and exact timestamps together" (seed:
         if !valid { return sent.err() == .Some(.Failed) }
         let .Ok(args) = move sent else { return false }
         let .Ok(decoded) = (try std.json.decode<R2PutArgs>(args)) else { return false }
-        decoded.only_if == .Some(condition) && r2_write_matches(decoded.options, options) && decoded.key == metadata.key
+        sent_condition(decoded.only_if) == .Some(condition) && r2_write_matches(decoded.options, options) && decoded.key == metadata.key
             && decoded.stream == stream
     }
 }
@@ -905,6 +934,47 @@ test "R2Objects JSON preserves every metadata field and rejects truncated pages"
         // Remove only the closing brace so the prefix always ends on a UTF-8 boundary.
         let broken = encoded[0..encoded.len() - 1].clone()
         (try std.json.decode<R2Objects>(broken)).is_err()
+    }
+}
+
+test "R2 reads send a single range variant with native conditional fields" {
+    let bucket = R2Bucket { binding: "R2" }
+    let key = workers.R2Key.parse("object")?
+    let variants: Vec<(R2Range, str)> = [
+        (R2Range.from_offset(0u64), r#"{"offset":0}"#),
+        (R2Range.from_offset(4294967297u64, .Some(80u64)), r#"{"offset":4294967297,"length":80}"#),
+        (R2Range.prefix(25u64), r#"{"length":25}"#),
+        (R2Range.suffix(50u64), r#"{"suffix":50}"#),
+        (R2Range.from_header("bytes=2-5"), r#""bytes=2-5""#),
+    ]
+    for (range, expected) in variants {
+        let opts = R2GetOptions {
+            only_if: .Some(R2Conditional { etag_matches: .Some("tag"), uploaded_after_ms: .Some(0i64) }),
+            range: .Some(range.clone()),
+        }
+        let args = r2_get_args(bucket, key, opts)?
+        assert args.contains("\"range\":$expected")
+        assert args.contains(r#""onlyIf":{"etagMatches":"tag","uploadedAfter":0}"#)
+    }
+}
+
+test "R2 reads reject ambiguous and inexact range arguments before crossing the host boundary" {
+    let bucket = R2Bucket { binding: "R2" }
+    let key = workers.R2Key.parse("object")?
+    for raw in [
+        "{}", r#"{"offset":1,"suffix":2}"#, r#"{"length":0,"suffix":3}"#,
+        r#"{"header":"bytes=1-","offset":1}"#, r#"{"header":"bytes=1-","suffix":1}"#,
+        r#"{"length":9007199254740992}"#, r#"{"offset":18446744073709551615}"#, r#"{"suffix":9007199254740993}"#,
+    ] {
+        let range = std.json.decode<R2Range>(raw)?
+        let invalid = try {
+            let _ = r2_get_args(bucket, key, .{ range: .Some(range) })?
+            false
+        } catch {
+            R2InvalidRange {} => true,
+            _ => { assert false; return },
+        }
+        assert invalid
     }
 }
 

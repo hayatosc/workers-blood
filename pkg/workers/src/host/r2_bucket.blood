@@ -241,7 +241,7 @@ fn r2_write_args(bucket: R2Bucket, key: workers.R2Key, options_size: u64, only_i
     if only_if is .Some(condition) { size += host_json_size(condition) }
     let writer = binding_key_writer(bucket.binding, key.raw, size)
     writer.field_object("options") { mut fields => emit(mut fields) }
-    writer.field_opt("only_if", only_if)
+    if only_if is .Some(condition) { condition.write_to(mut writer) }
     writer.field_opt("stream", stream)
     writer.end_object()
     writer.finish()
@@ -542,6 +542,44 @@ pub fn R2Conditional.valid(condition: R2Conditional) -> bool {
     dates || tags
 }
 
+fn R2Conditional.write_to(condition: R2Conditional, mut writer: std.json.Writer) {
+    writer.field_object("onlyIf") { mut fields =>
+        if condition.etag_headers is .Some(headers) {
+            fields.field_opt("if-match", headers.if_match)
+            fields.field_opt("if-none-match", headers.if_none_match)
+        } else {
+            fields.field_opt("etagMatches", condition.etag_matches)
+            fields.field_opt("etagDoesNotMatch", condition.etag_does_not_match)
+            fields.field_opt("uploadedBefore", condition.uploaded_before_ms)
+            fields.field_opt("uploadedAfter", condition.uploaded_after_ms)
+            if condition.seconds_granularity { fields.field_bool("secondsGranularity", true) }
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+fn R2Range.valid(range: R2Range) -> bool {
+    let span = range.offset.is_some() || range.length.is_some()
+    if range.header.is_some() { return !span && range.suffix.is_none() }
+    let max = 9_007_199_254_740_991u64
+    if range.suffix is .Some(n) { return !span && n <= max }
+    if range.offset is .Some(n) && n > max { return false }
+    if range.length is .Some(n) && n > max { return false }
+    span
+}
+
+fn R2Range.write_to(range: R2Range, mut writer: std.json.Writer) {
+    if range.header is .Some(raw) {
+        writer.field_str("range", raw)
+    } else {
+        writer.field_object("range") { mut fields =>
+            fields.field_opt("offset", range.offset)
+            fields.field_opt("length", range.length)
+            fields.field_opt("suffix", range.suffix)
+        }
+    }
+}
+
 @derive(std.Json, Eq)
 pub struct R2GetOptions {
     pub range: Option<R2Range> = .None
@@ -564,10 +602,14 @@ pub enum R2GetResult {
 pub struct R2InvalidRange {}
 
 @budget(max_heap_allocs: 1)
-fn r2_get_args(bucket: R2Bucket, key: workers.R2Key, options: R2GetOptions) -> str fails { CallError } {
+fn r2_get_args(bucket: R2Bucket, key: workers.R2Key, options: R2GetOptions) -> str fails { CallError, R2InvalidRange } {
     if options.only_if is .Some(condition) && !condition.valid() { fail .Failed }
+    if options.range is .Some(part) && !part.valid() { fail R2InvalidRange {} }
     let writer = binding_key_writer(bucket.binding, key.raw, 12u64 + host_json_size(options))
-    writer.field("options", options)
+    writer.field_object("options") { mut fields =>
+        if options.only_if is .Some(condition) { condition.write_to(mut fields) }
+        if options.range is .Some(part) { part.write_to(mut fields) }
+    }
     writer.end_object()
     writer.finish()
 }

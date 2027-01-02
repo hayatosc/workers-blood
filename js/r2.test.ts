@@ -509,18 +509,16 @@ describe('R2Bucket host calls', () => {
 
   it('passes quoted ETag lists to the native Headers overload for reads and writes', async () => {
     const { bucket, ctx, call } = fixture()
-    const etag_headers = { if_match: '"a,b", "abc"', if_none_match: 'W/"old"' }
-    const only_if = { etag_headers }
-    const onlyIf = new Headers({
-      'if-match': etag_headers.if_match,
-      'if-none-match': etag_headers.if_none_match,
-    })
+    const condition = { 'if-match': '"a,b", "abc"', 'if-none-match': 'W/"old"' }
+    const onlyIf = new Headers(condition)
     bucket.get.mockResolvedValueOnce(object)
-    expect(await call('r2.get', { only_if })).toEqual(json({ metadata, body: null, range: null }))
+    expect(await call('r2.get', { onlyIf: condition })).toEqual(
+      json({ metadata, body: null, range: null }),
+    )
     expect(bucket.get).toHaveBeenCalledExactlyOnceWith(object.key, { onlyIf })
     bucket.put.mockResolvedValueOnce(null)
     const body = Uint8Array.of(1)
-    const args = { binding: 'BUCKET', key: object.key, options: {}, only_if }
+    const args = { binding: 'BUCKET', key: object.key, options: {}, onlyIf: condition }
     expect(await runR2Call('r2.putIf', args, body, ctx)).toEqual(json(null))
     expect(bucket.put).toHaveBeenCalledExactlyOnceWith(object.key, body, {
       customMetadata: {},
@@ -545,10 +543,10 @@ describe('R2Bucket host calls', () => {
       const { bucket, ctx, call } = fixture()
       const before = 9_223_372_036_854
       const after = 1_700_000_000_123
-      const only_if = {
-        uploaded_after_ms: after,
-        uploaded_before_ms: before,
-        seconds_granularity: seconds,
+      const condition = {
+        uploadedAfter: after,
+        uploadedBefore: before,
+        ...(seconds && { secondsGranularity: true }),
       }
       const onlyIf = {
         uploadedAfter: new Date(after),
@@ -556,11 +554,11 @@ describe('R2Bucket host calls', () => {
         ...(seconds && { secondsGranularity: true }),
       }
       bucket.get.mockResolvedValueOnce(null)
-      expect(await call('r2.get', { only_if })).toEqual(json(null))
+      expect(await call('r2.get', { onlyIf: condition })).toEqual(json(null))
       expect(bucket.get).toHaveBeenCalledExactlyOnceWith(object.key, { onlyIf })
       const body = Uint8Array.of(1)
       bucket.put.mockResolvedValueOnce(object)
-      const args = { binding: 'BUCKET', key: object.key, options: {}, only_if }
+      const args = { binding: 'BUCKET', key: object.key, options: {}, onlyIf: condition }
       expect(await runR2Call('r2.putIf', args, body, ctx)).toEqual(json(metadata))
       expect(bucket.put).toHaveBeenCalledExactlyOnceWith(object.key, body, {
         customMetadata: {},
@@ -576,7 +574,7 @@ describe('R2Bucket host calls', () => {
     const put = (condition: unknown) =>
       runR2Call(
         'r2.putIf',
-        { binding: 'BUCKET', key: object.key, options, only_if: condition },
+        { binding: 'BUCKET', key: object.key, options, onlyIf: condition },
         body,
         ctx,
       )
@@ -587,14 +585,14 @@ describe('R2Bucket host calls', () => {
       .mockResolvedValueOnce(null)
       .mockRejectedValueOnce(new Error('write failed'))
       .mockResolvedValueOnce(null)
-    expect(await put({ etag_matches: 'abc', uploaded_before_ms: 0 })).toEqual(json(metadata))
+    expect(await put({ etagMatches: 'abc', uploadedBefore: 0 })).toEqual(json(metadata))
     expect(bucket.put).toHaveBeenCalledExactlyOnceWith(object.key, body, {
       httpMetadata,
       customMetadata,
       onlyIf: { etagMatches: 'abc', uploadedBefore: new Date(0) },
     })
-    expect(await put({ etag_does_not_match: '*' })).toEqual(json(null))
-    await expect(put({ etag_matches: 'abc' })).rejects.toThrow('write failed')
+    expect(await put({ etagDoesNotMatch: '*' })).toEqual(json(null))
+    await expect(put({ etagMatches: 'abc' })).rejects.toThrow('write failed')
     await expect(call('r2.put', options, body)).rejects.toThrow('Invalid R2 object')
     expect(bucket.head).not.toHaveBeenCalled()
     expect(bucket.put).toHaveBeenCalledTimes(4)
@@ -632,7 +630,7 @@ describe('R2Bucket host calls', () => {
     }
     const options = {
       range: { suffix: 2 },
-      only_if: { etag_matches: 'abc', uploaded_before_ms: 1700000001000, uploaded_after_ms: 0 },
+      onlyIf: { etagMatches: 'abc', uploadedBefore: 1700000001000, uploadedAfter: 0 },
     }
     expect(await call('r2.get', options)).toEqual(json({ metadata, body: { id: 1 }, range }))
     expect(bucket.get).toHaveBeenCalledWith(object.key, { range: options.range, onlyIf })
@@ -659,7 +657,7 @@ describe('R2Bucket host calls', () => {
     await expect(call('r2.get', { range: { suffix: 2 } })).rejects.toThrow(
       'Invalid R2 returned range',
     )
-    expect(await call('r2.get', { range: { header: 'bytes=5-' } })).toEqual(json('invalid_range'))
+    expect(await call('r2.get', { range: 'bytes=5-' })).toEqual(json('invalid_range'))
     expect(cancel).toHaveBeenCalledTimes(3)
     expect(() => ctx.streams.take(1)).toThrow('Unknown stream')
   })
@@ -668,7 +666,7 @@ describe('R2Bucket host calls', () => {
     const { bucket, call } = fixture()
     const cancel = vi.fn<() => Promise<void>>().mockRejectedValue(new Error('already disconnected'))
     bucket.get.mockResolvedValueOnce({ ...object, body: new ReadableStream({ cancel }) })
-    expect(await call('r2.get', { range: { header: 'bytes=5-10' } })).toEqual(json('invalid_range'))
+    expect(await call('r2.get', { range: 'bytes=5-10' })).toEqual(json('invalid_range'))
     expect(cancel).toHaveBeenCalledOnce()
   })
 
@@ -691,7 +689,7 @@ describe('R2Bucket host calls', () => {
 
   it('only registers streams for bodyful conditional hits', async () => {
     const { bucket, call, ctx } = fixture()
-    const options = { only_if: { etag_does_not_match: 'abc' } }
+    const options = { onlyIf: { etagDoesNotMatch: 'abc' } }
     bucket.get
       .mockResolvedValueOnce(null)
       .mockResolvedValueOnce(object)
@@ -744,24 +742,24 @@ describe('R2Bucket host calls', () => {
   it('cancels unused upload streams on failed writes', async () => {
     const { bucket, ctx } = fixture()
     const cancel = vi.fn<() => Promise<void>>(() => new Promise<void>(() => {}))
-    const put = (only_if: unknown) => {
+    const put = (onlyIf: unknown) => {
       const { id: stream } = ctx.streams.add(new ReadableStream<Uint8Array>({ cancel }))
       const args = {
         binding: 'BUCKET',
         key: object.key,
         stream,
-        only_if,
+        onlyIf,
         options: {},
       }
       return runR2Call('r2.putStreamIf', args, new Uint8Array(), ctx)
     }
     bucket.put.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('write failed'))
-    expect(await put({ etag_matches: 'stale' })).toEqual(json(null))
+    expect(await put({ etagMatches: 'stale' })).toEqual(json(null))
     expect(bucket.put).toHaveBeenCalledWith(object.key, expect.any(ReadableStream), {
       onlyIf: { etagMatches: 'stale' },
       customMetadata: {},
     })
-    await expect(put({ etag_matches: 'tag' })).rejects.toThrow('write failed')
+    await expect(put({ etagMatches: 'tag' })).rejects.toThrow('write failed')
     expect(cancel).toHaveBeenCalledTimes(2)
   })
 
@@ -796,7 +794,7 @@ describe('R2Bucket host calls', () => {
         binding: 'BUCKET',
         key: object.key,
         options,
-        only_if: { etag_does_not_match: '*' },
+        onlyIf: { etagDoesNotMatch: '*' },
         stream,
       }
       expect(await runR2Call('r2.putStreamIf', args, new Uint8Array(), ctx)).toEqual(json(expected))
