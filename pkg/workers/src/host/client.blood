@@ -91,16 +91,14 @@ pub struct DispatchOptions {
     pub outbound: Option<Map<str, std.json.Value>> = .None
 }
 
-@derive(std.Json)
-struct DispatchArgs {
-    binding: str
-    script: str
-    options: DispatchOptions
-}
-
+@budget(max_heap_allocs: 1)
 fn dispatch_args(binding: str, script: str, options: DispatchOptions) -> str fails { CallError } {
     if is_js_blank(script) { fail .Failed }
-    std.json.encode(DispatchArgs { binding: binding.clone(), script: script.clone(), options: options.clone() })
+    let writer = binding_writer(binding, 24u64 + std.json.str_encoded_len(script) + host_json_size(options))
+    writer.field_str("script", script)
+    writer.field("options", options)
+    writer.end_object()
+    writer.finish()
 }
 
 pub fn FetchClient.dispatch(binding: str, script: str, options: DispatchOptions = DispatchOptions {}, redirect: Redirect = .Manual) -> FetchClient needs { Host } fails { CallError } {

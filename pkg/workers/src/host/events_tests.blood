@@ -614,6 +614,22 @@ fn expected_dispatch_limits(limits: DispatchLimits) -> str {
     }
 }
 
+test "dispatch encodes borrowed names and nested outbound parameters once" (seed: u64) {
+    verify.property(seed: seed ^ 519u64, trials: 80) { mut t =>
+        let binding = t.utf8(64)
+        let script = "worker-${t.utf8(128)}"
+        let params = Map.new<str, std.json.Value>()
+        for i in 0..t.uint_span(1, 16) {
+            let text = t.utf8(64)
+            let .Ok(value) = (try std.json.decode<std.json.Value>("[null,true,${std.json.encode(text)}]")) else { return false }
+            params.insert("key-$i", value)
+        }
+        let options = DispatchOptions { limits: .Some(draw_dispatch_limits(mut t)), outbound: .Some(params) }
+        let .Ok(wire) = (try dispatch_args(binding, script, options)) else { return false }
+        wire == "{\"binding\":${std.json.encode(binding)},\"script\":${std.json.encode(script)},\"options\":${std.json.encode(options)}}"
+    }
+}
+
 test "dispatch limits preserve explicit zero and distinguish CPU time from request count" (seed: u64) {
     verify.compare<DispatchLimits, str>(
         .{ name: "dispatch_limits", seed: seed ^ 518u64, trials: 100 },

@@ -1507,11 +1507,11 @@ describe('invocation resources', () => {
         throw new Error('Worker not found')
       })
     const ctx = new Invocation({ POOL: { get }, BAD: {} })
-    const dispatch = (bindingName: string, script: string) =>
+    const dispatch = (bindingName: string, script: unknown) =>
       runFetchCall('binding.dispatch', { binding: bindingName, script, options: {} }, empty, ctx)
     await expect(dispatch('OTHER', 'shop')).rejects.toThrow(MissingBinding)
     await expect(dispatch('BAD', 'shop')).rejects.toThrow('Invalid dispatch namespace')
-    await expect(dispatch('POOL', '  ')).rejects.toThrow('Invalid script name')
+    await expect(dispatch('POOL', null)).rejects.toThrow('Invalid script name')
     await expect(dispatch('POOL', 'shop')).rejects.toThrow('Invalid dispatched Worker')
     await expect(dispatch('POOL', 'absent')).rejects.toThrow('Worker not found')
     expect(get).toHaveBeenCalledTimes(2)

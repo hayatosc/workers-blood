@@ -2981,7 +2981,7 @@ async function runFetchCall(op, args, body, ctx) {
       const namespace = binding(ctx.env, args.binding);
       if (!hasMethod(namespace, "get"))
         throw new TypeError("Invalid dispatch namespace");
-      if (typeof args.script !== "string" || !args.script.trim())
+      if (typeof args.script !== "string")
         throw new TypeError("Invalid script name");
       const target = namespace.get(args.script, {}, dispatchOptions(args.options));
       if (!isFetcher(target))

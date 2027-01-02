@@ -421,8 +421,7 @@ export async function runFetchCall(
     case 'binding.dispatch': {
       const namespace = binding(ctx.env, args.binding)
       if (!hasMethod(namespace, 'get')) throw new TypeError('Invalid dispatch namespace')
-      if (typeof args.script !== 'string' || !args.script.trim())
-        throw new TypeError('Invalid script name')
+      if (typeof args.script !== 'string') throw new TypeError('Invalid script name')
       const target = namespace.get(args.script, {}, dispatchOptions(args.options))
       if (!isFetcher(target)) throw new TypeError('Invalid dispatched Worker')
       return json(ctx.save(target))
