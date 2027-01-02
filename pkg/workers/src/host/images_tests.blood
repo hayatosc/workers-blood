@@ -665,6 +665,47 @@ test "Images sends native MIME types and ordered transformation options" (seed: 
     }
 }
 
+test "hosted image paths use a character limit and preserve subpaths" (seed: u64) {
+    let images = Images { binding: "IMAGES" }
+    assert (try images.hosted("　")).is_err()
+    verify.property(seed: seed ^ 2203u64, trials: 48) { mut t =>
+        let length = t.uint_span(1020, 1028)
+        let part = std.text.repeat(if t.bool() { "🍵" } else { "z" }, length - 4u64)
+        let path = "art/$part"
+        let .Ok(image) = (try images.hosted(path)) else { return length > 1024u64 }
+        length <= 1024u64 && hosted_image_args(image) == "{\"binding\":\"IMAGES\",\"id\":\"$path\"}"
+    }
+}
+
+test "hosted image pages enforce the requested count and progress of incomplete cursors" (seed: u64) {
+    let options = ImageListOptions { limit: .Some(2u32), cursor: .Some("start"), sort_order: .Some(.Desc) }
+    assert image_options("IMAGES", options) == r#"{"binding":"IMAGES","options":{"limit":2,"cursor":"start","sortOrder":"desc"}}"#
+    verify.property(seed: seed ^ 2207u64, trials: 64) { mut t =>
+        let count = t.pick(5u64)
+        let done = t.bool()
+        let cursor: Option<str> = match t.pick(4) {
+            0 => .None, 1 => .Some(""), 2 => .Some("start"), _ => .Some("next"),
+        }
+        let valid = count <= 2u64 && (done || cursor == .Some("next"))
+        let page = HostedImageList { images: [], cursor, list_complete: done }
+        for n in 0..count { page.images.push(HostedImage { id: "photo/$n", variants: [], require_signed_urls: false }) }
+        (try checked_image_page(move page, options)).is_ok() == valid
+    }
+}
+
+test "hosted image metadata keeps nested fields, explicit false and omitted fields distinct" {
+    let raw = r#"{"id":"art/1","requireSignedURLs":false,"meta":{"sizes":[1,2,null]},"variants":[],"draft":false}"#
+    let item = std.json.decode<HostedImage>(raw)?
+    assert std.json.encode(item) == raw
+    let page = HostedImageList {
+        images: [HostedImage { id: "", require_signed_urls: false, variants: [] }],
+        list_complete: true,
+    }
+    assert (try checked_image_page(move page, ImageListOptions {})).err() == .Some(.BadWire)
+    let absent = ImageReply<BodyStream> { result: .None, error: .None }
+    assert optional_image_result(move absent)? == .None
+}
+
 test "Images accepts exactly one successful result or nonzero service error" {
     let ok = ImageReply<u32> { result: .Some(7u32), error: .None }
     assert image_result(move ok)? == 7u32

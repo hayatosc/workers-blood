@@ -124,7 +124,7 @@ function checkJson(value: unknown, kind: JsonKind | 'host', parents: Set<object>
   const out: Record<string, JsonValue> | undefined = kind === 'host' ? {} : undefined
   let index = 0
   for (const key of Reflect.ownKeys(value)) {
-    if (kind === 'RPC' && key === Symbol.dispose && isDisposable(value)) continue
+    if (kind !== 'JSON' && key === Symbol.dispose && isDisposable(value)) continue
     if (array && key === 'length') continue
     if (array && key !== String(index++)) throw new TypeError(`Invalid ${kind} index`)
     const property = Object.getOwnPropertyDescriptor(value, key)
@@ -147,8 +147,16 @@ export function encodePlainJson(value: unknown, kind: JsonKind = 'JSON'): Uint8A
   return json(plainJson(value, kind))
 }
 
+export function takeHostJson(value: unknown): JsonValue {
+  try {
+    return checkJson(value, 'host', new Set())
+  } finally {
+    if (isDisposable(value)) value[Symbol.dispose]()
+  }
+}
+
 export function encodeHostJson(value: unknown): Uint8Array {
-  return json(checkJson(value, 'host', new Set()))
+  return json(takeHostJson(value))
 }
 
 export function bindingMethod(value: unknown, key: string): (...args: unknown[]) => unknown {

@@ -1435,6 +1435,36 @@ describe('Media Transformations through Blood with an injected binding', () => {
 })
 
 describe('Images through Blood on workerd', () => {
+  it('reads hosted images by ID and cursor and streams the original bytes', async () => {
+    const upload = (id: string, creator: string) =>
+      env.IMAGES.hosted.upload(gif.buffer, {
+        id,
+        creator,
+        filename: 'label.gif',
+        metadata: { published: false, size: gif.length, tags: ['tea'] },
+      })
+    await upload('art/a', 'studio')
+    await upload('art/b', 'studio')
+    await upload('art/c', 'archive')
+    const first: unknown = await (await call('/images/hosted')).json()
+    expect(first).toMatchObject({ listComplete: false, images: [{ id: 'art/a' }] })
+    if (!isRecord(first) || typeof first.cursor !== 'string') throw new Error('Missing cursor')
+    const second = await call('/images/hosted?cursor=' + encodeURIComponent(first.cursor))
+    expect(await second.json()).toMatchObject({ listComplete: true, images: [{ id: 'art/b' }] })
+    const details = await call('/images/hosted?id=art%2Fa')
+    expect(await details.json()).toMatchObject({
+      id: 'art/a',
+      filename: 'label.gif',
+      creator: 'studio',
+      requireSignedURLs: false,
+      meta: { published: false, size: gif.length, tags: ['tea'] },
+    })
+    const original = await call('/images/hosted?id=art%2Fa&original')
+    expect(new Uint8Array(await original.arrayBuffer())).toEqual(gif)
+    expect((await call('/images/hosted?id=missing')).status).toBe(404)
+    expect((await call('/images/hosted?id=missing&original')).status).toBe(404)
+  })
+
   it.each(['standalone image', 'watermark'])('renders a text label as a %s', async (kind) => {
     const overlay = kind === 'watermark'
     const bytes = Uint8Array.of(1, 2, 3)
