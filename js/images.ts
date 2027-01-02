@@ -12,8 +12,8 @@ import {
 } from './invocation.ts'
 
 interface ImagesBinding {
-  info?(stream: ReadableStream<Uint8Array>): Promise<unknown>
   input?(stream: ReadableStream<Uint8Array>): Transformer
+  text?(content: string, options: Record<string, unknown>): Transformer
 }
 
 interface Transformer {
@@ -23,10 +23,6 @@ interface Transformer {
     contentType(): string
     image(): ReadableStream<Uint8Array>
   }>
-}
-
-function isImages(value: unknown): value is ImagesBinding {
-  return isRecord(value) && (typeof value.info === 'function' || typeof value.input === 'function')
 }
 
 function positiveInteger(value: unknown): value is number {
@@ -85,15 +81,47 @@ function drawOptions(value: unknown) {
   return imageOptions(value, ['left', 'right', 'top', 'bottom', 'opacity'], ['repeat', 'composite'])
 }
 
-function composition(steps: unknown, ctx: Invocation, overlays: ReadableStream<Uint8Array>[]) {
+function imageSource(
+  { stream, text }: Record<string, unknown>,
+  asText: boolean,
+  ctx: Invocation,
+  sources: ReadableStream<Uint8Array>[],
+) {
+  if (asText) {
+    if (
+      stream !== undefined ||
+      !isRecord(text) ||
+      typeof text.content !== 'string' ||
+      !isRecord(text.options) ||
+      !isRecord(text.options.font) ||
+      typeof text.options.font.url !== 'string'
+    )
+      throw new TypeError('Invalid image text')
+    return { content: text.content, options: text.options }
+  }
+  if (text !== undefined || !positiveU32(stream)) throw new TypeError('Invalid image stream')
+  const source = ctx.streams.take(stream)
+  sources.push(source)
+  return source
+}
+
+function startImage(images: ImagesBinding, source: ReturnType<typeof imageSource>) {
+  if (isBodyStream(source)) {
+    if (typeof images.input !== 'function') throw new TypeError('Invalid Images input')
+    return images.input(source)
+  }
+  if (typeof images.text !== 'function') throw new TypeError('Invalid Images text binding')
+  return images.text(source.content, source.options)
+}
+
+function composition(steps: unknown, ctx: Invocation, sources: ReadableStream<Uint8Array>[]) {
   if (!Array.isArray(steps)) throw new TypeError('Invalid image operations')
   return steps.map((step: unknown) => {
     if (!isRecord(step)) throw new TypeError('Invalid image operation')
     if (step.op === 'transform') return { step: imageStep(step.step) }
-    if (step.op !== 'draw' || !positiveU32(step.stream) || !Array.isArray(step.transforms))
+    if ((step.op !== 'draw' && step.op !== 'drawText') || !Array.isArray(step.transforms))
       throw new TypeError('Invalid image overlay')
-    const source = ctx.streams.take(step.stream)
-    overlays.push(source)
+    const source = imageSource(step, step.op === 'drawText', ctx, sources)
     return {
       source,
       transforms: step.transforms.map(imageStep),
@@ -120,21 +148,21 @@ function outputOptions(args: Record<string, unknown>) {
 
 async function transformImage(
   images: ImagesBinding,
-  source: ReadableStream<Uint8Array>,
+  source: ReturnType<typeof imageSource>,
   args: Record<string, unknown>,
   ctx: Invocation,
   commands?: ReturnType<typeof composition>,
 ) {
-  if (typeof images.input !== 'function' || !Array.isArray(args.transforms)) {
+  if (!Array.isArray(args.transforms)) {
     throw new TypeError('Invalid Images input')
   }
   const steps = commands ?? args.transforms.map((step: unknown) => ({ step: imageStep(step) }))
   const options = outputOptions(args)
-  let pipeline = images.input(source)
+  let pipeline = startImage(images, source)
   for (const command of steps) {
     if (command.step) pipeline = pipeline.transform(command.step)
     else {
-      let overlay = images.input(command.source)
+      let overlay = startImage(images, command.source)
       for (const step of command.transforms) overlay = overlay.transform(step)
       pipeline = pipeline.draw(overlay, command.options)
     }
@@ -156,26 +184,29 @@ export async function runImagesCall(
   args: Record<string, unknown>,
   ctx: Invocation,
 ): Promise<Uint8Array> {
-  if (op !== 'images.info' && op !== 'images.transform' && op !== 'images.compose')
+  if (
+    op !== 'images.info' &&
+    op !== 'images.transform' &&
+    op !== 'images.compose' &&
+    op !== 'images.text'
+  )
     throw new TypeError(`Unknown Images operation: ${op}`)
-  if (!positiveU32(args.stream)) throw new TypeError('Invalid image stream')
-  const source = ctx.streams.take(args.stream)
-  const overlays: ReadableStream<Uint8Array>[] = []
+  const sources: ReadableStream<Uint8Array>[] = []
   try {
+    const source = imageSource(args, op === 'images.text', ctx, sources)
     const commands =
-      op === 'images.compose' ? composition(args.transforms, ctx, overlays) : undefined
+      op === 'images.compose' ? composition(args.transforms, ctx, sources) : undefined
     const images = binding(ctx.env, args.binding)
-    if (!isImages(images)) throw new TypeError('Invalid Images binding')
+    if (!isRecord(images)) throw new TypeError('Invalid Images binding')
     if (op !== 'images.info') {
       const result = await transformImage(images, source, args, ctx, commands)
       return json({ result, error: null })
     }
-    if (typeof images.info !== 'function') throw new TypeError('Invalid Images binding')
-    const result = imageInfo(await images.info(source))
+    if (!isBodyStream(source)) throw new TypeError('Invalid Images binding')
+    const result = imageInfo(await bindingMethod(images, 'info')(source))
     return json({ result, error: null })
   } catch (error) {
-    void cancelUnused(source)
-    for (const overlay of overlays) void cancelUnused(overlay)
+    for (const source of sources) void cancelUnused(source)
     if (error instanceof DOMException) throw error
     if (isRecord(error) && positiveU32(error.code)) {
       return json({ result: null, error: { code: error.code } })

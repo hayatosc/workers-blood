@@ -412,6 +412,41 @@ describe('Images binding', () => {
   })
 })
 
+describe('Images text input', () => {
+  const text = { content: '緑茶', options: { font: { url: 'https://assets.example/tea.woff2' } } }
+
+  it('keeps unrelated streams available and refuses mixed text and byte sources', async () => {
+    const render = vi.fn<() => unknown>()
+    const { ctx, id, source, call } = upload({ text: render })
+    await expect(
+      call('images.text', { text, transforms: [], format: 'image/png' }),
+    ).rejects.toThrow(TypeError)
+    expect(render).not.toHaveBeenCalled()
+    expect(ctx.streams.take(id)).toBe(source)
+    await source.cancel()
+  })
+
+  it('cancels a base image and previous layers if text rendering fails', async () => {
+    const render = vi.fn<() => never>(() => {
+      throw Object.assign(new Error('Invalid font'), { code: 9412 })
+    })
+    const input = vi.fn<() => unknown>().mockReturnValue({ draw: () => ({}) })
+    const { call, ctx, cancel } = upload({ input, text: render })
+    const release = vi.fn<() => void>()
+    const { id: stream } = ctx.streams.add(new ReadableStream({ cancel: release }))
+    const transforms = [
+      { op: 'draw', stream, transforms: [], options: {} },
+      { op: 'drawText', text, transforms: [], options: {} },
+    ]
+    expect(await call('images.compose', { transforms, format: 'image/png' })).toEqual(
+      json({ result: null, error: { code: 9412 } }),
+    )
+    expect(render).toHaveBeenCalledExactlyOnceWith(text.content, text.options)
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(release).toHaveBeenCalledOnce()
+  })
+})
+
 describe('composed images', () => {
   it('moves each source once and chains draw handles across layers', async () => {
     const stream = new Response(Uint8Array.of(200, 0, 1)).body

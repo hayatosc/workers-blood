@@ -1435,6 +1435,49 @@ describe('Media Transformations through Blood with an injected binding', () => {
 })
 
 describe('Images through Blood on workerd', () => {
+  it.each(['standalone image', 'watermark'])('renders a text label as a %s', async (kind) => {
+    const overlay = kind === 'watermark'
+    const bytes = Uint8Array.of(1, 2, 3)
+    const output = vi.fn<(options: unknown) => Promise<unknown>>().mockResolvedValue({
+      contentType: () => 'image/png',
+      image: () => new Blob([bytes]).stream(),
+    })
+    const resized = { output }
+    const transform = vi.fn<(step: unknown) => unknown>().mockReturnValue(resized)
+    const draw = vi.fn<(label: unknown, options: unknown) => unknown>().mockReturnValue({ output })
+    const text = vi
+      .fn<(content: string, options: unknown) => unknown>()
+      .mockReturnValue({ transform, output })
+    const input = vi.fn<(body: ReadableStream) => unknown>().mockReturnValue({ draw })
+    const request = new Request('https://app/images/text', {
+      method: 'POST',
+      body: overlay ? 'photo' : undefined,
+    })
+    const response = await worker.fetch(request, { IMAGES: overlay ? { text, input } : { text } })
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toBe('image/png')
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes)
+    expect(text).toHaveBeenCalledExactlyOnceWith('緑茶', {
+      font: { url: 'https://assets.example/tea.woff2' },
+      size: 24,
+      color: '#305040',
+    })
+    expect(output).toHaveBeenCalledExactlyOnceWith({ format: 'image/png' })
+    expect(transform.mock.calls).toEqual(overlay ? [[{ width: 64 }]] : [])
+    expect(draw.mock.calls).toEqual(overlay ? [[resized, { left: 0, bottom: 2 }]] : [])
+    const photos = await Promise.all(input.mock.calls.map(([body]) => new Response(body).text()))
+    expect(photos).toEqual(overlay ? ['photo'] : [])
+  })
+
+  it('rejects an overlong label before starting a transform', async () => {
+    const text = vi.fn<() => unknown>()
+    const url = 'https://app/images/text?label=' + 'x'.repeat(1001)
+    const response = await worker.fetch(new Request(url, { method: 'POST' }), { IMAGES: { text } })
+    expect(response.status).toBe(500)
+    expect(await response.text()).toContain('Failed')
+    expect(text).not.toHaveBeenCalled()
+  })
+
   it('cancels the unread image when the worker returns early for a missing logo', async () => {
     const cancel = vi.fn<() => void>()
     const body = new ReadableStream<Uint8Array>({ cancel }, { highWaterMark: 0 })

@@ -986,8 +986,26 @@ fn image_response(req: workers.Request) -> workers.host.StreamingResponse needs 
         }
         .Some(w)
     } else { .None }
-    let .Some(body) = workers.host.request_body()? else { return buffered(workers.Response.bad_request("missing image")) }
+    let input = workers.host.request_body()?
     let images = workers.host.Images { binding: "IMAGES" }
+    if req.path == "/images/text" {
+        let content = req.query_param_decoded("label") catch { _ => fail .Failed } ?? "緑茶"
+        let label = workers.host.ImageText {
+            content, font_url: "https://assets.example/tea.woff2", size: .Some(24u32), color: .Some("#305040"),
+        }
+        let output = workers.host.ImageOutput { format: .Png }
+        if input is .Some(base) {
+            let steps: Vec<workers.host.ImageOperation> = [
+                .DrawText(.{
+                    source: label, transforms: [workers.host.ImageTransform { width: .Some(64u32) }],
+                    horizontal: .Left(0i32), vertical: .Bottom(2i32),
+                }),
+            ]
+            return images.compose(base, steps, output)?
+        }
+        return images.text(label, [], output)?
+    }
+    let .Some(body) = input else { return buffered(workers.Response.bad_request("missing image")) }
     if req.path == "/images/frame" {
         let step = workers.host.ImageTransform {
             width: .Some(2u32), height: .Some(2u32), fit: .Some(.Cover),
@@ -1163,7 +1181,8 @@ fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs {
         response.finish(move token)
         return
     }
-    if req.path == "/images/info" || req.path == "/images/resize" || req.path == "/images/watermark" || req.path == "/images/frame" {
+    if req.path == "/images/info" || req.path == "/images/resize" || req.path == "/images/watermark" ||
+        req.path == "/images/frame" || req.path == "/images/text" {
         let response = image_response(req) catch {
             workers.host.ImagesError { code } => buffered(workers.Response.text(422u16, "Images error $code")),
             err => buffered(workers.Response.internal_error("Images binding error: $err")),

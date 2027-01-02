@@ -120,8 +120,15 @@ pub enum ImageRepeat { Both, X, Y }
 @std.Json(rename_all: "camelCase")
 pub enum ImageComposite { Over, In, Atop, Out, Xor, Lighter }
 
-pub struct ImageOverlay {
-    pub source: BodyStream
+pub struct ImageText {
+    pub content: str
+    pub font_url: str
+    pub size: Option<ImageDimension> = .None
+    pub color: Option<str> = .None
+}
+
+pub struct ImageOverlay<T = BodyStream> {
+    pub source: T
     pub transforms: Vec<ImageTransform> = []
     pub horizontal: ImageHorizontal = .Center
     pub vertical: ImageVertical = .Center
@@ -133,6 +140,7 @@ pub struct ImageOverlay {
 pub enum ImageOperation {
     Transform(ImageTransform)
     Draw(ImageOverlay)
+    DrawText(ImageOverlay<ImageText>)
 }
 
 @derive(std.Json, Copy, Eq, Show)
@@ -176,10 +184,52 @@ struct ImageDrawOptions {
 }
 
 @derive(std.Json)
+struct ImageFont {
+    url: str
+}
+
+@derive(std.Json)
+struct ImageTextOptions {
+    font: ImageFont
+    @std.Json(omit_empty)
+    size: Option<u32>
+    @std.Json(omit_empty)
+    color: Option<str>
+}
+
+@derive(std.Json)
+struct ImageTextInput {
+    content: str
+    options: ImageTextOptions
+}
+
+@budget(max_heap_allocs: 0)
+fn validate_image_text(text: ImageText) fails { CallError } {
+    if text.content.len() == 0 || std.text.char_count(text.content) > 1000u64 || is_js_blank(text.font_url) { fail .Failed }
+    if text.color is .Some(color) && is_js_blank(color) { fail .Failed }
+}
+
+fn image_text_input(text: ImageText) -> ImageTextInput fails { CallError } {
+    validate_image_text(text)?
+    let options = ImageTextOptions {
+        font: ImageFont { url: text.font_url.clone() },
+        size: match text.size { .Some(n) => .Some(n), .None => .None },
+        color: text.color.clone(),
+    }
+    ImageTextInput { content: text.content.clone(), options }
+}
+
+enum ImageBase {
+    Stream(BodyStream)
+    Text(ImageTextInput)
+}
+
+@derive(std.Json)
 @std.Json(tag: "op", rename_all: "camelCase")
 enum ImageCommand {
     Transform { step: ImageStep }
     Draw { stream: u32, transforms: Vec<ImageStep>, options: ImageDrawOptions }
+    DrawText { text: ImageTextInput, transforms: Vec<ImageStep>, options: ImageDrawOptions }
 }
 
 @derive(std.Json)
@@ -211,7 +261,7 @@ fn image_steps(transforms: [ImageTransform]) -> Vec<ImageStep> {
     steps
 }
 
-fn image_draw_options(layer: ImageOverlay) -> ImageDrawOptions {
+fn image_draw_options<T>(layer: ImageOverlay<T>) -> ImageDrawOptions {
     ImageDrawOptions {
         left: match layer.horizontal { .Left(n) => .Some(n), _ => .None },
         right: match layer.horizontal { .Right(n) => .Some(n), _ => .None },
@@ -228,13 +278,16 @@ fn image_draw_options(layer: ImageOverlay) -> ImageDrawOptions {
     }
 }
 
-fn image_commands(operations: [ImageOperation]) -> Vec<ImageCommand> {
+fn image_commands(operations: [ImageOperation]) -> Vec<ImageCommand> fails { CallError } {
     let commands = Vec.with_capacity<ImageCommand>(operations.len())
     for op in operations {
         match op {
             .Transform(step) => commands.push(.Transform { step: image_step(step) }),
             .Draw(layer) => commands.push(.Draw {
                 stream: layer.source.id, transforms: image_steps(layer.transforms), options: image_draw_options(layer),
+            }),
+            .DrawText(layer) => commands.push(.DrawText {
+                text: image_text_input(layer.source)?, transforms: image_steps(layer.transforms), options: image_draw_options(layer),
             }),
         }
     }
@@ -249,14 +302,18 @@ fn image_json_size<T: std.Json>(input: T) -> u64 {
     size
 }
 
-fn image_args(images: Images, source: BodyStream, output: ImageOutput, step_bytes: u64, emit: |mut std.json.Writer| -> () from { emit }) -> str {
+fn image_args(images: Images, source: ImageBase, output: ImageOutput, step_bytes: u64, emit: |mut std.json.Writer| -> () from { emit }) -> str {
     let capacity = 72u64 + std.json.str_encoded_len(images.binding) + step_bytes
+    if source is .Text(input) { capacity += image_json_size(input) }
     if output.quality.is_some() { capacity += 14u64 }
     if output.anim.is_some() { capacity += 13u64 }
     let writer = std.json.Writer.with_capacity(capacity)
     writer.begin_object()
     writer.field("binding", images.binding)
-    writer.field("stream", source.id)
+    match source {
+        .Stream(body) => writer.field("stream", body.id),
+        .Text(input) => writer.field("text", input),
+    }
     writer.key("transforms")
     writer.begin_array()
     emit(mut writer)
@@ -269,7 +326,7 @@ fn image_args(images: Images, source: BodyStream, output: ImageOutput, step_byte
 }
 
 @budget(max_heap_allocs: 1)
-fn image_transform_args(images: Images, source: BodyStream, transforms: [ImageTransform], output: ImageOutput) -> str {
+fn image_transform_args(images: Images, source: ImageBase, transforms: [ImageTransform], output: ImageOutput) -> str {
     let size = transforms.len()
     for step in transforms { size += image_json_size(image_step(step)) }
     image_args(images, source, output, size) { mut writer =>
@@ -277,11 +334,11 @@ fn image_transform_args(images: Images, source: BodyStream, transforms: [ImageTr
     }
 }
 
-fn image_compose_args(images: Images, source: BodyStream, operations: [ImageOperation], output: ImageOutput) -> str {
-    let commands = image_commands(operations)
+fn image_compose_args(images: Images, source: BodyStream, operations: [ImageOperation], output: ImageOutput) -> str fails { CallError } {
+    let commands = image_commands(operations)?
     let size = commands.len()
     for cmd in commands { size += image_json_size(cmd) }
-    image_args(images, source, output, size) { mut writer =>
+    image_args(images, .Stream(source), output, size) { mut writer =>
         for cmd in commands { writer.value(cmd) }
     }
 }
@@ -295,11 +352,16 @@ fn image_output(op: str, args: str) -> StreamingResponse needs { Host } fails { 
 }
 
 pub fn Images.transform(images: Images, source: BodyStream, transforms: [ImageTransform], output: ImageOutput) -> StreamingResponse needs { Host } fails { CallError, ImagesError } {
-    image_output("images.transform", image_transform_args(images, source, transforms, output))?
+    image_output("images.transform", image_transform_args(images, .Stream(source), transforms, output))?
+}
+
+pub fn Images.text(images: Images, text: ImageText, transforms: [ImageTransform], output: ImageOutput) -> StreamingResponse needs { Host } fails { CallError, ImagesError } {
+    let input = image_text_input(text)?
+    image_output("images.text", image_transform_args(images, .Text(move input), transforms, output))?
 }
 
 pub fn Images.compose(images: Images, source: BodyStream, operations: [ImageOperation], output: ImageOutput) -> StreamingResponse needs { Host } fails { CallError, ImagesError } {
-    image_output("images.compose", image_compose_args(images, source, operations, output))?
+    image_output("images.compose", image_compose_args(images, source, operations, output)?)?
 }
 
 pub struct Media {
