@@ -433,6 +433,63 @@ fn assert_complete_hit(actual: Response, stored: Response) {
     }
 }
 
+fn draw_cache_validators(mut t: std.Tape) -> Vec<str> {
+    let lines: Vec<str> = []
+    for _i in 0..(1u64 + t.pick(5u64)) {
+        lines.push(match t.pick(11u64) {
+            0 => "\"doc,v1\"",
+            1 => "\tW/\"doc,v1\" ",
+            2 => "\"old\", \"doc,v1\", ",
+            3 => " * ",
+            4 => ", \t,,",
+            5 => "",
+            6 => "\"other\"",
+            7 => "W/\"茶\", \"v2\"",
+            8 => "\"doc,v1\" invalid",
+            9 => "W/\"open",
+            _ => t.utf8(80),
+        })
+    }
+    lines
+}
+
+fn cache_validators_match(lines: Vec<str>) -> bool {
+    let request = Headers.new()
+    for line in lines { request.append("if-none-match", line) }
+    let stored = Headers.new()
+    stored.set("etag", "W/\"doc,v1\"")
+    cache_not_modified(request, stored)
+}
+
+fn joined_validators_match(lines: Vec<str>) -> bool {
+    etag_contains(std.text.join(lines, ", "), "\"doc,v1\"", true) == .Some(true)
+}
+
+test "Cache reads repeated entity tags as one list without joining fields" (seed: u64) {
+    verify.compare<Vec<str>, bool>(
+        .{ name: "cache_etag_fields", seed, trials: 96 },
+        draw_cache_validators, cache_validators_match, joined_validators_match,
+    )
+}
+
+test "Cache detects skipped validators and premature success on the first matching field" {
+    for first in [false, true] {
+        let name = if first { "first_field_only" } else { "accept_any_field" }
+        let verdict = verify.check_compare<Vec<str>, bool>(
+            .{ name: name.clone(), seed: 716u64, trials: 128 }, draw_cache_validators,
+            { lines =>
+                for line in lines {
+                    let hit = etag_contains(line, "\"doc,v1\"", true) == .Some(true)
+                    if first || hit { return hit }
+                }
+                false
+            },
+            joined_validators_match,
+        )
+        verify.breaks(name, verdict, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
 test "Cache.Memory respects validators before byte ranges and keeps the original response" {
     provide { Cache.Memory } {
         let req = cache_request(.Get)
@@ -604,13 +661,14 @@ test "Cache validates Vary field values across repeated lines and comma lists" (
         for _line in 0..t.pick(5) {
             let fields: Vec<str> = []
             for _field in 0..t.pick(6) {
-                let choice = t.pick(5)
+                let choice = t.pick(6)
                 if choice == 0 { wildcard = true }
                 fields.push(match choice {
                     0 => " \t*\t ",
                     1 => "X-*",
                     2 => "Origin",
                     3 => "Accept-Encoding",
+                    4 => "Access-Control-Request-Headers",
                     _ => "X-*-Variant",
                 })
             }

@@ -24,16 +24,19 @@ pub service Cache {
     fn delete(name: Option<str>, req: Request, opts: CacheQueryOptions) fails { CacheError }
 }
 
+@budget(max_heap_allocs: 0)
 pub fn validate_cache_put(req: Request, resp: Response) fails { CacheError } {
     if req.method != .Get { fail .InvalidMethod }
     if resp.status == 206u16 { fail .PartialContent }
-    resp.headers.for_each { name, value =>
-        if name == "vary" {
-            for field in value.split_views(",") {
-                if field.trim_view() == "*" { fail CacheError.VaryStar }
-            }
+    let .Some(lines) = resp.headers.get_all_view("vary") else { return }
+    for line in lines {
+        let start = 0u64
+        while start < line.len() {
+            let end = std.text.find_byte_in(line, start, line.len(), ',')
+            if line[start..end].trim_view() == "*" { fail .VaryStar }
+            start = end + 1u64
         }
-    }?
+    }
 }
 
 @derive(Eq, Hash)
@@ -42,12 +45,18 @@ struct CacheKey {
     url: str
 }
 
+@budget(max_heap_allocs: 0)
 fn cache_not_modified(request: Headers, stored: Headers) -> bool {
     if request.get_all_view("if-none-match") is .Some(conditions) {
         let .Some(tag) = stored.get_view("etag") else { return false }
         let current: view str = if tag.starts_with("W/") { tag[2..] } else { tag[..] }
-        if conditions.len() == 1u64 { return etag_contains(conditions[0], current, true) == .Some(true) }
-        return etag_contains(std.text.join(conditions, ", "), current, true) == .Some(true)
+        let field: EtagField = if conditions.len() == 1u64 { .Single } else { .Repeated }
+        let matched = false
+        for line in conditions {
+            let .Some(hit) = etag_contains(line, current, true, field) else { return false }
+            if hit { matched = true }
+        }
+        return matched
     }
     let .Some(since) = request.get_all_view("if-modified-since") else { return false }
     if since.len() != 1u64 { return false }

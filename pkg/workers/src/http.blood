@@ -312,11 +312,14 @@ fn quoted_etag_end(s: str, start: u64) -> Option<u64> {
     .None
 }
 
+@derive(Copy, Eq)
+enum EtagField { Single, Repeated }
+
 @budget(max_heap_allocs: 0)
-fn etag_contains(s: str, http_etag: str, allow_weak: bool) -> Option<bool> {
+fn etag_contains(s: str, http_etag: str, allow_weak: bool, field: EtagField = .Single) -> Option<bool> {
     let i = skip_etag_space(s, 0u64)
     if i < s.len() && s.byte(i) == '*' {
-        if skip_etag_space(s, i + 1u64) != s.len() { return .None }
+        if field == .Repeated || skip_etag_space(s, i + 1u64) != s.len() { return .None }
         return .Some(true)
     }
     let matched = false
@@ -335,7 +338,7 @@ fn etag_contains(s: str, http_etag: str, allow_weak: bool) -> Option<bool> {
         i = skip_etag_space(s, end)
         if i < s.len() && s.byte(i) != ',' { return .None }
     }
-    if found { .Some(matched) } else { .None }
+    if found || field == .Repeated { .Some(matched) } else { .None }
 }
 
 pub struct Request {
