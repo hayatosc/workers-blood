@@ -97,17 +97,22 @@ interface D1Meta {
   served_by_primary?: boolean
 }
 
+interface D1Result {
+  success?: boolean
+  error?: string
+  meta?: D1Meta
+  results?: unknown[] | null
+}
+
 export interface D1StatementLike {
   bind(...values: unknown[]): D1StatementLike
-  run(): Promise<{ success?: boolean; error?: string; meta?: D1Meta; results?: unknown[] | null }>
+  run(): Promise<D1Result>
   raw(opts: { columnNames: true }): Promise<unknown[][]>
 }
 
 export interface D1DatabaseLike {
   prepare(sql: string): D1StatementLike
-  batch?(
-    statements: D1StatementLike[],
-  ): Promise<{ success: boolean; meta?: D1Meta; error?: string; results?: unknown[] | null }[]>
+  batch?(statements: D1StatementLike[]): Promise<(D1Result & { success: boolean })[]>
   exec?(script: string): Promise<unknown>
   withSession?(constraint: string): D1SessionLike
 }
@@ -331,7 +336,8 @@ export function encodeD1ExecOk(changes: number | bigint | undefined): Uint8Array
   return w.finish()
 }
 
-function writeExecResult(w: D1Writer, meta?: D1Meta): void {
+function writeStatementResult(w: D1Writer, kind: number, result: D1Result): void {
+  const { meta } = result
   for (const value of [meta?.changes, meta?.last_row_id]) {
     if (typeof value === 'number' && Number.isSafeInteger(value)) {
       w.writeU8(1)
@@ -340,6 +346,8 @@ function writeExecResult(w: D1Writer, meta?: D1Meta): void {
       w.writeU8(0)
     }
   }
+  if (kind === D1_KIND_RUN_STATS || kind === D1_KIND_BATCH_STATS) writeStats(w, meta)
+  if (kind !== D1_KIND_EXEC_RESULT && kind !== D1_KIND_BATCH) writeBatchRows(w, result.results)
 }
 
 function counter(value: number | undefined): number | undefined {
@@ -367,13 +375,6 @@ function writeStats(w: D1Writer, meta?: D1Meta): void {
         typeof meta?.served_by_primary === 'boolean' ? meta.served_by_primary : undefined,
     }),
   )
-}
-
-function encodeD1ExecResult(meta?: D1Meta): Uint8Array {
-  const w = new D1Writer(19)
-  w.writeU8(D1_ERR_OK)
-  writeExecResult(w, meta)
-  return w.finish()
 }
 
 function writeD1Value(w: D1Writer, val: unknown): void {
@@ -527,40 +528,29 @@ export async function runD1(db: D1DatabaseLike, reqBytes: Uint8Array): Promise<U
       for (const result of results) {
         const failure = writeFailure(result, true)
         if (failure !== undefined) return encodeD1Error(failure)
-        writeExecResult(w, result.meta)
-        if (decoded.kind === D1_KIND_BATCH_STATS) writeStats(w, result.meta)
-        if (decoded.kind !== D1_KIND_BATCH) writeBatchRows(w, result.results)
+        writeStatementResult(w, decoded.kind, result)
       }
       return w.finish()
     }
 
     const stmt = prepare(db, decoded)
-    if (
-      decoded.kind === D1_KIND_EXEC ||
-      decoded.kind === D1_KIND_EXEC_RESULT ||
-      decoded.kind === D1_KIND_RUN_STATS
-    ) {
-      const res = await stmt.run()
-      const failure = writeFailure(res, decoded.kind === D1_KIND_RUN_STATS)
-      if (failure !== undefined) return encodeD1Error(failure)
-      if (decoded.kind === D1_KIND_RUN_STATS) {
-        const w = new D1Writer()
-        w.writeU8(D1_ERR_OK)
-        writeExecResult(w, res.meta)
-        writeStats(w, res.meta)
-        writeBatchRows(w, res.results)
-        return w.finish()
-      }
-      return decoded.kind === D1_KIND_EXEC_RESULT
-        ? encodeD1ExecResult(res.meta)
-        : encodeD1ExecOk(res.meta?.changes)
+    const { kind } = decoded
+    if (kind === D1_KIND_QUERY || kind === D1_KIND_RETURNING) {
+      const raw = await stmt.raw({ columnNames: true })
+      if (!Array.isArray(raw)) return encodeD1Error(D1_ERR_INTERNAL)
+      const rows = raw.values()
+      const header = rows.next()
+      return encodeD1RowsOk(header.done ? [] : header.value, rows)
     }
 
-    const raw = await stmt.raw({ columnNames: true })
-    if (!Array.isArray(raw)) return encodeD1Error(D1_ERR_INTERNAL)
-    const rows = raw.values()
-    const header = rows.next()
-    return encodeD1RowsOk(header.done ? [] : header.value, rows)
+    const result = await stmt.run()
+    const failure = writeFailure(result, kind === D1_KIND_RUN_STATS)
+    if (failure !== undefined) return encodeD1Error(failure)
+    if (kind === D1_KIND_EXEC) return encodeD1ExecOk(result.meta?.changes)
+    const w = new D1Writer(kind === D1_KIND_EXEC_RESULT ? 19 : 256)
+    w.writeU8(D1_ERR_OK)
+    writeStatementResult(w, kind, result)
+    return w.finish()
   } catch (err) {
     return encodeD1Error(classifyD1Error(err))
   }
