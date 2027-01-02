@@ -33,7 +33,12 @@ const BLOOD_REPO_URL = /^https:\/\/github\.com\/anomalyco\/blood(?:\.git)?$/
 type Token =
   | { kind: 'ident'; text: string }
   | { kind: 'string'; value: string }
+  | { kind: 'char'; text: string }
   | { kind: 'punct'; text: string }
+
+function isValidUnicodeScalar(code: number): boolean {
+  return code <= 0x10ffff && (code < 0xd800 || code > 0xdfff)
+}
 
 function decodeEscape(text: string, pos: number): { char: string; next: number } {
   if (pos >= text.length) {
@@ -69,9 +74,17 @@ function decodeEscape(text: string, pos: number): { char: string; next: number }
           const hex = text.slice(pos + 2, close)
           if (/^[0-9a-fA-F]{1,6}$/.test(hex)) {
             const code = Number.parseInt(hex, 16)
-            if (code <= 0x10ffff) {
+            if (isValidUnicodeScalar(code)) {
               return { char: String.fromCodePoint(code), next: close + 1 }
             }
+          }
+        }
+      } else {
+        const hex4 = text.slice(pos + 1, pos + 5)
+        if (/^[0-9a-fA-F]{4}$/.test(hex4)) {
+          const code = Number.parseInt(hex4, 16)
+          if (isValidUnicodeScalar(code)) {
+            return { char: String.fromCodePoint(code), next: pos + 5 }
           }
         }
       }
@@ -80,6 +93,23 @@ function decodeEscape(text: string, pos: number): { char: string; next: number }
     default:
       return { char: ch, next: pos + 1 }
   }
+}
+
+function tryMatchCharLiteral(text: string, start: number): number | null {
+  if (text[start] !== "'" || start + 2 >= text.length) {
+    return null
+  }
+  if (text[start + 1] === '\\') {
+    const decoded = decodeEscape(text, start + 2)
+    if (text[decoded.next] === "'") {
+      return decoded.next + 1
+    }
+    return null
+  }
+  if (text[start + 1] !== '\n' && text[start + 1] !== "'" && text[start + 2] === "'") {
+    return start + 3
+  }
+  return null
 }
 
 function tryMatchRawString(text: string, start: number): { value: string; next: number } | null {
@@ -119,6 +149,15 @@ function tokenizeBlood(text: string): Token[] {
       const nl = text.indexOf('\n', i + 2)
       i = nl === -1 ? len : nl + 1
       continue
+    }
+
+    if (ch === "'") {
+      const charEnd = tryMatchCharLiteral(text, i)
+      if (charEnd !== null) {
+        tokens.push({ kind: 'char', text: text.slice(i, charEnd) })
+        i = charEnd
+        continue
+      }
     }
 
     if (ch === 'r') {
@@ -240,9 +279,23 @@ function readStringListAt(tokens: Token[], openBracketIdx: number): string[] | u
     return undefined
   }
   const values: string[] = []
+  let braceDepth = 0
+  let bracketDepth = 0
   for (let i = openBracketIdx + 1; i < closeIdx; i += 1) {
     const tok = tokens[i]
-    if (tok.kind === 'string') {
+    if (tok.kind === 'punct') {
+      if (tok.text === '{') {
+        braceDepth += 1
+      } else if (tok.text === '}') {
+        braceDepth = Math.max(0, braceDepth - 1)
+      } else if (tok.text === '[') {
+        bracketDepth += 1
+      } else if (tok.text === ']') {
+        bracketDepth = Math.max(0, bracketDepth - 1)
+      }
+      continue
+    }
+    if (braceDepth === 0 && bracketDepth === 0 && tok.kind === 'string') {
       values.push(tok.value)
     }
   }
@@ -270,6 +323,19 @@ function maskCommentsAndStrings(text: string): string {
       i = nl === -1 ? len : nl
       plainStart = i
       continue
+    }
+
+    if (ch === "'") {
+      const charEnd = tryMatchCharLiteral(text, i)
+      if (charEnd !== null) {
+        if (i > plainStart) {
+          chunks.push(text.slice(plainStart, i))
+        }
+        chunks.push("''")
+        i = charEnd
+        plainStart = i
+        continue
+      }
     }
 
     if (ch === 'r') {
@@ -339,18 +405,190 @@ function extractBraceBlockFromMasked(text: string, openBraceIndex: number): stri
   return undefined
 }
 
-function extractAllBlocksFromMasked(text: string, headerPattern: RegExp): string[] {
-  const flags = headerPattern.flags.includes('g') ? headerPattern.flags : `${headerPattern.flags}g`
-  const re = new RegExp(headerPattern.source, flags)
-  const blocks: string[] = []
+function extractStructBodiesFromMasked(text: string, structName: string): string[] {
+  const re = new RegExp(`\\bpub\\s+struct\\s+${structName}\\b`, 'g')
+  const bodies: string[] = []
   for (const match of text.matchAll(re)) {
-    const openIdx = match.index + match[0].length - 1
-    const block = extractBraceBlockFromMasked(text, openIdx)
-    if (block !== undefined) {
-      blocks.push(block)
+    let i = match.index + match[0].length
+    while (i < text.length && /\s/.test(text[i])) {
+      i += 1
+    }
+    if (text[i] === '<') {
+      let angleDepth = 0
+      while (i < text.length) {
+        if (text[i] === '<') {
+          angleDepth += 1
+        } else if (text[i] === '>') {
+          angleDepth -= 1
+          if (angleDepth === 0) {
+            i += 1
+            break
+          }
+        }
+        i += 1
+      }
+      while (i < text.length && /\s/.test(text[i])) {
+        i += 1
+      }
+    }
+    if (text[i] === '{') {
+      const body = extractBraceBlockFromMasked(text, i)
+      if (body !== undefined) {
+        bodies.push(body)
+      }
     }
   }
-  return blocks
+  return bodies
+}
+
+function stripNestedBraces(text: string): string {
+  let out = ''
+  let depth = 0
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]
+    if (ch === '{') {
+      depth += 1
+    } else if (ch === '}') {
+      depth = Math.max(0, depth - 1)
+    } else if (depth === 0) {
+      out += ch
+    }
+  }
+  return out
+}
+
+interface TomlTable {
+  header: string
+  isArray: boolean
+  fields: Record<string, string>
+}
+
+function readTomlString(text: string, start: number): { value: string; next: number } | null {
+  if (text.startsWith('"""', start)) {
+    let i = start + 3
+    if (text[i] === '\r' && text[i + 1] === '\n') {
+      i += 2
+    } else if (text[i] === '\n') {
+      i += 1
+    }
+    let value = ''
+    while (i < text.length) {
+      if (text.startsWith('"""', i)) {
+        return { value, next: i + 3 }
+      }
+      if (text[i] === '\\') {
+        const decoded = decodeEscape(text, i + 1)
+        value += decoded.char
+        i = decoded.next
+      } else {
+        value += text[i]
+        i += 1
+      }
+    }
+    return { value, next: text.length }
+  }
+  if (text.startsWith("'''", start)) {
+    let i = start + 3
+    if (text[i] === '\r' && text[i + 1] === '\n') {
+      i += 2
+    } else if (text[i] === '\n') {
+      i += 1
+    }
+    const endIdx = text.indexOf("'''", i)
+    if (endIdx === -1) {
+      return { value: text.slice(i), next: text.length }
+    }
+    return { value: text.slice(i, endIdx), next: endIdx + 3 }
+  }
+  if (text[start] === '"') {
+    let i = start + 1
+    let value = ''
+    while (i < text.length && text[i] !== '\n') {
+      if (text[i] === '\\') {
+        const decoded = decodeEscape(text, i + 1)
+        value += decoded.char
+        i = decoded.next
+      } else if (text[i] === '"') {
+        return { value, next: i + 1 }
+      } else {
+        value += text[i]
+        i += 1
+      }
+    }
+    return { value, next: i }
+  }
+  if (text[start] === "'") {
+    const endIdx = text.indexOf("'", start + 1)
+    if (endIdx === -1) {
+      return { value: text.slice(start + 1), next: text.length }
+    }
+    return { value: text.slice(start + 1, endIdx), next: endIdx + 1 }
+  }
+  return null
+}
+
+function parseTomlTables(text: string): TomlTable[] {
+  const tables: TomlTable[] = []
+  let current: TomlTable = { header: '', isArray: false, fields: {} }
+  let i = 0
+  const len = text.length
+
+  while (i < len) {
+    while (
+      i < len &&
+      (text[i] === ' ' || text[i] === '\t' || text[i] === '\r' || text[i] === '\n')
+    ) {
+      i += 1
+    }
+    if (i >= len) {
+      break
+    }
+    if (text[i] === '#') {
+      const nl = text.indexOf('\n', i + 1)
+      i = nl === -1 ? len : nl + 1
+      continue
+    }
+    if (text[i] === '[') {
+      const isArray = text[i + 1] === '['
+      const closeToken = isArray ? ']]' : ']'
+      const headerStart = i + (isArray ? 2 : 1)
+      const closeIdx = text.indexOf(closeToken, headerStart)
+      if (closeIdx === -1) {
+        break
+      }
+      current = {
+        header: text.slice(headerStart, closeIdx).trim(),
+        isArray,
+        fields: {},
+      }
+      tables.push(current)
+      const nl = text.indexOf('\n', closeIdx + closeToken.length)
+      i = nl === -1 ? len : nl + 1
+      continue
+    }
+
+    const eqIdx = text.indexOf('=', i)
+    const nlIdx = text.indexOf('\n', i)
+    if (eqIdx === -1 || (nlIdx !== -1 && eqIdx > nlIdx)) {
+      i = nlIdx === -1 ? len : nlIdx + 1
+      continue
+    }
+    const key = text.slice(i, eqIdx).trim()
+    let valPos = eqIdx + 1
+    while (valPos < len && (text[valPos] === ' ' || text[valPos] === '\t')) {
+      valPos += 1
+    }
+    const strVal = readTomlString(text, valPos)
+    if (strVal !== null) {
+      current.fields[key] = strVal.value
+      const nl = text.indexOf('\n', strVal.next)
+      i = nl === -1 ? len : nl + 1
+    } else {
+      i = nlIdx === -1 ? len : nlIdx + 1
+    }
+  }
+
+  return tables
 }
 
 function readTextSafe(
@@ -394,7 +632,7 @@ function walk(
   errors: string[],
   rootScan: boolean,
   out: string[] = [],
-  visitedDirs: Set<string> = new Set(),
+  ancestors: ReadonlySet<string> = new Set(),
 ): string[] {
   if (!existsSync(dir)) {
     return out
@@ -408,10 +646,11 @@ function walk(
     errors.push(`${rel}: unreadable directory (${reason})`)
     return out
   }
-  if (visitedDirs.has(realDir)) {
+  if (ancestors.has(realDir)) {
     return out
   }
-  visitedDirs.add(realDir)
+  const nextAncestors = new Set(ancestors)
+  nextAncestors.add(realDir)
 
   let entries: Dirent[]
   try {
@@ -429,7 +668,7 @@ function walk(
       if (shouldSkipDir(relPath, entry.name, rootScan)) {
         continue
       }
-      walk(rootDir, fullPath, predicate, errors, rootScan, out, visitedDirs)
+      walk(rootDir, fullPath, predicate, errors, rootScan, out, nextAncestors)
     } else if (entry.isSymbolicLink()) {
       if (shouldSkipDir(relPath, entry.name, rootScan)) {
         continue
@@ -445,7 +684,7 @@ function walk(
         continue
       }
       if (targetStat.isDirectory()) {
-        walk(rootDir, fullPath, predicate, errors, rootScan, out, visitedDirs)
+        walk(rootDir, fullPath, predicate, errors, rootScan, out, nextAncestors)
       } else if (predicate(relPath)) {
         out.push(relPath)
       }
@@ -460,6 +699,10 @@ function isAllowedWasmEntryManifest(relPath: string): boolean {
   return (
     ALLOWED_ALLOW_UNDEFINED.has(relPath) || /^examples\/[^/]+\/wasm\/package\.blood$/.test(relPath)
   )
+}
+
+function hasAllowUndefinedFlag(flag: string): boolean {
+  return /(?:^|[,=\s])--allow-undefined(?:$|[,=\s])/.test(flag)
 }
 
 function checkRootPackage(rootDir: string, errors: string[]): void {
@@ -521,10 +764,9 @@ function checkToolchainAlignment(rootDir: string, errors: string[]): void {
 
   let skillCommit: string | undefined
   if (miseLockText !== undefined) {
-    const toolBlock = miseLockText.match(
-      /\[\[tools\."github:anomalyco\/blood"\]\]([\s\S]*?)(?:\n\[|$)/,
-    )?.[1]
-    const miseVersion = toolBlock?.match(/^\s*version\s*=\s*"([^"]+)"/m)?.[1]
+    const tables = parseTomlTables(miseLockText)
+    const toolTable = tables.find((t) => t.isArray && t.header === 'tools."github:anomalyco/blood"')
+    const miseVersion = toolTable?.fields.version
     if (miseVersion === undefined) {
       errors.push('mise.lock: missing github:anomalyco/blood tool version')
     } else if (wsVersion !== undefined && miseVersion !== wsVersion) {
@@ -533,13 +775,11 @@ function checkToolchainAlignment(rootDir: string, errors: string[]): void {
       )
     }
 
-    const skillBlocks = [
-      ...miseLockText.matchAll(/\[\[skills\.blood\]\]([\s\S]*?)(?=\n\[|$)/g),
-    ].map((m) => m[1])
-    const bloodSkillBlock = skillBlocks.find((block) =>
-      /^\s*source\s*=\s*"github:anomalyco\/blood"/m.test(block),
+    const bloodSkillTable = tables.find(
+      (t) =>
+        t.isArray && t.header === 'skills.blood' && t.fields.source === 'github:anomalyco/blood',
     )
-    skillCommit = bloodSkillBlock?.match(/^\s*commit\s*=\s*"([^"]+)"/m)?.[1]
+    skillCommit = bloodSkillTable?.fields.commit
     if (skillCommit === undefined) {
       errors.push(
         'mise.lock: missing skills.blood entry for source "github:anomalyco/blood" with commit',
@@ -711,7 +951,7 @@ function checkAllowUndefinedScope(rootDir: string, errors: string[]): void {
         open.text === '['
       ) {
         const list = readStringListAt(tokens, i + 2)
-        if (list !== undefined && list.includes('--allow-undefined')) {
+        if (list !== undefined && list.some(hasAllowUndefinedFlag)) {
           hasAllowUndefined = true
           break
         }
@@ -772,6 +1012,15 @@ function hasClosedRangeRefinement(
   return pattern.test(source)
 }
 
+function hasSecureMapHeadersBody(body: string): boolean {
+  const topLevel = stripNestedBraces(body)
+  const hasSecureMapField =
+    /(?:^|[,\n;])\s*(?:priv\s+|pub\s+)?[A-Za-z_][A-Za-z0-9_]*\s*:\s*std\.SecureMap</.test(topLevel)
+  const hasUnseededMapField =
+    /(?:^|[,\n;])\s*(?:priv\s+|pub\s+)?[A-Za-z_][A-Za-z0-9_]*\s*:\s*(?:std\.)?Map</.test(topLevel)
+  return hasSecureMapField && !hasUnseededMapField
+}
+
 function checkCoreWorkersSources(rootDir: string, errors: string[]): void {
   const { dirExists, entries } = readPackageSources(rootDir, 'pkg/workers/src', errors)
   if (!dirExists) {
@@ -779,7 +1028,7 @@ function checkCoreWorkersSources(rootDir: string, errors: string[]): void {
   }
 
   for (const { rel, masked } of entries) {
-    if (/^\s*(?:pub\s+)?fn\s+main\s*\(/m.test(masked)) {
+    if (/\b(?:pub\s+)?fn\s+main\s*\(/.test(masked)) {
       errors.push(
         `${rel}: do not define main() in pkg/workers; it leaks capability requirements to consumers`,
       )
@@ -790,7 +1039,7 @@ function checkCoreWorkersSources(rootDir: string, errors: string[]): void {
   const normalizedInts = normalizeIntLiteral(allSource)
 
   for (const name of CORE_LINEAR_STRUCTS) {
-    const pattern = new RegExp(`^\\s*pub\\s+linear\\s+struct\\s+${name}\\b`, 'm')
+    const pattern = new RegExp(`\\bpub\\s+linear\\s+struct\\s+${name}\\b`)
     if (!pattern.test(allSource)) {
       errors.push(`pkg/workers/src: linear struct \`pub linear struct ${name}\` must be preserved`)
     }
@@ -825,17 +1074,14 @@ function checkCoreWorkersSources(rootDir: string, errors: string[]): void {
   }
 
   for (const name of VALIDATED_KEYS) {
-    const pattern = new RegExp(`^\\s*pub\\s+struct\\s+${name}\\b`, 'm')
+    const pattern = new RegExp(`\\bpub\\s+struct\\s+${name}\\b`)
     if (!pattern.test(allSource)) {
       errors.push(`pkg/workers/src: validated key \`pub struct ${name}\` must be preserved`)
     }
   }
 
-  const headersBlocks = extractAllBlocksFromMasked(
-    allSource,
-    /^\s*pub\s+struct\s+Headers(?:\s*<[^>{}]*>)?\s*\{/m,
-  )
-  if (!headersBlocks.some((body) => /std\.SecureMap</.test(body))) {
+  const headersBlocks = extractStructBodiesFromMasked(allSource, 'Headers')
+  if (!headersBlocks.some(hasSecureMapHeadersBody)) {
     errors.push('pkg/workers/src: pub struct Headers must store entries in std.SecureMap')
   }
 }
@@ -847,7 +1093,7 @@ function checkHttpPackageSources(rootDir: string, errors: string[]): void {
   }
   const allSource = entries.map((e) => e.masked).join('\n')
   for (const name of HTTP_LINEAR_STRUCTS) {
-    const pattern = new RegExp(`^\\s*pub\\s+linear\\s+struct\\s+${name}\\b`, 'm')
+    const pattern = new RegExp(`\\bpub\\s+linear\\s+struct\\s+${name}\\b`)
     if (!pattern.test(allSource)) {
       errors.push(`pkg/http/src: linear struct \`pub linear struct ${name}\` must be preserved`)
     }

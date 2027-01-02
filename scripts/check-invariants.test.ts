@@ -94,26 +94,34 @@ describe('checkInvariants', () => {
     expect(checkInvariants(defaultRepoRoot)).toEqual([])
   })
 
-  it('passes on valid variations (multiline/reversed bounds, generic Headers, URL without .git)', () => {
+  it('passes on valid variations (same-line structs, char literals, nested-generic Headers, TOML literal strings, URL without .git)', () => {
     const root = makeFixture({
+      'mise.lock': [
+        '[[skills.blood]]',
+        "source = 'github:anomalyco/blood'",
+        'notes = """',
+        'commit = "fake-inside-multiline"',
+        '"""',
+        "commit = 'abc123'",
+        '',
+        '[[tools."github:anomalyco/blood"]]',
+        "version = '0.0.29'",
+        '',
+      ].join('\n'),
       'package.lock':
         'Lock { deps: [LockedDep { url: "https://github.com/anomalyco/blood" commit: "abc123" }] }\n',
       'pkg/workers/src/core.blood': [
         'pub const QUEUE_MAX_DELAY_SEC: u64 = 86_400u64',
-        'pub linear struct ResponseToken {}',
-        'pub linear struct ResponseWriter {}',
-        'pub linear struct QueueMessage<T> {}',
-        'pub linear struct R2Multipart {}',
-        'pub linear struct IncomingEmail {}',
-        'pub linear struct WebSocketClient {}',
-        'pub linear struct WorkflowSubscription {}',
-        'pub linear struct RpcReply {}',
+        "pub fn is_quote(b: char) -> bool { b == '\"' || b == '\\'' }",
+        'pub linear struct ResponseToken {} pub linear struct ResponseWriter {}',
+        'pub linear struct QueueMessage<T> {} pub linear struct R2Multipart {}',
+        'pub linear struct IncomingEmail {} pub linear struct WebSocketClient {}',
+        'pub linear struct WorkflowSubscription {} pub linear struct RpcReply {}',
         'pub type StatusCode = u16\n    where self <= 599u16 && self >= 100u16',
         'pub type KvTtl = u64\n    where 9007199254740991u64 >= self && 60u64 <= self',
         'pub type QueueDelay = u64 where QUEUE_MAX_DELAY_SEC >= self',
-        'pub struct KvKey {}',
-        'pub struct R2Key {}',
-        'pub struct Headers<V> {',
+        'pub struct KvKey {} pub struct R2Key {}',
+        'pub struct Headers<Vec<V>> {',
         '    priv items: std.SecureMap<str, Vec<V>>',
         '}',
         '',
@@ -137,20 +145,33 @@ describe('checkInvariants', () => {
     const unreadableDir = makeFixture({ 'pkg/http/src/adapter.blood': null })
     mkdirSync(join(unreadableDir, 'pkg/http'), { recursive: true })
     writeFileSync(join(unreadableDir, 'pkg/http/src'), 'not a directory\n', 'utf8')
-    expect(checkInvariants(unreadableDir)).toEqual(
-      expect.arrayContaining([expect.stringContaining('pkg/http/src: unreadable directory')]),
-    )
+    expect(checkInvariants(unreadableDir)).toEqual([
+      expect.stringContaining('pkg/http/src: unreadable directory'),
+      expect.stringContaining('SseWriter'),
+    ])
   })
 
-  it('follows symlinked directories without looping on cycles', () => {
+  it('follows symlinked directories without looping and scans distinct aliases to one target', () => {
     const root = makeFixture({ 'pkg/http/src/adapter.blood': null })
     const externalDir = join(root, 'external-http')
     mkdirSync(externalDir, { recursive: true })
     writeFileSync(join(externalDir, 'sse.blood'), 'pub linear struct SseWriter {}\n', 'utf8')
     mkdirSync(join(root, 'pkg/http/src'), { recursive: true })
-    symlinkSync(externalDir, join(root, 'pkg/http/src/linked'))
-    symlinkSync(join(root, 'pkg/http/src'), join(externalDir, 'loop'))
+    symlinkSync(externalDir, join(root, 'pkg/http/src/linked'), 'junction')
+    symlinkSync(join(root, 'pkg/http/src'), join(externalDir, 'loop'), 'junction')
     expect(checkInvariants(root)).toEqual([])
+
+    const sharedWasm = mkdtempSync(join(tmpdir(), 'wb-shared-wasm-'))
+    tempDirs.push(sharedWasm)
+    writeFileSync(
+      join(sharedWasm, 'package.blood'),
+      'Package { ffi: Ffi { common: Link { ld_flags: ["--allow-undefined"] } } }\n',
+      'utf8',
+    )
+    mkdirSync(join(root, 'examples/demo'), { recursive: true })
+    symlinkSync(sharedWasm, join(root, 'examples/demo/wasm'), 'junction')
+    symlinkSync(sharedWasm, join(root, 'pkg/bad-alias'), 'junction')
+    expect(checkInvariants(root)).toEqual([expect.stringContaining('pkg/bad-alias/package.blood')])
   })
 
   it('handles single-line/multiline top-level caps and deps and blocks string spoofing', () => {
@@ -184,11 +205,12 @@ describe('checkInvariants', () => {
     expect(checkInvariants(spoofedCaps)).toEqual([expect.stringContaining('top-level caps: []')])
   })
 
-  it('requires top-level symbols inside top-level Ffi and decodes escapes/raw strings', () => {
+  it('requires top-level direct string elements in Ffi.symbols and rejects nested struct strings', () => {
     const ok = makeFixture({
       'pkg/workers/package.blood': [
         'Package {',
         '    name: "workers"',
+        "    quote: '\"'",
         '    caps: []',
         '    ffi: Ffi {',
         '        common: Link { ld_flags: [] }',
@@ -200,7 +222,7 @@ describe('checkInvariants', () => {
     })
     expect(checkInvariants(ok)).toEqual([])
 
-    const nestedSymbols = makeFixture({
+    const nestedInField = makeFixture({
       'pkg/workers/package.blood': [
         'Package {',
         '    name: "workers"',
@@ -212,21 +234,44 @@ describe('checkInvariants', () => {
         '',
       ].join('\n'),
     })
-    expect(checkInvariants(nestedSymbols)).toEqual([expect.stringContaining('ffi: Ffi { symbols:')])
+    expect(checkInvariants(nestedInField)).toEqual([expect.stringContaining('ffi: Ffi { symbols:')])
+
+    const nestedInList = makeFixture({
+      'pkg/workers/package.blood': [
+        'Package {',
+        '    name: "workers"',
+        '    caps: []',
+        '    ffi: Ffi {',
+        '        symbols: [Link { name: "wb_*" }]',
+        '    }',
+        '}',
+        '',
+      ].join('\n'),
+    })
+    expect(checkInvariants(nestedInList)).toEqual([expect.stringContaining('ffi: Ffi { symbols:')])
   })
 
-  it('handles raw strings, escapes, and quoted brackets in --allow-undefined checks', () => {
-    const bad = makeFixture({
+  it('catches --allow-undefined across escapes, raw strings, and -Wl, forms while ignoring nested values', () => {
+    const escapedUnicode = makeFixture({
       'pkg/d1/package.blood':
-        'Package {\n    ffi: Ffi { common: Link { ld_flags: [r#"-Wl,foo"]"#, "--allow-\\u{75}ndefined"] } }\n}\n',
+        'Package {\n    ffi: Ffi { common: Link { ld_flags: [r#"-Wl,foo"]"#, "--allow\\u002dundefined"] } }\n}\n',
     })
-    expect(checkInvariants(bad)).toEqual([expect.stringContaining('pkg/d1/package.blood')])
+    expect(checkInvariants(escapedUnicode)).toEqual([
+      expect.stringContaining('pkg/d1/package.blood'),
+    ])
+
+    const wlFlag = makeFixture({
+      'pkg/d1/package.blood':
+        'Package {\n    ffi: Ffi { common: Link { ld_flags: ["-Wl,--gc-sections,--allow-undefined"] } }\n}\n',
+    })
+    expect(checkInvariants(wlFlag)).toEqual([expect.stringContaining('pkg/d1/package.blood')])
 
     const ok = makeFixture({
       'pkg/d1/package.blood': [
         '/// never add --allow-undefined here',
         'Package {',
         '    name: r#"d1 // ld_flags: ["--allow-undefined"]"#',
+        '    ffi: Ffi { common: Link { ld_flags: [Extra { arg: "--allow-undefined" }] } }',
         '}',
         '',
       ].join('\n'),
@@ -236,12 +281,19 @@ describe('checkInvariants', () => {
     expect(checkInvariants(ok)).toEqual([])
   })
 
-  it('masks string and raw-string contents during declaration and main() checks', () => {
+  it('masks strings/raw strings and catches non-line-start fn main()', () => {
     const falseMain = makeFixture({
       'pkg/workers/src/bridge.blood':
         'pub fn bridge_js() -> str {\n    r#"\npub fn main() {}\n"#\n}\n',
     })
     expect(checkInvariants(falseMain)).toEqual([])
+
+    const inlineMain = makeFixture({
+      'pkg/workers/src/extra.blood': 'pub fn helper() { fn main() {} }\n',
+    })
+    expect(checkInvariants(inlineMain)).toEqual([
+      expect.stringContaining('do not define main() in pkg/workers'),
+    ])
 
     const spoofedLinear = makeFixture({
       'pkg/workers/src/core.blood': [
@@ -275,7 +327,7 @@ describe('checkInvariants', () => {
     expect(checkInvariants(testOnly)).toEqual([expect.stringContaining('SseWriter')])
   })
 
-  it('rejects widened QUEUE_MAX_DELAY_SEC, removed linear structs, weakened bounds, and non-SecureMap Headers', () => {
+  it('rejects widened QUEUE_MAX_DELAY_SEC, removed linear structs, weakened bounds, and unseeded Map in Headers', () => {
     const root = makeFixture({
       'pkg/workers/src/core.blood': [
         'pub const QUEUE_MAX_DELAY_SEC: u64 = 999999u64',
@@ -291,7 +343,7 @@ describe('checkInvariants', () => {
         'pub type QueueDelay = u64 where self <= QUEUE_MAX_DELAY_SEC',
         'pub struct KvKey {}',
         'pub struct R2Key {}',
-        'pub struct Headers { priv items: Map<str, Vec<str>> }',
+        'pub struct Headers { priv items: Map<str, Vec<str>>, priv cache: std.SecureMap<str, Vec<str>> }',
         '',
       ].join('\n'),
       'pkg/http/src/adapter.blood': 'pub struct SseWriter {}\n',
@@ -307,7 +359,7 @@ describe('checkInvariants', () => {
     )
   })
 
-  it('fails closed on missing lockfiles, missing commits, and later-entry commit drift without hiding errors', () => {
+  it('fails closed on missing lockfiles, missing commits on matching/later entries, and commit drift', () => {
     const missingFiles = makeFixture({ 'mise.lock': null, 'package.lock': null })
     expect(checkInvariants(missingFiles)).toEqual(
       expect.arrayContaining([
@@ -319,9 +371,16 @@ describe('checkInvariants', () => {
     const missingFieldsAllReported = makeFixture({
       'workspace.blood': 'Workspace {}\n',
       'mise.lock':
-        '[[tools."github:anomalyco/blood"]]\n\n[[skills.blood]]\nsource = "other/repo"\ncommit = "zzz"\n',
-      'package.lock':
-        'Lock { deps: [LockedDep { url: "https://github.com/anomalyco/blood.git" }] }\n',
+        '[[tools."github:anomalyco/blood"]]\n\n[[skills.blood]]\nsource = "github:anomalyco/blood"\n',
+      'package.lock': [
+        'Lock {',
+        '  deps: [',
+        '    LockedDep { url: "https://github.com/anomalyco/blood.git" commit: "abc123" }',
+        '    LockedDep { url: "https://github.com/anomalyco/blood.git" }',
+        '  ]',
+        '}',
+        '',
+      ].join('\n'),
     })
     expect(checkInvariants(missingFieldsAllReported)).toEqual(
       expect.arrayContaining([
