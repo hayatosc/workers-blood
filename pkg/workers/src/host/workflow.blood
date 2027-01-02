@@ -88,7 +88,6 @@ pub struct WorkflowStepRollbackConfig {
     pub timeout_ms: Option<WorkflowStepTimeout> = .None
 }
 
-@derive(Copy)
 pub struct WorkflowStepConfig {
     pub retries: Option<WorkflowRetries> = .None
     pub timeout_ms: Option<WorkflowStepTimeout> = .None
@@ -116,16 +115,15 @@ impl Eq for WorkflowStepConfig {
     }
 }
 
-fn WorkflowStepConfig.write_to(config: WorkflowStepConfig, mut writer: std.json.Writer) {
-    if config.retries is .Some(policy) {
+fn write_step_timing(mut writer: std.json.Writer, retries: Option<WorkflowRetries>, timeout_ms: Option<WorkflowStepTimeout>) {
+    if retries is .Some(policy) {
         writer.field_object("retries") { mut retries =>
             retries.field_u64("limit", policy.limit.to_u64())
             retries.field_u64("delay", policy.delay_ms)
             retries.field_opt("backoff", policy.backoff)
         }
     }
-    if config.timeout_ms is .Some(ms) { writer.field_u64("timeout", ms) }
-    if config.sensitive_output { writer.field_str("sensitive", "output") }
+    if timeout_ms is .Some(ms) { writer.field_u64("timeout", ms) }
 }
 
 @budget(max_heap_allocs: 1)
@@ -136,10 +134,14 @@ fn workflow_run_args(name: str, config: WorkflowStepConfig = WorkflowStepConfig 
     let writer = std.json.Writer.with_capacity(10u64 + std.json.str_encoded_len(name) + spare)
     writer.begin_object()
     writer.field_str("name", name)
-    if configured { writer.field_object("config") { mut fields => config.write_to(mut fields) } }
+    if configured {
+        writer.field_object("config") { mut fields =>
+            write_step_timing(mut fields, config.retries, config.timeout_ms)
+            if config.sensitive_output { fields.field_str("sensitive", "output") }
+        }
+    }
     if config.rollback is .Some(policy) {
-        let rollback = WorkflowStepConfig { retries: policy.retries, timeout_ms: policy.timeout_ms }
-        writer.field_object("rollback") { mut fields => rollback.write_to(mut fields) }
+        writer.field_object("rollback") { mut fields => write_step_timing(mut fields, policy.retries, policy.timeout_ms) }
     }
     writer.end_object()
     writer.finish()
@@ -227,11 +229,11 @@ pub struct WorkflowReplayStep {
 }
 
 pub fn WorkflowReplayStep.success<I: std.Json, O: std.Json>(name: str, input: I, output: O, config: WorkflowStepConfig = WorkflowStepConfig {}) -> WorkflowReplayStep {
-    WorkflowReplayStep { config, name: name.clone(), input: encode_host_json(input), outcome: .Ok(encode_host_json(output)) }
+    WorkflowReplayStep { config: config.clone(), name: name.clone(), input: encode_host_json(input), outcome: .Ok(encode_host_json(output)) }
 }
 
 pub fn WorkflowReplayStep.failure<I: std.Json>(name: str, input: I, error: CallError, config: WorkflowStepConfig = WorkflowStepConfig {}) -> WorkflowReplayStep {
-    WorkflowReplayStep { config, name: name.clone(), input: encode_host_json(input), outcome: .Err(error) }
+    WorkflowReplayStep { config: config.clone(), name: name.clone(), input: encode_host_json(input), outcome: .Err(error) }
 }
 
 pub fn WorkflowReplayStep.signal<T: std.Json>(name: str, event: WorkflowSignal<T>, timeout_ms: Option<WorkflowEventTimeout> = .None) -> WorkflowReplayStep {
@@ -425,7 +427,7 @@ pub struct WorkflowRollbackContext<I, O> {
     pub output: Option<O>
 }
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 struct WorkflowRollbackValue<O> {
     value: O
 }
