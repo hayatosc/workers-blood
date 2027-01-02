@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import * as worker from '../js/worker.ts'
 
 const scriptDir = dirname(fileURLToPath(import.meta.url))
 export const repoRoot = resolve(scriptDir, '..')
@@ -22,10 +23,9 @@ export function bundleBridgeJs(): string {
       'build',
       'js/worker.ts',
       '--target=browser',
-      '--format=esm',
+      '--format=cjs',
       '--external=cloudflare:sockets',
-      '--minify-syntax',
-      '--minify-whitespace',
+      '--minify',
       '--line-limit=120',
     ],
     {
@@ -33,8 +33,18 @@ export function bundleBridgeJs(): string {
       encoding: 'utf8',
     },
   )
-  const normalized = raw.replaceAll('\r\n', '\n')
-  return normalized.endsWith('\n') ? normalized : `${normalized}\n`
+  const factories = Object.keys(worker).toSorted()
+  const body = raw.replaceAll('\r\n', '\n')
+  const exports = factories.map(
+    (name) => `function ${name}(wasmModule){return __wb.${name}(wasmModule)}`,
+  )
+  return `const __wb = (module => {
+${body}
+return module.exports
+})({})
+${exports.join('\n')}
+export{${factories.join(',')}};
+`
 }
 
 export function renderBridgeBlood(jsSource: string): string {
