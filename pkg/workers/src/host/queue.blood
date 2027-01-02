@@ -12,6 +12,24 @@ pub layer QueueHost: workers.Queue, workers.QueueBatch needs { Host } {
     }
 }
 
+@budget(max_heap_allocs: 0)
+fn publish_queue_results(results: [workers.QueueDisposition]) needs { Host } {
+    if results.len > workers.QUEUE_BATCH_MAX_MESSAGES {
+        fail_event("too many queue dispositions")
+        return
+    }
+    let out: [u8; 909] = [0u8; 909]
+    let size = workers.write_queue_results(mut out, results)
+    Host.write_queue_result(out[0..size])
+}
+
+@budget(max_heap_allocs: 0)
+fn single_queue_result(disp: workers.QueueDisposition) -> [u8; 18] {
+    let out: [u8; 18] = [0u8; 18]
+    let _ = workers.write_queue_results(mut out, [disp])
+    out
+}
+
 /// Decodes a `WKQ1` queue batch, hands each message as a linear `QueueMessage<Vec<u8>>`
 /// to `handler` (so the compiler enforces explicit `ack` or `retry`), and writes all
 /// dispositions back to the JSPI host in message order.
@@ -24,7 +42,7 @@ pub fn dispatch_queue(
         return
     } }
     let results = batch.consume(handler)
-    Host.write_queue_result(workers.encode_queue_results(results.view_of()))
+    publish_queue_results(results.view_of())
 }
 
 /// Use after inspecting the batch metadata to choose between whole-batch and
@@ -38,7 +56,7 @@ pub fn dispatch_queue_batch(
         let msg = workers.QueueMessage.with_meta<Vec<u8>>(raw.id, raw.timestamp_ms, raw.attempts, raw.body.clone())
         results.push(handler(batch.queue, move msg))
     }
-    Host.write_queue_result(workers.encode_queue_results(results.view_of()))
+    publish_queue_results(results.view_of())
 }
 
 /// Unsettled deliveries follow the outcome of the handler and all its waitUntil tasks.
@@ -47,14 +65,14 @@ pub fn dispatch_queue_optional(
     handler: (str, move workers.QueueMessage<Vec<u8>>) -> Option<workers.QueueDisposition> from { handler }
 ) needs { Host } {
     if batch.messages.is_empty() {
-        Host.write_queue_result(workers.encode_queue_results([]))
+        publish_queue_results([])
         return
     }
     for raw in batch.messages {
         let msg = workers.QueueMessage.with_meta<Vec<u8>>(raw.id, raw.timestamp_ms, raw.attempts, raw.body.clone())
         let args = string_arg("id", raw.id)
         let result = match handler(batch.queue, move msg) {
-            .Some(disp) => try call_empty("queue.dispose", args, workers.encode_queue_results([disp]).view_of()),
+            .Some(disp) => try call_empty("queue.dispose", args, single_queue_result(disp)),
             .None => try call_empty("queue.implicit", args),
         }
         if result.is_err() { fail_event("could not apply queue disposition") }

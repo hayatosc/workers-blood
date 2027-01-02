@@ -302,3 +302,32 @@ test "QueueSendRequest.delayed validates before framing, preserving overrides an
             && (try std.json.decode<str>(encoded)) == .Ok(text)
     }
 }
+
+test "single queue replies match the WKQ1 frame for every disposition" (seed: u64) {
+    verify.property(seed: seed ^ 995u64, trials: 128) { mut t =>
+        let .Some(delay) = workers.QueueDelay.check(t.uint_span(0u64, workers.QUEUE_MAX_DELAY_SEC)) else { return false }
+        let result: workers.QueueDisposition = match t.pick(5) {
+            0 => .Acked,
+            1 => .RetriedWithDefaultDelay,
+            2 => .Retried { delay_sec: 0u64 },
+            3 => .Retried { delay_sec: 86400u64 },
+            _ => .Retried { delay_sec: delay },
+        }
+        let wire = single_queue_result(result)
+        let .Ok(decoded) = (try workers.decode_queue_results(wire)) else { return false }
+        decoded.len() == 1u64 && decoded[0] == result
+    }
+}
+
+test "WKQ1 fills the maximum queue reply without touching the unused suffix" {
+    let replies: [workers.QueueDisposition; 100] = [.RetriedWithDefaultDelay; 100]
+    assert replies.len() == workers.QUEUE_BATCH_MAX_MESSAGES
+    for count in 0u64..(replies.len() + 1u64) {
+        let wire: [u8; 909] = [255u8; 909]
+        let n = workers.write_queue_results(mut wire, replies[0..count])
+        let decoded = workers.decode_queue_results(wire[0..n])?
+        assert decoded.len() == count
+        assert std.slice.all(decoded.view_of(), { d => d == .RetriedWithDefaultDelay })
+        assert std.slice.all(wire[n..], { byte => byte == 255u8 })
+    }
+}
