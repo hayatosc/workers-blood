@@ -13,6 +13,16 @@ const ALLOWED_ALLOW_UNDEFINED = new Set([
   'tests/workerd/http/wasm/package.blood',
 ])
 
+const ALLOWED_ANCESTOR_DIRS = new Set([
+  '',
+  'examples',
+  '_templates',
+  '_templates/cloudflare',
+  'tests',
+  'tests/workerd',
+  'tests/workerd/http',
+])
+
 const CORE_LINEAR_STRUCTS = [
   'ResponseToken',
   'ResponseWriter',
@@ -89,6 +99,16 @@ function decodeEscape(text: string, pos: number): { char: string; next: number }
         }
       }
       return { char: 'u', next: pos + 1 }
+    }
+    case 'U': {
+      const hex8 = text.slice(pos + 1, pos + 9)
+      if (/^[0-9a-fA-F]{8}$/.test(hex8)) {
+        const code = Number.parseInt(hex8, 16)
+        if (isValidUnicodeScalar(code)) {
+          return { char: String.fromCodePoint(code), next: pos + 9 }
+        }
+      }
+      return { char: 'U', next: pos + 1 }
     }
     default:
       return { char: ch, next: pos + 1 }
@@ -281,6 +301,7 @@ function readStringListAt(tokens: Token[], openBracketIdx: number): string[] | u
   const values: string[] = []
   let braceDepth = 0
   let bracketDepth = 0
+  let parenDepth = 0
   for (let i = openBracketIdx + 1; i < closeIdx; i += 1) {
     const tok = tokens[i]
     if (tok.kind === 'punct') {
@@ -292,10 +313,14 @@ function readStringListAt(tokens: Token[], openBracketIdx: number): string[] | u
         bracketDepth += 1
       } else if (tok.text === ']') {
         bracketDepth = Math.max(0, bracketDepth - 1)
+      } else if (tok.text === '(') {
+        parenDepth += 1
+      } else if (tok.text === ')') {
+        parenDepth = Math.max(0, parenDepth - 1)
       }
       continue
     }
-    if (braceDepth === 0 && bracketDepth === 0 && tok.kind === 'string') {
+    if (braceDepth === 0 && bracketDepth === 0 && parenDepth === 0 && tok.kind === 'string') {
       values.push(tok.value)
     }
   }
@@ -458,7 +483,7 @@ function stripNestedBraces(text: string): string {
 }
 
 interface TomlTable {
-  header: string
+  path: string[]
   isArray: boolean
   fields: Record<string, string>
 }
@@ -527,9 +552,71 @@ function readTomlString(text: string, start: number): { value: string; next: num
   return null
 }
 
+function parseTomlKeyPath(raw: string): string[] {
+  const parts: string[] = []
+  let i = 0
+  const len = raw.length
+  while (i < len) {
+    while (i < len && (raw[i] === ' ' || raw[i] === '\t' || raw[i] === '.')) {
+      i += 1
+    }
+    if (i >= len) {
+      break
+    }
+    if (raw[i] === '"' || raw[i] === "'") {
+      const str = readTomlString(raw, i)
+      if (str !== null) {
+        parts.push(str.value)
+        i = str.next
+        continue
+      }
+    }
+    const start = i
+    while (i < len && raw[i] !== '.' && raw[i] !== ' ' && raw[i] !== '\t') {
+      i += 1
+    }
+    if (i > start) {
+      parts.push(raw.slice(start, i))
+    }
+  }
+  return parts
+}
+
+function skipTomlBalancedValue(text: string, start: number): number {
+  const open = text[start]
+  const close = open === '[' ? ']' : '}'
+  let depth = 0
+  let i = start
+  while (i < text.length) {
+    const ch = text[i]
+    if (ch === '#') {
+      const nl = text.indexOf('\n', i + 1)
+      i = nl === -1 ? text.length : nl + 1
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      const str = readTomlString(text, i)
+      if (str !== null) {
+        i = str.next
+        continue
+      }
+    }
+    if (ch === open) {
+      depth += 1
+    } else if (ch === close) {
+      depth -= 1
+      if (depth === 0) {
+        return i + 1
+      }
+    }
+    i += 1
+  }
+  return text.length
+}
+
 function parseTomlTables(text: string): TomlTable[] {
   const tables: TomlTable[] = []
-  let current: TomlTable = { header: '', isArray: false, fields: {} }
+  let current: TomlTable = { path: [], isArray: false, fields: {} }
   let i = 0
   const len = text.length
 
@@ -552,12 +639,27 @@ function parseTomlTables(text: string): TomlTable[] {
       const isArray = text[i + 1] === '['
       const closeToken = isArray ? ']]' : ']'
       const headerStart = i + (isArray ? 2 : 1)
-      const closeIdx = text.indexOf(closeToken, headerStart)
+      let j = headerStart
+      let closeIdx = -1
+      while (j < len && text[j] !== '\n') {
+        if (text[j] === '"' || text[j] === "'") {
+          const str = readTomlString(text, j)
+          if (str !== null) {
+            j = str.next
+            continue
+          }
+        }
+        if (text.startsWith(closeToken, j)) {
+          closeIdx = j
+          break
+        }
+        j += 1
+      }
       if (closeIdx === -1) {
         break
       }
       current = {
-        header: text.slice(headerStart, closeIdx).trim(),
+        path: parseTomlKeyPath(text.slice(headerStart, closeIdx)),
         isArray,
         fields: {},
       }
@@ -567,21 +669,42 @@ function parseTomlTables(text: string): TomlTable[] {
       continue
     }
 
-    const eqIdx = text.indexOf('=', i)
+    let eqIdx = -1
+    let j = i
+    while (j < len && text[j] !== '\n') {
+      if (text[j] === '"' || text[j] === "'") {
+        const str = readTomlString(text, j)
+        if (str !== null) {
+          j = str.next
+          continue
+        }
+      }
+      if (text[j] === '=') {
+        eqIdx = j
+        break
+      }
+      j += 1
+    }
     const nlIdx = text.indexOf('\n', i)
-    if (eqIdx === -1 || (nlIdx !== -1 && eqIdx > nlIdx)) {
+    if (eqIdx === -1) {
       i = nlIdx === -1 ? len : nlIdx + 1
       continue
     }
-    const key = text.slice(i, eqIdx).trim()
+    const keyParts = parseTomlKeyPath(text.slice(i, eqIdx))
     let valPos = eqIdx + 1
     while (valPos < len && (text[valPos] === ' ' || text[valPos] === '\t')) {
       valPos += 1
     }
     const strVal = readTomlString(text, valPos)
     if (strVal !== null) {
-      current.fields[key] = strVal.value
+      if (keyParts.length === 1) {
+        current.fields[keyParts[0]] = strVal.value
+      }
       const nl = text.indexOf('\n', strVal.next)
+      i = nl === -1 ? len : nl + 1
+    } else if (text[valPos] === '[' || text[valPos] === '{') {
+      const endVal = skipTomlBalancedValue(text, valPos)
+      const nl = text.indexOf('\n', endVal)
       i = nl === -1 ? len : nl + 1
     } else {
       i = nlIdx === -1 ? len : nlIdx + 1
@@ -625,6 +748,20 @@ function shouldSkipDir(relPath: string, entryName: string, rootScan: boolean): b
   return /^examples\/[^/]+\/dist$/.test(relPath)
 }
 
+function dirVisitBucket(relPath: string, rootScan: boolean): string {
+  if (!rootScan) {
+    return 'src'
+  }
+  const manifestRel = relPath ? `${relPath}/package.blood` : 'package.blood'
+  if (isAllowedWasmEntryManifest(manifestRel)) {
+    return 'allowed'
+  }
+  if (ALLOWED_ANCESTOR_DIRS.has(relPath) || /^examples\/[^/]+$/.test(relPath)) {
+    return 'ancestor-of-allowed'
+  }
+  return 'disallowed'
+}
+
 function walk(
   rootDir: string,
   dir: string,
@@ -633,22 +770,26 @@ function walk(
   rootScan: boolean,
   out: string[] = [],
   ancestors: ReadonlySet<string> = new Set(),
+  visitedBuckets: Set<string> = new Set(),
 ): string[] {
   if (!existsSync(dir)) {
     return out
   }
+  const dirRel = relative(rootDir, dir).replaceAll('\\', '/')
   let realDir: string
   try {
     realDir = realpathSync(dir)
   } catch (err) {
-    const rel = relative(rootDir, dir).replaceAll('\\', '/') || '.'
+    const rel = dirRel || '.'
     const reason = err instanceof Error ? err.message : String(err)
     errors.push(`${rel}: unreadable directory (${reason})`)
     return out
   }
-  if (ancestors.has(realDir)) {
+  const bucketKey = `${realDir}\0${dirVisitBucket(dirRel, rootScan)}`
+  if (ancestors.has(realDir) || visitedBuckets.has(bucketKey)) {
     return out
   }
+  visitedBuckets.add(bucketKey)
   const nextAncestors = new Set(ancestors)
   nextAncestors.add(realDir)
 
@@ -656,7 +797,7 @@ function walk(
   try {
     entries = readdirSync(dir, { withFileTypes: true, encoding: 'utf8' })
   } catch (err) {
-    const rel = relative(rootDir, dir).replaceAll('\\', '/') || '.'
+    const rel = dirRel || '.'
     const reason = err instanceof Error ? err.message : String(err)
     errors.push(`${rel}: unreadable directory (${reason})`)
     return out
@@ -668,7 +809,7 @@ function walk(
       if (shouldSkipDir(relPath, entry.name, rootScan)) {
         continue
       }
-      walk(rootDir, fullPath, predicate, errors, rootScan, out, nextAncestors)
+      walk(rootDir, fullPath, predicate, errors, rootScan, out, nextAncestors, visitedBuckets)
     } else if (entry.isSymbolicLink()) {
       if (shouldSkipDir(relPath, entry.name, rootScan)) {
         continue
@@ -684,7 +825,7 @@ function walk(
         continue
       }
       if (targetStat.isDirectory()) {
-        walk(rootDir, fullPath, predicate, errors, rootScan, out, nextAncestors)
+        walk(rootDir, fullPath, predicate, errors, rootScan, out, nextAncestors, visitedBuckets)
       } else if (predicate(relPath)) {
         out.push(relPath)
       }
@@ -765,7 +906,13 @@ function checkToolchainAlignment(rootDir: string, errors: string[]): void {
   let skillCommit: string | undefined
   if (miseLockText !== undefined) {
     const tables = parseTomlTables(miseLockText)
-    const toolTable = tables.find((t) => t.isArray && t.header === 'tools."github:anomalyco/blood"')
+    const toolTable = tables.find(
+      (t) =>
+        t.isArray &&
+        t.path.length === 2 &&
+        t.path[0] === 'tools' &&
+        t.path[1] === 'github:anomalyco/blood',
+    )
     const miseVersion = toolTable?.fields.version
     if (miseVersion === undefined) {
       errors.push('mise.lock: missing github:anomalyco/blood tool version')
@@ -777,7 +924,11 @@ function checkToolchainAlignment(rootDir: string, errors: string[]): void {
 
     const bloodSkillTable = tables.find(
       (t) =>
-        t.isArray && t.header === 'skills.blood' && t.fields.source === 'github:anomalyco/blood',
+        t.isArray &&
+        t.path.length === 2 &&
+        t.path[0] === 'skills' &&
+        t.path[1] === 'blood' &&
+        t.fields.source === 'github:anomalyco/blood',
     )
     skillCommit = bloodSkillTable?.fields.commit
     if (skillCommit === undefined) {
@@ -994,7 +1145,69 @@ function readPackageSources(
 }
 
 function normalizeIntLiteral(text: string): string {
-  return text.replace(/(?<=\d)_(?=\d)/g, '')
+  return text.replace(/(?<=\d)_(?=[\dA-Za-z])/g, '')
+}
+
+function stripOuterParens(expr: string): string {
+  let s = expr.trim()
+  while (s.startsWith('(') && s.endsWith(')')) {
+    let depth = 0
+    let wrapsAll = true
+    for (let i = 0; i < s.length; i += 1) {
+      if (s[i] === '(') {
+        depth += 1
+      } else if (s[i] === ')') {
+        depth -= 1
+        if (depth === 0 && i < s.length - 1) {
+          wrapsAll = false
+          break
+        }
+      }
+    }
+    if (!wrapsAll) {
+      break
+    }
+    s = s.slice(1, -1).trim()
+  }
+  return s
+}
+
+function extractWhereClauses(source: string, typeName: string, baseType: string): string[] {
+  const headerRe = new RegExp(`\\bpub\\s+type\\s+${typeName}\\s*=\\s*${baseType}\\s+where\\b`, 'g')
+  const stopRe =
+    /[;}@]|\b(?:pub|priv|fn|struct|linear|type|const|enum|trait|impl|mod|use|test|service|layer|namespace)\b/
+  const clauses: string[] = []
+  for (const match of source.matchAll(headerRe)) {
+    const start = match.index + match[0].length
+    const rest = source.slice(start)
+    const stopMatch = stopRe.exec(rest)
+    const clause = (stopMatch !== null ? rest.slice(0, stopMatch.index) : rest).trim()
+    clauses.push(clause)
+  }
+  return clauses
+}
+
+function splitTopLevelConjuncts(clause: string): string[] | null {
+  const unwrapped = stripOuterParens(clause)
+  const parts: string[] = []
+  let depth = 0
+  let start = 0
+  for (let i = 0; i < unwrapped.length; i += 1) {
+    const ch = unwrapped[i]
+    if (ch === '(') {
+      depth += 1
+    } else if (ch === ')') {
+      depth = Math.max(0, depth - 1)
+    } else if (depth === 0 && ch === '|' && unwrapped[i + 1] === '|') {
+      return null
+    } else if (depth === 0 && ch === '&' && unwrapped[i + 1] === '&') {
+      parts.push(stripOuterParens(unwrapped.slice(start, i)))
+      i += 1
+      start = i + 1
+    }
+  }
+  parts.push(stripOuterParens(unwrapped.slice(start)))
+  return parts
 }
 
 function hasClosedRangeRefinement(
@@ -1004,12 +1217,31 @@ function hasClosedRangeRefinement(
   minLit: string,
   maxLit: string,
 ): boolean {
-  const lower = `(?:self\\s*>=\\s*${minLit}|${minLit}\\s*<=\\s*self)`
-  const upper = `(?:self\\s*<=\\s*${maxLit}|${maxLit}\\s*>=\\s*self)`
-  const pattern = new RegExp(
-    `\\bpub\\s+type\\s+${typeName}\\s*=\\s*${baseType}\\s+where\\s+(?:${lower}\\s*&&\\s*${upper}|${upper}\\s*&&\\s*${lower})\\b`,
-  )
-  return pattern.test(source)
+  const lowerRe = new RegExp(`^(?:self\\s*>=\\s*${minLit}|${minLit}\\s*<=\\s*self)$`)
+  const upperRe = new RegExp(`^(?:self\\s*<=\\s*${maxLit}|${maxLit}\\s*>=\\s*self)$`)
+  return extractWhereClauses(source, typeName, baseType).some((clause) => {
+    const conjuncts = splitTopLevelConjuncts(clause)
+    if (conjuncts === null) {
+      return false
+    }
+    return conjuncts.some((c) => lowerRe.test(c)) && conjuncts.some((c) => upperRe.test(c))
+  })
+}
+
+function hasUpperBoundRefinement(
+  source: string,
+  typeName: string,
+  baseType: string,
+  maxIdent: string,
+): boolean {
+  const upperRe = new RegExp(`^(?:self\\s*<=\\s*${maxIdent}|${maxIdent}\\s*>=\\s*self)$`)
+  return extractWhereClauses(source, typeName, baseType).some((clause) => {
+    const conjuncts = splitTopLevelConjuncts(clause)
+    if (conjuncts === null) {
+      return false
+    }
+    return conjuncts.some((c) => upperRe.test(c))
+  })
 }
 
 function hasSecureMapHeadersBody(body: string): boolean {
@@ -1063,11 +1295,7 @@ function checkCoreWorkersSources(rootDir: string, errors: string[]): void {
     )
   }
 
-  if (
-    !/\bpub\s+type\s+QueueDelay\s*=\s*u64\s+where\s+(?:self\s*<=\s*QUEUE_MAX_DELAY_SEC|QUEUE_MAX_DELAY_SEC\s*>=\s*self)\b/.test(
-      allSource,
-    )
-  ) {
+  if (!hasUpperBoundRefinement(allSource, 'QueueDelay', 'u64', 'QUEUE_MAX_DELAY_SEC')) {
     errors.push(
       'pkg/workers/src: refinement type `pub type QueueDelay = u64 where self <= QUEUE_MAX_DELAY_SEC` must be preserved',
     )
@@ -1081,7 +1309,7 @@ function checkCoreWorkersSources(rootDir: string, errors: string[]): void {
   }
 
   const headersBlocks = extractStructBodiesFromMasked(allSource, 'Headers')
-  if (!headersBlocks.some(hasSecureMapHeadersBody)) {
+  if (headersBlocks.length === 0 || !headersBlocks.every(hasSecureMapHeadersBody)) {
     errors.push('pkg/workers/src: pub struct Headers must store entries in std.SecureMap')
   }
 }

@@ -94,32 +94,35 @@ describe('checkInvariants', () => {
     expect(checkInvariants(defaultRepoRoot)).toEqual([])
   })
 
-  it('passes on valid variations (same-line structs, char literals, nested-generic Headers, TOML literal strings, URL without .git)', () => {
+  it('passes on valid variations (parenthesized/suffix-underscore bounds, char literals, nested-generic Headers, TOML forms, URL without .git)', () => {
     const root = makeFixture({
       'mise.lock': [
-        '[[skills.blood]]',
+        '[[skills . blood]]',
         "source = 'github:anomalyco/blood'",
+        'tags = [',
+        '  "commit = \\"fake\\""',
+        ']',
+        '"commit" = \'abc123\'',
         'notes = """',
-        'commit = "fake-inside-multiline"',
+        'commit = "fake-after-real"',
         '"""',
-        "commit = 'abc123'",
         '',
-        '[[tools."github:anomalyco/blood"]]',
-        "version = '0.0.29'",
+        '[[tools . "github:anomalyco/blood"]]',
+        '"version" = "\\U00000030.0.29"',
         '',
       ].join('\n'),
       'package.lock':
         'Lock { deps: [LockedDep { url: "https://github.com/anomalyco/blood" commit: "abc123" }] }\n',
       'pkg/workers/src/core.blood': [
-        'pub const QUEUE_MAX_DELAY_SEC: u64 = 86_400u64',
+        'pub const QUEUE_MAX_DELAY_SEC: u64 = 86_400_u64',
         "pub fn is_quote(b: char) -> bool { b == '\"' || b == '\\'' }",
         'pub linear struct ResponseToken {} pub linear struct ResponseWriter {}',
         'pub linear struct QueueMessage<T> {} pub linear struct R2Multipart {}',
         'pub linear struct IncomingEmail {} pub linear struct WebSocketClient {}',
         'pub linear struct WorkflowSubscription {} pub linear struct RpcReply {}',
-        'pub type StatusCode = u16\n    where self <= 599u16 && self >= 100u16',
-        'pub type KvTtl = u64\n    where 9007199254740991u64 >= self && 60u64 <= self',
-        'pub type QueueDelay = u64 where QUEUE_MAX_DELAY_SEC >= self',
+        'pub type StatusCode = u16\n    where (self <= 599_u16) && (self >= 100_u16)',
+        'pub type KvTtl = u64\n    where (9007199254740991_u64 >= self && 60_u64 <= self)',
+        'pub type QueueDelay = u64 where (QUEUE_MAX_DELAY_SEC >= self)',
         'pub struct KvKey {} pub struct R2Key {}',
         'pub struct Headers<Vec<V>> {',
         '    priv items: std.SecureMap<str, Vec<V>>',
@@ -151,7 +154,7 @@ describe('checkInvariants', () => {
     ])
   })
 
-  it('follows symlinked directories without looping and scans distinct aliases to one target', () => {
+  it('follows symlinked directories without looping and flags disallowed aliases regardless of walk order', () => {
     const root = makeFixture({ 'pkg/http/src/adapter.blood': null })
     const externalDir = join(root, 'external-http')
     mkdirSync(externalDir, { recursive: true })
@@ -170,8 +173,10 @@ describe('checkInvariants', () => {
     )
     mkdirSync(join(root, 'examples/demo'), { recursive: true })
     symlinkSync(sharedWasm, join(root, 'examples/demo/wasm'), 'junction')
-    symlinkSync(sharedWasm, join(root, 'pkg/bad-alias'), 'junction')
-    expect(checkInvariants(root)).toEqual([expect.stringContaining('pkg/bad-alias/package.blood')])
+    symlinkSync(sharedWasm, join(root, 'examples/demo/lib-bad'), 'junction')
+    expect(checkInvariants(root)).toEqual([
+      expect.stringContaining('examples/demo/lib-bad/package.blood'),
+    ])
   })
 
   it('handles single-line/multiline top-level caps and deps and blocks string spoofing', () => {
@@ -205,7 +210,7 @@ describe('checkInvariants', () => {
     expect(checkInvariants(spoofedCaps)).toEqual([expect.stringContaining('top-level caps: []')])
   })
 
-  it('requires top-level direct string elements in Ffi.symbols and rejects nested struct strings', () => {
+  it('requires top-level direct string elements in Ffi.symbols and rejects nested struct/call strings', () => {
     const ok = makeFixture({
       'pkg/workers/package.blood': [
         'Package {',
@@ -236,29 +241,35 @@ describe('checkInvariants', () => {
     })
     expect(checkInvariants(nestedInField)).toEqual([expect.stringContaining('ffi: Ffi { symbols:')])
 
-    const nestedInList = makeFixture({
+    const nestedInCall = makeFixture({
       'pkg/workers/package.blood': [
         'Package {',
         '    name: "workers"',
         '    caps: []',
         '    ffi: Ffi {',
-        '        symbols: [Link { name: "wb_*" }]',
+        '        symbols: [Link("wb_*")]',
         '    }',
         '}',
         '',
       ].join('\n'),
     })
-    expect(checkInvariants(nestedInList)).toEqual([expect.stringContaining('ffi: Ffi { symbols:')])
+    expect(checkInvariants(nestedInCall)).toEqual([expect.stringContaining('ffi: Ffi { symbols:')])
   })
 
   it('catches --allow-undefined across escapes, raw strings, and -Wl, forms while ignoring nested values', () => {
     const escapedUnicode = makeFixture({
       'pkg/d1/package.blood':
-        'Package {\n    ffi: Ffi { common: Link { ld_flags: [r#"-Wl,foo"]"#, "--allow\\u002dundefined"] } }\n}\n',
+        'Package {\n    ffi: Ffi { common: Link { ld_flags: ["--allow\\u002dundefined"] } }\n}\n',
     })
     expect(checkInvariants(escapedUnicode)).toEqual([
       expect.stringContaining('pkg/d1/package.blood'),
     ])
+
+    const rawFlag = makeFixture({
+      'pkg/d1/package.blood':
+        'Package {\n    ffi: Ffi { common: Link { ld_flags: [r#"--allow-undefined"#] } }\n}\n',
+    })
+    expect(checkInvariants(rawFlag)).toEqual([expect.stringContaining('pkg/d1/package.blood')])
 
     const wlFlag = makeFixture({
       'pkg/d1/package.blood':
@@ -271,7 +282,7 @@ describe('checkInvariants', () => {
         '/// never add --allow-undefined here',
         'Package {',
         '    name: r#"d1 // ld_flags: ["--allow-undefined"]"#',
-        '    ffi: Ffi { common: Link { ld_flags: [Extra { arg: "--allow-undefined" }] } }',
+        '    ffi: Ffi { common: Link { ld_flags: [Extra { arg: "--allow-undefined" }, flag("--allow-undefined")] } }',
         '}',
         '',
       ].join('\n'),
@@ -322,12 +333,16 @@ describe('checkInvariants', () => {
   it('reports missing SseWriter when pkg/http/src has only test files or is empty', () => {
     const testOnly = makeFixture({
       'pkg/http/src/adapter.blood': null,
-      'pkg/http/src/adapter_tests.blood': 'test "noop" {}\n',
+      'pkg/http/src/adapter_tests.blood': 'pub linear struct SseWriter {}\n',
     })
     expect(checkInvariants(testOnly)).toEqual([expect.stringContaining('SseWriter')])
+
+    const emptyDir = makeFixture({ 'pkg/http/src/adapter.blood': null })
+    mkdirSync(join(emptyDir, 'pkg/http/src'), { recursive: true })
+    expect(checkInvariants(emptyDir)).toEqual([expect.stringContaining('SseWriter')])
   })
 
-  it('rejects widened QUEUE_MAX_DELAY_SEC, removed linear structs, weakened bounds, and unseeded Map in Headers', () => {
+  it('rejects widened constants/bounds (including disjunctions), removed linear structs, and decoy Headers', () => {
     const root = makeFixture({
       'pkg/workers/src/core.blood': [
         'pub const QUEUE_MAX_DELAY_SEC: u64 = 999999u64',
@@ -338,35 +353,41 @@ describe('checkInvariants', () => {
         'pub linear struct IncomingEmail {}',
         'pub linear struct WebSocketClient {}',
         'pub linear struct WorkflowSubscription {}',
-        'pub type StatusCode = u16 where self >= 100u16 && self <= 599u16',
+        'pub type StatusCode = u16 where self >= 100u16 && self <= 599u16 || self == 0u16',
         'pub type KvTtl = u64 where self >= 0u64',
-        'pub type QueueDelay = u64 where self <= QUEUE_MAX_DELAY_SEC',
+        'pub type QueueDelay = u64 where self <= QUEUE_MAX_DELAY_SEC || self <= 999999u64',
         'pub struct KvKey {}',
         'pub struct R2Key {}',
-        'pub struct Headers { priv items: Map<str, Vec<str>>, priv cache: std.SecureMap<str, Vec<str>> }',
+        'pub struct Headers { priv items: Map<str, Vec<str>> }',
         '',
       ].join('\n'),
+      'pkg/workers/src/decoy.blood':
+        'pub struct Headers { priv items: std.SecureMap<str, Vec<str>> }\n',
       'pkg/http/src/adapter.blood': 'pub struct SseWriter {}\n',
     })
-    expect(checkInvariants(root)).toEqual(
-      expect.arrayContaining([
-        expect.stringContaining('QUEUE_MAX_DELAY_SEC'),
-        expect.stringContaining('RpcReply'),
-        expect.stringContaining('SseWriter'),
-        expect.stringContaining('KvTtl'),
-        expect.stringContaining('std.SecureMap'),
-      ]),
-    )
+    expect(checkInvariants(root)).toEqual([
+      expect.stringContaining('RpcReply'),
+      expect.stringContaining('StatusCode'),
+      expect.stringContaining('KvTtl'),
+      expect.stringContaining('QUEUE_MAX_DELAY_SEC'),
+      expect.stringContaining('QueueDelay'),
+      expect.stringContaining('std.SecureMap'),
+      expect.stringContaining('SseWriter'),
+    ])
   })
 
-  it('fails closed on missing lockfiles, missing commits on matching/later entries, and commit drift', () => {
+  it('fails closed on missing lockfiles, missing tables/commits, and commit drift', () => {
     const missingFiles = makeFixture({ 'mise.lock': null, 'package.lock': null })
-    expect(checkInvariants(missingFiles)).toEqual(
-      expect.arrayContaining([
-        expect.stringContaining('mise.lock: missing'),
-        expect.stringContaining('package.lock: missing'),
-      ]),
-    )
+    expect(checkInvariants(missingFiles)).toEqual([
+      expect.stringContaining('mise.lock: missing'),
+      expect.stringContaining('package.lock: missing'),
+    ])
+
+    const emptyMiseLock = makeFixture({ 'mise.lock': '' })
+    expect(checkInvariants(emptyMiseLock)).toEqual([
+      expect.stringContaining('missing github:anomalyco/blood tool version'),
+      expect.stringContaining('missing skills.blood entry for source "github:anomalyco/blood"'),
+    ])
 
     const missingFieldsAllReported = makeFixture({
       'workspace.blood': 'Workspace {}\n',
@@ -382,14 +403,27 @@ describe('checkInvariants', () => {
         '',
       ].join('\n'),
     })
-    expect(checkInvariants(missingFieldsAllReported)).toEqual(
-      expect.arrayContaining([
-        expect.stringContaining('workspace.blood: missing toolchain version'),
-        expect.stringContaining('missing github:anomalyco/blood tool version'),
-        expect.stringContaining('missing skills.blood entry for source "github:anomalyco/blood"'),
-        expect.stringContaining('Blood LockedDep entry is missing commit'),
-      ]),
-    )
+    expect(checkInvariants(missingFieldsAllReported)).toEqual([
+      expect.stringContaining('workspace.blood: missing toolchain version'),
+      expect.stringContaining('missing github:anomalyco/blood tool version'),
+      expect.stringContaining('missing skills.blood entry for source "github:anomalyco/blood"'),
+      expect.stringContaining('Blood LockedDep entry is missing commit'),
+    ])
+
+    const laterMissingCommitWithValidMise = makeFixture({
+      'package.lock': [
+        'Lock {',
+        '  deps: [',
+        '    LockedDep { url: "https://github.com/anomalyco/blood.git" commit: "abc123" }',
+        '    LockedDep { url: "https://github.com/anomalyco/blood.git" }',
+        '  ]',
+        '}',
+        '',
+      ].join('\n'),
+    })
+    expect(checkInvariants(laterMissingCommitWithValidMise)).toEqual([
+      expect.stringContaining('Blood LockedDep entry is missing commit'),
+    ])
 
     const missingBloodDeps = makeFixture({
       'package.lock': 'Lock { deps: [] }\n',
@@ -410,11 +444,9 @@ describe('checkInvariants', () => {
         '',
       ].join('\n'),
     })
-    expect(checkInvariants(laterEntryDrift)).toEqual(
-      expect.arrayContaining([
-        expect.stringContaining('toolchain mismatch'),
-        expect.stringContaining('Blood commit mismatch'),
-      ]),
-    )
+    expect(checkInvariants(laterEntryDrift)).toEqual([
+      expect.stringContaining('toolchain mismatch'),
+      expect.stringContaining('Blood commit mismatch'),
+    ])
   })
 })
