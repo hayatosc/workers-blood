@@ -680,22 +680,12 @@ describe('R2Bucket host calls', () => {
     bucket.get
       .mockResolvedValueOnce({ ...object, size: -1, body: body() })
       .mockResolvedValueOnce({ ...object, range: { offset: 4, length: 2 }, body: body() })
-      .mockResolvedValueOnce({ ...object, body: body() })
     await expect(call('r2.get')).rejects.toThrow('Invalid R2 object')
     await expect(call('r2.get', { range: { suffix: 2 } })).rejects.toThrow(
       'Invalid R2 returned range',
     )
-    expect(await call('r2.get', { range: 'bytes=5-' })).toEqual(json('invalid_range'))
-    expect(cancel).toHaveBeenCalledTimes(3)
+    expect(cancel).toHaveBeenCalledTimes(2)
     expect(() => ctx.streams.take(1)).toThrow('Unknown stream')
-  })
-
-  it('preserves an unsatisfied range when canceling an unused body fails', async () => {
-    const { bucket, call } = fixture()
-    const cancel = vi.fn<() => Promise<void>>().mockRejectedValue(new Error('already disconnected'))
-    bucket.get.mockResolvedValueOnce({ ...object, body: new ReadableStream({ cancel }) })
-    expect(await call('r2.get', { range: 'bytes=5-10' })).toEqual(json('invalid_range'))
-    expect(cancel).toHaveBeenCalledOnce()
   })
 
   it('leaves a locked response with its existing reader', async () => {

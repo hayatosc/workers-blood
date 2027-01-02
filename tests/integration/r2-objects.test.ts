@@ -1053,6 +1053,53 @@ it('uses only metadata for HEAD and transfers cancellation to the original downl
   expect(cancel).toHaveBeenCalledOnce()
 })
 
+it.each([
+  ['bytes=5-', 416],
+  ['bytes=5-10', 416],
+  ['bytes=8-', 304],
+] as const)(
+  'uses the original object size for an unsatisfied %s without a second read',
+  async (range, status) => {
+    const head = vi.fn<() => Promise<unknown>>()
+    const pull = vi.fn<() => void>()
+    const cancel = vi.fn<() => Promise<void>>().mockRejectedValue(new Error('already disconnected'))
+    const get = vi.fn<() => Promise<unknown>>().mockResolvedValue({
+      key: 'part',
+      version: 'v1',
+      size: 5,
+      etag: 'current',
+      httpEtag: '"current"',
+      uploaded: new Date(1999),
+      body: new ReadableStream<Uint8Array>({ pull, cancel }, { highWaterMark: 0 }),
+    })
+    const headers = new Headers({ range })
+    if (status === 304) headers.set('if-none-match', '"current"')
+    const response = await worker.fetch(new Request('https://app/download/part', { headers }), {
+      BUCKET: { get, head },
+    })
+    expect(response.status).toBe(status)
+    expect(response.headers.get('content-range')).toBe(status === 416 ? 'bytes */5' : null)
+    expect(get).toHaveBeenCalledOnce()
+    expect(head).not.toHaveBeenCalled()
+    expect(pull).not.toHaveBeenCalled()
+    expect(cancel).toHaveBeenCalledOnce()
+  },
+)
+
+it('reads the current size when R2 rejects a range without returning metadata', async () => {
+  const metadata = await env.BUCKET.put('part', 'abcdef')
+  const get = vi.fn<() => Promise<unknown>>().mockRejectedValue(new Error('out of bounds (10039)'))
+  const head = vi.fn<() => Promise<unknown>>().mockResolvedValue(metadata)
+  const headers = { range: 'bytes=6-' }
+  const response = await worker.fetch(new Request('https://app/download/part', { headers }), {
+    BUCKET: { get, head },
+  })
+  expect(response.status).toBe(416)
+  expect(response.headers.get('content-range')).toBe('bytes */6')
+  expect(get).toHaveBeenCalledOnce()
+  expect(head).toHaveBeenCalledExactlyOnceWith('part')
+})
+
 it('drops a ranged body without pulling when its date condition fails after If-Range', async () => {
   const cancel = vi.fn<() => void>()
   const pull = vi.fn<() => void>()

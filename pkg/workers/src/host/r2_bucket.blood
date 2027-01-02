@@ -575,9 +575,9 @@ fn R2Range.valid(range: R2Range) -> bool {
     let span = range.offset.is_some() || range.length.is_some()
     if range.header.is_some() { return !span && range.suffix.is_none() }
     let max = 9_007_199_254_740_991u64
-    if range.suffix is .Some(n) { return !span && n <= max }
+    if range.suffix is .Some(n) { return !span && n > 0u64 && n <= max }
     if range.offset is .Some(n) && n > max { return false }
-    if range.length is .Some(n) && n > max { return false }
+    if range.length is .Some(n) && (n == 0u64 || n > max) { return false }
     span
 }
 
@@ -652,9 +652,57 @@ fn decode_r2_get(bytes: [u8]) -> R2GetResult fails { CallError, R2InvalidRange }
     .Found { object: R2ObjectBody { metadata: hit.metadata, body }, range: hit.range }
 }
 
-pub fn R2Bucket.get_with_options(bucket: R2Bucket, key: workers.R2Key, options: R2GetOptions) -> R2GetResult needs { Host } fails { CallError, R2InvalidRange } {
+fn r2_significant_digits(number: str) -> view str from { number } {
+    let i = 0u64
+    while i < number.len() && number.byte(i) == '0' { i += 1u64 }
+    number[i..]
+}
+
+@budget(max_heap_allocs: 0)
+fn unsatisfied_r2_header(header: str, size: u64) -> bool {
+    let raw = header.trim_view()
+    let eq = std.text.find_byte_in(raw, 0u64, raw.len(), '=')
+    if eq == raw.len() || !std.text.eq_ignore_ascii_case(raw[0..eq], "bytes") { return false }
+    let dash = std.text.find_byte_in(raw, eq + 1u64, raw.len(), '-')
+    if dash == raw.len() { return false }
+    let first = raw[eq + 1u64..dash]
+    let start = workers.range_number(first) ?? return false
+    if start < size { return false }
+    if dash + 1u64 == raw.len() { return true }
+    let last = raw[dash + 1u64..]
+    let end = workers.range_number(last) ?? return false
+    if start != std.u64.MAX || end != std.u64.MAX { return start <= end }
+    let a = r2_significant_digits(first)
+    let b = r2_significant_digits(last)
+    a.len() < b.len() || (a.len() == b.len() && std.text.cmp(a, b) != .Greater)
+}
+
+struct R2UnsatisfiedRange {
+    metadata: R2Metadata
+}
+
+fn read_r2_object(bucket: R2Bucket, key: workers.R2Key, options: R2GetOptions) -> R2GetResult needs { Host } fails { CallError, R2InvalidRange, R2UnsatisfiedRange } {
     let args = r2_get_args(bucket, key, options)?
-    call_decoded<R2GetResult>("r2.get", args, [], decode_r2_get)?
+    let result = call_decoded<R2GetResult>("r2.get", args, [], decode_r2_get)?
+    let .Some(range) = options.range else { return result }
+    let .Some(header) = range.header else { return result }
+    match move result {
+        .Found { object, range: returned } => {
+            if unsatisfied_r2_header(header, object.metadata.size) {
+                object.body.discard() ?? ()
+                fail R2UnsatisfiedRange { metadata: object.metadata }
+            }
+            .Found { object, range: returned }
+        }
+        other => other,
+    }
+}
+
+pub fn R2Bucket.get_with_options(bucket: R2Bucket, key: workers.R2Key, options: R2GetOptions) -> R2GetResult needs { Host } fails { CallError, R2InvalidRange } {
+    read_r2_object(bucket, key, options) catch {
+        R2UnsatisfiedRange { .. } => fail R2InvalidRange {},
+        e => fail e,
+    }
 }
 
 struct R2ReadConditions {
@@ -753,24 +801,24 @@ fn r2_object_head(metadata: R2Metadata, returned: Option<R2ReturnedRange>) -> wo
 
 fn select_r2_object(
     req: workers.Request, bucket: R2Bucket, key: workers.R2Key, checks: R2ReadConditions,
-) -> R2GetResult needs { Host } fails { CallError, R2InvalidRange } {
+) -> R2GetResult needs { Host } fails { CallError, R2InvalidRange, R2UnsatisfiedRange } {
     let options = R2GetOptions { only_if: checks.only_if() }
-    let .Some(value) = req.header("range") else { return bucket.get_with_options(key, options)? }
+    let .Some(value) = req.header("range") else { return read_r2_object(bucket, key, options)? }
     if req.header("if-range") is .Some(validator) {
         let guard = R2EtagHeaders.for_range(validator, checks.tags)
-        if guard.is_none() { return bucket.get_with_options(key, options)? }
+        if guard.is_none() { return read_r2_object(bucket, key, options)? }
         let guarded = R2GetOptions {
             only_if: .Some(R2Conditional { etag_headers: guard }),
             range: .Some(R2Range.from_header(value)),
         }
-        let result = bucket.get_with_options(key, guarded)?
+        let result = read_r2_object(bucket, key, guarded)?
         if result is .PreconditionFailed { metadata } && checks.evaluate(metadata) == .Send {
-            return bucket.get_with_options(key, options)?
+            return read_r2_object(bucket, key, options)?
         }
         return result
     }
     options.range = .Some(R2Range.from_header(value))
-    bucket.get_with_options(key, options)?
+    read_r2_object(bucket, key, options)?
 }
 
 fn r2_failed_condition(metadata: R2Metadata, check: R2ReadDecision) -> workers.Response fails { CallError } {
@@ -791,6 +839,14 @@ fn r2_failed_condition(metadata: R2Metadata, check: R2ReadDecision) -> workers.R
     workers.Response { status, headers, body: [] }
 }
 
+fn r2_unsatisfied_response(head: R2Metadata, checks: R2ReadConditions) -> StreamingResponse fails { CallError } {
+    let check = checks.evaluate(head)
+    if check != .Send { return StreamingResponse.buffered(r2_failed_condition(head, check)?) }
+    let size = head.size
+    let resp = workers.Response.text(416, "range not satisfiable")
+    StreamingResponse.buffered(workers.Response.with_header(move resp, "content-range", "bytes */$size"))
+}
+
 pub fn R2Bucket.download(bucket: R2Bucket, key: workers.R2Key, req: workers.Request) -> StreamingResponse needs { Host } fails { CallError } {
     if req.method != .Get && req.method != .Head {
         return StreamingResponse.buffered(workers.Response.method_not_allowed().with_header("allow", "GET, HEAD"))
@@ -807,12 +863,9 @@ pub fn R2Bucket.download(bucket: R2Bucket, key: workers.R2Key, req: workers.Requ
     let result = select_r2_object(req, bucket, key, checks) catch {
         R2InvalidRange {} => {
             let .Some(head) = bucket.head(key)? else { return StreamingResponse.buffered(workers.Response.not_found("object not found")) }
-            let check = checks.evaluate(head)
-            if check != .Send { return StreamingResponse.buffered(r2_failed_condition(head, check)?) }
-            let size = head.size
-            let resp = workers.Response.text(416, "range not satisfiable")
-            return StreamingResponse.buffered(workers.Response.with_header(move resp, "content-range", "bytes */$size"))
+            return r2_unsatisfied_response(head, checks)?
         }
+        R2UnsatisfiedRange { metadata } => return r2_unsatisfied_response(metadata, checks)?,
         e => fail e,
     }
     match move result {

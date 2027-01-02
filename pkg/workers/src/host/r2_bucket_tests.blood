@@ -1011,6 +1011,33 @@ test "R2Objects JSON preserves every metadata field and rejects truncated pages"
     }
 }
 
+test "R2 detects unsatisfied byte ranges from the requested start and the fetched object size" (seed: u64) {
+    verify.property(seed: seed ^ 413u64, trials: 64) { mut t =>
+        let part = draw_returned_range(mut t)
+        let start = part.offset
+        let end = part.length
+        let past = start >= part.size
+        let closed = "BYTES=0$start-$end"
+        let open = "bytes=$start-"
+        let before = std.perf.heap_allocs()
+        let bounded = unsatisfied_r2_header(closed, part.size)
+        let unbounded = unsatisfied_r2_header(open, part.size)
+        std.perf.heap_allocs() == before && bounded == (past && end >= start) && unbounded == past
+    }
+}
+
+test "R2 range checks ignore incomplete, multiple and reversed byte ranges" {
+    for header in [
+        "bytes=-9", "bytes=9", "bytes=9-5", "items=9-", "bytes=9-,1-3", "bytes=9-a", "bytes=+9-",
+        "bytes=9007199254740993-9007199254740992",
+        "bytes=18446744073709551616-18446744073709551615",
+    ] {
+        assert !unsatisfied_r2_header(header, 5u64)
+    }
+    assert unsatisfied_r2_header("bytes=18446744073709551616-", 5u64)
+    assert unsatisfied_r2_header("bytes=00018446744073709551616-18446744073709551617", 5u64)
+}
+
 test "R2 reads send a single range variant with native conditional fields" {
     let bucket = R2Bucket { binding: "R2" }
     let key = workers.R2Key.parse("object")?
@@ -1036,7 +1063,8 @@ test "R2 reads reject ambiguous and inexact range arguments before crossing the 
     let bucket = R2Bucket { binding: "R2" }
     let key = workers.R2Key.parse("object")?
     for raw in [
-        "{}", r#"{"offset":1,"suffix":2}"#, r#"{"length":0,"suffix":3}"#,
+        "{}", r#"{"offset":1,"suffix":2}"#, r#"{"length":1,"suffix":3}"#,
+        r#"{"length":0}"#, r#"{"offset":3,"length":0}"#, r#"{"suffix":0}"#,
         r#"{"header":"bytes=1-","offset":1}"#, r#"{"header":"bytes=1-","suffix":1}"#,
         r#"{"length":9007199254740992}"#, r#"{"offset":18446744073709551615}"#, r#"{"suffix":9007199254740993}"#,
     ] {

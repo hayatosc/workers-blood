@@ -508,13 +508,6 @@ function requestedRange(value: unknown) {
   return value
 }
 
-function unsatisfiedRangeHeader(headers: Headers, size: number) {
-  const match = /^bytes=(\d+)-(\d*)$/i.exec(headers.get('range') ?? '')
-  if (!match) return false
-  const start = Number(match[1])
-  return start >= size && (!match[2] || start <= Number(match[2]))
-}
-
 function returnedRange(value: unknown, size: number) {
   if (value === undefined || value === null) return null
   if (
@@ -686,9 +679,6 @@ export async function runR2Call(
       try {
         const metadata = objectMetadata(obj)
         const actual = returnedRange(obj.range, metadata.size)
-        if (range instanceof Headers && unsatisfiedRangeHeader(range, metadata.size)) {
-          return json('invalid_range')
-        }
         stream = ctx.streams.add(obj.body)
         return json({ metadata, body: stream, ...(options && { range: actual }) })
       } finally {

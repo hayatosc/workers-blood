@@ -255,3 +255,12 @@ it.each([
   expect(response.headers.get('x-body-used')).toBe('false,true')
   expect(new Uint8Array(await response.arrayBuffer())).toEqual(new TextEncoder().encode(expected))
 })
+
+it('reports an unsatisfied header to direct R2 readers', async () => {
+  await env.BUCKET.put('note.txt', 'abcdef')
+  const response = await exports.default.fetch('https://example.com/r2/note.txt', {
+    headers: { range: 'bytes=6-' },
+  })
+  expect(response.status).toBe(416)
+  expect(await response.text()).toBe('invalid range')
+})
