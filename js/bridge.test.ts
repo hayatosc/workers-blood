@@ -665,6 +665,28 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
     await Promise.all(pending)
   })
 
+  it('keeps an instance for the next event, and drops one whose event failed', async () => {
+    const { loaded, wasmMod } = await loadBridge()
+    const worker = loaded.createWorker(wasmMod)
+    const instantiate = vi.spyOn(WebAssembly, 'instantiate')
+    const greet = async (GREETING: string) => {
+      const response = await worker.fetch(new Request('https://app/'), { GREETING })
+      return response.text()
+    }
+    try {
+      expect(await greet('A')).toBe('{"message":"A"}')
+      expect(await greet('B')).toBe('{"message":"B"}')
+      expect(instantiate).toHaveBeenCalledTimes(1)
+      const event = { cron: '* * * * *', scheduledTime: 1 }
+      await expect(worker.scheduled(event, {})).rejects.toThrow('does not export')
+      expect(instantiate).toHaveBeenCalledTimes(1)
+      expect(await greet('C')).toBe('{"message":"C"}')
+      expect(instantiate).toHaveBeenCalledTimes(2)
+    } finally {
+      instantiate.mockRestore()
+    }
+  })
+
   it('links only requested JSPI imports and isolates each invocation', async () => {
     const { loaded, wasmMod } = await loadBridge()
     const worker = loaded.createWorker(wasmMod)

@@ -53,6 +53,7 @@ import { runAiCall } from './ai.ts'
 import { runImagesCall, runVideoCall, transformMedia } from './images.ts'
 import { htmlAttribute, htmlText, HtmlVisits, rewriteHtml } from './html.ts'
 import { runAbortCall } from './abort.ts'
+import { InstancePool, isWasmFunction, type HostImports } from './instance.ts'
 import { runFetchCall, runHonoCall } from './fetch.ts'
 import { isKvNamespace, runKvCall } from './kv.ts'
 import { runCacheCall, runEdgeCacheCall, type EdgeCacheLike } from './cache.ts'
@@ -202,12 +203,6 @@ type BloodWasmExports = WebAssembly.Exports & {
   blood_free(ptr: number, size: number): void
 }
 
-function isWasmFunction(
-  value: WebAssembly.ExportValue | undefined,
-): value is (...args: number[]) => void {
-  return typeof value === 'function'
-}
-
 function checkBloodExports(exports: WebAssembly.Exports): asserts exports is BloodWasmExports {
   if (!(exports.memory instanceof WebAssembly.Memory))
     throw new Error('wasm module does not export memory')
@@ -222,27 +217,6 @@ function isD1Database(value: unknown): value is D1DatabaseLike {
 
 function isR2Bucket(value: unknown): value is R2BucketLike {
   return isRecord(value) && typeof value.get === 'function'
-}
-
-const asyncImports = new WeakMap<WebAssembly.Module, string[]>()
-
-function linkImports(
-  module: WebAssembly.Module,
-  env: Record<string, WebAssembly.JspiImportValue>,
-  handlers: Record<string, (...args: never[]) => Promise<unknown>>,
-): WebAssembly.JspiImports {
-  let names = asyncImports.get(module)
-  if (!names) {
-    names = WebAssembly.Module.imports(module)
-      .filter(
-        (item) =>
-          item.module === 'env' && item.kind === 'function' && Object.hasOwn(handlers, item.name),
-      )
-      .map((item) => item.name)
-    asyncImports.set(module, names)
-  }
-  for (const name of names) env[name] = new WebAssembly.Suspending(handlers[name])
-  return { env }
 }
 
 const encoder = new TextEncoder()
@@ -324,7 +298,7 @@ function createImports(
   getExports: () => BloodWasmExports | null,
   onResponse: (response: Uint8Array | RpcReply) => void,
   onQueueResult: (bytes: Uint8Array) => void,
-): WebAssembly.JspiImports {
+): HostImports {
   const { env } = invocation
   let pending: Uint8Array | undefined
   let lastFailure: Uint8Array | undefined
@@ -464,11 +438,6 @@ function createImports(
             args.others === true ? invocation.websocket : undefined,
           )
         if (op === 'websocket.peers') return webSocketPeers(invocation, args.tag)
-        if (args.id !== undefined) {
-          const peer = invocation.value(args.id)
-          if (!(peer instanceof WebSocketConnection)) throw new TypeError('Invalid WebSocket peer')
-          return peer.run(op, args, wasmBody)
-        }
         if (
           op === 'websocket.upgrade' ||
           op === 'websocket.hibernate' ||
@@ -497,6 +466,11 @@ function createImports(
               ? { response: hibernatingWebSocket(invocation.durable, headers, body, args.tags) }
               : { headers, initial: body }
           return new Uint8Array()
+        }
+        if (args.id !== undefined) {
+          const peer = invocation.value(args.id)
+          if (!(peer instanceof WebSocketConnection)) throw new TypeError('Invalid WebSocket peer')
+          return peer.run(op, args, wasmBody)
         }
         if (!invocation.websocket || background) throw new Error('Missing WebSocket connection')
         return invocation.websocket.run(op, args, wasmBody)
@@ -726,9 +700,8 @@ function createImports(
     return () => ns.delete(key)
   }
 
-  return linkImports(
-    wasmModule,
-    {
+  return {
+    direct: {
       wb_take_result(outPtr: number, outLen: number) {
         const data = pending
         pending = undefined
@@ -856,7 +829,7 @@ function createImports(
         }
       },
     },
-    {
+    suspending: {
       async wb_call(
         opPtr: number,
         opLen: number,
@@ -956,7 +929,7 @@ function createImports(
         sendResult,
       ),
     },
-  )
+  }
 }
 
 /** `wb_handle_queue_v8` is the event `queue`, and both fetch entries are the event `fetch`. */
@@ -1011,15 +984,13 @@ function runWithBytes(
     },
   )
 
-  return invocation.runEntry(async () => {
-    const { exports } = await WebAssembly.instantiate(wasmModule, imports)
+  const run = async (exports: WebAssembly.Exports) => {
     checkBloodExports(exports)
     instanceExports = exports
     const allocSize = Math.max(1, inputBytes.byteLength)
     let ptr = 0
     let failure: Error | undefined
     try {
-      if (isWasmFunction(exports.__wasm_call_ctors)) exports.__wasm_call_ctors()
       const fn = exports[exportName] ?? exports.wb_main
       if (!isWasmFunction(fn)) throw new Error(`wasm module does not export ${exportName}`)
       ptr = exports.blood_alloc(allocSize, 16) >>> 0
@@ -1041,9 +1012,14 @@ function runWithBytes(
           failure ??= formatTrap(exports, err)
         }
       }
+      // The instance may run another event from here on.
+      instanceExports = null
     }
-
     if (failure) throw failure
+  }
+
+  return invocation.runEntry(async () => {
+    await InstancePool.of(wasmModule).run(imports, run)
     if (rpcReply)
       return {
         capturedResponse,
