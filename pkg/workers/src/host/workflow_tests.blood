@@ -764,6 +764,39 @@ test "Workflow retention detects swapped outcomes" {
     verify.breaks("swapped_retention", result, kind: .Some(.DiffDiverge)).assert_caught()
 }
 
+@derive(std.Json, Copy)
+struct WorkflowHandle {
+    handle: u32
+}
+
+@derive(std.Json)
+struct WorkflowEventArgs {
+    handle: u32
+    event_type: str
+}
+
+test "workflow control messages carry the handle independently of the instance ID" (seed: u64) {
+    verify.property(seed: seed ^ 760u64, trials: 128) { mut t =>
+        let handle = t.draw<u32>()
+        let instance = WorkflowInstance { id: t.utf8(64), handle }
+        let (args, size) = workflow_handle_args(instance)
+        if !std.bytes.eq(args[0..size], std.json.encode(WorkflowHandle { handle })) { return false }
+        let event_type = std.text.repeat("a", t.pick(102))
+        let encoded = try workflow_event_args(instance, event_type)
+        if event_type.is_empty() || event_type.len() > 100u64 { return encoded.is_err() }
+        let .Ok(raw) = encoded else { return false }
+        raw == std.json.encode(WorkflowEventArgs { handle, event_type })
+    }
+}
+
+@derive(std.Json)
+struct WorkflowRestartArgs {
+    handle: u32
+    name: str
+    count: u32
+    step_type: WorkflowStepType
+}
+
 test "Workflow restarts preserve the binding handle, exact step kind and one-based occurrence" (seed: u64) {
     let instance = WorkflowInstance { id: "one", handle: 77u32 }
     verify.property(seed: seed ^ 971u64, trials: 120) { mut t =>
@@ -778,11 +811,11 @@ test "Workflow restarts preserve the binding handle, exact step kind and one-bas
         let result = try restart_args(instance, name, count, kind)
         if !can_run_step(name) { return result.is_err() }
         let .Ok(args) = result else { return false }
-        let .Ok(copy) = (try std.json.decode<WorkflowRestartArgs>(std.json.encode(args))) else { return false }
+        let .Ok(copy) = (try std.json.decode<WorkflowRestartArgs>(args)) else { return false }
         copy.handle == 77u32 && copy.name == name && copy.count == n && copy.step_type == kind
     }
     let args = restart_args(instance, "ready", 1u32, .WaitForEvent)?
-    assert std.json.encode(args) == r#"{"handle":77,"name":"ready","count":1,"step_type":"waitForEvent"}"#
+    assert args == r#"{"handle":77,"name":"ready","count":1,"step_type":"waitForEvent"}"#
     assert std.json.encode(WorkflowStepType.Do) == r#""do""#
     assert std.json.encode(WorkflowStepType.Sleep) == r#""sleep""#
 }

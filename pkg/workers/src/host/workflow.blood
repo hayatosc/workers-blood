@@ -643,8 +643,18 @@ pub fn Workflow.get(workflow: Workflow, id: str) -> WorkflowInstance needs { Hos
     call_json_bytes<WorkflowInstance>("workflow.get", std.json.encode(workflow), id)?
 }
 
+@budget(max_heap_allocs: 0)
+fn workflow_handle_args(instance: WorkflowInstance) -> ([u8; 21], u64)
+    ensures { pair => pair.1 >= 12u64 && pair.1 <= pair.0.len() } {
+    let data: [u8; 21] = [0u8; 21]
+    let end = decimal_field(mut data, 0u64, r#"{"handle":"#, instance.handle)
+    data[end] = '}'
+    (data, end + 1u64)
+}
+
 pub fn WorkflowInstance.status<T: std.Json>(instance: WorkflowInstance) -> WorkflowStatus<T> needs { Host } fails { CallError } {
-    call_json<WorkflowStatus<T>>("workflow.status", std.json.encode(instance), [])?
+    let (args, size) = workflow_handle_args(instance)
+    call_json_bytes<WorkflowStatus<T>>("workflow.status", args[0..size], [])?
 }
 
 @derive(std.Json, Copy, Eq, Show)
@@ -714,19 +724,22 @@ pub linear struct WorkflowSubscription {
 
 pub fn WorkflowInstance.subscribe(instance: WorkflowInstance, options: WorkflowSubscriptionOptions = WorkflowSubscriptionOptions {}) -> WorkflowSubscription needs { Host } fails { CallError } {
     if (options.cursor ?? 0u64) > 9_007_199_254_740_991u64 { fail .Failed }
-    let handle = call_handle("workflow.subscription.open", std.json.encode(instance), encode_host_json(options).view_of())?
+    let (args, size) = workflow_handle_args(instance)
+    let handle = call_handle("workflow.subscription.open", args[0..size], std.json.encode(options))?
     WorkflowSubscription { handle }
 }
 
 pub fn WorkflowSubscription.next(subscription: WorkflowSubscription) -> Option<WorkflowInstanceEvent> needs { Host } fails { CallError } {
-    let event = call_json<Option<WorkflowInstanceEvent>>("workflow.subscription.next", std.json.encode(subscription.handle), [])?
+    let (args, size) = handle_args(subscription.handle.id)
+    let event = call_json_bytes<Option<WorkflowInstanceEvent>>("workflow.subscription.next", args[0..size], [])?
     if event is .Some(item) && !valid_event_fields(item) { fail .BadWire }
     event
 }
 
 pub fn WorkflowSubscription.close(move subscription: WorkflowSubscription) needs { Host } fails { CallError } {
     let WorkflowSubscription { handle } = subscription
-    call_empty("workflow.subscription.close", std.json.encode(handle))?
+    let (args, size) = handle_args(handle.id)
+    call_empty("workflow.subscription.close", args[0..size])?
 }
 
 fn read_workflow_events(
@@ -754,32 +767,46 @@ pub fn WorkflowInstance.watch(
     cursor
 }
 
-@derive(std.Json)
-struct WorkflowEventArgs {
-    handle: u32
-    event_type: str
+fn workflow_instance_writer(instance: WorkflowInstance, spare: u64) -> std.json.Writer {
+    let writer = std.json.Writer.with_capacity(21u64 + spare)
+    writer.begin_object()
+    writer.field("handle", instance.handle)
+    writer
+}
+
+@budget(max_heap_allocs: 1)
+fn workflow_event_args(instance: WorkflowInstance, event_type: str) -> str fails { CallError } {
+    validate_event_type(event_type)?
+    let writer = workflow_instance_writer(instance, 16u64 + std.json.str_encoded_len(event_type))
+    writer.field_str("event_type", event_type)
+    writer.end_object()
+    writer.finish()
 }
 
 pub fn WorkflowInstance.send_event<T: std.Json>(instance: WorkflowInstance, event_type: str, payload: T) needs { Host } fails { CallError } {
-    validate_event_type(event_type)?
-    let args = WorkflowEventArgs { handle: instance.handle, event_type: event_type.clone() }
-    call_empty("workflow.sendEvent", std.json.encode(args), std.json.encode(payload))?
+    call_empty("workflow.sendEvent", workflow_event_args(instance, event_type)?, std.json.encode(payload))?
+}
+
+@budget(max_heap_allocs: 0)
+fn workflow_action(instance: WorkflowInstance, op: str) needs { Host } fails { CallError } {
+    let (args, size) = workflow_handle_args(instance)
+    call_empty(op, args[0..size])?
 }
 
 pub fn WorkflowInstance.pause(instance: WorkflowInstance) needs { Host } fails { CallError } {
-    call_empty("workflow.pause", std.json.encode(instance))?
+    workflow_action(instance, "workflow.pause")?
 }
 
 pub fn WorkflowInstance.resume(instance: WorkflowInstance) needs { Host } fails { CallError } {
-    call_empty("workflow.resume", std.json.encode(instance))?
+    workflow_action(instance, "workflow.resume")?
 }
 
 pub fn WorkflowInstance.terminate(instance: WorkflowInstance) needs { Host } fails { CallError } {
-    call_empty("workflow.terminate", std.json.encode(instance))?
+    workflow_action(instance, "workflow.terminate")?
 }
 
 pub fn WorkflowInstance.terminate_with_rollback(instance: WorkflowInstance) needs { Host } fails { CallError } {
-    call_empty("workflow.terminateWithRollback", std.json.encode(instance))?
+    workflow_action(instance, "workflow.terminateWithRollback")?
 }
 
 pub fn WorkflowInstance.delete(move instance: WorkflowInstance) needs { Host } fails { CallError } {
@@ -787,7 +814,7 @@ pub fn WorkflowInstance.delete(move instance: WorkflowInstance) needs { Host } f
 }
 
 pub fn WorkflowInstance.restart(instance: WorkflowInstance) needs { Host } fails { CallError } {
-    call_empty("workflow.restart", std.json.encode(instance))?
+    workflow_action(instance, "workflow.restart")?
 }
 
 @derive(std.Json, Copy, Eq, Show)
@@ -798,20 +825,19 @@ pub enum WorkflowStepType {
     WaitForEvent,
 }
 
-@derive(std.Json)
-struct WorkflowRestartArgs {
-    handle: u32
-    name: str
-    count: u32
-    step_type: WorkflowStepType
-}
-
-fn restart_args(instance: WorkflowInstance, name: str, count: std.NonZeroU32, step_type: WorkflowStepType) -> WorkflowRestartArgs fails { CallError } {
+@budget(max_heap_allocs: 1)
+fn restart_args(instance: WorkflowInstance, name: str, count: std.NonZeroU32, step_type: WorkflowStepType) -> str fails { CallError } {
     validate_step_name(name)?
-    WorkflowRestartArgs { handle: instance.handle, name: name.clone(), count, step_type }
+    let writer = workflow_instance_writer(instance, 56u64 + std.json.str_encoded_len(name))
+    writer.field_str("name", name)
+    let n: u32 = count
+    writer.field("count", n)
+    writer.field("step_type", step_type)
+    writer.end_object()
+    writer.finish()
 }
 
 pub fn WorkflowInstance.restart_from(instance: WorkflowInstance, name: str, count: std.NonZeroU32 = 1u32, step_type: WorkflowStepType = .Do) needs { Host } fails { CallError } {
     let args = restart_args(instance, name, count, step_type)?
-    call_empty("workflow.restartFrom", std.json.encode(args))?
+    call_empty("workflow.restartFrom", args)?
 }
