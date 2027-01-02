@@ -157,7 +157,7 @@ export async function runKvCall(
   if (!isKvNamespace(ns)) throw new TypeError('Invalid KV namespace')
   if (op === 'kv.check') return json(true)
   const { options = {}, cacheTtl } = args
-  if (!isRecord(options) || Array.isArray(options)) throw new TypeError('Invalid KV options')
+  if (!isRecord(options)) throw new TypeError('Invalid KV options')
   if (op === 'kv.list' || op === 'kv.list_metadata') {
     const { prefix, cursor, limit } = options
     if (

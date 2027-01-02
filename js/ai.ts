@@ -20,7 +20,7 @@ function searchInstance(ctx: Invocation, args: Record<string, unknown>) {
 }
 
 function aiRecord(value: unknown) {
-  if (!isRecord(value) || Array.isArray(value)) throw new TypeError('Invalid AI options')
+  if (!isRecord(value)) throw new TypeError('Invalid AI options')
   return value
 }
 
@@ -302,7 +302,7 @@ export async function runAiCall(
   const { model } = args
   if (typeof model !== 'string') throw new TypeError('Invalid AI model')
   const input = decodePlainJson(body)
-  if (!isRecord(input) || Array.isArray(input)) throw new TypeError('Invalid AI input')
+  if (!isRecord(input)) throw new TypeError('Invalid AI input')
   if (
     input.stream !== undefined &&
     (typeof input.stream !== 'boolean' ||

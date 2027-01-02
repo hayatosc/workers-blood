@@ -21,12 +21,22 @@ export function json(value: unknown): Uint8Array {
   return encoder.encode(text)
 }
 
-export function isRecord(value: unknown): value is Record<string, unknown> {
+export function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
 
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return isObject(value) && !Array.isArray(value)
+}
+
 export function isBindingTarget(value: unknown): value is Record<string, unknown> {
-  return isRecord(value) || typeof value === 'function'
+  return isObject(value) || typeof value === 'function'
+}
+
+export function isFetcher(
+  value: unknown,
+): value is Record<string, unknown> & Pick<typeof globalThis, 'fetch'> {
+  return isBindingTarget(value) && 'fetch' in value && typeof value.fetch === 'function'
 }
 
 export function isBodyStream(value: unknown): value is ReadableStream<Uint8Array> {
@@ -75,7 +85,7 @@ function checkJson(
     checkNumber(value, kind)
     return
   }
-  if (!isRecord(value) || parents.has(value)) throw new TypeError(`Invalid ${kind} value`)
+  if (!isObject(value) || parents.has(value)) throw new TypeError(`Invalid ${kind} value`)
   const proto: unknown = Object.getPrototypeOf(value)
   const array = Array.isArray(value)
   if (array ? proto !== Array.prototype : proto !== Object.prototype && proto !== null)
@@ -124,7 +134,7 @@ function hostJsonValue(value: unknown, parents: Set<object>): JsonValue {
       })
     throw new TypeError('Invalid host bytes')
   }
-  if (!isRecord(value) || parents.has(value)) throw new TypeError('Invalid host value')
+  if (!isObject(value) || parents.has(value)) throw new TypeError('Invalid host value')
   const proto: unknown = Object.getPrototypeOf(value)
   const array = Array.isArray(value)
   if (array ? proto !== Array.prototype : proto !== Object.prototype && proto !== null)

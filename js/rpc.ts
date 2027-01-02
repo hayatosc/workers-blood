@@ -7,6 +7,8 @@ import {
   encodePlainJson,
   isBodyStream,
   isDisposable,
+  isFetcher,
+  isObject,
   isRecord,
   json,
   type Invocation,
@@ -69,20 +71,12 @@ function rpcOutput(op: RpcOperation, streams: Streams): RpcOutput | undefined {
   return undefined
 }
 
-function isStub(value: unknown): value is Stub {
-  return (
-    (isRecord(value) || typeof value === 'function') &&
-    'fetch' in value &&
-    typeof value.fetch === 'function'
-  )
-}
-
 export class RpcStub {
   readonly #stub: Stub
   readonly kind: 'Durable Object' | 'Service'
 
   constructor(stub: unknown, kind: 'Durable Object' | 'Service') {
-    if (!isStub(stub)) throw new TypeError(`Invalid ${kind} stub`)
+    if (!isFetcher(stub)) throw new TypeError(`Invalid ${kind} stub`)
     this.#stub = stub
     this.kind = kind
   }
@@ -117,7 +111,7 @@ export class RpcStub {
       !/^[a-zA-Z_$][\w$]*$/.test(method) ||
       method in Function.prototype ||
       reserved.has(method) ||
-      (isRecord(proto) && method in proto)
+      (isObject(proto) && method in proto)
     )
       throw new TypeError(`Invalid ${this.kind} method`)
     const fn = this.#stub[method]

@@ -4,6 +4,9 @@ import {
   cancelUnused,
   decodePlainJson,
   encodePlainJson,
+  hasMethod,
+  isFetcher,
+  isObject,
   isRecord,
   json,
   MissingBinding,
@@ -21,38 +24,20 @@ function optionalUint32(value: unknown): value is number | undefined {
 }
 
 function dispatchOptions(value: unknown) {
-  if (
-    !isRecord(value) ||
-    Array.isArray(value) ||
-    Object.keys(value).some((key) => key !== 'limits' && key !== 'outbound')
-  )
+  if (!isRecord(value) || Object.keys(value).some((key) => key !== 'limits' && key !== 'outbound'))
     throw new TypeError('Invalid dispatch options')
   const { limits, outbound } = value
-  if (outbound !== undefined && (!isRecord(outbound) || Array.isArray(outbound)))
+  if (outbound !== undefined && !isRecord(outbound))
     throw new TypeError('Invalid outbound parameters')
   if (
     limits !== undefined &&
     (!isRecord(limits) ||
-      Array.isArray(limits) ||
       !optionalUint32(limits.cpuMs) ||
       !optionalUint32(limits.subRequests) ||
       Object.keys(limits).some((key) => key !== 'cpuMs' && key !== 'subRequests'))
   )
     throw new TypeError('Invalid dispatch limits')
-  return {
-    ...(limits !== undefined && { limits }),
-    ...(outbound !== undefined && { outbound }),
-  }
-}
-
-function isDispatchNamespace(value: unknown): value is {
-  get(
-    script: string,
-    args: Record<string, never>,
-    options: ReturnType<typeof dispatchOptions>,
-  ): unknown
-} {
-  return isRecord(value) && typeof value.get === 'function'
+  return value
 }
 
 function isRateLimiter(
@@ -61,20 +46,8 @@ function isRateLimiter(
   return isRecord(value) && typeof value.limit === 'function'
 }
 
-function isSecretBinding(value: unknown): value is { get(): Promise<unknown> } {
-  return isRecord(value) && typeof value.get === 'function'
-}
-
-function isFetcher(value: unknown): value is Pick<typeof globalThis, 'fetch'> {
-  return (
-    (isRecord(value) || typeof value === 'function') &&
-    'fetch' in value &&
-    typeof value.fetch === 'function'
-  )
-}
-
 function statusTtls(value: unknown) {
-  if (!isRecord(value) || Array.isArray(value)) return false
+  if (!isRecord(value)) return false
   return Object.entries(value).every(([key, ttl]) => {
     const status = /^([1-5]\d\d)(?:-([1-5]\d\d))?$/.exec(key)
     return (
@@ -89,7 +62,7 @@ function statusTtls(value: unknown) {
 }
 
 function fetchCfProperties(cf: unknown) {
-  if (!isRecord(cf) || Array.isArray(cf)) throw new TypeError('Invalid fetch properties')
+  if (!isRecord(cf)) throw new TypeError('Invalid fetch properties')
   const { cacheEverything, cacheKey, cacheTags, cacheTtl, cacheTtlByStatus } = cf
   if (
     (cacheEverything !== undefined && typeof cacheEverything !== 'boolean') ||
@@ -388,7 +361,7 @@ export async function runHonoCall(
 function requestMetadata(request?: Request) {
   const cf: unknown = request && 'cf' in request ? request.cf : undefined
   if (cf === undefined || cf === null) return json(null)
-  if (!isRecord(cf) || Array.isArray(cf)) throw new TypeError('Invalid incoming properties')
+  if (!isRecord(cf)) throw new TypeError('Invalid incoming properties')
   return json({
     colo: cf.colo,
     country: cf.country,
@@ -422,7 +395,7 @@ export async function runFetchCall(
   switch (op) {
     case 'binding.secret': {
       const secret = binding(ctx.env, args.name)
-      if (!isSecretBinding(secret)) throw new TypeError('Invalid Secrets Store binding')
+      if (!hasMethod(secret, 'get')) throw new TypeError('Invalid Secrets Store binding')
       const value = await secret.get()
       if (typeof value !== 'string' || !value.isWellFormed())
         throw new TypeError('Invalid Secrets Store result')
@@ -447,7 +420,7 @@ export async function runFetchCall(
     }
     case 'binding.dispatch': {
       const namespace = binding(ctx.env, args.binding)
-      if (!isDispatchNamespace(namespace)) throw new TypeError('Invalid dispatch namespace')
+      if (!hasMethod(namespace, 'get')) throw new TypeError('Invalid dispatch namespace')
       if (typeof args.script !== 'string' || !args.script.trim())
         throw new TypeError('Invalid script name')
       const target = namespace.get(args.script, {}, dispatchOptions(args.options))
@@ -462,7 +435,7 @@ export async function runFetchCall(
     case 'value.get': {
       const obj = ctx.value(args.id)
       const key = args.key
-      if (!isRecord(obj) || typeof key !== 'string' || !Object.hasOwn(obj, key))
+      if (!isObject(obj) || typeof key !== 'string' || !Object.hasOwn(obj, key))
         throw new TypeError('Missing value property')
       return op === 'value.field' ? encodePlainJson(obj[key]) : json(ctx.save(obj[key]))
     }

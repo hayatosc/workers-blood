@@ -71,7 +71,7 @@ function emailParts(value: unknown) {
 
 function emailHeaders(value: unknown) {
   if (value === undefined) return undefined
-  if (!isRecord(value) || Array.isArray(value)) throw new TypeError('Invalid email headers')
+  if (!isRecord(value)) throw new TypeError('Invalid email headers')
   const names = new Set<string>()
   const headers: Record<string, string> = {}
   for (const [name, text] of Object.entries(value)) {
@@ -156,7 +156,7 @@ export async function sendEmail(ctx: Invocation, name: unknown, body: Uint8Array
 
 function forwardHeaders(value: unknown) {
   if (value === undefined) return undefined
-  if (!isRecord(value) || Array.isArray(value)) throw new TypeError('Invalid forwarding headers')
+  if (!isRecord(value)) throw new TypeError('Invalid forwarding headers')
   const headers = new Headers()
   for (const [name, text] of Object.entries(value)) {
     if (!/^[Xx]-.+/u.test(name) || !singleLine(text) || headers.has(name))

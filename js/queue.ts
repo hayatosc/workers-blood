@@ -7,6 +7,7 @@ import {
   binding,
   decodePlainJson,
   encodePlainJson,
+  hasMethod,
   isRecord,
   json,
   type Invocation,
@@ -246,16 +247,6 @@ function sendRequests(items: unknown, body: Uint8Array, ctx: Invocation) {
   return requests
 }
 
-function isSendMethod(
-  value: unknown,
-): value is (body: unknown, options: unknown) => Promise<unknown> {
-  return typeof value === 'function'
-}
-
-function hasMetrics(value: unknown): value is { metrics(): Promise<unknown> } {
-  return isRecord(value) && typeof value.metrics === 'function'
-}
-
 function isMetric(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 }
@@ -288,7 +279,7 @@ export async function runQueueCall(
 ): Promise<Uint8Array> {
   if (op === 'queue.metrics') {
     const queue = binding(ctx.env, args.binding)
-    if (!hasMetrics(queue)) throw new TypeError('Queue metrics unavailable')
+    if (!hasMethod(queue, 'metrics')) throw new TypeError('Queue metrics unavailable')
     return encodeMetrics(await queue.metrics())
   }
   const single = op === 'queue.send' || op === 'queue.sendWithMetrics'
@@ -297,18 +288,18 @@ export async function runQueueCall(
     const queue = binding(ctx.env, args.binding)
     if (!isRecord(queue)) throw new Error('invalid queue binding')
     if (op === 'queue.open') {
-      if (!isSendMethod(queue.send) || !isSendMethod(queue.sendBatch))
+      if (!hasMethod(queue, 'send') || !hasMethod(queue, 'sendBatch'))
         throw new Error('invalid queue binding')
       return json(true)
     }
     const requests = sendRequests(args.messages, body, ctx)
     let result: unknown
     if (single) {
-      if (!isSendMethod(queue.send) || requests.length !== 1) throw new Error('invalid queue send')
+      if (!hasMethod(queue, 'send') || requests.length !== 1) throw new Error('invalid queue send')
       const { body: value, ...options } = requests[0]
       result = await queue.send(value, options)
     } else {
-      if (!isSendMethod(queue.sendBatch)) throw new Error('invalid queue sendBatch')
+      if (!hasMethod(queue, 'sendBatch')) throw new Error('invalid queue sendBatch')
       result = await queue.sendBatch(requests, delayOptions(args.delay_sec))
     }
     if (op === 'queue.sendWithMetrics' || op === 'queue.sendBatchWithMetrics') {

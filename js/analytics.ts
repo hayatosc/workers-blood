@@ -1,21 +1,17 @@
 import { decodeWireText } from './abi.ts'
-import { binding, encodePlainJson, isRecord, json, type Invocation } from './invocation.ts'
+import {
+  binding,
+  encodePlainJson,
+  hasMethod,
+  isObject,
+  isRecord,
+  json,
+  type Invocation,
+} from './invocation.ts'
 
 export const ANALYTICS_MAX_WRITES = 250
 
 type Field = string | ArrayBuffer
-
-function isDataset(value: unknown): value is {
-  writeDataPoint(point: { blobs: (Field | null)[]; indexes: Field[]; doubles: number[] }): void
-} {
-  return isRecord(value) && typeof value.writeDataPoint === 'function'
-}
-
-function isAnalyticsSql(
-  value: unknown,
-): value is { query(options: { query: string; params: unknown }): Promise<unknown> } {
-  return isRecord(value) && typeof value.query === 'function'
-}
 
 function validParam(value: unknown) {
   return (
@@ -41,7 +37,7 @@ export async function runAnalyticsCall(
   const target = binding(ctx.env, args.binding)
   if (op === 'analytics.write' || op === 'analytics.writeBytes') {
     const point = args.point
-    if (!isDataset(target) || !isRecord(point))
+    if (!hasMethod(target, 'writeDataPoint') || !isRecord(point))
       throw new TypeError('Invalid Analytics Engine dataset or point')
     const { index, blobs, doubles } = point
     if (!Array.isArray(blobs) || !Array.isArray(doubles))
@@ -80,10 +76,10 @@ export async function runAnalyticsCall(
   const { query, params } = args
   if (
     op !== 'analytics.query' ||
-    !isAnalyticsSql(target) ||
+    !hasMethod(target, 'query') ||
     typeof query !== 'string' ||
     !query.trim() ||
-    !isRecord(params) ||
+    !isObject(params) ||
     !Object.values(params).every(validParam)
   )
     throw new TypeError('Invalid Analytics SQL request')
@@ -96,7 +92,7 @@ export async function runAnalyticsCall(
   if (
     !isRecord(result) ||
     !Array.isArray(result.data) ||
-    !result.data.every((row: unknown) => isRecord(row) && !Array.isArray(row)) ||
+    !result.data.every(isRecord) ||
     result.rows !== result.data.length ||
     !isRecord(result.statistics)
   )
@@ -113,10 +109,6 @@ export async function runAnalyticsCall(
   return encodePlainJson({ result, retryable: false })
 }
 
-function isPipeline(value: unknown): value is { send(records: unknown[]): Promise<void> } {
-  return isRecord(value) && typeof value.send === 'function'
-}
-
 export async function sendPipeline(
   ctx: Invocation,
   name: unknown,
@@ -126,7 +118,7 @@ export async function sendPipeline(
   if (!Array.isArray(records)) throw new TypeError('Expected Pipeline records')
   if (records.length) {
     const stream = binding(ctx.env, name)
-    if (!isPipeline(stream)) throw new TypeError('Invalid Pipeline binding')
+    if (!hasMethod(stream, 'send')) throw new TypeError('Invalid Pipeline binding')
     await stream.send(records)
   }
   return new Uint8Array()

@@ -21,6 +21,7 @@ import {
   TraceSpans,
   type TracingLike,
   isBodyStream,
+  isObject,
   isRecord,
   lookupBinding,
   json,
@@ -470,7 +471,7 @@ function createImports(
           const { name } = args
           if (typeof name !== 'string') throw new TypeError('Invalid Pages field')
           return encodePlainJson(
-            isRecord(data) && Object.hasOwn(data, name) ? (data[name] ?? null) : null,
+            isObject(data) && Object.hasOwn(data, name) ? (data[name] ?? null) : null,
           )
         }
         if (op === 'pages.next' && !background)

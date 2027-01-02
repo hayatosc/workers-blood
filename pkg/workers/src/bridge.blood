@@ -453,11 +453,17 @@ function json(value) {
     throw new TypeError("Not a JSON value");
   return encoder2.encode(text);
 }
-function isRecord(value) {
+function isObject(value) {
   return typeof value === "object" && value !== null;
 }
+function isRecord(value) {
+  return isObject(value) && !Array.isArray(value);
+}
 function isBindingTarget(value) {
-  return isRecord(value) || typeof value === "function";
+  return isObject(value) || typeof value === "function";
+}
+function isFetcher(value) {
+  return isBindingTarget(value) && "fetch" in value && typeof value.fetch === "function";
 }
 function isBodyStream(value) {
   return value instanceof ReadableStream;
@@ -486,7 +492,7 @@ function checkJson(value, kind, parents) {
     checkNumber(value, kind);
     return;
   }
-  if (!isRecord(value) || parents.has(value))
+  if (!isObject(value) || parents.has(value))
     throw new TypeError(`Invalid ${kind} value`);
   const proto = Object.getPrototypeOf(value);
   const array = Array.isArray(value);
@@ -527,7 +533,7 @@ function hostJsonValue(value, parents) {
       });
     throw new TypeError("Invalid host bytes");
   }
-  if (!isRecord(value) || parents.has(value))
+  if (!isObject(value) || parents.has(value))
     throw new TypeError("Invalid host value");
   const proto = Object.getPrototypeOf(value);
   const array = Array.isArray(value);
@@ -1056,15 +1062,12 @@ function rpcOutput(op, streams) {
     return { kind: "response", streams };
   return;
 }
-function isStub(value) {
-  return (isRecord(value) || typeof value === "function") && "fetch" in value && typeof value.fetch === "function";
-}
 
 class RpcStub {
   #stub;
   kind;
   constructor(stub, kind) {
-    if (!isStub(stub))
+    if (!isFetcher(stub))
       throw new TypeError(`Invalid ${kind} stub`);
     this.#stub = stub;
     this.kind = kind;
@@ -1091,7 +1094,7 @@ class RpcStub {
   }
   resolveMethod(method) {
     const proto = Object.getPrototypeOf(this.#stub);
-    if (typeof method !== "string" || !/^[a-zA-Z_$][\w$]*$/.test(method) || method in Function.prototype || reserved.has(method) || isRecord(proto) && method in proto)
+    if (typeof method !== "string" || !/^[a-zA-Z_$][\w$]*$/.test(method) || method in Function.prototype || reserved.has(method) || isObject(proto) && method in proto)
       throw new TypeError(`Invalid ${this.kind} method`);
     const fn = this.#stub[method];
     if (typeof fn !== "function")
@@ -1156,7 +1159,7 @@ function openService(invocation, name, loopback) {
 
 // js/durable.ts
 function isNamespace(value) {
-  return (isRecord(value) || typeof value === "function") && "idFromName" in value && typeof value.idFromName === "function" && "get" in value && typeof value.get === "function";
+  return isBindingTarget(value) && "idFromName" in value && typeof value.idFromName === "function" && "get" in value && typeof value.get === "function";
 }
 function scopedNamespace(ctx, args) {
   const ns = binding(ctx.env, args.binding);
@@ -1188,14 +1191,14 @@ var hints = new Set([
 function checkStubOptions(options) {
   if (options === undefined)
     return;
-  if (!isRecord(options) || Array.isArray(options))
+  if (!isRecord(options))
     throw new TypeError("Invalid Durable Object options");
   const { locationHint, retry } = options;
   if (locationHint !== undefined && (typeof locationHint !== "string" || !hints.has(locationHint)))
     throw new TypeError("Invalid location hint");
   if (retry === undefined)
     return;
-  if (!isRecord(retry) || Array.isArray(retry))
+  if (!isRecord(retry))
     throw new TypeError("Invalid Durable Object retry");
   const { maxRetries: count, timeoutMs: ms } = retry;
   if (count !== undefined && (typeof count !== "number" || !Number.isInteger(count) || count < 0 || count > 10))
@@ -1655,7 +1658,7 @@ function emailParts(value) {
 function emailHeaders(value) {
   if (value === undefined)
     return;
-  if (!isRecord(value) || Array.isArray(value))
+  if (!isRecord(value))
     throw new TypeError("Invalid email headers");
   const names = new Set;
   const headers = {};
@@ -1744,7 +1747,7 @@ async function sendEmail(ctx, name, body) {
 function forwardHeaders(value) {
   if (value === undefined)
     return;
-  if (!isRecord(value) || Array.isArray(value))
+  if (!isRecord(value))
     throw new TypeError("Invalid forwarding headers");
   const headers = new Headers;
   for (const [name, text] of Object.entries(value)) {
@@ -1867,7 +1870,7 @@ function searchInstance(ctx, args) {
   return bindingMethod(source, "get")(args.instance);
 }
 function aiRecord(value) {
-  if (!isRecord(value) || Array.isArray(value))
+  if (!isRecord(value))
     throw new TypeError("Invalid AI options");
   return value;
 }
@@ -2070,7 +2073,7 @@ async function runAiCall(op, args, body, ctx) {
   if (typeof model !== "string")
     throw new TypeError("Invalid AI model");
   const input = decodePlainJson(body);
-  if (!isRecord(input) || Array.isArray(input))
+  if (!isRecord(input))
     throw new TypeError("Invalid AI input");
   if (input.stream !== undefined && (typeof input.stream !== "boolean" || op !== "ai.raw" && input.stream !== (op === "ai.stream"))) {
     throw new TypeError("Invalid AI stream flag");
@@ -2127,7 +2130,7 @@ function imageInfo(value) {
   return { format, file_size: fileSize, width, height };
 }
 function imageOptions(value, numbers, strings) {
-  if (!isRecord(value) || Array.isArray(value))
+  if (!isRecord(value))
     throw new TypeError("Invalid image options");
   for (const [name, field] of Object.entries(value)) {
     if (numbers.includes(name) && typeof field === "number")
@@ -2265,7 +2268,7 @@ async function transformMedia(args, ctx) {
     throw new TypeError("Invalid media stream");
   const source = ctx.streams.take(stream);
   try {
-    if (transform !== undefined && (!isRecord(transform) || Array.isArray(transform)))
+    if (transform !== undefined && !isRecord(transform))
       throw new TypeError("Invalid media transform");
     if (!isRecord(output) || typeof output.mode !== "string" || typeof output.time !== "string")
       throw new TypeError("Invalid media output");
@@ -2288,7 +2291,7 @@ async function transformMedia(args, ctx) {
   }
 }
 function videoOptions(value, kind) {
-  if (!isRecord(value) || Array.isArray(value))
+  if (!isRecord(value))
     throw new TypeError(`Invalid Stream ${kind}`);
   return value;
 }
@@ -2634,32 +2637,20 @@ function optionalUint32(value) {
   return value === undefined || typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 4294967295;
 }
 function dispatchOptions(value) {
-  if (!isRecord(value) || Array.isArray(value) || Object.keys(value).some((key) => key !== "limits" && key !== "outbound"))
+  if (!isRecord(value) || Object.keys(value).some((key) => key !== "limits" && key !== "outbound"))
     throw new TypeError("Invalid dispatch options");
   const { limits, outbound } = value;
-  if (outbound !== undefined && (!isRecord(outbound) || Array.isArray(outbound)))
+  if (outbound !== undefined && !isRecord(outbound))
     throw new TypeError("Invalid outbound parameters");
-  if (limits !== undefined && (!isRecord(limits) || Array.isArray(limits) || !optionalUint32(limits.cpuMs) || !optionalUint32(limits.subRequests) || Object.keys(limits).some((key) => key !== "cpuMs" && key !== "subRequests")))
+  if (limits !== undefined && (!isRecord(limits) || !optionalUint32(limits.cpuMs) || !optionalUint32(limits.subRequests) || Object.keys(limits).some((key) => key !== "cpuMs" && key !== "subRequests")))
     throw new TypeError("Invalid dispatch limits");
-  return {
-    ...limits !== undefined && { limits },
-    ...outbound !== undefined && { outbound }
-  };
-}
-function isDispatchNamespace(value) {
-  return isRecord(value) && typeof value.get === "function";
+  return value;
 }
 function isRateLimiter(value) {
   return isRecord(value) && typeof value.limit === "function";
 }
-function isSecretBinding(value) {
-  return isRecord(value) && typeof value.get === "function";
-}
-function isFetcher(value) {
-  return (isRecord(value) || typeof value === "function") && "fetch" in value && typeof value.fetch === "function";
-}
 function statusTtls(value) {
-  if (!isRecord(value) || Array.isArray(value))
+  if (!isRecord(value))
     return false;
   return Object.entries(value).every(([key, ttl]) => {
     const status = /^([1-5]\d\d)(?:-([1-5]\d\d))?$/.exec(key);
@@ -2667,7 +2658,7 @@ function statusTtls(value) {
   });
 }
 function fetchCfProperties(cf) {
-  if (!isRecord(cf) || Array.isArray(cf))
+  if (!isRecord(cf))
     throw new TypeError("Invalid fetch properties");
   const { cacheEverything, cacheKey, cacheTags, cacheTtl, cacheTtlByStatus } = cf;
   if (cacheEverything !== undefined && typeof cacheEverything !== "boolean" || cacheKey !== undefined && typeof cacheKey !== "string" || cacheTags !== undefined && (!Array.isArray(cacheTags) || !cacheTags.every((tag) => typeof tag === "string")) || !optionalUint32(cacheTtl) || cacheTtlByStatus !== undefined && !statusTtls(cacheTtlByStatus) || Object.keys(cf).some((key) => !["cacheEverything", "cacheKey", "cacheTags", "cacheTtl", "cacheTtlByStatus"].includes(key)))
@@ -2938,7 +2929,7 @@ function requestMetadata(request) {
   const cf = request && "cf" in request ? request.cf : undefined;
   if (cf === undefined || cf === null)
     return json(null);
-  if (!isRecord(cf) || Array.isArray(cf))
+  if (!isRecord(cf))
     throw new TypeError("Invalid incoming properties");
   return json({
     colo: cf.colo,
@@ -2967,7 +2958,7 @@ async function runFetchCall(op, args, body, ctx) {
   switch (op) {
     case "binding.secret": {
       const secret = binding(ctx.env, args.name);
-      if (!isSecretBinding(secret))
+      if (!hasMethod(secret, "get"))
         throw new TypeError("Invalid Secrets Store binding");
       const value = await secret.get();
       if (typeof value !== "string" || !value.isWellFormed())
@@ -2988,7 +2979,7 @@ async function runFetchCall(op, args, body, ctx) {
     }
     case "binding.dispatch": {
       const namespace = binding(ctx.env, args.binding);
-      if (!isDispatchNamespace(namespace))
+      if (!hasMethod(namespace, "get"))
         throw new TypeError("Invalid dispatch namespace");
       if (typeof args.script !== "string" || !args.script.trim())
         throw new TypeError("Invalid script name");
@@ -3005,7 +2996,7 @@ async function runFetchCall(op, args, body, ctx) {
     case "value.get": {
       const obj = ctx.value(args.id);
       const key = args.key;
-      if (!isRecord(obj) || typeof key !== "string" || !Object.hasOwn(obj, key))
+      if (!isObject(obj) || typeof key !== "string" || !Object.hasOwn(obj, key))
         throw new TypeError("Missing value property");
       return op === "value.field" ? encodePlainJson(obj[key]) : json(ctx.save(obj[key]));
     }
@@ -3211,7 +3202,7 @@ async function runKvCall(op, args, body, ctx) {
   if (op === "kv.check")
     return json(true);
   const { options = {}, cacheTtl } = args;
-  if (!isRecord(options) || Array.isArray(options))
+  if (!isRecord(options))
     throw new TypeError("Invalid KV options");
   if (op === "kv.list" || op === "kv.list_metadata") {
     const { prefix, cursor, limit } = options;
@@ -3407,14 +3398,14 @@ function stepName(name) {
   return name;
 }
 function isCreateOptions(value) {
-  if (!isRecord(value) || Array.isArray(value))
+  if (!isRecord(value))
     return false;
   const { id, retention } = value;
   if (id !== undefined && typeof id !== "string")
     return false;
   if (retention === undefined)
     return true;
-  if (!isRecord(retention) || Array.isArray(retention))
+  if (!isRecord(retention))
     return false;
   return Object.entries(retention).every(([key, ms]) => (key === "successRetention" || key === "errorRetention") && typeof ms === "number");
 }
@@ -3453,7 +3444,7 @@ function batchError(error, count) {
   };
 }
 function isStepConfig(value) {
-  if (!isRecord(value) || Array.isArray(value))
+  if (!isRecord(value))
     return false;
   const { retries, timeout, sensitive } = value;
   if (timeout !== undefined && !Number.isSafeInteger(timeout))
@@ -3525,7 +3516,7 @@ class WorkflowSubscriptions {
       throw new MissingBinding("No Workflow subscription API");
     const instanceId = workflowName(instance.id);
     const options = decodeRpcJson(body);
-    if (!isRecord(options) || Array.isArray(options))
+    if (!isRecord(options))
       throw new TypeError("Invalid Workflow subscription");
     const { cursor, filter } = options;
     if (cursor !== undefined && (typeof cursor !== "number" || !Number.isSafeInteger(cursor) || cursor < 0))
@@ -3718,7 +3709,7 @@ async function runWorkflowCall(op, args, body, ctx) {
 
 // js/vectorize.ts
 function progressFields(value) {
-  if (!isRecord(value) || Array.isArray(value))
+  if (!isRecord(value))
     return value;
   const copy = { ...value };
   for (const key of ["processedUpToDatetime", "processedUpToMutation"]) {
@@ -4459,7 +4450,7 @@ function writeBatchRows(w, results) {
   writeColumns(w, columns);
   w.writeU32(results.length);
   for (const row of results) {
-    if (!isRecord(row) || Array.isArray(row) || Object.keys(row).length !== columns.length)
+    if (!isRecord(row) || Object.keys(row).length !== columns.length)
       throw new TypeError("Invalid D1 batch row");
     for (const column of columns) {
       if (!Object.hasOwn(row, column))
@@ -4734,12 +4725,6 @@ function sendRequests(items, body, ctx) {
     throw new Error("trailing queue message bytes");
   return requests;
 }
-function isSendMethod(value) {
-  return typeof value === "function";
-}
-function hasMetrics(value) {
-  return isRecord(value) && typeof value.metrics === "function";
-}
 function isMetric(value) {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
@@ -4769,7 +4754,7 @@ function encodeMetrics(value) {
 async function runQueueCall(op, args, body, ctx) {
   if (op === "queue.metrics") {
     const queue = binding(ctx.env, args.binding);
-    if (!hasMetrics(queue))
+    if (!hasMethod(queue, "metrics"))
       throw new TypeError("Queue metrics unavailable");
     return encodeMetrics(await queue.metrics());
   }
@@ -4780,19 +4765,19 @@ async function runQueueCall(op, args, body, ctx) {
     if (!isRecord(queue))
       throw new Error("invalid queue binding");
     if (op === "queue.open") {
-      if (!isSendMethod(queue.send) || !isSendMethod(queue.sendBatch))
+      if (!hasMethod(queue, "send") || !hasMethod(queue, "sendBatch"))
         throw new Error("invalid queue binding");
       return json(true);
     }
     const requests = sendRequests(args.messages, body, ctx);
     let result;
     if (single) {
-      if (!isSendMethod(queue.send) || requests.length !== 1)
+      if (!hasMethod(queue, "send") || requests.length !== 1)
         throw new Error("invalid queue send");
       const { body: value, ...options } = requests[0];
       result = await queue.send(value, options);
     } else {
-      if (!isSendMethod(queue.sendBatch))
+      if (!hasMethod(queue, "sendBatch"))
         throw new Error("invalid queue sendBatch");
       result = await queue.sendBatch(requests, delayOptions(args.delay_sec));
     }
@@ -5201,7 +5186,7 @@ function r2StorageClass(value) {
 function customMetadata(value) {
   if (value === null || value === undefined)
     return {};
-  if (!isRecord(value) || Array.isArray(value)) {
+  if (!isRecord(value)) {
     throw new TypeError("Invalid R2 custom metadata");
   }
   return value;
@@ -5228,7 +5213,7 @@ function storedChecksums(value) {
   if (!hasChecksumJson(value))
     throw new TypeError("Invalid R2 checksums");
   const fields = value.toJSON();
-  if (!isRecord(fields) || Array.isArray(fields))
+  if (!isRecord(fields))
     throw new TypeError("Invalid R2 checksums");
   const checksums = {};
   for (const name of Object.keys(checksumLengths)) {
@@ -5278,7 +5263,7 @@ function r2Date(value) {
   return new Date(value);
 }
 function conditional(value) {
-  if (!isRecord(value) || Array.isArray(value))
+  if (!isRecord(value))
     throw new TypeError("Invalid R2 condition");
   if ("if-match" in value || "if-none-match" in value) {
     const headers = new Headers;
@@ -5306,7 +5291,7 @@ function byteCount(value) {
 function requestedRange(value) {
   if (typeof value === "string")
     return new Headers({ range: value });
-  if (!isRecord(value) || Array.isArray(value))
+  if (!isRecord(value))
     return null;
   const fields = Object.entries(value);
   if (!fields.length || fields.some(([key, n]) => !["offset", "length", "suffix"].includes(key) || !byteCount(n)))
@@ -5329,7 +5314,7 @@ function returnedRange(value, size) {
   return { offset: value.offset, length: value.length };
 }
 function writeOptions(options, mode) {
-  if (!isRecord(options) || Array.isArray(options))
+  if (!isRecord(options))
     throw new TypeError("Invalid R2 write options");
   const { httpMetadata, customMetadata: custom, storageClass: storage, ...digest } = options;
   const keys = Object.keys(digest);
@@ -5343,7 +5328,7 @@ function writeOptions(options, mode) {
   };
   if (httpMetadata === undefined)
     return fields;
-  if (!isRecord(httpMetadata) || Array.isArray(httpMetadata))
+  if (!isRecord(httpMetadata))
     throw new TypeError("Invalid R2 HTTP metadata");
   const { cacheExpiry, ...headers } = httpMetadata;
   if (!Object.values(headers).every((value) => typeof value === "string"))
@@ -5506,12 +5491,6 @@ async function runR2Call(op, args, body, ctx) {
 
 // js/analytics.ts
 var ANALYTICS_MAX_WRITES = 250;
-function isDataset(value) {
-  return isRecord(value) && typeof value.writeDataPoint === "function";
-}
-function isAnalyticsSql(value) {
-  return isRecord(value) && typeof value.query === "function";
-}
 function validParam(value) {
   return value === null || typeof value === "string" || typeof value === "boolean" || typeof value === "number" && Number.isFinite(value) && (!Number.isInteger(value) || Number.isSafeInteger(value));
 }
@@ -5522,7 +5501,7 @@ async function runAnalyticsCall(op, args, ctx, body) {
   const target = binding(ctx.env, args.binding);
   if (op === "analytics.write" || op === "analytics.writeBytes") {
     const point = args.point;
-    if (!isDataset(target) || !isRecord(point))
+    if (!hasMethod(target, "writeDataPoint") || !isRecord(point))
       throw new TypeError("Invalid Analytics Engine dataset or point");
     const { index, blobs, doubles } = point;
     if (!Array.isArray(blobs) || !Array.isArray(doubles))
@@ -5563,7 +5542,7 @@ async function runAnalyticsCall(op, args, ctx, body) {
     return new Uint8Array;
   }
   const { query, params } = args;
-  if (op !== "analytics.query" || !isAnalyticsSql(target) || typeof query !== "string" || !query.trim() || !isRecord(params) || !Object.values(params).every(validParam))
+  if (op !== "analytics.query" || !hasMethod(target, "query") || typeof query !== "string" || !query.trim() || !isObject(params) || !Object.values(params).every(validParam))
     throw new TypeError("Invalid Analytics SQL request");
   let result;
   try {
@@ -5571,15 +5550,12 @@ async function runAnalyticsCall(op, args, ctx, body) {
   } catch (error) {
     return json({ result: null, retryable: isRecord(error) && error.retryable === true });
   }
-  if (!isRecord(result) || !Array.isArray(result.data) || !result.data.every((row) => isRecord(row) && !Array.isArray(row)) || result.rows !== result.data.length || !isRecord(result.statistics))
+  if (!isRecord(result) || !Array.isArray(result.data) || !result.data.every(isRecord) || result.rows !== result.data.length || !isRecord(result.statistics))
     throw new TypeError("Invalid Analytics SQL response");
   const { elapsed_ms, rows_read, bytes_read } = result.statistics;
   if (typeof elapsed_ms !== "number" || !Number.isFinite(elapsed_ms) || elapsed_ms < 0 || !count(rows_read) || !count(bytes_read))
     throw new TypeError("Invalid Analytics SQL statistics");
   return encodePlainJson({ result, retryable: false });
-}
-function isPipeline(value) {
-  return isRecord(value) && typeof value.send === "function";
 }
 async function sendPipeline(ctx, name, body) {
   const records = JSON.parse(decodeWireText(body));
@@ -5587,7 +5563,7 @@ async function sendPipeline(ctx, name, body) {
     throw new TypeError("Expected Pipeline records");
   if (records.length) {
     const stream = binding(ctx.env, name);
-    if (!isPipeline(stream))
+    if (!hasMethod(stream, "send"))
       throw new TypeError("Invalid Pipeline binding");
     await stream.send(records);
   }
@@ -6258,7 +6234,7 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
           const { name } = args;
           if (typeof name !== "string")
             throw new TypeError("Invalid Pages field");
-          return encodePlainJson(isRecord(data) && Object.hasOwn(data, name) ? data[name] ?? null : null);
+          return encodePlainJson(isObject(data) && Object.hasOwn(data, name) ? data[name] ?? null : null);
         }
         if (op === "pages.next" && !background)
           return json(invocation.save({ fetch: ctx.next.bind(ctx) }));

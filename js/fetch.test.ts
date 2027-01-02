@@ -1606,6 +1606,11 @@ describe('invocation resources', () => {
       json({ id: 1 }),
     )
     expect(ctx.value(1)).toEqual([Number.MAX_SAFE_INTEGER, Number.MIN_SAFE_INTEGER, 0.5, null])
+    expect(await runFetchCall('value.field', { id: 1, key: '2' }, empty, ctx)).toEqual(json(0.5))
+    expect(await runFetchCall('value.get', { id: 1, key: '3' }, empty, ctx)).toEqual(
+      json({ id: 2 }),
+    )
+    expect(ctx.value(2)).toBeNull()
   })
 
   it.each([new Map(), new Date(0), new Uint8Array([255]), NaN, Infinity, 2 ** 53, undefined])(

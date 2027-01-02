@@ -92,11 +92,11 @@ function stepName(name: unknown) {
 }
 
 function isCreateOptions(value: unknown): value is Record<string, unknown> & { id?: string } {
-  if (!isRecord(value) || Array.isArray(value)) return false
+  if (!isRecord(value)) return false
   const { id, retention } = value
   if (id !== undefined && typeof id !== 'string') return false
   if (retention === undefined) return true
-  if (!isRecord(retention) || Array.isArray(retention)) return false
+  if (!isRecord(retention)) return false
   return Object.entries(retention).every(
     ([key, ms]) =>
       (key === 'successRetention' || key === 'errorRetention') && typeof ms === 'number',
@@ -152,7 +152,7 @@ function batchError(error: unknown, count: number) {
 }
 
 function isStepConfig(value: unknown): value is WorkflowStepConfigLike {
-  if (!isRecord(value) || Array.isArray(value)) return false
+  if (!isRecord(value)) return false
   const { retries, timeout, sensitive } = value
   if (timeout !== undefined && !Number.isSafeInteger(timeout)) return false
   if (sensitive !== undefined && sensitive !== 'output') return false
@@ -252,8 +252,7 @@ export class WorkflowSubscriptions {
     if (!hasMethod(instance, 'subscribe')) throw new MissingBinding('No Workflow subscription API')
     const instanceId = workflowName(instance.id)
     const options = decodeRpcJson(body)
-    if (!isRecord(options) || Array.isArray(options))
-      throw new TypeError('Invalid Workflow subscription')
+    if (!isRecord(options)) throw new TypeError('Invalid Workflow subscription')
     const { cursor, filter } = options
     if (
       cursor !== undefined &&

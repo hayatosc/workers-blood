@@ -450,7 +450,7 @@ function r2StorageClass(value: unknown) {
 
 function customMetadata(value: unknown) {
   if (value === null || value === undefined) return {}
-  if (!isRecord(value) || Array.isArray(value)) {
+  if (!isRecord(value)) {
     throw new TypeError('Invalid R2 custom metadata')
   }
   return value
@@ -479,7 +479,7 @@ function storedChecksums(value: unknown) {
   if (value === undefined) return {}
   if (!hasChecksumJson(value)) throw new TypeError('Invalid R2 checksums')
   const fields = value.toJSON()
-  if (!isRecord(fields) || Array.isArray(fields)) throw new TypeError('Invalid R2 checksums')
+  if (!isRecord(fields)) throw new TypeError('Invalid R2 checksums')
   const checksums: Record<string, string> = {}
   for (const name of Object.keys(checksumLengths)) {
     const hex = fields[name]
@@ -548,7 +548,7 @@ function r2Date(value: unknown) {
 }
 
 function conditional(value: unknown) {
-  if (!isRecord(value) || Array.isArray(value)) throw new TypeError('Invalid R2 condition')
+  if (!isRecord(value)) throw new TypeError('Invalid R2 condition')
   if ('if-match' in value || 'if-none-match' in value) {
     const headers = new Headers()
     for (const name of ['if-match', 'if-none-match']) {
@@ -573,7 +573,7 @@ function byteCount(value: unknown): value is number {
 
 function requestedRange(value: unknown) {
   if (typeof value === 'string') return new Headers({ range: value })
-  if (!isRecord(value) || Array.isArray(value)) return null
+  if (!isRecord(value)) return null
   const fields = Object.entries(value)
   if (
     !fields.length ||
@@ -604,7 +604,7 @@ function returnedRange(value: unknown, size: number) {
 }
 
 function writeOptions(options: unknown, mode: 'put' | 'multipart') {
-  if (!isRecord(options) || Array.isArray(options)) throw new TypeError('Invalid R2 write options')
+  if (!isRecord(options)) throw new TypeError('Invalid R2 write options')
   const { httpMetadata, customMetadata: custom, storageClass: storage, ...digest } = options
   const keys = Object.keys(digest)
   if (
@@ -622,8 +622,7 @@ function writeOptions(options: unknown, mode: 'put' | 'multipart') {
     ...digest,
   }
   if (httpMetadata === undefined) return fields
-  if (!isRecord(httpMetadata) || Array.isArray(httpMetadata))
-    throw new TypeError('Invalid R2 HTTP metadata')
+  if (!isRecord(httpMetadata)) throw new TypeError('Invalid R2 HTTP metadata')
   const { cacheExpiry, ...headers } = httpMetadata
   if (!Object.values(headers).every((value) => typeof value === 'string'))
     throw new TypeError('Invalid R2 HTTP metadata')

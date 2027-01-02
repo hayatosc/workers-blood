@@ -2,7 +2,7 @@ import { decodeWireText } from './abi.ts'
 import { binding, bindingMethod, encodeHostJson, isRecord, type Invocation } from './invocation.ts'
 
 function progressFields(value: unknown) {
-  if (!isRecord(value) || Array.isArray(value)) return value
+  if (!isRecord(value)) return value
   const copy = { ...value }
   for (const key of ['processedUpToDatetime', 'processedUpToMutation']) {
     const item = copy[key]

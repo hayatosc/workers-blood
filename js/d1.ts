@@ -457,7 +457,7 @@ function writeBatchRows(w: D1Writer, results: unknown[] | null | undefined): voi
   writeColumns(w, columns)
   w.writeU32(results.length)
   for (const row of results) {
-    if (!isRecord(row) || Array.isArray(row) || Object.keys(row).length !== columns.length)
+    if (!isRecord(row) || Object.keys(row).length !== columns.length)
       throw new TypeError('Invalid D1 batch row')
     for (const column of columns) {
       if (!Object.hasOwn(row, column)) throw new TypeError('Missing D1 batch column')

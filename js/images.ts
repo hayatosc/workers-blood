@@ -50,7 +50,7 @@ function imageInfo(value: unknown) {
 }
 
 function imageOptions(value: unknown, numbers: string[], strings: string[]) {
-  if (!isRecord(value) || Array.isArray(value)) throw new TypeError('Invalid image options')
+  if (!isRecord(value)) throw new TypeError('Invalid image options')
   for (const [name, field] of Object.entries(value)) {
     if (numbers.includes(name) && typeof field === 'number') continue
     if (
@@ -220,7 +220,7 @@ export async function transformMedia(args: Record<string, unknown>, ctx: Invocat
   if (!positiveU32(stream)) throw new TypeError('Invalid media stream')
   const source = ctx.streams.take(stream)
   try {
-    if (transform !== undefined && (!isRecord(transform) || Array.isArray(transform)))
+    if (transform !== undefined && !isRecord(transform))
       throw new TypeError('Invalid media transform')
     if (!isRecord(output) || typeof output.mode !== 'string' || typeof output.time !== 'string')
       throw new TypeError('Invalid media output')
@@ -241,7 +241,7 @@ export async function transformMedia(args: Record<string, unknown>, ctx: Invocat
 }
 
 function videoOptions(value: unknown, kind: 'query' | 'update') {
-  if (!isRecord(value) || Array.isArray(value)) throw new TypeError(`Invalid Stream ${kind}`)
+  if (!isRecord(value)) throw new TypeError(`Invalid Stream ${kind}`)
   return value
 }
 

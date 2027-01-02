@@ -1,6 +1,13 @@
 import { WireWriter } from './abi.ts'
 import { RpcStub } from './rpc.ts'
-import { binding, isRecord, json, MissingBinding, type Invocation } from './invocation.ts'
+import {
+  binding,
+  isBindingTarget,
+  isRecord,
+  json,
+  MissingBinding,
+  type Invocation,
+} from './invocation.ts'
 
 interface DurableStubOptions {
   locationHint?: string
@@ -17,7 +24,7 @@ interface Namespace {
 
 function isNamespace(value: unknown): value is Namespace {
   return (
-    (isRecord(value) || typeof value === 'function') &&
+    isBindingTarget(value) &&
     'idFromName' in value &&
     typeof value.idFromName === 'function' &&
     'get' in value &&
@@ -53,13 +60,12 @@ const hints = new Set([
 
 function checkStubOptions(options: unknown): asserts options is DurableStubOptions | undefined {
   if (options === undefined) return
-  if (!isRecord(options) || Array.isArray(options))
-    throw new TypeError('Invalid Durable Object options')
+  if (!isRecord(options)) throw new TypeError('Invalid Durable Object options')
   const { locationHint, retry } = options
   if (locationHint !== undefined && (typeof locationHint !== 'string' || !hints.has(locationHint)))
     throw new TypeError('Invalid location hint')
   if (retry === undefined) return
-  if (!isRecord(retry) || Array.isArray(retry)) throw new TypeError('Invalid Durable Object retry')
+  if (!isRecord(retry)) throw new TypeError('Invalid Durable Object retry')
   const { maxRetries: count, timeoutMs: ms } = retry
   if (
     count !== undefined &&
