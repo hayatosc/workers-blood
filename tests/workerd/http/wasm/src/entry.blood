@@ -808,12 +808,14 @@ fn stream(req: workers.Request) -> workers.host.StreamingResponse needs { worker
         let html = input.text(2_097_152u64) catch { _ => fail .Failed }
         if req.query_param("text") is .Some(format) {
             let response = try {
-                let output = if format == "markdown" {
-                    browser.markdown(.Html(html), 8192u64, 250u32)?
-                } else {
-                    browser.content(.Html(html), 8192u64)?
+                let ok = workers.status_ok()
+                match format {
+                    "links" => workers.Response.json(ok, browser.links(.Html(html), 8192u64, .{
+                        visible_only: true, exclude_external: true,
+                    })?),
+                    "markdown" => workers.Response.json(ok, browser.markdown(.Html(html), 8192u64, 250u32)?),
+                    _ => workers.Response.json(ok, browser.content(.Html(html), 8192u64)?),
                 }
-                workers.Response.json(workers.status_ok(), output)
             } catch {
                 workers.host.BrowserRunError { status, errors } => workers.Response.json(status, errors),
                 workers.host.BodyTooLarge { .. } => workers.Response.text(413u16, "browser response too large"),

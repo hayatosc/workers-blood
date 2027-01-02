@@ -66,7 +66,7 @@ Build the [Wasm entry](_templates/cloudflare/worker-blood/package.blood) as a `w
 
 | Area | Workers APIs |
 | --- | --- |
-| HTTP | Buffered and streaming requests and responses, forms, compression, HTMLRewriter, Hono middleware, Cache API and outbound fetch |
+| HTTP | Buffered and streaming requests and responses, forms, compression, HTMLRewriter, Browser Run, Hono middleware, Cache API and outbound fetch |
 | Storage | KV, R2, D1, Durable Objects, Hyperdrive and Secrets Store |
 | Services and events | Queues, Workflows, service bindings, RPC, dispatch namespaces, rate limiting, scheduled events, Email Workers and Pages Functions |
 | Networking | WebSockets, TCP sockets and inbound TCP and UDP handlers |

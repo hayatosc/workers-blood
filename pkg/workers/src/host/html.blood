@@ -353,34 +353,44 @@ fn browser_error(status: workers.StatusCode, move issues: Vec<BrowserWireIssue>)
 }
 
 @derive(std.Json)
-struct BrowserTextReply {
+struct BrowserReply<T> {
     success: bool
-    result: Option<str> = .None
+    result: Option<T> = .None
     meta: Option<BrowserPageInfo> = .None
     errors: Vec<BrowserWireIssue> = []
 }
 
-fn browser_text_result(response: workers.Response) -> BrowserText fails { CallError, BrowserRunError }
-    ensures { value => value.text.len() <= response.body.len() } {
-    let reply = response.decode_json<BrowserTextReply>() catch { _ => {
+fn browser_result<T: std.Json>(response: workers.Response) -> (T, Option<BrowserPageInfo>) fails { CallError, BrowserRunError } {
+    let reply = response.decode_json<BrowserReply<T>>() catch { _ => {
         if !response.is_ok() { fail BrowserRunError { status: response.status, errors: [] } }
         fail CallError.BadWire
     } }
     if !response.is_ok() || !reply.success {
         fail browser_error(response.status, move reply.errors)
     }
-    let .Some(text) = move reply.result else { fail CallError.BadWire }
-    if !reply.errors.is_empty() || text.len() > response.body.len() { fail CallError.BadWire }
-    BrowserText { text, meta: move reply.meta }
+    let .Some(result) = move reply.result else { fail CallError.BadWire }
+    if !reply.errors.is_empty() { fail CallError.BadWire }
+    (result, move reply.meta)
+}
+
+fn browser_response(op: str, args: str, input: str, response_limit: u64, read_timeout_ms: FetchTimeout) -> workers.Response needs { Host } fails { CallError, BodyTooLarge }
+    ensures { response => response.body.len() <= response_limit } {
+    let output = call_decoded<StreamingResponse>(op, args, input, decode_streaming_response)?
+    output.collect(response_limit, read_timeout_ms)?
+}
+
+fn browser_text_result(response: workers.Response) -> BrowserText fails { CallError, BrowserRunError }
+    ensures { value => value.text.len() <= response.body.len() } {
+    let (text, meta) = browser_result<str>(response)?
+    if text.len() > response.body.len() { fail CallError.BadWire }
+    BrowserText { text, meta }
 }
 
 fn browser_text(browser: BrowserRun, op: str, page: BrowserPage, response_limit: u64, read_timeout_ms: FetchTimeout) -> BrowserText needs { Host } fails { CallError, BodyTooLarge, BrowserRunError }
     ensures { value => value.text.len() <= response_limit } {
     let (source, value) = browser_source(page)?
     let args = browser_args(browser.binding, source, 0u64) { mut _fields => () }
-    let output = call_decoded<StreamingResponse>(op, args, value, decode_streaming_response)?
-    let response = output.collect(response_limit, read_timeout_ms)?
-    browser_text_result(response)?
+    browser_text_result(browser_response(op, args, value, response_limit, read_timeout_ms)?)?
 }
 
 pub fn BrowserRun.content(browser: BrowserRun, page: BrowserPage, response_limit: u64, read_timeout_ms: FetchTimeout = 0u32) -> BrowserText needs { Host } fails { CallError, BodyTooLarge, BrowserRunError }
@@ -391,4 +401,36 @@ pub fn BrowserRun.content(browser: BrowserRun, page: BrowserPage, response_limit
 pub fn BrowserRun.markdown(browser: BrowserRun, page: BrowserPage, response_limit: u64, read_timeout_ms: FetchTimeout = 0u32) -> BrowserText needs { Host } fails { CallError, BodyTooLarge, BrowserRunError }
     ensures { value => value.text.len() <= response_limit } {
     browser_text(browser, "browser.markdown", page, response_limit, read_timeout_ms)?
+}
+
+@derive(Copy)
+pub struct BrowserLinkOptions {
+    pub visible_only: bool = false
+    pub exclude_external: bool = false
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BrowserLinks {
+    pub links: Vec<str>
+    pub meta: Option<BrowserPageInfo>
+}
+
+@budget(max_heap_allocs: 1)
+fn browser_links_args(binding: str, source: str, options: BrowserLinkOptions) -> str {
+    browser_args(binding, source, 56u64) { mut fields =>
+        if options.visible_only { fields.field_bool("visibleLinksOnly", true) }
+        if options.exclude_external { fields.field_bool("excludeExternalLinks", true) }
+    }
+}
+
+pub fn BrowserRun.links(
+    browser: BrowserRun, page: BrowserPage, response_limit: u64,
+    options: BrowserLinkOptions = BrowserLinkOptions {}, read_timeout_ms: FetchTimeout = 0u32,
+) -> BrowserLinks needs { Host } fails { CallError, BodyTooLarge, BrowserRunError }
+    ensures { value => value.links.len() <= response_limit } {
+    let (source, input) = browser_source(page)?
+    let args = browser_links_args(browser.binding, source, options)
+    let response = browser_response("browser.links", args, input, response_limit, read_timeout_ms)?
+    let (links, meta) = browser_result<Vec<str>>(response)?
+    BrowserLinks { links, meta }
 }

@@ -520,9 +520,9 @@ delivery_rate_bytes_per_sec:w(t.edgeL4)?t.edgeL4.deliveryRate:void 0})}async fun
 env,t.binding),{key:i,delta:s}=t;if(!bi(o))throw TypeError("Invalid rate limiter");if(typeof i!=="string"||typeof s!=="n\
 umber"||!Number.isInteger(s)||s<1||s>4294967295)throw TypeError("Invalid rate limit arguments");let a=await o.limit({key:i,
 delta:s});if(!w(a)||typeof a.success!=="boolean")throw TypeError("Invalid rate limit result");return f(a.success)}case"b\
-rowser.content":case"browser.markdown":case"browser.pdf":case"browser.screenshot":{let o=T(r.env,t.binding),{source:i,options:s}=t;
-if(i!=="html"&&i!=="url")throw TypeError("Invalid page source");if(!U(o,"quickAction")||!w(s))throw TypeError("Invalid B\
-rowser Run request");let a={...s,[i]:L(n)},u=await o.quickAction(e.slice(8),a);if(!(u instanceof Response))throw TypeError("\
+rowser.content":case"browser.links":case"browser.markdown":case"browser.pdf":case"browser.screenshot":{let o=T(r.env,t.binding),
+{source:i,options:s}=t;if(i!=="html"&&i!=="url")throw TypeError("Invalid page source");if(!U(o,"quickAction")||!w(s))throw TypeError("\
+Invalid Browser Run request");let a={...s,[i]:L(n)},u=await o.quickAction(e.slice(8),a);if(!(u instanceof Response))throw TypeError("\
 Invalid Browser Run response");return r.streams.encodeResponse(u)}case"binding.dispatch":{let o=T(r.env,t.binding);if(!U(o,
 "get"))throw TypeError("Invalid dispatch namespace");if(typeof t.script!=="string")throw TypeError("Invalid script name");
 let i=o.get(t.script,{},hi(t.options));if(!We(i))throw TypeError("Invalid dispatched Worker");return f(r.save(i))}case"b\

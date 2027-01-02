@@ -304,7 +304,7 @@ test "Browser Run text preserves the page result separately from its HTTP metada
         let status = t.uint_span(100, 599).to_u16()
         let meta = BrowserPageInfo { title: .Some(title), status: .Some(status), final_url: .Some("https://example.com/tea") }
         let present: Option<BrowserPageInfo> = if t.bool() { .Some(meta) } else { .None }
-        let reply = BrowserTextReply { success: true, result: .Some(text.clone()), meta: present.clone() }
+        let reply = BrowserReply<str> { success: true, result: .Some(text.clone()), meta: present.clone() }
         let response = workers.Response.json(workers.status_ok(), reply)
         let output: Option<BrowserText> = try browser_text_result(response)
         output == .Some(BrowserText { text, meta: present })
@@ -349,4 +349,25 @@ test "Browser Run preserves numeric and named error codes in response order" {
         _ => { assert false; return },
     }
     assert false
+}
+
+test "Browser Run links preserve order and page metadata without reinterpreting relative URLs" (seed: u64) {
+    verify.property(seed: seed ^ 426u64, trials: 96) { mut t =>
+        let links: Vec<str> = []
+        for _ in 0u64..t.pick(24) { links.push(t.utf8(80)) }
+        let info = BrowserPageInfo { title: .Some(t.utf8(32)), status: .Some(200u16) }
+        let reply = BrowserReply<Vec<str>> { success: true, result: .Some(links.clone()), meta: .Some(info.clone()) }
+        let response = workers.Response.json(workers.status_ok(), reply)
+        let result: Option<(Vec<str>, Option<BrowserPageInfo>)> = try browser_result<Vec<str>>(response)
+        result == .Some((links, .Some(info)))
+    }
+}
+
+test "Browser Run links use the binding defaults unless a filter is selected" {
+    let defaults = browser_links_args("Pages", "html", .{})
+    assert defaults == r#"{"binding":"Pages","source":"html","options":{}}"#
+    let visible = browser_links_args("Pages", "url", .{ visible_only: true })
+    assert visible == r#"{"binding":"Pages","source":"url","options":{"visibleLinksOnly":true}}"#
+    let local = browser_links_args("Pages", "url", .{ exclude_external: true })
+    assert local == r#"{"binding":"Pages","source":"url","options":{"excludeExternalLinks":true}}"#
 }

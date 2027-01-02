@@ -668,7 +668,7 @@ describe('Stream video library on workerd', () => {
 
 describe('Browser Run on workerd', () => {
   const page = '<article>茶と🍵</article>'
-  const readText = (format: string, quickAction: () => Promise<Response>) =>
+  const readPage = (format: string, quickAction: () => Promise<Response>) =>
     worker.fetch(new Request('https://app/render?text=' + format, { method: 'POST', body: page }), {
       BROWSER: { quickAction },
     })
@@ -688,29 +688,44 @@ describe('Browser Run on workerd', () => {
           meta: { ...meta, headers: { foo: 'bar' } },
         }),
       )
-      const result = await readText(format, quickAction)
+      const result = await readPage(format, quickAction)
       expect(quickAction).toHaveBeenCalledExactlyOnceWith(format, { html: page })
       expect(result.status).toBe(200)
       expect(await result.json()).toEqual({ text, meta })
     },
   )
 
+  it('returns filtered links in order alongside the page metadata', async () => {
+    const links = ['https://example.org/茶', '/relative', '#details']
+    const meta = { finalUrl: 'https://example.org/tea' }
+    const quickAction = vi
+      .fn<() => Promise<Response>>()
+      .mockResolvedValue(Response.json({ success: true, result: links, meta }))
+    const response = await readPage('links', quickAction)
+    expect(quickAction).toHaveBeenCalledExactlyOnceWith('links', {
+      html: page,
+      visibleLinksOnly: true,
+      excludeExternalLinks: true,
+    })
+    expect(await response.json()).toEqual({ links, meta })
+  })
+
   it('preserves the Browser Run status and error list without requiring a JSON error page', async () => {
     const errors = [{ code: 2012, message: 'Conversion failed' }]
-    const invalid = await readText('markdown', () =>
+    const invalid = await readPage('markdown', () =>
       Promise.resolve(Response.json({ success: false, errors }, { status: 422 })),
     )
     expect(invalid.status).toBe(422)
     expect(await invalid.json()).toEqual(errors)
     const issue = { code: 'too_small', message: 'Missing html', path: ['html'] }
-    const rejected = await readText('content', () =>
+    const rejected = await readPage('content', () =>
       Promise.resolve(Response.json({ success: false, errors: [issue] }, { status: 400 })),
     )
     expect(rejected.status).toBe(400)
     expect(await rejected.json()).toEqual([
       { code: null, code_name: 'too_small', message: 'Missing html' },
     ])
-    const offline = await readText('content', () =>
+    const offline = await readPage('content', () =>
       Promise.resolve(new Response('offline', { status: 503 })),
     )
     expect(offline.status).toBe(503)
@@ -728,7 +743,7 @@ describe('Browser Run on workerd', () => {
       },
       cancel,
     })
-    const result = await readText('markdown', () => Promise.resolve(new Response(body)))
+    const result = await readPage('markdown', () => Promise.resolve(new Response(body)))
     expect(result.status).toBe(status)
     expect(cancel).toHaveBeenCalledOnce()
     expect(body.locked).toBe(false)
