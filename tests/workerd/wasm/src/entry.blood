@@ -138,7 +138,7 @@ fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs {
         workers.host.finish_fetch(move token, workers.Response.json(200u16, code))
         return
     }
-    if req.path == "/enqueue/batch" || req.path == "/enqueue" || req.path == "/enqueue/bytes" {
+    if req.path == "/enqueue/batch" || req.path == "/enqueue" || req.path == "/enqueue/bytes" || req.path == "/enqueue/direct" {
         let response = provide { workers.host.QueueHost } { integration.enqueue(req) }
         workers.host.finish_fetch(move token, response)
         return
