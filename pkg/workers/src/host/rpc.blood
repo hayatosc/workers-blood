@@ -69,6 +69,22 @@ pub fn RpcService.rpc_stream<A: std.Json>(service: RpcService, method: str, args
     checked_rpc_stream(output, body)?
 }
 
+fn decode_rpc_response(bytes: Vec<u8>, source: Option<BodyStream>) -> StreamingResponse fails { CallError } {
+    let response = decode_streaming_response(bytes)?
+    if response.body is .Some(output) { let _ = checked_rpc_stream(output, source)? }
+    move response
+}
+
+fn rpc_response<A: std.Json>(op: str, id: u32, method: str, args: Vec<A>, body: Option<BodyStream>) -> StreamingResponse needs { Host } fails { CallError } {
+    let target = rpc_args(id, method, body)?
+    let bytes = call(op, std.json.encode(target), encode_host_json(args))?
+    decode_rpc_response(bytes, body)?
+}
+
+pub fn RpcService.rpc_response<A: std.Json>(service: RpcService, method: str, args: Vec<A>, body: Option<BodyStream> = .None) -> StreamingResponse needs { Host } fails { CallError } {
+    rpc_response<A>("service.rpcResponse", service.handle.id, method, args, body)?
+}
+
 pub fn rpc_body() -> Option<BodyStream> needs { Host } fails { CallError } {
     let body = call_json<Option<BodyStream>>("rpc.body", "{}", [])?
     if body is .Some(input) { let _ = checked_rpc_stream(input)? }

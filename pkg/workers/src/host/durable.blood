@@ -215,6 +215,10 @@ pub fn DurableObjectStub.rpc_stream<A: std.Json>(stub: DurableObjectStub, method
     checked_rpc_stream(output, body)?
 }
 
+pub fn DurableObjectStub.rpc_response<A: std.Json>(stub: DurableObjectStub, method: str, args: Vec<A>, body: Option<BodyStream> = .None) -> StreamingResponse needs { Host } fails { CallError } {
+    rpc_response<A>("durable.rpcResponse", stub.id, method, args, body)?
+}
+
 @derive(std.Json)
 struct StorageKey {
     key: str

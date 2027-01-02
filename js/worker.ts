@@ -515,6 +515,7 @@ function createImports(
       case 'service.loopback':
         return openService(invocation, args.name, { exports: ctx?.exports, props: wasmBody })
       case 'service.connect':
+      case 'service.rpcResponse':
       case 'service.rpcStream':
       case 'service.rpc': {
         const service = invocation.value(args.id)
@@ -522,7 +523,7 @@ function createImports(
           throw new TypeError('Invalid service stub')
         if (op === 'service.connect')
           return (invocation.sockets ??= new Sockets()).connectService(service, args)
-        return service.call(args, wasmBody, invocation.streams, op === 'service.rpcStream')
+        return service.call(args, wasmBody, invocation.streams, op)
       }
       case 'context.pass':
         if (!ctx?.passThroughOnException || !invocation.request)

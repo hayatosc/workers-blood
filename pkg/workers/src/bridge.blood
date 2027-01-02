@@ -971,6 +971,13 @@ var reserved = new Set([
   "webSocketClose",
   "webSocketError"
 ]);
+function rpcOutput(op, streams) {
+  if (op === "service.rpcStream" || op === "durable.rpcStream")
+    return { kind: "stream", streams };
+  if (op === "service.rpcResponse" || op === "durable.rpcResponse")
+    return { kind: "response", streams };
+  return;
+}
 function isStub(value) {
   return (isRecord(value) || typeof value === "function") && "fetch" in value && typeof value.fetch === "function";
 }
@@ -992,19 +999,19 @@ class RpcStub {
       throw new TypeError("Service does not support TCP connections");
     return this.#stub.connect(...args);
   }
-  async call(args, body, streams, streamResult) {
+  async call(args, body, streams, op) {
     const { method, stream } = args;
     if (stream !== undefined && typeof stream !== "number")
       throw new TypeError("Invalid RPC stream");
     const input = stream === undefined ? undefined : streams.take(stream);
     try {
-      return await this.rpc(method, body, streamResult ? streams : undefined, input);
+      return await this.rpc(method, body, rpcOutput(op, streams), input);
     } catch (error) {
       cancelUnused(input);
       throw error;
     }
   }
-  async rpc(method, body, streams, input) {
+  async rpc(method, body, output, input) {
     const proto = Object.getPrototypeOf(this.#stub);
     if (typeof method !== "string" || !/^[a-zA-Z_$][\w$]*$/.test(method) || method in Function.prototype || reserved.has(method) || isRecord(proto) && method in proto)
       throw new TypeError(`Invalid ${this.kind} method`);
@@ -1016,14 +1023,20 @@ class RpcStub {
       throw new TypeError(`Missing ${this.kind} method`);
     const result = await Reflect.apply(fn, this.#stub, input ? [...args, input] : args);
     try {
+      if (result instanceof Response) {
+        if (output?.kind === "response")
+          return await output.streams.encodeResponse(result);
+        cancelUnused(result.body);
+        throw new TypeError("Unexpected RPC response");
+      }
       if (isBodyStream(result)) {
-        if (streams)
-          return json(streams.add(result));
+        if (output?.kind === "stream")
+          return json(output.streams.add(result));
         cancelUnused(result);
         throw new TypeError("Unexpected RPC stream");
       }
-      if (streams)
-        throw new TypeError("Expected RPC stream");
+      if (output)
+        throw new TypeError(`Expected RPC ${output.kind}`);
       return encodeRpcJson(result ?? null);
     } finally {
       if (isDisposable(result))
@@ -1465,11 +1478,11 @@ async function runDurableCall(op, args, body, ctx) {
       throw new Error("No active Durable Object");
     return json(idText(ctx.durable.id));
   }
-  if (op === "durable.rpc" || op === "durable.rpcStream") {
+  if (op === "durable.rpc" || op === "durable.rpcStream" || op === "durable.rpcResponse") {
     const stub = ctx.value(args.id);
     if (!(stub instanceof DurableStub))
       throw new TypeError("Invalid Durable Object stub");
-    return stub.call(args, body, ctx.streams, op === "durable.rpcStream");
+    return stub.call(args, body, ctx.streams, op);
   }
   if (op === "durable.stub") {
     const ref = ctx.value(args.id);
@@ -6835,6 +6848,7 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
       case "service.loopback":
         return openService(invocation, args.name, { exports: ctx?.exports, props: wasmBody });
       case "service.connect":
+      case "service.rpcResponse":
       case "service.rpcStream":
       case "service.rpc": {
         const service = invocation.value(args.id);
@@ -6842,7 +6856,7 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
           throw new TypeError("Invalid service stub");
         if (op === "service.connect")
           return (invocation.sockets ??= new Sockets).connectService(service, args);
-        return service.call(args, wasmBody, invocation.streams, op === "service.rpcStream");
+        return service.call(args, wasmBody, invocation.streams, op);
       }
       case "context.pass":
         if (!ctx?.passThroughOnException || !invocation.request)

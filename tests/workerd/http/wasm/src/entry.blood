@@ -727,8 +727,13 @@ fn shared_asset(req: workers.Request) -> workers.host.StreamingResponse needs { 
 fn stream(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host, workers.Env } fails { workers.host.CallError } {
     if req.path == "/rpc-stream" {
         let source = workers.host.request_body()?
+        let response = req.query_param("response").is_some()
         let body = if req.query_param("object").is_some() {
             let stub = workers.host.DurableObjectStub.get_by_name("ECHO", "example")?
+            if response {
+                let size = if req.query_param("empty").is_some() { 0u32 } else { 196608u32 }
+                return workers.host.DurableObjectStub.rpc_response<u32>(stub, "snapshot", [size])?
+            }
             if source.is_some() {
                 let size = workers.host.DurableObjectStub.rpc<str, u32>(stub, "measure", [], source)?
                 return buffered(workers.Response.json(workers.status_ok(), size))
@@ -736,6 +741,7 @@ fn stream(req: workers.Request) -> workers.host.StreamingResponse needs { worker
             workers.host.DurableObjectStub.rpc_stream<u32>(stub, "download", [196608u32])?
         } else {
             let service = workers.host.RpcService.with_props("Greeter", GreeterProps { prefix: "Welcome" })?
+            if response { return workers.host.RpcService.rpc_response<str>(service, "render", ["緑茶"], source)? }
             workers.host.RpcService.rpc_stream<str>(service, "download", ["緑茶"], source)?
         }
         let head = workers.Response.bytes(workers.status_ok(), "application/octet-stream", [])

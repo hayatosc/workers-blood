@@ -24,6 +24,13 @@ export class Echo extends DurableObject {
     return new Blob([Uint8Array.from({ length: size }, (_, i) => i)]).stream()
   }
 
+  snapshot(size: number) {
+    return new Response(size ? this.download(size) : null, {
+      status: size ? 200 : 204,
+      headers: { 'x-snapshot-size': String(size) },
+    })
+  }
+
   fetch(req: Request): Response {
     return new Response(new URL(req.url).pathname, {
       headers: { 'x-object-id': this.ctx.id.toString() },
@@ -34,6 +41,14 @@ export class Echo extends DurableObject {
 const rpc = createRpcHandler(mod)
 
 export class Greeter extends WorkerEntrypoint<WorkerEnv> {
+  async render(name: string, input?: ReadableStream<Uint8Array>) {
+    return new Response(await this.download(name, input), {
+      status: 201,
+      statusText: 'Rendered',
+      headers: { 'x-rendered-by': 'greeter' },
+    })
+  }
+
   async download(name: string, input?: ReadableStream<Uint8Array>) {
     const body = await rpc({ name, stream: true }, this.env, this.ctx, input)
     if (!(body instanceof ReadableStream)) throw new TypeError('Expected a greeting stream')

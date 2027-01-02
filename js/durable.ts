@@ -514,10 +514,10 @@ export async function runDurableCall(
     if (!ctx.durable) throw new Error('No active Durable Object')
     return json(idText(ctx.durable.id))
   }
-  if (op === 'durable.rpc' || op === 'durable.rpcStream') {
+  if (op === 'durable.rpc' || op === 'durable.rpcStream' || op === 'durable.rpcResponse') {
     const stub = ctx.value(args.id)
     if (!(stub instanceof DurableStub)) throw new TypeError('Invalid Durable Object stub')
-    return stub.call(args, body, ctx.streams, op === 'durable.rpcStream')
+    return stub.call(args, body, ctx.streams, op)
   }
   if (op === 'durable.stub') {
     const ref = ctx.value(args.id)

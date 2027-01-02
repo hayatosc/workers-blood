@@ -324,6 +324,31 @@ test "RPC streams retain distinct nonzero input and output IDs" (seed: u64) {
     }
 }
 
+test "RPC responses preserve HTTP metadata and never reuse a transferred stream" (seed: u64) {
+    verify.property(seed: seed ^ 647u64, trials: 160) { mut t =>
+        let id = t.uint_span(1, 4294967295).to_u32()
+        let source: Option<BodyStream> = if t.pick(2) == 0 { .None } else { .Some(BodyStream { id }) }
+        let output = match t.pick(3) {
+            0 => 0u32,
+            1 => id,
+            _ => t.uint_span(1, 4294967295).to_u32(),
+        }
+        let .Some(status) = workers.StatusCode.check(t.uint_span(200, 599).to_u16()) else { return false }
+        let response = workers.Response.text(status, "$output")
+        let wire = workers.encode_response(response)
+        let alias = source.is_some() && output == id
+        match try decode_rpc_response(wire, source) {
+            .Ok(decoded) => {
+                let expected: Option<BodyStream> = if output == 0 { .None } else { .Some(BodyStream { id: output }) }
+                !alias && decoded.head.status == status && decoded.head.body.is_empty()
+                    && decoded.head.headers.get("content-type") == response.headers.get("content-type")
+                    && decoded.body == expected
+            }
+            .Err(error) => alias && error == .BadWire,
+        }
+    }
+}
+
 @derive(Copy, Eq, Show, std.Json)
 struct RpcDownload {
     live: bool
