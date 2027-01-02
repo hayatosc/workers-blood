@@ -19,7 +19,12 @@ export function decodeTrap(exports: BloodTrapExports | null | undefined): TrapIn
   if (!exports || typeof exports.__blood_last_trap_ptr !== 'function' || !exports.memory) {
     return null
   }
-  const ptr = exports.__blood_last_trap_ptr() >>> 0
+  let ptr: number
+  try {
+    ptr = exports.__blood_last_trap_ptr() >>> 0
+  } catch {
+    return null
+  }
   const buf = exports.memory.buffer
   if (!ptr || ptr + 16 > buf.byteLength) return null
   const view = new DataView(buf, ptr, 16)

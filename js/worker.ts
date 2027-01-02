@@ -73,7 +73,7 @@ import {
 } from './queue.ts'
 import { runR2Call, runR2, type R2BucketLike } from './r2.ts'
 import { runAnalyticsCall, sendPipeline } from './analytics.ts'
-import { formatTrap, type BloodTrapExports } from './trap.ts'
+import { formatTrap } from './trap.ts'
 import {
   upgradeWebSocket,
   websocketHeaders,
@@ -189,12 +189,10 @@ export interface EmailWorkerHandler extends TailWorkerHandler {
   email(message: EmailMessageLike, env: WorkerEnv, ctx?: ExecutionContextLike): Promise<void>
 }
 
-interface BloodWasmExports extends BloodTrapExports {
+type BloodWasmExports = WebAssembly.Exports & {
   memory: WebAssembly.Memory
   blood_alloc(size: number, align: number): number
   blood_free(ptr: number, size: number): void
-  __wasm_call_ctors?: () => void
-  rawExports: WebAssembly.Exports
 }
 
 function isWasmFunction(
@@ -203,33 +201,12 @@ function isWasmFunction(
   return typeof value === 'function'
 }
 
-function isPointerFunction(
-  value: WebAssembly.ExportValue | undefined,
-): value is (...args: number[]) => number {
-  return isWasmFunction(value)
-}
-
-function parseBloodExports(exports: WebAssembly.Exports): BloodWasmExports {
-  const { memory, blood_alloc, blood_free, __wasm_call_ctors, __blood_last_trap_ptr } = exports
-  if (!(memory instanceof WebAssembly.Memory)) {
+function checkBloodExports(exports: WebAssembly.Exports): asserts exports is BloodWasmExports {
+  if (!(exports.memory instanceof WebAssembly.Memory))
     throw new Error('wasm module does not export memory')
-  }
-  if (!isPointerFunction(blood_alloc)) {
+  if (!isWasmFunction(exports.blood_alloc))
     throw new Error('wasm module does not export blood_alloc')
-  }
-  if (!isWasmFunction(blood_free)) {
-    throw new Error('wasm module does not export blood_free')
-  }
-  return {
-    memory,
-    blood_alloc,
-    blood_free,
-    __wasm_call_ctors: isWasmFunction(__wasm_call_ctors) ? __wasm_call_ctors : undefined,
-    __blood_last_trap_ptr: isPointerFunction(__blood_last_trap_ptr)
-      ? __blood_last_trap_ptr
-      : undefined,
-    rawExports: exports,
-  }
+  if (!isWasmFunction(exports.blood_free)) throw new Error('wasm module does not export blood_free')
 }
 
 function isD1Database(value: unknown): value is D1DatabaseLike {
@@ -459,7 +436,7 @@ function createImports(
             }
             return new Uint8Array()
           }
-          if (!isWasmFunction(requireExports(getExports).rawExports.wb_handle_websocket))
+          if (!isWasmFunction(requireExports(getExports).wb_handle_websocket))
             throw new Error('Missing WebSocket handler')
           const headers = websocketHeaders(invocation.request, args.protocol)
           const body = wasmBody.slice()
@@ -547,7 +524,7 @@ function createImports(
         invocation.passThrough = true
         break
       case 'body.generate': {
-        if (!isWasmFunction(requireExports(getExports).rawExports.wb_handle_body))
+        if (!isWasmFunction(requireExports(getExports).wb_handle_body))
           throw new Error('Missing body producer')
         const body = wasmBody.slice()
         const stream = generatedBodyStream(args.length)
@@ -586,7 +563,7 @@ function createImports(
         await producer.writer.writeStream(invocation.streams.takeForTransform(args.id))
         break
       case 'context.task': {
-        if (!isWasmFunction(requireExports(getExports).rawExports.wb_handle_task))
+        if (!isWasmFunction(requireExports(getExports).wb_handle_task))
           throw new Error('Missing task handler')
         const body = wasmBody.slice()
         if (defer(() => runWithBytes(wasmModule, invocation, ctx, 'wb_handle_task', body)) !== 0)
@@ -935,39 +912,32 @@ function runWithBytes(
   )
 
   return invocation.runEntry(async () => {
-    const instance = await WebAssembly.instantiate(wasmModule, imports)
-    instanceExports = parseBloodExports(instance.exports)
-
-    if (instanceExports.__wasm_call_ctors) {
-      instanceExports.__wasm_call_ctors()
-    }
-
-    const fn = instanceExports.rawExports[exportName]
-    if (!isWasmFunction(fn)) {
-      throw new Error(`wasm module does not export ${exportName}`)
-    }
-
+    const { exports } = await WebAssembly.instantiate(wasmModule, imports)
+    checkBloodExports(exports)
+    instanceExports = exports
     const allocSize = Math.max(1, inputBytes.byteLength)
-    const ptr = instanceExports.blood_alloc(allocSize, 16) >>> 0
-    if (ptr === 0) {
-      throw new Error('wasm allocation failed')
-    }
-    new Uint8Array(instanceExports.memory.buffer, ptr, inputBytes.byteLength).set(inputBytes)
-
-    const entry = WebAssembly.promising(fn)
+    let ptr = 0
     let failure: Error | undefined
     try {
-      await entry(ptr, inputBytes.byteLength)
+      if (isWasmFunction(exports.__wasm_call_ctors)) exports.__wasm_call_ctors()
+      const fn = exports[exportName]
+      if (!isWasmFunction(fn)) throw new Error(`wasm module does not export ${exportName}`)
+      ptr = exports.blood_alloc(allocSize, 16) >>> 0
+      if (!ptr) throw new Error('wasm allocation failed')
+      new Uint8Array(exports.memory.buffer, ptr, inputBytes.byteLength).set(inputBytes)
+      await WebAssembly.promising(fn)(ptr, inputBytes.byteLength)
     } catch (err) {
-      failure = formatTrap(instanceExports, err)
+      failure = formatTrap(exports, err)
     } finally {
       clients.spans?.dispose()
       clients.websockets?.dispose()
       clients.subscriptions?.dispose()
-      try {
-        instanceExports.blood_free(ptr, allocSize)
-      } catch (err) {
-        failure ??= formatTrap(instanceExports, err)
+      if (ptr) {
+        try {
+          exports.blood_free(ptr, allocSize)
+        } catch (err) {
+          failure ??= formatTrap(exports, err)
+        }
       }
     }
 

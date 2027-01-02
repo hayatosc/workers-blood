@@ -404,6 +404,31 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
     expect(next).toHaveBeenCalledOnce()
   })
 
+  it('releases a Wasm input when copying fails and preserves the original error', async () => {
+    const { loaded, wasmMod } = await loadBridge('http')
+    const greet = loaded.createRpcHandler(wasmMod)
+    const memory = new WebAssembly.Memory({ initial: 1 })
+    const ptr = memory.buffer.byteLength
+    const free = vi.fn<(ptr: number, size: number) => void>(() => {
+      throw new Error('cleanup failed')
+    })
+    const instantiate = vi.spyOn(WebAssembly, 'instantiate').mockResolvedValueOnce({
+      exports: { memory, blood_alloc: () => ptr, blood_free: free, wb_handle_rpc: () => undefined },
+    })
+    try {
+      await expect(greet({ name: '茶' }, {}, {})).rejects.toThrow(RangeError)
+      expect(free).toHaveBeenCalledExactlyOnceWith(
+        ptr,
+        new TextEncoder().encode('{"name":"茶"}').length,
+      )
+    } finally {
+      instantiate.mockRestore()
+    }
+    await expect(greet({ name: 'B' }, {}, { props: { prefix: 'Hello' } })).resolves.toBe(
+      'Hello, B!',
+    )
+  })
+
   it('requires an explicit RPC export before accepting calls', async () => {
     const { loaded, wasmMod } = await loadBridge()
     expect(() => loaded.createRpcHandler(wasmMod)).toThrow('Missing wb_handle_rpc export')

@@ -48,6 +48,15 @@ describe('Blood wasm32 trap decoder', () => {
     )
   })
 
+  it('keeps the original failure when the diagnostic export traps', () => {
+    const exports = makeTrapExports({ kind: 1, exprId: 2, fnName: 'worker.handle' })
+    exports.__blood_last_trap_ptr = () => {
+      throw new WebAssembly.RuntimeError('diagnostics unavailable')
+    }
+    const failure = new WebAssembly.RuntimeError('unreachable')
+    expect(formatTrap(exports, failure)).toBe(failure)
+  })
+
   it('falls back to original error when trap struct is zeroed', () => {
     const exports = makeTrapExports({ kind: 0, exprId: 0, fnName: '' })
     const raw = new Error('unreachable')
