@@ -31,7 +31,7 @@ steps {
       """
   }
   ["repo-invariants"] {
-    glob = List("**/package.blood", "workspace.blood", "mise.lock", "package.lock", "pkg/workers/src/**/*.blood", "scripts/check-invariants.ts")
+    glob = List("**/package.blood", "workspace.blood", "mise.lock", "package.lock", "pkg/workers/src/**/*.blood", "pkg/http/src/**/*.blood", "scripts/check-invariants.ts")
     batch = true
     check = "bun run scripts/check-invariants.ts"
   }

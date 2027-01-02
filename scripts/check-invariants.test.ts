@@ -35,6 +35,9 @@ function makeFixture(overrides: Record<string, string | null> = {}): string {
       'Package {',
       '    name: "workers"',
       '    caps: []',
+      '    test_deps: [',
+      '        Dep { name: "verify", source: .Blood, caps: [] }',
+      '    ]',
       '    ffi: Ffi {',
       '        symbols: ["wb_*"]',
       '    }',
@@ -60,6 +63,7 @@ function makeFixture(overrides: Record<string, string | null> = {}): string {
       '}',
       '',
     ].join('\n'),
+    'pkg/http/src/adapter.blood': 'pub linear struct SseWriter {}\n',
   }
 
   for (const [relPath, content] of Object.entries({ ...baseFiles, ...overrides })) {
@@ -104,12 +108,46 @@ describe('checkInvariants', () => {
     ])
   })
 
-  it('rejects non-empty caps, runtime deps, or empty Ffi block in pkg/workers/package.blood', () => {
+  it('rejects non-empty top-level caps even when test_deps contains caps: []', () => {
     const root = makeFixture({
       'pkg/workers/package.blood': [
         'Package {',
         '    name: "workers"',
         '    caps: [.Clock]',
+        '    test_deps: [',
+        '        Dep { name: "verify", source: .Blood, caps: [] }',
+        '    ]',
+        '    ffi: Ffi {',
+        '        symbols: ["wb_*"]',
+        '    }',
+        '}',
+        '',
+      ].join('\n'),
+    })
+    expect(checkInvariants(root)).toEqual([expect.stringContaining('top-level caps: []')])
+  })
+
+  it('handles nested blocks inside ffi: Ffi { ... } and rejects missing symbols', () => {
+    const ok = makeFixture({
+      'pkg/workers/package.blood': [
+        'Package {',
+        '    name: "workers"',
+        '    caps: []',
+        '    ffi: Ffi {',
+        '        common: Link { ld_flags: [] }',
+        '        symbols: ["wb_*"]',
+        '    }',
+        '}',
+        '',
+      ].join('\n'),
+    })
+    expect(checkInvariants(ok)).toEqual([])
+
+    const bad = makeFixture({
+      'pkg/workers/package.blood': [
+        'Package {',
+        '    name: "workers"',
+        '    caps: []',
         '    deps: [Dep { name: "x" }]',
         '    ffi: Ffi {}',
         '    // symbols: ["wb_*"]',
@@ -117,10 +155,8 @@ describe('checkInvariants', () => {
         '',
       ].join('\n'),
     })
-    const errors = checkInvariants(root)
-    expect(errors).toEqual(
+    expect(checkInvariants(bad)).toEqual(
       expect.arrayContaining([
-        expect.stringContaining('caps: []'),
         expect.stringContaining('zero external runtime dependencies'),
         expect.stringContaining('ffi: Ffi { symbols: ["wb_*"] }'),
       ]),
@@ -149,7 +185,7 @@ describe('checkInvariants', () => {
     expect(checkInvariants(root)).toEqual([expect.stringContaining('do not define main()')])
   })
 
-  it('rejects removed linear struct, weakened refinement bound, or non-SecureMap Headers', () => {
+  it('rejects removed linear structs (core and http), weakened refinement bound, or non-SecureMap Headers', () => {
     const root = makeFixture({
       'pkg/workers/src/core.blood': [
         'pub linear struct ResponseToken {}',
@@ -167,25 +203,34 @@ describe('checkInvariants', () => {
         'pub struct Headers { priv items: Map<str, Vec<str>> }',
         '',
       ].join('\n'),
+      'pkg/http/src/adapter.blood': 'pub struct SseWriter {}\n',
     })
     const errors = checkInvariants(root)
     expect(errors).toEqual(
       expect.arrayContaining([
         expect.stringContaining('RpcReply'),
+        expect.stringContaining('SseWriter'),
         expect.stringContaining('KvTtl'),
         expect.stringContaining('std.SecureMap'),
       ]),
     )
   })
 
-  it('rejects toolchain version and commit drift across workspace.blood, mise.lock, and package.lock', () => {
-    const root = makeFixture({
+  it('fails closed on missing lockfiles, missing fields, and toolchain/commit drift', () => {
+    const missing = makeFixture({ 'mise.lock': null, 'package.lock': null })
+    expect(checkInvariants(missing)).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('mise.lock is missing'),
+        expect.stringContaining('package.lock is missing'),
+      ]),
+    )
+
+    const drift = makeFixture({
       'workspace.blood': 'Workspace {\n    toolchain: "0.0.30"\n}\n',
       'package.lock':
         'Lock { deps: [LockedDep { url: "https://github.com/anomalyco/blood.git" commit: "def456" }] }\n',
     })
-    const errors = checkInvariants(root)
-    expect(errors).toEqual(
+    expect(checkInvariants(drift)).toEqual(
       expect.arrayContaining([
         expect.stringContaining('toolchain mismatch'),
         expect.stringContaining('Blood commit mismatch'),

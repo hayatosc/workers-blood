@@ -39,7 +39,7 @@ Virtual time via `std.sys.Clock.Test` makes TTL expiry deterministic, and Blood'
 
 ### Linear types for Workers resources
 
-Forgotten `ack()` calls, double-acknowledged queue deliveries, or skipped multipart completion/abort calls fail at compile time. `workers-blood` models `workers.QueueMessage<T>`, `workers.R2Multipart`, `workers.host.ResponseToken`, `workers.host.ResponseWriter`, `workers.host.IncomingEmail`, `workers.host.WebSocketClient`, `workers.host.WorkflowSubscription`, and `workers.host.RpcReply` as linear values that must be consumed exactly once (for fallible remote operations like `R2Multipart.abort`, the type enforces attempting completion or abort even if the remote call itself fails):
+Forgotten `ack()` calls, double-acknowledged queue deliveries, or skipped multipart completion/abort calls fail at compile time. `workers-blood` models `workers.QueueMessage<T>`, `workers.R2Multipart`, `workers.host.ResponseToken`, `workers.host.ResponseWriter`, `workers.host.IncomingEmail`, `workers.host.WebSocketClient`, `workers.host.WorkflowSubscription`, `workers.host.RpcReply`, and `workers.http.SseWriter` as linear values that must be consumed exactly once (for fallible remote operations like `R2Multipart.abort`, the type enforces attempting completion or abort even if the remote call itself fails):
 
 ```blood
 pub fn handle_queue(_queue: str, move msg: workers.QueueMessage<Vec<u8>>) -> workers.QueueDisposition needs { workers.Kv }

@@ -13,7 +13,7 @@ const ALLOWED_ALLOW_UNDEFINED = new Set([
   'tests/workerd/http/wasm/package.blood',
 ])
 
-const LINEAR_STRUCTS = [
+const CORE_LINEAR_STRUCTS = [
   'ResponseToken',
   'ResponseWriter',
   'QueueMessage',
@@ -23,6 +23,8 @@ const LINEAR_STRUCTS = [
   'WorkflowSubscription',
   'RpcReply',
 ] as const
+
+const HTTP_LINEAR_STRUCTS = ['SseWriter'] as const
 
 const REFINEMENT_PATTERNS: ReadonlyArray<{ name: string; pattern: RegExp; expected: string }> = [
   {
@@ -73,6 +75,103 @@ function stripLineComments(text: string): string {
       return line
     })
     .join('\n')
+}
+
+function extractBraceBlock(text: string, openBraceIndex: number): string | undefined {
+  if (text[openBraceIndex] !== '{') {
+    return undefined
+  }
+  let depth = 0
+  let inString = false
+  let escaped = false
+  for (let i = openBraceIndex; i < text.length; i += 1) {
+    const ch = text[i]
+    if (inString) {
+      if (escaped) {
+        escaped = false
+      } else if (ch === '\\') {
+        escaped = true
+      } else if (ch === '"') {
+        inString = false
+      }
+      continue
+    }
+    if (ch === '"') {
+      inString = true
+    } else if (ch === '{') {
+      depth += 1
+    } else if (ch === '}') {
+      depth -= 1
+      if (depth === 0) {
+        return text.slice(openBraceIndex + 1, i)
+      }
+    }
+  }
+  return undefined
+}
+
+function extractAllBlocks(text: string, headerPattern: RegExp): string[] {
+  const flags = headerPattern.flags.includes('g') ? headerPattern.flags : `${headerPattern.flags}g`
+  const re = new RegExp(headerPattern.source, flags)
+  const blocks: string[] = []
+  for (const match of text.matchAll(re)) {
+    const openIdx = match.index + match[0].length - 1
+    const block = extractBraceBlock(text, openIdx)
+    if (block !== undefined) {
+      blocks.push(block)
+    }
+  }
+  return blocks
+}
+
+function stripNestedBracesAndBrackets(block: string): string {
+  let out = ''
+  let braceDepth = 0
+  let bracketDepth = 0
+  let inString = false
+  let escaped = false
+  for (let i = 0; i < block.length; i += 1) {
+    const ch = block[i]
+    if (inString) {
+      if (braceDepth === 0 && bracketDepth === 0) {
+        out += ch
+      }
+      if (escaped) {
+        escaped = false
+      } else if (ch === '\\') {
+        escaped = true
+      } else if (ch === '"') {
+        inString = false
+      }
+      continue
+    }
+    if (ch === '"') {
+      inString = true
+      if (braceDepth === 0 && bracketDepth === 0) {
+        out += ch
+      }
+    } else if (ch === '{') {
+      braceDepth += 1
+      if (braceDepth === 1 && bracketDepth === 0) {
+        out += '{}'
+      }
+    } else if (ch === '}') {
+      braceDepth = Math.max(0, braceDepth - 1)
+    } else if (ch === '[') {
+      bracketDepth += 1
+      if (braceDepth === 0 && bracketDepth === 1) {
+        out += '['
+      }
+    } else if (ch === ']') {
+      if (braceDepth === 0 && bracketDepth === 1) {
+        out += ']'
+      }
+      bracketDepth = Math.max(0, bracketDepth - 1)
+    } else if (braceDepth === 0 && bracketDepth <= 1) {
+      out += ch
+    }
+  }
+  return out
 }
 
 function readTextSafe(fullPath: string): string | undefined {
@@ -127,6 +226,14 @@ function checkToolchainAlignment(rootDir: string, errors: string[]): void {
 
   if (workspaceText === undefined) {
     errors.push('workspace.blood is missing')
+  }
+  if (miseLockText === undefined) {
+    errors.push('mise.lock is missing')
+  }
+  if (packageLockText === undefined) {
+    errors.push('package.lock is missing')
+  }
+  if (workspaceText === undefined || miseLockText === undefined || packageLockText === undefined) {
     return
   }
 
@@ -136,33 +243,50 @@ function checkToolchainAlignment(rootDir: string, errors: string[]): void {
     return
   }
 
-  if (miseLockText !== undefined) {
-    const toolBlock = miseLockText.match(
-      /\[\[tools\."github:anomalyco\/blood"\]\]([\s\S]*?)(?:\n\[|$)/,
-    )?.[1]
-    const miseVersion = toolBlock?.match(/^\s*version\s*=\s*"([^"]+)"/m)?.[1]
-    if (miseVersion !== undefined && miseVersion !== wsVersion) {
-      errors.push(
-        `toolchain mismatch: workspace.blood pins "${wsVersion}" but mise.lock pins github:anomalyco/blood "${miseVersion}"`,
-      )
-    }
+  const toolBlock = miseLockText.match(
+    /\[\[tools\."github:anomalyco\/blood"\]\]([\s\S]*?)(?:\n\[|$)/,
+  )?.[1]
+  const miseVersion = toolBlock?.match(/^\s*version\s*=\s*"([^"]+)"/m)?.[1]
+  if (miseVersion === undefined) {
+    errors.push('mise.lock: missing github:anomalyco/blood tool version')
+  } else if (miseVersion !== wsVersion) {
+    errors.push(
+      `toolchain mismatch: workspace.blood pins "${wsVersion}" but mise.lock pins github:anomalyco/blood "${miseVersion}"`,
+    )
+  }
 
-    const skillBlock = miseLockText.match(/\[\[skills\.blood\]\]([\s\S]*?)(?:\n\[|$)/)?.[1]
-    const skillCommit = skillBlock?.match(/^\s*commit\s*=\s*"([^"]+)"/m)?.[1]
-    if (skillCommit !== undefined && packageLockText !== undefined) {
-      const bloodDepCommits = [
-        ...packageLockText.matchAll(
-          /url:\s*"https:\/\/github\.com\/anomalyco\/blood\.git"[\s\S]*?commit:\s*"([^"]+)"/g,
-        ),
-      ].map((m) => m[1])
-      for (const depCommit of bloodDepCommits) {
-        if (depCommit !== skillCommit) {
-          errors.push(
-            `Blood commit mismatch: mise.lock skills.blood pins "${skillCommit}" but package.lock has "${depCommit}"`,
-          )
-          break
-        }
-      }
+  const skillBlock = miseLockText.match(/\[\[skills\.blood\]\]([\s\S]*?)(?:\n\[|$)/)?.[1]
+  const skillCommit = skillBlock?.match(/^\s*commit\s*=\s*"([^"]+)"/m)?.[1]
+  if (skillCommit === undefined) {
+    errors.push('mise.lock: missing skills.blood commit')
+    return
+  }
+
+  const lockedDepBlocks = extractAllBlocks(stripLineComments(packageLockText), /\bLockedDep\s*\{/)
+  const bloodDepCommits: string[] = []
+  for (const depBlock of lockedDepBlocks) {
+    if (!/\burl:\s*"https:\/\/github\.com\/anomalyco\/blood\.git"/.test(depBlock)) {
+      continue
+    }
+    const commit = depBlock.match(/\bcommit:\s*"([^"]+)"/)?.[1]
+    if (commit === undefined) {
+      errors.push('package.lock: Blood LockedDep entry is missing commit')
+    } else {
+      bloodDepCommits.push(commit)
+    }
+  }
+
+  if (bloodDepCommits.length === 0) {
+    errors.push('package.lock: no github.com/anomalyco/blood.git dependency commits found')
+    return
+  }
+
+  for (const depCommit of bloodDepCommits) {
+    if (depCommit !== skillCommit) {
+      errors.push(
+        `Blood commit mismatch: mise.lock skills.blood pins "${skillCommit}" but package.lock has "${depCommit}"`,
+      )
+      break
     }
   }
 }
@@ -175,15 +299,29 @@ function checkCoreWorkersManifest(rootDir: string, errors: string[]): void {
     return
   }
   const text = stripLineComments(raw)
-  if (!/^\s*caps:\s*\[\s*\]/m.test(text)) {
-    errors.push(`${relPath}: core workers package must keep caps: []`)
+  const pkgMatch = /\bPackage\s*\{/.exec(text)
+  const pkgBody =
+    pkgMatch !== null ? extractBraceBlock(text, pkgMatch.index + pkgMatch[0].length - 1) : undefined
+  if (pkgBody === undefined) {
+    errors.push(`${relPath}: missing Package { ... } block`)
+    return
   }
-  if (/^\s*deps:\s*\[/m.test(text)) {
+
+  const topLevel = stripNestedBracesAndBrackets(pkgBody)
+  if (!/^\s*caps:\s*\[\s*\]/m.test(topLevel)) {
+    errors.push(`${relPath}: core workers package must keep top-level caps: []`)
+  }
+  if (/^\s*deps:\s*\[/m.test(topLevel)) {
     errors.push(
       `${relPath}: core workers package must have zero external runtime dependencies (remove deps:; use test_deps: for tests only)`,
     )
   }
-  const ffiBody = text.match(/ffi:\s*Ffi\s*\{([^}]*)\}/)?.[1]
+
+  const ffiMatch = /\bffi:\s*Ffi\s*\{/.exec(pkgBody)
+  const ffiBody =
+    ffiMatch !== null
+      ? extractBraceBlock(pkgBody, ffiMatch.index + ffiMatch[0].length - 1)
+      : undefined
   if (ffiBody === undefined || !/\bsymbols:\s*\[\s*"wb_\*"\s*\]/.test(ffiBody)) {
     errors.push(`${relPath}: core workers package must declare ffi: Ffi { symbols: ["wb_*"] }`)
   }
@@ -207,6 +345,28 @@ function checkAllowUndefinedScope(rootDir: string, errors: string[]): void {
       )
     }
   }
+}
+
+function readPackageSources(rootDir: string, relSrcDir: string, errors: string[]): string[] {
+  const srcDir = resolve(rootDir, relSrcDir)
+  if (!existsSync(srcDir)) {
+    errors.push(`${relSrcDir}: missing source directory`)
+    return []
+  }
+
+  const files = walk(
+    rootDir,
+    srcDir,
+    (rel) => rel.endsWith('.blood') && !rel.endsWith('_tests.blood'),
+  )
+  const sources: string[] = []
+  for (const rel of files) {
+    const raw = readTextSafe(resolve(rootDir, rel))
+    if (raw !== undefined) {
+      sources.push(stripLineComments(raw))
+    }
+  }
+  return sources
 }
 
 function checkCoreWorkersSources(rootDir: string, errors: string[]): void {
@@ -239,7 +399,7 @@ function checkCoreWorkersSources(rootDir: string, errors: string[]): void {
 
   const allSource = sources.join('\n')
 
-  for (const name of LINEAR_STRUCTS) {
+  for (const name of CORE_LINEAR_STRUCTS) {
     const pattern = new RegExp(`^\\s*pub\\s+linear\\s+struct\\s+${name}\\b`, 'm')
     if (!pattern.test(allSource)) {
       errors.push(`pkg/workers/src: linear struct \`pub linear struct ${name}\` must be preserved`)
@@ -259,9 +419,23 @@ function checkCoreWorkersSources(rootDir: string, errors: string[]): void {
     }
   }
 
-  const headersBody = allSource.match(/^\s*pub\s+struct\s+Headers\s*\{([^}]*)\}/m)?.[1]
-  if (headersBody === undefined || !/std\.SecureMap</.test(headersBody)) {
+  const headersBlocks = extractAllBlocks(allSource, /^\s*pub\s+struct\s+Headers\s*\{/m)
+  if (!headersBlocks.some((body) => /std\.SecureMap</.test(body))) {
     errors.push('pkg/workers/src: pub struct Headers must store entries in std.SecureMap')
+  }
+}
+
+function checkHttpPackageSources(rootDir: string, errors: string[]): void {
+  const sources = readPackageSources(rootDir, 'pkg/http/src', errors)
+  if (sources.length === 0) {
+    return
+  }
+  const allSource = sources.join('\n')
+  for (const name of HTTP_LINEAR_STRUCTS) {
+    const pattern = new RegExp(`^\\s*pub\\s+linear\\s+struct\\s+${name}\\b`, 'm')
+    if (!pattern.test(allSource)) {
+      errors.push(`pkg/http/src: linear struct \`pub linear struct ${name}\` must be preserved`)
+    }
   }
 }
 
@@ -272,6 +446,7 @@ export function checkInvariants(rootDir: string = defaultRepoRoot): string[] {
   checkCoreWorkersManifest(rootDir, errors)
   checkAllowUndefinedScope(rootDir, errors)
   checkCoreWorkersSources(rootDir, errors)
+  checkHttpPackageSources(rootDir, errors)
   return errors
 }
 
