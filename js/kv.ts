@@ -1,9 +1,7 @@
 import { utf8ByteLength, WireWriter } from './abi.ts'
 import { binding, cancelUnused, isRecord, json, plainJson, type Invocation } from './invocation.ts'
 
-const KV_BULK_MAX_KEYS = 100
 const KV_BULK_MAX_BYTES = 25 * 1024 * 1024
-const KV_METADATA_MAX_BYTES = 1024
 const encoder = new TextEncoder()
 
 interface KvNamespace {
@@ -44,37 +42,24 @@ function isKvNamespace(value: unknown): value is KvNamespace {
 // Blood uses zero for unset numeric options. Never forward them as explicit zeroes.
 function numberOption(value: unknown, name: string): number | undefined {
   if (value === undefined || value === 0) return undefined
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
-    throw new TypeError(`Invalid KV ${name}`)
-  }
+  if (typeof value !== 'number') throw new TypeError(`Invalid KV ${name}`)
   return value
 }
 
 function cacheOptions(args: Record<string, unknown>) {
   const cacheTtl = numberOption(args.cache_ttl, 'cacheTtl')
-  if (cacheTtl && cacheTtl < 30) throw new TypeError('Invalid KV cacheTtl')
   return cacheTtl ? { cacheTtl } : {}
 }
 
 function kvKey(key: unknown): string {
-  if (
-    typeof key !== 'string' ||
-    !key ||
-    key === '.' ||
-    key === '..' ||
-    encoder.encode(key).length > 512
-  ) {
-    throw new TypeError('Invalid KV key')
-  }
+  if (typeof key !== 'string') throw new TypeError('Invalid KV key')
   return key
 }
 
 function metadataOptions(encoded: unknown) {
   if (encoded === undefined) return {}
   if (typeof encoded !== 'string') throw new TypeError('Invalid KV metadata')
-  const metadata = plainJson(JSON.parse(encoded))
-  if (json(metadata).length > KV_METADATA_MAX_BYTES) throw new TypeError('KV metadata too large')
-  return { metadata }
+  return { metadata: plainJson(JSON.parse(encoded)) }
 }
 
 function textResult(value: unknown) {
@@ -190,7 +175,7 @@ export async function runKvCall(
   if (op === 'kv.list' || op === 'kv.list_metadata') {
     const { prefix = '', cursor = '' } = args
     const limit = numberOption(args.limit, 'limit')
-    if (typeof prefix !== 'string' || typeof cursor !== 'string' || (limit && limit > 1000)) {
+    if (typeof prefix !== 'string' || typeof cursor !== 'string') {
       throw new TypeError('Invalid KV list options')
     }
     const page: unknown = await ns.list({
@@ -243,9 +228,7 @@ export async function runKvCall(
       if (value === null && tag.cache_status === undefined) return new Uint8Array()
       return singleResult(value ?? '', tag)
     }
-    if (!Array.isArray(args.keys) || args.keys.length > KV_BULK_MAX_KEYS) {
-      throw new TypeError('Invalid KV bulk keys')
-    }
+    if (!Array.isArray(args.keys)) throw new TypeError('Invalid KV bulk keys')
     const keys = args.keys.map(kvKey)
     if (!keys.length) return bulkResult(keys, new Map(), op === 'kv.bulk_metadata')
     const entries: unknown =
@@ -273,7 +256,6 @@ export async function runKvCall(
     case 'kv.put': {
       const expiration = numberOption(args.expiration, 'expiration')
       const expirationTtl = numberOption(args.expiration_ttl, 'expirationTtl')
-      if (expirationTtl && expirationTtl < 60) throw new TypeError('Invalid KV expirationTtl')
       if (expiration && !expirationTtl && expiration < Math.floor(Date.now() / 1000) + 60) {
         return json(false)
       }

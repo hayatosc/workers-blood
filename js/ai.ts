@@ -23,90 +23,18 @@ function isAi(value: unknown): value is AiBinding {
 function searchInstance(ctx: Invocation, args: Record<string, unknown>) {
   const source = binding(ctx.env, args.binding)
   if (args.instance === undefined) return source
-  if (typeof args.instance !== 'string' || !args.instance.trim() || !hasMethod(source, 'get'))
+  if (typeof args.instance !== 'string' || !hasMethod(source, 'get'))
     throw new TypeError('Invalid AI Search namespace')
   return source.get(args.instance)
-}
-
-function validMessages(messages: unknown) {
-  if (!Array.isArray(messages)) return false
-  let user = false
-  for (const message of messages) {
-    if (
-      !isRecord(message) ||
-      typeof message.role !== 'string' ||
-      !['system', 'developer', 'user', 'assistant', 'tool'].includes(message.role) ||
-      typeof message.content !== 'string'
-    )
-      return false
-    if (message.role === 'user' && message.content.trim()) user = true
-  }
-  return user
 }
 
 function integerInRange(value: unknown, min: number, max: number): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max
 }
 
-function retrievalField([key, value]: [string, unknown]) {
-  switch (key) {
-    case 'retrieval_type':
-      return value === 'hybrid' || value === 'vector' || value === 'keyword'
-    case 'fusion_method':
-      return value === 'max' || value === 'rrf'
-    case 'keyword_match_mode':
-      return value === 'and' || value === 'or'
-    case 'max_num_results':
-      return integerInRange(value, 1, 50)
-    case 'context_expansion':
-      return integerInRange(value, 0, 3)
-    case 'match_threshold':
-      return typeof value === 'number' && value >= 0 && value <= 1
-    case 'metadata_only':
-    case 'return_on_failure':
-      return typeof value === 'boolean'
-    case 'filters':
-      return isRecord(value) && !Array.isArray(value)
-    default:
-      return false
-  }
-}
-
-function searchInput(body: Uint8Array, chat: boolean, named: boolean) {
+function searchInput(body: Uint8Array) {
   const input = decodePlainJson(body)
   if (!isRecord(input) || Array.isArray(input)) throw new TypeError('Invalid AI Search input')
-  const { query, messages, model, ai_search_options: options } = input
-  const valid =
-    query === undefined
-      ? validMessages(messages)
-      : !chat && typeof query === 'string' && query.trim() && messages === undefined
-  if (!valid) throw new TypeError('Invalid AI Search query')
-  if (
-    input.stream !== undefined ||
-    (model !== undefined && (!chat || typeof model !== 'string' || !model.trim()))
-  )
-    throw new TypeError('Invalid AI Search chat options')
-  if (options !== undefined) {
-    if (!isRecord(options) || Array.isArray(options))
-      throw new TypeError('Invalid AI Search options')
-    const { retrieval, instance_ids: ids } = options
-    if (
-      ids !== undefined &&
-      (named ||
-        !Array.isArray(ids) ||
-        !ids.length ||
-        ids.length > 10 ||
-        ids.some((id) => typeof id !== 'string' || !id.trim()))
-    )
-      throw new TypeError('Invalid AI Search instances')
-    if (
-      retrieval !== undefined &&
-      (!isRecord(retrieval) ||
-        Array.isArray(retrieval) ||
-        !Object.entries(retrieval).every(retrievalField))
-    )
-      throw new TypeError('Invalid AI Search retrieval')
-  }
   return input
 }
 
@@ -116,7 +44,7 @@ async function runSearch(
   body: Uint8Array,
   ctx: Invocation,
 ) {
-  const input = searchInput(body, op !== 'ai.search', args.instance !== undefined)
+  const input = searchInput(body)
   const index = searchInstance(ctx, args)
   if (op === 'ai.search') {
     if (!hasMethod(index, 'search')) throw new TypeError('Invalid AI Search instance')
@@ -130,31 +58,6 @@ async function runSearch(
   return encodePlainJson(result)
 }
 
-function searchItemFilter([key, value]: [string, unknown]) {
-  switch (key) {
-    case 'search':
-    case 'source':
-    case 'key':
-    case 'item_id':
-      return typeof value === 'string'
-    case 'page':
-      return integerInRange(value, 1, 0xffffffff)
-    case 'per_page':
-      return integerInRange(value, 1, 50)
-    case 'metadata_filter':
-      return isRecord(value) && !Array.isArray(value)
-    case 'sort_by':
-      return value === 'modified_at' || value === 'status'
-    case 'status':
-      return (
-        typeof value === 'string' &&
-        ['queued', 'running', 'completed', 'error', 'skipped', 'outdated'].includes(value)
-      )
-    default:
-      return false
-  }
-}
-
 function searchItems(ctx: Invocation, args: Record<string, unknown>) {
   const index = searchInstance(ctx, args)
   if (!isRecord(index)) throw new TypeError('Invalid AI Search instance')
@@ -165,7 +68,7 @@ async function searchItemPage(items: unknown, input: unknown, logs: boolean) {
   if (!hasMethod(items, 'get') || !isRecord(input) || Array.isArray(input))
     throw new TypeError('Invalid AI Search item page')
   const { id, limit, cursor, offset } = input
-  if (typeof id !== 'string' || !id.trim() || !integerInRange(limit, 1, 100))
+  if (typeof id !== 'string' || typeof limit !== 'number')
     throw new TypeError('Invalid AI Search item page')
   if (logs) {
     if (offset !== undefined || (cursor !== undefined && typeof cursor !== 'string'))
@@ -174,7 +77,7 @@ async function searchItemPage(items: unknown, input: unknown, logs: boolean) {
     if (!hasMethod(item, 'logs')) throw new TypeError('Invalid AI Search log binding')
     return encodePlainJson(await item.logs(cursor === undefined ? { limit } : { limit, cursor }))
   }
-  if (cursor !== undefined || !integerInRange(offset, 0, 0xffffffff))
+  if (cursor !== undefined || (offset !== undefined && typeof offset !== 'number'))
     throw new TypeError('Invalid AI Search chunk offset')
   const item = items.get(id)
   if (!hasMethod(item, 'chunks')) throw new TypeError('Invalid AI Search chunk binding')
@@ -190,12 +93,7 @@ async function runSearchItems(
   const input = decodePlainJson(body)
   const items = searchItems(ctx, args)
   if (op === 'ai.items') {
-    if (
-      !hasMethod(items, 'list') ||
-      !isRecord(input) ||
-      Array.isArray(input) ||
-      !Object.entries(input).every(searchItemFilter)
-    )
+    if (!hasMethod(items, 'list') || !isRecord(input) || Array.isArray(input))
       throw new TypeError('Invalid AI Search item query')
     if (input.metadata_filter !== undefined)
       input.metadata_filter = JSON.stringify(input.metadata_filter)
@@ -203,7 +101,7 @@ async function runSearchItems(
   }
   if (op === 'ai.itemLogs' || op === 'ai.itemChunks')
     return searchItemPage(items, input, op === 'ai.itemLogs')
-  if (typeof input !== 'string' || !input.trim()) throw new TypeError('Invalid AI Search item')
+  if (typeof input !== 'string') throw new TypeError('Invalid AI Search item')
   if (op === 'ai.deleteItem') {
     if (!hasMethod(items, 'delete')) throw new TypeError('Invalid AI Search delete binding')
     await items.delete(input)
@@ -275,13 +173,7 @@ async function runSearchJobs(
 }
 
 function uploadOptions(metadata: unknown, poll: unknown) {
-  if (
-    metadata !== undefined &&
-    (!isRecord(metadata) ||
-      Array.isArray(metadata) ||
-      Object.keys(metadata).length > 5 ||
-      Object.values(metadata).some((value) => typeof value !== 'string'))
-  )
+  if (metadata !== undefined && (!isRecord(metadata) || Array.isArray(metadata)))
     throw new TypeError('Invalid AI Search metadata')
   const options = metadata === undefined ? {} : { metadata }
   if (poll === undefined) return options
@@ -289,8 +181,8 @@ function uploadOptions(metadata: unknown, poll: unknown) {
     throw new TypeError('Invalid AI Search polling options')
   const { interval_ms, timeout_ms } = poll
   if (
-    (interval_ms !== undefined && !integerInRange(interval_ms, 1, 0xffffffff)) ||
-    (timeout_ms !== undefined && !integerInRange(timeout_ms, 1, 300000))
+    (interval_ms !== undefined && typeof interval_ms !== 'number') ||
+    (timeout_ms !== undefined && typeof timeout_ms !== 'number')
   )
     throw new TypeError('Invalid AI Search polling time')
   return {
@@ -308,9 +200,6 @@ async function uploadSearchItem(args: Record<string, unknown>, body: Uint8Array,
   try {
     if (
       typeof name !== 'string' ||
-      !name.trim() ||
-      Array.from(name).length > 128 ||
-      body.byteLength > 10 * 1024 * 1024 ||
       (mime_type !== undefined && typeof mime_type !== 'string') ||
       (source && (mime_type !== undefined || body.length))
     )
@@ -333,23 +222,6 @@ async function uploadSearchItem(args: Record<string, unknown>, body: Uint8Array,
   }
 }
 
-function modelFilter([key, value]: [string, unknown]) {
-  switch (key) {
-    case 'author':
-    case 'search':
-    case 'task':
-      return typeof value === 'string'
-    case 'hide_experimental':
-      return typeof value === 'boolean'
-    case 'source':
-    case 'page':
-    case 'per_page':
-      return integerInRange(value, key === 'source' ? 0 : 1, 0xffffffff)
-    default:
-      return false
-  }
-}
-
 function registerAiStream(stream: ReadableStream<Uint8Array>, expected: boolean, ctx: Invocation) {
   if (expected && !stream.locked) return json(ctx.streams.add(stream))
   void cancelUnused(stream)
@@ -364,20 +236,7 @@ function aiOptions(options: unknown, raw: boolean) {
   if (gateway === undefined) return base
   if (!isRecord(gateway)) throw new TypeError('Invalid AI gateway')
   const { id, skip_cache, cache_ttl, cache_key, collect_log, metadata } = gateway
-  if (
-    typeof id !== 'string' ||
-    !id.trim() ||
-    (skip_cache !== undefined && typeof skip_cache !== 'boolean') ||
-    (cache_ttl !== undefined &&
-      (typeof cache_ttl !== 'number' || !Number.isSafeInteger(cache_ttl) || cache_ttl < 0)) ||
-    (cache_key !== undefined && typeof cache_key !== 'string') ||
-    (collect_log !== undefined && typeof collect_log !== 'boolean') ||
-    (metadata !== undefined &&
-      (!isRecord(metadata) ||
-        Array.isArray(metadata) ||
-        Object.values(metadata).some((v) => typeof v !== 'string')))
-  )
-    throw new TypeError('Invalid AI gateway options')
+  if (typeof id !== 'string') throw new TypeError('Invalid AI gateway options')
   return {
     ...base,
     gateway: {
@@ -396,17 +255,6 @@ type AiOptions = ReturnType<typeof aiOptions>
 function markdownOptions(value: unknown = {}) {
   if (!isRecord(value) || Array.isArray(value)) throw new TypeError('Invalid conversion options')
   const { format, pdf_metadata, html_base_url, html_css_selector, image_language } = value
-  if (
-    (format !== undefined && format !== 'markdown' && format !== 'text') ||
-    (pdf_metadata !== undefined && typeof pdf_metadata !== 'boolean') ||
-    (html_base_url !== undefined &&
-      (typeof html_base_url !== 'string' || !URL.canParse(html_base_url))) ||
-    (html_css_selector !== undefined && typeof html_css_selector !== 'string') ||
-    (image_language !== undefined &&
-      (typeof image_language !== 'string' ||
-        !['en', 'es', 'fr', 'it', 'pt', 'de'].includes(image_language)))
-  )
-    throw new TypeError('Invalid conversion options')
   const gateway = aiOptions(value, false)
   const html = {
     ...(html_base_url !== undefined && { hostname: html_base_url }),
@@ -537,8 +385,7 @@ export async function runAiCall(
     const ai = binding(ctx.env, args.binding)
     if (!hasMethod(ai, 'models')) throw new TypeError('Invalid AI models binding')
     const query = decodePlainJson(body)
-    if (!isRecord(query) || Array.isArray(query) || !Object.entries(query).every(modelFilter))
-      throw new TypeError('Invalid AI model query')
+    if (!isRecord(query) || Array.isArray(query)) throw new TypeError('Invalid AI model query')
     const models = await ai.models(query)
     if (!Array.isArray(models)) throw new TypeError('Invalid AI model list')
     return encodePlainJson(models)
@@ -549,7 +396,7 @@ export async function runAiCall(
   const ai = binding(ctx.env, args.binding)
   if (!isAi(ai)) throw new TypeError('Invalid AI binding')
   const { model } = args
-  if (typeof model !== 'string' || !model.trim()) throw new TypeError('Invalid AI model')
+  if (typeof model !== 'string') throw new TypeError('Invalid AI model')
   const input = decodePlainJson(body)
   if (!isRecord(input) || Array.isArray(input)) throw new TypeError('Invalid AI input')
   if (

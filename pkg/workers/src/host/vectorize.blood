@@ -28,6 +28,18 @@ pub struct VectorizeMutation {
     pub mutation_id: str
 }
 
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct VectorizeMutationWire {
+    mutation_id: str
+}
+
+fn decode_vectorize_mutation(bytes: [u8]) -> VectorizeMutation fails { CallError } {
+    let wire = decode_host_json<VectorizeMutationWire>(bytes)?
+    if wire.mutation_id.is_empty() { fail .BadWire }
+    VectorizeMutation { mutation_id: wire.mutation_id }
+}
+
 @derive(Copy, Eq)
 pub enum VectorizeMetadata { None, Indexed, All }
 
@@ -40,6 +52,7 @@ pub struct VectorizeQuery<F> {
 }
 
 @derive(std.Json)
+@std.Json(rename_all: "camelCase")
 struct VectorizeQueryArgs<F> {
     binding: str
     top_k: u32
@@ -63,11 +76,27 @@ pub struct VectorizeIndexInfo {
     pub processed_up_to_mutation: Option<str> = .None
 }
 
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct VectorizeIndexInfoWire {
+    dimensions: u32
+    vector_count: u64
+    metric: Option<str> = .None
+    processed_up_to_datetime: Option<str> = .None
+    processed_up_to_mutation: Option<str> = .None
+}
+
 fn decode_vectorize_info(bytes: [u8]) -> VectorizeIndexInfo fails { CallError }
     ensures { info => info.dimensions > 0u32 && info.dimensions <= 1536u32 && info.vector_count <= 9_007_199_254_740_991u64 } {
-    let info = decode_host_json<VectorizeIndexInfo>(bytes)?
-    if info.dimensions == 0u32 || info.dimensions > 1536u32 || info.vector_count > 9_007_199_254_740_991u64 { fail .BadWire }
-    info
+    let wire = decode_host_json<VectorizeIndexInfoWire>(bytes)?
+    if wire.dimensions == 0u32 || wire.dimensions > 1536u32 || wire.vector_count > 9_007_199_254_740_991u64 { fail .BadWire }
+    VectorizeIndexInfo {
+        dimensions: wire.dimensions,
+        vector_count: wire.vector_count,
+        metric: wire.metric,
+        processed_up_to_datetime: wire.processed_up_to_datetime,
+        processed_up_to_mutation: wire.processed_up_to_mutation,
+    }
 }
 
 pub fn vectorize_describe(binding: str) -> VectorizeIndexInfo needs { Host } fails { CallError } {
@@ -117,16 +146,18 @@ fn vectorize_metadata_fields(value: std.json.DocNode, nested: bool) -> bool {
     true
 }
 
+fn vectorize_metadata<T: std.Json>(metadata: T) fails { VectorizeInvalid } {
+    let encoded = std.json.encode(metadata)
+    if encoded.len() > 10240 { fail .Metadata }
+    let .Ok(doc) = (try std.json.Doc.parse(encoded)) else { fail .Metadata }
+    if !vectorize_metadata_fields(doc.root(), false) { fail .Metadata }
+}
+
 pub fn VectorizeVector.validate<T: std.Json>(vector: VectorizeVector<T>) fails { VectorizeInvalid } {
     vectorize_id(vector.id)?
     vectorize_namespace(vector.r#namespace)?
     vectorize_values(vector.values)?
-    if vector.metadata is .Some(data) {
-        let encoded = std.json.encode(data)
-        if encoded.len() > 10240 { fail .Metadata }
-        let .Ok(doc) = (try std.json.Doc.parse(encoded)) else { fail .Metadata }
-        if !vectorize_metadata_fields(doc.root(), false) { fail .Metadata }
-    }
+    if vector.metadata is .Some(data) { vectorize_metadata(data)? }
 }
 
 fn vectorize_vectors<T: std.Json>(vectors: Vec<VectorizeVector<T>>) fails { VectorizeInvalid } {
@@ -213,6 +244,32 @@ pub fn VectorizeQuery.validate<F: std.Json>(query: VectorizeQuery<F>) fails { Ve
     }
 }
 
+fn validate_returned_vectors<T: std.Json>(vectors: Vec<VectorizeVector<T>>) fails { CallError } {
+    if vectors.is_empty() { return }
+    let dimensions = vectors[0].values.len()
+    for vector in vectors {
+        vector.validate() catch { _ => fail .BadWire }
+        if vector.values.len() != dimensions { fail .BadWire }
+    }
+}
+
+fn validate_returned_match<T: std.Json>(item: VectorizeMatch<T>, dimensions: Option<u64>) fails { CallError } {
+    if !std.f64.is_finite(item.score) { fail .BadWire }
+    vectorize_id(item.id) catch { _ => fail .BadWire }
+    vectorize_namespace(item.r#namespace) catch { _ => fail .BadWire }
+    if item.metadata is .Some(data) { vectorize_metadata(data) catch { _ => fail .BadWire } }
+    if item.values is .Some(values) {
+        vectorize_values(values) catch { _ => fail .BadWire }
+        if dimensions is .Some(expected) && values.len() != expected { fail .BadWire }
+    }
+}
+
+fn validate_returned_matches<T: std.Json>(move result: VectorizeMatches<T>, limit: u64, dimensions: Option<u64>) -> VectorizeMatches<T> fails { CallError } {
+    if result.count != result.matches.len() || result.matches.len() > limit { fail .BadWire }
+    for item in result.matches { validate_returned_match(item, dimensions)? }
+    result
+}
+
 fn vectorize_query_args<F: std.Json + std.Clone>(binding: str, query: VectorizeQuery<F>) -> str fails { VectorizeInvalid } {
     query.validate()?
     let level = match query.return_metadata { .None => "none", .Indexed => "indexed", .All => "all" }
@@ -224,30 +281,35 @@ fn vectorize_query_args<F: std.Json + std.Clone>(binding: str, query: VectorizeQ
 
 pub fn vectorize_insert<T: std.Json>(binding: str, vectors: Vec<VectorizeVector<T>>) -> VectorizeMutation needs { Host } fails { CallError, VectorizeInvalid } {
     vectorize_vectors(vectors)?
-    call_json<VectorizeMutation>("vectorize.insert", std.json.encode(VectorizeBinding { binding: binding.clone() }), encode_host_json(vectors))?
+    decode_vectorize_mutation(call("vectorize.insert", std.json.encode(VectorizeBinding { binding: binding.clone() }), encode_host_json(vectors))?.view_of())?
 }
 
 pub fn vectorize_upsert<T: std.Json>(binding: str, vectors: Vec<VectorizeVector<T>>) -> VectorizeMutation needs { Host } fails { CallError, VectorizeInvalid } {
     vectorize_vectors(vectors)?
-    call_json<VectorizeMutation>("vectorize.upsert", std.json.encode(VectorizeBinding { binding: binding.clone() }), encode_host_json(vectors))?
+    decode_vectorize_mutation(call("vectorize.upsert", std.json.encode(VectorizeBinding { binding: binding.clone() }), encode_host_json(vectors))?.view_of())?
 }
 
 pub fn vectorize_get_by_ids<T: std.Json>(binding: str, ids: Vec<str>) -> Vec<VectorizeVector<T>> needs { Host } fails { CallError, VectorizeInvalid } {
     vectorize_ids(ids)?
-    call_json<Vec<VectorizeVector<T>>>("vectorize.get_by_ids", std.json.encode(VectorizeBinding { binding: binding.clone() }), encode_host_json(ids))?
+    let vectors = call_json<Vec<VectorizeVector<T>>>("vectorize.get_by_ids", std.json.encode(VectorizeBinding { binding: binding.clone() }), encode_host_json(ids))?
+    validate_returned_vectors(vectors)?
+    vectors
 }
 
 pub fn vectorize_delete_by_ids(binding: str, ids: Vec<str>) -> VectorizeMutation needs { Host } fails { CallError, VectorizeInvalid } {
     vectorize_ids(ids)?
-    call_json<VectorizeMutation>("vectorize.delete_by_ids", std.json.encode(VectorizeBinding { binding: binding.clone() }), encode_host_json(ids))?
+    decode_vectorize_mutation(call("vectorize.delete_by_ids", std.json.encode(VectorizeBinding { binding: binding.clone() }), encode_host_json(ids))?.view_of())?
 }
 
 pub fn vectorize_query<T: std.Json, F: std.Json + std.Clone>(binding: str, values: Vec<f64>, query: VectorizeQuery<F>) -> VectorizeMatches<T> needs { Host } fails { CallError, VectorizeInvalid } {
     vectorize_values(values)?
-    call_json<VectorizeMatches<T>>("vectorize.query", vectorize_query_args(binding, query)?, encode_host_json(values))?
+    let dimensions = values.len()
+    let result = call_json<VectorizeMatches<T>>("vectorize.query", vectorize_query_args(binding, query)?, encode_host_json(values))?
+    validate_returned_matches(move result, query.top_k.to_u64(), .Some(dimensions))?
 }
 
 pub fn vectorize_query_by_id<T: std.Json, F: std.Json + std.Clone>(binding: str, id: str, query: VectorizeQuery<F>) -> VectorizeMatches<T> needs { Host } fails { CallError, VectorizeInvalid } {
     vectorize_id(id)?
-    call_json<VectorizeMatches<T>>("vectorize.query_by_id", vectorize_query_args(binding, query)?, encode_host_json(id))?
+    let result = call_json<VectorizeMatches<T>>("vectorize.query_by_id", vectorize_query_args(binding, query)?, encode_host_json(id))?
+    validate_returned_matches(move result, query.top_k.to_u64(), .None)?
 }

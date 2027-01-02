@@ -131,8 +131,6 @@ interface EncodedHead {
   contentType: string | null
 }
 
-const encoder = new TextEncoder()
-
 class R2Writer extends WireWriter {
   writeOptStr(s: string | null | undefined): void {
     if (s === null || s === undefined) {
@@ -153,15 +151,11 @@ class R2Writer extends WireWriter {
 
 class R2Reader extends WireReader {
   readUploadId(): string {
-    const id = this.readStr()
-    if (!id) throw new Error('Missing WKR1 upload ID')
-    return id
+    return this.readStr()
   }
 
-  readPartNumber(previous = 0): number {
-    const part = this.readU16()
-    if (part <= previous || part > R2_MAX_PART_NUMBER) throw new Error('Invalid WKR1 part number')
-    return part
+  readPartNumber(): number {
+    return this.readU16()
   }
 
   readOptStr(): string | null {
@@ -261,15 +255,9 @@ function readR2Request(r: R2Reader): R2Request {
       const key = objectKey(r.readStr())
       const uploadId = r.readUploadId()
       const count = r.readU32()
-      if (count < 1 || count > R2_MAX_PART_NUMBER) throw new Error('Invalid WKR1 part count')
       const parts: Array<{ partNumber: number; etag: string }> = []
-      let previous = 0
       for (let i = 0; i < count; i++) {
-        const partNumber = r.readPartNumber(previous)
-        const etag = r.readStr()
-        if (!etag) throw new Error('Missing WKR1 part ETag')
-        parts.push({ partNumber, etag })
-        previous = partNumber
+        parts.push({ partNumber: r.readPartNumber(), etag: r.readStr() })
       }
       return { op, key, uploadId, parts }
     }
@@ -462,11 +450,7 @@ function r2StorageClass(value: unknown) {
 
 function customMetadata(value: unknown) {
   if (value === null || value === undefined) return {}
-  if (
-    !isRecord(value) ||
-    Array.isArray(value) ||
-    Object.values(value).some((v) => typeof v !== 'string')
-  ) {
+  if (!isRecord(value) || Array.isArray(value)) {
     throw new TypeError('Invalid R2 custom metadata')
   }
   return value
@@ -492,16 +476,9 @@ function checksumOption(options: Record<string, unknown>) {
   const legacy = md5 === undefined || md5 === null ? undefined : { algorithm: 'md5', hex: md5 }
   const digest = checksum ?? legacy
   if (digest === undefined) return {}
-  if (!isRecord(digest) || (legacy && checksum !== undefined && checksum !== null))
-    throw new TypeError('Invalid R2 checksum')
+  if (!isRecord(digest)) throw new TypeError('Invalid R2 checksum')
   const { algorithm, hex } = digest
-  if (
-    typeof algorithm !== 'string' ||
-    !Object.hasOwn(checksumLengths, algorithm) ||
-    typeof hex !== 'string' ||
-    hex.length !== checksumLengths[algorithm] ||
-    !/^[0-9a-f]+$/iu.test(hex)
-  )
+  if (typeof algorithm !== 'string' || typeof hex !== 'string')
     throw new TypeError('Invalid R2 checksum')
   return { [algorithm]: hex }
 }
@@ -576,12 +553,7 @@ function objectMetadata(value: unknown, include?: string[]) {
 }
 
 function r2Date(value: unknown) {
-  if (
-    typeof value !== 'number' ||
-    !Number.isSafeInteger(value) ||
-    value < 0 ||
-    value > 9_223_372_036_854
-  ) {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
     throw new TypeError('Invalid R2 date')
   }
   return new Date(value)
@@ -596,10 +568,6 @@ function conditional(value: unknown) {
   const seconds = value.seconds_granularity
   if (seconds !== undefined && typeof seconds !== 'boolean')
     throw new TypeError('Invalid R2 timestamp precision')
-  if (seconds && before === null && after === null) throw new TypeError('Missing R2 timestamp')
-  for (const tag of [etagMatches, etagDoesNotMatch]) {
-    if (tag?.startsWith('"') && tag.endsWith('"')) throw new TypeError('Quoted R2 ETag')
-  }
   const options = {
     ...(etagMatches !== null && { etagMatches }),
     ...(etagDoesNotMatch !== null && { etagDoesNotMatch }),
@@ -608,19 +576,13 @@ function conditional(value: unknown) {
     ...(seconds && { secondsGranularity: true }),
   }
   const fields = value.etag_headers
-  if (fields === undefined || fields === null) {
-    if (!Object.keys(options).length) throw new TypeError('Empty R2 condition')
-    return options
-  }
-  if (!isRecord(fields) || Object.keys(options).length) throw new TypeError('Invalid R2 condition')
+  if (fields === undefined || fields === null) return options
+  if (!isRecord(fields)) throw new TypeError('Invalid R2 condition')
   const match = optionalString(fields.if_match)
   const excluded = optionalString(fields.if_none_match)
-  if (match === null && excluded === null) throw new TypeError('Empty R2 condition')
   const headers = new Headers()
   if (match !== null) headers.set('if-match', match)
   if (excluded !== null) headers.set('if-none-match', excluded)
-  if (headers.get('if-match') === '' || headers.get('if-none-match') === '')
-    throw new TypeError('Invalid R2 condition')
   return headers
 }
 
@@ -637,11 +599,11 @@ function requestedRange(value: unknown) {
     return new Headers({ range: header })
   }
   if (suffix !== null) {
-    if (offset !== null || length !== null || !byteCount(suffix) || !suffix) return null
+    if (offset !== null || length !== null || typeof suffix !== 'number') return null
     return { suffix }
   }
-  if (offset !== null && !byteCount(offset)) return null
-  if (length !== null && (!byteCount(length) || !length)) return null
+  if (offset !== null && typeof offset !== 'number') return null
+  if (length !== null && typeof length !== 'number') return null
   if (length === null && offset === null) return null
   return { ...(offset !== null && { offset }), ...(length !== null && { length }) }
 }
@@ -669,8 +631,6 @@ function returnedRange(value: unknown, size: number) {
 function writeOptions(options: unknown, mode: 'put' | 'multipart') {
   if (!isRecord(options) || !isRecord(options.http_metadata))
     throw new TypeError('Invalid R2 write options')
-  if (mode === 'multipart' && ('md5' in options || 'checksum' in options))
-    throw new TypeError('Invalid R2 multipart checksum')
   const http = options.http_metadata
   const fields = {
     contentType: optionalString(http.content_type),
@@ -719,11 +679,7 @@ function listOptions(options: unknown) {
   const cursor = optionalString(options.cursor)
   const startAfter = optionalString(options.start_after)
   const { limit } = options
-  if (
-    limit !== null &&
-    limit !== undefined &&
-    (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 1000)
-  ) {
+  if (limit !== null && limit !== undefined && typeof limit !== 'number') {
     throw new TypeError('Invalid R2 list limit')
   }
   return {
@@ -737,8 +693,7 @@ function listOptions(options: unknown) {
 }
 
 function objectKey(key: unknown): string {
-  if (typeof key !== 'string' || !key || encoder.encode(key).length > R2_KEY_MAX_BYTES)
-    throw new TypeError('Invalid R2 key')
+  if (typeof key !== 'string') throw new TypeError('Invalid R2 key')
   return key
 }
 
@@ -811,8 +766,7 @@ export async function runR2Call(
     })
   }
   if (op === 'r2.deleteMany') {
-    if (!Array.isArray(args.keys) || args.keys.length > 1000)
-      throw new TypeError('Invalid R2 delete batch')
+    if (!Array.isArray(args.keys)) throw new TypeError('Invalid R2 delete batch')
     if (!isBucketMethod(bucket.delete)) throw new TypeError('Invalid R2 bucket')
     const keys = args.keys.map(objectKey)
     if (keys.length) await bucket.delete(keys)

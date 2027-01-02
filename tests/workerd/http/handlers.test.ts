@@ -9,7 +9,6 @@ import { env, exports } from 'cloudflare:workers'
 import worker from './worker.ts'
 import mod from './app.wasm'
 import { createPagesFunction } from '../../../js/worker.ts'
-import { PIPELINE_MAX_BYTES } from '../../../js/analytics.ts'
 import { upgradeWebSocket } from '../../../js/websocket.ts'
 import { Sockets } from '../../../js/sockets.ts'
 import { htmlAttribute, htmlText, rewriteHtml } from '../../../js/html.ts'
@@ -18,6 +17,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 afterEach(reset)
 
+const PIPELINE_MAX_BYTES = 5_000_000
 const head = (path: string) => new Request(`https://app${path}`, { method: 'HEAD' })
 const taskRequest = (body: string | ReadableStream<Uint8Array>) =>
   new Request('https://app/task', { method: 'POST', body })

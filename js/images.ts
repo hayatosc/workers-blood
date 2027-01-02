@@ -52,19 +52,15 @@ function imageInfo(value: unknown) {
   return { format, file_size: fileSize, width, height }
 }
 
-const fits = new Set(['scale-down', 'contain', 'cover', 'crop', 'pad', 'squeeze'])
-const gravities = new Set(['center', 'left', 'right', 'top', 'bottom', 'auto', 'face', 'entropy'])
-const formats = new Set(['image/avif', 'image/webp', 'image/png', 'image/jpeg', 'image/gif'])
-const composites = new Set(['over', 'in', 'atop', 'out', 'xor', 'lighter'])
-
-function isByte(value: unknown): value is number {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 255
-}
-
 function imageBackground(value: unknown) {
   if (!isRecord(value)) throw new TypeError('Invalid image background')
   const { red, green, blue, alpha } = value
-  if (!isByte(red) || !isByte(green) || !isByte(blue) || !isByte(alpha))
+  if (
+    typeof red !== 'number' ||
+    typeof green !== 'number' ||
+    typeof blue !== 'number' ||
+    typeof alpha !== 'number'
+  )
     throw new TypeError('Invalid image background')
   return `rgba(${red},${green},${blue},${alpha / 255})`
 }
@@ -73,15 +69,14 @@ function imageStep(value: unknown) {
   if (!isRecord(value) || Array.isArray(value)) throw new TypeError('Invalid image transform')
   const { width, height, fit, rotate, gravity, flip, background, blur, sharpen } = value
   if (
-    (width !== undefined && !positiveU32(width)) ||
-    (height !== undefined && !positiveU32(height)) ||
-    (fit !== undefined && (typeof fit !== 'string' || !fits.has(fit))) ||
-    (gravity !== undefined && (typeof gravity !== 'string' || !gravities.has(gravity))) ||
-    (flip !== undefined && flip !== 'h' && flip !== 'v' && flip !== 'hv') ||
-    (blur !== undefined && (!isByte(blur) || blur > 250)) ||
-    (sharpen !== undefined &&
-      (typeof sharpen !== 'number' || !Number.isFinite(sharpen) || sharpen < 0 || sharpen > 10)) ||
-    (rotate !== undefined && (typeof rotate !== 'number' || ![0, 90, 180, 270].includes(rotate)))
+    (width !== undefined && typeof width !== 'number') ||
+    (height !== undefined && typeof height !== 'number') ||
+    (fit !== undefined && typeof fit !== 'string') ||
+    (gravity !== undefined && typeof gravity !== 'string') ||
+    (flip !== undefined && typeof flip !== 'string') ||
+    (blur !== undefined && typeof blur !== 'number') ||
+    (sharpen !== undefined && typeof sharpen !== 'number') ||
+    (rotate !== undefined && typeof rotate !== 'number')
   ) {
     throw new TypeError('Invalid image transform')
   }
@@ -98,32 +93,20 @@ function imageStep(value: unknown) {
   }
 }
 
-function isFraction(value: unknown): value is number {
-  return typeof value === 'number' && value >= 0 && value <= 1
-}
-
 function drawOptions(value: unknown) {
   if (!isRecord(value) || Array.isArray(value)) throw new TypeError('Invalid image placement')
   const { left, right, top, bottom, opacity, repeat, composite } = value
   if (
-    (left !== undefined && right !== undefined) ||
-    (top !== undefined && bottom !== undefined) ||
-    (opacity !== undefined && !isFraction(opacity)) ||
-    (repeat !== undefined && repeat !== 'both' && repeat !== 'x' && repeat !== 'y') ||
-    (composite !== undefined && (typeof composite !== 'string' || !composites.has(composite)))
+    (opacity !== undefined && typeof opacity !== 'number') ||
+    (repeat !== undefined && typeof repeat !== 'string') ||
+    (composite !== undefined && typeof composite !== 'string')
   ) {
     throw new TypeError('Invalid image placement')
   }
   const offsets: Record<string, number> = {}
   for (const [edge, pixels] of Object.entries({ left, right, top, bottom })) {
     if (pixels === undefined) continue
-    if (
-      typeof pixels !== 'number' ||
-      !Number.isInteger(pixels) ||
-      pixels < -2147483648 ||
-      pixels > 2147483647
-    )
-      throw new TypeError('Invalid image offset')
+    if (typeof pixels !== 'number') throw new TypeError('Invalid image offset')
     offsets[edge] = pixels
   }
   return {
@@ -155,8 +138,7 @@ function outputOptions(args: Record<string, unknown>) {
   const { format, quality, anim } = args
   if (
     typeof format !== 'string' ||
-    !formats.has(format) ||
-    (quality !== undefined && (!positiveInteger(quality) || quality > 100)) ||
+    (quality !== undefined && typeof quality !== 'number') ||
     (anim !== undefined && typeof anim !== 'boolean')
   ) {
     throw new TypeError('Invalid image output')
@@ -234,15 +216,11 @@ export async function runImagesCall(
   }
 }
 
-function mediaDimension(value: unknown) {
-  return positiveInteger(value) && value >= 10 && value <= 2000
-}
-
 function mediaTransform({ width, height, fit }: Record<string, unknown>) {
   if (
-    (width !== undefined && !mediaDimension(width)) ||
-    (height !== undefined && !mediaDimension(height)) ||
-    (fit !== undefined && fit !== 'contain' && fit !== 'cover' && fit !== 'scale-down')
+    (width !== undefined && typeof width !== 'number') ||
+    (height !== undefined && typeof height !== 'number') ||
+    (fit !== undefined && typeof fit !== 'string')
   )
     throw new TypeError('Invalid media dimensions or fit')
   if (width === undefined && height === undefined && fit === undefined) return undefined
@@ -254,20 +232,13 @@ function mediaTransform({ width, height, fit }: Record<string, unknown>) {
 }
 
 function mediaOutput(output: unknown, start: unknown) {
-  if (
-    !isRecord(output) ||
-    typeof start !== 'number' ||
-    !Number.isInteger(start) ||
-    start < 0 ||
-    start > 600
-  )
-    throw new TypeError('Invalid media output')
+  if (!isRecord(output) || typeof start !== 'number') throw new TypeError('Invalid media output')
   const { mode, duration, audio, format, count } = output
   const time = `${start}s`
   const fields = Object.keys(output).length
   if (mode === 'frame' && fields === 2 && (format === 'jpg' || format === 'png'))
     return { mode, time, format }
-  if (duration !== null && (!positiveInteger(duration) || duration > 60))
+  if (duration !== null && typeof duration !== 'number')
     throw new TypeError('Invalid media duration')
   const range = { time, ...(duration !== null && { duration: `${duration}s` }) }
   if (mode === 'video' && fields === 3 && typeof audio === 'boolean')
@@ -308,18 +279,6 @@ export async function transformMedia(args: Record<string, unknown>, ctx: Invocat
 
 function videoQuery(input: unknown) {
   if (!isRecord(input) || Array.isArray(input)) throw new TypeError('Invalid Stream query')
-  for (const [key, value] of Object.entries(input)) {
-    if (key === 'limit' && positiveU32(value)) continue
-    if (typeof value !== 'string') throw new TypeError('Invalid Stream query')
-    if ((key === 'before' || key === 'after') && value.trim()) continue
-    if (
-      ((key === 'beforeComp' && input.before !== undefined) ||
-        (key === 'afterComp' && input.after !== undefined)) &&
-      ['eq', 'gt', 'gte', 'lt', 'lte'].includes(value)
-    )
-      continue
-    throw new TypeError('Invalid Stream filter')
-  }
   return input
 }
 
@@ -338,7 +297,7 @@ async function withVideoHandle<T>(
 
 function captionLanguage(value: unknown, required: boolean) {
   if (value === undefined && !required) return undefined
-  if (typeof value !== 'string' || !value.trim()) throw new TypeError('Invalid caption language')
+  if (typeof value !== 'string') throw new TypeError('Invalid caption language')
   return value
 }
 
@@ -399,46 +358,13 @@ function videoCaptions(
 
 function videoPatch(patch: unknown) {
   if (!isRecord(patch) || Array.isArray(patch)) throw new TypeError('Invalid Stream update')
-  for (const [key, value] of Object.entries(patch)) {
-    if (key === 'creator' && typeof value === 'string') continue
-    if (key === 'thumbnailTimestampPct' && isFraction(value)) continue
-    if (key === 'maxDurationSeconds' && (value === 0 || positiveU32(value))) continue
-    if (key === 'requireSignedURLs' && typeof value === 'boolean') continue
-    if (
-      key === 'scheduledDeletion' &&
-      (value === null || (typeof value === 'string' && value.trim()))
-    )
-      continue
-    if (
-      key === 'allowedOrigins' &&
-      Array.isArray(value) &&
-      value.every((origin) => typeof origin === 'string')
-    )
-      continue
-    if (
-      key === 'meta' &&
-      isRecord(value) &&
-      !Array.isArray(value) &&
-      Object.values(value).every((item) => typeof item === 'string')
-    )
-      continue
-    throw new TypeError('Invalid Stream update')
-  }
   return patch
 }
 
-const watermarkPositions = new Set(['upperRight', 'upperLeft', 'lowerLeft', 'lowerRight', 'center'])
-
 function watermarkOptions(args: Record<string, unknown>) {
-  const options: Record<string, number | string> = {}
+  const options: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(args)) {
-    if (key === 'binding' || key === 'stream') continue
-    if (key === 'name' && typeof value === 'string') options.name = value
-    else if (key === 'position' && typeof value === 'string' && watermarkPositions.has(value))
-      options.position = value
-    else if ((key === 'opacity' || key === 'padding' || key === 'scale') && isFraction(value))
-      options[key] = value
-    else throw new TypeError('Invalid Stream watermark options')
+    if (key !== 'binding' && key !== 'stream') options[key] = value
   }
   return options
 }
@@ -465,8 +391,7 @@ function videoWatermarks(
         void cancelUnused(input)
       }
     }
-    if (typeof args.id !== 'string' || !args.id.trim())
-      throw new TypeError('Invalid Stream watermark id')
+    if (typeof args.id !== 'string') throw new TypeError('Invalid Stream watermark id')
     if (op === 'video.watermark.get' && hasMethod(watermarks, 'get'))
       return json({ result: await watermarks.get(args.id), error: null })
     if (op === 'video.watermark.delete' && hasMethod(watermarks, 'delete')) {
@@ -492,15 +417,13 @@ export async function runVideoCall(op: string, args: Record<string, unknown>, ct
         return json({ result, error: null })
       })
     }
-    if (typeof args.id !== 'string' || !args.id.trim())
-      throw new TypeError('Invalid Stream video request')
+    if (typeof args.id !== 'string') throw new TypeError('Invalid Stream video request')
     if (op === 'video.clip') {
       const { startTimeSeconds, endTimeSeconds } = args
       if (
         !hasMethod(library, 'clip') ||
-        !(startTimeSeconds === 0 || positiveU32(startTimeSeconds)) ||
-        !positiveU32(endTimeSeconds) ||
-        startTimeSeconds >= endTimeSeconds
+        typeof startTimeSeconds !== 'number' ||
+        typeof endTimeSeconds !== 'number'
       )
         throw new TypeError('Invalid Stream clip')
       const result = await library.clip(args.id, { startTimeSeconds, endTimeSeconds })
@@ -527,7 +450,7 @@ export async function runVideoCall(op: string, args: Record<string, unknown>, ct
       op === 'video.download.delete'
     ) {
       const { kind } = args
-      if (op !== 'video.downloads' && kind !== 'default' && kind !== 'audio')
+      if (op !== 'video.downloads' && typeof kind !== 'string')
         throw new TypeError('Invalid Stream download type')
       return await withVideoHandle(library.video(args.id), (video) =>
         videoDownloads(op, video, kind),

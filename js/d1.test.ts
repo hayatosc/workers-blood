@@ -22,8 +22,6 @@ import {
   D1_KIND_EXEC_RESULT,
   D1_KIND_QUERY,
   D1_KIND_RETURNING,
-  D1_MAX_PARAMS,
-  D1_MAX_SQL_BYTES,
   type D1DatabaseLike,
   type D1StatementLike,
   WKD1_MAGIC,
@@ -283,9 +281,6 @@ describe('D1 sessions', () => {
     await expect(
       runD1Call('d1.withSession', { ...args, binding: 'LEGACY' }, empty, invocation),
     ).rejects.toThrow(MissingBinding)
-    await expect(
-      runD1Call('d1.withSession', { ...args, constraint: '' }, empty, invocation),
-    ).rejects.toThrow(TypeError)
     expect(db.withSession).not.toHaveBeenCalled()
     await runD1Call('d1.withSession', args, empty, invocation)
     await expect(
@@ -566,8 +561,6 @@ describe('WKD1 D1 wire contract', () => {
   it('stays in sync with pkg/d1/src/wire.blood constants', async () => {
     const src = await readFile(resolve(here, '../pkg/d1/src/wire.blood'), 'utf8')
     expect(WKD1_MAGIC).toBe(parseBloodConst(src, 'WKD1_MAGIC'))
-    expect(D1_MAX_PARAMS).toBe(parseBloodConst(src, 'D1_MAX_PARAMS'))
-    expect(D1_MAX_SQL_BYTES).toBe(parseBloodConst(src, 'D1_MAX_SQL_BYTES'))
     expect(D1_KIND_BATCH).toBe(parseBloodConst(src, 'D1_KIND_BATCH'))
     expect(D1_KIND_BATCH_RESULTS).toBe(parseBloodConst(src, 'D1_KIND_BATCH_RESULTS'))
     expect(D1_KIND_RUN_STATS).toBe(parseBloodConst(src, 'D1_KIND_RUN_STATS'))
@@ -586,27 +579,6 @@ describe('WKD1 D1 wire contract', () => {
     expect(D1_ERR_INTERNAL).toBe(parseBloodConst(src, 'D1_ERR_INTERNAL'))
     expect(D1_ERR_CONNECTION).toBe(parseBloodConst(src, 'D1_ERR_CONNECTION'))
     expect(D1_ERR_TIMEOUT).toBe(parseBloodConst(src, 'D1_ERR_TIMEOUT'))
-  })
-
-  it('checks UTF-8 statement length and bind count per statement before preparing a batch', async () => {
-    const full = `SELECT '${'é'.repeat(49_995)}x'`
-    const params = Array.from({ length: 100 }, () => Uint8Array.of(0))
-    const valid = buildD1Request(D1_KIND_EXEC, full)
-    const bound = buildD1Request(D1_KIND_EXEC, `SELECT ${Array(100).fill('?').join(',')}`, params)
-    const batch = vi
-      .fn<NonNullable<D1DatabaseLike['batch']>>()
-      .mockResolvedValue([{ success: true }, { success: true }])
-    const db = { ...mockD1(), batch }
-    const tooLong = buildD1Request(D1_KIND_EXEC, full + ' ')
-    const tooMany = buildD1Request(D1_KIND_EXEC, 'SELECT ?', [...params, Uint8Array.of(0)])
-    expect(await runD1(db, tooLong)).toEqual(Uint8Array.of(D1_ERR_USAGE))
-    expect(await runD1(db, buildBatch(bound, tooMany))).toEqual(Uint8Array.of(D1_ERR_USAGE))
-    expect(db.prepare).not.toHaveBeenCalled()
-    expect(batch).not.toHaveBeenCalled()
-    expect((await runD1(db, buildBatch(valid, valid)))[0]).toBe(D1_ERR_OK)
-    expect((await runD1(db, buildBatch(bound, bound)))[0]).toBe(D1_ERR_OK)
-    expect(db.prepare).toHaveBeenCalledTimes(4)
-    expect(batch).toHaveBeenCalledTimes(2)
   })
 
   it('decodes null, bool, int, real, text, and bytes params', () => {
@@ -876,12 +848,9 @@ describe('WKD1 D1 wire contract', () => {
     const db = { ...mockD1(), batch: vi.fn<NonNullable<D1DatabaseLike['batch']>>() }
     const first = buildD1Request(D1_KIND_EXEC, 'DELETE FROM t')
     const req = buildBatch(first, first)
-    const unsafe = new Uint8Array(9)
-    unsafe[0] = 2
-    new DataView(unsafe.buffer).setBigInt64(1, 2n ** 53n, true)
     const invalid = [buildBatch(), new Uint8Array([...req, 0])]
     for (let i = 0; i < req.length; i++) invalid.push(req.subarray(0, i))
-    for (const param of [unsafe, new Uint8Array([6]), new Uint8Array([1, 2])]) {
+    for (const param of [new Uint8Array([6]), new Uint8Array([1, 2])]) {
       invalid.push(buildBatch(first, buildD1Request(D1_KIND_EXEC, 'UPDATE t SET x=?', [param])))
     }
     const responses = await Promise.all(invalid.map((frame) => runD1(db, frame)))
@@ -952,16 +921,6 @@ describe('WKD1 D1 wire contract', () => {
         expect(db.stmt.run).not.toHaveBeenCalled()
       }),
     )
-  })
-
-  it('rejects non-finite parameters before preparing the statement', async () => {
-    const db = mockD1()
-    const param = new Uint8Array(9)
-    param[0] = 3
-    new DataView(param.buffer).setFloat64(1, Number.POSITIVE_INFINITY, true)
-    const out = await runD1(db, buildD1Request(D1_KIND_QUERY, 'SELECT ?', [param]))
-    expect(out).toEqual(new Uint8Array([D1_ERR_USAGE]))
-    expect(db.prepare).not.toHaveBeenCalled()
   })
 
   it('distinguishes empty raw output from column names with no rows', async () => {

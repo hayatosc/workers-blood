@@ -153,12 +153,16 @@ pub fn WorkflowSteps.run<I: std.Json, O: std.Json>(name: str, input: I, config: 
     decode_host_json<O>(result.view_of())?
 }
 
-fn validate_event_type(event_type: str) fails { CallError } {
-    if event_type.is_empty() || event_type.len() > 100u64 { fail .Failed }
-    for i in 0..event_type.len() {
-        let ch = event_type.byte(i)
+fn validate_workflow_name(name: str) fails { CallError } {
+    if name.is_empty() || name.len() > 100u64 { fail .Failed }
+    for i in 0..name.len() {
+        let ch = name.byte(i)
         if !std.text.is_ascii_alnum(ch) && ch != '_' && (ch != '-' || i == 0u64) { fail .Failed }
     }
+}
+
+fn validate_event_type(event_type: str) fails { CallError } {
+    validate_workflow_name(event_type)?
 }
 
 pub fn WorkflowSteps.wait_for_event<T: std.Json>(name: str, event_type: str, timeout_ms: Option<WorkflowEventTimeout> = .None) -> WorkflowSignal<T> needs { WorkflowSteps } fails { CallError } {
@@ -475,13 +479,17 @@ fn order_workflows(move batch: WorkflowBatchResult, count: WorkflowBatchSize) ->
 }
 
 pub fn Workflow.create<T: std.Json>(workflow: Workflow, options: WorkflowCreate<T>) -> WorkflowInstance needs { Host } fails { CallError } {
+    if options.id is .Some(id) { validate_workflow_name(id)? }
     validate_retention(options.retention)?
     call_json<WorkflowInstance>("workflow.create", std.json.encode(workflow), encode_host_json(options))?
 }
 
 pub fn Workflow.create_batch<T: std.Json>(workflow: Workflow, instances: Vec<WorkflowCreate<T>>) -> WorkflowBatchResult needs { Host } fails { CallError } {
     if WorkflowBatchSize.check(instances.len()).is_none() { fail .Failed }
-    for instance in instances { validate_retention(instance.retention)? }
+    for instance in instances {
+        if instance.id is .Some(id) { validate_workflow_name(id)? }
+        validate_retention(instance.retention)?
+    }
     call_json<WorkflowBatchResult>("workflow.createBatch", std.json.encode(workflow), encode_host_json(instances))?
 }
 
@@ -496,6 +504,7 @@ pub fn Workflow.create_many<T: std.Json>(workflow: Workflow, count: WorkflowBatc
 }
 
 pub fn Workflow.get(workflow: Workflow, id: str) -> WorkflowInstance needs { Host } fails { CallError } {
+    validate_workflow_name(id)?
     call_json_bytes<WorkflowInstance>("workflow.get", std.json.encode(workflow), id)?
 }
 

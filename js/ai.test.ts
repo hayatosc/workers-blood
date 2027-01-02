@@ -52,47 +52,6 @@ describe('AI Search', () => {
     expect(get.mock.contexts[0]).toBe(namespace)
   })
 
-  it.each([
-    null,
-    [],
-    {},
-    { ...query, messages },
-    { query: '\u00a0' },
-    { messages: [] },
-    { messages: [{ role: 'assistant', content: 'alone' }] },
-    { messages: [{ role: 'user', content: ' ' }] },
-    { messages: [...messages, { role: 'other', content: '' }] },
-    { messages: [{ role: 'user', content: [] }] },
-    { ...query, ai_search_options: [] },
-  ])('rejects an invalid request %j before resolving an instance', async (input) => {
-    const { call, get } = mockSearch()
-    await expect(call(input)).rejects.toThrow(TypeError)
-    expect(get).not.toHaveBeenCalled()
-  })
-
-  it.each([
-    null,
-    [],
-    { retrieval_type: 'invalid' },
-    { keyword_match_mode: 1 },
-    { fusion_method: 'sum' },
-    { max_num_results: 0 },
-    { max_num_results: 51 },
-    { max_num_results: 2.2 },
-    { context_expansion: -1 },
-    { context_expansion: 4 },
-    { match_threshold: 1.1 },
-    { match_threshold: -0.1 },
-    { filters: [] },
-    { metadata_only: 'true' },
-    { return_on_failure: null },
-    { unknown: true },
-  ])('rejects invalid retrieval options %j before dispatch', async (retrieval) => {
-    const { call, get } = mockSearch()
-    await expect(call({ ...query, ai_search_options: { retrieval } })).rejects.toThrow(TypeError)
-    expect(get).not.toHaveBeenCalled()
-  })
-
   it('routes multi-instance chat directly to the namespace', async () => {
     const input = { messages, ai_search_options: { instance_ids: ['docs', 'news'] } }
     const get = vi.fn<(name: string) => unknown>()
@@ -100,25 +59,10 @@ describe('AI Search', () => {
       .fn<(input: unknown) => Promise<unknown>>()
       .mockResolvedValue(new ReadableStream())
     const ctx = new Invocation({ SEARCH: { get, chatCompletions } })
-    await expect(runAiCall('ai.searchStream', named, json(input), ctx)).rejects.toThrow(TypeError)
     expect(await runAiCall('ai.searchStream', args, json(input), ctx)).toEqual(json({ id: 1 }))
     expect(chatCompletions).toHaveBeenCalledExactlyOnceWith({ ...input, stream: true })
     expect(get).not.toHaveBeenCalled()
     await ctx.streams.run('stream.cancel', 1)
-  })
-
-  it.each([
-    { instance_ids: null },
-    { instance_ids: [] },
-    { instance_ids: ['docs', ' '] },
-    { instance_ids: ['docs', 2] },
-    { instance_ids: Array.from({ length: 11 }, (_, i) => String(i)) },
-  ])('rejects an invalid namespace selection %j before searching', async (ai_search_options) => {
-    const search = vi.fn<(input: unknown) => Promise<unknown>>()
-    const ctx = new Invocation({ SEARCH: { search } })
-    const input = json({ ...query, ai_search_options })
-    await expect(runAiCall('ai.search', args, input, ctx)).rejects.toThrow(TypeError)
-    expect(search).not.toHaveBeenCalled()
   })
 
   it('leaves streamed chat unread until consumed and propagates cancellation', async () => {
@@ -161,16 +105,6 @@ describe('AI Search', () => {
     reader.releaseLock()
   })
 
-  it.each([query, { messages, model: ' ' }, { messages, model: 42 }, { messages, stream: false }])(
-    'rejects invalid chat input %j before calling the model',
-    async (input) => {
-      const chatCompletions = vi.fn<(input: unknown) => Promise<unknown>>()
-      const ctx = new Invocation({ SEARCH: { chatCompletions } })
-      await expect(runAiCall('ai.searchChat', args, json(input), ctx)).rejects.toThrow(TypeError)
-      expect(chatCompletions).not.toHaveBeenCalled()
-    },
-  )
-
   it('reports missing or incompatible bindings and unsafe data', async () => {
     const body = json(query)
     const { call, search, instance, namespace, get } = mockSearch()
@@ -182,14 +116,6 @@ describe('AI Search', () => {
     ).rejects.toThrow(TypeError)
     await expect(
       runAiCall('ai.search', args, body, new Invocation({ SEARCH: namespace })),
-    ).rejects.toThrow(TypeError)
-    await expect(
-      runAiCall(
-        'ai.search',
-        { ...args, instance: '  ' },
-        body,
-        new Invocation({ SEARCH: namespace }),
-      ),
     ).rejects.toThrow(TypeError)
     await expect(
       call({ ...query, ai_search_options: { retrieval: { filters: { id: 2 ** 53 } } } }),
@@ -219,27 +145,21 @@ describe('AI Search documents', () => {
     expect(uploadAndPoll).toHaveBeenCalledExactlyOnceWith('notes', text)
   })
 
-  it.each([
-    { name: ' ' },
-    { name: 'x'.repeat(129) },
-    { metadata: { x: 1 } },
-    { metadata: { a: '', b: '', c: '', d: '', e: '', f: '' } },
-    { mime_type: 'application/pdf' },
-    { poll: { interval_ms: 0 } },
-    { poll: { timeout_ms: 300001 } },
-    { poll: { timeout_ms: 1.1 } },
-  ])('cancels a transferred source on invalid upload options %j', async (options) => {
+  it('cancels a transferred source when the upload wire mixes stream and file fields', async () => {
     const upload = vi.fn<() => Promise<unknown>>()
-    const uploadAndPoll = vi.fn<() => Promise<unknown>>()
-    const ctx = new Invocation({ SEARCH: { items: { upload, uploadAndPoll } } })
+    const ctx = new Invocation({ SEARCH: { items: { upload } } })
     const cancel = vi.fn<() => void>()
     const { id } = ctx.streams.add(new ReadableStream({ cancel }))
-    const request = { ...args, name: 'file', stream: id, ...options }
-    await expect(runAiCall('ai.upload', request, new Uint8Array(), ctx)).rejects.toThrow(TypeError)
+    await expect(
+      runAiCall(
+        'ai.upload',
+        { ...args, name: 'file', stream: id, mime_type: 'application/pdf' },
+        new Uint8Array(),
+        ctx,
+      ),
+    ).rejects.toThrow(TypeError)
     expect(upload).not.toHaveBeenCalled()
-    expect(uploadAndPoll).not.toHaveBeenCalled()
     expect(cancel).toHaveBeenCalledOnce()
-    expect(() => ctx.streams.take(id)).toThrow('Unknown stream')
   })
 
   it('keeps the upload rejection when cancelling its input also fails', async () => {
@@ -269,45 +189,6 @@ describe('AI Search documents', () => {
     await runAiCall('ai.items', args, json({}), ctx)
     expect(list.mock.calls).toEqual([[options], [{}]])
   })
-
-  it.each([
-    null,
-    [],
-    { page: 0 },
-    { per_page: 51 },
-    { per_page: 1.1 },
-    { status: 'done' },
-    { sort_by: 'asc' },
-    { metadata_filter: [] },
-    { key: false },
-    { limit: 10 },
-  ])('does not list with invalid query %j', async (query) => {
-    const list = vi.fn<(options: unknown) => Promise<unknown>>()
-    const ctx = new Invocation({ SEARCH: { items: { list } } })
-    await expect(runAiCall('ai.items', args, json(query), ctx)).rejects.toThrow(TypeError)
-    expect(list).not.toHaveBeenCalled()
-  })
-
-  it.each([
-    ['ai.itemLogs', { id: 'u', limit: 101 }],
-    ['ai.itemLogs', { id: 'u', limit: 2, cursor: 12 }],
-    ['ai.itemLogs', { id: 'u', limit: 2, offset: 0 }],
-    ['ai.itemChunks', { id: 'u', limit: 0, offset: 0 }],
-    ['ai.itemChunks', { id: 'u', limit: 1, offset: -1 }],
-    ['ai.itemChunks', { id: 'u', limit: 1, offset: 2, cursor: 'next' }],
-    ['ai.deleteItem', '  '],
-    ['ai.deleteItem', { id: 'u' }],
-  ] as const)(
-    'rejects invalid document options for %s before calling the binding',
-    async (op, input) => {
-      const get = vi.fn<(id: string) => unknown>()
-      const remove = vi.fn<(id: string) => Promise<void>>()
-      const ctx = new Invocation({ SEARCH: { items: { get, delete: remove } } })
-      await expect(runAiCall(op, args, json(input), ctx)).rejects.toThrow(TypeError)
-      expect(get).not.toHaveBeenCalled()
-      expect(remove).not.toHaveBeenCalled()
-    },
-  )
 
   it('cancels an invalid download before registering its stream', async () => {
     const cancel = vi.fn<() => void>()
@@ -385,24 +266,6 @@ describe('Workers AI model catalog', () => {
     }
     expect(await list(filters)).toEqual(json([]))
     expect(models).toHaveBeenCalledExactlyOnceWith(filters)
-  })
-
-  it.each([
-    null,
-    [],
-    { page: 0 },
-    { page: 1.5 },
-    { per_page: 0 },
-    { source: -1 },
-    { source: 2 ** 32 },
-    { search: false },
-    { task: [] },
-    { hide_experimental: 0 },
-    { format: 'other' },
-  ])('rejects an invalid filter set %j before querying', async (query) => {
-    const { models, list } = catalog()
-    await expect(list(query)).rejects.toThrow(TypeError)
-    expect(models).not.toHaveBeenCalled()
   })
 
   it('requires an array of JSON values and leaves service errors intact', async () => {
@@ -525,19 +388,6 @@ describe('Workers AI document conversion', () => {
         pdf: { metadata: false },
       },
     })
-  })
-
-  it.each([
-    { format: 'json' },
-    { html_base_url: '/relative' },
-    { image_language: 'unknown' },
-    { pdf_metadata: 'false' },
-    { html_css_selector: 123 },
-    { gateway: { id: '' } },
-  ])('rejects invalid conversion options %j before submitting the file', async (options) => {
-    const { convert, toMarkdown } = fixture()
-    await expect(convert(options)).rejects.toThrow(TypeError)
-    expect(toMarkdown).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -690,7 +540,6 @@ describe('Workers AI binding', () => {
     await expect(call('ai.other')).rejects.toThrow('Unknown AI operation')
     await expect(call('ai.run', { binding: 'missing' })).rejects.toThrow(MissingBinding)
     await expect(call('ai.run', { binding: 'toString' })).rejects.toThrow(MissingBinding)
-    await expect(call('ai.run', { model: '' })).rejects.toThrow('model')
     await expect(call('ai.run', {}, json(null))).rejects.toThrow('input')
     await expect(call('ai.run', {}, json([]))).rejects.toThrow('input')
     await expect(call('ai.run', {}, json({ stream: true }))).rejects.toThrow('stream flag')
@@ -698,9 +547,6 @@ describe('Workers AI binding', () => {
     await expect(call('ai.run', {}, Uint8Array.of(123))).rejects.toThrow(SyntaxError)
     const withGateway = (gateway: unknown) => call('ai.stream', { options: { gateway } })
     await expect(withGateway({})).rejects.toThrow('gateway')
-    await expect(withGateway({ id: 'x', cache_ttl: -1 })).rejects.toThrow('gateway')
-    await expect(withGateway({ id: 'x', skip_cache: 'true' })).rejects.toThrow('gateway')
-    await expect(withGateway({ id: 'x', metadata: [] })).rejects.toThrow('gateway')
     expect(run).not.toHaveBeenCalled()
   })
 

@@ -18,10 +18,6 @@ export const QUEUE_ABI_KIND_RESULTS = 2
 export const QUEUE_DISP_ACK = 0
 export const QUEUE_DISP_RETRY = 1
 export const QUEUE_DISP_RETRY_DEFAULT = 2
-export const QUEUE_MAX_DELAY_SEC = 86400
-export const QUEUE_BATCH_MAX_MESSAGES = 100
-export const QUEUE_MESSAGE_MAX_BYTES = 128000
-export const QUEUE_BATCH_MAX_BYTES = 256000
 
 export interface QueueMessageLike {
   id: string
@@ -105,7 +101,6 @@ function queueFrame<T extends QueueInput>(
   w.writeU8(QUEUE_ABI_KIND_BATCH)
   w.writeStr(batch.queue ?? '')
   const messages = batch.messages ?? []
-  if (messages.length > QUEUE_BATCH_MAX_MESSAGES) throw new Error('invalid queue batch size')
   w.writeU32(messages.length)
   for (const msg of messages) {
     const { id, attempts = 1 } = msg
@@ -137,7 +132,6 @@ export function decodeQueueResults(bytes: Uint8Array): QueueDisposition[] {
     throw new Error(`WKQ1 bad kind: ${kind}`)
   }
   const count = r.readU32()
-  if (count > QUEUE_BATCH_MAX_MESSAGES) throw new Error('invalid queue result count')
   const out: QueueDisposition[] = []
   for (let i = 0; i < count; i++) {
     const tag = r.readU8()
@@ -146,7 +140,7 @@ export function decodeQueueResults(bytes: Uint8Array): QueueDisposition[] {
       if (delaySec !== 0) throw new Error('invalid queue delay on acknowledgement')
       out.push({ kind: 'ack' })
     } else if (tag === QUEUE_DISP_RETRY) {
-      out.push({ kind: 'retry', delaySeconds: checkedDelay(delaySec) })
+      out.push({ kind: 'retry', delaySeconds: delaySec })
     } else if (tag === QUEUE_DISP_RETRY_DEFAULT) {
       if (delaySec !== 0) throw new Error('invalid queue delay on default retry')
       out.push({ kind: 'retryDefault' })
@@ -168,9 +162,6 @@ export function applyQueueDispositions(
     throw new Error(
       `queue disposition count mismatch: got ${dispositions.length}, expected ${batch.messages.length}`,
     )
-  }
-  for (const disp of dispositions) {
-    if (disp.kind === 'retry') checkedDelay(disp.delaySeconds)
   }
   for (let i = 0; i < batch.messages.length; i++) {
     const msg = batch.messages[i]
@@ -206,21 +197,10 @@ export function decodeQueueBatchForTest(bytes: Uint8Array): DecodedQueueBatchFor
   return { queue, messages }
 }
 
-function checkedDelay(seconds: unknown): number {
-  if (
-    typeof seconds !== 'number' ||
-    !Number.isInteger(seconds) ||
-    seconds < 0 ||
-    seconds > QUEUE_MAX_DELAY_SEC
-  ) {
-    throw new Error('invalid queue delay')
-  }
-  return seconds
-}
-
 function delayOptions(seconds: unknown): { delaySeconds?: number } {
   if (seconds === null || seconds === undefined) return {}
-  return { delaySeconds: checkedDelay(seconds) }
+  if (typeof seconds !== 'number') throw new TypeError('invalid queue delay')
+  return { delaySeconds: seconds }
 }
 
 function sendBody(contentType: unknown, bytes: Uint8Array, ctx: Invocation): unknown {
@@ -244,10 +224,8 @@ function sendBody(contentType: unknown, bytes: Uint8Array, ctx: Invocation): unk
 // Metadata describes consecutive byte slices. Validate every item before sending
 // once, and use Cloudflare's flat MessageSendRequest options (not nested options).
 function sendRequests(items: unknown, body: Uint8Array, ctx: Invocation) {
-  if (!Array.isArray(items) || items.length === 0 || items.length > QUEUE_BATCH_MAX_MESSAGES)
-    throw new Error('invalid queue batch size')
+  if (!Array.isArray(items)) throw new Error('invalid queue batch')
   let offset = 0
-  let payloadBytes = 0
   const requests = items.map((item: unknown) => {
     if (!isRecord(item)) throw new Error('invalid queue message')
     const size = item.size
@@ -255,14 +233,11 @@ function sendRequests(items: unknown, body: Uint8Array, ctx: Invocation) {
       typeof size !== 'number' ||
       !Number.isInteger(size) ||
       size < 0 ||
-      size > QUEUE_MESSAGE_MAX_BYTES ||
       size > body.length - offset
     ) {
       throw new Error('invalid queue message size')
     }
     const contentType = item.content_type
-    if (contentType !== 'v8') payloadBytes += size
-    if (payloadBytes > QUEUE_BATCH_MAX_BYTES) throw new Error('queue batch too large')
     const value = sendBody(contentType, body.subarray(offset, offset + size), ctx)
     offset += size
     return { body: value, contentType, ...delayOptions(item.delay_sec) }

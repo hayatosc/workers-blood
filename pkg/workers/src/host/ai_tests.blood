@@ -400,10 +400,10 @@ test "AI conversion results separate document errors from Markdown and plain tex
 
 test "Ai.run omits unset gateway options and preserves explicit false and zero" {
     let ai = Ai { binding: "AI" }
-    let defaults = ai_args(ai, "test/model", AiRunOptions {})
+    let defaults = ai_args(ai, "test/model", AiRunOptions {})?
     assert defaults.contains(r#""options":{}"#)
     let gateway = AiGatewayOptions { id: "default", skip_cache: .Some(false), cache_ttl: .Some(0u32) }
-    let args = ai_args(ai, "test/model", AiRunOptions { gateway: .Some(gateway) })
+    let args = ai_args(ai, "test/model", AiRunOptions { gateway: .Some(gateway) })?
     assert args.contains(r#""skip_cache":false"#)
     assert args.contains(r#""cache_ttl":0"#)
     assert !args.contains("collect_log") && !args.contains("metadata")
@@ -412,12 +412,13 @@ test "Ai.run omits unset gateway options and preserves explicit false and zero" 
 test "Ai.run keeps binding, model, and gateway metadata distinct across JSON escaping" (seed: u64) {
     verify.property(seed: seed ^ 843u64, trials: 100) { mut t =>
         let ai = Ai { binding: t.utf8(32) }
-        let model = t.utf8(80)
+        let model = "m-${t.utf8(80)}"
         let metadata = Map.new<str, str>()
         metadata.insert("label", t.utf8(64))
-        let gateway = AiGatewayOptions { id: t.utf8(32), metadata: .Some(metadata), collect_log: .Some(t.bool()), cache_key: .Some(t.utf8(64)) }
+        let gateway = AiGatewayOptions { id: "g-${t.utf8(32)}", metadata: .Some(metadata), collect_log: .Some(t.bool()), cache_key: .Some(t.utf8(64)) }
         let options = AiRunOptions { gateway: .Some(gateway) }
-        let args = std.json.decode<AiArgs>(ai_args(ai, model, options)) catch { std.json.Bad { .. } => return false }
+        let .Ok(encoded) = (try ai_args(ai, model, options)) else { return false }
+        let args = std.json.decode<AiArgs>(encoded) catch { std.json.Bad { .. } => return false }
         args.binding == ai.binding && args.model == model && args.options == options
     }
 }

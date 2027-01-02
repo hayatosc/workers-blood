@@ -105,52 +105,6 @@ describe('WKR1 R2 wire protocol', () => {
     expect(R2_RES_ERR_HOST).toBe(parseDec('R2_RES_ERR_HOST'))
   })
 
-  it.each(['', 'é'.repeat(513)])('rejects invalid keys before deleting an object', async (key) => {
-    const w = new WireWriter()
-    w.writeU32(R2_ABI_MAGIC)
-    w.writeU8(R2_OP_DELETE)
-    w.writeStr(key)
-    const remove = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
-    const result = await runR2({ delete: remove }, w.finish())
-    expect(remove).not.toHaveBeenCalled()
-    expect(result[4]).toBe(R2_RES_ERR_HOST)
-  })
-
-  it.each([
-    { uploadId: '', partNumber: 1 },
-    { uploadId: 'upload', partNumber: 0 },
-    { uploadId: 'upload', partNumber: 10001 },
-  ])(
-    'rejects invalid part uploads before resuming $uploadId for part $partNumber',
-    async ({ uploadId, partNumber }) => {
-      const w = new WireWriter()
-      w.writeU32(R2_ABI_MAGIC)
-      w.writeU8(R2_OP_UPLOAD_PART)
-      w.writeStr('item')
-      w.writeStr(uploadId)
-      w.writeU16(partNumber)
-      w.writeBytes(Uint8Array.of(1))
-      const resumeMultipartUpload = vi.fn<() => never>()
-      const result = await runR2({ resumeMultipartUpload }, w.finish())
-      expect(resumeMultipartUpload).not.toHaveBeenCalled()
-      expect(result[4]).toBe(R2_RES_ERR_HOST)
-    },
-  )
-
-  it.each([
-    { parts: [] },
-    { parts: [0] },
-    { parts: [10001] },
-    { parts: [1, 1] },
-    { parts: [2, 1] },
-    { parts: [1], etag: '' },
-  ])('rejects malformed completion lists before resuming an upload %j', async ({ parts, etag }) => {
-    const resumeMultipartUpload = vi.fn<() => never>()
-    const result = await runR2({ resumeMultipartUpload }, completionFrame(parts, etag))
-    expect(resumeMultipartUpload).not.toHaveBeenCalled()
-    expect(result[4]).toBe(R2_RES_ERR_HOST)
-  })
-
   it.each([
     new Error('No such upload'),
     new Error('NoSuchUpload'),
@@ -174,18 +128,6 @@ describe('WKR1 R2 wire protocol', () => {
     frame.writeU8(R2_OP_HEAD)
     frame.writeStr('10024')
     expect((await runR2({ head }, frame.finish()))[4]).toBe(R2_RES_ERR_HOST)
-  })
-
-  it('requires an upload ID before aborting', async () => {
-    const w = new WireWriter()
-    w.writeU32(R2_ABI_MAGIC)
-    w.writeU8(R2_OP_ABORT_MULTIPART)
-    w.writeStr('item')
-    w.writeStr('')
-    const resumeMultipartUpload = vi.fn<() => never>()
-    const result = await runR2({ resumeMultipartUpload }, w.finish())
-    expect(resumeMultipartUpload).not.toHaveBeenCalled()
-    expect(result[4]).toBe(R2_RES_ERR_HOST)
   })
 
   it('accepts a 1024-byte key and nonconsecutive part numbers at both limits', () => {
@@ -252,7 +194,7 @@ describe('WKR1 R2 wire protocol', () => {
     expect(uploadPart.mock.calls[0][1]).toBe(source)
   })
 
-  it('validates the whole part frame before transfer and cancels rejected uploads', async () => {
+  it('cancels a transferred part when the upload is rejected', async () => {
     const { streams } = new Invocation({})
     const cancel = vi.fn<() => void>()
     const { id } = streams.add(new ReadableStream<Uint8Array>({ cancel }))
@@ -266,20 +208,9 @@ describe('WKR1 R2 wire protocol', () => {
       abort: vi.fn<() => never>(),
     }
     const resumeMultipartUpload = vi.fn<() => R2MultipartUploadLike>(() => upload)
-    const frame = streamPartFrame(id)
-    await Promise.all(
-      [
-        streamPartFrame(0),
-        streamPartFrame(id, 0),
-        frame.slice(0, -1),
-        Uint8Array.of(...frame, 0),
-      ].map(async (bad) =>
-        expect((await runR2({ resumeMultipartUpload }, bad, streams))[4]).toBe(R2_RES_ERR_HOST),
-      ),
+    expect((await runR2({ resumeMultipartUpload }, streamPartFrame(id), streams))[4]).toBe(
+      R2_RES_ERR_HOST,
     )
-    expect(resumeMultipartUpload).not.toHaveBeenCalled()
-    expect(cancel).not.toHaveBeenCalled()
-    expect((await runR2({ resumeMultipartUpload }, frame, streams))[4]).toBe(R2_RES_ERR_HOST)
     expect(uploadPart).toHaveBeenCalledOnce()
     expect(cancel).toHaveBeenCalledOnce()
     expect(() => streams.take(id)).toThrow('Unknown stream')
@@ -391,8 +322,6 @@ describe('R2Bucket host calls', () => {
       runR2Call('r2.deleteMany', { binding: 'BUCKET', keys }, new Uint8Array(), ctx)
     const keys = Array.from({ length: 1000 }, (_, i) => `item/${i}`)
     await batch([])
-    await expect(batch([...keys, 'x'])).rejects.toThrow('Invalid R2 delete batch')
-    await expect(batch(['valid', 'é'.repeat(513)])).rejects.toThrow('Invalid R2 key')
     expect(remove).not.toHaveBeenCalled()
     await batch(keys)
     expect(remove).toHaveBeenCalledExactlyOnceWith(keys)
@@ -484,22 +413,6 @@ describe('R2Bucket host calls', () => {
     })
   })
 
-  it.each([
-    { md5: '5d41402abc4b2a76b9719d911017c592' },
-    { checksum: { algorithm: 'sha256', hex: '00'.repeat(32) } },
-    { storage_class: 'archive' },
-    { custom_metadata: { version: 2 } },
-    { http_metadata: { cache_expiry_ms: 'tomorrow' } },
-    { http_metadata: { cache_expiry_ms: -1 } },
-    { http_metadata: { cache_expiry_ms: 9_223_372_036_855 } },
-  ])('rejects invalid multipart options %j before starting an upload', async (extra) => {
-    const { bucket, call } = fixture()
-    await expect(call('r2.createMultipart', { http_metadata: {}, ...extra })).rejects.toThrow(
-      TypeError,
-    )
-    expect(bucket.createMultipartUpload).not.toHaveBeenCalled()
-  })
-
   it.each([null, {}, { uploadId: '' }, { uploadId: 4 }])(
     'rejects an unusable multipart reply %j',
     async (reply) => {
@@ -556,38 +469,7 @@ describe('R2Bucket host calls', () => {
       customMetadata: {},
       [algorithm]: hex,
     })
-    await Promise.all(
-      [hex.slice(1), hex + '0', 'z' + hex.slice(1), '雪' + hex.slice(1)].map((bad) =>
-        expect(
-          call('r2.put', { ...options, checksum: { algorithm, hex: bad } }, body),
-        ).rejects.toThrow('Invalid R2 checksum'),
-      ),
-    )
     expect(bucket.put).toHaveBeenCalledOnce()
-  })
-
-  it.each([
-    { md5: '' },
-    { checksum: false },
-    { checksum: { algorithm: '__proto__', hex: '' } },
-    { checksum: { algorithm: 'sha256', hex: 1 } },
-    { checksum: { algorithm: 'sha256', hex: 'F'.repeat(64) }, md5: '0'.repeat(32) },
-  ])('rejects %o before a streamed upload and cancels the input once', async (fields) => {
-    const { bucket, ctx } = fixture()
-    const cancel = vi.fn<() => void>()
-    const { id: stream } = ctx.streams.add(new ReadableStream<Uint8Array>({ cancel }))
-    const args = {
-      binding: 'BUCKET',
-      key: object.key,
-      stream,
-      options: { http_metadata: {}, ...fields },
-    }
-    await expect(runR2Call('r2.putStream', args, new Uint8Array(), ctx)).rejects.toThrow(
-      'Invalid R2 checksum',
-    )
-    expect(cancel).toHaveBeenCalledOnce()
-    expect(() => ctx.streams.take(stream)).toThrow('Unknown stream')
-    expect(bucket.put).not.toHaveBeenCalled()
   })
 
   it('preserves multiple stored checksums including short historical digests', async () => {
@@ -675,38 +557,6 @@ describe('R2Bucket host calls', () => {
     },
   )
 
-  it.each([
-    { etag_matches: '"abc"' },
-    { etag_does_not_match: '"*"' },
-    { uploaded_after_ms: -8640000000000001 },
-    { uploaded_before_ms: 8640000000000001 },
-    { uploaded_after_ms: -1 },
-    { uploaded_before_ms: 9_223_372_036_855 },
-    { seconds_granularity: true },
-    { etag_matches: 'abc', seconds_granularity: true },
-    { uploaded_after_ms: 0, seconds_granularity: 'false' },
-    { uploaded_before_ms: 0, seconds_granularity: null },
-    { etag_headers: false },
-    { etag_headers: {} },
-    { etag_headers: { if_match: '  ' } },
-    { etag_headers: { if_none_match: 1 } },
-    { etag_headers: { if_match: '*' }, etag_matches: 'abc' },
-    { etag_headers: { if_none_match: '*' }, uploaded_after_ms: 0 },
-  ])('rejects invalid or conflicting R2 conditions %# before dispatch', async (only_if) => {
-    const { bucket, ctx, call } = fixture()
-    await expect(call('r2.get', { only_if })).rejects.toThrow(TypeError)
-    const args = { binding: 'BUCKET', key: object.key, options: { http_metadata: {} }, only_if }
-    await expect(runR2Call('r2.putIf', args, new Uint8Array(), ctx)).rejects.toThrow(TypeError)
-    const cancel = vi.fn<() => void>()
-    const { id: stream } = ctx.streams.add(new ReadableStream<Uint8Array>({ cancel }))
-    await expect(
-      runR2Call('r2.putStreamIf', { ...args, stream }, new Uint8Array(), ctx),
-    ).rejects.toThrow(TypeError)
-    expect(cancel).toHaveBeenCalledOnce()
-    expect(bucket.get).not.toHaveBeenCalled()
-    expect(bucket.put).not.toHaveBeenCalled()
-  })
-
   it('submits metadata and conditions in one write and preserves failures', async () => {
     const { bucket, ctx, call } = fixture()
     const body = Uint8Array.of(0, 255)
@@ -719,8 +569,6 @@ describe('R2Bucket host calls', () => {
         ctx,
       )
     await expect(put(undefined)).rejects.toThrow('Invalid R2 condition')
-    await expect(put({})).rejects.toThrow('Empty R2 condition')
-    await expect(put({ uploaded_before_ms: 9e15 })).rejects.toThrow('Invalid R2 date')
     expect(bucket.put).not.toHaveBeenCalled()
     bucket.put
       .mockResolvedValueOnce(object)
@@ -843,24 +691,8 @@ describe('R2Bucket host calls', () => {
     expect(() => ctx.streams.take(1)).toThrow('Unknown stream')
   })
 
-  it('rejects unsafe ranges before calling R2 and only maps the documented range error', async () => {
+  it('maps only the documented range error', async () => {
     const { bucket, call } = fixture()
-    await Promise.all(
-      [
-        {},
-        { suffix: 0 },
-        { offset: 0, suffix: 2 },
-        { length: -1 },
-        { offset: 1.5 },
-        { offset: 2 ** 53 },
-      ].map(async (range) => {
-        expect(await call('r2.get', { range })).toEqual(json('invalid_range'))
-      }),
-    )
-    await expect(call('r2.get', { only_if: { uploaded_after_ms: 8.65e15 } })).rejects.toThrow(
-      'Invalid R2 date',
-    )
-    expect(bucket.get).not.toHaveBeenCalled()
     bucket.get
       .mockRejectedValueOnce(new Error('out of bounds (10039)'))
       .mockRejectedValueOnce(new Error('other (10039) error'))
@@ -897,7 +729,7 @@ describe('R2Bucket host calls', () => {
     expect(bucket.put).toHaveBeenCalledOnce()
   })
 
-  it('cancels unused upload streams on failed conditions, invalid options and storage errors', async () => {
+  it('cancels unused upload streams on failed writes', async () => {
     const { bucket, ctx } = fixture()
     const cancel = vi.fn<() => Promise<void>>(() => new Promise<void>(() => {}))
     const put = (only_if: unknown) => {
@@ -911,8 +743,6 @@ describe('R2Bucket host calls', () => {
       }
       return runR2Call('r2.putStreamIf', args, new Uint8Array(), ctx)
     }
-    await expect(put({})).rejects.toThrow('Empty R2 condition')
-    expect(bucket.put).not.toHaveBeenCalled()
     bucket.put.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('write failed'))
     expect(await put({ etag_matches: 'stale' })).toEqual(json(null))
     expect(bucket.put).toHaveBeenCalledWith(object.key, expect.any(ReadableStream), {
@@ -920,7 +750,7 @@ describe('R2Bucket host calls', () => {
       customMetadata: {},
     })
     await expect(put({ etag_matches: 'tag' })).rejects.toThrow('write failed')
-    expect(cancel).toHaveBeenCalledTimes(3)
+    expect(cancel).toHaveBeenCalledTimes(2)
   })
 
   it('rejects missing or conflicting streaming put inputs before writing', async () => {
@@ -1060,14 +890,11 @@ describe('R2Bucket host calls', () => {
     },
   )
 
-  it.each(['', 'é'.repeat(512) + 'a', 1])(
-    'rejects an invalid exclusive start key %#',
-    async (start_after) => {
-      const { bucket, call } = fixture()
-      await expect(call('r2.list', { start_after })).rejects.toThrow(TypeError)
-      expect(bucket.list).not.toHaveBeenCalled()
-    },
-  )
+  it.each([1])('rejects a non-string exclusive start key %#', async (start_after) => {
+    const { bucket, call } = fixture()
+    await expect(call('r2.list', { start_after })).rejects.toThrow(TypeError)
+    expect(bucket.list).not.toHaveBeenCalled()
+  })
 
   it('requests metadata in listings and preserves prefixes and opaque cursors', async () => {
     const { bucket, call } = fixture()
@@ -1110,12 +937,6 @@ describe('R2Bucket host calls', () => {
     },
   )
 
-  it.each([0, -1, 1.5, 1001])('rejects list limit %s before calling R2', async (limit) => {
-    const { bucket, call } = fixture()
-    await expect(call('r2.list', { limit })).rejects.toThrow('Invalid R2 list limit')
-    expect(bucket.list).not.toHaveBeenCalled()
-  })
-
   it.each([1, 1000])('forwards the R2 list boundary %s', async (limit) => {
     const { bucket, call } = fixture()
     bucket.list.mockResolvedValueOnce({ objects: [], truncated: false, delimitedPrefixes: [] })
@@ -1143,10 +964,6 @@ describe('R2Bucket host calls', () => {
     ).rejects.toBeInstanceOf(MissingBinding)
     bucket.head.mockResolvedValue({ ...object, uploaded: new Date(NaN) })
     await expect(call('r2.head')).rejects.toThrow('Invalid R2 date')
-    await expect(
-      call('r2.put', { http_metadata: {}, custom_metadata: { author: 42 } }),
-    ).rejects.toThrow('Invalid R2 custom metadata')
-    expect(bucket.put).not.toHaveBeenCalled()
     bucket.put.mockRejectedValue(new Error('digest mismatch'))
     await expect(call('r2.put', { http_metadata: {}, md5: '0'.repeat(32) })).rejects.toThrow(
       'digest mismatch',

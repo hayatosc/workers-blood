@@ -5,13 +5,9 @@ import {
   QUEUE_ABI_KIND_BATCH,
   QUEUE_ABI_KIND_RESULTS,
   QUEUE_ABI_MAGIC,
-  QUEUE_BATCH_MAX_BYTES,
-  QUEUE_BATCH_MAX_MESSAGES,
   QUEUE_DISP_ACK,
   QUEUE_DISP_RETRY,
   QUEUE_DISP_RETRY_DEFAULT,
-  QUEUE_MAX_DELAY_SEC,
-  QUEUE_MESSAGE_MAX_BYTES,
   applyQueueDispositions,
   decodeQueueBatchForTest,
   decodeQueueResults,
@@ -45,37 +41,17 @@ describe('WKQ1 queue wire protocol', () => {
     expect(QUEUE_DISP_ACK).toBe(parseDec('QUEUE_DISP_ACK'))
     expect(QUEUE_DISP_RETRY).toBe(parseDec('QUEUE_DISP_RETRY'))
     expect(QUEUE_DISP_RETRY_DEFAULT).toBe(parseDec('QUEUE_DISP_RETRY_DEFAULT'))
-    expect(QUEUE_MAX_DELAY_SEC).toBe(parseDec('QUEUE_MAX_DELAY_SEC'))
-    expect(QUEUE_BATCH_MAX_MESSAGES).toBe(parseDec('QUEUE_BATCH_MAX_MESSAGES'))
-    expect(QUEUE_MESSAGE_MAX_BYTES).toBe(parseDec('QUEUE_MESSAGE_MAX_BYTES'))
-    expect(QUEUE_BATCH_MAX_BYTES).toBe(parseDec('QUEUE_BATCH_MAX_BYTES'))
   })
 
-  it('bounds WKQ1 batches and dispositions at 100 before reading any oversized payload', () => {
+  it('encodes batches and disposition frames without embedding platform limits', () => {
     const messages = Array.from({ length: 100 }, (_, i) => ({ id: String(i) }))
     expect(decodeQueueBatchForTest(encodeQueueBatch({ messages })).messages).toHaveLength(100)
-    const read = vi.fn<() => string>().mockReturnValue('extra')
-    messages.push({
-      get id() {
-        return read()
-      },
-    })
-    for (const referencesOnly of [true, false]) {
-      expect(() => encodeQueueBatch({ messages }, referencesOnly)).toThrow(
-        'invalid queue batch size',
-      )
-    }
-    expect(read).not.toHaveBeenCalled()
     const frame = new Uint8Array(9 + 9 * 100)
     const view = new DataView(frame.buffer)
     view.setUint32(0, QUEUE_ABI_MAGIC, true)
     view.setUint8(4, QUEUE_ABI_KIND_RESULTS)
     view.setUint32(5, 100, true)
     expect(decodeQueueResults(frame)).toHaveLength(100)
-    for (const count of [101, 0xffffffff]) {
-      view.setUint32(5, count, true)
-      expect(() => decodeQueueResults(frame)).toThrow('invalid queue result count')
-    }
   })
 
   it('encodes queue batches with string, JSON, and binary payloads', () => {
@@ -177,7 +153,7 @@ describe('WKQ1 queue wire protocol', () => {
     expect(retry.mock.calls).toEqual([[], [{ delaySeconds: 0 }]])
   })
 
-  it('rejects invalid acknowledgement and retry delays before applying any decision', () => {
+  it('rejects nonzero acknowledgement delays before applying any decision', () => {
     const wire = new Uint8Array(18)
     const view = new DataView(wire.buffer)
     view.setUint32(0, QUEUE_ABI_MAGIC, true)
@@ -187,23 +163,12 @@ describe('WKQ1 queue wire protocol', () => {
     view.setBigUint64(10, 86400n, true)
     expect(decodeQueueResults(wire)).toEqual([{ kind: 'retry', delaySeconds: 86400 }])
     view.setBigUint64(10, 86401n, true)
-    expect(() => decodeQueueResults(wire)).toThrow('invalid queue delay')
+    expect(decodeQueueResults(wire)).toEqual([{ kind: 'retry', delaySeconds: 86401 }])
     view.setUint8(9, QUEUE_DISP_ACK)
     view.setBigUint64(10, 1n, true)
     expect(() => decodeQueueResults(wire)).toThrow('invalid queue delay')
     view.setUint8(9, QUEUE_DISP_RETRY_DEFAULT)
     expect(() => decodeQueueResults(wire)).toThrow('invalid queue delay')
-
-    const ack = vi.fn<() => void>()
-    const retry = vi.fn<() => void>()
-    const messages = ['a', 'b'].map((id) => ({ id, ack, retry }))
-    for (const delaySeconds of [-1, 0.5, 86401, Number.NaN]) {
-      expect(() =>
-        applyQueueDispositions({ messages }, [{ kind: 'ack' }, { kind: 'retry', delaySeconds }]),
-      ).toThrow('invalid queue delay')
-    }
-    expect(ack).not.toHaveBeenCalled()
-    expect(retry).not.toHaveBeenCalled()
   })
 
   it('round-trips decodeRequest and encodeResponse for outbound fetch', async () => {
@@ -353,14 +318,12 @@ describe('runQueueCall', () => {
       MissingBinding,
     )
     await Promise.all(
-      [{ size: 1 }, { delay_sec: 86401 }, { content_type: 'other' }, { content_type: 'json' }].map(
-        async (invalid) => {
-          const messages = [item, { ...item, ...invalid }]
-          await expect(
-            runQueueCall('queue.sendBatch', { binding: 'JOBS', messages }, empty, ctx),
-          ).rejects.toThrow(/queue|JSON/iu)
-        },
-      ),
+      [{ size: 1 }, { content_type: 'other' }, { content_type: 'json' }].map(async (invalid) => {
+        const messages = [item, { ...item, ...invalid }]
+        await expect(
+          runQueueCall('queue.sendBatch', { binding: 'JOBS', messages }, empty, ctx),
+        ).rejects.toThrow(/queue|JSON/iu)
+      }),
     )
     expect(sendBatch).not.toHaveBeenCalled()
     await expect(
@@ -368,31 +331,13 @@ describe('runQueueCall', () => {
     ).rejects.toThrow('send rejected')
   })
 
-  it('enforces message and batch byte limits without charging V8 handles as payloads', async () => {
+  it('concatenates payload slices around V8 handles', async () => {
     const send = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
     const sendBatch = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
     const ctx = new Invocation({ JOBS: { send, sendBatch } })
     const large = { content_type: 'bytes', size: 128000 }
-    const oversized = { ...large, size: 128001 }
-    await expect(
-      runQueueCall(
-        'queue.send',
-        { binding: 'JOBS', messages: [oversized] },
-        new Uint8Array(128001),
-        ctx,
-      ),
-    ).rejects.toThrow('invalid queue message size')
     const call = (messages: unknown[], body: Uint8Array) =>
       runQueueCall('queue.sendBatch', { binding: 'JOBS', messages }, body, ctx)
-    await expect(call([large, oversized], new Uint8Array(256001))).rejects.toThrow(
-      'invalid queue message size',
-    )
-    const small = { content_type: 'text', size: 1 }
-    await expect(call([large, small, large], new Uint8Array(256001))).rejects.toThrow(
-      'queue batch too large',
-    )
-    expect(send).not.toHaveBeenCalled()
-    expect(sendBatch).not.toHaveBeenCalled()
     const handle = json(ctx.save(new Map([['data', 42n]])))
     const body = new Uint8Array(256000 + handle.length)
     body.set(handle, 128000)
@@ -403,7 +348,7 @@ describe('runQueueCall', () => {
   it('indexes IDs once for out-of-order body reads and dispositions across a full batch', async () => {
     const ctx = new Invocation({})
     const idRead = vi.fn<(id: string) => string>((id) => id)
-    const ids = Array.from({ length: QUEUE_BATCH_MAX_MESSAGES }, (_, i) => `id-${i}`)
+    const ids = Array.from({ length: 100 }, (_, i) => `id-${i}`)
     const messages = ids.map((id) => ({
       get id() {
         return idRead(id)
@@ -571,26 +516,6 @@ describe('runQueueCall', () => {
     )
   })
 
-  it('checks the native sendBatch item limit before submitting', async () => {
-    const sendBatch = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
-    const ctx = new Invocation({ JOBS: { sendBatch } })
-    const send = (n: number) =>
-      runQueueCall(
-        'queue.sendBatch',
-        {
-          binding: 'JOBS',
-          messages: Array.from({ length: n }, () => ({ content_type: 'text', size: 0 })),
-        },
-        empty,
-        ctx,
-      )
-    await expect(send(0)).rejects.toThrow('invalid queue batch size')
-    await expect(send(101)).rejects.toThrow('invalid queue batch size')
-    expect(sendBatch).not.toHaveBeenCalled()
-    await send(100)
-    expect(sendBatch).toHaveBeenCalledOnce()
-  })
-
   it('records an implicit choice once without issuing any native disposition', async () => {
     const ctx = new Invocation({})
     const ack = vi.fn<() => void>()
@@ -642,9 +567,6 @@ describe('runQueueCall', () => {
     })
     await expect(ack()).rejects.toThrow('native failure')
     await expect(nested).rejects.toThrow('already handled')
-    await expect(runQueueCall('queue.retryAll', { delay_sec: -1 }, empty, ctx)).rejects.toThrow(
-      'invalid queue delay',
-    )
     expect(ctx.queue.handled).toBe(false)
     await runQueueCall('queue.retryAll', {}, empty, ctx)
     expect(ctx.queue.handled).toBe(true)
