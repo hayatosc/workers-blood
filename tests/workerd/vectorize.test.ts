@@ -98,6 +98,16 @@ it('round-trips Vectorize V2 through Wasm with an invocation-local binding', asy
   )
   expect(await (await post('get', ['a'])).json()).toEqual([vector])
   expect(index.getByIds).toHaveBeenCalledWith(['a'])
+  const second = { ...vector, id: 'b' }
+  index.getByIds
+    .mockResolvedValueOnce([second, vector])
+    .mockResolvedValueOnce([second])
+    .mockResolvedValueOnce([vector, vector])
+    .mockResolvedValueOnce([])
+  expect(await (await post('get', ['a', 'missing', 'b'])).json()).toEqual([second, vector])
+  expect((await post('get', ['a'])).status).toBe(500)
+  expect((await post('get', ['a', 'b'])).status).toBe(500)
+  expect(await (await post('get', ['missing'])).json()).toEqual([])
   const options = {
     namespace: 'books',
     filter: vector.metadata,
@@ -132,14 +142,26 @@ it('round-trips Vectorize V2 through Wasm with an invocation-local binding', asy
   await Promise.all(
     filters.map(async (filter) => {
       const query = new URLSearchParams(filter)
-      expect((await post(`query?${query}`, vector.values)).status).toBe(200)
-      expect(index.query).toHaveBeenCalledWith(vector.values, {
+      const run = vi.fn<(...args: unknown[]) => Promise<unknown>>().mockResolvedValue({
+        count: 1,
+        matches: [{ ...match, namespace: filter.namespace }],
+      })
+      expect((await post(`query?${query}`, vector.values, { INDEX: { query: run } })).status).toBe(
+        200,
+      )
+      expect(run).toHaveBeenCalledWith(vector.values, {
         ...options,
         namespace: filter.namespace,
         filter: { label: filter.label },
       })
     }),
   )
+  expect((await post('query?namespace=other', vector.values)).status).toBe(500)
+  index.queryById.mockResolvedValueOnce({
+    count: 2,
+    matches: [match, { ...match, id: 'b', values: [1] }],
+  })
+  expect((await post('query-by-id', vector.id)).status).toBe(500)
   expect(await (await post('delete', ['a'])).json()).toEqual({ mutation_id: 'delete' })
   expect(index.deleteByIds).toHaveBeenCalledWith(['a'])
 })

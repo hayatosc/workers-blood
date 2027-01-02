@@ -247,7 +247,35 @@ pub fn VectorizeQuery.validate<F: std.Json>(query: VectorizeQuery<F>) fails { Ve
     let _ = validate_vectorize_query(query)?
 }
 
-fn validate_returned_vectors<T: std.Json>(vectors: Vec<VectorizeVector<T>>) fails { CallError } {
+@budget(max_heap_allocs: 2)
+fn vectorize_requested_ids<T>(ids: [str], vectors: [VectorizeVector<T>]) -> bool
+    ensures { ok => !ok || vectors.len() <= ids.len() } {
+    if vectors.len() > ids.len() { return false }
+    let found = 0u64
+    for id in ids {
+        if found == vectors.len() { return true }
+        if vectors[found].id == id { found += 1u64 }
+    }
+    if found == vectors.len() { return true }
+
+    let requested = Vec.with_capacity<u64>(ids.len())
+    let returned = Vec.with_capacity<u64>(vectors.len())
+    for i in 0u64..ids.len() { requested.push(i) }
+    for i in 0u64..vectors.len() { returned.push(i) }
+    requested.sort_unstable_by { a, b => std.text.cmp(ids[a], ids[b]) }
+    returned.sort_unstable_by { a, b => std.text.cmp(vectors[a].id, vectors[b].id) }
+    found = 0u64
+    for i in requested {
+        if ids[i] == vectors[returned[found]].id {
+            found += 1u64
+            if found == vectors.len() { return true }
+        }
+    }
+    false
+}
+
+fn validate_returned_vectors<T: std.Json>(ids: [str], vectors: Vec<VectorizeVector<T>>) fails { CallError } {
+    if !vectorize_requested_ids(ids, vectors.view_of()) { fail .BadWire }
     if vectors.is_empty() { return }
     let dimensions = vectors[0].values.len()
     for vector in vectors {
@@ -256,20 +284,24 @@ fn validate_returned_vectors<T: std.Json>(vectors: Vec<VectorizeVector<T>>) fail
     }
 }
 
-fn validate_returned_match<T: std.Json>(item: VectorizeMatch<T>, dimensions: Option<u64>) fails { CallError } {
-    if !std.f64.is_finite(item.score) { fail .BadWire }
-    vectorize_id(item.id) catch { _ => fail .BadWire }
-    vectorize_namespace(item.r#namespace) catch { _ => fail .BadWire }
-    if item.metadata is .Some(data) { vectorize_metadata(data) catch { _ => fail .BadWire } }
-    if item.values is .Some(values) {
-        vectorize_values(values) catch { _ => fail .BadWire }
-        if dimensions is .Some(expected) && values.len() != expected { fail .BadWire }
+fn validate_returned_matches<T: std.Json, F>(move result: VectorizeMatches<T>, query: VectorizeQuery<F>, dimensions: Option<u64>) -> VectorizeMatches<T> fails { CallError }
+    ensures { reply => reply.count == reply.matches.len() && reply.count <= query.top_k.to_u64() } {
+    if result.count != result.matches.len() || result.count > query.top_k.to_u64() { fail .BadWire }
+    let width = dimensions
+    for item in result.matches {
+        if !std.f64.is_finite(item.score) { fail .BadWire }
+        vectorize_id(item.id) catch { _ => fail .BadWire }
+        vectorize_namespace(item.r#namespace) catch { _ => fail .BadWire }
+        if query.r#namespace.is_some() && item.r#namespace.is_some() && item.r#namespace != query.r#namespace {
+            fail .BadWire
+        }
+        if item.metadata is .Some(data) { vectorize_metadata(data) catch { _ => fail .BadWire } }
+        if item.values is .Some(values) {
+            vectorize_values(values) catch { _ => fail .BadWire }
+            if width is .Some(expected) && values.len() != expected { fail .BadWire }
+            width = .Some(values.len())
+        }
     }
-}
-
-fn validate_returned_matches<T: std.Json>(move result: VectorizeMatches<T>, limit: u64, dimensions: Option<u64>) -> VectorizeMatches<T> fails { CallError } {
-    if result.count != result.matches.len() || result.matches.len() > limit { fail .BadWire }
-    for item in result.matches { validate_returned_match(item, dimensions)? }
     result
 }
 
@@ -303,7 +335,7 @@ pub fn vectorize_upsert<T: std.Json>(binding: str, vectors: Vec<VectorizeVector<
 pub fn vectorize_get_by_ids<T: std.Json>(binding: str, ids: Vec<str>) -> Vec<VectorizeVector<T>> needs { Host } fails { CallError, VectorizeInvalid } {
     vectorize_ids(ids)?
     let vectors = call_json<Vec<VectorizeVector<T>>>("vectorize.get_by_ids", binding_args(binding), encode_host_json(ids))?
-    validate_returned_vectors(vectors)?
+    validate_returned_vectors(ids.view_of(), vectors)?
     vectors
 }
 
@@ -316,11 +348,11 @@ pub fn vectorize_query<T: std.Json, F: std.Json>(binding: str, values: Vec<f64>,
     vectorize_values(values)?
     let dimensions = values.len()
     let result = call_json<VectorizeMatches<T>>("vectorize.query", vectorize_query_args(binding, query)?, encode_host_json(values))?
-    validate_returned_matches(move result, query.top_k.to_u64(), .Some(dimensions))?
+    validate_returned_matches(move result, query, .Some(dimensions))?
 }
 
 pub fn vectorize_query_by_id<T: std.Json, F: std.Json>(binding: str, id: str, query: VectorizeQuery<F>) -> VectorizeMatches<T> needs { Host } fails { CallError, VectorizeInvalid } {
     vectorize_id(id)?
     let result = call_json<VectorizeMatches<T>>("vectorize.query_by_id", vectorize_query_args(binding, query)?, encode_host_json(id))?
-    validate_returned_matches(move result, query.top_k.to_u64(), .None)?
+    validate_returned_matches(move result, query, .None)?
 }
