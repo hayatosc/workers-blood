@@ -408,3 +408,80 @@ test "Browser Run checks selector correspondence and rejects invalid element dim
         assert output.is_none()
     }
 }
+
+@derive(std.Json)
+struct SnapshotRequest {
+    options: SnapshotNames
+}
+
+@derive(std.Json)
+struct SnapshotNames {
+    formats: Vec<str>
+}
+
+test "Browser Run snapshots accept exactly the combinations with two or more formats" {
+    let names = ["content", "markdown", "accessibilityTree", "screenshot", "pdf", "links", "scrape", "json"]
+    for mask in 0u64..256u64 {
+        let formats: Vec<SnapshotFormat> = []
+        let expected: Vec<str> = []
+        for i in 0u64..names.len() {
+            if (mask & (1u64 << i)) == 0u64 { continue }
+            expected.push(names[i].clone())
+            formats.push(match i {
+                0 => .Content,
+                1 => .Markdown,
+                2 => .AccessibilityTree,
+                3 => .Screenshot(.{}),
+                4 => .Pdf(.{}),
+                5 => .Links(.{ visible_only: true }),
+                6 => .Scrape(["p"]),
+                _ => .Json { prompt: "Extract the title" },
+            })
+        }
+        let before = std.perf.heap_allocs()
+        let request = try browser_snapshot_args("B", "html", formats.view_of())
+        let allocations = std.perf.heap_allocs() - before
+        if expected.len() < 2u64 {
+            assert request.err() == .Some(.Failed) && allocations == 0u64
+            continue
+        }
+        let .Ok(encoded) = request else { assert false; continue }
+        assert allocations == 1u64
+        let decoded = std.json.decode<SnapshotRequest>(encoded)?
+        assert decoded.options.formats == expected
+    }
+    assert (try browser_snapshot_args("B", "html", [.Content, .Content])).is_err()
+    assert (try browser_snapshot_args("B", "html", [.Content, .Scrape([])])).is_err()
+    assert (try browser_snapshot_args("B", "html", [.Content, .Json { prompt: " " }])).is_err()
+}
+
+test "Browser Run snapshot binaries round-trip separately from text and metadata" (seed: u64) {
+    verify.property(seed: seed ^ 428u64, trials: 64) { mut t =>
+        let image = t.bytes(96)
+        image.push(0u8)
+        let pdf = t.bytes(96)
+        pdf.push(255u8)
+        let data = SnapshotReply {
+            content: .Some("茶"), screenshot: .Some(std.enc.base64_str(image.view_of(), .Standard)),
+            pdf: .Some(std.enc.base64_str(pdf.view_of(), .Standard)),
+        }
+        let meta = BrowserPageInfo { status: .Some(201u16) }
+        let reply = BrowserReply<SnapshotReply> { success: true, result: .Some(data), meta: .Some(meta.clone()) }
+        let res = workers.Response.json(workers.status_ok(), reply)
+        let snapshot: Option<BrowserSnapshot> = try browser_snapshot_result(res, [.Pdf(.{}), .Content, .Screenshot(.{})])
+        let .Some(value) = snapshot else { return false }
+        value.content == .Some("茶") && value.meta == .Some(meta) &&
+            value.pdf == .Some(pdf) && value.screenshot == .Some(image)
+    }
+}
+
+test "Browser Run rejects incomplete and malformed snapshots" {
+    for raw in [
+        r#"{"success":true,"result":{"content":"page"}}"#,
+        r#"{"success":true,"result":{"content":"page","screenshot":""}}"#,
+        r#"{"success":true,"result":{"content":"page","screenshot":"!bad"}}"#,
+    ] {
+        let value: Option<BrowserSnapshot> = try browser_snapshot_result(workers.Response.ok_text(raw), [.Content, .Screenshot(.{})])
+        assert value.is_none()
+    }
+}

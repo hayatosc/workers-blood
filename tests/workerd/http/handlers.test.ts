@@ -695,6 +695,55 @@ describe('Browser Run on workerd', () => {
     },
   )
 
+  it('captures text, an image and the accessibility tree in one browser call', async () => {
+    const accessibilityTree = { role: 'RootWebArea', children: [{ role: 'heading', name: '茶' }] }
+    const result = { content: page, markdown: '# 茶', screenshot: 'AP8B', accessibilityTree }
+    const quickAction = vi
+      .fn<() => Promise<Response>>()
+      .mockResolvedValue(Response.json({ success: true, result, meta: { title: 'Tea' } }))
+    const response = await readPage('snapshot', quickAction)
+    expect(quickAction).toHaveBeenCalledExactlyOnceWith('snapshot', {
+      html: page,
+      formats: ['content', 'markdown', 'accessibilityTree', 'screenshot'],
+      viewport: { width: 320, height: 180 },
+      screenshotOptions: { type: 'png' },
+    })
+    expect(await response.json()).toMatchObject({
+      content: page,
+      markdown: '# 茶',
+      screenshot: [0, 255, 1],
+      accessibility_tree: accessibilityTree,
+      meta: { title: 'Tea' },
+    })
+  })
+
+  it('combines PDF, links, selectors and structured extraction without separate requests', async () => {
+    const links = ['https://example.org/tea']
+    const scrape = [{ selector: 'p', results: [] }]
+    const extracted = { title: 'Tea' }
+    const quickAction = vi.fn<() => Promise<Response>>().mockResolvedValue(
+      Response.json({
+        success: true,
+        result: { pdf: 'JVBERg==', links, scrape, json: extracted },
+      }),
+    )
+    const response = await readPage('archive', quickAction)
+    expect(quickAction).toHaveBeenCalledExactlyOnceWith('snapshot', {
+      html: page,
+      formats: ['pdf', 'links', 'scrape', 'json'],
+      pdfOptions: { format: 'a4' },
+      visibleLinksOnly: true,
+      elements: [{ selector: 'p' }],
+      prompt: 'Extract the title',
+    })
+    expect(await response.json()).toMatchObject({
+      pdf: [37, 80, 68, 70],
+      links,
+      scrape,
+      json: extracted,
+    })
+  })
+
   it('reads rendered matches and distinguishes missing dimensions from hidden elements', async () => {
     const selectors = ['.price', 'svg text', 'li']
     const item = {

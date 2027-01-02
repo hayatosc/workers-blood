@@ -810,6 +810,14 @@ fn stream(req: workers.Request) -> workers.host.StreamingResponse needs { worker
             let response = try {
                 let ok = workers.status_ok()
                 match format {
+                    "snapshot" => workers.Response.json(ok, browser.snapshot(.Html(html), [
+                        .Content, .Markdown, .AccessibilityTree,
+                        .Screenshot(.{ viewport: .Some(.{ width: 320u32, height: 180u32 }) }),
+                    ], 262_144u64)?),
+                    "archive" => workers.Response.json(ok, browser.snapshot(.Html(html), [
+                        .Pdf(.{ format: .Some(.A4) }), .Links(.{ visible_only: true }),
+                        .Scrape(["p"]), .Json { prompt: "Extract the title" },
+                    ], 8192u64)?),
                     "scrape" => workers.Response.json(ok, browser.scrape(.Html(html), [".price", "svg text", "li"], 8192u64)?),
                     "links" => workers.Response.json(ok, browser.links(.Html(html), 8192u64, .{
                         visible_only: true, exclude_external: true,

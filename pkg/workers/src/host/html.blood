@@ -214,17 +214,21 @@ pub struct PdfOptions {
     pub prefer_css_page_size: Option<bool> = .None
 }
 
+const PDF_OPTIONS_SIZE: u64 = 176u64
+
+fn write_browser_pdf(mut fields: std.json.Writer, options: PdfOptions) {
+    fields.field_object("pdfOptions") { mut pdf =>
+        pdf.field_opt("format", options.format)
+        if options.scale is .Some(scale) { let n: f64 = scale; pdf.field("scale", n) }
+        pdf.field_opt("landscape", options.landscape)
+        pdf.field_opt("printBackground", options.print_background)
+        pdf.field_opt("preferCSSPageSize", options.prefer_css_page_size)
+    }
+}
+
 @budget(max_heap_allocs: 1)
 fn browser_pdf_args(binding: str, source: str, options: PdfOptions) -> str {
-    browser_args(binding, source, 176u64) { mut fields =>
-        fields.field_object("pdfOptions") { mut pdf =>
-            pdf.field_opt("format", options.format)
-            if options.scale is .Some(scale) { let n: f64 = scale; pdf.field("scale", n) }
-            pdf.field_opt("landscape", options.landscape)
-            pdf.field_opt("printBackground", options.print_background)
-            pdf.field_opt("preferCSSPageSize", options.prefer_css_page_size)
-        }
-    }
+    browser_args(binding, source, PDF_OPTIONS_SIZE) { mut fields => write_browser_pdf(mut fields, options) }
 }
 
 pub fn BrowserRun.pdf(browser: BrowserRun, page: BrowserPage, options: PdfOptions = PdfOptions {}) -> StreamingResponse needs { Host } fails { CallError } {
@@ -262,8 +266,7 @@ pub struct ScreenshotOptions {
     pub viewport: Option<BrowserViewport> = .None
 }
 
-@budget(max_heap_allocs: 1)
-fn browser_screenshot_args(binding: str, source: str, options: ScreenshotOptions) -> str fails { CallError } {
+fn screenshot_extra(options: ScreenshotOptions) -> u64 fails { CallError } {
     let extra = match options.target {
         .Element(selector) => {
             if is_js_blank(selector) { fail .Failed }
@@ -271,25 +274,33 @@ fn browser_screenshot_args(binding: str, source: str, options: ScreenshotOptions
         },
         _ => 0u64,
     }
-    browser_args(binding, source, 144u64 + extra) { mut fields =>
-        if options.target is .Element(selector) { fields.field_str("selector", selector) }
-        if options.viewport is .Some(size) {
-            fields.field_object("viewport") { mut viewport =>
-                viewport.field_u64("width", size.width.to_u64())
-                viewport.field_u64("height", size.height.to_u64())
-            }
-        }
-        fields.field_object("screenshotOptions") { mut image =>
-            let (kind, quality): (str, Option<ScreenshotQuality>) = match options.format {
-                .Png => ("png", .None),
-                .Jpeg(q) => ("jpeg", q),
-                .Webp(q) => ("webp", q),
-            }
-            image.field_str("type", kind)
-            if quality is .Some(q) { image.field_u64("quality", q.to_u64()) }
-            if options.target is .FullPage { image.field_bool("fullPage", true) }
+    144u64 + extra
+}
+
+fn write_browser_screenshot(mut fields: std.json.Writer, options: ScreenshotOptions) {
+    if options.target is .Element(selector) { fields.field_str("selector", selector) }
+    if options.viewport is .Some(size) {
+        fields.field_object("viewport") { mut viewport =>
+            viewport.field_u64("width", size.width.to_u64())
+            viewport.field_u64("height", size.height.to_u64())
         }
     }
+    fields.field_object("screenshotOptions") { mut image =>
+        let (kind, quality): (str, Option<ScreenshotQuality>) = match options.format {
+            .Png => ("png", .None),
+            .Jpeg(q) => ("jpeg", q),
+            .Webp(q) => ("webp", q),
+        }
+        image.field_str("type", kind)
+        if quality is .Some(q) { image.field_u64("quality", q.to_u64()) }
+        if options.target is .FullPage { image.field_bool("fullPage", true) }
+    }
+}
+
+@budget(max_heap_allocs: 1)
+fn browser_screenshot_args(binding: str, source: str, options: ScreenshotOptions) -> str fails { CallError } {
+    let extra = screenshot_extra(options)?
+    browser_args(binding, source, extra) { mut fields => write_browser_screenshot(mut fields, options) }
 }
 
 pub fn BrowserRun.screenshot(browser: BrowserRun, page: BrowserPage, options: ScreenshotOptions = ScreenshotOptions {}) -> StreamingResponse needs { Host } fails { CallError } {
@@ -415,12 +426,16 @@ pub struct BrowserLinks {
     pub meta: Option<BrowserPageInfo>
 }
 
+const LINK_OPTIONS_SIZE: u64 = 56u64
+
+fn write_browser_links(mut fields: std.json.Writer, options: BrowserLinkOptions) {
+    if options.visible_only { fields.field_bool("visibleLinksOnly", true) }
+    if options.exclude_external { fields.field_bool("excludeExternalLinks", true) }
+}
+
 @budget(max_heap_allocs: 1)
 fn browser_links_args(binding: str, source: str, options: BrowserLinkOptions) -> str {
-    browser_args(binding, source, 56u64) { mut fields =>
-        if options.visible_only { fields.field_bool("visibleLinksOnly", true) }
-        if options.exclude_external { fields.field_bool("excludeExternalLinks", true) }
-    }
+    browser_args(binding, source, LINK_OPTIONS_SIZE) { mut fields => write_browser_links(mut fields, options) }
 }
 
 pub fn BrowserRun.links(
@@ -467,26 +482,32 @@ pub struct BrowserScrape {
     pub meta: Option<BrowserPageInfo>
 }
 
-@budget(max_heap_allocs: 1)
-fn browser_scrape_args(binding: str, source: str, selectors: [str]) -> str fails { CallError } {
+fn scrape_extra(selectors: [str]) -> u64 fails { CallError } {
     if selectors.is_empty() { fail .Failed }
     let extra = 14u64
     for selector in selectors {
         if is_js_blank(selector) { fail .Failed }
         extra += 14u64 + std.json.str_encoded_len(selector)
     }
-    browser_args(binding, source, extra) { mut fields =>
-        fields.field_array("elements") { mut elements =>
-            for selector in selectors {
-                elements.object { mut element => element.field_str("selector", selector) }
-            }
+    extra
+}
+
+fn write_browser_scrape(mut fields: std.json.Writer, selectors: [str]) {
+    fields.field_array("elements") { mut elements =>
+        for selector in selectors {
+            elements.object { mut element => element.field_str("selector", selector) }
         }
     }
 }
 
-fn browser_scrape_result(response: workers.Response, selectors: [str]) -> BrowserScrape fails { CallError, BrowserRunError }
-    ensures { page => page.groups.len() == selectors.len() } {
-    let (groups, meta) = browser_result<Vec<BrowserMatches>>(response)?
+@budget(max_heap_allocs: 1)
+fn browser_scrape_args(binding: str, source: str, selectors: [str]) -> str fails { CallError } {
+    let extra = scrape_extra(selectors)?
+    browser_args(binding, source, extra) { mut fields => write_browser_scrape(mut fields, selectors) }
+}
+
+fn validate_browser_groups(groups: [BrowserMatches], selectors: [str]) fails { CallError }
+    ensures { _ => groups.len() == selectors.len() } {
     if groups.len() != selectors.len() { fail CallError.BadWire }
     for i in 0u64..groups.len() {
         if groups[i].selector != selectors[i] { fail CallError.BadWire }
@@ -497,6 +518,12 @@ fn browser_scrape_result(response: workers.Response, selectors: [str]) -> Browse
             }
         }
     }
+}
+
+fn browser_scrape_result(response: workers.Response, selectors: [str]) -> BrowserScrape fails { CallError, BrowserRunError }
+    ensures { page => page.groups.len() == selectors.len() } {
+    let (groups, meta) = browser_result<Vec<BrowserMatches>>(response)?
+    validate_browser_groups(groups.view_of(), selectors)?
     BrowserScrape { groups, meta }
 }
 
@@ -508,4 +535,136 @@ pub fn BrowserRun.scrape(
     let args = browser_scrape_args(browser.binding, source, selectors)?
     let response = browser_response("browser.scrape", args, input, response_limit, read_timeout_ms)?
     browser_scrape_result(response, selectors)?
+}
+
+pub enum SnapshotFormat {
+    Content
+    Markdown
+    AccessibilityTree
+    Screenshot(ScreenshotOptions)
+    Pdf(PdfOptions)
+    Links(BrowserLinkOptions)
+    Scrape(Vec<str>)
+    Json { prompt: str }
+}
+
+fn SnapshotFormat.name(format: SnapshotFormat) -> str {
+    match format {
+        .Content => "content",
+        .Markdown => "markdown",
+        .AccessibilityTree => "accessibilityTree",
+        .Screenshot(_) => "screenshot",
+        .Pdf(_) => "pdf",
+        .Links(_) => "links",
+        .Scrape(_) => "scrape",
+        .Json { .. } => "json",
+    }
+}
+
+@budget(max_heap_allocs: 1)
+fn browser_snapshot_args(binding: str, source: str, formats: [SnapshotFormat]) -> str fails { CallError }
+    ensures { _ => formats.len() >= 2u64 && formats.len() <= 8u64 } {
+    if formats.len() < 2u64 || formats.len() > 8u64 { fail .Failed }
+    let extra = 14u64
+    for i in 0u64..formats.len() {
+        let name = formats[i].name()
+        for j in 0u64..i { if formats[j].name() == name { fail .Failed } }
+        extra += name.len() + 3u64
+        extra += match formats[i] {
+            .Screenshot(options) => screenshot_extra(options)?,
+            .Pdf(_) => PDF_OPTIONS_SIZE,
+            .Links(_) => LINK_OPTIONS_SIZE,
+            .Scrape(selectors) => scrape_extra(selectors.view_of())?,
+            .Json { prompt } => {
+                if is_js_blank(prompt) { fail .Failed }
+                10u64 + std.json.str_encoded_len(prompt)
+            },
+            _ => 0u64,
+        }
+    }
+    browser_args(binding, source, extra) { mut fields =>
+        fields.field_array("formats") { mut entries =>
+            for format in formats { entries.value(format.name()) }
+        }
+        for format in formats {
+            match format {
+                .Screenshot(options) => write_browser_screenshot(mut fields, options),
+                .Pdf(options) => write_browser_pdf(mut fields, options),
+                .Links(options) => write_browser_links(mut fields, options),
+                .Scrape(selectors) => write_browser_scrape(mut fields, selectors.view_of()),
+                .Json { prompt } => fields.field_str("prompt", prompt),
+                _ => (),
+            }
+        }
+    }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct SnapshotReply {
+    content: Option<str> = .None
+    markdown: Option<str> = .None
+    accessibility_tree: Option<std.json.Value> = .None
+    screenshot: Option<str> = .None
+    pdf: Option<str> = .None
+    links: Option<Vec<str>> = .None
+    scrape: Option<Vec<BrowserMatches>> = .None
+    json: Option<std.json.Value> = .None
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BrowserSnapshot {
+    pub content: Option<str>
+    pub markdown: Option<str>
+    pub accessibility_tree: Option<std.json.Value>
+    pub screenshot: Option<Vec<u8>>
+    pub pdf: Option<Vec<u8>>
+    pub links: Option<Vec<str>>
+    pub scrape: Option<Vec<BrowserMatches>>
+    pub json: Option<std.json.Value>
+    pub meta: Option<BrowserPageInfo>
+}
+
+@budget(max_heap_allocs: 1)
+fn snapshot_bytes(encoded: Option<str>) -> Option<Vec<u8>> fails { CallError } {
+    let .Some(data) = encoded else { return .None }
+    if data.is_empty() { fail .BadWire }
+    .Some(std.enc.base64_decode_vec(data, .Standard) catch { _ => fail .BadWire })
+}
+
+fn browser_snapshot_result(response: workers.Response, formats: [SnapshotFormat]) -> BrowserSnapshot fails { CallError, BrowserRunError } {
+    let (reply, meta) = browser_result<SnapshotReply>(response)?
+    for format in formats {
+        let present = match format {
+            .Content => reply.content.is_some(),
+            .Markdown => reply.markdown.is_some(),
+            .AccessibilityTree => reply.accessibility_tree is .Some(.Object { .. }),
+            .Screenshot(_) => reply.screenshot.is_some(),
+            .Pdf(_) => reply.pdf.is_some(),
+            .Links(_) => reply.links.is_some(),
+            .Scrape(selectors) => {
+                let .Some(groups) = reply.scrape else { fail CallError.BadWire }
+                validate_browser_groups(groups.view_of(), selectors.view_of())?
+                true
+            },
+            .Json { .. } => reply.json.is_some(),
+        }
+        if !present { fail CallError.BadWire }
+    }
+    let screenshot = snapshot_bytes(reply.screenshot)?
+    let pdf = snapshot_bytes(reply.pdf)?
+    BrowserSnapshot {
+        content: move reply.content, markdown: move reply.markdown, accessibility_tree: move reply.accessibility_tree,
+        screenshot, pdf, links: move reply.links, scrape: move reply.scrape, json: move reply.json, meta,
+    }
+}
+
+pub fn BrowserRun.snapshot(
+    browser: BrowserRun, page: BrowserPage, formats: [SnapshotFormat], response_limit: u64, read_timeout_ms: FetchTimeout = 0u32,
+) -> BrowserSnapshot needs { Host } fails { CallError, BodyTooLarge, BrowserRunError }
+    ensures { _ => formats.len() >= 2u64 && formats.len() <= 8u64 } {
+    let (source, input) = browser_source(page)?
+    let args = browser_snapshot_args(browser.binding, source, formats)?
+    let response = browser_response("browser.snapshot", args, input, response_limit, read_timeout_ms)?
+    browser_snapshot_result(response, formats)?
 }

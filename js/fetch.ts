@@ -416,6 +416,7 @@ export async function runFetchCall(
     case 'browser.markdown':
     case 'browser.pdf':
     case 'browser.scrape':
+    case 'browser.snapshot':
     case 'browser.screenshot': {
       const browser = binding(ctx.env, args.binding)
       const { source, options } = args
