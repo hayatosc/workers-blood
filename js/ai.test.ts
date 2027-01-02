@@ -288,6 +288,27 @@ describe('AI Search documents', () => {
     expect(list).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['ai.itemLogs', { id: 'u', limit: 101 }],
+    ['ai.itemLogs', { id: 'u', limit: 2, cursor: 12 }],
+    ['ai.itemLogs', { id: 'u', limit: 2, offset: 0 }],
+    ['ai.itemChunks', { id: 'u', limit: 0, offset: 0 }],
+    ['ai.itemChunks', { id: 'u', limit: 1, offset: -1 }],
+    ['ai.itemChunks', { id: 'u', limit: 1, offset: 2, cursor: 'next' }],
+    ['ai.deleteItem', '  '],
+    ['ai.deleteItem', { id: 'u' }],
+  ] as const)(
+    'rejects invalid document options for %s before calling the binding',
+    async (op, input) => {
+      const get = vi.fn<(id: string) => unknown>()
+      const remove = vi.fn<(id: string) => Promise<void>>()
+      const ctx = new Invocation({ SEARCH: { items: { get, delete: remove } } })
+      await expect(runAiCall(op, args, json(input), ctx)).rejects.toThrow(TypeError)
+      expect(get).not.toHaveBeenCalled()
+      expect(remove).not.toHaveBeenCalled()
+    },
+  )
+
   it('cancels an invalid download before registering its stream', async () => {
     const cancel = vi.fn<() => void>()
     const invalid = {

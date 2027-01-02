@@ -395,6 +395,115 @@ pub fn AiSearch.item_info<T: std.Json>(index: AiSearch, id: str) -> SearchDocume
     item
 }
 
+pub type SearchItemLimit = u8 where self >= 1u8 && self <= 100u8
+
+@derive(std.Json)
+struct SearchItemWindow {
+    id: str
+    limit: u8
+    @std.Json(omit_empty)
+    cursor: Option<str> = .None
+    @std.Json(omit_empty)
+    offset: Option<u32> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct SearchItemLog {
+    pub timestamp: str
+    pub action: str
+    pub message: str
+    @std.Json(omit_empty)
+    pub file_key: Option<str> = .None
+    @std.Json(omit_empty)
+    pub chunk_count: Option<u64> = .None
+    @std.Json(omit_empty)
+    pub processing_time_ms: Option<f64> = .None
+    @std.Json(omit_empty)
+    pub error_type: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct SearchLogInfo {
+    pub count: u32
+    pub per_page: u8
+    pub cursor: Option<str>
+    pub truncated: bool
+}
+
+@derive(std.Json)
+pub struct SearchItemLogs {
+    pub result: Vec<SearchItemLog>
+    pub result_info: SearchLogInfo
+}
+
+@derive(std.Json)
+pub struct SearchItemChunk<T> {
+    pub id: str
+    pub text: str
+    pub start_byte: u64
+    pub end_byte: u64
+    @std.Json(omit_empty)
+    pub item: Option<SearchItem<T>> = .None
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct SearchChunkInfo {
+    pub count: u32
+    pub total: u64
+    pub limit: u8
+    pub offset: u32
+}
+
+@derive(std.Json)
+pub struct SearchItemChunks<T> {
+    pub result: Vec<SearchItemChunk<T>>
+    pub result_info: SearchChunkInfo
+}
+
+@budget(max_heap_allocs: 0)
+fn validate_search_window(count: u64, reported: u32, limit: u8, requested: SearchItemLimit) fails { CallError }
+    ensures { _ => count == reported.to_u64() && count <= limit.to_u64() && count <= requested.to_u64() } {
+    if SearchItemLimit.check(limit).is_none() || reported.to_u64() != count ||
+        count > limit.to_u64() || count > requested.to_u64() { fail .BadWire }
+}
+
+@budget(max_heap_allocs: 0)
+fn validate_item_logs(info: SearchLogInfo, count: u64, cursor: Option<str>, limit: SearchItemLimit) fails { CallError } {
+    validate_search_window(count, info.count, info.per_page, limit)?
+    if info.truncated {
+        let .Some(next) = info.cursor else { fail .BadWire }
+        if next.is_empty() || info.cursor == cursor { fail .BadWire }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+fn validate_item_chunks(info: SearchChunkInfo, count: u64, offset: u32, limit: SearchItemLimit) fails { CallError } {
+    validate_search_window(count, info.count, info.limit, limit)?
+    if info.offset != offset || (count != 0u64 && offset.to_u64() + count > info.total) { fail .BadWire }
+}
+
+pub fn AiSearch.item_logs(index: AiSearch, id: str, cursor: Option<str> = .None, limit: SearchItemLimit = 50u8) -> SearchItemLogs needs { Host } fails { CallError } {
+    let window = SearchItemWindow { id: id.clone(), limit, cursor: cursor.clone() }
+    let page = call_json<SearchItemLogs>("ai.itemLogs", std.json.encode(index), encode_host_json(window))?
+    validate_item_logs(page.result_info, page.result.len(), cursor, limit)?
+    page
+}
+
+pub fn AiSearch.item_chunks<T: std.Json>(index: AiSearch, id: str, offset: u32 = 0u32, limit: SearchItemLimit = 20u8) -> SearchItemChunks<T> needs { Host } fails { CallError } {
+    let window = SearchItemWindow { id: id.clone(), limit, offset: .Some(offset) }
+    let page = call_json<SearchItemChunks<T>>("ai.itemChunks", std.json.encode(index), encode_host_json(window))?
+    validate_item_chunks(page.result_info, page.result.len(), offset, limit)?
+    for chunk in page.result {
+        if chunk.end_byte < chunk.start_byte { fail .BadWire }
+    }
+    page
+}
+
+pub fn AiSearch.delete_item(index: AiSearch, id: str) needs { Host } fails { CallError } {
+    call_empty("ai.deleteItem", std.json.encode(index), std.json.encode(id))?
+}
+
 pub fn AiSearch.download(index: AiSearch, id: str) -> SearchDownload needs { Host } fails { CallError } {
     call_json<SearchDownload>("ai.download", std.json.encode(index), encode_host_json(id))?
 }
