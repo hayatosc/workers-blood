@@ -1,4 +1,4 @@
-import { isU32, WireWriter } from './abi.ts'
+import { isU32, optionalU32, WireWriter } from './abi.ts'
 import { RpcStub } from './rpc.ts'
 import {
   binding,
@@ -44,39 +44,15 @@ function scopedNamespace(ctx: Invocation, args: Record<string, unknown>): Namesp
   return scoped
 }
 
-const hints = new Set([
-  'wnam',
-  'enam',
-  'sam',
-  'weur',
-  'eeur',
-  'apac',
-  'apac-ne',
-  'apac-se',
-  'oc',
-  'afr',
-  'me',
-])
-
 function checkStubOptions(options: unknown): asserts options is DurableStubOptions | undefined {
   if (options === undefined) return
   if (!isRecord(options)) throw new TypeError('Invalid Durable Object options')
   const { locationHint, retry } = options
-  if (locationHint !== undefined && (typeof locationHint !== 'string' || !hints.has(locationHint)))
+  if (locationHint !== undefined && typeof locationHint !== 'string')
     throw new TypeError('Invalid location hint')
   if (retry === undefined) return
-  if (!isRecord(retry)) throw new TypeError('Invalid Durable Object retry')
-  const { maxRetries: count, timeoutMs: ms } = retry
-  if (
-    count !== undefined &&
-    (typeof count !== 'number' || !Number.isInteger(count) || count < 0 || count > 10)
-  )
-    throw new TypeError('Invalid Durable Object retry count')
-  if (
-    ms !== undefined &&
-    (typeof ms !== 'number' || !Number.isInteger(ms) || ms < 500 || ms > 60_000)
-  )
-    throw new TypeError('Invalid Durable Object retry timeout')
+  if (!isRecord(retry) || !optionalU32(retry.maxRetries) || !optionalU32(retry.timeoutMs))
+    throw new TypeError('Invalid Durable Object retry')
 }
 
 class DurableId {

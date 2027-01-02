@@ -47,13 +47,6 @@ pub struct DurableObjectId {
 }
 
 @derive(std.Json)
-struct DurableIdArgs {
-    binding: str
-    jurisdiction: Option<str>
-    value: str
-}
-
-@derive(std.Json)
 struct DurableIdReply {
     id: u32
     text: str
@@ -102,15 +95,24 @@ pub fn durable_bookmark_for_time(time: std.time.Timestamp) -> str needs { Host }
     durable_bookmark("durable.bookmark.forTime", std.json.encode(args))?
 }
 
-fn durable_id(op: str, binding: str, value: str, jurisdiction: DurableJurisdiction) -> DurableObjectId needs { Host } fails { CallError } {
+@budget(max_heap_allocs: 1)
+fn durable_id_args(binding: str, value: str, jurisdiction: DurableJurisdiction) -> str {
     let scope: Option<str> = match jurisdiction {
         .Default => .None,
         .Eu => .Some("eu"),
         .Us => .Some("us"),
         .Fedramp => .Some("fedramp"),
     }
-    let args = DurableIdArgs { binding: binding.clone(), jurisdiction: scope, value: value.clone() }
-    let reply = call_json<DurableIdReply>(op, std.json.encode(args), [])?
+    let writer = binding_writer(binding, 40u64 + std.json.str_encoded_len(value))
+    writer.field_opt("jurisdiction", scope)
+    writer.field_str("value", value)
+    writer.end_object()
+    writer.finish()
+}
+
+fn durable_id(op: str, binding: str, value: str, jurisdiction: DurableJurisdiction) -> DurableObjectId needs { Host } fails { CallError } {
+    let args = durable_id_args(binding, value, jurisdiction)
+    let reply = call_json<DurableIdReply>(op, args, [])?
     if reply.id == 0 || !valid_durable_id(reply.text) { fail .BadWire }
     DurableObjectId { handle: reply.id, text: reply.text }
 }
@@ -198,19 +200,18 @@ pub fn DurableObjectId.get(id: DurableObjectId, location: DurableLocation = .Def
     durable_stub(call_json<JsValue>("durable.stub", std.json.encode(args), [])?)?
 }
 
-@derive(std.Json)
-struct DurableName {
-    binding: str
-    name: str
-    @std.Json(omit_empty)
-    options: Option<DurableStubOptions>
+@budget(max_heap_allocs: 1)
+fn durable_name_args(binding: str, name: str, options: Option<DurableStubOptions>) -> str {
+    let writer = binding_writer(binding, 20u64 + std.json.str_encoded_len(name) + host_json_size(options))
+    writer.field_str("name", name)
+    writer.field_opt("options", options)
+    writer.end_object()
+    writer.finish()
 }
 
 pub fn DurableObjectStub.get_by_name(binding: str, name: str, location: DurableLocation = .Default, retry: DurableRetry = DurableRetry {}) -> DurableObjectStub needs { Host } fails { CallError } {
-    let args = DurableName {
-        binding: binding.clone(), name: name.clone(), options: durable_stub_options(location, retry),
-    }
-    durable_stub(call_json<JsValue>("durable.get", std.json.encode(args), [])?)?
+    let args = durable_name_args(binding, name, durable_stub_options(location, retry))
+    durable_stub(call_json<JsValue>("durable.get", args, [])?)?
 }
 
 pub fn DurableObjectStub.client(stub: DurableObjectStub, redirect: Redirect = .Manual) -> FetchClient {

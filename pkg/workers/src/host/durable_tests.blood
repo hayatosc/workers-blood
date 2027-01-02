@@ -52,12 +52,40 @@ test "Durable Object retry fields preserve disabled retries and independent defa
         text == "null"
     }
     let off = durable_stub_options(.Default, DurableRetry { max_retries: .Some(0u32) })
-    let args = DurableName { binding: "JOBS", name: "cart", options: off }
-    assert std.json.encode(args) == r#"{"binding":"JOBS","name":"cart","options":{"retry":{"maxRetries":0}}}"#
+    let args = durable_name_args("JOBS", "cart", off)
+    assert args == r#"{"binding":"JOBS","name":"cart","options":{"retry":{"maxRetries":0}}}"#
     let defaults = DurableGetArgs { id: 7, options: durable_stub_options(.Default, .{}) }
     assert std.json.encode(defaults) == r#"{"id":7}"#
     let located = DurableGetArgs { id: 8, options: durable_stub_options(.ApacNe, DurableRetry { timeout_ms: .Some(500u32) }) }
     assert std.json.encode(located) == r#"{"id":8,"options":{"locationHint":"apac-ne","retry":{"timeoutMs":500}}}"#
+}
+
+test "Durable Object names and jurisdictions preserve borrowed JSON strings" (seed: u64) {
+    verify.property(seed: seed ^ 852u64, trials: 72) { mut t =>
+        let binding = t.utf8(128)
+        let name = t.utf8(512)
+        let (scope, scope_json): (DurableJurisdiction, str) = match t.pick(4) {
+            0 => (.Default, ""),
+            1 => (.Eu, ",\"jurisdiction\":\"eu\""),
+            2 => (.Us, ",\"jurisdiction\":\"us\""),
+            _ => (.Fedramp, ",\"jurisdiction\":\"fedramp\""),
+        }
+        let b = std.json.encode(binding)
+        let n = std.json.encode(name)
+        durable_id_args(binding, name, scope) == "{\"binding\":$b$scope_json,\"value\":$n}"
+            && durable_name_args(binding, name, .None) == "{\"binding\":$b,\"name\":$n}"
+    }
+}
+
+test "Durable Object location hints encode the supported region names" {
+    let locations: Vec<DurableLocation> = [.Wnam, .Enam, .Sam, .Weur, .Eeur, .Apac, .ApacNe, .ApacSe, .Oc, .Afr, .Me]
+    let codes = ["wnam", "enam", "sam", "weur", "eeur", "apac", "apac-ne", "apac-se", "oc", "afr", "me"]
+    for i in 0..locations.len() {
+        let options = durable_stub_options(locations[i], .{})
+        let code = codes[i]
+        let args = durable_name_args("JOBS", "cart", options)
+        assert args == "{\"binding\":\"JOBS\",\"name\":\"cart\",\"options\":{\"locationHint\":\"$code\"}}"
+    }
 }
 
 test "DurableObjectStub retains the same target for RPC and fetch" {
@@ -69,7 +97,6 @@ test "DurableObjectStub retains the same target for RPC and fetch" {
     assert std.json.encode(rpc_args(stub.id, "relay", .Some(input))?) == r#"{"id":17,"method":"relay","stream":17}"#
     assert (try rpc_args(stub.id, "relay", .Some(BodyStream { id: 0 }))).err() == .Some(.BadWire)
     assert DurableLocation.hint(.Default).is_none()
-    assert DurableLocation.hint(.ApacNe) == .Some("apac-ne")
 }
 
 @budget(max_heap_allocs: 0)

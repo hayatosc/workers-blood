@@ -296,8 +296,8 @@ describe('Durable Object handles', () => {
       null,
       [],
       false,
-      ...[-1, 11, 0.5, '1', null].map((maxRetries) => ({ maxRetries })),
-      ...[499, 60_001, 501.5, '500', null].map((timeoutMs) => ({ timeoutMs })),
+      ...[-1, 2 ** 32, 0.5, '1', null].map((maxRetries) => ({ maxRetries })),
+      ...[-1, 2 ** 32, 501.5, '500', null].map((timeoutMs) => ({ timeoutMs })),
     ]
     await Promise.all(
       invalid.map((retry) =>
@@ -322,7 +322,7 @@ describe('Durable Object handles', () => {
     expect(await call('newUniqueId', { jurisdiction: 'us' })).toEqual(json({ id: 2, text }))
     ns.newUniqueId.mockReturnValueOnce({ toString: () => 'invalid' })
     await expect(call('newUniqueId', {})).rejects.toThrow('Invalid Durable Object ID')
-    await expect(call('stub', { id: 2, options: { locationHint: 'unknown' } })).rejects.toThrow(
+    await expect(call('stub', { id: 2, options: { locationHint: 42 } })).rejects.toThrow(
       'location hint',
     )
     await expect(call('newUniqueId', { jurisdiction: 'unknown' })).rejects.toThrow('jurisdiction')
