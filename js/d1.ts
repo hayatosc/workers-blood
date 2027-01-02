@@ -215,31 +215,23 @@ class D1Writer extends WireWriter {
     if (typeof v === 'number' && !Number.isSafeInteger(v)) throw new RangeError('Unsafe D1 integer')
     const integer = BigInt(v)
     if (BigInt.asIntN(64, integer) !== integer) throw new RangeError('D1 integer outside i64 range')
-    this.ensure(8)
-    this.view.setBigInt64(this.pos, integer, true)
-    this.pos += 8
+    const offset = this.reserve(8)
+    this.view.setBigInt64(offset, integer, true)
   }
 
   writeF64(v: number): void {
-    this.ensure(8)
-    this.view.setFloat64(this.pos, v, true)
-    this.pos += 8
+    const offset = this.reserve(8)
+    this.view.setFloat64(offset, v, true)
   }
 }
 
 class D1Reader extends WireReader {
   readI64(): bigint {
-    this.ensure(8)
-    const v = this.view.getBigInt64(this.pos, true)
-    this.pos += 8
-    return v
+    return this.view.getBigInt64(this.advance(8), true)
   }
 
   readF64(): number {
-    this.ensure(8)
-    const v = this.view.getFloat64(this.pos, true)
-    this.pos += 8
-    return v
+    return this.view.getFloat64(this.advance(8), true)
   }
 }
 

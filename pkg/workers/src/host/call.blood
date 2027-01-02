@@ -583,6 +583,14 @@ fn StreamReader.fill(mut reader: StreamReader, capacity: u64, read: |mut Vec<u8>
     !reader.ended
 }
 
+@budget(max_heap_allocs: 0)
+fn StreamReader.take_view(mut reader: StreamReader, count: u64) -> [u8] from { reader }
+    ensures { bytes => bytes.len == count } {
+    let start = reader.start
+    reader.start += count
+    reader.pending[start..reader.start]
+}
+
 fn StreamReader.take(mut reader: StreamReader, count: u64) -> Vec<u8>
     ensures { data => data.len() == count } {
     if count == reader.available() {
@@ -590,9 +598,7 @@ fn StreamReader.take(mut reader: StreamReader, count: u64) -> Vec<u8>
         reader.start = 0u64
         return std.mem.take(mut reader.pending)
     }
-    let start = reader.start
-    reader.start += count
-    reader.pending.slice(start, reader.start)
+    reader.take_view(count).to_vec()
 }
 
 pub fn StreamReader.read(mut reader: StreamReader) -> Vec<u8> needs { Host } fails { CallError } {
@@ -606,40 +612,55 @@ pub fn StreamReader.read(mut reader: StreamReader) -> Vec<u8> needs { Host } fai
     chunk
 }
 
-fn read_exact_from(mut reader: StreamReader, count: u64, read: |mut Vec<u8>, u64| -> Result<(), CallError> from { read }) -> Vec<u8> fails { CallError, UnexpectedEof }
-    ensures { bytes => bytes.len() == count } {
+fn buffer_exact(mut reader: StreamReader, count: u64, read: |mut Vec<u8>, u64| -> Result<(), CallError> from { read }) fails { CallError, UnexpectedEof }
+    ensures { _ => reader.available() >= count } {
     while reader.available() < count {
         let capacity = frame_capacity(count - reader.available(), false)
         if !reader.fill(capacity, read)? { fail UnexpectedEof { available: reader.available() } }
     }
-    reader.take(count)
 }
 
 pub fn StreamReader.read_exact(mut reader: StreamReader, count: u64) -> Vec<u8> needs { Host } fails { CallError, UnexpectedEof }
     ensures { bytes => bytes.len() == count } {
     let source = reader.source
-    read_exact_from(mut reader, count) { mut bytes, capacity => try source.append(mut bytes, capacity) }?
+    buffer_exact(mut reader, count) { mut bytes, capacity => try source.append(mut bytes, capacity) }?
+    reader.take(count)
 }
 
-fn read_until_from(mut reader: StreamReader, delimiter: u8, limit: u64, read: |mut Vec<u8>, u64| -> Result<(), CallError> from { read }) -> Vec<u8> fails { CallError, BodyTooLarge }
-    ensures { bytes => bytes.len() <= limit } {
+pub fn StreamReader.read_exact_view(mut reader: StreamReader, count: u64) -> [u8] from { reader } needs { Host } fails { CallError, UnexpectedEof }
+    ensures { bytes => bytes.len == count } {
+    let source = reader.source
+    buffer_exact(mut reader, count) { mut bytes, capacity => try source.append(mut bytes, capacity) }?
+    reader.take_view(count)
+}
+
+fn buffer_until(mut reader: StreamReader, delimiter: u8, limit: u64, read: |mut Vec<u8>, u64| -> Result<(), CallError> from { read }) -> u64 fails { CallError, BodyTooLarge }
+    ensures { count => count <= limit && count <= reader.available() } {
     let scanned = 0u64
     loop {
         let bytes = reader.pending[reader.start..reader.pending.len()]
         let end = std.num.min(bytes.len, limit)
         let index = std.bytes.find_byte(bytes, scanned, end, delimiter)
-        if index < end { return reader.take(index + 1u64) }
+        if index < end { return index + 1u64 }
         if bytes.len > limit { fail BodyTooLarge { size: limit + 1u64 } }
         scanned = end
         let capacity = frame_capacity(limit - scanned, true)
-        if !reader.fill(capacity, read)? { return reader.take(scanned) }
+        if !reader.fill(capacity, read)? { return scanned }
     }
 }
 
 pub fn StreamReader.read_until(mut reader: StreamReader, delimiter: u8, limit: u64) -> Vec<u8> needs { Host } fails { CallError, BodyTooLarge }
     ensures { bytes => bytes.len() <= limit } {
     let source = reader.source
-    read_until_from(mut reader, delimiter, limit) { mut bytes, capacity => try source.append(mut bytes, capacity) }?
+    let count = buffer_until(mut reader, delimiter, limit) { mut bytes, capacity => try source.append(mut bytes, capacity) }?
+    reader.take(count)
+}
+
+pub fn StreamReader.read_until_view(mut reader: StreamReader, delimiter: u8, limit: u64) -> [u8] from { reader } needs { Host } fails { CallError, BodyTooLarge }
+    ensures { bytes => bytes.len <= limit } {
+    let source = reader.source
+    let count = buffer_until(mut reader, delimiter, limit) { mut bytes, capacity => try source.append(mut bytes, capacity) }?
+    reader.take_view(count)
 }
 
 @derive(Copy)

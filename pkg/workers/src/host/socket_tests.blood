@@ -79,29 +79,33 @@ fn expected_reader(plan: ReaderPlan) -> Vec<ReaderOutcome> {
     results
 }
 
-fn run_reader_step(mut reader: StreamReader, action: ReaderAction, read: |mut Vec<u8>, u64| -> Result<(), CallError> from { read }) -> ReaderOutcome {
-    match action {
-        .Exact(n) => .Data(read_exact_from(mut reader, n, read) catch {
-            UnexpectedEof { available } => return .Short(available),
-            err => return .Failed(err),
-        }),
-        .Until(delimiter, limit) => .Data(read_until_from(mut reader, delimiter, limit, read) catch {
+fn run_reader_step(mut reader: StreamReader, action: ReaderAction, view: bool, read: |mut Vec<u8>, u64| -> Result<(), CallError> from { read }) -> ReaderOutcome {
+    let count = match action {
+        .Exact(n) => {
+            buffer_exact(mut reader, n, read) catch {
+                UnexpectedEof { available } => return .Short(available),
+                err => return .Failed(err),
+            }
+            n
+        },
+        .Until(delimiter, limit) => buffer_until(mut reader, delimiter, limit, read) catch {
             BodyTooLarge { size } => return .Oversized(size),
             err => return .Failed(err),
-        }),
+        },
     }
+    if view { .Data(reader.take_view(count).to_vec()) } else { .Data(reader.take(count)) }
 }
 
 @derive(Copy, Eq)
 enum ReaderMode { WholeChunks, Bounded, DiscardTail }
 
-fn run_reader(plan: ReaderPlan, mode: ReaderMode) -> Vec<ReaderOutcome> {
+fn run_reader(plan: ReaderPlan, mode: ReaderMode, view: bool = false) -> Vec<ReaderOutcome> {
     let reader = Socket { id: 1u32 }.reader()
     let results: Vec<ReaderOutcome> = []
     let next = 0u64
     let ended = false
     for step in plan.steps {
-        let outcome = run_reader_step(mut reader, step) { mut pending, capacity =>
+        let outcome = run_reader_step(mut reader, step, view) { mut pending, capacity =>
             if ended { return .Err(.Invalid) }
             let start = next
             while next < plan.data.len() {
@@ -130,6 +134,10 @@ test "stream reader preserves the byte position across reads, short frames and l
     verify.compare<ReaderPlan, Vec<ReaderOutcome>>(
         .{ name: "bounded reads", seed: seed ^ 978u64, trials: 100 },
         draw_reader_plan, { plan => run_reader(plan, .Bounded) }, expected_reader,
+    )
+    verify.compare<ReaderPlan, Vec<ReaderOutcome>>(
+        .{ name: "borrowed reads", seed: seed ^ 978u64, trials: 100 },
+        draw_reader_plan, { plan => run_reader(plan, .Bounded, true) }, expected_reader,
     )
 }
 
@@ -228,6 +236,7 @@ struct ReaderSut {
     pulls: u64 = 0u64
     outcome: ReaderOutcome = .Data([])
     fault: ReadFault = .None
+    view: bool = false
 }
 
 impl verify.Snapshot<ReaderSnapshot> for ReaderSut {
@@ -252,7 +261,7 @@ impl verify.Sut<ReaderPosition, TimedRead> for ReaderSut {
         let pulls = sut.pulls
         let deadline = pulls + step.budget
         let ignore = sut.fault == .IgnoreTimeout
-        sut.outcome = run_reader_step(mut sut.reader, step.action) { mut buffer, capacity =>
+        sut.outcome = run_reader_step(mut sut.reader, step.action, sut.view) { mut buffer, capacity =>
             if pulls > data.len() || capacity == 0u64 { return .Err(.Invalid) }
             if !ignore && pulls == deadline { return .Err(.Timeout) }
             if pulls < data.len() { buffer.push(data[pulls]) }
@@ -287,6 +296,9 @@ test "stream reader refines every timeout and retry position including buffered 
     assert space.generated_edges() == 1920u64
     let sut = ReaderSut { reader: BodyStream { id: 1u32 }.reader() }
     spec.refine_out(space, mut sut, .{ name: "read_retries" }, { pos => pos }, read_matches)
+    sut.view = true
+    spec.refine_out(space, mut sut, .{ name: "borrowed_read_retries" }, { pos => pos }, read_matches)
+    sut.view = false
     let faults: Vec<(str, ReadFault, verify.FailureKind)> = [
         ("drop_partial", .DropPartial, .ConformDrift),
         ("ignore_timeout", .IgnoreTimeout, .ConformDrift),
@@ -302,12 +314,29 @@ test "stream reader refines every timeout and retry position including buffered 
 @budget(max_heap_allocs: 0)
 fn take_pending_bytes(move chunk: Vec<u8>, step: ReaderAction) -> ReaderOutcome {
     let reader = StreamReader { source: .Body(BodyStream { id: 1u32 }), pending: move chunk }
-    run_reader_step(mut reader, step, { mut _pending, _capacity => .Err(.Failed) })
+    run_reader_step(mut reader, step, false, { mut _pending, _capacity => .Err(.Failed) })
 }
 
 test "stream reader transfers complete chunks without allocating another buffer" {
     assert take_pending_bytes([1u8, 2, 3], .Exact(3u64)) == .Data([1u8, 2, 3])
     assert take_pending_bytes([1u8, 2, 0], .Until(0u8, 3u64)) == .Data([1u8, 2, 0])
+}
+
+test "borrowed frames reuse the same buffer across repeated reads" {
+    let reader = BodyStream { id: 1u32 }.reader()
+    let chunk = std.bytes.of_str("abc:def")
+    reader.pending.reserve(7u64)
+    let before = std.perf.heap_allocs()
+    for _ in 0u64..1024u64 {
+        let count = buffer_until(mut reader, ':', 6u64) { mut pending, _capacity =>
+            pending.append_copy(chunk)
+            .Ok(())
+        }?
+        assert std.bytes.eq(reader.take_view(count), b"abc:")
+        buffer_exact(mut reader, 3u64, { mut _pending, _capacity => .Err(.Failed) })?
+        assert std.bytes.eq(reader.take_view(3u64), b"def")
+    }
+    assert std.perf.heap_allocs() == before
 }
 
 test "stream reader retries oversized and truncated reads at every split of a short frame" {
@@ -321,27 +350,29 @@ test "stream reader retries oversized and truncated reads at every split of a sh
         plan.cuts = cuts << 1u64
         assert run_reader(plan, .WholeChunks) == expected
         assert run_reader(plan, .Bounded) == expected
+        assert run_reader(plan, .WholeChunks, true) == expected
+        assert run_reader(plan, .Bounded, true) == expected
     }
 }
 
 test "stream reader keeps partial input across a deadline and does not read past a delimiter" {
     let reader = Socket { id: 1u32 }.reader()
     let reads = 0u64
-    let first = run_reader_step(mut reader, .Exact(4u64)) { mut pending, _capacity =>
+    let first = run_reader_step(mut reader, .Exact(4u64), true) { mut pending, _capacity =>
         reads += 1u64
         if reads != 1u64 { return .Err(.Timeout) }
         pending.append_copy([1u8, 2])
         .Ok(())
     }
     assert first == .Failed(.Timeout) && reads == 2u64
-    let second = run_reader_step(mut reader, .Exact(4u64)) { mut pending, capacity =>
+    let second = run_reader_step(mut reader, .Exact(4u64), true) { mut pending, capacity =>
         assert capacity == 2u64
         pending.append_copy([3u8, 4, 5, 0, 6])
         .Ok(())
     }
     assert second == .Data([1u8, 2, 3, 4])
-    assert run_reader_step(mut reader, .Until(0u8, 2u64), { mut _pending, _capacity => .Err(.Failed) }) == .Data([5u8, 0])
-    assert run_reader_step(mut reader, .Exact(1u64), { mut _pending, _capacity => .Err(.Failed) }) == .Data([6u8])
+    assert run_reader_step(mut reader, .Until(0u8, 2u64), true, { mut _pending, _capacity => .Err(.Failed) }) == .Data([5u8, 0])
+    assert run_reader_step(mut reader, .Exact(1u64), false, { mut _pending, _capacity => .Err(.Failed) }) == .Data([6u8])
 }
 
 test "connect events pair nonzero invocation handles with the transport" (seed: u64) {

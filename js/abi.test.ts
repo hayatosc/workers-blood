@@ -139,6 +139,22 @@ describe('shared binary fields', () => {
     expect(bytes.buffer.byteLength).toBe(2)
   })
 
+  it('keeps room for trailing fields when a single byte string dominates the frame', () => {
+    const body = new Uint8Array(1 << 20)
+    const writer = new WireWriter(256)
+    writer.writeU8(4)
+    writer.writeBytes(body)
+    const first = writer.finish()
+    expect(first.buffer.byteLength).toBeLessThanOrEqual(body.length + 256)
+    writer.writeU64(42)
+    const frame = writer.finish()
+    expect(frame.buffer).toBe(first.buffer)
+    const reader = new WireReader(frame)
+    expect(reader.readU8()).toBe(4)
+    expect(reader.readView().byteLength).toBe(body.length)
+    expect(reader.readU64()).toBe(42n)
+  })
+
   it('keeps UTF-8 lengths and neighboring fields intact across every growth boundary', () => {
     const strings = ['', 'A', 'é', '雪', '🦀', 'x\ud800\udfff\ud800!', '雪🦀'.repeat(4096)]
     const encoder = new TextEncoder()

@@ -253,13 +253,6 @@ fn storage_keys_args(keys: [str]) -> str {
     writer.finish()
 }
 
-@derive(std.Json)
-struct ExchangeArgs {
-    key: str
-    expected_len: Option<u64>
-    replacement_len: Option<u64>
-}
-
 fn durable_storage_error(op: str, error: CallError) -> workers.DurableStorageError needs { Host } {
     match error {
         .MissingBinding => .Unavailable,
@@ -319,13 +312,41 @@ fn storage_value_size(value: Option<Vec<u8>>) -> Option<u64> {
     match value { .Some(bytes) => .Some(bytes.len()), .None => .None }
 }
 
-fn encode_exchange(key: str, expected: Option<Vec<u8>>, replacement: Option<Vec<u8>>) -> (ExchangeArgs, Vec<u8>) {
-    let expected_len = storage_value_size(expected)
-    let replacement_len = storage_value_size(replacement)
-    let body = Vec.with_capacity_u8((expected_len ?? 0u64) + (replacement_len ?? 0u64))
-    if expected is .Some(bytes) { body.append_copy(bytes) }
-    if replacement is .Some(bytes) { body.append_copy(bytes) }
-    (ExchangeArgs { key: key.clone(), expected_len, replacement_len }, body)
+fn exchange_size(key: str, expected: Option<u64>, replacement: Option<u64>) -> u64 {
+    44u64 + std.json.str_encoded_len(key) + host_json_size(expected) + host_json_size(replacement)
+}
+
+fn write_exchange(mut writer: std.json.Writer, key: str, expected: Option<u64>, replacement: Option<u64>) {
+    writer.begin_object()
+    writer.field_str("key", key)
+    writer.field("expected_len", expected)
+    writer.field("replacement_len", replacement)
+    writer.end_object()
+}
+
+@budget(max_heap_allocs: 1)
+fn exchange_args(key: str, expected: Option<Vec<u8>>, replacement: Option<Vec<u8>>) -> str {
+    let old = storage_value_size(expected)
+    let next = storage_value_size(replacement)
+    let writer = std.json.Writer.with_capacity(exchange_size(key, old, next))
+    write_exchange(mut writer, key, old, next)
+    writer.finish()
+}
+
+@budget(max_heap_allocs: 1)
+fn exchange_body(expected: Option<Vec<u8>>, replacement: Option<Vec<u8>>, mut joined: Vec<u8>) -> [u8] from { expected, replacement, joined }
+    ensures { body => body.len() == (storage_value_size(expected) ?? 0u64) + (storage_value_size(replacement) ?? 0u64) } {
+    let .Some(old) = expected else {
+        if replacement is .Some(next) { return next.view_of() }
+        return b""
+    }
+    let .Some(next) = replacement else { return old.view_of() }
+    if old.is_empty() { return next.view_of() }
+    if next.is_empty() { return old.view_of() }
+    joined = Vec.with_capacity_u8(old.len() + next.len())
+    joined.append_copy(old)
+    joined.append_copy(next)
+    joined.view_of()
 }
 
 @budget(max_heap_allocs: 2)
@@ -371,12 +392,12 @@ fn encode_storage_writes(writes: [workers.DurableWrite]) -> (str, Vec<u8>, u64) 
 
 @budget(max_heap_allocs: 2)
 fn encode_exchange_batch(changes: [workers.DurableChange]) -> (str, Vec<u8>) {
-    let capacity = 14u64 + 44u64 * changes.len()
+    let capacity = 14u64
     let size = 0u64
     for change in changes {
         let expected = storage_value_size(change.expected)
         let replacement = storage_value_size(change.replacement)
-        capacity += std.json.str_encoded_len(change.key) + host_json_size(expected) + host_json_size(replacement)
+        capacity += exchange_size(change.key, expected, replacement)
         size += (expected ?? 0u64) + (replacement ?? 0u64)
     }
     let body = Vec.with_capacity_u8(size)
@@ -384,11 +405,7 @@ fn encode_exchange_batch(changes: [workers.DurableChange]) -> (str, Vec<u8>) {
     writer.begin_object()
     writer.field_array("changes") { mut list =>
         for change in changes {
-            list.begin_object()
-            list.field_str("key", change.key)
-            list.field("expected_len", storage_value_size(change.expected))
-            list.field("replacement_len", storage_value_size(change.replacement))
-            list.end_object()
+            write_exchange(mut list, change.key, storage_value_size(change.expected), storage_value_size(change.replacement))
             if change.expected is .Some(bytes) { body.append_copy(bytes) }
             if change.replacement is .Some(bytes) { body.append_copy(bytes) }
         }
@@ -525,8 +542,10 @@ pub layer DurableStorageHost: workers.DurableStorage, workers.DurableBatch, work
     }
 
     fn compare_exchange(key: str, expected: Option<Vec<u8>>, replacement: Option<Vec<u8>>) -> bool fails { workers.DurableStorageError } {
-        let (args, body) = encode_exchange(key, expected, replacement)
-        call_bool("durable.storage.exchange", std.json.encode(args), body.view_of()) catch { e => fail durable_storage_error("durable.storage.exchange", e) }
+        let args = exchange_args(key, expected, replacement)
+        let joined: Vec<u8> = []
+        let body = exchange_body(expected, replacement, mut joined)
+        call_bool("durable.storage.exchange", args, body) catch { e => fail durable_storage_error("durable.storage.exchange", e) }
     }
 }
 

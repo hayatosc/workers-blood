@@ -104,9 +104,11 @@ fn take_stored_bytes(move data: Vec<u8>) -> Option<Vec<u8>> fails { workers.Dura
     decode_stored_bytes(move data)?
 }
 
-@budget(max_heap_allocs: 1)
-fn encode_large_exchange(expected: Option<Vec<u8>>, replacement: Option<Vec<u8>>) -> (ExchangeArgs, Vec<u8>) {
-    encode_exchange("job", expected, replacement)
+@derive(std.Json)
+struct ExchangeArgs {
+    key: str
+    expected_len: Option<u64>
+    replacement_len: Option<u64>
 }
 
 @derive(std.Json)
@@ -160,16 +162,27 @@ test "DurableStorageHost distinguishes missing and empty values without copying 
     assert (try take_stored_bytes([2u8])) == .Err(.BadWire)
 
     let data = Vec.filled<u8>(65_536u64, 0xffu8)
-    let (args, body) = encode_large_exchange(.Some(data.clone()), .Some(data.clone()))
-    assert args.expected_len == .Some(65_536u64) && args.replacement_len == args.expected_len
-    assert body.len() == 131_072u64
-    body.push(1u8)
-    let .Some(value) = take_stored_bytes(move body)? else { assert false; return }
+    let old: Option<Vec<u8>> = .Some(data)
+    let empty: Option<Vec<u8>> = .Some([])
+    let joined: Vec<u8> = []
+    let before = std.perf.heap_allocs()
+    assert exchange_body(old, .None, mut joined).len() == 65_536u64
+    assert exchange_body(.None, old, mut joined).len() == 65_536u64
+    assert exchange_body(old, empty, mut joined).len() == 65_536u64
+    assert exchange_body(empty, old, mut joined).len() == 65_536u64
+    assert std.perf.heap_allocs() == before
+    assert exchange_body(old, old, mut joined).len() == 131_072u64
+    assert std.perf.heap_allocs() - before == 1u64
+    joined.push(1u8)
+    let .Some(value) = take_stored_bytes(move joined)? else { assert false; return }
     assert value.len() == 131_072u64 && value[131_071] == 0xffu8
-    let (create, _) = encode_exchange("job", .None, .Some([]))
-    assert std.json.encode(create) == r#"{"key":"job","expected_len":null,"replacement_len":0}"#
-    let (remove, _) = encode_exchange("job", .Some([]), .None)
-    assert std.json.encode(remove) == r#"{"key":"job","expected_len":0,"replacement_len":null}"#
+    let key = std.text.repeat("job/雪\\", 64u64)
+    let start = std.perf.heap_allocs()
+    let raw = exchange_args(key, old, old)
+    assert std.perf.heap_allocs() - start == 1u64
+    assert raw == std.json.encode(ExchangeArgs { key, expected_len: .Some(65_536u64), replacement_len: .Some(65_536u64) })
+    assert exchange_args("job", .None, empty) == r#"{"key":"job","expected_len":null,"replacement_len":0}"#
+    assert exchange_args("job", empty, .None) == r#"{"key":"job","expected_len":0,"replacement_len":null}"#
 }
 
 test "DurableStorageHost validates entry counts, key order and bounds before returning values" {
@@ -209,20 +222,28 @@ test "DurableStorageHost decodes one optional byte string per requested key" {
     assert (try decode_stored_values([1u8, 255, 255, 255, 255], 1)) == .Err(.BadWire)
 }
 
+fn operand_matches(value: Option<Vec<u8>>, payload: [u8]) -> bool {
+    match value {
+        .Some(bytes) => std.bytes.eq(bytes.view_of(), payload),
+        .None => payload.is_empty(),
+    }
+}
+
 test "DurableStorageHost separates optional binary operands at the declared byte offset" (seed: u64) {
     verify.property(seed: seed ^ 722u64, trials: 160) { mut t =>
         let key = t.utf8(32)
         let old: Option<Vec<u8>> = if t.bool() { .Some(t.bytes(256)) } else { .None }
         let next: Option<Vec<u8>> = if t.bool() { .Some(t.bytes(256)) } else { .None }
-        let (args, body) = encode_exchange(key, old, next)
+        let raw = exchange_args(key, old, next)
+        let .Ok(args) = (try std.json.decode<ExchangeArgs>(raw)) else { return false }
+        let joined: Vec<u8> = []
+        let body = exchange_body(old, next, mut joined)
         if args.key != key || args.expected_len.is_some() != old.is_some() || args.replacement_len.is_some() != next.is_some() {
             return false
         }
         let split = args.expected_len ?? 0u64
         if split + (args.replacement_len ?? 0u64) != body.len() { return false }
-        if old is .Some(bytes) && !std.bytes.eq(bytes.view_of(), body.view_of()[0..split]) { return false }
-        if next is .Some(bytes) && !std.bytes.eq(bytes.view_of(), body.view_of()[split..body.len()]) { return false }
-        true
+        operand_matches(old, body[0..split]) && operand_matches(next, body[split..body.len()])
     }
 }
 
@@ -274,9 +295,9 @@ test "batch exchange framing matches concatenated single exchanges" (seed: u64) 
             let key = t.utf8(16)
             let expected: Option<Vec<u8>> = if t.bool() { .Some(t.bytes(32)) } else { .None }
             let replacement: Option<Vec<u8>> = if t.bool() { .Some(t.bytes(32)) } else { .None }
-            let (args, body) = encode_exchange(key, expected, replacement)
-            expected_args.push(std.json.encode(args))
-            expected_body.append_copy(body)
+            expected_args.push(exchange_args(key, expected, replacement))
+            if expected is .Some(bytes) { expected_body.append_copy(bytes) }
+            if replacement is .Some(bytes) { expected_body.append_copy(bytes) }
             changes.push(workers.DurableChange { key, expected, replacement })
         }
         let (args, data) = encode_exchange_batch(changes.view_of())

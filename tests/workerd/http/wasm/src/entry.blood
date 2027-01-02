@@ -29,20 +29,20 @@ fn cache(req: workers.Request) -> workers.Response needs { workers.Cache } fails
 }
 
 fn read_frame(mut reader: workers.host.StreamReader) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError } {
-    let header = reader.read_until(':', 16u64) catch {
+    let header = reader.read_until_view(':', 16u64) catch {
         workers.host.BodyTooLarge { .. } => return workers.Response.text(413u16, "long header"),
         e => fail e,
     }
-    if header != std.bytes.of_str("data:") { return workers.Response.bad_request("invalid header") }
+    if !std.bytes.eq(header, b"data:") { return workers.Response.bad_request("invalid header") }
     let data = reader.read_exact(4u64) catch {
         workers.host.UnexpectedEof { available } => return workers.Response.bad_request("short frame: $available"),
         e => fail e,
     }
-    let end = reader.read_until('\n', 2u64) catch {
+    let end = reader.read_until_view('\n', 2u64) catch {
         workers.host.BodyTooLarge { .. } => return workers.Response.bad_request("long frame"),
         e => fail e,
     }
-    if end != std.bytes.of_str("\r\n") || !reader.read()?.is_empty() { return workers.Response.bad_request("invalid trailer") }
+    if !std.bytes.eq(end, b"\r\n") || !reader.read()?.is_empty() { return workers.Response.bad_request("invalid trailer") }
     workers.Response.bytes(200u16, "application/octet-stream", move data)
 }
 
@@ -129,8 +129,8 @@ fn socket_echo(req: workers.Request) -> workers.Response needs { workers.Env, wo
     if transport == .StartTls {
         let _ = socket.write(std.bytes.of_str("STARTTLS"))?
         let reader = socket.reader()
-        let ready = reader.read_exact(5u64) catch { workers.host.UnexpectedEof { .. } => fail .Failed, e => fail e }
-        if ready != std.bytes.of_str("READY") { fail .Failed }
+        let ready = reader.read_exact_view(5u64) catch { workers.host.UnexpectedEof { .. } => fail .Failed, e => fail e }
+        if !std.bytes.eq(ready, b"READY") { fail .Failed }
         socket = socket.start_tls()?
     }
     let _ = socket.remote_addr()?

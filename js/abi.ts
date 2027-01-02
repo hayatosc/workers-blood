@@ -73,12 +73,16 @@ export class WireWriter {
     this.pos = 0
   }
 
-  protected ensure(extra: number): void {
-    const needed = this.pos + extra
-    if (needed <= this.buf.byteLength) return
-    let next = Math.max(1, this.buf.byteLength)
-    while (next < needed) next *= 2
-    this.grow(next)
+  private ensure(extra: number): void {
+    const size = this.buf.byteLength
+    if (this.pos + extra > size) this.grow(size + Math.max(size, extra))
+  }
+
+  protected reserve(size: number): number {
+    const offset = this.pos
+    this.ensure(size)
+    this.pos += size
+    return offset
   }
 
   private grow(next: number): void {
@@ -90,23 +94,20 @@ export class WireWriter {
 
   writeU8(v: number): void {
     checkUnsigned(v, 0xff)
-    this.ensure(1)
-    this.view.setUint8(this.pos, v)
-    this.pos += 1
+    const offset = this.reserve(1)
+    this.view.setUint8(offset, v)
   }
 
   writeU16(v: number): void {
     checkUnsigned(v, 0xffff)
-    this.ensure(2)
-    this.view.setUint16(this.pos, v, true)
-    this.pos += 2
+    const offset = this.reserve(2)
+    this.view.setUint16(offset, v, true)
   }
 
   writeU32(v: number): void {
     checkUnsigned(v, 0xffff_ffff)
-    this.ensure(4)
-    this.view.setUint32(this.pos, v, true)
-    this.pos += 4
+    const offset = this.reserve(4)
+    this.view.setUint32(offset, v, true)
   }
 
   writeU64(v: number | bigint): void {
@@ -115,34 +116,25 @@ export class WireWriter {
     } else {
       checkUnsigned(v, Number.MAX_SAFE_INTEGER)
     }
-    this.ensure(8)
-    this.view.setBigUint64(this.pos, BigInt(v), true)
-    this.pos += 8
+    const offset = this.reserve(8)
+    this.view.setBigUint64(offset, BigInt(v), true)
   }
 
   writeBytes(bytes: Uint8Array): void {
     this.writeU32(bytes.byteLength)
-    this.ensure(bytes.byteLength)
-    this.copyBytes(bytes)
+    this.appendBytes(bytes)
   }
 
   appendBytes(bytes: Uint8Array): void {
-    const needed = this.pos + bytes.byteLength
-    if (needed > this.buf.byteLength) this.grow(Math.max(needed, this.buf.byteLength * 2))
-    this.copyBytes(bytes)
-  }
-
-  private copyBytes(bytes: Uint8Array): void {
-    this.buf.set(bytes, this.pos)
-    this.pos += bytes.byteLength
+    const offset = this.reserve(bytes.byteLength)
+    this.buf.set(bytes, offset)
   }
 
   protected insertBytes(offset: number, bytes: Uint8Array): void {
     checkUnsigned(offset, this.pos)
-    this.ensure(bytes.byteLength)
-    this.buf.copyWithin(offset + bytes.byteLength, offset, this.pos)
+    const end = this.reserve(bytes.byteLength)
+    this.buf.copyWithin(offset + bytes.byteLength, offset, end)
     this.buf.set(bytes, offset)
-    this.pos += bytes.byteLength
   }
 
   writeStr(s: string): void {
@@ -168,8 +160,7 @@ export class WireWriter {
     checkUnsigned(bytes.byteLength, 0xffff_ffff)
     const needed = this.pos + 4 + bytes.byteLength
     if (needed > this.buf.byteLength) this.grow(needed)
-    this.writeU32(bytes.byteLength)
-    this.copyBytes(bytes)
+    this.writeBytes(bytes)
     return this.finish()
   }
 }
@@ -187,47 +178,36 @@ export class WireReader {
     this.pos = 0
   }
 
-  protected ensure(n: number): void {
+  protected advance(n: number): number {
     if (n > this.bytes.byteLength - this.pos) {
       throw new Error(`${this.protocol} truncated at offset ${this.pos}, needed ${n} bytes`)
     }
+    const offset = this.pos
+    this.pos += n
+    return offset
   }
 
   readU8(): number {
-    this.ensure(1)
-    const v = this.view.getUint8(this.pos)
-    this.pos += 1
-    return v
+    return this.view.getUint8(this.advance(1))
   }
 
   readU16(): number {
-    this.ensure(2)
-    const v = this.view.getUint16(this.pos, true)
-    this.pos += 2
-    return v
+    return this.view.getUint16(this.advance(2), true)
   }
 
   readU32(): number {
-    this.ensure(4)
-    const v = this.view.getUint32(this.pos, true)
-    this.pos += 4
-    return v
+    return this.view.getUint32(this.advance(4), true)
   }
 
   readU64(): bigint {
-    this.ensure(8)
-    const v = this.view.getBigUint64(this.pos, true)
-    this.pos += 8
-    return v
+    return this.view.getBigUint64(this.advance(8), true)
   }
 
   readView(limit?: number): Uint8Array {
     const n = this.readU32()
     if (limit !== undefined && n > limit) throw new Error(`${this.protocol} field too large`)
-    this.ensure(n)
-    const out = this.bytes.subarray(this.pos, this.pos + n)
-    this.pos += n
-    return out
+    const offset = this.advance(n)
+    return this.bytes.subarray(offset, this.pos)
   }
 
   readBytes(): Uint8Array<ArrayBuffer> {
