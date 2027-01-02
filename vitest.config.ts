@@ -53,19 +53,22 @@ export default defineConfig({
           include: ['tests/workerd/http/*.test.ts'],
         },
       },
-      ...examples.map((name) => ({
-        plugins: [
-          cloudflareTest({
-            remoteBindings: false,
-            config: `./examples/${name}/cloudflare.config.ts`,
-          }),
-        ],
-        test: {
-          name,
-          globalSetup,
-          include: [`examples/${name}/worker.test.ts`, `tests/integration/${name}.test.ts`],
-        },
-      })),
+      ...examples.flatMap((app) => {
+        const project = (name: string, ...include: string[]) => ({
+          plugins: [
+            cloudflareTest({
+              remoteBindings: false,
+              config: `./examples/${app}/cloudflare.config.ts`,
+            }),
+          ],
+          test: { name, globalSetup, include },
+        })
+        const example = `examples/${app}/worker.test.ts`
+        const integration = `tests/integration/${app}.test.ts`
+        return app === 'r2-objects'
+          ? [project(app, example), project(`${app}-integration`, integration)]
+          : [project(app, example, integration)]
+      }),
     ],
   },
 })

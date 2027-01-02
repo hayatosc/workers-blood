@@ -1050,6 +1050,10 @@ fn service_body(skip: bool) -> workers.host.BodyStream needs { workers.host.Host
 }
 
 fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs { workers.Env, workers.Cache, workers.host.Host, workers.host.ConsoleHost, std.sys.Clock } {
+    if req.path == "/bucket" || req.path.starts_with("/bucket/") {
+        workers.host.finish_fetch(move token, handle_bucket(req))
+        return
+    }
     if req.path == "/logs" {
         let level: std.log.Level = if req.query_param("verbose").is_some() { .Trace } else { .Info }
         provide { workers.host.Console(level) } { log_events() }

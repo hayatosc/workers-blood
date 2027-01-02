@@ -29,6 +29,7 @@ function buildFixture(target: string) {
 function targets(name: string) {
   if (name === 'js-bridge') return ['hello-kv', 'http-host', 'workerd']
   if (name === 'js-network') return ['http-host']
+  if (name === 'r2-objects-integration') return ['r2-objects', 'http-host']
   return [name]
 }
 

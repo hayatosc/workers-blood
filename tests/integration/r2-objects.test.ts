@@ -6,11 +6,19 @@ import { runFetchCall } from '../../js/fetch.ts'
 import { Invocation, Streams } from '../../js/invocation.ts'
 import type { R2MultipartUploadLike } from '../../js/r2.ts'
 import worker from '../../examples/r2-objects/worker.ts'
+import { createWorker } from '../../js/worker.ts'
+import fixture from '../workerd/http/app.wasm'
 
 afterEach(reset)
 
-const call = (path: string, init?: RequestInit) =>
-  exports.default.fetch(`http://example.com${path}`, init)
+const bucketWorker = createWorker(fixture)
+
+const call = (path: string, init?: RequestInit) => {
+  const url = `http://example.com${path}`
+  return path.startsWith('/bucket')
+    ? bucketWorker.fetch(new Request(url, init), env)
+    : exports.default.fetch(url, init)
+}
 
 describe('r2-objects Worker on local R2', () => {
   it('supports CRUD and ETag conditional PUT/GET on real R2', async () => {
@@ -886,7 +894,7 @@ it.each([false, true])(
     const request = new Request('https://app/bucket/sized', { method: 'PUT', headers, body: input })
     const operations = vi.spyOn(Streams.prototype, 'run')
     try {
-      const response = await worker.fetch(request, env)
+      const response = await bucketWorker.fetch(request, env)
       expect(response.status).toBe(200)
       expect(await response.json()).toMatchObject({ key: 'sized', size: payload.byteLength })
       expect(operations.mock.calls.map(([op]) => op)).toEqual(['stream.withLength'])
@@ -920,7 +928,7 @@ it.each(['/bucket/limited', '/objects/limited', '/bucket'])(
     const method = path === '/bucket' ? 'DELETE' : 'PUT'
     const req = new Request('https://app' + path, { method, body: input })
     const saved = await env.BUCKET.put('limited', 'original')
-    const response = await worker.fetch(req, env)
+    const response = await (path.startsWith('/bucket') ? bucketWorker : worker).fetch(req, env)
     expect(response.status).toBe(413)
     expect(cancel).toHaveBeenCalledOnce()
     expect((await env.BUCKET.head('limited'))?.version).toBe(saved.version)
@@ -943,7 +951,7 @@ it('stores an upload of unknown length up to 5 MiB without copying it into Wasm'
   })
   const operations = vi.spyOn(Streams.prototype, 'run')
   try {
-    const response = await worker.fetch(request, env)
+    const response = await bucketWorker.fetch(request, env)
     expect(response.status).toBe(200)
     expect(await response.json()).toMatchObject({ key: 'limited', size })
     expect(operations.mock.calls.map(([op]) => op)).toEqual(['stream.part'])
@@ -958,7 +966,7 @@ it('stores an upload of unknown length up to 5 MiB without copying it into Wasm'
 it('checks a declared empty upload before creating the object', async () => {
   const key = 'empty'
   const write = (body: string) =>
-    worker.fetch(
+    bucketWorker.fetch(
       new Request(`https://app/bucket/${key}`, {
         method: 'PUT',
         headers: { 'content-length': '0' },
@@ -993,7 +1001,7 @@ it.each(['Standard', 'InfrequentAccess'])(
       return meta
     })
     const BUCKET = { head, put }
-    const write = await worker.fetch(
+    const write = await bucketWorker.fetch(
       new Request('https://app/bucket/file', { method: 'PUT', body: Uint8Array.of(1) }),
       { BUCKET },
     )
@@ -1002,7 +1010,9 @@ it.each(['Standard', 'InfrequentAccess'])(
     })
     expect(stored).toEqual(Uint8Array.of(1))
     expect(await write.json()).toMatchObject({ storage_class: storageClass })
-    const read = await worker.fetch(new Request('https://app/bucket/file?metadata'), { BUCKET })
+    const read = await bucketWorker.fetch(new Request('https://app/bucket/file?metadata'), {
+      BUCKET,
+    })
     expect(await read.json()).toMatchObject({ storage_class: storageClass })
     expect(head).toHaveBeenCalledExactlyOnceWith('file')
   },

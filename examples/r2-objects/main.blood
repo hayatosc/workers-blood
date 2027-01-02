@@ -152,3 +152,30 @@ fn multipart(
         .Err(e) => r2_err_response(e),
     }
 }
+
+pub fn handle_request(req: workers.Request) -> workers.Response needs { workers.host.Host, workers.R2 } {
+    read_request(req) catch {
+        workers.host.BodyTooLarge { .. } => workers.Response.text(413, "request body too large"),
+        workers.host.CallError.Failed => workers.Response.bad_request("invalid body"),
+        e => workers.Response.internal_error("cannot read request body: $e"),
+    }
+}
+
+fn read_request(req: workers.Request) -> workers.Response needs { workers.host.Host, workers.R2 } fails { workers.host.CallError, workers.host.BodyTooLarge } {
+    let put = req.method == .Put && req.path.starts_with("/objects/")
+    if !put && !is_multipart(req) { return handle(req) }
+    let .Some(body) = workers.host.request_body()? else { return handle(req) }
+    if is_multipart(req) {
+        return multipart(req) { move upload => try workers.R2Multipart.complete_stream(move upload, body) }
+    }
+    let data = body.collect(workers.R2_MIN_PART_BYTES)?
+    handle(req.clone().with_body(move data))
+}
+
+pub fn download(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError } {
+    let key = workers.R2Key.from_path(req.path[10..]) catch { e =>
+        return workers.host.StreamingResponse.buffered(r2_err_response(e))
+    }
+    let bucket = workers.host.R2Bucket.open("BUCKET")?
+    bucket.download(key, req)?
+}
