@@ -640,6 +640,8 @@ export class Invocation {
   durable?: DurableObjectStateLike
   workflow?: WorkflowRun
   transactions?: Transactions
+  /** SQL cursors that are still open. Blood closes them, unless it traps. */
+  cursors?: Set<{ close(): void }>
   analyticsWrites = 0
   request?: Request
   hono?: { context: HonoContextLike; next?: () => Promise<void>; delegated: boolean }
@@ -684,7 +686,11 @@ export class Invocation {
   private disposeIfIdle() {
     if (this.activeConsumers !== 0) return
     // A body still being produced may have one open.
-    if (!this.producers?.size) this.transactions?.dispose()
+    if (!this.producers?.size) {
+      for (const cursor of this.cursors ?? []) cursor.close()
+      this.cursors = undefined
+      this.transactions?.dispose()
+    }
     this.streamHandles?.dispose(this.passThrough ? this.request?.body : undefined, this.producers)
   }
 

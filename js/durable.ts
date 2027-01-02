@@ -427,7 +427,7 @@ export async function runDurableCall(
     return new Uint8Array()
   }
   if (op === 'durable.storage.deleteAll') {
-    if (body.length) throw new TypeError('Unexpected Durable Object delete payload')
+    if (body.length) throw new TypeError('Unexpected Durable Object deleteAll payload')
     const storage = ctx.durable?.storage
     if (!storage?.deleteAll) throw new MissingBinding('No Durable Object storage delete API')
     await storage.deleteAll()

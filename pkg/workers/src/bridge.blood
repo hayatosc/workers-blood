@@ -152,13 +152,13 @@ this.open.has(m.spanId))return-1;if(o&&(o.spanId!==c?.spanId||o.traceId!==c.trac
 floor(performance.now())}));if(b>0)this.open.set(m.spanId,d),y=!0;return b}finally{if(!y)d.end()}}end(e){if(!f(e)||typeof e.
 span_id!=="string")return;let t=this.open.get(e.span_id);if(!t)return;this.open.delete(e.span_id);try{Ye(t,e.fields);let n=e.
 status;if(n==="ok"||n==="error")t.setStatus({code:n})}finally{t.end()}}dispose(){if(this.open.size===0)return;for(let e of[...this.
-open.values()].toReversed())try{e.end()}catch{continue}this.open.clear()}}class q{env;streamHandles;values;className;exports;noRetry;sockets;websocket;upgrade;queue;email;durable;workflow;transactions;analyticsWrites=0;request;hono;requestStream;rpcInput;responseBody;publish;writer;passThrough=!1;activeConsumers=0;producers;constructor(e,
+open.values()].toReversed())try{e.end()}catch{continue}this.open.clear()}}class q{env;streamHandles;values;className;exports;noRetry;sockets;websocket;upgrade;queue;email;durable;workflow;transactions;cursors;analyticsWrites=0;request;hono;requestStream;rpcInput;responseBody;publish;writer;passThrough=!1;activeConsumers=0;producers;constructor(e,
 t){this.env=e,this.className=t}get streams(){return this.streamHandles??=new Tn}async runEntry(e,t){if(t)(this.producers??=
 new Set).add(t);else this.activeConsumers++;try{return await e()}finally{if(t)this.releaseProducer(t);else this.activeConsumers--,
 this.disposeIfIdle()}}releaseProducer(e){this.producers?.delete(e),this.disposeIfIdle()}disposeIfIdle(){if(this.activeConsumers!==
-0)return;if(!this.producers?.size)this.transactions?.dispose();this.streamHandles?.dispose(this.passThrough?this.request?.
-body:void 0,this.producers)}save(e){return{id:(this.values??=[]).push(e)}}value(e){if(!O(e)||!this.values||e>this.values.
-length)throw Error("Unknown value");return this.values[e-1]}}
+0)return;if(!this.producers?.size){for(let e of this.cursors??[])e.close();this.cursors=void 0,this.transactions?.dispose()}
+this.streamHandles?.dispose(this.passThrough?this.request?.body:void 0,this.producers)}save(e){return{id:(this.values??=
+[]).push(e)}}value(e){if(!O(e)||!this.values||e>this.values.length)throw Error("Unknown value");return this.values[e-1]}}
 function re(e){return N(e,"RPC")}function G(e){return P(e,"RPC")}function Rn({id:e,head:t},n){if(!t)return n.take(e);let r=e?
 n.take(e):void 0;try{return _e(t,r)}catch(o){throw R(r),o}}var di=new Set(["prototype","then","dup","id","name","fetch",
 "connect","alarm","webSocketMessage","webSocketClose","webSocketError"]);function li(e,t){if(e==="service.rpcStream"||e===
@@ -246,7 +246,7 @@ savepoint:i}),new Uint8Array;case"durable.transaction.rollback":return await s.r
 throw Error("Unknown Durable Object transaction operation")}}async function Cn(e,t,n,r){if(e.startsWith("durable.alarm."))
 return mi(e,t,n,r.durable?.storage);if(e==="durable.storage.sync"){if(n.length)throw TypeError("Unexpected storage sync \
 payload");let a=r.durable?.storage;if(!a?.sync)throw new A("No Durable Object storage sync API");return await a.sync(),new Uint8Array}
-if(e==="durable.storage.deleteAll"){if(n.length)throw TypeError("Unexpected Durable Object delete payload");let a=r.durable?.
+if(e==="durable.storage.deleteAll"){if(n.length)throw TypeError("Unexpected Durable Object deleteAll payload");let a=r.durable?.
 storage;if(!a?.deleteAll)throw new A("No Durable Object storage delete API");return await a.deleteAll(),new Uint8Array}if(e.
 startsWith("durable.transaction."))return Ai(e,t,r);if(e.startsWith("durable.storage."))return Ei(e,t,n,r.durable?.storage);
 if(e==="durable.bookmark.current"||e==="durable.bookmark.forTime"){if(n.length)throw TypeError("Unexpected bookmark payl\
@@ -517,19 +517,20 @@ r[i]=(...s)=>n().direct[i](...s);let{exports:o}=await WebAssembly.instantiate(th
 o.__wasm_call_ctors();return Object.assign(t,{exports:o})}}
 function rt(e,t){if(!Z(e)||typeof t!=="string")throw TypeError("Missing value property");let n=Object.getPrototypeOf(e);
 if(!(n===null||n===Object.prototype?Object.hasOwn(e,t):t in e))throw TypeError("Missing value property");return Reflect.
-get(e,t)}function es(e){return e instanceof ReadableStream}function ur(e,t,n){if(!Array.isArray(e))throw TypeError("Inva\
-lid call arguments");let r=0,o=(a)=>{if(typeof a!=="number"||!Number.isSafeInteger(a)||a<0)throw TypeError("Invalid call\
- arguments");let u=r+a;if(u>t.length)throw TypeError("Invalid call arguments");let c=t.slice(r,u);return r=u,c},i=[],s=(a)=>{
-if(!f(a))throw TypeError("Invalid call arguments");switch(a.kind){case"json":return N(o(a.size));case"bytes":return o(a.
-size);case"value":return n.value(a.id);case"stream":if(typeof a.id!=="number")throw TypeError("Invalid call arguments");
-return i.push(n.streams.take(a.id)),i.at(-1);case"undefined":return;default:throw TypeError("Invalid call arguments")}};
-try{return e.map(s)}catch(a){for(let u of i)R(u);throw a}}async function cr(e,t,n,r){if(e==="value.global")return l(r.save(rt(globalThis,
-t.name)));let o=r.value(t.id);switch(e){case"value.call":{let i=t.key===void 0?o:rt(o,t.key);if(typeof i!=="function")throw TypeError("\
-value is not a function");let s=ur(t.args,n,r);return l(r.save(await Reflect.apply(i,i===o?void 0:o,s)))}case"value.cons\
-truct":if(typeof o!=="function")throw TypeError("value is not a constructor");return l(r.save(Reflect.construct(o,ur(t.args,
-n,r))));case"value.bytes":if(o instanceof ArrayBuffer)return new Uint8Array(o);if(!ArrayBuffer.isView(o))throw TypeError("\
-value is not bytes");return new Uint8Array(o.buffer,o.byteOffset,o.byteLength);case"value.stream":if(!es(o))throw TypeError("\
-value is not a stream");return l(r.streams.add(o));default:throw Error("Unknown value operation")}}
+get(e,t)}function es(e){return e instanceof ReadableStream}async function ur(e,t,n,r){if(!Array.isArray(e))throw TypeError("\
+Invalid call arguments");let o=0,i=(u)=>{if(typeof u!=="number"||!Number.isSafeInteger(u)||u<0)throw TypeError("Invalid \
+call arguments");let c=o+u;if(c>t.length)throw TypeError("Invalid call arguments");let d=t.slice(o,c);return o=c,d},s=[],
+a=(u)=>{if(!f(u))throw TypeError("Invalid call arguments");switch(u.kind){case"json":return N(i(u.size));case"bytes":return i(u.
+size);case"value":return n.value(u.id);case"stream":if(typeof u.id!=="number")throw TypeError("Invalid call arguments");
+return s.push(n.streams.take(u.id)),s.at(-1);case"undefined":return;default:throw TypeError("Invalid call arguments")}};
+try{return await r(e.map(a))}catch(u){for(let c of s)R(c);throw u}}async function cr(e,t,n,r){if(e==="value.global")return l(r.
+save(rt(globalThis,t.name)));let o=r.value(t.id);switch(e){case"value.call":{let i=t.key===void 0?o:rt(o,t.key);if(typeof i!==
+"function")throw TypeError("value is not a function");let s=i===o?void 0:o,a=(u)=>Reflect.apply(i,s,u);return l(r.save(await ur(t.
+args,n,r,a)))}case"value.construct":{if(typeof o!=="function")throw TypeError("value is not a constructor");let i=(a)=>[Reflect.
+construct(o,a)],[s]=await ur(t.args,n,r,i);return l(r.save(s))}case"value.bytes":if(o instanceof ArrayBuffer)return new Uint8Array(o);
+if(!ArrayBuffer.isView(o))throw TypeError("value is not bytes");return new Uint8Array(o.buffer,o.byteOffset,o.byteLength);case"\
+value.stream":if(!es(o))throw TypeError("value is not a stream");return l(r.streams.add(o));default:throw Error("Unknown\
+ value operation")}}
 function ts(e){if(!f(e)||Object.keys(e).some((r)=>r!=="limits"&&r!=="outbound"))throw TypeError("Invalid dispatch option\
 s");let{limits:t,outbound:n}=e;if(n!==void 0&&!f(n))throw TypeError("Invalid outbound parameters");if(t!==void 0&&(!f(t)||
 !se(t.cpuMs)||!se(t.subRequests)||Object.keys(t).some((r)=>r!=="cpuMs"&&r!=="subRequests")))throw TypeError("Invalid dis\
@@ -804,25 +805,26 @@ var ms=826559319,Jt=0,bs=1;
 var st=3,at=4,$t=5,$e=6,Gt=7,Le=0,gs=1,ks=2,vs=3,Es=4,Or=5,Se=6,ut=7,Is=8,Cr=9;function Mr(e){return f(e)&&typeof e.prepare===
 "function"&&typeof e.getBookmark==="function"}async function Fr(e,t,n,r,o){if(e==="d1.durable")return Rs(r.durable?.storage,
 n,o);if(e==="d1.cursor")return _s(r,n,o);if(e==="d1.cursorRows"||e==="d1.cursorClose"){let s=r.value(t.id);if(!(s instanceof
-Yt))throw TypeError("Invalid SQL cursor");if(e==="d1.cursorClose")return s.close();return s.next(t.count,o)}if(e==="d1.w\
-ithSession"){let s=x(r.env,t.binding);if(!D(s,"withSession"))throw new A("Missing D1 session binding");if(typeof t.constraint!==
-"string")throw TypeError("Invalid D1 session constraint");let a=s.withSession(t.constraint);if(!Mr(a))throw TypeError("I\
-nvalid D1 session");return l(r.save(a))}let i=r.value(t.id);if(!Mr(i))throw TypeError("Invalid D1 session handle");switch(e){case"\
-d1.getBookmark":return l(i.getBookmark());case"d1.run":return Zt(i,n,o);default:throw Error("Unknown D1 operation")}}class be extends H{writeRows(e,
-t,n=!0){if(n)$r(this,e);let r=this.pos;if(n)this.writeU32(0);let o=0;for(let i of t){if(!n)continue;if(!Array.isArray(i)||
-!e.length||i.length!==e.length)throw TypeError("Invalid D1 row");for(let s of i)Jr(this,s);o++}if(n)this.view.setUint32(r,
-o,!0)}insertStats(e,t){let n=new be(128);Qt(n,t),this.insertBytes(e,n.finish())}writeDurableStatement(e,t,n){let r=t===$e||
-t===Gt,o=r||t===at||t===$t,i=o||t===Jt,s=t!==Jt&&t!==at;if(o)this.writeU8(1);let a=this.pos;if(i)this.writeI64(0);if(o)this.
-writeU8(0);let u=this.pos;if(r||t===$t)this.writeU8(1);let c=e.exec(n.sql,...Qr(n.params)),d,y;try{if(this.writeRows(c.columnNames,
-c.raw(),s),d=c.rowsWritten,r)y=c.rowsRead}finally{c.close()}if(r)this.insertStats(u,{rows_read:y,rows_written:d,size_after:e.
-databaseSize});if(i&&d!==0)this.view.setBigInt64(a,BigInt(Ss(e)),!0)}writeI64(e){if(typeof e==="number"&&!Number.isSafeInteger(e))
-throw RangeError("Unsafe D1 integer");let t=BigInt(e);if(BigInt.asIntN(64,t)!==t)throw RangeError("D1 integer outside i6\
-4 range");let n=this.reserve(8);this.view.setBigInt64(n,t,!0)}writeF64(e){let t=this.reserve(8);this.view.setFloat64(t,e,
-!0)}}class Kr extends ae{readI64(){return this.view.getBigInt64(this.advance(8),!0)}readF64(){return this.view.getFloat64(this.
-advance(8),!0)}}function As(e){if(Q(e)){if(Q(e.cause)&&typeof e.cause.message==="string")return e.cause.message;if(typeof e.
-message==="string")return e.message}return String(e)}function Re(e){if(e instanceof DOMException&&e.name==="TimeoutError")
-return Cr;let t=As(e).trim().replace(/^D1_ERROR:\s*/i,"");if(/^D1_TYPE_ERROR:/i.test(t))return Se;if(/^D1 DB is overloaded\./i.
-test(t))return Or;if(/^D1 DB (?:storage operation exceeded timeout|exceeded its CPU time limit)\b/i.test(t))return Cr;if(/^(?:Network connection lost|Replica disconnected from primary|Cannot resolve D1 DB due to transient issue on remote node|D1 DB reset because its code was updated)\.?$/i.
+Yt))throw TypeError("Invalid SQL cursor");if(e==="d1.cursorClose")return r.cursors?.delete(s),s.close(),new Uint8Array;return s.
+next(t.count,o)}if(e==="d1.withSession"){let s=x(r.env,t.binding);if(!D(s,"withSession"))throw new A("Missing D1 session\
+ binding");if(typeof t.constraint!=="string")throw TypeError("Invalid D1 session constraint");let a=s.withSession(t.constraint);
+if(!Mr(a))throw TypeError("Invalid D1 session");return l(r.save(a))}let i=r.value(t.id);if(!Mr(i))throw TypeError("Inval\
+id D1 session handle");switch(e){case"d1.getBookmark":return l(i.getBookmark());case"d1.run":return Zt(i,n,o);default:throw Error("\
+Unknown D1 operation")}}class be extends H{writeRows(e,t,n=!0){if(n)$r(this,e);let r=this.pos;if(n)this.writeU32(0);let o=0;
+for(let i of t){if(!n)continue;if(!Array.isArray(i)||!e.length||i.length!==e.length)throw TypeError("Invalid D1 row");for(let s of i)
+Jr(this,s);o++}if(n)this.view.setUint32(r,o,!0)}insertStats(e,t){let n=new be(128);Qt(n,t),this.insertBytes(e,n.finish())}writeDurableStatement(e,
+t,n){let r=t===$e||t===Gt,o=r||t===at||t===$t,i=o||t===Jt,s=t!==Jt&&t!==at;if(o)this.writeU8(1);let a=this.pos;if(i)this.
+writeI64(0);if(o)this.writeU8(0);let u=this.pos;if(r||t===$t)this.writeU8(1);let c=e.exec(n.sql,...Qr(n.params)),d,y;try{
+if(this.writeRows(c.columnNames,c.raw(),s),d=c.rowsWritten,r)y=c.rowsRead}finally{c.close()}if(r)this.insertStats(u,{rows_read:y,
+rows_written:d,size_after:e.databaseSize});if(i&&d!==0)this.view.setBigInt64(a,BigInt(Ss(e)),!0)}writeI64(e){if(typeof e===
+"number"&&!Number.isSafeInteger(e))throw RangeError("Unsafe D1 integer");let t=BigInt(e);if(BigInt.asIntN(64,t)!==t)throw RangeError("\
+D1 integer outside i64 range");let n=this.reserve(8);this.view.setBigInt64(n,t,!0)}writeF64(e){let t=this.reserve(8);this.
+view.setFloat64(t,e,!0)}}class Kr extends ae{readI64(){return this.view.getBigInt64(this.advance(8),!0)}readF64(){return this.
+view.getFloat64(this.advance(8),!0)}}function As(e){if(Q(e)){if(Q(e.cause)&&typeof e.cause.message==="string")return e.cause.
+message;if(typeof e.message==="string")return e.message}return String(e)}function Re(e){if(e instanceof DOMException&&e.
+name==="TimeoutError")return Cr;let t=As(e).trim().replace(/^D1_ERROR:\s*/i,"");if(/^D1_TYPE_ERROR:/i.test(t))return Se;
+if(/^D1 DB is overloaded\./i.test(t))return Or;if(/^D1 DB (?:storage operation exceeded timeout|exceeded its CPU time limit)\b/i.
+test(t))return Cr;if(/^(?:Network connection lost|Replica disconnected from primary|Cannot resolve D1 DB due to transient issue on remote node|D1 DB reset because its code was updated)\.?$/i.
 test(t))return Is;if(/UNIQUE constraint failed/i.test(t))return gs;if(/FOREIGN KEY constraint failed/i.test(t))return ks;
 if(/constraint failed/i.test(t))return vs;if(/syntax error/i.test(t))return Es;if(/database is locked|SQLITE_BUSY/i.test(t))
 return Or;return ut}function Nr(e){let t=e.readStr(),n=e.readU32(),r=[];for(let o=0;o<n;o++){let i=e.readU8();if(i===0)r.
@@ -861,10 +863,10 @@ o;try{o=Xt(t)}catch{return K(Se)}if(o.kind===st)return K(Se);try{return e.transa
 o.kind,o);return i.finish()})}catch(i){return n?.(i),K(Re(i))}}class Yt{cursor;rows;failure;constructor(e){this.cursor=e,
 this.rows=e.raw()[Symbol.iterator]()}next(e,t){if(!O(e))throw TypeError("Invalid SQL page size");if(this.failure)return this.
 failure;try{let n=[];while(n.length<e){let r=this.rows.next();if(r.done)break;n.push(r.value)}return Vr(this.cursor.columnNames,
-n)}catch(n){return t?.(n),this.cursor.close(),this.failure=K(Re(n))}}close(){return this.cursor.close(),new Uint8Array}}
-function _s(e,t,n){let r=e.durable?.storage?.sql;if(!r)throw new A("No active SQLite-backed Durable Object");let o;try{o=
-Xt(t)}catch{return K(Se)}if("statements"in o||o.kind!==bs)return K(Se);try{let i=r.exec(o.sql,...Qr(o.params));try{return zr(e.
-save(new Yt(i)).id)}catch(s){throw i.close(),s}}catch(i){return n?.(i),K(Re(i))}}function Qr(e){return e.map((t)=>t instanceof
+n)}catch(n){return t?.(n),this.cursor.close(),this.failure=K(Re(n))}}close(){this.cursor.close()}}function _s(e,t,n){let r=e.
+durable?.storage?.sql;if(!r)throw new A("No active SQLite-backed Durable Object");let o;try{o=Xt(t)}catch{return K(Se)}if("\
+statements"in o||o.kind!==bs)return K(Se);try{let i=r.exec(o.sql,...Qr(o.params));try{let s=new Yt(i);return(e.cursors??=
+new Set).add(s),zr(e.save(s).id)}catch(s){throw i.close(),s}}catch(i){return n?.(i),K(Re(i))}}function Qr(e){return e.map((t)=>t instanceof
 Uint8Array?t.buffer:t)}async function Zt(e,t,n){let r;try{r=Xt(t)}catch{return K(Se)}try{if("statements"in r){if(typeof e.
 batch!=="function")return K(Se);let u=r.statements.map((y)=>Hr(e,y)),c=await e.batch(u);if(!Array.isArray(c)||c.length!==
 u.length)return K(ut);let d=new be;d.writeU8(Le),d.writeU32(c.length);for(let y of c){let m=jr(y,!0);if(m!==void 0)return n?.(y.

@@ -22,7 +22,13 @@ function isByteStream(value: unknown): value is ReadableStream<Uint8Array> {
   return value instanceof ReadableStream
 }
 
-function callArguments(list: unknown, body: Uint8Array, ctx: Invocation): unknown[] {
+/** Calls `use` with the decoded arguments. A stream that a failed call left unread is cancelled. */
+async function withArguments<T>(
+  list: unknown,
+  body: Uint8Array,
+  ctx: Invocation,
+  use: (input: unknown[]) => T,
+): Promise<Awaited<T>> {
   if (!Array.isArray(list)) throw new TypeError('Invalid call arguments')
   let offset = 0
   const take = (size: unknown) => {
@@ -55,7 +61,7 @@ function callArguments(list: unknown, body: Uint8Array, ctx: Invocation): unknow
     }
   }
   try {
-    return list.map(decode)
+    return await use(list.map(decode))
   } catch (error) {
     for (const stream of taken) void cancelUnused(stream)
     throw error
@@ -75,14 +81,17 @@ export async function runValueCall(
     case 'value.call': {
       const method = args.key === undefined ? target : member(target, args.key)
       if (typeof method !== 'function') throw new TypeError('value is not a function')
-      const input = callArguments(args.args, body, ctx)
-      return json(
-        ctx.save(await Reflect.apply(method, method === target ? undefined : target, input)),
-      )
+      const receiver = method === target ? undefined : target
+      const call = (input: unknown[]): unknown => Reflect.apply(method, receiver, input)
+      return json(ctx.save(await withArguments(args.args, body, ctx, call)))
     }
-    case 'value.construct':
+    case 'value.construct': {
       if (typeof target !== 'function') throw new TypeError('value is not a constructor')
-      return json(ctx.save(Reflect.construct(target, callArguments(args.args, body, ctx))))
+      // In an array, since a promise would otherwise be awaited and lose its class.
+      const create = (input: unknown[]): unknown[] => [Reflect.construct(target, input)]
+      const [made] = await withArguments(args.args, body, ctx, create)
+      return json(ctx.save(made))
+    }
     case 'value.bytes':
       if (target instanceof ArrayBuffer) return new Uint8Array(target)
       if (!ArrayBuffer.isView(target)) throw new TypeError('value is not bytes')

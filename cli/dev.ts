@@ -46,7 +46,7 @@ export async function dev(
   }
   building = false
   if (stale) build()
-  const PATH = [join(root, 'node_modules/.bin'), process.env.PATH].join(delimiter)
+  const PATH = [join(root, 'node_modules/.bin'), process.env.PATH ?? []].flat().join(delimiter)
   const server = spawn('cf', ['dev', ...args], {
     cwd: root,
     stdio: 'inherit',
@@ -63,6 +63,5 @@ export async function dev(
     process.exitCode = code ?? 1
   })
   // Ctrl-C reaches both processes, and these only the one they were sent to.
-  for (const signal of ['SIGTERM', 'SIGHUP'] as const)
-    process.once(signal, () => server.kill(signal))
+  for (const signal of ['SIGTERM', 'SIGHUP'] as const) process.on(signal, () => server.kill(signal))
 }

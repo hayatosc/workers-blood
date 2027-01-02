@@ -136,7 +136,11 @@ export async function runD1Call(
   if (op === 'd1.cursorRows' || op === 'd1.cursorClose') {
     const cursor = invocation.value(args.id)
     if (!(cursor instanceof DurableCursor)) throw new TypeError('Invalid SQL cursor')
-    if (op === 'd1.cursorClose') return cursor.close()
+    if (op === 'd1.cursorClose') {
+      invocation.cursors?.delete(cursor)
+      cursor.close()
+      return new Uint8Array()
+    }
     return cursor.next(args.count, report)
   }
   if (op === 'd1.withSession') {
@@ -545,9 +549,8 @@ class DurableCursor {
     }
   }
 
-  close(): Uint8Array {
+  close(): void {
     this.cursor.close()
-    return new Uint8Array()
   }
 }
 
@@ -569,7 +572,9 @@ function openCursor(
   try {
     const cursor = sql.exec(request.sql, ...durableParams(request.params))
     try {
-      return encodeD1ExecOk(invocation.save(new DurableCursor(cursor)).id)
+      const rows = new DurableCursor(cursor)
+      ;(invocation.cursors ??= new Set()).add(rows)
+      return encodeD1ExecOk(invocation.save(rows).id)
     } catch (error) {
       cursor.close()
       throw error

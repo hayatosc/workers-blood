@@ -33,4 +33,26 @@ describe('calls with a stream', () => {
       expect(cancel).toHaveBeenCalledOnce()
     },
   )
+
+  it.each(['value.call', 'value.construct'])(
+    'cancels a stream that a failed %s left',
+    async (op) => {
+      const { ctx, cancel, stream } = setup()
+      const { id } = ctx.save(function refuse() {
+        throw new RangeError('refused')
+      })
+      const args = { id, args: [{ kind: 'stream', id: stream }] }
+      await expect(runValueCall(op, args, new Uint8Array(), ctx)).rejects.toThrow('refused')
+      expect(cancel).toHaveBeenCalledOnce()
+    },
+  )
+
+  it('keeps a promise that it constructed', async () => {
+    const { ctx } = setup()
+    const { id } = ctx.save(Promise)
+    const executor = ctx.save((resolve: (value: number) => void) => resolve(1))
+    const args = { id, args: [{ kind: 'value', id: executor.id }] }
+    await runValueCall('value.construct', args, new Uint8Array(), ctx)
+    expect(ctx.value(executor.id + 1)).toBeInstanceOf(Promise)
+  })
 })

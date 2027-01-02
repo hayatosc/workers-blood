@@ -95,7 +95,7 @@ function isFunction(value: unknown): value is (...args: unknown[]) => unknown {
 }
 
 function isConfig(value: unknown): value is WorkerConfig {
-  return isRecord(value) && (value.env === undefined || isRecord(value.env))
+  return isRecord(value) && [value.env, value.exports].every((v) => v === undefined || isRecord(v))
 }
 
 async function loadConfig(path: string, mode: string): Promise<WorkerConfig> {

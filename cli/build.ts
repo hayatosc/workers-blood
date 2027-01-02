@@ -32,10 +32,11 @@ const features = [
   'tail-call',
 ].map((feature) => `--enable-${feature}`)
 
-const wasmOpt = join(
-  dirname(createRequire(import.meta.url).resolve('binaryen/package.json')),
-  'bin/wasm-opt',
-)
+/** Looked up when a build needs it, so that `init` and `--help` work without it. */
+function wasmOpt(): string {
+  const require = createRequire(import.meta.url)
+  return join(dirname(require.resolve('binaryen/package.json')), 'bin/wasm-opt')
+}
 
 function size(path: string): string {
   const bytes = readFileSync(path)
@@ -86,7 +87,7 @@ export async function build(
   run('blood', 'build', entry, ...target, '-o', wasm)
   const script = await checkProject(root, sources, options)
   if (options.optimize) {
-    run(process.execPath, wasmOpt, '-Oz', ...features, wasm, '-o', wasm)
+    run(process.execPath, wasmOpt(), '-Oz', ...features, wasm, '-o', wasm)
     if (script) {
       const source = readFileSync(script, 'utf8')
       writeFileSync(script, (await transform(source, { minify: true, format: 'esm' })).code)

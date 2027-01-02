@@ -17,7 +17,7 @@ pub service Counter {
 fn sign_out(key: workers.KvKey) -> bool needs { Sessions, Counter, workers.Calls } fails { workers.KvError, workers.Failure } {
     let known = Sessions.get(key)?.is_some()
     Sessions.delete(key)?
-    workers.Pending.in_background(workers.start_kv_delete("KV", key))?
+    workers.Pending.in_background(workers.start_kv_delete("SESSIONS", key))?
     known && Counter.add(1i64)? > 0i64
 }
 

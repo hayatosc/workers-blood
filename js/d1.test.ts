@@ -512,6 +512,23 @@ describe('SQLite-backed Durable Objects', () => {
     expect(source.close).toHaveBeenCalledOnce()
   })
 
+  it('closes what a trap left open, and nothing twice', async () => {
+    const { ctx, exec } = durableFixture()
+    const [left, closed] = [cursor(['id'], [[1]]), cursor(['id'], [[1]])]
+    exec.mockReturnValueOnce(left).mockReturnValueOnce(closed)
+    const open = () =>
+      runD1Call('d1.cursor', {}, buildD1Request(D1_KIND_QUERY, 'SELECT id FROM t'), ctx)
+    const entry = ctx.runEntry(async () => {
+      await open()
+      await open()
+      await runD1Call('d1.cursorClose', { id: 2 }, new Uint8Array(), ctx)
+      throw new Error('trap')
+    })
+    await expect(entry).rejects.toThrow('trap')
+    expect(left.close).toHaveBeenCalledOnce()
+    expect(closed.close).toHaveBeenCalledOnce()
+  })
+
   it('opens a cursor only for a query', async () => {
     const { ctx, exec } = durableFixture()
     const write = buildD1Request(D1_KIND_EXEC, 'DELETE FROM t')
