@@ -255,6 +255,27 @@ describe('WKB1 ABI contract', () => {
     expect(copies).not.toHaveBeenCalled()
   })
 
+  it('uses one tightly sized buffer for a large HTTP body and its framing', async () => {
+    const data = new Uint8Array(65536).fill(42)
+    const request = new Request('https://example.com/echo', { method: 'POST', body: data })
+    const input = await encodeRequest(request)
+    const output = await encodeResponse(new Response(data))
+    for (const frame of [input, output]) {
+      expect(frame.buffer.byteLength).toBe(frame.byteLength)
+      expect(Buffer.compare(frame.subarray(-data.length), data)).toBe(0)
+    }
+    const signal = new AbortController().signal
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let i = 0; i < data.length; i += 4096) controller.enqueue(data.subarray(i, i + 4096))
+        controller.close()
+      },
+    })
+    const chunked = await encodeResponse(new Response(stream), undefined, '', 'automatic', signal)
+    expect(chunked.buffer.byteLength).toBeLessThan(output.length + 4096)
+    expect(Buffer.compare(chunked, output)).toBe(0)
+  })
+
   it('keeps the header count and body aligned when names and values grow the writer', async () => {
     const headers = new Headers()
     for (let i = 0; i < 48; i++) headers.set(`x-test-${i}`, 'x'.repeat(i * 3 + 1))

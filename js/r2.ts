@@ -330,8 +330,7 @@ export async function runR2(
         const body = new Uint8Array(await obj.arrayBuffer())
         const w = responseHeader(R2_RES_OK_OBJECT)
         w.writeHead(toHead(obj))
-        w.writeBytes(body)
-        return w.finish()
+        return w.finishWithBytes(body)
       }
       case R2_OP_HEAD: {
         if (!bucket.head) return encodeR2Error(R2_RES_ERR_HOST, 'bucket.head unavailable')

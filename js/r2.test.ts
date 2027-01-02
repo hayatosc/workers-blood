@@ -209,6 +209,26 @@ describe('WKR1 R2 wire protocol', () => {
     expect((await runR2({ head }, w.finish()))[4]).toBe(R2_RES_ERR_HOST)
   })
 
+  it('sizes the WKR1 reply to the actual object bytes plus its metadata', async () => {
+    const frame = new WireWriter()
+    frame.writeU32(R2_ABI_MAGIC)
+    frame.writeU8(R2_OP_GET)
+    frame.writeStr('茶')
+    frame.writeU8(R2_COND_NONE)
+    const data = new Uint8Array(65536).fill(161)
+    const get = (key: string) =>
+      Promise.resolve({
+        key,
+        size: data.length,
+        etag: 'tag',
+        arrayBuffer: () => Promise.resolve(data.buffer),
+      })
+    const out = await runR2({ get }, frame.finish())
+    expect(out[4]).toBe(R2_RES_OK_OBJECT)
+    expect(out.buffer.byteLength).toBe(out.byteLength)
+    expect(Buffer.compare(out.subarray(-data.length), data)).toBe(0)
+  })
+
   it('transfers a part stream exactly once without reading or replacing it', async () => {
     const { streams } = new Invocation({})
     const source = new ReadableStream<Uint8Array>({ start: (controller) => controller.close() })

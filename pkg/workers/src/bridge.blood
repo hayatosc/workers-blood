@@ -40,6 +40,9 @@ class WireWriter {
     let next = Math.max(1, this.buf.byteLength);
     while (next < needed)
       next *= 2;
+    this.grow(next);
+  }
+  grow(next) {
     const grown = new Uint8Array(next);
     grown.set(this.buf.subarray(0, this.pos));
     this.buf = grown;
@@ -76,10 +79,16 @@ class WireWriter {
   }
   writeBytes(bytes) {
     this.writeU32(bytes.byteLength);
-    this.appendBytes(bytes);
+    this.ensure(bytes.byteLength);
+    this.copyBytes(bytes);
   }
   appendBytes(bytes) {
-    this.ensure(bytes.byteLength);
+    const needed = this.pos + bytes.byteLength;
+    if (needed > this.buf.byteLength)
+      this.grow(Math.max(needed, this.buf.byteLength * 2));
+    this.copyBytes(bytes);
+  }
+  copyBytes(bytes) {
     this.buf.set(bytes, this.pos);
     this.pos += bytes.byteLength;
   }
@@ -107,6 +116,15 @@ class WireWriter {
   }
   finish() {
     return this.buf.subarray(0, this.pos);
+  }
+  finishWithBytes(bytes) {
+    checkUnsigned(bytes.byteLength, 4294967295);
+    const needed = this.pos + 4 + bytes.byteLength;
+    if (needed > this.buf.byteLength)
+      this.grow(needed);
+    this.writeU32(bytes.byteLength);
+    this.copyBytes(bytes);
+    return this.finish();
   }
 }
 
@@ -235,9 +253,8 @@ async function encodeRequest(request, headersOnly = false) {
   w.writeStr(url.search);
   w.writeHeaders(request.headers);
   if (!headersOnly && request.body)
-    w.writeBytes(new Uint8Array(await request.arrayBuffer()));
-  else
-    w.writeU32(0);
+    return w.finishWithBytes(new Uint8Array(await request.arrayBuffer()));
+  w.writeU32(0);
   return w.finish();
 }
 function readResponse(bytes) {
@@ -410,7 +427,7 @@ async function encodeResponse(response, streamId, statusText = response.statusTe
       throw new TypeError("Response body already consumed");
     await w.writeBody(response.body, signal);
   } else if (response.body)
-    w.writeBytes(new Uint8Array(await response.arrayBuffer()));
+    return w.finishWithBytes(new Uint8Array(await response.arrayBuffer()));
   else
     w.writeU32(0);
   return w.finish();
@@ -5274,8 +5291,7 @@ async function runR2(bucket, reqBytes, streams) {
         const body = new Uint8Array(await obj.arrayBuffer());
         const w = responseHeader(R2_RES_OK_OBJECT);
         w.writeHead(toHead(obj));
-        w.writeBytes(body);
-        return w.finish();
+        return w.finishWithBytes(body);
       }
       case R2_OP_HEAD: {
         if (!bucket.head)
