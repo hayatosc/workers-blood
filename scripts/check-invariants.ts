@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { type Dirent, existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { dirname, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -28,33 +28,225 @@ const HTTP_LINEAR_STRUCTS = ['SseWriter'] as const
 
 const VALIDATED_KEYS = ['KvKey', 'R2Key'] as const
 
-function stripLineComments(text: string): string {
-  return text
-    .split('\n')
-    .map((line) => {
-      let inString = false
-      let escaped = false
-      for (let i = 0; i < line.length; i += 1) {
-        const ch = line[i]
-        if (inString) {
-          if (escaped) {
-            escaped = false
-          } else if (ch === '\\') {
-            escaped = true
-          } else if (ch === '"') {
-            inString = false
+const BLOOD_REPO_URL = /^https:\/\/github\.com\/anomalyco\/blood(?:\.git)?$/
+
+type Token =
+  | { kind: 'ident'; text: string }
+  | { kind: 'string'; value: string }
+  | { kind: 'punct'; text: string }
+
+function decodeEscape(text: string, pos: number): { char: string; next: number } {
+  if (pos >= text.length) {
+    return { char: '', next: pos }
+  }
+  const ch = text[pos]
+  switch (ch) {
+    case '\\':
+      return { char: '\\', next: pos + 1 }
+    case '"':
+      return { char: '"', next: pos + 1 }
+    case "'":
+      return { char: "'", next: pos + 1 }
+    case 'n':
+      return { char: '\n', next: pos + 1 }
+    case 'r':
+      return { char: '\r', next: pos + 1 }
+    case 't':
+      return { char: '\t', next: pos + 1 }
+    case '0':
+      return { char: '\0', next: pos + 1 }
+    case 'x': {
+      const hex = text.slice(pos + 1, pos + 3)
+      if (/^[0-9a-fA-F]{2}$/.test(hex)) {
+        return { char: String.fromCharCode(Number.parseInt(hex, 16)), next: pos + 3 }
+      }
+      return { char: 'x', next: pos + 1 }
+    }
+    case 'u': {
+      if (text[pos + 1] === '{') {
+        const close = text.indexOf('}', pos + 2)
+        if (close !== -1) {
+          const hex = text.slice(pos + 2, close)
+          if (/^[0-9a-fA-F]{1,6}$/.test(hex)) {
+            const code = Number.parseInt(hex, 16)
+            if (code <= 0x10ffff) {
+              return { char: String.fromCodePoint(code), next: close + 1 }
+            }
           }
-          continue
-        }
-        if (ch === '"') {
-          inString = true
-        } else if (ch === '/' && line[i + 1] === '/') {
-          return line.slice(0, i)
         }
       }
-      return line
-    })
-    .join('\n')
+      return { char: 'u', next: pos + 1 }
+    }
+    default:
+      return { char: ch, next: pos + 1 }
+  }
+}
+
+function tryMatchRawString(text: string, start: number): { value: string; next: number } | null {
+  if (text[start] !== 'r') {
+    return null
+  }
+  let j = start + 1
+  while (j < text.length && text[j] === '#') {
+    j += 1
+  }
+  if (text[j] !== '"') {
+    return null
+  }
+  const hashes = j - (start + 1)
+  const closing = `"${'#'.repeat(hashes)}`
+  const endIdx = text.indexOf(closing, j + 1)
+  if (endIdx === -1) {
+    return { value: text.slice(j + 1), next: text.length }
+  }
+  return { value: text.slice(j + 1, endIdx), next: endIdx + closing.length }
+}
+
+function tokenizeBlood(text: string): Token[] {
+  const tokens: Token[] = []
+  let i = 0
+  const len = text.length
+
+  while (i < len) {
+    const ch = text[i]
+
+    if (/\s/.test(ch)) {
+      i += 1
+      continue
+    }
+
+    if (ch === '/' && text[i + 1] === '/') {
+      const nl = text.indexOf('\n', i + 2)
+      i = nl === -1 ? len : nl + 1
+      continue
+    }
+
+    if (ch === 'r') {
+      const raw = tryMatchRawString(text, i)
+      if (raw !== null) {
+        tokens.push({ kind: 'string', value: raw.value })
+        i = raw.next
+        continue
+      }
+    }
+
+    if (ch === '"') {
+      i += 1
+      let value = ''
+      while (i < len) {
+        const c = text[i]
+        if (c === '\\') {
+          const decoded = decodeEscape(text, i + 1)
+          value += decoded.char
+          i = decoded.next
+        } else if (c === '"') {
+          i += 1
+          break
+        } else {
+          value += c
+          i += 1
+        }
+      }
+      tokens.push({ kind: 'string', value })
+      continue
+    }
+
+    if (/[A-Za-z_]/.test(ch)) {
+      const start = i
+      i += 1
+      while (i < len && /[A-Za-z0-9_]/.test(text[i])) {
+        i += 1
+      }
+      tokens.push({ kind: 'ident', text: text.slice(start, i) })
+      continue
+    }
+
+    tokens.push({ kind: 'punct', text: ch })
+    i += 1
+  }
+
+  return tokens
+}
+
+function findMatchingClose(
+  tokens: Token[],
+  openIdx: number,
+  openChar: string,
+  closeChar: string,
+): number | undefined {
+  const first = tokens[openIdx]
+  if (first === undefined || first.kind !== 'punct' || first.text !== openChar) {
+    return undefined
+  }
+  let depth = 0
+  for (let i = openIdx; i < tokens.length; i += 1) {
+    const tok = tokens[i]
+    if (tok.kind === 'punct') {
+      if (tok.text === openChar) {
+        depth += 1
+      } else if (tok.text === closeChar) {
+        depth -= 1
+        if (depth === 0) {
+          return i
+        }
+      }
+    }
+  }
+  return undefined
+}
+
+function findTopLevelFields(
+  tokens: Token[],
+  start: number,
+  end: number,
+  fieldName: string,
+): number[] {
+  const valueIndices: number[] = []
+  let braceDepth = 0
+  let bracketDepth = 0
+  for (let i = start; i < end; i += 1) {
+    const tok = tokens[i]
+    if (tok.kind === 'punct') {
+      if (tok.text === '{') {
+        braceDepth += 1
+      } else if (tok.text === '}') {
+        braceDepth = Math.max(0, braceDepth - 1)
+      } else if (tok.text === '[') {
+        bracketDepth += 1
+      } else if (tok.text === ']') {
+        bracketDepth = Math.max(0, bracketDepth - 1)
+      }
+      continue
+    }
+    if (
+      braceDepth === 0 &&
+      bracketDepth === 0 &&
+      tok.kind === 'ident' &&
+      tok.text === fieldName &&
+      i + 2 < end
+    ) {
+      const colon = tokens[i + 1]
+      if (colon.kind === 'punct' && colon.text === ':') {
+        valueIndices.push(i + 2)
+      }
+    }
+  }
+  return valueIndices
+}
+
+function readStringListAt(tokens: Token[], openBracketIdx: number): string[] | undefined {
+  const closeIdx = findMatchingClose(tokens, openBracketIdx, '[', ']')
+  if (closeIdx === undefined) {
+    return undefined
+  }
+  const values: string[] = []
+  for (let i = openBracketIdx + 1; i < closeIdx; i += 1) {
+    const tok = tokens[i]
+    if (tok.kind === 'string') {
+      values.push(tok.value)
+    }
+  }
+  return values
 }
 
 function maskSegment(segment: string): string {
@@ -70,45 +262,32 @@ function maskCommentsAndStrings(text: string): string {
   while (i < len) {
     const ch = text[i]
 
-    // Line comment
     if (ch === '/' && text[i + 1] === '/') {
       if (i > plainStart) {
         chunks.push(text.slice(plainStart, i))
       }
       const nl = text.indexOf('\n', i + 2)
-      const stop = nl === -1 ? len : nl
-      // strip comment text while keeping newline boundary
-      i = stop
+      i = nl === -1 ? len : nl
       plainStart = i
       continue
     }
 
-    // Raw string: r#"..."#, r##"..."##, etc.
-    if (ch === 'r' && i + 1 < len && text[i + 1] === '#') {
+    if (ch === 'r') {
       const prev = i > 0 ? text[i - 1] : ''
       if (!/[A-Za-z0-9_]/.test(prev)) {
-        let hashes = 0
-        let j = i + 1
-        while (j < len && text[j] === '#') {
-          hashes += 1
-          j += 1
-        }
-        if (j < len && text[j] === '"') {
+        const raw = tryMatchRawString(text, i)
+        if (raw !== null) {
           if (i > plainStart) {
             chunks.push(text.slice(plainStart, i))
           }
-          const closing = `"${'#'.repeat(hashes)}`
-          const endIdx = text.indexOf(closing, j + 1)
-          const stop = endIdx === -1 ? len : endIdx + closing.length
-          chunks.push(maskSegment(text.slice(i, stop)))
-          i = stop
+          chunks.push(maskSegment(text.slice(i, raw.next)))
+          i = raw.next
           plainStart = i
           continue
         }
       }
     }
 
-    // Regular string literal
     if (ch === '"') {
       if (i > plainStart) {
         chunks.push(text.slice(plainStart, i))
@@ -141,188 +320,37 @@ function maskCommentsAndStrings(text: string): string {
   return chunks.join('')
 }
 
-function extractDelimitedBlock(
-  text: string,
-  openIndex: number,
-  openChar: string,
-  closeChar: string,
-): string | undefined {
-  if (text[openIndex] !== openChar) {
+function extractBraceBlockFromMasked(text: string, openBraceIndex: number): string | undefined {
+  if (text[openBraceIndex] !== '{') {
     return undefined
   }
   let depth = 0
-  let inString = false
-  let escaped = false
-  for (let i = openIndex; i < text.length; i += 1) {
+  for (let i = openBraceIndex; i < text.length; i += 1) {
     const ch = text[i]
-    if (inString) {
-      if (escaped) {
-        escaped = false
-      } else if (ch === '\\') {
-        escaped = true
-      } else if (ch === '"') {
-        inString = false
-      }
-      continue
-    }
-    if (ch === '"') {
-      inString = true
-    } else if (ch === openChar) {
+    if (ch === '{') {
       depth += 1
-    } else if (ch === closeChar) {
+    } else if (ch === '}') {
       depth -= 1
       if (depth === 0) {
-        return text.slice(openIndex + 1, i)
+        return text.slice(openBraceIndex + 1, i)
       }
     }
   }
   return undefined
 }
 
-function extractBraceBlock(text: string, openBraceIndex: number): string | undefined {
-  return extractDelimitedBlock(text, openBraceIndex, '{', '}')
-}
-
-function extractBracketList(text: string, openBracketIndex: number): string | undefined {
-  return extractDelimitedBlock(text, openBracketIndex, '[', ']')
-}
-
-function extractAllBlocks(text: string, headerPattern: RegExp): string[] {
+function extractAllBlocksFromMasked(text: string, headerPattern: RegExp): string[] {
   const flags = headerPattern.flags.includes('g') ? headerPattern.flags : `${headerPattern.flags}g`
   const re = new RegExp(headerPattern.source, flags)
   const blocks: string[] = []
   for (const match of text.matchAll(re)) {
     const openIdx = match.index + match[0].length - 1
-    const block = extractBraceBlock(text, openIdx)
+    const block = extractBraceBlockFromMasked(text, openIdx)
     if (block !== undefined) {
       blocks.push(block)
     }
   }
   return blocks
-}
-
-function extractTopLevelFields(block: string): string {
-  let out = ''
-  let braceDepth = 0
-  let bracketDepth = 0
-  let inString = false
-  let escaped = false
-  for (let i = 0; i < block.length; i += 1) {
-    const ch = block[i]
-    if (inString) {
-      if (braceDepth === 0 && bracketDepth <= 1) {
-        out += ch
-      }
-      if (escaped) {
-        escaped = false
-      } else if (ch === '\\') {
-        escaped = true
-      } else if (ch === '"') {
-        inString = false
-      }
-      continue
-    }
-    if (ch === '"') {
-      inString = true
-      if (braceDepth === 0 && bracketDepth <= 1) {
-        out += ch
-      }
-    } else if (ch === '{') {
-      braceDepth += 1
-      if (braceDepth === 1 && bracketDepth === 0) {
-        out += '{}'
-      }
-    } else if (ch === '}') {
-      braceDepth = Math.max(0, braceDepth - 1)
-    } else if (ch === '[') {
-      bracketDepth += 1
-      if (braceDepth === 0 && bracketDepth === 1) {
-        out += '['
-      }
-    } else if (ch === ']') {
-      if (braceDepth === 0 && bracketDepth === 1) {
-        out += ']'
-      }
-      bracketDepth = Math.max(0, bracketDepth - 1)
-    } else if (braceDepth === 0 && bracketDepth <= 1) {
-      out += ch
-    }
-  }
-  return out
-}
-
-function findTopLevelFfiBlock(pkgBody: string): string | undefined {
-  let braceDepth = 0
-  let bracketDepth = 0
-  let inString = false
-  let escaped = false
-  for (let i = 0; i < pkgBody.length; i += 1) {
-    const ch = pkgBody[i]
-    if (inString) {
-      if (escaped) {
-        escaped = false
-      } else if (ch === '\\') {
-        escaped = true
-      } else if (ch === '"') {
-        inString = false
-      }
-      continue
-    }
-    if (ch === '"') {
-      inString = true
-      continue
-    }
-    if (braceDepth === 0 && bracketDepth === 0) {
-      const slice = pkgBody.slice(i)
-      const match = /^ffi:\s*Ffi\s*\{/.exec(slice)
-      if (match !== null) {
-        const prev = i > 0 ? pkgBody[i - 1] : ''
-        if (!/[A-Za-z0-9_]/.test(prev)) {
-          return extractBraceBlock(pkgBody, i + match[0].length - 1)
-        }
-      }
-    }
-    if (ch === '{') {
-      braceDepth += 1
-    } else if (ch === '}') {
-      braceDepth = Math.max(0, braceDepth - 1)
-    } else if (ch === '[') {
-      bracketDepth += 1
-    } else if (ch === ']') {
-      bracketDepth = Math.max(0, bracketDepth - 1)
-    }
-  }
-  return undefined
-}
-
-function extractStringLiterals(text: string): string[] {
-  const literals: string[] = []
-  let i = 0
-  while (i < text.length) {
-    if (text[i] === '"') {
-      i += 1
-      let value = ''
-      let escaped = false
-      while (i < text.length) {
-        const ch = text[i]
-        i += 1
-        if (escaped) {
-          value += ch
-          escaped = false
-        } else if (ch === '\\') {
-          escaped = true
-        } else if (ch === '"') {
-          literals.push(value)
-          break
-        } else {
-          value += ch
-        }
-      }
-      continue
-    }
-    i += 1
-  }
-  return literals
 }
 
 function readTextSafe(
@@ -366,13 +394,28 @@ function walk(
   errors: string[],
   rootScan: boolean,
   out: string[] = [],
+  visitedDirs: Set<string> = new Set(),
 ): string[] {
   if (!existsSync(dir)) {
     return out
   }
-  let entries: ReturnType<typeof readdirSync>
+  let realDir: string
   try {
-    entries = readdirSync(dir, { withFileTypes: true })
+    realDir = realpathSync(dir)
+  } catch (err) {
+    const rel = relative(rootDir, dir).replaceAll('\\', '/') || '.'
+    const reason = err instanceof Error ? err.message : String(err)
+    errors.push(`${rel}: unreadable directory (${reason})`)
+    return out
+  }
+  if (visitedDirs.has(realDir)) {
+    return out
+  }
+  visitedDirs.add(realDir)
+
+  let entries: Dirent[]
+  try {
+    entries = readdirSync(dir, { withFileTypes: true, encoding: 'utf8' })
   } catch (err) {
     const rel = relative(rootDir, dir).replaceAll('\\', '/') || '.'
     const reason = err instanceof Error ? err.message : String(err)
@@ -386,7 +429,26 @@ function walk(
       if (shouldSkipDir(relPath, entry.name, rootScan)) {
         continue
       }
-      walk(rootDir, fullPath, predicate, errors, rootScan, out)
+      walk(rootDir, fullPath, predicate, errors, rootScan, out, visitedDirs)
+    } else if (entry.isSymbolicLink()) {
+      if (shouldSkipDir(relPath, entry.name, rootScan)) {
+        continue
+      }
+      let targetStat: ReturnType<typeof statSync>
+      try {
+        targetStat = statSync(fullPath)
+      } catch (err) {
+        if (predicate(relPath)) {
+          const reason = err instanceof Error ? err.message : String(err)
+          errors.push(`${relPath}: unreadable symlink (${reason})`)
+        }
+        continue
+      }
+      if (targetStat.isDirectory()) {
+        walk(rootDir, fullPath, predicate, errors, rootScan, out, visitedDirs)
+      } else if (predicate(relPath)) {
+        out.push(relPath)
+      }
     } else if (predicate(relPath)) {
       out.push(relPath)
     }
@@ -408,14 +470,39 @@ function checkRootPackage(rootDir: string, errors: string[]): void {
   }
 }
 
+function extractWorkspaceToolchain(workspaceText: string): string | undefined {
+  const tokens = tokenizeBlood(workspaceText)
+  for (let i = 0; i + 1 < tokens.length; i += 1) {
+    const tok = tokens[i]
+    const next = tokens[i + 1]
+    if (
+      tok.kind === 'ident' &&
+      tok.text === 'Workspace' &&
+      next.kind === 'punct' &&
+      next.text === '{'
+    ) {
+      const closeIdx = findMatchingClose(tokens, i + 1, '{', '}')
+      if (closeIdx === undefined) {
+        return undefined
+      }
+      const fieldIndices = findTopLevelFields(tokens, i + 2, closeIdx, 'toolchain')
+      for (const valIdx of fieldIndices) {
+        const valTok = tokens[valIdx]
+        if (valTok?.kind === 'string') {
+          return valTok.value
+        }
+      }
+    }
+  }
+  return undefined
+}
+
 function checkToolchainAlignment(rootDir: string, errors: string[]): void {
   const workspaceText = readTextSafe(
     resolve(rootDir, 'workspace.blood'),
     'workspace.blood',
     errors,
-    {
-      reportMissing: true,
-    },
+    { reportMissing: true },
   )
   const miseLockText = readTextSafe(resolve(rootDir, 'mise.lock'), 'mise.lock', errors, {
     reportMissing: true,
@@ -424,67 +511,87 @@ function checkToolchainAlignment(rootDir: string, errors: string[]): void {
     reportMissing: true,
   })
 
-  if (workspaceText === undefined || miseLockText === undefined || packageLockText === undefined) {
-    return
-  }
-
-  const wsVersion = stripLineComments(workspaceText).match(/\btoolchain:\s*"([^"]+)"/)?.[1]
-  if (wsVersion === undefined) {
-    errors.push('workspace.blood: missing toolchain version')
-    return
-  }
-
-  const toolBlock = miseLockText.match(
-    /\[\[tools\."github:anomalyco\/blood"\]\]([\s\S]*?)(?:\n\[|$)/,
-  )?.[1]
-  const miseVersion = toolBlock?.match(/^\s*version\s*=\s*"([^"]+)"/m)?.[1]
-  if (miseVersion === undefined) {
-    errors.push('mise.lock: missing github:anomalyco/blood tool version')
-  } else if (miseVersion !== wsVersion) {
-    errors.push(
-      `toolchain mismatch: workspace.blood pins "${wsVersion}" but mise.lock pins github:anomalyco/blood "${miseVersion}"`,
-    )
-  }
-
-  const skillBlocks = [...miseLockText.matchAll(/\[\[skills\.blood\]\]([\s\S]*?)(?=\n\[|$)/g)].map(
-    (m) => m[1],
-  )
-  const bloodSkillBlock = skillBlocks.find((block) =>
-    /^\s*source\s*=\s*"github:anomalyco\/blood"/m.test(block),
-  )
-  const skillCommit = bloodSkillBlock?.match(/^\s*commit\s*=\s*"([^"]+)"/m)?.[1]
-  if (skillCommit === undefined) {
-    errors.push(
-      'mise.lock: missing skills.blood entry for source "github:anomalyco/blood" with commit',
-    )
-    return
-  }
-
-  const lockedDepBlocks = extractAllBlocks(stripLineComments(packageLockText), /\bLockedDep\s*\{/)
-  const bloodDepCommits: string[] = []
-  for (const depBlock of lockedDepBlocks) {
-    if (!/\burl:\s*"https:\/\/github\.com\/anomalyco\/blood\.git"/.test(depBlock)) {
-      continue
-    }
-    const commit = depBlock.match(/\bcommit:\s*"([^"]+)"/)?.[1]
-    if (commit === undefined) {
-      errors.push('package.lock: Blood LockedDep entry is missing commit')
-    } else {
-      bloodDepCommits.push(commit)
+  let wsVersion: string | undefined
+  if (workspaceText !== undefined) {
+    wsVersion = extractWorkspaceToolchain(workspaceText)
+    if (wsVersion === undefined) {
+      errors.push('workspace.blood: missing toolchain version')
     }
   }
 
-  if (bloodDepCommits.length === 0) {
-    errors.push('package.lock: no github.com/anomalyco/blood.git dependency commits found')
-    return
-  }
-
-  for (const depCommit of bloodDepCommits) {
-    if (depCommit !== skillCommit) {
+  let skillCommit: string | undefined
+  if (miseLockText !== undefined) {
+    const toolBlock = miseLockText.match(
+      /\[\[tools\."github:anomalyco\/blood"\]\]([\s\S]*?)(?:\n\[|$)/,
+    )?.[1]
+    const miseVersion = toolBlock?.match(/^\s*version\s*=\s*"([^"]+)"/m)?.[1]
+    if (miseVersion === undefined) {
+      errors.push('mise.lock: missing github:anomalyco/blood tool version')
+    } else if (wsVersion !== undefined && miseVersion !== wsVersion) {
       errors.push(
-        `Blood commit mismatch: mise.lock skills.blood pins "${skillCommit}" but package.lock has "${depCommit}"`,
+        `toolchain mismatch: workspace.blood pins "${wsVersion}" but mise.lock pins github:anomalyco/blood "${miseVersion}"`,
       )
-      break
+    }
+
+    const skillBlocks = [
+      ...miseLockText.matchAll(/\[\[skills\.blood\]\]([\s\S]*?)(?=\n\[|$)/g),
+    ].map((m) => m[1])
+    const bloodSkillBlock = skillBlocks.find((block) =>
+      /^\s*source\s*=\s*"github:anomalyco\/blood"/m.test(block),
+    )
+    skillCommit = bloodSkillBlock?.match(/^\s*commit\s*=\s*"([^"]+)"/m)?.[1]
+    if (skillCommit === undefined) {
+      errors.push(
+        'mise.lock: missing skills.blood entry for source "github:anomalyco/blood" with commit',
+      )
+    }
+  }
+
+  if (packageLockText !== undefined) {
+    const tokens = tokenizeBlood(packageLockText)
+    const bloodDepCommits: string[] = []
+    let sawBloodDep = false
+    for (let i = 0; i + 1 < tokens.length; i += 1) {
+      const tok = tokens[i]
+      const next = tokens[i + 1]
+      if (
+        tok.kind !== 'ident' ||
+        tok.text !== 'LockedDep' ||
+        next.kind !== 'punct' ||
+        next.text !== '{'
+      ) {
+        continue
+      }
+      const closeIdx = findMatchingClose(tokens, i + 1, '{', '}')
+      if (closeIdx === undefined) {
+        continue
+      }
+      const urlIndices = findTopLevelFields(tokens, i + 2, closeIdx, 'url')
+      const urlTok = urlIndices.length > 0 ? tokens[urlIndices[0]] : undefined
+      if (urlTok?.kind !== 'string' || !BLOOD_REPO_URL.test(urlTok.value)) {
+        continue
+      }
+      sawBloodDep = true
+      const commitIndices = findTopLevelFields(tokens, i + 2, closeIdx, 'commit')
+      const commitTok = commitIndices.length > 0 ? tokens[commitIndices[0]] : undefined
+      if (commitTok?.kind !== 'string') {
+        errors.push('package.lock: Blood LockedDep entry is missing commit')
+      } else {
+        bloodDepCommits.push(commitTok.value)
+      }
+    }
+
+    if (!sawBloodDep) {
+      errors.push('package.lock: no github.com/anomalyco/blood dependency commits found')
+    } else if (skillCommit !== undefined) {
+      for (const depCommit of bloodDepCommits) {
+        if (depCommit !== skillCommit) {
+          errors.push(
+            `Blood commit mismatch: mise.lock skills.blood pins "${skillCommit}" but package.lock has "${depCommit}"`,
+          )
+          break
+        }
+      }
     }
   }
 }
@@ -495,34 +602,80 @@ function checkCoreWorkersManifest(rootDir: string, errors: string[]): void {
   if (raw === undefined) {
     return
   }
-  const text = stripLineComments(raw)
-  const pkgMatch = /\bPackage\s*\{/.exec(text)
-  const pkgBody =
-    pkgMatch !== null ? extractBraceBlock(text, pkgMatch.index + pkgMatch[0].length - 1) : undefined
-  if (pkgBody === undefined) {
+  const tokens = tokenizeBlood(raw)
+  let pkgOpenIdx: number | undefined
+  let pkgCloseIdx: number | undefined
+  for (let i = 0; i + 1 < tokens.length; i += 1) {
+    const tok = tokens[i]
+    const next = tokens[i + 1]
+    if (
+      tok.kind === 'ident' &&
+      tok.text === 'Package' &&
+      next.kind === 'punct' &&
+      next.text === '{'
+    ) {
+      const closeIdx = findMatchingClose(tokens, i + 1, '{', '}')
+      if (closeIdx !== undefined) {
+        pkgOpenIdx = i + 1
+        pkgCloseIdx = closeIdx
+        break
+      }
+    }
+  }
+
+  if (pkgOpenIdx === undefined || pkgCloseIdx === undefined) {
     errors.push(`${relPath}: missing Package { ... } block`)
     return
   }
 
-  const topLevel = extractTopLevelFields(pkgBody)
-  if (!/\bcaps:\s*\[\s*\]/.test(topLevel)) {
+  const capsIndices = findTopLevelFields(tokens, pkgOpenIdx + 1, pkgCloseIdx, 'caps')
+  const hasEmptyCapsOnly =
+    capsIndices.length > 0 &&
+    capsIndices.every((valIdx) => {
+      const open = tokens[valIdx]
+      const close = tokens[valIdx + 1]
+      return (
+        open?.kind === 'punct' && open.text === '[' && close?.kind === 'punct' && close.text === ']'
+      )
+    })
+  if (!hasEmptyCapsOnly) {
     errors.push(`${relPath}: core workers package must keep top-level caps: []`)
   }
-  if (/\bdeps:\s*\[/.test(topLevel)) {
+
+  const depsIndices = findTopLevelFields(tokens, pkgOpenIdx + 1, pkgCloseIdx, 'deps')
+  if (depsIndices.length > 0) {
     errors.push(
       `${relPath}: core workers package must have zero external runtime dependencies (remove deps:; use test_deps: for tests only)`,
     )
   }
 
-  const ffiBody = findTopLevelFfiBlock(pkgBody)
+  const ffiIndices = findTopLevelFields(tokens, pkgOpenIdx + 1, pkgCloseIdx, 'ffi')
   let hasWbWildcard = false
-  if (ffiBody !== undefined) {
-    const symbolsMatch = /\bsymbols:\s*\[/.exec(ffiBody)
-    if (symbolsMatch !== null) {
-      const list = extractBracketList(ffiBody, symbolsMatch.index + symbolsMatch[0].length - 1)
-      if (list !== undefined) {
-        hasWbWildcard = extractStringLiterals(list).includes('wb_*')
+  for (const valIdx of ffiIndices) {
+    const ffiIdent = tokens[valIdx]
+    const ffiOpen = tokens[valIdx + 1]
+    if (
+      ffiIdent?.kind !== 'ident' ||
+      ffiIdent.text !== 'Ffi' ||
+      ffiOpen?.kind !== 'punct' ||
+      ffiOpen.text !== '{'
+    ) {
+      continue
+    }
+    const ffiClose = findMatchingClose(tokens, valIdx + 1, '{', '}')
+    if (ffiClose === undefined) {
+      continue
+    }
+    const symIndices = findTopLevelFields(tokens, valIdx + 2, ffiClose, 'symbols')
+    for (const symValIdx of symIndices) {
+      const list = readStringListAt(tokens, symValIdx)
+      if (list !== undefined && list.includes('wb_*')) {
+        hasWbWildcard = true
+        break
       }
+    }
+    if (hasWbWildcard) {
+      break
     }
   }
   if (!hasWbWildcard) {
@@ -543,13 +696,25 @@ function checkAllowUndefinedScope(rootDir: string, errors: string[]): void {
     if (raw === undefined) {
       continue
     }
-    const text = stripLineComments(raw)
+    const tokens = tokenizeBlood(raw)
     let hasAllowUndefined = false
-    for (const match of text.matchAll(/\bld_flags:\s*\[/g)) {
-      const list = extractBracketList(text, match.index + match[0].length - 1)
-      if (list !== undefined && extractStringLiterals(list).includes('--allow-undefined')) {
-        hasAllowUndefined = true
-        break
+    for (let i = 0; i + 2 < tokens.length; i += 1) {
+      const tok = tokens[i]
+      const colon = tokens[i + 1]
+      const open = tokens[i + 2]
+      if (
+        tok.kind === 'ident' &&
+        tok.text === 'ld_flags' &&
+        colon.kind === 'punct' &&
+        colon.text === ':' &&
+        open.kind === 'punct' &&
+        open.text === '['
+      ) {
+        const list = readStringListAt(tokens, i + 2)
+        if (list !== undefined && list.includes('--allow-undefined')) {
+          hasAllowUndefined = true
+          break
+        }
       }
     }
     if (hasAllowUndefined && !isAllowedWasmEntryManifest(rel)) {
@@ -592,6 +757,21 @@ function normalizeIntLiteral(text: string): string {
   return text.replace(/(?<=\d)_(?=\d)/g, '')
 }
 
+function hasClosedRangeRefinement(
+  source: string,
+  typeName: string,
+  baseType: string,
+  minLit: string,
+  maxLit: string,
+): boolean {
+  const lower = `(?:self\\s*>=\\s*${minLit}|${minLit}\\s*<=\\s*self)`
+  const upper = `(?:self\\s*<=\\s*${maxLit}|${maxLit}\\s*>=\\s*self)`
+  const pattern = new RegExp(
+    `\\bpub\\s+type\\s+${typeName}\\s*=\\s*${baseType}\\s+where\\s+(?:${lower}\\s*&&\\s*${upper}|${upper}\\s*&&\\s*${lower})\\b`,
+  )
+  return pattern.test(source)
+}
+
 function checkCoreWorkersSources(rootDir: string, errors: string[]): void {
   const { dirExists, entries } = readPackageSources(rootDir, 'pkg/workers/src', errors)
   if (!dirExists) {
@@ -616,21 +796,13 @@ function checkCoreWorkersSources(rootDir: string, errors: string[]): void {
     }
   }
 
-  if (
-    !/\bpub\s+type\s+StatusCode\s*=\s*u16\s+where\s+self\s*>=\s*100u16\s*&&\s*self\s*<=\s*599u16\b/.test(
-      normalizedInts,
-    )
-  ) {
+  if (!hasClosedRangeRefinement(normalizedInts, 'StatusCode', 'u16', '100u16', '599u16')) {
     errors.push(
       'pkg/workers/src: refinement type `pub type StatusCode = u16 where self >= 100u16 && self <= 599u16` must be preserved',
     )
   }
 
-  if (
-    !/\bpub\s+type\s+KvTtl\s*=\s*u64\s+where\s+self\s*>=\s*60u64\s*&&\s*self\s*<=\s*9007199254740991u64\b/.test(
-      normalizedInts,
-    )
-  ) {
+  if (!hasClosedRangeRefinement(normalizedInts, 'KvTtl', 'u64', '60u64', '9007199254740991u64')) {
     errors.push(
       'pkg/workers/src: refinement type `pub type KvTtl = u64 where self >= 60u64 && self <= 9_007_199_254_740_991u64` must be preserved',
     )
@@ -643,7 +815,7 @@ function checkCoreWorkersSources(rootDir: string, errors: string[]): void {
   }
 
   if (
-    !/\bpub\s+type\s+QueueDelay\s*=\s*u64\s+where\s+self\s*<=\s*QUEUE_MAX_DELAY_SEC\b/.test(
+    !/\bpub\s+type\s+QueueDelay\s*=\s*u64\s+where\s+(?:self\s*<=\s*QUEUE_MAX_DELAY_SEC|QUEUE_MAX_DELAY_SEC\s*>=\s*self)\b/.test(
       allSource,
     )
   ) {
@@ -659,7 +831,10 @@ function checkCoreWorkersSources(rootDir: string, errors: string[]): void {
     }
   }
 
-  const headersBlocks = extractAllBlocks(allSource, /^\s*pub\s+struct\s+Headers\s*\{/m)
+  const headersBlocks = extractAllBlocksFromMasked(
+    allSource,
+    /^\s*pub\s+struct\s+Headers(?:\s*<[^>{}]*>)?\s*\{/m,
+  )
   if (!headersBlocks.some((body) => /std\.SecureMap</.test(body))) {
     errors.push('pkg/workers/src: pub struct Headers must store entries in std.SecureMap')
   }
@@ -700,6 +875,18 @@ function main(): void {
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+function isEntrypoint(): boolean {
+  const entry = process.argv[1]
+  if (!entry) {
+    return false
+  }
+  try {
+    return realpathSync(resolve(entry)) === realpathSync(fileURLToPath(import.meta.url))
+  } catch {
+    return resolve(entry) === fileURLToPath(import.meta.url)
+  }
+}
+
+if (isEntrypoint()) {
   main()
 }

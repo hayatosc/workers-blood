@@ -54,9 +54,13 @@ test "handler works in memory" {
 
 ```js
 // appended after workers.bridge_js()
+import { DurableObject } from "cloudflare:workers";
 import wasm from "./app.wasm";
+const fetchObject = createDurableObjectFetch(wasm);
 export default createWorker(wasm);
-export class MyDurableObject { fetch = createDurableObjectFetch(wasm); }
+export class MyDurableObject extends DurableObject {
+  fetch(request) { return fetchObject(request, this.env, this.ctx); }
+}
 ```
 
 ## Boundary rules
