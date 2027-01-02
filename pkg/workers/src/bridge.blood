@@ -483,10 +483,6 @@ function isBodyStream(value) {
 function hasMethod(value, key) {
   return isBindingTarget(value) && typeof value[key] === "function";
 }
-function checkNumber(value, kind) {
-  if (!Number.isFinite(value) || Number.isInteger(value) && !Number.isSafeInteger(value))
-    throw new TypeError(`Invalid ${kind} number`);
-}
 function plainJson(value, kind = "JSON") {
   checkJson(value, kind, new Set);
   return value;
@@ -499,10 +495,23 @@ function isDisposable(value) {
 }
 function checkJson(value, kind, parents) {
   if (value === null || typeof value === "string" || typeof value === "boolean")
-    return;
+    return value;
   if (typeof value === "number") {
-    checkNumber(value, kind);
-    return;
+    if (!Number.isFinite(value) || Number.isInteger(value) && !Number.isSafeInteger(value))
+      throw new TypeError(`Invalid ${kind === "RPC" ? "RPC" : "JSON"} number`);
+    return value;
+  }
+  if (kind === "host" && ArrayBuffer.isView(value)) {
+    if (value instanceof Int8Array || value instanceof Uint8Array || value instanceof Uint8ClampedArray || value instanceof Int16Array || value instanceof Uint16Array || value instanceof Int32Array || value instanceof Uint32Array || value instanceof Float32Array || value instanceof Float64Array) {
+      const numbers = Array(value.length);
+      for (let i = 0;i < value.length; i++) {
+        if (!Number.isFinite(value[i]))
+          throw new TypeError("Invalid host number");
+        numbers[i] = value[i];
+      }
+      return numbers;
+    }
+    throw new TypeError("Invalid host bytes");
   }
   if (!isObject(value) || parents.has(value))
     throw new TypeError(`Invalid ${kind} value`);
@@ -511,67 +520,46 @@ function checkJson(value, kind, parents) {
   if (array ? proto !== Array.prototype : proto !== Object.prototype && proto !== null)
     throw new TypeError(`Invalid ${kind} object`);
   parents.add(value);
-  const keys = Reflect.ownKeys(value).filter((key) => kind !== "RPC" || key !== Symbol.dispose || !isDisposable(value));
-  if (array && keys.length !== value.length + 1)
-    throw new TypeError(`Invalid ${kind} array`);
-  for (const [index, key] of keys.entries()) {
+  if (kind === "host" && array) {
+    if (Object.keys(value).length !== value.length)
+      throw new TypeError("Invalid host array");
+    const items = Array(value.length);
+    for (let i = 0;i < value.length; i++)
+      items[i] = checkJson(value[i], "host", parents);
+    parents.delete(value);
+    return items;
+  }
+  const out = kind === "host" ? {} : undefined;
+  let index = 0;
+  for (const key of Reflect.ownKeys(value)) {
+    if (kind === "RPC" && key === Symbol.dispose && isDisposable(value))
+      continue;
     if (array && key === "length")
       continue;
-    if (array && key !== String(index))
+    if (array && key !== String(index++))
       throw new TypeError(`Invalid ${kind} index`);
     const property = Object.getOwnPropertyDescriptor(value, key);
     if (typeof key !== "string" || !property?.enumerable || !("value" in property))
       throw new TypeError(`Invalid ${kind} property`);
-    checkJson(property.value, kind, parents);
+    if (kind !== "host")
+      checkJson(property.value, kind, parents);
+    else if (out && property.value !== undefined) {
+      Object.defineProperty(out, key, {
+        value: checkJson(property.value, "host", parents),
+        enumerable: true
+      });
+    }
   }
+  if (array && index !== value.length)
+    throw new TypeError(`Invalid ${kind} array`);
   parents.delete(value);
+  return out;
 }
 function encodePlainJson(value, kind = "JSON") {
   return json(plainJson(value, kind));
 }
-function hostJsonValue(value, parents) {
-  if (value === null || typeof value === "string" || typeof value === "boolean")
-    return value;
-  if (typeof value === "number") {
-    checkNumber(value, "JSON");
-    return value;
-  }
-  if (ArrayBuffer.isView(value)) {
-    if (value instanceof Int8Array || value instanceof Uint8Array || value instanceof Uint8ClampedArray || value instanceof Int16Array || value instanceof Uint16Array || value instanceof Int32Array || value instanceof Uint32Array || value instanceof Float32Array || value instanceof Float64Array)
-      return Array.from(value, (item) => {
-        if (!Number.isFinite(item))
-          throw new TypeError("Invalid host number");
-        return item;
-      });
-    throw new TypeError("Invalid host bytes");
-  }
-  if (!isObject(value) || parents.has(value))
-    throw new TypeError("Invalid host value");
-  const proto = Object.getPrototypeOf(value);
-  const array = Array.isArray(value);
-  if (array ? proto !== Array.prototype : proto !== Object.prototype && proto !== null)
-    throw new TypeError("Invalid host object");
-  parents.add(value);
-  if (array) {
-    if (Object.keys(value).length !== value.length)
-      throw new TypeError("Invalid host array");
-    const items = value.map((item) => hostJsonValue(item, parents));
-    parents.delete(value);
-    return items;
-  }
-  const out = {};
-  for (const key of Reflect.ownKeys(value)) {
-    const property = Object.getOwnPropertyDescriptor(value, key);
-    if (typeof key !== "string" || !property?.enumerable || !("value" in property))
-      throw new TypeError("Invalid host property");
-    if (property.value !== undefined)
-      out[key] = hostJsonValue(property.value, parents);
-  }
-  parents.delete(value);
-  return out;
-}
 function encodeHostJson(value) {
-  return json(hostJsonValue(value, new Set));
+  return json(checkJson(value, "host", new Set));
 }
 function bindingMethod(value, key) {
   const method = isBindingTarget(value) && value[key];

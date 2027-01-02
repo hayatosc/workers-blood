@@ -51,11 +51,6 @@ export function hasMethod<K extends string>(
   return isBindingTarget(value) && typeof value[key] === 'function'
 }
 
-function checkNumber(value: number, kind: JsonKind) {
-  if (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value)))
-    throw new TypeError(`Invalid ${kind} number`)
-}
-
 type JsonKind = 'RPC' | 'JSON'
 
 export type JsonValue =
@@ -76,48 +71,16 @@ export function isDisposable(value: unknown): value is Disposable {
   )
 }
 
-function checkJson(
-  value: unknown,
-  kind: JsonKind,
-  parents: Set<object>,
-): asserts value is JsonValue {
-  if (value === null || typeof value === 'string' || typeof value === 'boolean') return
-  if (typeof value === 'number') {
-    checkNumber(value, kind)
-    return
-  }
-  if (!isObject(value) || parents.has(value)) throw new TypeError(`Invalid ${kind} value`)
-  const proto: unknown = Object.getPrototypeOf(value)
-  const array = Array.isArray(value)
-  if (array ? proto !== Array.prototype : proto !== Object.prototype && proto !== null)
-    throw new TypeError(`Invalid ${kind} object`)
-  parents.add(value)
-  const keys = Reflect.ownKeys(value).filter(
-    (key) => kind !== 'RPC' || key !== Symbol.dispose || !isDisposable(value),
-  )
-  if (array && keys.length !== value.length + 1) throw new TypeError(`Invalid ${kind} array`)
-  for (const [index, key] of keys.entries()) {
-    if (array && key === 'length') continue
-    if (array && key !== String(index)) throw new TypeError(`Invalid ${kind} index`)
-    const property = Object.getOwnPropertyDescriptor(value, key)
-    if (typeof key !== 'string' || !property?.enumerable || !('value' in property))
-      throw new TypeError(`Invalid ${kind} property`)
-    checkJson(property.value, kind, parents)
-  }
-  parents.delete(value)
-}
-
-export function encodePlainJson(value: unknown, kind: JsonKind = 'JSON'): Uint8Array {
-  return json(plainJson(value, kind))
-}
-
-function hostJsonValue(value: unknown, parents: Set<object>): JsonValue {
+function checkJson(value: unknown, kind: JsonKind, parents: Set<object>): asserts value is JsonValue
+function checkJson(value: unknown, kind: 'host', parents: Set<object>): JsonValue
+function checkJson(value: unknown, kind: JsonKind | 'host', parents: Set<object>): unknown {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') return value
   if (typeof value === 'number') {
-    checkNumber(value, 'JSON')
+    if (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value)))
+      throw new TypeError(`Invalid ${kind === 'RPC' ? 'RPC' : 'JSON'} number`)
     return value
   }
-  if (ArrayBuffer.isView(value)) {
+  if (kind === 'host' && ArrayBuffer.isView(value)) {
     if (
       value instanceof Int8Array ||
       value instanceof Uint8Array ||
@@ -128,38 +91,57 @@ function hostJsonValue(value: unknown, parents: Set<object>): JsonValue {
       value instanceof Uint32Array ||
       value instanceof Float32Array ||
       value instanceof Float64Array
-    )
-      return Array.from(value, (item) => {
-        if (!Number.isFinite(item)) throw new TypeError('Invalid host number')
-        return item
-      })
+    ) {
+      const numbers = Array<number>(value.length)
+      for (let i = 0; i < value.length; i++) {
+        if (!Number.isFinite(value[i])) throw new TypeError('Invalid host number')
+        numbers[i] = value[i]
+      }
+      return numbers
+    }
     throw new TypeError('Invalid host bytes')
   }
-  if (!isObject(value) || parents.has(value)) throw new TypeError('Invalid host value')
+  if (!isObject(value) || parents.has(value)) throw new TypeError(`Invalid ${kind} value`)
   const proto: unknown = Object.getPrototypeOf(value)
   const array = Array.isArray(value)
   if (array ? proto !== Array.prototype : proto !== Object.prototype && proto !== null)
-    throw new TypeError('Invalid host object')
+    throw new TypeError(`Invalid ${kind} object`)
   parents.add(value)
-  if (array) {
+  if (kind === 'host' && array) {
     if (Object.keys(value).length !== value.length) throw new TypeError('Invalid host array')
-    const items = value.map((item) => hostJsonValue(item, parents))
+    const items = Array<JsonValue>(value.length)
+    for (let i = 0; i < value.length; i++) items[i] = checkJson(value[i], 'host', parents)
     parents.delete(value)
     return items
   }
-  const out: Record<string, JsonValue> = {}
+  const out: Record<string, JsonValue> | undefined = kind === 'host' ? {} : undefined
+  let index = 0
   for (const key of Reflect.ownKeys(value)) {
+    if (kind === 'RPC' && key === Symbol.dispose && isDisposable(value)) continue
+    if (array && key === 'length') continue
+    if (array && key !== String(index++)) throw new TypeError(`Invalid ${kind} index`)
     const property = Object.getOwnPropertyDescriptor(value, key)
     if (typeof key !== 'string' || !property?.enumerable || !('value' in property))
-      throw new TypeError('Invalid host property')
-    if (property.value !== undefined) out[key] = hostJsonValue(property.value, parents)
+      throw new TypeError(`Invalid ${kind} property`)
+    if (kind !== 'host') checkJson(property.value, kind, parents)
+    else if (out && property.value !== undefined) {
+      Object.defineProperty(out, key, {
+        value: checkJson(property.value, 'host', parents),
+        enumerable: true,
+      })
+    }
   }
+  if (array && index !== value.length) throw new TypeError(`Invalid ${kind} array`)
   parents.delete(value)
   return out
 }
 
+export function encodePlainJson(value: unknown, kind: JsonKind = 'JSON'): Uint8Array {
+  return json(plainJson(value, kind))
+}
+
 export function encodeHostJson(value: unknown): Uint8Array {
-  return json(hostJsonValue(value, new Set()))
+  return json(checkJson(value, 'host', new Set()))
 }
 
 export function bindingMethod(value: unknown, key: string): (...args: unknown[]) => unknown {

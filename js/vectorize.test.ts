@@ -80,6 +80,14 @@ describe('runVectorizeCall', () => {
     ])
   })
 
+  it('preserves every metadata key and independently encodes repeated vectors', async () => {
+    const { index, run } = setup()
+    const metadata = { ['__proto__']: 'entry', title: '雪', rank: 0 }
+    const entry = { ...vector, metadata }
+    index.getByIds.mockResolvedValueOnce([entry, entry])
+    expect(await run('get_by_ids', [vector.id, vector.id])).toStrictEqual([entry, entry])
+  })
+
   it('drops undefined host properties but rejects values JSON cannot represent', async () => {
     const { index, run } = setup()
     index.insert.mockResolvedValueOnce({ mutationId: 'a', extra: undefined })
@@ -90,6 +98,11 @@ describe('runVectorizeCall', () => {
         { mutationId: 'a', bigint: 1n },
         { mutationId: 'a', date: new Date(0) },
         { mutationId: 'a', sparse: Array<unknown>(1) },
+        { mutationId: 'a', sparse: Object.assign(Array<unknown>(1), { label: 'book' }) },
+        { mutationId: 'a', values: new Float32Array([Number.NaN]) },
+        { mutationId: 'a', values: new Float64Array([Number.POSITIVE_INFINITY]) },
+        { mutationId: 'a', values: new BigUint64Array([1n]) },
+        { mutationId: 'a', values: new DataView(new ArrayBuffer(4)) },
       ].map(async (invalid) => {
         index.insert.mockResolvedValueOnce(invalid)
         await expect(run('insert', [vector])).rejects.toThrow(TypeError)
