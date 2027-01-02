@@ -602,6 +602,18 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
       ['later', data, undefined],
     ])
     expect(kv.delete.mock.calls).toEqual([['now'], ['old']])
+    const read = (value: ArrayBuffer | null, name: string) =>
+      send({
+        KV: {
+          ...kv,
+          get: () => Promise.resolve(value),
+          list: () => Promise.resolve({ keys: [{ name }] }),
+        },
+      })
+    expect(await read(null, 'n')).toEqual([0, -1, 1, 0, 0, 0])
+    expect(await read(new ArrayBuffer(0), 'n'.repeat(64))).toEqual([0, 0, 64, 0, 0, 0])
+    expect(await read(new ArrayBuffer(65), 'n'.repeat(65))).toEqual([0, -68, -68, 0, 0, 0])
+    await Promise.all(pending)
   })
 
   it('executes real hello-kv Wasm directly from the embedded ESM source', async () => {

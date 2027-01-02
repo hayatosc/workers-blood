@@ -6109,14 +6109,25 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
   const { env } = invocation;
   let pending;
   let lastTimeNs = 0n;
+  const copyResult = (outPtr, outLen, data) => writeOut(requireExports(getExports), outPtr, outLen, data);
   const sendResult = (outPtr, outLen, data) => {
-    const rc = writeOut(requireExports(getExports), outPtr, outLen, data);
+    const rc = copyResult(outPtr, outLen, data);
     pending = rc < -2 ? data : undefined;
     return rc;
   };
   function readBinding(exports, ptr, len, check) {
     const value = lookupBinding(env, readStr(exports, ptr, len));
     return check(value) ? value : undefined;
+  }
+  function bindingImport(check, read, reply) {
+    return suspending(async (nsPtr, nsLen, ptr, len, outPtr, outLen) => {
+      const exports = requireExports(getExports);
+      const target = readBinding(exports, nsPtr, nsLen, check);
+      if (!target)
+        return -2;
+      const result = await read(target, readBytes(exports, ptr, len));
+      return result === undefined ? -1 : reply(outPtr, outLen, result);
+    });
   }
   const call = async (op, args, wasmBody, capacity) => {
     if (invocation.upgrade && op.startsWith("response."))
@@ -6422,7 +6433,7 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
       wb_take_result(outPtr, outLen) {
         const data = pending;
         pending = undefined;
-        return data ? writeOut(requireExports(getExports), outPtr, outLen, data) : -1;
+        return data ? copyResult(outPtr, outLen, data) : -1;
       },
       wb_fail_event(ptr, len) {
         throw new Error(readStr(requireExports(getExports), ptr, len));
@@ -6444,7 +6455,7 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
       wb_span_context(outPtr, outLen) {
         try {
           const data = encodeActiveSpanContext(ctx?.tracing);
-          return data ? writeOut(requireExports(getExports), outPtr, outLen, data) : 0;
+          return data ? copyResult(outPtr, outLen, data) : 0;
         } catch {
           return -1;
         }
@@ -6512,39 +6523,21 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
           return -1;
         return sendResult(outPtr, outLen, encoder7.encode(val));
       },
-      wb_kv_get: suspending(async (nsPtr, nsLen, keyPtr, keyLen, outPtr, outLen) => {
-        const exports = requireExports(getExports);
-        const key = readStr(exports, keyPtr, keyLen);
-        const ns = readBinding(exports, nsPtr, nsLen, isKvNamespace);
-        if (!ns)
-          return -2;
-        const val = await ns.get(key, { type: "arrayBuffer" });
-        if (val === null || val === undefined)
-          return -1;
-        const bytes = val instanceof Uint8Array ? val : new Uint8Array(val);
-        return writeOut(requireExports(getExports), outPtr, outLen, bytes);
-      }),
+      wb_kv_get: bindingImport(isKvNamespace, async (ns, key) => {
+        const value = await ns.get(decodeWireText(key), { type: "arrayBuffer" });
+        if (value === null || value === undefined)
+          return;
+        return value instanceof Uint8Array ? value : new Uint8Array(value);
+      }, copyResult),
       wb_kv_put: suspending((...args) => runKvWrite(kvPut(...args))),
       wb_kv_delete: suspending((...args) => runKvWrite(kvDelete(...args))),
-      wb_kv_list: suspending(async (nsPtr, nsLen, prefixPtr, prefixLen, outPtr, outLen) => {
-        const exports = requireExports(getExports);
-        const prefix = readStr(exports, prefixPtr, prefixLen);
-        const ns = readBinding(exports, nsPtr, nsLen, isKvNamespace);
-        if (!ns)
-          return -2;
-        const res = await ns.list(prefix ? { prefix } : undefined);
-        const names = (res?.keys ?? []).map((k) => k.name).join(`
-`);
-        return writeOut(requireExports(getExports), outPtr, outLen, encoder7.encode(names));
-      }),
-      wb_d1_run: suspending(async (nsPtr, nsLen, reqPtr, reqLen, outPtr, outLen) => {
-        const exports = requireExports(getExports);
-        const db = readBinding(exports, nsPtr, nsLen, isD1Database);
-        if (!db)
-          return -2;
-        const out = await runD1(db, readBytes(exports, reqPtr, reqLen));
-        return sendResult(outPtr, outLen, out);
-      }),
+      wb_kv_list: bindingImport(isKvNamespace, async (ns, bytes) => {
+        const prefix = decodeWireText(bytes);
+        const result = await ns.list(prefix ? { prefix } : undefined);
+        return encoder7.encode((result?.keys ?? []).map((key) => key.name).join(`
+`));
+      }, copyResult),
+      wb_d1_run: bindingImport(isD1Database, runD1, sendResult),
       wb_d1_exec_script: suspending(async (nsPtr, nsLen, scriptPtr, scriptLen) => {
         const exports = requireExports(getExports);
         const script = readStr(exports, scriptPtr, scriptLen);
@@ -6589,14 +6582,7 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
           return -1;
         }
       }),
-      wb_r2_call: suspending(async (nsPtr, nsLen, reqPtr, reqLen, outPtr, outLen) => {
-        const exports = requireExports(getExports);
-        const bucket = readBinding(exports, nsPtr, nsLen, isR2Bucket);
-        if (!bucket)
-          return -2;
-        const out = await runR2(bucket, readBytes(exports, reqPtr, reqLen), invocation.streams);
-        return sendResult(outPtr, outLen, out);
-      })
+      wb_r2_call: bindingImport(isR2Bucket, (bucket, request) => runR2(bucket, request, invocation.streams), sendResult)
     }
   };
 }

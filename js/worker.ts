@@ -331,8 +331,10 @@ function createImports(
   const { env } = invocation
   let pending: Uint8Array | undefined
   let lastTimeNs = 0n
-  const sendResult = (outPtr: number, outLen: number, data: Uint8Array): number => {
-    const rc = writeOut(requireExports(getExports), outPtr, outLen, data)
+  const copyResult = (outPtr: number, outLen: number, data: Uint8Array) =>
+    writeOut(requireExports(getExports), outPtr, outLen, data)
+  const sendResult: typeof copyResult = (outPtr, outLen, data) => {
+    const rc = copyResult(outPtr, outLen, data)
     pending = rc < -2 ? data : undefined
     return rc
   }
@@ -344,6 +346,29 @@ function createImports(
   ) {
     const value = lookupBinding(env, readStr(exports, ptr, len))
     return check(value) ? value : undefined
+  }
+
+  function bindingImport<T>(
+    check: (value: unknown) => value is T,
+    read: (target: T, request: Uint8Array) => Promise<Uint8Array | undefined>,
+    reply: typeof copyResult,
+  ) {
+    return suspending(
+      async (
+        nsPtr: number,
+        nsLen: number,
+        ptr: number,
+        len: number,
+        outPtr: number,
+        outLen: number,
+      ) => {
+        const exports = requireExports(getExports)
+        const target = readBinding(exports, nsPtr, nsLen, check)
+        if (!target) return -2
+        const result = await read(target, readBytes(exports, ptr, len))
+        return result === undefined ? -1 : reply(outPtr, outLen, result)
+      },
+    )
   }
 
   const call = async (
@@ -689,7 +714,7 @@ function createImports(
       wb_take_result(outPtr: number, outLen: number) {
         const data = pending
         pending = undefined
-        return data ? writeOut(requireExports(getExports), outPtr, outLen, data) : -1
+        return data ? copyResult(outPtr, outLen, data) : -1
       },
       wb_fail_event(ptr: number, len: number) {
         throw new Error(readStr(requireExports(getExports), ptr, len))
@@ -712,7 +737,7 @@ function createImports(
       wb_span_context(outPtr: number, outLen: number) {
         try {
           const data = encodeActiveSpanContext(ctx?.tracing)
-          return data ? writeOut(requireExports(getExports), outPtr, outLen, data) : 0
+          return data ? copyResult(outPtr, outLen, data) : 0
         } catch {
           return -1
         }
@@ -780,67 +805,31 @@ function createImports(
         return sendResult(outPtr, outLen, encoder.encode(val))
       },
 
-      wb_kv_get: suspending(
-        async (
-          nsPtr: number,
-          nsLen: number,
-          keyPtr: number,
-          keyLen: number,
-          outPtr: number,
-          outLen: number,
-        ) => {
-          const exports = requireExports(getExports)
-          const key = readStr(exports, keyPtr, keyLen)
-          const ns = readBinding(exports, nsPtr, nsLen, isKvNamespace)
-          if (!ns) return -2
-          const val = await ns.get(key, { type: 'arrayBuffer' })
-          if (val === null || val === undefined) return -1
-          const bytes = val instanceof Uint8Array ? val : new Uint8Array(val)
-          return writeOut(requireExports(getExports), outPtr, outLen, bytes)
+      wb_kv_get: bindingImport(
+        isKvNamespace,
+        async (ns, key) => {
+          const value = await ns.get(decodeWireText(key), { type: 'arrayBuffer' })
+          if (value === null || value === undefined) return undefined
+          return value instanceof Uint8Array ? value : new Uint8Array(value)
         },
+        copyResult,
       ),
-
       wb_kv_put: suspending((...args: Parameters<typeof kvPut>) => runKvWrite(kvPut(...args))),
       wb_kv_delete: suspending((...args: Parameters<typeof kvDelete>) =>
         runKvWrite(kvDelete(...args)),
       ),
 
-      wb_kv_list: suspending(
-        async (
-          nsPtr: number,
-          nsLen: number,
-          prefixPtr: number,
-          prefixLen: number,
-          outPtr: number,
-          outLen: number,
-        ) => {
-          const exports = requireExports(getExports)
-          const prefix = readStr(exports, prefixPtr, prefixLen)
-          const ns = readBinding(exports, nsPtr, nsLen, isKvNamespace)
-          if (!ns) return -2
-          const res = await ns.list(prefix ? { prefix } : undefined)
-          const names = (res?.keys ?? []).map((k) => k.name).join('\n')
-          return writeOut(requireExports(getExports), outPtr, outLen, encoder.encode(names))
+      wb_kv_list: bindingImport(
+        isKvNamespace,
+        async (ns, bytes) => {
+          const prefix = decodeWireText(bytes)
+          const result = await ns.list(prefix ? { prefix } : undefined)
+          return encoder.encode((result?.keys ?? []).map((key) => key.name).join('\n'))
         },
+        copyResult,
       ),
 
-      wb_d1_run: suspending(
-        async (
-          nsPtr: number,
-          nsLen: number,
-          reqPtr: number,
-          reqLen: number,
-          outPtr: number,
-          outLen: number,
-        ) => {
-          const exports = requireExports(getExports)
-          const db = readBinding(exports, nsPtr, nsLen, isD1Database)
-          if (!db) return -2
-          const out = await runD1(db, readBytes(exports, reqPtr, reqLen))
-          return sendResult(outPtr, outLen, out)
-        },
-      ),
-
+      wb_d1_run: bindingImport(isD1Database, runD1, sendResult),
       wb_d1_exec_script: suspending(
         async (nsPtr: number, nsLen: number, scriptPtr: number, scriptLen: number) => {
           const exports = requireExports(getExports)
@@ -902,21 +891,10 @@ function createImports(
         },
       ),
 
-      wb_r2_call: suspending(
-        async (
-          nsPtr: number,
-          nsLen: number,
-          reqPtr: number,
-          reqLen: number,
-          outPtr: number,
-          outLen: number,
-        ) => {
-          const exports = requireExports(getExports)
-          const bucket = readBinding(exports, nsPtr, nsLen, isR2Bucket)
-          if (!bucket) return -2
-          const out = await runR2(bucket, readBytes(exports, reqPtr, reqLen), invocation.streams)
-          return sendResult(outPtr, outLen, out)
-        },
+      wb_r2_call: bindingImport(
+        isR2Bucket,
+        (bucket, request) => runR2(bucket, request, invocation.streams),
+        sendResult,
       ),
     },
   }
