@@ -601,6 +601,24 @@ describe('Stream video library on workerd', () => {
   })
 })
 
+describe('what has no typed operation', () => {
+  it('calls, constructs and reads any JavaScript value', async () => {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('茶'))
+    expect(await (await call('/js')).json()).toEqual([
+      new Uint8Array(digest).toHex(),
+      200,
+      '1,2',
+      ['Missing value property', 42],
+    ])
+  })
+
+  it('says so when no cache is in front of the Worker', async () => {
+    const response = await call('/purge')
+    expect(response.status).toBe(503)
+    expect(await response.text()).toContain('edgeCache.purge')
+  })
+})
+
 describe('HTMLRewriter streams on workerd', () => {
   it('lets a handler look each element up while the page waits', async () => {
     await env.KV.put('/tea', 'Tea <b>')

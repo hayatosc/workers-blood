@@ -46,6 +46,45 @@ fn read_frame(mut reader: workers.host.StreamReader) -> workers.Response needs {
     workers.Response.bytes(200u16, "application/octet-stream", move data)
 }
 
+/// Uses JavaScript that the SDK has no operation for.
+fn plain_javascript() -> workers.Response needs { workers.host.Host } fails { workers.host.CallError } {
+    let encoder = workers.host.JsValue.global("TextEncoder")?.construct()?
+    let bytes = encoder.call("encode", [workers.host.JsArg.of("茶")])?.bytes()?
+    let crypto = workers.host.JsValue.global("crypto")?.get("subtle")?
+    let digest = crypto.call("digest", [workers.host.JsArg.of("SHA-256"), .Bytes(bytes)])?.bytes()?
+    let reply = workers.host.JsValue.global("Response")?.construct([.Value(workers.host.JsValue.from_json("1,2")?), .Undefined])?
+    let status: u32 = reply.field("status")?
+    let text = workers.host.Body.text(reply.get("body")?.stream()?, 100u64) catch { _ => fail .BadWire }
+    let refused = match try encoder.call("missing") {
+        .Ok(_) => "called",
+        .Err(e) => e.failure().message,
+    }
+    let parse = workers.host.JsValue.global("parseInt")?
+    let number: u32 = parse.invoke([workers.host.JsArg.of("2a"), workers.host.JsArg.of(16u32)])?.json()?
+    workers.Response.json(200u16, (std.enc.hex_str(digest.view_of()), status, text, (refused, number)))
+}
+
+/// A fetch to `target` that `mode` gives up on.
+fn abandoned(target: str, mode: str) -> workers.Response needs { workers.host.Host, workers.Calls } fails { workers.host.CallError } {
+    let .Ok(request) = (try workers.Request.new(.Get, target)) else { return workers.Response.bad_request("invalid target") }
+    let client = workers.host.FetchClient.global(.Follow)
+    let controller = workers.host.AbortController.new()?
+    let never = workers.host.AbortController.new()?.signal()
+    client.signal = .Some(workers.host.AbortSignal.any([never, match mode {
+        "timeout" => workers.host.AbortSignal.timeout(20u32)?,
+        "request" => workers.host.AbortSignal.of_request()?,
+        _ => controller.signal(),
+    }])?)
+    let call = client.start(request)?
+    let aborted: Result<(), workers.host.CallError> = if mode == "controller" { try controller.abort("changed my mind") } else { .Ok(()) }
+    let outcome = match try workers.Pending.wait(move call) {
+        .Ok(_) => "answered",
+        .Err(failure) => "${failure.name}: ${failure.message}",
+    }
+    aborted?
+    workers.Response.json(200u16, (outcome, controller.signal().aborted()?, never.aborted()?))
+}
+
 /// Echoes over `std.sys.Net` alone, as a client library written for `std` would.
 fn std_echo(address: str) -> str needs { std.sys.Net, std.sys.Dns } fails { std.sys.IoError } {
     let .Ok(addr) = (try std.sys.SocketAddr.parse(address)) else { return "invalid address" }
@@ -54,8 +93,7 @@ fn std_echo(address: str) -> str needs { std.sys.Net, std.sys.Dns } fails { std.
     let .Ok(ip) = (try std.sys.IpAddr.parse(hosts[0])) else { return "invalid address" }
     let fd = std.sys.Net.connect(std.sys.SocketAddr.from_ip(ip, port), .None)?
     defer std.sys.Net.close_quiet(move fd)
-    std.sys.Net.send(fd, std.bytes.of_str("std ").view_of())?
-    let sent = std.sys.Net.send_vectored2(fd, std.bytes.of_str("pi").view_of(), std.bytes.of_str("ng").view_of())?
+    let sent = std.sys.Net.send_vectored2(fd, std.bytes.of_str("std pi").view_of(), std.bytes.of_str("ng").view_of())?
     std.sys.Net.shutdown_write(fd)?
     let reply = std.bytes.Bytes.new()
     while std.sys.Net.recv_upto(fd, mut reply, 3u64)? > 0u64 {}
@@ -675,6 +713,17 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
             workers.host.pass_through_on_exception()?
             workers.host.fail_event("delegate to origin")
             workers.Response.internal_error("unexpected return")
+        },
+        "/js" => plain_javascript()?,
+        "/abandoned" => {
+            let target = (req.query_param_decoded("target") catch { std.Malformed { .. } => .None }) ?? ""
+            provide { workers.host.CallsHost } { abandoned(target, req.query_param("mode") ?? "")? }
+        },
+        "/purge" => provide { workers.host.EdgeCacheHost } {
+            match try workers.EdgeCache.purge(workers.CachePurge { tags: ["tea"] }) {
+                .Ok(_) => workers.Response.ok_text("purged"),
+                .Err(e) => workers.Response.text(503u16, "$e"),
+            }
         },
         "/socket" => socket_echo(req)?,
         "/std-socket" => {

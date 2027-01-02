@@ -50,7 +50,8 @@ fn decode_value(move bytes: Vec<u8>) -> Result<Option<Vec<u8>>, Failure> {
     }
 }
 
-fn decode_fetched(move bytes: Vec<u8>) -> Result<Response, Failure> {
+/// The result of a call that answers with an encoded HTTP response.
+pub fn decode_pending_response(move bytes: Vec<u8>) -> Result<Response, Failure> {
     let .Ok(response) = (try decode_response(bytes.view_of())) else { return .Err(Failure.bad_wire()) }
     .Ok(response)
 }
@@ -62,7 +63,7 @@ pub fn decode_pending_json<T: std.Json>(move bytes: Vec<u8>) -> Result<T, Failur
 }
 
 pub fn start_fetch(request: Request) -> Pending<Response> needs { Calls } {
-    start<Response>(.Fetch { request: request.clone() }, decode_fetched)
+    start<Response>(.Fetch { request: request.clone() }, decode_pending_response)
 }
 
 pub fn start_kv_get(binding: str, key: KvKey) -> Pending<Option<Vec<u8>>> needs { Calls } {

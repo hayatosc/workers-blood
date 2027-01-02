@@ -282,6 +282,20 @@ class HttpWriter extends WireWriter {
     })
     this.view.setUint32(start, count, true)
   }
+
+  writeNamedHeaders(headers: Headers, names: readonly string[]): void {
+    const start = this.pos
+    this.writeU32(0)
+    let count = 0
+    for (const name of names) {
+      const value = headers.get(name)
+      if (value === null) continue
+      this.writeStr(name.toLowerCase())
+      this.writeStr(value)
+      count++
+    }
+    this.view.setUint32(start, count, true)
+  }
 }
 
 function readHeaders(r: WireReader): Headers {
@@ -295,7 +309,12 @@ function readHeaders(r: WireReader): Headers {
   return headers
 }
 
-export async function encodeRequest(request: Request, headersOnly = false): Promise<Uint8Array> {
+/** With `names`, only those headers cross into Wasm. */
+export async function encodeRequest(
+  request: Request,
+  headersOnly = false,
+  names?: readonly string[],
+): Promise<Uint8Array> {
   const url = new URL(request.url)
   const w = new HttpWriter()
   w.writeU32(ABI_MAGIC)
@@ -304,7 +323,8 @@ export async function encodeRequest(request: Request, headersOnly = false): Prom
   w.writeStr(request.url)
   w.writeStr(url.pathname)
   w.writeStr(url.search)
-  w.writeHeaders(request.headers)
+  if (names) w.writeNamedHeaders(request.headers, names)
+  else w.writeHeaders(request.headers)
   if (!headersOnly && request.body)
     return w.finishWithBytes(new Uint8Array(await request.arrayBuffer()))
   w.writeU32(0)

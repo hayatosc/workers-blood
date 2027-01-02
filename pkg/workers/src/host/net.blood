@@ -81,8 +81,15 @@ pub layer SocketNet: std.sys.Net, std.sys.Dns needs { Host } {
     }
 
     fn send_vectored2(fd: std.os.Fd, a: [u8], b: [u8]) -> u64 fails { std.sys.IoError } {
-        send_all(fd, a)?
-        send_all(fd, b)?
+        if a.is_empty() || b.is_empty() {
+            send_all(fd, a)?
+            send_all(fd, b)?
+            return a.len + b.len
+        }
+        let whole = std.bytes.Bytes.with_capacity(a.len + b.len)
+        whole.push_bytes(a)
+        whole.push_bytes(b)
+        send_all(fd, whole.view_of())?
         a.len + b.len
     }
 

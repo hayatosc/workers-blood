@@ -44,7 +44,7 @@ pub layer SystemEnv: std.sys.Env needs { Host } {
 pub layer Live = {
     Host, ConsoleHost, ClockHost, RandomHost,
     Clock, Random, SystemEnv, SocketNet, SocketPoll,
-    EnvHost, KvHost, R2Host, QueueHost, CacheHost, FetcherHost, ExecutionContextHost, CallsHost, RpcHost,
+    EnvHost, KvHost, R2Host, QueueHost, CacheHost, EdgeCacheHost, FetcherHost, ExecutionContextHost, CallsHost, RpcHost,
     DurableStorageHost, DurableAlarmHost,
     AnalyticsEngine.Live, EmailSender.Live, RateLimiter.Live, WorkflowSteps.Live,
 }

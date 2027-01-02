@@ -50,10 +50,14 @@ pub fn bridge_js() -> str {
 }
 
 /// Returns a self-contained Cloudflare Workers ESM entrypoint that imports the given Wasm module path
-/// and exports \`default createWorker(mod)\`.
-pub fn worker_js(wasm_import_path: str) -> str {
+/// and exports \`default createWorker(mod)\`. With \`request_headers\`, \`fetch\` passes on only those
+/// headers of a request, and Blood sees no others.
+pub fn worker_js(wasm_import_path: str, request_headers: Option<Vec<str>> = .None) -> str {
     let out = bridge_with_wasm(wasm_import_path)
-    out.push("export default createWorker(__wb_wasm);\\n")
+    match request_headers {
+        .Some(names) => out.push("export default createWorker(__wb_wasm, { requestHeaders: \${std.json.encode(names)} });\\n"),
+        .None => out.push("export default createWorker(__wb_wasm);\\n"),
+    }
     out
 }
 

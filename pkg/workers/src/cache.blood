@@ -355,3 +355,37 @@ pub layer Cache.TimedMemory: Cache needs { std.sys.Clock.TestControl } {
         delete_cached(entries, name, req, opts, std.sys.Clock.Test.reading())?
     }
 }
+
+/// What to drop from the cache in front of this Worker.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct CachePurge {
+    @std.Json(omit_empty)
+    pub tags: Vec<str> = []
+    @std.Json(omit_empty)
+    pub path_prefixes: Vec<str> = []
+    @std.Json(omit_empty)
+    pub purge_everything: Option<bool> = .None
+}
+
+pub fn CachePurge.everything() -> CachePurge { CachePurge { purge_everything: .Some(true) } }
+
+/// `ctx.cache`: the cache that answers before this Worker runs, where `Cache` is the one it
+/// fills by hand.
+pub service EdgeCache {
+    /// Removes the entries.
+    fn purge(what: CachePurge) fails { CacheError }
+    /// Marks the entries stale, to be checked before they are used again.
+    fn invalidate(what: CachePurge) fails { CacheError }
+}
+
+/// Keeps what was asked for, for a test to read.
+pub layer EdgeCache.Recorded(log: std.sync.Shared<std.sync.Mutex<Vec<CachePurge>>>): EdgeCache {
+    fn purge(what: CachePurge) fails { CacheError } {
+        std.sync.Shared.with_mutex(log) { mut seen => seen.push(what.clone()) }
+    }
+
+    fn invalidate(what: CachePurge) fails { CacheError } {
+        std.sync.Shared.with_mutex(log) { mut seen => seen.push(what.clone()) }
+    }
+}

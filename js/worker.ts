@@ -52,9 +52,10 @@ import { EmailDelivery, sendEmail, type EmailMessageLike } from './email.ts'
 import { runAiCall } from './ai.ts'
 import { runImagesCall, runVideoCall, transformMedia } from './images.ts'
 import { htmlAttribute, htmlText, HtmlVisits, rewriteHtml } from './html.ts'
+import { runAbortCall } from './abort.ts'
 import { runFetchCall, runHonoCall } from './fetch.ts'
 import { isKvNamespace, runKvCall } from './kv.ts'
-import { runCacheCall } from './cache.ts'
+import { runCacheCall, runEdgeCacheCall, type EdgeCacheLike } from './cache.ts'
 import {
   runWorkflowCall,
   WorkflowSubscriptions,
@@ -98,6 +99,7 @@ export interface ExecutionContextLike {
   readonly tracing?: TracingLike
   readonly props?: unknown
   readonly exports?: unknown
+  readonly cache?: EdgeCacheLike
   waitUntil?(promise: Promise<unknown>): void
   passThroughOnException?(): void
 }
@@ -383,6 +385,10 @@ function createImports(
   ): Promise<Uint8Array> => {
     const dot = op.indexOf('.')
     switch (dot < 0 ? op : op.slice(0, dot)) {
+      case 'abort':
+        return runAbortCall(op, args, invocation)
+      case 'edgeCache':
+        return runEdgeCacheCall(op, ctx?.cache, wasmBody)
       case 'response':
         if (invocation.upgrade) throw new Error('Already upgraded')
         if (invocation.hono?.delegated) throw new Error('Response already delegated')
@@ -1105,12 +1111,14 @@ async function dispatchFetch(
   invocation: Invocation,
   ctx: ExecutionContextLike | undefined,
   entry: 'wb_handle_fetch' | 'wb_handle_stream' | 'wb_handle_durable' | 'wb_handle_hono',
+  requestHeaders?: readonly string[],
 ): Promise<Response> {
   let reqBytes: Uint8Array
   try {
     reqBytes = await encodeRequest(
       request,
       entry === 'wb_handle_stream' || entry === 'wb_handle_hono',
+      requestHeaders,
     )
   } catch (err) {
     console.warn('Unreadable request', err)
@@ -1467,7 +1475,15 @@ function workerExports(wasmModule: WebAssembly.Module) {
   )
 }
 
-export function createWorker(wasmModule: WebAssembly.Module): EmailWorkerHandler {
+export interface WorkerOptions {
+  /** The request headers that `fetch` passes to Blood. Every one of them when left out. */
+  readonly requestHeaders?: readonly string[]
+}
+
+export function createWorker(
+  wasmModule: WebAssembly.Module,
+  options: WorkerOptions = {},
+): EmailWorkerHandler {
   const names = workerExports(wasmModule)
   const streaming =
     names.has('wb_handle_stream') || (names.has('wb_main') && !names.has('wb_handle_fetch'))
@@ -1519,6 +1535,7 @@ export function createWorker(wasmModule: WebAssembly.Module): EmailWorkerHandler
         new Invocation(env),
         ctx,
         streaming ? 'wb_handle_stream' : 'wb_handle_fetch',
+        options.requestHeaders,
       )
     },
 

@@ -5,7 +5,14 @@ import {
   decodeResponse,
   encodeResponse,
 } from './abi.ts'
-import { cancelUnused, json, type Invocation } from './invocation.ts'
+import {
+  cancelUnused,
+  decodePlainJson,
+  isRecord,
+  json,
+  MissingBinding,
+  type Invocation,
+} from './invocation.ts'
 
 async function cacheFor(name: unknown): Promise<Cache> {
   // Workers extends the standard CacheStorage with a default cache.
@@ -75,4 +82,29 @@ export async function runCacheCall(
   if (!response) return json(false)
   if (op === 'cache.stream') return ctx.streams.encodeResponse(response)
   return encodeResponse(response)
+}
+
+/** `ctx.cache`, the cache in front of this Worker. */
+export interface EdgeCacheLike {
+  purge?(options: unknown): Promise<unknown>
+  invalidate?(options: unknown): Promise<unknown>
+}
+
+export async function runEdgeCacheCall(
+  op: string,
+  cache: EdgeCacheLike | undefined,
+  body: Uint8Array,
+): Promise<Uint8Array> {
+  const options = decodePlainJson(body)
+  if (op !== 'edgeCache.purge' && op !== 'edgeCache.invalidate')
+    throw new Error('Unknown edge cache operation')
+  const ran = op === 'edgeCache.purge' ? cache?.purge?.(options) : cache?.invalidate?.(options)
+  if (!ran) throw new MissingBinding('Caching is not enabled for this Worker')
+  const result = await ran
+  if (!isRecord(result) || result.success !== true) {
+    const errors = isRecord(result) && Array.isArray(result.errors) ? result.errors : []
+    const messages = errors.map((error: unknown) => (isRecord(error) ? String(error.message) : ''))
+    throw new Error(messages.join('; ') || 'The cache refused the purge')
+  }
+  return json(true)
 }

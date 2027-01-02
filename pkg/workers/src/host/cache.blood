@@ -90,3 +90,13 @@ pub layer CacheHost: workers.Cache needs { Host } {
         if !removed { fail .NotFound }
     }
 }
+
+pub layer EdgeCacheHost: workers.EdgeCache needs { Host } {
+    fn purge(what: workers.CachePurge) fails { workers.CacheError } {
+        call_ack("edgeCache.purge", "{}", std.json.encode(what)) catch { e => fail cache_error("edgeCache.purge", e) }
+    }
+
+    fn invalidate(what: workers.CachePurge) fails { workers.CacheError } {
+        call_ack("edgeCache.invalidate", "{}", std.json.encode(what)) catch { e => fail cache_error("edgeCache.invalidate", e) }
+    }
+}

@@ -170,6 +170,7 @@ pub struct FetchClient {
     pub encode_response_body: workers.BodyEncoding = .Automatic
     pub timeout_ms: FetchTimeout = 0u32
     pub cancel_on_disconnect: bool = false
+    pub signal: Option<AbortSignal> = .None
     pub cache: Option<FetchCacheMode> = .None
 }
 
@@ -243,6 +244,8 @@ struct FetchArgs {
     @std.Json(omit_empty)
     cancel_on_disconnect: Option<bool> = .None
     @std.Json(omit_empty)
+    signal: Option<u32> = .None
+    @std.Json(omit_empty)
     cache: Option<FetchCacheMode> = .None
     @std.Json(omit_empty)
     cf: Option<FetchCfProperties> = .None
@@ -270,7 +273,7 @@ fn fetch_args(client: FetchClient, stream: Option<BodyStream>, move cf: Option<F
     let cancel_on_disconnect: Option<bool> = if client.cancel_on_disconnect { .Some(true) } else { .None }
     std.json.encode(FetchArgs {
         target: client.target, redirect, stream: id, encode_response_body: encoding,
-        timeout_ms, cancel_on_disconnect, cache: client.cache, cf, form,
+        timeout_ms, cancel_on_disconnect, signal: client.signal.map { move signal => signal.id }, cache: client.cache, cf, form,
     })
 }
 

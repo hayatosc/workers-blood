@@ -1,0 +1,92 @@
+/// Any JavaScript API, for what this SDK has no type for yet.
+///
+/// ```blood
+/// let sandbox = workers.host.get_binding("SANDBOX")?
+/// let run = sandbox.call("exec", [workers.host.JsArg.of("ls")])?
+/// let code: u32 = run.field("exitCode")?
+/// ```
+namespace workers.host
+
+/// One argument of a JavaScript call.
+@derive(Eq)
+pub enum JsArg {
+    /// A JSON value. `JsArg.of` writes it.
+    Json(str)
+    Value(JsValue)
+    /// A `Uint8Array`.
+    Bytes(Vec<u8>)
+    Stream(BodyStream)
+    Undefined
+}
+
+pub fn JsArg.of<T: std.Json>(value: T) -> JsArg { .Json(std.json.encode(value)) }
+
+@derive(std.Json)
+struct JsCallArgs {
+    id: u32
+    @std.Json(omit_empty)
+    key: Option<str>
+    args: Vec<JsCallArg>
+}
+
+@derive(std.Json, Copy)
+@std.Json(tag: "kind", rename_all: "camelCase")
+enum JsCallArg {
+    Json { size: u64 }
+    Bytes { size: u64 }
+    Value { id: u32 }
+    Stream { id: u32 }
+    Undefined
+}
+
+fn invoke_js(op: str, target: u32, key: Option<str>, args: Vec<JsArg>) -> JsValue needs { Host } fails { CallError } {
+    let body: Vec<u8> = []
+    let wire: Vec<JsCallArg> = []
+    for arg in args {
+        wire.push(match arg {
+            .Json(text) => {
+                body.push_str(text)
+                JsCallArg.Json { size: text.len() }
+            },
+            .Bytes(bytes) => {
+                body.append_cloned(bytes)
+                JsCallArg.Bytes { size: bytes.len() }
+            },
+            .Value(value) => JsCallArg.Value { id: value.id },
+            .Stream(stream) => JsCallArg.Stream { id: stream.id },
+            .Undefined => JsCallArg.Undefined,
+        })
+    }
+    call_handle(op, std.json.encode(JsCallArgs { id: target, key: key.clone(), args: wire }), body.view_of())?
+}
+
+/// A property of `globalThis`, such as `"Intl"`.
+pub fn JsValue.global(name: str) -> JsValue needs { Host } fails { CallError } {
+    call_handle("value.global", binding_name(name))?
+}
+
+/// Calls the method `name` with `value` as `this`, and waits for a promise it returns.
+pub fn JsValue.call(value: JsValue, name: str, args: Vec<JsArg> = []) -> JsValue needs { Host } fails { CallError } {
+    invoke_js("value.call", value.id, .Some(name.clone()), args)?
+}
+
+/// Calls `value` itself, and waits for a promise it returns.
+pub fn JsValue.invoke(value: JsValue, args: Vec<JsArg> = []) -> JsValue needs { Host } fails { CallError } {
+    invoke_js("value.call", value.id, .None, args)?
+}
+
+/// `new value(..args)`.
+pub fn JsValue.construct(value: JsValue, args: Vec<JsArg> = []) -> JsValue needs { Host } fails { CallError } {
+    invoke_js("value.construct", value.id, .None, args)?
+}
+
+/// The bytes of a `Uint8Array`, another view or an `ArrayBuffer`.
+pub fn JsValue.bytes(value: JsValue) -> Vec<u8> needs { Host } fails { CallError } {
+    call("value.bytes", std.json.encode(value), [])?
+}
+
+/// A `ReadableStream` of bytes, to read or to send as a body.
+pub fn JsValue.stream(value: JsValue) -> Body needs { Host } fails { CallError } {
+    let .Some(body) = arrived(.Some(call_stream("value.stream", std.json.encode(value), [])?)) else { fail .BadWire }
+    body
+}

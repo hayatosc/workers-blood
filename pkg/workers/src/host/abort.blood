@@ -1,0 +1,69 @@
+/// Telling a call that its answer is no longer wanted.
+///
+/// ```blood
+/// let client = workers.host.FetchClient.global(.Follow)
+/// client.signal = .Some(workers.host.AbortSignal.any([
+///     workers.host.AbortSignal.of_request()?,
+///     workers.host.AbortSignal.timeout(2_000u32)?,
+/// ])?)
+/// ```
+namespace workers.host
+
+/// `AbortSignal` of JavaScript, good until the event ends.
+@derive(std.Json, Copy, Eq, Show)
+pub struct AbortSignal { priv id: u32 }
+
+/// Aborts its own signal, such as the slower of two started calls.
+@derive(std.Json, Copy, Eq, Show)
+pub struct AbortController { priv id: u32 }
+
+@derive(std.Json)
+struct AbortArgs {
+    @std.Json(omit_empty)
+    id: Option<u32> = .None
+    @std.Json(omit_empty)
+    reason: Option<str> = .None
+    @std.Json(omit_empty)
+    timeout_ms: Option<u32> = .None
+    @std.Json(omit_empty)
+    ids: Option<Vec<u32>> = .None
+}
+
+fn open_signal(op: str, args: AbortArgs) -> AbortSignal needs { Host } fails { CallError } {
+    AbortSignal { id: call_handle(op, std.json.encode(args))?.id }
+}
+
+/// Aborts when the client of the current request goes away.
+pub fn AbortSignal.of_request() -> AbortSignal needs { Host } fails { CallError } {
+    open_signal("abort.request", AbortArgs {})?
+}
+
+pub fn AbortSignal.timeout(timeout_ms: FetchTimeout) -> AbortSignal needs { Host } fails { CallError } {
+    open_signal("abort.timeout", AbortArgs { timeout_ms: .Some(timeout_ms) })?
+}
+
+/// Aborts as soon as one of `signals` does.
+pub fn AbortSignal.any(signals: Vec<AbortSignal>) -> AbortSignal needs { Host } fails { CallError } {
+    open_signal("abort.any", AbortArgs { ids: .Some(signals.map { signal => signal.id }) })?
+}
+
+pub fn AbortSignal.aborted(signal: AbortSignal) -> bool needs { Host } fails { CallError } {
+    call_bool("abort.aborted", std.json.encode(signal))?
+}
+
+pub fn AbortController.new() -> AbortController needs { Host } fails { CallError } {
+    AbortController { id: call_handle("abort.controller", "{}")?.id }
+}
+
+pub fn AbortController.signal(controller: AbortController) -> AbortSignal { AbortSignal { id: controller.id } }
+
+pub fn AbortController.abort(controller: AbortController, reason: str = "") needs { Host } fails { CallError } {
+    let given: Option<str> = if reason.is_empty() { .None } else { .Some(reason.clone()) }
+    call_empty("abort.abort", std.json.encode(AbortArgs { id: .Some(controller.id), reason: given }))?
+}
+
+/// Starts a fetch with every option of `client`, to settle as `workers.Pending`.
+pub fn FetchClient.start(client: FetchClient, req: workers.Request) -> workers.Pending<workers.Response> needs { workers.Calls } fails { CallError } {
+    let call: workers.PendingCall = .Host { op: "fetch.send", args: fetch_args(client, .None)?, body: workers.encode_request(req) }
+    workers.start(call, workers.decode_pending_response)
+}

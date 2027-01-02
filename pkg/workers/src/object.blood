@@ -159,9 +159,9 @@ fn class_js(class: JsClass) -> str {
 }
 
 /// A complete Workers module: the handlers of the Wasm module at `wasm_import_path` as the default
-/// export, and one named export for each derived class.
-pub fn module_js(wasm_import_path: str, classes: Vec<JsClass>) -> str {
-    let out = worker_js(wasm_import_path)
+/// export, and one named export for each derived class. See `worker_js` for `request_headers`.
+pub fn module_js(wasm_import_path: str, classes: Vec<JsClass>, request_headers: Option<Vec<str>> = .None) -> str {
+    let out = worker_js(wasm_import_path, request_headers)
     if classes.is_empty() { return out }
     let kinds: Vec<str> = []
     for class in classes {

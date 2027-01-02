@@ -76,6 +76,20 @@ function readFields(r: WireReader) {
   return [r.readU8(), r.readU16(), r.readU32(), r.readU64(), r.readStr(), r.readBytes()]
 }
 
+describe('declared request headers', () => {
+  it('are the only ones encoded, in the order declared', async () => {
+    const headers = { accept: 'text/html', cookie: 'a=1', 'x-other': 'no' }
+    const request = new Request('https://app/', { headers })
+    const decoded = decodeRequest(
+      await encodeRequest(request, true, ['Cookie', 'missing', 'accept']),
+    )
+    expect([...decoded.headers]).toEqual([
+      ['accept', 'text/html'],
+      ['cookie', 'a=1'],
+    ])
+  })
+})
+
 describe('shared binary fields', () => {
   const unsigned = [0x7f, 0x34, 0x12, 4, 3, 2, 1, 8, 7, 6, 5, 4, 3, 2, 0xf1]
   const snow = Uint8Array.of(3, 0, 0, 0, 0xe9, 0x9b, 0xaa)
