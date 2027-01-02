@@ -1046,7 +1046,10 @@ fn hosted_image_response(req: workers.Request) -> workers.host.StreamingResponse
             id, filename: .Some("poster.gif"), creator: .Some("press"), metadata: .Some(metadata),
         }
         if req.query_param("base64").is_some() { options.encoding = .Some(.Base64) }
-        let item = images.upload(body, options)?
+        let item = if req.query_param("buffered").is_some() {
+            let bytes = body.collect(1_048_576u64) catch { _ => fail .Failed }
+            images.upload_bytes(bytes, options)?
+        } else { images.upload(body, options)? }
         return buffered(workers.Response.json(workers.status_ok(), item))
     }
     let .Some(key) = id else {

@@ -350,6 +350,33 @@ describe('Media binding', () => {
 describe('hosted images', () => {
   const args = { binding: 'IMAGES', id: 'folder/tea' }
 
+  it('copies exactly the supplied Wasm view before an upload can suspend', async () => {
+    const memory = new WebAssembly.Memory({ initial: 1 })
+    const data = new Uint8Array(memory.buffer, 16, 3)
+    data.set([0, 255, 42])
+    const save = vi.fn<(image: ArrayBuffer, options: unknown) => Promise<object>>(async (image) => {
+      await Promise.resolve()
+      return { bytes: [...new Uint8Array(image)] }
+    })
+    const ctx = new Invocation({ IMAGES: { hosted: { upload: save } } })
+    const input = { binding: 'IMAGES', options: { id: 'tea' } }
+    const pending = runImagesCall('images.upload', input, ctx, data)
+    data.fill(1)
+    memory.grow(1)
+    expect(await pending).toEqual(json({ result: { bytes: [0, 255, 42] }, error: null }))
+    expect(save).toHaveBeenCalledExactlyOnceWith(Uint8Array.of(0, 255, 42).buffer, input.options)
+  })
+
+  it('rejects simultaneous upload sources without consuming the stream', async () => {
+    const { ctx, source, id } = upload({})
+    const input = { binding: 'IMAGES', stream: id, options: {} }
+    await expect(runImagesCall('images.upload', input, ctx, Uint8Array.of(1))).rejects.toThrow(
+      TypeError,
+    )
+    expect(ctx.streams.take(id)).toBe(source)
+    await source.cancel()
+  })
+
   it('checks options before consuming the stream and cancels a rejected upload once', async () => {
     const save = vi.fn<Inspect>().mockRejectedValue({ code: 9403 })
     const { call, source, cancel } = upload({ hosted: { upload: save } })

@@ -1450,8 +1450,8 @@ describe('Images through Blood on workerd', () => {
     expect((await call(url)).status).toBe(404)
   })
 
-  it('uploads base64 with a generated image ID', async () => {
-    const saved = await call('/images/hosted?base64', {
+  it.each(['', '&buffered'])('uploads base64 with a generated image ID %s', async (mode) => {
+    const saved = await call('/images/hosted?base64' + mode, {
       method: 'POST',
       body: btoa(String.fromCharCode(...gif)),
     })

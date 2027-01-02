@@ -471,19 +471,20 @@ pipeline.draw(overlay,command.options)}let result=await pipeline.output(options)
 image();if(!(stream instanceof ReadableStream)||stream.locked)throw TypeError("Invalid image output stream");if(!isImageType(contentType))
 throw cancelUnused(stream),TypeError("Invalid image content type");return{content_type:contentType,body:ctx.streams.add(stream)}}
 function imagesBinding(args,ctx){let images=binding(ctx.env,args.binding);if(!isRecord(images))throw TypeError("Invalid \
-Images binding");return images}async function hostedImage(op,args,ctx,sources){let{id,options}=args;if(op==="images.uplo\
-ad"||op==="images.list"||op==="images.update"){if(!isRecord(options))throw TypeError("Invalid image options");if(op==="i\
-mages.upload"){let source=imageSource(args,!1,ctx,sources);return bindingMethod(imagesBinding(args,ctx).hosted,"upload")(source,
-options)}if(op==="images.list")return bindingMethod(imagesBinding(args,ctx).hosted,"list")(options)}else if(op!=="images\
-.details"&&op!=="images.bytes"&&op!=="images.delete")throw TypeError(`Unknown Images operation: ${op}`);if(typeof id!=="\
-string")throw TypeError("Invalid image ID");let ref=bindingMethod(imagesBinding(args,ctx).hosted,"image")(id);return withMediaHandle(ref,
+Images binding");return images}async function hostedImage(op,args,ctx,sources,body){let{id,options}=args;if(op==="images\
+.upload"||op==="images.list"||op==="images.update"){if(!isRecord(options))throw TypeError("Invalid image options");if(op===
+"images.upload"){let source=body?.length?new Uint8Array(body).buffer:imageSource(args,!1,ctx,sources);return bindingMethod(imagesBinding(args,
+ctx).hosted,"upload")(source,options)}if(op==="images.list")return bindingMethod(imagesBinding(args,ctx).hosted,"list")(options)}else if(op!==
+"images.details"&&op!=="images.bytes"&&op!=="images.delete")throw TypeError(`Unknown Images operation: ${op}`);if(typeof id!==
+"string")throw TypeError("Invalid image ID");let ref=bindingMethod(imagesBinding(args,ctx).hosted,"image")(id);return withMediaHandle(ref,
 async(image)=>{if(op==="images.details")return bindingMethod(image,"details")();if(op==="images.update")return bindingMethod(image,
 "update")(options);if(op==="images.delete")return bindingMethod(image,"delete")();let data=await bindingMethod(image,"by\
 tes")();if(data===null)return null;if(!isBodyStream(data))throw TypeError("Invalid hosted image bytes");return ctx.streams.
-add(data)})}async function runImagesCall(op,args,ctx){let sources=[];try{if(op!=="images.info"&&op!=="images.transform"&&
-op!=="images.compose"&&op!=="images.text"){let result=takeHostJson(await hostedImage(op,args,ctx,sources));return json({result,
-error:null})}let source=imageSource(args,op==="images.text",ctx,sources),commands=op==="images.compose"?composition(args.
-transforms,ctx,sources):void 0,images=imagesBinding(args,ctx);if(op!=="images.info"){let result=await transformImage(images,
+add(data)})}async function runImagesCall(op,args,ctx,body){if(body?.length&&(op!=="images.upload"||args.stream!==void 0||
+args.text!==void 0))throw TypeError("Unexpected image bytes");let sources=[];try{if(op!=="images.info"&&op!=="images.tra\
+nsform"&&op!=="images.compose"&&op!=="images.text"){let result=takeHostJson(await hostedImage(op,args,ctx,sources,body));
+return json({result,error:null})}let source=imageSource(args,op==="images.text",ctx,sources),commands=op==="images.compo\
+se"?composition(args.transforms,ctx,sources):void 0,images=imagesBinding(args,ctx);if(op!=="images.info"){let result=await transformImage(images,
 source,args,ctx,commands);return json({result,error:null})}if(!isBodyStream(source))throw TypeError("Invalid Images bind\
 ing");let result=imageInfo(await bindingMethod(images,"info")(source));return json({result,error:null})}catch(error){for(let source of sources)
 cancelUnused(source);if(error instanceof DOMException)throw error;if(isRecord(error)&&positiveU32(error.code))return json({result:null,
@@ -1318,8 +1319,8 @@ if(background)throw Error("Not a foreground middleware");return runHonoCall(op,a
 args,wasmBody,invocation,defer);case"d1":return runD1Call(op,args,wasmBody,invocation);case"queue":return runQueueCall(op,
 args,wasmBody,invocation);case"email":if(op==="email.send")return sendEmail(invocation,args.name,wasmBody);if(background||
 !invocation.email)throw Error("No active email delivery");return invocation.email.run(op,args,invocation);case"ai":return runAiCall(op,
-args,wasmBody,invocation);case"images":return runImagesCall(op,args,invocation);case"video":return runVideoCall(op,args,
-invocation);case"kv":return runKvCall(op,args,wasmBody,invocation);case"r2":return runR2Call(op,args,wasmBody,invocation);case"\
+args,wasmBody,invocation);case"images":return runImagesCall(op,args,invocation,wasmBody);case"video":return runVideoCall(op,
+args,invocation);case"kv":return runKvCall(op,args,wasmBody,invocation);case"r2":return runR2Call(op,args,wasmBody,invocation);case"\
 durable":return runDurableCall(op,args,wasmBody,invocation);case"analytics":return runAnalyticsCall(op,args,invocation,wasmBody);case"\
 pipeline":if(op==="pipeline.send")return sendPipeline(invocation,args.name,wasmBody);throw TypeError("Unknown Pipeline o\
 peration");case"workflow":if(op.startsWith("workflow.subscription."))return(entry.subscriptions??=new WorkflowSubscriptions).

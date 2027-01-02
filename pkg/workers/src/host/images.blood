@@ -151,10 +151,14 @@ fn checked_image_options(move args: str, has_metadata: bool) -> str fails { Call
     args
 }
 
-fn image_upload_args(images: Images, source: BodyStream, options: ImageUploadOptions) -> str fails { CallError } {
-    if source.id == 0u32 { fail .Failed }
+fn image_upload_args(images: Images, source: Option<BodyStream>, options: ImageUploadOptions) -> str fails { CallError } {
+    let stream = match source {
+        .Some(body) if body.id != 0u32 => body.id,
+        .Some(_) => fail .Failed,
+        .None => 0u32,
+    }
     if options.id is .Some(id) && (!valid_hosted_id(id) || options.require_signed_urls == .Some(true)) { fail .Failed }
-    checked_image_options(image_options(images.binding, options, source.id), options.metadata.is_some())?
+    checked_image_options(image_options(images.binding, options, stream), options.metadata.is_some())?
 }
 
 fn image_update_args(image: HostedImageRef, options: ImageUpdateOptions) -> str fails { CallError } {
@@ -162,11 +166,21 @@ fn image_update_args(image: HostedImageRef, options: ImageUpdateOptions) -> str 
     checked_image_options(image_options(image.binding, options, 0u32, image.id), options.metadata.is_some())?
 }
 
-pub fn Images.upload(images: Images, source: BodyStream, options: ImageUploadOptions = ImageUploadOptions {}) -> HostedImage needs { Host } fails { CallError, ImagesError } {
-    let reply = call_json<ImageReply<HostedImage>>("images.upload", image_upload_args(images, source, options)?, [])?
+fn upload_image(images: Images, source: Option<BodyStream>, bytes: [u8], options: ImageUploadOptions) -> HostedImage needs { Host } fails { CallError, ImagesError } {
+    let args = image_upload_args(images, source, options)?
+    let reply = call_json_bytes<ImageReply<HostedImage>>("images.upload", args, bytes)?
     let item = image_result(move reply)?
     if !valid_hosted_id(item.id) || (options.id is .Some(id) && item.id != id) { fail .BadWire }
     item
+}
+
+pub fn Images.upload(images: Images, source: BodyStream, options: ImageUploadOptions = ImageUploadOptions {}) -> HostedImage needs { Host } fails { CallError, ImagesError } {
+    upload_image(images, .Some(source), [], options)?
+}
+
+pub fn Images.upload_bytes(images: Images, bytes: [u8], options: ImageUploadOptions = ImageUploadOptions {}) -> HostedImage needs { Host } fails { CallError, ImagesError } {
+    if bytes.is_empty() { fail .Failed }
+    upload_image(images, .None, bytes, options)?
 }
 
 fn checked_image_page(move page: HostedImageList, options: ImageListOptions) -> HostedImageList fails { CallError }

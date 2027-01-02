@@ -360,7 +360,7 @@ function createImports(
       case 'ai':
         return runAiCall(op, args, wasmBody, invocation)
       case 'images':
-        return runImagesCall(op, args, invocation)
+        return runImagesCall(op, args, invocation, wasmBody)
       case 'video':
         return runVideoCall(op, args, invocation)
       case 'kv':
