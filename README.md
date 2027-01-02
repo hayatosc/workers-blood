@@ -45,7 +45,7 @@ Forgotten `ack()` calls, double-acknowledged queue deliveries, or skipped multip
 pub fn handle_queue(_queue: str, move msg: workers.QueueMessage<Vec<u8>>) -> workers.QueueDisposition needs { workers.Kv }
 ```
 
-Returning from `handle_queue` without consuming `msg` via `msg.ack()`, `msg.retry(...)`, `msg.retry_default()`, or `msg.implicit()` is a compile error. See [`examples/queue-fetch/main.blood`](examples/queue-fetch/main.blood) and [`examples/r2-objects/main.blood`](examples/r2-objects/main.blood).
+Returning from `handle_queue` without consuming `msg` via `msg.ack()`, `msg.retry(...)`, or `msg.retry_default()` is a compile error (or `msg.implicit()` in an `Option<QueueDisposition>` handler dispatched with `workers.host.dispatch_queue_optional`). See [`examples/queue-fetch/main.blood`](examples/queue-fetch/main.blood) and [`examples/r2-objects/main.blood`](examples/r2-objects/main.blood).
 
 ### Platform invariants in types and a zero-capability core
 

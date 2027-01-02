@@ -12,10 +12,10 @@ Export only the events your Worker handles in the `wasm/` cdylib package. Always
 | `wb_handle_body` | Generated-body producer callback for `BodyStream.generate` (`write_body_*`) | host stream producer callback |
 | `wb_handle_task` | Deferred `waitUntil` background task | host task callback |
 | `wb_handle_queue` | Queue consumer (`WKQ1` batch) | `dispatch_queue` / `dispatch_queue_batch` / `dispatch_queue_optional` |
-| `wb_handle_queue_v8` | Queue consumer with metadata-only `WKQ1` frames (bodies kept by-reference on invocation; fetched via `queue_v8_body`) | `dispatch_queue` / `dispatch_queue_batch` |
+| `wb_handle_queue_v8` | Queue consumer with metadata-only `WKQ1` frames (bodies kept by-reference on invocation; fetched via `queue_v8_body`) | `dispatch_queue` / `dispatch_queue_batch` / `dispatch_queue_optional` |
 | `wb_handle_scheduled` | Cron trigger | `dispatch_scheduled(bytes, handler)` |
 | `wb_handle_email` | Email Workers | `dispatch_email(bytes, handler)` |
-| `wb_handle_durable` | Durable Object `fetch` | `dispatch_fetch` / `dispatch_stream` |
+| `wb_handle_durable` | Durable Object `fetch` *(bridge buffers the incoming request body before invoking the handler — read `req.body`; `request_body()` is unavailable, though `dispatch_stream` can still stream responses)* | `dispatch_fetch` / `dispatch_stream` |
 | `wb_handle_alarm` | Durable Object `alarm` | `dispatch_alarm(bytes, handler)` |
 | `wb_handle_websocket` | Hibernating WebSocket events | `dispatch_websocket(bytes, handler)` |
 | `wb_handle_workflow` | Cloudflare Workflow `run` | `dispatch_workflow(bytes, handler)` |

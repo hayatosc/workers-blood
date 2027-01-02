@@ -50,7 +50,14 @@ test "handler works in memory" {
 
 1. Put `ffi: Ffi { symbols: ["wb_*"], common: Link { ld_flags: ["--allow-undefined"] } }` **only** in the Wasm entry `package.blood` — never in library packages, or native `blood test` fails.
 2. Compile the Wasm entry as a `wasm32-unknown-unknown` cdylib.
-3. From a separate native build package with filesystem access, emit the JS entrypoint with `workers.worker_js("./app.wasm")` (or `workers.pages_function_js("./app.wasm")` for Pages Functions). Use `workers.bridge_js()` directly when you also need to export Durable Object, Workflow, or custom JS classes.
+3. From a separate native build package with filesystem access, emit the JS entrypoint with `workers.worker_js("./app.wasm")` (or `workers.pages_function_js("./app.wasm")` for Pages Functions). When you also need Durable Object, Workflow, or custom JS class exports, emit `workers.bridge_js()` (which outputs only the runtime and factory functions) and append the Wasm import, `export default createWorker(...)`, and your class exports:
+
+```js
+// appended after workers.bridge_js()
+import wasm from "./app.wasm";
+export default createWorker(wasm);
+export class MyDurableObject { fetch = createDurableObjectFetch(wasm); }
+```
 
 ## Boundary rules
 
