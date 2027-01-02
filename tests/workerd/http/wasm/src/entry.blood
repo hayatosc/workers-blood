@@ -540,8 +540,11 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
         "/service-socket" => service_socket(req)?,
         "/frame" => {
             let .Some(stream) = request_stream()? else { return workers.Response.bad_request("missing body") }
-            let reader = stream.reader()
-            read_frame(mut reader)?
+            let reader = stream.reader(100u32)
+            read_frame(mut reader) catch {
+                workers.host.CallError.Timeout => workers.Response.text(408u16, "frame timed out"),
+                e => fail e,
+            }
         },
         "/event-log" => {
             let .Some(stream) = request_stream()? else { return workers.Response.bad_request("missing log") }
