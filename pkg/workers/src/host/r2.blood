@@ -23,6 +23,8 @@ fn r2_rpc(binding: str, req: Vec<u8>) -> workers.R2WireResponse needs { Host } f
         CallError.Failed => fail .Host { op: "r2", failure: CallError.Failed.failure() },
         CallError.Timeout => fail .Host { op: "r2", failure: CallError.Timeout.failure() },
         CallError.Invalid => fail .Host { op: "r2", failure: CallError.Invalid.failure() },
+        // The reply carries the message only.
+        workers.R2Error.Host { op, failure } => fail .Host { op, failure: last_failure() ?? failure },
         other => fail other,
     }
 }

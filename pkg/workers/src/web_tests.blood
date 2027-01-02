@@ -29,7 +29,7 @@ test "a cookie refuses text that would change its meaning" {
         assert (try cookie.header()) == .Err(.InvalidAttribute)
     }
     cookie.path = "/"
-    for domain in ["", "a;b", "exa mple.com", "münchen.example"] {
+    for domain in ["", "a;b", "exa mple.com", "münchen.example", "example.com:8080", "exa/mple.com"] {
         cookie.domain = .Some(domain.clone())
         assert (try cookie.header()) == .Err(.InvalidAttribute)
     }
@@ -77,6 +77,9 @@ test "CORS for any origin never combines with credentials" {
     let req = page_request(.Get, [("origin", "https://a.example")])?
     let open = Cors { origins: .Any }.handle(req) { _req => Response.ok_text("x") }
     assert open.headers.get("access-control-allow-origin") == .Some("*") && !open.headers.has("vary")
+    // A cache may hand this one to a page later.
+    let own = Cors { origins: .Any }.handle(page_request(.Get, [])?) { _req => Response.ok_text("x") }
+    assert own.headers.get("access-control-allow-origin") == .Some("*")
     let refused = Cors { origins: .Any, credentials: true }.handle(req) { _req => Response.ok_text("x") }
     assert !refused.headers.has("access-control-allow-origin") && !refused.headers.has("access-control-allow-credentials")
 }

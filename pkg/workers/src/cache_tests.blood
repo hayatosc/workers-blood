@@ -901,5 +901,6 @@ test "EdgeCache.Recorded tells a purge from an invalidation" {
     let seen = std.sync.Shared.with_mutex(log) { calls => calls.clone() }
     std.sync.Shared.release_mutex(move log)
     assert std.json.encode(tea) == r#"{"tags":["tea"]}"#
+    assert std.json.encode(CachePurge.everything()).contains(r#""purgeEverything":true"#)
     assert seen == [EdgeCacheCall.Purge(CachePurge.everything()), EdgeCacheCall.Invalidate(tea)]
 }

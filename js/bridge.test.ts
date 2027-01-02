@@ -362,9 +362,10 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
 
   it('runs Blood before and after Hono next without reading either body', async () => {
     const { loaded, wasmMod } = await loadBridge('http')
-    const middleware = loaded.createHonoMiddleware(wasmMod)
+    const middleware = loaded.createHonoMiddleware(wasmMod, { requestHeaders: ['x-seen'] })
     const variables = new Map<string, unknown>([['prefix', 'item']])
     const raw = new Request('https://app/items/tea', { method: 'POST', body: 'upload' })
+    const read = vi.spyOn(raw.headers, 'get')
     const context = {
       req: { raw, param: () => ({ item: '緑茶' }) },
       get: (name: string) => variables.get(name),
@@ -391,6 +392,7 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
     const pending = middleware(context, next)
     await started.promise
     expect(variables.get('label')).toBe('item:緑茶')
+    expect(read.mock.calls).toEqual([['x-seen']])
     expect(raw.bodyUsed).toBe(false)
     expect(context.res.headers.has('x-result')).toBe(false)
     resume.resolve()
@@ -922,10 +924,13 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
 
   it('keeps concurrent Pages requests and their environment bindings separate', async () => {
     const { loaded, wasmMod } = await loadBridge()
-    const onRequest = loaded.createPagesFunction(wasmMod)
-    const invoke = (message: string, method = 'GET') =>
-      onRequest({
-        request: new Request('https://pages.example/', { method }),
+    const onRequest = loaded.createPagesFunction(wasmMod, { requestHeaders: ['x-seen'] })
+    const read: unknown[] = []
+    const invoke = (message: string, method = 'GET') => {
+      const request = new Request('https://pages.example/', { method })
+      read.push(vi.spyOn(request.headers, 'get').mock.calls)
+      return onRequest({
+        request,
         env: { GREETING: message },
         params: {},
         functionPath: '/',
@@ -933,10 +938,12 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
           throw new Error('Unexpected middleware call')
         },
       })
+    }
     const [a, b, head] = await Promise.all([invoke('雪'), invoke('茶'), invoke('head', 'HEAD')])
     expect(await a.json()).toMatchObject({ message: '雪' })
     expect(await b.json()).toMatchObject({ message: '茶' })
     expect(head.status).toBe(405)
     expect(head.body).toBeNull()
+    expect(read).toEqual([[['x-seen']], [['x-seen']], [['x-seen']]])
   })
 })

@@ -514,6 +514,7 @@ pub layer WebSocketPeers.Live: WebSocketPeers needs { Host } {
     }
 
     fn save(peer: WebSocketPeer, value: WebSocketState) fails { CallError } {
+        if value.bytes.len() > WEBSOCKET_ATTACHMENT_MAX_JSON_BYTES { fail .Invalid }
         call_empty("websocket.setState", std.json.encode(WebSocketPeerArgs { id: peer.id }), value.bytes.view_of())?
     }
 

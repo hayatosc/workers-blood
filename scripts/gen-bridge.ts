@@ -54,17 +54,20 @@ pub fn bridge_js() -> str {
 /// headers of a request, and Blood sees no others.
 pub fn worker_js(wasm_import_path: str, request_headers: Option<Vec<str>> = .None) -> str {
     let out = bridge_with_wasm(wasm_import_path)
-    match request_headers {
-        .Some(names) => out.push("export default createWorker(__wb_wasm, { requestHeaders: \${std.json.encode(names)} });\\n"),
-        .None => out.push("export default createWorker(__wb_wasm);\\n"),
-    }
+    out.push("export default createWorker(\${create_args(request_headers)});\\n")
     out
 }
 
-pub fn pages_function_js(wasm_import_path: str) -> str {
+/// The same for a Pages Function.
+pub fn pages_function_js(wasm_import_path: str, request_headers: Option<Vec<str>> = .None) -> str {
     let out = bridge_with_wasm(wasm_import_path)
-    out.push("export const onRequest = createPagesFunction(__wb_wasm);\\n")
+    out.push("export const onRequest = createPagesFunction(\${create_args(request_headers)});\\n")
     out
+}
+
+priv fn create_args(request_headers: Option<Vec<str>>) -> str {
+    let .Some(names) = request_headers else { return "__wb_wasm" }
+    "__wb_wasm, { requestHeaders: \${std.json.encode(names)} }"
 }
 
 priv fn bridge_with_wasm(wasm_import_path: str) -> str {

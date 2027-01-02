@@ -497,8 +497,8 @@ function createImports(
       case 'html.visit': {
         const { writer } = invocation
         if (!writer || typeof args.id !== 'number') throw new Error('Invalid HTML visit')
-        const source = invocation.streams.takeForTransform(args.id)
         const selectors: unknown = JSON.parse(decodeWireText(wasmBody))
+        const source = invocation.streams.takeForTransform(args.id)
         return json(invocation.save(new HtmlVisits(source, selectors, writer)))
       }
       case 'html.next': {
@@ -509,7 +509,7 @@ function createImports(
       case 'html.stop': {
         const visits = invocation.value(args.id)
         if (!(visits instanceof HtmlVisits)) throw new TypeError('Invalid HTML visit')
-        await visits.stop(new TypeError('Invalid HTML action'))
+        await visits.stop(new TypeError('The page broke off'))
         return new Uint8Array()
       }
       case 'html.rewrite':
@@ -832,7 +832,7 @@ function createImports(
         try {
           const op = entry.text(opPtr, opLen)
           const args: unknown = JSON.parse(entry.text(argsPtr, argsLen))
-          if (!isRecord(args)) return -1
+          if (!isRecord(args)) throw new TypeError('Invalid host call arguments')
           const result = await call(op, args, entry.bytes(bodyPtr, bodyLen), outLen >>> 0)
           return sendResult(outPtr, outLen, result)
         } catch (error) {
@@ -910,7 +910,7 @@ function createImports(
       },
       wb_r2_call: bindingImport(
         isR2Bucket,
-        (bucket, request) => runR2(bucket, request, invocation.streams),
+        (bucket, request) => runR2(bucket, request, invocation.streams, failed),
         sendResult,
       ),
     },
@@ -1026,8 +1026,8 @@ function websocketResponse(
   })
 }
 
-export function createPagesFunction(wasmModule: WebAssembly.Module) {
-  const worker = createWorker(wasmModule)
+export function createPagesFunction(wasmModule: WebAssembly.Module, options?: WorkerOptions) {
+  const worker = createWorker(wasmModule, options)
   return (context: PagesContextLike): Promise<Response> => {
     const { env, request } = context
     if (!isRecord(env)) throw new TypeError('Invalid Pages environment')
@@ -1045,7 +1045,10 @@ function honoExecutionContext(context: HonoContextLike) {
   }
 }
 
-export function createHonoMiddleware(wasmModule: WebAssembly.Module) {
+export function createHonoMiddleware(
+  wasmModule: WebAssembly.Module,
+  { requestHeaders }: WorkerOptions = {},
+) {
   workerExports(wasmModule, 'wb_handle_hono')
   return async (context: HonoContextLike, next: () => Promise<void>): Promise<Response | void> => {
     const env = context.env ?? {}
@@ -1058,6 +1061,7 @@ export function createHonoMiddleware(wasmModule: WebAssembly.Module) {
       invocation,
       honoExecutionContext(context),
       'wb_handle_hono',
+      requestHeaders,
     )
     return invocation.hono.delegated ? undefined : response
   }
@@ -1363,8 +1367,10 @@ export function DurableObjectClass(
   class BloodObject extends Base {
     constructor(ctx: DurableObjectStateLike, env: WorkerEnv) {
       super(ctx, env)
-      if (spec.ops.includes('init'))
-        void ctx.blockConcurrencyWhile?.(() => callObject(wasmModule, this, spec.name, 'init', []))
+      if (!spec.ops.includes('init')) return
+      if (!ctx.blockConcurrencyWhile) throw new TypeError('No Durable Object API to run init with')
+      // The runtime restarts the object when this fails.
+      void ctx.blockConcurrencyWhile(() => callObject(wasmModule, this, spec.name, 'init', []))
     }
 
     async fetch(request: Request): Promise<Response> {

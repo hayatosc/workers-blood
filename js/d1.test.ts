@@ -496,6 +496,22 @@ describe('SQLite-backed Durable Objects', () => {
     expect(source.close).toHaveBeenCalledOnce()
   })
 
+  it('repeats the failure of a query that broke off, and closes it', async () => {
+    const { ctx, exec } = durableFixture()
+    const source = cursor(['id'], [])
+    source.raw = function* () {
+      yield [1]
+      throw new Error('database is locked')
+    }
+    exec.mockReturnValueOnce(source)
+    await runD1Call('d1.cursor', {}, buildD1Request(D1_KIND_QUERY, 'SELECT id FROM t'), ctx)
+    const next = () => runD1Call('d1.cursorRows', { id: 1, count: 2 }, new Uint8Array(), ctx)
+    const failure = await next()
+    expect(failure[0]).not.toBe(0)
+    expect(await next()).toEqual(failure)
+    expect(source.close).toHaveBeenCalledOnce()
+  })
+
   it('opens a cursor only for a query', async () => {
     const { ctx, exec } = durableFixture()
     const write = buildD1Request(D1_KIND_EXEC, 'DELETE FROM t')

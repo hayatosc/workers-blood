@@ -105,7 +105,7 @@ export async function runEdgeCacheCall(
     const errors = isRecord(result) && Array.isArray(result.errors) ? result.errors : []
     const messages = errors.map((error: unknown) => (isRecord(error) ? error.message : undefined))
     const reasons = messages.filter((message) => typeof message === 'string')
-    throw new Error(reasons.join('; ') || 'The cache refused the purge')
+    throw new Error(reasons.join('; ') || 'The cache refused the request')
   }
   return json(true)
 }

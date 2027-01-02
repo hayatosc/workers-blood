@@ -10,9 +10,9 @@ fn vector_request(req: workers.Request) -> workers.Response needs { workers.host
     if req.method != method { return workers.Response.method_not_allowed() }
     vector_operation(req) catch {
         workers.host.CallError.MissingBinding => workers.Response.internal_error("missing INDEX binding"),
-        workers.host.CallError.Failed | workers.host.CallError.Invalid | workers.host.CallError.BadWire | workers.host.CallError.Timeout => workers.Response.internal_error("Vectorize operation failed"),
+        workers.host.CallError.Failed | workers.host.CallError.BadWire | workers.host.CallError.Timeout => workers.Response.internal_error("Vectorize operation failed"),
         std.json.Bad { .. } | std.Malformed { .. } => workers.Response.bad_request("invalid JSON"),
-        workers.host.VectorizeInvalid.Id | workers.host.VectorizeInvalid.Namespace | workers.host.VectorizeInvalid.Values | workers.host.VectorizeInvalid.Batch | workers.host.VectorizeInvalid.Metadata | workers.host.VectorizeInvalid.TopK | workers.host.VectorizeInvalid.Filter => workers.Response.bad_request("invalid Vectorize request"),
+        workers.host.CallError.Invalid | workers.host.VectorizeInvalid.Id | workers.host.VectorizeInvalid.Namespace | workers.host.VectorizeInvalid.Values | workers.host.VectorizeInvalid.Batch | workers.host.VectorizeInvalid.Metadata | workers.host.VectorizeInvalid.TopK | workers.host.VectorizeInvalid.Filter => workers.Response.bad_request("invalid Vectorize request"),
     }
 }
 

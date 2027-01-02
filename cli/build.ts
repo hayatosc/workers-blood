@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { transform } from 'esbuild'
 import { check } from './check.ts'
@@ -54,6 +54,9 @@ function generate(root: string, sources: readonly Source[], options: BuildOption
   execFileSync('blood', ['run', script], { cwd: root, stdio: 'inherit' })
   if (written() === before)
     throw new Error(`${script} did not write ${path}. It has to write next to --out.`)
+  const wasm = basename(options.out)
+  if (!readFileSync(path, 'utf8').includes(`/${wasm}"`))
+    throw new Error(`${path} does not import ${wasm}, the name that --out gives the Wasm module`)
   return path
 }
 

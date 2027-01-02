@@ -5,7 +5,9 @@ import { afterAll, beforeAll, expect, it } from 'vitest'
 import { compile, type Compiled } from '../refusals/compile.ts'
 
 const root = join(import.meta.dirname, '../..')
-const guides = (await readdir(join(root, 'docs'))).map((name) => `docs/${name}`)
+const guides = (await readdir(join(root, 'docs')))
+  .filter((name) => name.endsWith('.md'))
+  .map((name) => `docs/${name}`)
 const pages = ['README.md', 'skills/workers-blood/SKILL.md', ...guides]
 const texts = await Promise.all(
   pages.map(async (page) => [page, await readFile(join(root, page), 'utf8')] as const),

@@ -59,7 +59,12 @@ pub fn Cookie.expired(name: str) -> Cookie fails { CookieError } {
     cookie
 }
 
-fn is_attribute_byte(b: u8) -> bool { b > 0x20u8 && b < 0x7fu8 && b != ';' }
+fn is_path_byte(b: u8) -> bool { b > 0x20u8 && b < 0x7fu8 && b != ';' }
+
+/// A name in another script has to come as Punycode.
+fn is_domain_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '.'
+}
 
 /// Browsers match these prefixes without regard to case.
 fn has_prefix(name: str, prefix: str) -> bool {
@@ -67,8 +72,8 @@ fn has_prefix(name: str, prefix: str) -> bool {
 }
 
 fn Cookie.check(cookie: Cookie) fails { CookieError } {
-    if !all_bytes(cookie.path, is_attribute_byte) || !cookie.path.starts_with("/") { fail .InvalidAttribute }
-    if cookie.domain is .Some(domain) && (domain.is_empty() || !all_bytes(domain, is_attribute_byte)) { fail .InvalidAttribute }
+    if !all_bytes(cookie.path, is_path_byte) || !cookie.path.starts_with("/") { fail .InvalidAttribute }
+    if cookie.domain is .Some(domain) && (domain.is_empty() || !all_bytes(domain, is_domain_byte)) { fail .InvalidAttribute }
     let host = has_prefix(cookie.name, "__Host-")
     let prefixed = host || has_prefix(cookie.name, "__Secure-")
     if !cookie.secure && (prefixed || cookie.partitioned || cookie.same_site == .None) { fail .Insecure }

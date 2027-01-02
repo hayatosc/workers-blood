@@ -40,7 +40,8 @@ pub layer SystemEnv: std.sys.Env needs { Host } {
 }
 
 /// Every binding service and the parts of `std.sys` a Worker can answer. `DurableStorage` and
-/// `DurableAlarm` fail outside a Durable Object. Add `Console(level)` for `std.Log`.
+/// `DurableAlarm` fail outside a Durable Object. Add `Console(level)` for `std.Log`, and
+/// `WebSocket.Live`, `WebSocketGroup.Live` or `WebSocketPeers.Live` for WebSockets.
 pub layer Live = {
     Host, ConsoleHost, ClockHost, RandomHost,
     Clock, Random, SystemEnv, SocketNet, SocketPoll,

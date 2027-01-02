@@ -290,6 +290,11 @@ describe('generated bridge on local workerd', () => {
     expect(await response.json()).toEqual(outcome)
   })
 
+  it('refuses an unknown way to give up', async () => {
+    const target = encodeURIComponent(silentUrl)
+    expect((await fetch(`${base}/abandoned?mode=later&target=${target}`)).status).toBe(400)
+  })
+
   it('carries std.sys.Net, by name and by half', async () => {
     const response = await fetch(`${base}/std-socket`)
     expect(await response.text()).toBe('8 std ping')

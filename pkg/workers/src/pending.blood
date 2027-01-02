@@ -159,17 +159,16 @@ fn run_in_memory(call: PendingCall) -> Vec<u8> needs { Kv, Queue, Fetcher } fail
     try {
         match call {
             .Fetch { request } => encode_response(Fetcher.fetch(request)?),
-            .KvGet { binding, key } => stored_value(Kv.get(binding, key)?),
-            .KvPut { binding, key, value, ttl } => { Kv.put(binding, key, value, ttl)?; [] }
-            .KvDelete { binding, key } => { Kv.delete(binding, key)?; [] }
-            .QueueSend { binding, body, delay } => { Queue.send(binding, body, delay)?; [] }
+            .KvGet { binding, key } => stored_value(Kv.get(binding, key) catch { e => fail e.failure() }),
+            .KvPut { binding, key, value, ttl } => { Kv.put(binding, key, value, ttl) catch { e => fail e.failure() }; [] }
+            .KvDelete { binding, key } => { Kv.delete(binding, key) catch { e => fail e.failure() }; [] }
+            .QueueSend { binding, body, delay } => { Queue.send(binding, body, delay) catch { e => fail e.failure() }; [] }
             .Host { op: name, .. } | .Object { method: name, .. } => fail Failure.new("TypeError", "`$name` runs only in a Worker"),
         }
     } catch {
         Failure { name, message, status, retryable } => fail Failure { name, message, status, retryable },
-        KvError.Host { failure, .. } | QueueError.Host { failure, .. } | FetchError.Host { failure, .. } => fail failure,
         FetchError.NetworkError { message } => fail Failure { name: "TypeError", message, retryable: true },
-        _ => fail Failure.new("TypeError", "the call was refused"),
+        e => fail e.failure(),
     }
 }
 

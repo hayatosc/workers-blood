@@ -519,6 +519,8 @@ function runDurableSql(
 class DurableCursor {
   private readonly cursor: ReturnType<DurableSqlLike['exec']>
   private readonly rows: Iterator<unknown[]>
+  /** Its rows are then over too, which must not read as the end of the result. */
+  private failure: Uint8Array | undefined
 
   constructor(cursor: ReturnType<DurableSqlLike['exec']>) {
     this.cursor = cursor
@@ -527,6 +529,7 @@ class DurableCursor {
 
   next(count: unknown, report?: (error: unknown) => void): Uint8Array {
     if (!positiveU32(count)) throw new TypeError('Invalid SQL page size')
+    if (this.failure) return this.failure
     try {
       const page: unknown[][] = []
       while (page.length < count) {
@@ -537,7 +540,8 @@ class DurableCursor {
       return encodeD1RowsOk(this.cursor.columnNames, page)
     } catch (error) {
       report?.(error)
-      return encodeD1Error(classifyD1Error(error))
+      this.cursor.close()
+      return (this.failure = encodeD1Error(classifyD1Error(error)))
     }
   }
 

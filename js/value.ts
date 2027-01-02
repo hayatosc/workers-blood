@@ -1,4 +1,11 @@
-import { decodePlainJson, isBindingTarget, isRecord, json, type Invocation } from './invocation.ts'
+import {
+  cancelUnused,
+  decodePlainJson,
+  isBindingTarget,
+  isRecord,
+  json,
+  type Invocation,
+} from './invocation.ts'
 
 /** Own properties of plain objects, and inherited ones too where a class defines them. */
 export function member(target: unknown, key: unknown): unknown {
@@ -27,7 +34,8 @@ function callArguments(list: unknown, body: Uint8Array, ctx: Invocation): unknow
     offset = end
     return bytes
   }
-  return list.map((arg: unknown) => {
+  const taken: ReadableStream<Uint8Array>[] = []
+  const decode = (arg: unknown) => {
     if (!isRecord(arg)) throw new TypeError('Invalid call arguments')
     switch (arg.kind) {
       case 'json':
@@ -38,13 +46,20 @@ function callArguments(list: unknown, body: Uint8Array, ctx: Invocation): unknow
         return ctx.value(arg.id)
       case 'stream':
         if (typeof arg.id !== 'number') throw new TypeError('Invalid call arguments')
-        return ctx.streams.take(arg.id)
+        taken.push(ctx.streams.take(arg.id))
+        return taken.at(-1)
       case 'undefined':
         return undefined
       default:
         throw new TypeError('Invalid call arguments')
     }
-  })
+  }
+  try {
+    return list.map(decode)
+  } catch (error) {
+    for (const stream of taken) void cancelUnused(stream)
+    throw error
+  }
 }
 
 /** `workers.host.JsValue`: reaching JavaScript that has no typed operation of its own. */
@@ -58,9 +73,9 @@ export async function runValueCall(
   const target = ctx.value(args.id)
   switch (op) {
     case 'value.call': {
-      const input = callArguments(args.args, body, ctx)
       const method = args.key === undefined ? target : member(target, args.key)
       if (typeof method !== 'function') throw new TypeError('value is not a function')
+      const input = callArguments(args.args, body, ctx)
       return json(
         ctx.save(await Reflect.apply(method, method === target ? undefined : target, input)),
       )

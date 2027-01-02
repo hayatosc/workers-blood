@@ -30,7 +30,7 @@ The first version with a number.
 - `ResponseWriter.each_element`, which calls a function for each element that matches.
 - `workers.durable_transaction` and `sql.tx` on a Durable Object, `DurableCursor`, `delete_all`, and `WebSocketPeers` for the sockets of an object one by one.
 - `AbortSignal` and `AbortController`, `JsValue.global`, `call` and `construct`, `EdgeCache` purges, and `near_cpu_limit`.
-- `requestHeaders` of `createWorker`, to encode only the headers a Worker reads.
+- `requestHeaders` of `createWorker`, `createPagesFunction` and `createHonoMiddleware`, to encode only the headers a Worker reads.
 - `workers.contract`, which checks what a storage service promises on any layer, and `workers.testing.consume`.
 - A CLI with `init`, `build`, `dev` and `check`.
 

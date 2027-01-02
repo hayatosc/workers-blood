@@ -19,7 +19,6 @@ function count(name: string, fallback: number): number {
 const requests = count('REQUESTS', 5000)
 const concurrency = count('CONCURRENCY', 32)
 
-const dir = mkdtempSync(join(tmpdir(), 'workers-blood-bench-'))
 const write = (name: string, data: string | Uint8Array) => {
   writeFileSync(join(dir, name), data)
   return { bytes: Buffer.byteLength(data), gzip: gzipSync(data).length }
@@ -29,6 +28,7 @@ execFileSync('bun', ['run', 'build'], {
   cwd: join(repoRoot, 'examples/hello-kv'),
   stdio: ['ignore', 'ignore', 'inherit'],
 })
+const dir = mkdtempSync(join(tmpdir(), 'workers-blood-bench-'))
 const bridge = extractEmbeddedJs(readFileSync(bridgeBloodPath, 'utf8'))
 const sizes = {
   'hello-kv Wasm': write(
@@ -108,9 +108,13 @@ async function measure(port: number) {
 }
 
 function listening(line: string): [string, number] | undefined {
-  // The Workers' own output is on the same stream.
-  if (!line.startsWith('{')) return undefined
-  const event: unknown = JSON.parse(line)
+  let event: unknown
+  try {
+    event = JSON.parse(line)
+  } catch {
+    // The Workers' own output is on the same stream.
+    return undefined
+  }
   if (typeof event !== 'object' || !event || !('socket' in event) || !('port' in event))
     return undefined
   return [String(event.socket), Number(event.port)]

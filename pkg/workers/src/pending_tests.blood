@@ -17,6 +17,8 @@ test "started calls answer like the services they run on" {
         assert sent.len() == 1u64 && sent[0].binding == "JOBS" && sent[0].body == [7u8]
         let deferred = CallLog.deferred()
         assert deferred.len() == 1u64 && deferred[0] is .QueueSend { .. }
+        let large = try Pending.wait(start_queue_send("JOBS", Vec.filled<u8>(200_000u64, 0u8)))
+        assert large is .Err(failure) && failure.name == "QueueError"
         for id in [0u32, 1u32, 99u32] { assert (try Calls.finish(id)).is_err() && (try Calls.defer(id)).is_err() }
         assert CallLog.deferred().len() == 1u64
     }

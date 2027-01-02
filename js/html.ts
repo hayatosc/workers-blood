@@ -294,7 +294,7 @@ export class HtmlVisits {
         this.arrival = Promise.withResolvers()
         current.settle(apply)
       } catch (error) {
-        await this.writer.abort(error)
+        await this.writer.abort(error).catch(() => undefined)
         throw error
       }
     }

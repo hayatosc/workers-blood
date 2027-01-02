@@ -9,4 +9,6 @@ const section = sections.find(
   (text) => text.startsWith(`${version} `) || text.startsWith(`${version}\n`),
 )
 if (!version || !section) throw new Error(`CHANGELOG.md has no section for ${version}`)
-console.log(section.slice(section.indexOf('\n')).trim())
+const notes = section.replace(/^.*/, '').trim()
+if (!notes) throw new Error(`CHANGELOG.md says nothing about ${version}`)
+console.log(notes)

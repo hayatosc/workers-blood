@@ -95,6 +95,7 @@ export class InstancePool {
         env[name] = (...args: never[]) => running().direct[name](...args)
     }
     const { exports } = await WebAssembly.instantiate(this.module, { env })
+    slot.current = imports
     if (isWasmFunction(exports.__wasm_call_ctors)) exports.__wasm_call_ctors()
     return Object.assign(slot, { exports })
   }

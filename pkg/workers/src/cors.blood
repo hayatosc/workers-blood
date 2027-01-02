@@ -22,10 +22,13 @@ pub struct Cors {
 }
 
 fn allowed_origin(cors: Cors, req: Request) -> Option<str> {
-    let .Some(origin) = req.header("origin") else { return .None }
     match cors.origins {
+        // The same answer for every request, so that a cache can keep it for all of them.
         .Any => if cors.credentials { .None } else { .Some("*") },
-        .Only(list) => if list.contains(origin) { .Some(origin) } else { .None },
+        .Only(list) => {
+            let .Some(origin) = req.header("origin") else { return .None }
+            if list.contains(origin) { .Some(origin) } else { .None }
+        },
     }
 }
 

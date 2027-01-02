@@ -79,6 +79,20 @@ it('follows empty R2 pages and rejects a cycle back to the starting cursor', asy
   )
 })
 
+it('carries what R2 threw, and whether another try may work', async () => {
+  const createMultipartUpload = vi
+    .fn<() => Promise<never>>()
+    .mockRejectedValue(Object.assign(new RangeError('slow down'), { retryable: true }))
+  const response = await worker.fetch(new Request('https://app/r2/a', { method: 'POST' }), {
+    BUCKET: { get: () => null, createMultipartUpload },
+  })
+  expect(response.status).toBe(500)
+  const text = await response.text()
+  expect(text).toContain('RangeError')
+  expect(text).toContain('slow down')
+  expect(text).toContain('retryable: true')
+})
+
 it('passes file content from a multipart form to R2 and preserves repeated fields', async () => {
   const data = new FormData()
   data.append('tag', '雪')

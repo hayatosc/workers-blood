@@ -195,6 +195,7 @@ pub fn ResponseWriter.each_element(
     _writer: ResponseWriter, source: BodyStream, selectors: Vec<str>,
     on_element: |mut HtmlElement| -> () from { on_element },
 ) needs { Host } fails { CallError } {
+    if source.id == 0u32 { fail .BadWire }
     if selectors.is_empty() || selectors.any({ selector => is_js_blank(selector) }) {
         source.discard() ?? ()
         fail .Invalid
@@ -204,7 +205,11 @@ pub fn ResponseWriter.each_element(
     let (next, next_size) = handle_args(visits.id)
     let actions: Vec<u8> = []
     loop {
-        let .Some(element) = call_json_bytes<Option<HtmlElement>>("html.next", next[0..next_size], actions.view_of())? else { return }
+        let .Some(element) = (call_json_bytes<Option<HtmlElement>>("html.next", next[0..next_size], actions.view_of()) catch { e => {
+            // The page already broke off if JavaScript failed.
+            if e is .BadWire { call_empty("html.stop", next[0..next_size]) ?? () }
+            fail e
+        } }) else { return }
         on_element(mut element)
         for action in element.actions {
             if valid_html_rule(HtmlRule { selector: "*", action: action.clone() }) { continue }

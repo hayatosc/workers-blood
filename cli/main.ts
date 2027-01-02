@@ -68,10 +68,8 @@ async function main(args: string[]): Promise<void> {
       await checkProject(root, await readSources(root), { out, entry, script, optimize, mode })
       return
     case 'dev': {
-      // After an edit that does not build, the last good build keeps running.
-      const attempt = () => compile(false).catch(report)
-      await compile(false)
-      return dev(root, values.mode ? ['--mode', mode, ...rest] : rest, attempt)
+      const serve = values.mode ? ['--mode', mode, ...rest] : rest
+      return dev(root, serve, () => compile(false), report)
     }
     default:
       throw new Error(`Unknown command: ${command}\n\n${usage}`)

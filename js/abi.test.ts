@@ -462,6 +462,20 @@ describe('WKB1 ABI contract', () => {
     expect(source.locked).toBe(false)
   })
 
+  it('stops a stalled input when the response is given up', async () => {
+    const { response, writer } = startResponse(buildResponseBytes(200, []))
+    const received = response.text()
+    const cancel = vi.fn<() => void>()
+    const piping = writer.writeStream(new ReadableStream<Uint8Array>({ cancel }))
+    const reason = new Error('given up')
+    await Promise.all([
+      expect(piping).rejects.toBe(reason),
+      expect(received).rejects.toBe(reason),
+      writer.abort(reason),
+    ])
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(reason)
+  })
+
   it('keeps the response writable after a source fails', async () => {
     const { response, writer } = startResponse(buildResponseBytes(200, []))
     const received = response.text()
