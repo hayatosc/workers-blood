@@ -411,14 +411,15 @@ export async function runFetchCall(
         throw new TypeError('Invalid rate limit result')
       return json(result.success)
     }
-    case 'browser.pdf': {
+    case 'browser.pdf':
+    case 'browser.screenshot': {
       const browser = binding(ctx.env, args.binding)
       const { source, options } = args
       if (source !== 'html' && source !== 'url') throw new TypeError('Invalid page source')
       if (!hasMethod(browser, 'quickAction') || !isRecord(options))
         throw new TypeError('Invalid Browser Run request')
       const input = { ...options, [source]: decodeWireText(body) }
-      const response = await browser.quickAction('pdf', input)
+      const response = await browser.quickAction(op.slice('browser.'.length), input)
       if (!(response instanceof Response)) throw new TypeError('Invalid Browser Run response')
       return ctx.streams.encodeResponse(response)
     }

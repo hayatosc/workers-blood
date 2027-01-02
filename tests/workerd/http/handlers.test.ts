@@ -667,6 +667,34 @@ describe('Stream video library on workerd', () => {
 })
 
 describe('Browser Run on workerd', () => {
+  it.each([
+    ['viewport', { screenshotOptions: { type: 'png' } }],
+    ['card', { selector: '#card', screenshotOptions: { type: 'webp', quality: 93 } }],
+    ['full', { screenshotOptions: { type: 'jpeg', quality: 0, fullPage: true } }],
+  ])(
+    'passes the %s capture settings through Blood and streams the image',
+    async (image, settings) => {
+      const html = '<section id="card">🍵</section>'
+      const type = 'image/' + settings.screenshotOptions.type
+      const bytes = Uint8Array.of(0, 255, 128, 0)
+      const quickAction = vi
+        .fn<() => Promise<Response>>()
+        .mockResolvedValue(new Response(bytes, { headers: { 'content-type': type } }))
+      const request = new Request('https://app/render?image=' + image, {
+        method: 'POST',
+        body: html,
+      })
+      const response = await worker.fetch(request, { BROWSER: { quickAction } })
+      expect(quickAction).toHaveBeenCalledExactlyOnceWith('screenshot', {
+        html,
+        viewport: { width: 320, height: 180 },
+        ...settings,
+      })
+      expect(response.headers.get('content-type')).toBe(type)
+      expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes)
+    },
+  )
+
   it('streams a rendered PDF before the browser finishes producing the document', async () => {
     const html = '\uFEFF<h1>茶と🍵</h1><div title="x\ny">' + 'a'.repeat(8192) + '</div>'
     const output = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>()

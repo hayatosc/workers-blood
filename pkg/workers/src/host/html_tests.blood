@@ -270,3 +270,29 @@ test "Browser Run paper and scale settings match the PDF binding" {
     assert PdfScale.check(0.1).is_some() && PdfScale.check(2.0).is_some()
     assert PdfScale.check(0.09).is_none() && PdfScale.check(2.01).is_none()
 }
+
+test "Browser Run screenshot options bind image quality to JPEG and WebP" (seed: u64) {
+    let plain = browser_screenshot_args("B", "html", .{})?
+    assert plain == r#"{"binding":"B","source":"html","options":{"screenshotOptions":{"type":"png"}}}"#
+    let full = browser_screenshot_args("B", "url", .{ target: .FullPage, format: .Jpeg(.None) })?
+    assert full == r#"{"binding":"B","source":"url","options":{"screenshotOptions":{"type":"jpeg","fullPage":true}}}"#
+    assert (try browser_screenshot_args("B", "html", .{ target: .Element("　\t") })) == .Err(.Failed)
+    for i in 0..256 { assert ScreenshotQuality.check(i.to_u8()).is_some() == (i <= 100) }
+    verify.property(seed: seed ^ 422u64, trials: 96) { mut t =>
+        let selector = "#${t.utf8(96)}"
+        let quality = t.uint_span(0, 100)
+        let q = ScreenshotQuality.check(quality.to_u8())
+        let jpeg = t.bool()
+        let kind = if jpeg { "jpeg" } else { "webp" }
+        let options = ScreenshotOptions {
+            target: .Element(selector),
+            viewport: .Some(.{ width: 800u32, height: 600u32 }),
+            format: if jpeg { .Jpeg(q) } else { .Webp(q) },
+        }
+        let start = std.perf.heap_allocs()
+        let .Ok(args) = (try browser_screenshot_args("B", "url", options)) else { return false }
+        if std.perf.heap_allocs() - start != 1u64 { return false }
+        let name = std.json.encode(selector)
+        args == "{\"binding\":\"B\",\"source\":\"url\",\"options\":{\"selector\":$name,\"viewport\":{\"width\":800,\"height\":600},\"screenshotOptions\":{\"type\":\"$kind\",\"quality\":$quality}}}"
+    }
+}

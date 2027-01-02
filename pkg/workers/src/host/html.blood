@@ -232,3 +232,68 @@ pub fn BrowserRun.pdf(browser: BrowserRun, page: BrowserPage, options: PdfOption
     let args = browser_pdf_args(browser.binding, source, options)
     call_decoded<StreamingResponse>("browser.pdf", args, value, decode_streaming_response)?
 }
+
+pub type ScreenshotQuality = u8 where self <= 100u8
+
+@derive(Copy)
+pub enum ScreenshotFormat {
+    Png
+    Jpeg(Option<ScreenshotQuality>)
+    Webp(Option<ScreenshotQuality>)
+}
+
+@derive(Copy)
+pub enum ScreenshotTarget {
+    Viewport
+    FullPage
+    Element(view str)
+}
+
+@derive(Copy)
+pub struct BrowserViewport {
+    pub width: ImageDimension
+    pub height: ImageDimension
+}
+
+@derive(Copy)
+pub struct ScreenshotOptions {
+    pub format: ScreenshotFormat = .Png
+    pub target: ScreenshotTarget = .Viewport
+    pub viewport: Option<BrowserViewport> = .None
+}
+
+@budget(max_heap_allocs: 1)
+fn browser_screenshot_args(binding: str, source: str, options: ScreenshotOptions) -> str fails { CallError } {
+    let extra = match options.target {
+        .Element(selector) => {
+            if is_js_blank(selector) { fail .Failed }
+            std.json.str_encoded_len(selector)
+        },
+        _ => 0u64,
+    }
+    browser_args(binding, source, 144u64 + extra) { mut fields =>
+        if options.target is .Element(selector) { fields.field_str("selector", selector) }
+        if options.viewport is .Some(size) {
+            fields.field_object("viewport") { mut viewport =>
+                viewport.field_u64("width", size.width.to_u64())
+                viewport.field_u64("height", size.height.to_u64())
+            }
+        }
+        fields.field_object("screenshotOptions") { mut image =>
+            let (kind, quality): (str, Option<ScreenshotQuality>) = match options.format {
+                .Png => ("png", .None),
+                .Jpeg(q) => ("jpeg", q),
+                .Webp(q) => ("webp", q),
+            }
+            image.field_str("type", kind)
+            if quality is .Some(q) { image.field_u64("quality", q.to_u64()) }
+            if options.target is .FullPage { image.field_bool("fullPage", true) }
+        }
+    }
+}
+
+pub fn BrowserRun.screenshot(browser: BrowserRun, page: BrowserPage, options: ScreenshotOptions = ScreenshotOptions {}) -> StreamingResponse needs { Host } fails { CallError } {
+    let (source, value) = browser_source(page)?
+    let args = browser_screenshot_args(browser.binding, source, options)?
+    call_decoded<StreamingResponse>("browser.screenshot", args, value, decode_streaming_response)?
+}
