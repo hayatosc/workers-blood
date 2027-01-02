@@ -176,6 +176,42 @@ test "typed KV listings preserve optional metadata, expirations and opaque token
     assert (try std.json.decode<KvListWithMetadata<KvTestMetadata>>(bad)).is_err()
 }
 
+fn tagged_text_bytes(text: str, suffix: str) -> Vec<u8> {
+    let data = std.bytes.Bytes.new()
+    data.push_str(text)
+    data.push_str(suffix)
+    data.push_u32_le(text.len().to_u32())
+    std.bytes.Bytes.into_vec(move data)
+}
+
+test "KV single text consumes its buffer and decodes metadata at the byte boundary" (seed: u64) {
+    verify.property(seed: seed ^ 857u64, trials: 96) { mut t =>
+        let text = t.utf8(192)
+        let metadata: Option<str> = if t.bool() { .Some(t.utf8(48)) } else { .None }
+        let bytes = tagged_text_bytes(text, "")
+        let .Ok(.Some(actual)) = (try decode_kv_text(move bytes)) else { return false }
+        if actual != text { return false }
+        let tagged = tagged_text_bytes(text, std.json.encode(metadata))
+        let .Ok(entry) = (try decode_kv_text_with_metadata<str>(move tagged)) else { return false }
+        entry.value == .Some(text) && entry.metadata == metadata
+    }
+}
+
+test "KV single text distinguishes missing and empty values and checks the suffix" {
+    assert decode_kv_text([])?.is_none()
+    let miss = decode_kv_text_with_metadata<bool>([])?
+    assert miss.value.is_none() && miss.metadata.is_none()
+    assert decode_kv_text([0u8, 0, 0, 0])? == .Some("")
+    let text = std.text.repeat("🍵", 65536)
+    assert decode_kv_text(tagged_text_bytes(text, ""))? == .Some(text)
+    assert (try decode_kv_text([0u8, 0, 0])).is_err()
+    assert (try decode_kv_text([1u8, 0, 0, 0])).is_err()
+    assert (try decode_kv_text([255u8, 1, 0, 0, 0])).is_err()
+    assert (try decode_kv_text(tagged_text_bytes("茶", "null"))).is_err()
+    assert (try decode_kv_text_with_metadata<bool>(tagged_text_bytes("茶", ""))).is_err()
+    assert (try decode_kv_text_with_metadata<bool>(tagged_text_bytes("茶", "0"))).is_err()
+}
+
 test "KV bulk values preserve raw text, misses and aligned metadata" (seed: u64) {
     verify.property(seed: seed ^ 856u64, trials: 96) { mut t =>
         let data = std.bytes.Bytes.new()

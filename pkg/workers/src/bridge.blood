@@ -3324,7 +3324,7 @@ function metadataResult(entry) {
 function bulkMetadataResult(entry) {
   return entry === null ? { value: null, metadata: null } : metadataResult(entry);
 }
-function textSize(value, scratch) {
+function textSize(value, scratch = new Uint8Array(Math.min(16 * 1024, value.length * 3))) {
   let size = 0;
   let offset = 0;
   while (offset < value.length) {
@@ -3333,6 +3333,18 @@ function textSize(value, scratch) {
     offset += read;
   }
   return size;
+}
+function singleResult(value, metadata) {
+  if (value === null)
+    return new Uint8Array;
+  const size = textSize(value);
+  const tag = metadata === undefined ? undefined : json(metadata);
+  const bytes = new Uint8Array(size + (tag?.length ?? 0) + 4);
+  encoder4.encodeInto(value, bytes);
+  if (tag)
+    bytes.set(tag, size);
+  new DataView(bytes.buffer).setUint32(bytes.length - 4, size, true);
+  return bytes;
 }
 function bulkResult(keys, entries, includeMetadata) {
   const scratch = new Uint8Array(16 * 1024);
@@ -3432,7 +3444,8 @@ async function runKvCall(op, args, body, ctx) {
     if (op === "kv.metadata") {
       if (typeof ns.getWithMetadata !== "function")
         throw new TypeError("Invalid KV namespace");
-      return json(metadataResult(await ns.getWithMetadata(kvKey(args.key), options)));
+      const { value, metadata } = metadataResult(await ns.getWithMetadata(kvKey(args.key), options));
+      return singleResult(value, metadata);
     }
     if (!Array.isArray(args.keys) || args.keys.length > KV_BULK_MAX_KEYS) {
       throw new TypeError("Invalid KV bulk keys");
@@ -3452,7 +3465,7 @@ async function runKvCall(op, args, body, ctx) {
       const options = cacheOptions(args);
       if (op === "kv.text") {
         const text = await ns.get(key, { type: "text", ...options });
-        return json(textResult(text));
+        return singleResult(textResult(text));
       }
       const value = await ns.get(key, { type: "stream", ...options });
       if (value === null)

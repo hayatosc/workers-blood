@@ -94,7 +94,7 @@ function bulkMetadataResult(entry: unknown) {
   return entry === null ? { value: null, metadata: null } : metadataResult(entry)
 }
 
-function textSize(value: string, scratch: Uint8Array) {
+function textSize(value: string, scratch = new Uint8Array(Math.min(16 * 1024, value.length * 3))) {
   let size = 0
   let offset = 0
   while (offset < value.length) {
@@ -103,6 +103,17 @@ function textSize(value: string, scratch: Uint8Array) {
     offset += read
   }
   return size
+}
+
+function singleResult(value: string | null, metadata?: unknown) {
+  if (value === null) return new Uint8Array()
+  const size = textSize(value)
+  const tag = metadata === undefined ? undefined : json(metadata)
+  const bytes = new Uint8Array(size + (tag?.length ?? 0) + 4)
+  encoder.encodeInto(value, bytes)
+  if (tag) bytes.set(tag, size)
+  new DataView(bytes.buffer).setUint32(bytes.length - 4, size, true)
+  return bytes
 }
 
 function bulkResult(keys: string[], entries: Map<unknown, unknown>, includeMetadata: boolean) {
@@ -207,7 +218,8 @@ export async function runKvCall(
     const options = { type: 'text' as const, ...cacheOptions(args) }
     if (op === 'kv.metadata') {
       if (typeof ns.getWithMetadata !== 'function') throw new TypeError('Invalid KV namespace')
-      return json(metadataResult(await ns.getWithMetadata(kvKey(args.key), options)))
+      const { value, metadata } = metadataResult(await ns.getWithMetadata(kvKey(args.key), options))
+      return singleResult(value, metadata)
     }
     if (!Array.isArray(args.keys) || args.keys.length > KV_BULK_MAX_KEYS) {
       throw new TypeError('Invalid KV bulk keys')
@@ -229,7 +241,7 @@ export async function runKvCall(
       const options = cacheOptions(args)
       if (op === 'kv.text') {
         const text = await ns.get(key, { type: 'text', ...options })
-        return json(textResult(text))
+        return singleResult(textResult(text))
       }
       const value = await ns.get(key, { type: 'stream', ...options })
       if (value === null) return json(null)

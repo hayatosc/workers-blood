@@ -52,9 +52,40 @@ fn kv_get_args(binding: str, key: workers.KvKey, opts: workers.KvGetOptions) -> 
     KvKeyArgs { binding: binding.clone(), key: key.as_str(), cache_ttl: opts.checked_cache_ttl()? }
 }
 
-pub fn kv_get_string(binding: str, key: workers.KvKey, opts: workers.KvGetOptions = workers.KvGetOptions {}) -> Option<str> needs { Host } fails { workers.KvError } {
+fn kv_text_data(op: str, binding: str, key: workers.KvKey, opts: workers.KvGetOptions) -> Vec<u8> needs { Host } fails { workers.KvError } {
     let args = kv_get_args(binding, key, opts)?
-    kv_call<Option<str>>(binding, "kv.text", std.json.encode(args), [])?
+    let out: [u8; 0] = []
+    let rc = Host.call(op, std.json.encode(args), [], mut out)
+    receive_result(rc, []) catch { e => fail kv_host_error(binding, e) }
+}
+
+@budget(max_heap_allocs: 0)
+fn kv_text_length(data: [u8]) -> u64 fails { workers.KvError }
+    ensures { n => data.len() >= 4u64 && n <= data.len() - 4u64 } {
+    if data.len() < 4u64 { fail .HostFailure { code: -4 } }
+    let end = data.len() - 4u64
+    let n = std.bytes.load_u32_le(data, end).to_u64()
+    if n > end { fail .HostFailure { code: -4 } }
+    n
+}
+
+@budget(max_heap_allocs: 0)
+fn take_kv_text(move data: Vec<u8>, n: u64) -> str fails { workers.KvError } {
+    data.truncate(n)
+    std.bytes.Bytes.into_str(std.bytes.Bytes.from_vec(move data)) catch { _ => fail .HostFailure { code: -4 } }
+}
+
+@budget(max_heap_allocs: 0)
+fn decode_kv_text(move data: Vec<u8>) -> Option<str> fails { workers.KvError } {
+    if data.is_empty() { return .None }
+    let n = kv_text_length(data.view_of())?
+    if n != data.len() - 4u64 { fail .HostFailure { code: -4 } }
+    .Some(take_kv_text(move data, n)?)
+}
+
+pub fn kv_get_string(binding: str, key: workers.KvKey, opts: workers.KvGetOptions = workers.KvGetOptions {}) -> Option<str> needs { Host } fails { workers.KvError } {
+    let data = kv_text_data("kv.text", binding, key, opts)?
+    decode_kv_text(move data)?
 }
 
 /// Read chunks until EOF, or cancel the stream if done early. Misses have no stream.

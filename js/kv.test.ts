@@ -115,11 +115,34 @@ describe('KV namespace calls', () => {
       .mockResolvedValueOnce('\uFEFF\uFFFD')
       .mockResolvedValueOnce(null)
       .mockRejectedValueOnce(new Error('network failure'))
-    expect(await call('kv.text', { key: 'a', cache_ttl: 120 })).toEqual(json('\uFEFF\uFFFD'))
+    expect(await call('kv.text', { key: 'a', cache_ttl: 120 })).toEqual(
+      Uint8Array.of(239, 187, 191, 239, 191, 189, 6, 0, 0, 0),
+    )
     expect(kv.get).toHaveBeenCalledWith('a', { type: 'text', cacheTtl: 120 })
-    expect(await call('kv.text', { key: 'b' })).toEqual(json(null))
+    expect(await call('kv.text', { key: 'b' })).toEqual(new Uint8Array())
     expect(kv.get).toHaveBeenCalledWith('b', { type: 'text' })
     await expect(call('kv.text', { key: 'c' })).rejects.toThrow('network failure')
+  })
+
+  it('keeps single-key text raw and records its UTF-8 length after the optional metadata', async () => {
+    const { call, kv } = namespace()
+    const text = '\0'.repeat(16383) + '🍵茶'
+    const bytes = new TextEncoder().encode(text)
+    const metadata = { label: '茶' }
+    kv.get.mockResolvedValueOnce('')
+    kv.getWithMetadata
+      .mockResolvedValueOnce({ value: text, metadata })
+      .mockResolvedValueOnce({ value: '', metadata: null })
+      .mockResolvedValueOnce({ value: null, metadata: null })
+    const result = await call('kv.metadata', { key: 'a' })
+    expect(result.subarray(0, bytes.length)).toEqual(bytes)
+    expect(result.subarray(bytes.length, -4)).toEqual(json(metadata))
+    expect(new DataView(result.buffer).getUint32(result.length - 4, true)).toBe(bytes.length)
+    expect(await call('kv.text', { key: 'b' })).toEqual(new Uint8Array(4))
+    expect(await call('kv.metadata', { key: 'b' })).toEqual(
+      Uint8Array.of(...json(null), 0, 0, 0, 0),
+    )
+    expect(await call('kv.metadata', { key: 'c' })).toEqual(new Uint8Array())
   })
 
   it('passes raw put bytes, absolute and relative expiration, and omits zero options', async () => {
@@ -302,7 +325,9 @@ describe('KV namespace calls', () => {
           ['missing', null],
         ]),
       )
-    expect(await call('kv.metadata', { key: 'a', cache_ttl: 0 })).toEqual(json(tagged))
+    expect(await call('kv.metadata', { key: 'a', cache_ttl: 0 })).toEqual(
+      Uint8Array.of(...new TextEncoder().encode('hellofalse'), 5, 0, 0, 0),
+    )
     expect(kv.getWithMetadata).toHaveBeenCalledWith('a', { type: 'text' })
     const keys = ['missing', 'b', 'a', 'b']
     const batch = await call('kv.bulk_metadata', { keys, cache_ttl: 30 })
