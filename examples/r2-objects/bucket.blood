@@ -16,7 +16,11 @@ fn read_request(req: workers.Request) -> workers.Response needs { workers.host.H
     if is_multipart(req) {
         return multipart(req) { move upload => try workers.R2Multipart.complete_stream(move upload, body) }
     }
-    if req.path.starts_with("/bucket/") && req.headers.content_length() is .Some(n) {
+    if !req.path.starts_with("/bucket/") {
+        let data = body.collect(workers.R2_MIN_PART_BYTES)?
+        return route(req.clone().with_body(move data))
+    }
+    if req.headers.content_length() is .Some(n) {
         if n == 0u64 {
             let _ = body.collect(0u64)?
             return route(req)
@@ -24,8 +28,10 @@ fn read_request(req: workers.Request) -> workers.Response needs { workers.host.H
         let .Some(length) = workers.host.BodyLength.check(n) else { return workers.Response.text(413, "request body too large") }
         return route(req, .Some(body.with_length(length)?))
     }
-    let data = body.collect(std.u64.MAX)?
-    route(req.clone().with_body(move data))
+    let probe = std.NonZeroU32(workers.R2_MIN_PART_BYTES.to_u32() + 1u32)
+    let .Some(part) = body.read_part(probe)? else { return route(req) }
+    if part.size == probe { return workers.Response.text(413, "provide Content-Length or use a multipart upload") }
+    route(req, .Some(part.body))
 }
 
 fn route(req: workers.Request, stream: Option<workers.host.BodyStream> = .None) -> workers.Response needs { workers.host.Host, workers.R2 } {

@@ -870,7 +870,7 @@ describe('r2-objects Worker on local R2', () => {
 it.each([false, true])(
   'streams a sized upload to local R2 without reading its body into Wasm (guarded=%s)',
   async (guarded) => {
-    const payload = new TextEncoder().encode('緑茶'.repeat(32 * 1024))
+    const payload = new TextEncoder().encode('緑茶'.repeat(guarded ? 1024 * 1024 : 32 * 1024))
     const input = new ReadableStream<Uint8Array>({
       start(controller) {
         controller.enqueue(payload.slice(0, 5))
@@ -899,6 +899,61 @@ it.each([false, true])(
     expect(input.locked).toBe(false)
   },
 )
+
+it.each(['/bucket/limited', '/objects/limited', '/bucket'])(
+  'stops a buffered request over 5 MiB on %s',
+  async (path) => {
+    const cancel = vi.fn<() => void>()
+    const input = new ReadableStream<Uint8Array>(
+      {
+        start(controller) {
+          controller.enqueue(new Uint8Array(5 * 1024 * 1024))
+          controller.enqueue(Uint8Array.of(1))
+        },
+        pull(controller) {
+          controller.close()
+        },
+        cancel,
+      },
+      { highWaterMark: 0 },
+    )
+    const method = path === '/bucket' ? 'DELETE' : 'PUT'
+    const req = new Request('https://app' + path, { method, body: input })
+    const saved = await env.BUCKET.put('limited', 'original')
+    const response = await worker.fetch(req, env)
+    expect(response.status).toBe(413)
+    expect(cancel).toHaveBeenCalledOnce()
+    expect((await env.BUCKET.head('limited'))?.version).toBe(saved.version)
+  },
+)
+
+it('stores an upload of unknown length up to 5 MiB without copying it into Wasm', async () => {
+  const size = 5 * 1024 * 1024
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new Uint8Array(size - 1))
+      controller.enqueue(Uint8Array.of(73))
+      controller.close()
+    },
+  })
+  const request = new Request('https://app/bucket/limited', {
+    method: 'PUT',
+    headers: { 'if-none-match': '*' },
+    body,
+  })
+  const operations = vi.spyOn(Streams.prototype, 'run')
+  try {
+    const response = await worker.fetch(request, env)
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ key: 'limited', size })
+    expect(operations.mock.calls.map(([op]) => op)).toEqual(['stream.part'])
+  } finally {
+    operations.mockRestore()
+  }
+  const tail = await call('/download/limited', { headers: { range: 'bytes=-1' } })
+  expect(tail.status).toBe(206)
+  expect(await tail.bytes()).toEqual(Uint8Array.of(73))
+})
 
 it('checks a declared empty upload before creating the object', async () => {
   const key = 'empty'
@@ -930,13 +985,22 @@ it.each(['Standard', 'InfrequentAccess'])(
       storageClass,
     }
     const head = vi.fn<() => Promise<unknown>>().mockResolvedValue(meta)
-    const put = vi.fn<() => Promise<unknown>>().mockResolvedValue(meta)
+    let stored: Uint8Array | undefined
+    const put = vi.fn<
+      (key: string, body: ReadableStream<Uint8Array>, options: unknown) => Promise<typeof meta>
+    >(async (_key, body) => {
+      stored = await new Response(body).bytes()
+      return meta
+    })
     const BUCKET = { head, put }
     const write = await worker.fetch(
       new Request('https://app/bucket/file', { method: 'PUT', body: Uint8Array.of(1) }),
       { BUCKET },
     )
-    expect(put).toHaveBeenCalledExactlyOnceWith('file', Uint8Array.of(1), { customMetadata: {} })
+    expect(put).toHaveBeenCalledExactlyOnceWith('file', expect.any(ReadableStream), {
+      customMetadata: {},
+    })
+    expect(stored).toEqual(Uint8Array.of(1))
     expect(await write.json()).toMatchObject({ storage_class: storageClass })
     const read = await worker.fetch(new Request('https://app/bucket/file?metadata'), { BUCKET })
     expect(await read.json()).toMatchObject({ storage_class: storageClass })
