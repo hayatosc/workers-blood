@@ -620,7 +620,7 @@ describe('runWorkflowCall', () => {
     await run('get', binding, text('task_1'))
     expect(flow.get).toHaveBeenCalledWith('task_1')
     await Promise.all(
-      [[{}, { id: 1 }]].map(async (batch) => {
+      [[{}, { id: 1 }], [{ locationHint: 1 }]].map(async (batch) => {
         await expect(run('createBatch', binding, json(batch))).rejects.toThrow(TypeError)
       }),
     )

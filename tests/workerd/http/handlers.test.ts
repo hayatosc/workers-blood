@@ -1728,7 +1728,9 @@ describe('Workflows through Blood on workerd', () => {
   )
 
   it('starts multiple local instances with generated IDs and shared input', async () => {
-    const created = await call('/workflow?action=many&name=Team&retention=1', { method: 'POST' })
+    const created = await call('/workflow?action=many&name=Team&retention=1&locality=1', {
+      method: 'POST',
+    })
     expect(created.status).toBe(200)
     const ids: unknown = await created.json()
     if (!Array.isArray(ids) || !ids.every((id: unknown) => typeof id === 'string')) {
@@ -1825,13 +1827,18 @@ describe('Workflows through Blood on workerd', () => {
     const params = { name: 'Tokyo' }
     expect(flow.create).toHaveBeenCalledWith({ id: 'job', params })
     const retention = { successRetention: 86_400_000, errorRetention: 172_800_000 }
-    await workflowRequest(flow, `${query}&action=create&retention=1`)
-    expect(flow.create).toHaveBeenLastCalledWith({ id: 'job', params, retention })
-    expect(await (await workflowRequest(flow, `${query}&action=batch&retention=1`)).json()).toEqual(
-      errors,
-    )
+    await workflowRequest(flow, `${query}&action=create&retention=1&locality=1`)
+    expect(flow.create).toHaveBeenLastCalledWith({
+      id: 'job',
+      params,
+      retention,
+      locationHint: 'apac-ne',
+    })
+    expect(
+      await (await workflowRequest(flow, `${query}&action=batch&retention=1&locality=1`)).json(),
+    ).toEqual(errors)
     expect(flow.createBatch).toHaveBeenCalledWith({
-      instances: [{ id: 'job', params, retention }, { params }],
+      instances: [{ id: 'job', params, retention, locationHint: 'apac-ne' }, { params }],
     })
     const output = { message: 'x'.repeat(8193) }
     const error = { name: 'Failure', message: 'failed' }

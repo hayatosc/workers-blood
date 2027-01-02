@@ -392,6 +392,8 @@ pub struct WorkflowCreate<T> {
     pub params: T
     @std.Json(omit_empty)
     pub retention: Option<WorkflowRetention> = .None
+    @std.Json(omit_empty)
+    pub location_hint: Option<DurableLocation> = .None
 }
 
 @derive(std.Json)
@@ -534,6 +536,7 @@ fn write_workflow_create<T: std.Json>(mut writer: std.json.Writer, options: Work
     writer.field_opt("count", count)
     writer.field_opt("id", options.id)
     writer.field("params", options.params)
+    if options.location_hint is .Some(location) { writer.field_opt("locationHint", location.hint()) }
     if options.retention is .Some(r) && (r.success_ms.is_some() || r.error_ms.is_some()) {
         writer.field_object("retention") { mut obj =>
             obj.field_opt("successRetention", r.success_ms)
@@ -572,12 +575,12 @@ pub fn Workflow.create_batch<T: std.Json>(workflow: Workflow, instances: Vec<Wor
     call_json_bytes<WorkflowBatchResult>("workflow.createBatch", std.json.encode(workflow), body)?
 }
 
-fn encode_copies<T: std.Json>(count: WorkflowBatchSize, move params: T, retention: Option<WorkflowRetention>) -> str fails { CallError } {
-    workflow_create_body(WorkflowCreate { params, retention }, .Some(count))?
+fn encode_copies<T: std.Json>(count: WorkflowBatchSize, move params: T, retention: Option<WorkflowRetention>, location_hint: Option<DurableLocation> = .None) -> str fails { CallError } {
+    workflow_create_body(WorkflowCreate { params, retention, location_hint }, .Some(count))?
 }
 
-pub fn Workflow.create_many<T: std.Json>(workflow: Workflow, count: WorkflowBatchSize, move params: T, retention: Option<WorkflowRetention> = .None) -> WorkflowBatchResult needs { Host } fails { CallError } {
-    let body = encode_copies(count, move params, retention)?
+pub fn Workflow.create_many<T: std.Json>(workflow: Workflow, count: WorkflowBatchSize, move params: T, retention: Option<WorkflowRetention> = .None, location_hint: Option<DurableLocation> = .None) -> WorkflowBatchResult needs { Host } fails { CallError } {
+    let body = encode_copies(count, move params, retention, location_hint)?
     call_json_bytes<WorkflowBatchResult>("workflow.createBatch", std.json.encode(workflow), body)?
 }
 

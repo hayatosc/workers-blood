@@ -8,7 +8,8 @@ pub enum DurableJurisdiction {
     Fedramp,
 }
 
-@derive(Copy, Eq, Show)
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "kebab-case")
 pub enum DurableLocation {
     Default,
     Wnam,

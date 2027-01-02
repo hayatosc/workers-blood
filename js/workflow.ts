@@ -93,8 +93,9 @@ function stepName(name: unknown) {
 
 function isCreateOptions(value: unknown): value is Record<string, unknown> & { id?: string } {
   if (!isRecord(value)) return false
-  const { id, retention } = value
+  const { id, retention, locationHint } = value
   if (id !== undefined && typeof id !== 'string') return false
+  if (locationHint !== undefined && typeof locationHint !== 'string') return false
   if (retention === undefined) return true
   if (!isRecord(retention)) return false
   return Object.entries(retention).every(

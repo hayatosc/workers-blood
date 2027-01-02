@@ -151,14 +151,15 @@ fn workflow(req: workers.Request) -> workers.Response needs { workers.host.Host 
     let retention: Option<workers.host.WorkflowRetention> = if req.query_param("retention") == .Some("1") {
         .Some(workers.host.WorkflowRetention { success_ms: .Some(86_400_000u64), error_ms: .Some(172_800_000u64) })
     } else { .None }
+    let location_hint: Option<workers.host.DurableLocation> = if req.query_param("locality") == .Some("1") { .Some(.ApacNe) } else { .None }
     if req.method == .Post && action == "create" {
         if req.query_param("wait") == .Some("1") { params.wait_for_name = .Some(true) }
         if req.query_param("cancel") == .Some("1") { params.cancel_delivery = .Some(true) }
-        let instance = flow.create(workers.host.WorkflowCreate { id, params, retention })?
+        let instance = flow.create(workers.host.WorkflowCreate { id, params, retention, location_hint })?
         return workers.Response.ok_text(instance.id)
     }
     if req.method == .Post && action == "many" {
-        let batch = flow.create_many(2u64, move params, retention)?
+        let batch = flow.create_many(2u64, move params, retention, location_hint)?
         let ids: Vec<str> = []
         for result in move batch.into_results()? {
             match move result {
@@ -170,7 +171,7 @@ fn workflow(req: workers.Request) -> workers.Response needs { workers.host.Host 
     }
     if req.method == .Post && action == "batch" {
         let batch = flow.create_batch([
-            workers.host.WorkflowCreate { id, params: params.clone(), retention },
+            workers.host.WorkflowCreate { id, params: params.clone(), retention, location_hint },
             workers.host.WorkflowCreate { params },
         ])?
         return workers.Response.json(workers.status_ok(), batch.errors)
