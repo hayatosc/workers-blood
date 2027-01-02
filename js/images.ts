@@ -183,12 +183,15 @@ async function hostedImage(
   args: Record<string, unknown>,
   ctx: Invocation,
   sources: ReadableStream<Uint8Array>[],
+  body?: Uint8Array,
 ) {
   const { id, options } = args
   if (op === 'images.upload' || op === 'images.list' || op === 'images.update') {
     if (!isRecord(options)) throw new TypeError('Invalid image options')
     if (op === 'images.upload') {
-      const source = imageSource(args, false, ctx, sources)
+      const source = body?.length
+        ? new Uint8Array(body).buffer
+        : imageSource(args, false, ctx, sources)
       return bindingMethod(imagesBinding(args, ctx).hosted, 'upload')(source, options)
     }
     if (op === 'images.list') return bindingMethod(imagesBinding(args, ctx).hosted, 'list')(options)
@@ -212,7 +215,13 @@ export async function runImagesCall(
   op: string,
   args: Record<string, unknown>,
   ctx: Invocation,
+  body?: Uint8Array,
 ): Promise<Uint8Array> {
+  if (
+    body?.length &&
+    (op !== 'images.upload' || args.stream !== undefined || args.text !== undefined)
+  )
+    throw new TypeError('Unexpected image bytes')
   const sources: ReadableStream<Uint8Array>[] = []
   try {
     if (
@@ -221,7 +230,7 @@ export async function runImagesCall(
       op !== 'images.compose' &&
       op !== 'images.text'
     ) {
-      const result = takeHostJson(await hostedImage(op, args, ctx, sources))
+      const result = takeHostJson(await hostedImage(op, args, ctx, sources, body))
       return json({ result, error: null })
     }
     const source = imageSource(args, op === 'images.text', ctx, sources)

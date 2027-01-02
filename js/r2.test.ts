@@ -29,6 +29,7 @@ import {
   R2_RES_OK_OBJECT,
   R2_RES_OK_PART,
   R2_RES_OK_UPLOAD_ID,
+  type R2BucketLike,
   type R2MultipartUploadLike,
   decodeR2Request,
   runR2,
@@ -279,38 +280,63 @@ describe('WKR1 R2 wire protocol', () => {
     },
   )
 
-  it('maps precondition failures from bucket.put returning null', async () => {
-    const enc = new TextEncoder()
-    const key = enc.encode('doc.txt')
-    const etag = enc.encode('stale-etag')
-    const body = enc.encode('hello')
-    const req = new Uint8Array(4 + 1 + 4 + key.length + 1 + 1 + 4 + etag.length + 4 + body.length)
-    const view = new DataView(req.buffer)
-    let pos = 0
-    view.setUint32(pos, R2_ABI_MAGIC, true)
-    pos += 4
-    view.setUint8(pos, R2_OP_PUT)
-    pos += 1
-    view.setUint32(pos, key.length, true)
-    pos += 4
-    req.set(key, pos)
-    pos += key.length
-    view.setUint8(pos, 0)
-    pos += 1
-    view.setUint8(pos, R2_COND_ETAG_MATCHES)
-    pos += 1
-    view.setUint32(pos, etag.length, true)
-    pos += 4
-    req.set(etag, pos)
-    pos += etag.length
-    view.setUint32(pos, body.length, true)
-    pos += 4
-    req.set(body, pos)
+  it('keeps a zero-length object distinct from a head and an empty content type from an absent one', async () => {
+    const key = 'doc.txt'
+    const obj = { key, size: 0, etag: 'tag', httpMetadata: { contentType: '' } }
+    const get = vi
+      .fn<NonNullable<R2BucketLike['get']>>()
+      .mockResolvedValue({ ...obj, arrayBuffer: () => Promise.resolve(new ArrayBuffer(0)) })
+    const request = new WireWriter()
+    request.writeU32(R2_ABI_MAGIC)
+    request.writeU8(R2_OP_GET)
+    request.writeStr(key)
+    request.writeU8(R2_COND_ETAG_DOES_NOT_MATCH)
+    request.writeStr('old')
+    const bytes = await runR2({ get }, request.finish())
+    expect(get).toHaveBeenCalledExactlyOnceWith(key, { onlyIf: { etagDoesNotMatch: 'old' } })
+    const reply = new WireReader(bytes, 'WKR1')
+    expect(reply.readU32()).toBe(R2_ABI_MAGIC)
+    expect(reply.readU8()).toBe(R2_RES_OK_OBJECT)
+    expect(reply.readStr()).toBe(key)
+    expect(reply.readU64()).toBe(0n)
+    expect(reply.readStr()).toBe(obj.etag)
+    expect(reply.readU8()).toBe(1)
+    expect(reply.readStr()).toBe('')
+    expect(reply.readBytes()).toHaveLength(0)
+    expect(reply.pos).toBe(bytes.length)
+    const headRequest = new WireWriter()
+    headRequest.writeU32(R2_ABI_MAGIC)
+    headRequest.writeU8(R2_OP_HEAD)
+    headRequest.writeStr(key)
+    const head = () => Promise.resolve({ key, size: 0, etag: obj.etag })
+    const metadata = await runR2({ head }, headRequest.finish())
+    const expected = new WireWriter()
+    expected.writeU32(R2_ABI_MAGIC)
+    expected.writeU8(R2_RES_OK_HEAD)
+    expected.writeStr(key)
+    expected.writeU64(0)
+    expected.writeStr(obj.etag)
+    expected.writeU8(0)
+    expect(metadata).toEqual(expected.finish())
+  })
 
-    const out = await runR2({ put: () => Promise.resolve(null) }, req)
-    const outView = new DataView(out.buffer, out.byteOffset, out.byteLength)
-    expect(outView.getUint32(0, true)).toBe(R2_ABI_MAGIC)
-    expect(outView.getUint8(4)).toBe(R2_RES_ERR_PRECONDITION_FAILED)
+  it('maps precondition failures from bucket.put returning null', async () => {
+    const req = new WireWriter()
+    req.writeU32(R2_ABI_MAGIC)
+    req.writeU8(R2_OP_PUT)
+    req.writeStr('doc.txt')
+    req.writeU8(0)
+    req.writeU8(R2_COND_ETAG_MATCHES)
+    req.writeStr('stale-etag')
+    const body = new TextEncoder().encode('hello')
+    const put = vi.fn<NonNullable<R2BucketLike['put']>>().mockResolvedValue(null)
+    const out = await runR2({ put }, req.finishWithBytes(body))
+    expect(put).toHaveBeenCalledExactlyOnceWith('doc.txt', body, {
+      onlyIf: { etagMatches: 'stale-etag' },
+    })
+    const response = new WireReader(out, 'WKR1')
+    expect(response.readU32()).toBe(R2_ABI_MAGIC)
+    expect(response.readU8()).toBe(R2_RES_ERR_PRECONDITION_FAILED)
   })
 })
 

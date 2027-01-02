@@ -10,10 +10,6 @@ import {
   type Streams,
 } from './invocation.ts'
 
-// Binary R2 wire protocol and Cloudflare R2 binding adapter matching `pkg/workers/src/r2_wire.blood`.
-//
-// Magic: 0x31524B57 ("WKR1") little-endian u32.
-
 export const R2_ABI_MAGIC = 0x31524b57
 export const R2_KEY_MAX_BYTES = 1024
 export const R2_MAX_PART_NUMBER = 10000
@@ -126,13 +122,6 @@ export type R2Request =
     }
   | { op: typeof R2_OP_ABORT_MULTIPART; key: string; uploadId: string }
 
-interface EncodedHead {
-  key: string
-  size: number
-  etag: string
-  contentType: string | null
-}
-
 class R2Writer extends WireWriter {
   async writeKeys(bucket: R2BucketLike, prefix: string): Promise<void> {
     const offset = this.pos
@@ -156,22 +145,6 @@ class R2Writer extends WireWriter {
     await readPage()
     this.view.setUint32(offset, count, true)
   }
-
-  writeOptStr(s: string | null | undefined): void {
-    if (s === null || s === undefined) {
-      this.writeU8(0)
-    } else {
-      this.writeU8(1)
-      this.writeStr(s)
-    }
-  }
-
-  writeHead(head: EncodedHead): void {
-    this.writeStr(head.key)
-    this.writeU64(head.size)
-    this.writeStr(head.etag)
-    this.writeOptStr(head.contentType)
-  }
 }
 
 class R2Reader extends WireReader {
@@ -192,19 +165,24 @@ class R2Reader extends WireReader {
   }
 }
 
-function toR2OnlyIf(cond: R2Condition): Record<string, string> | undefined {
-  if (cond.kind === 'etagMatches') return { etagMatches: cond.etag }
-  if (cond.kind === 'etagDoesNotMatch') return { etagDoesNotMatch: cond.etag }
-  return undefined
+function toR2OnlyIf(cond: R2Condition) {
+  return cond.kind === 'none' ? undefined : { [cond.kind]: cond.etag }
 }
 
-function toHead(obj: R2HeadLike): EncodedHead {
-  return {
-    key: obj.key,
-    size: obj.size,
-    etag: obj.etag,
-    contentType: obj.httpMetadata?.contentType ?? null,
-  }
+function encodeHead(head: R2HeadLike, body?: Uint8Array) {
+  const w = responseHeader(body ? R2_RES_OK_OBJECT : R2_RES_OK_HEAD)
+  w.writeStr(head.key)
+  w.writeU64(head.size)
+  w.writeStr(head.etag)
+  const type = head.httpMetadata?.contentType ?? undefined
+  w.writeU8(type === undefined ? 0 : 1)
+  if (type !== undefined) w.writeStr(type)
+  return body ? w.finishWithBytes(body) : w.finish()
+}
+
+function resumeUpload(bucket: R2BucketLike, req: { key: string; uploadId: string }) {
+  if (!bucket.resumeMultipartUpload) throw new Error('bucket.resumeMultipartUpload unavailable')
+  return bucket.resumeMultipartUpload(req.key, req.uploadId)
 }
 
 function responseHeader(status: number): R2Writer {
@@ -307,18 +285,13 @@ export async function runR2(
         if (typeof obj.arrayBuffer !== 'function') {
           return encodeR2Error(R2_RES_ERR_PRECONDITION_FAILED, 'etag condition not satisfied')
         }
-        const body = new Uint8Array(await obj.arrayBuffer())
-        const w = responseHeader(R2_RES_OK_OBJECT)
-        w.writeHead(toHead(obj))
-        return w.finishWithBytes(body)
+        return encodeHead(obj, new Uint8Array(await obj.arrayBuffer()))
       }
       case R2_OP_HEAD: {
         if (!bucket.head) return encodeR2Error(R2_RES_ERR_HOST, 'bucket.head unavailable')
         const obj = await bucket.head(req.key)
         if (!obj) return responseHeader(R2_RES_NOT_FOUND).finish()
-        const w = responseHeader(R2_RES_OK_HEAD)
-        w.writeHead(toHead(obj))
-        return w.finish()
+        return encodeHead(obj)
       }
       case R2_OP_PUT: {
         if (!bucket.put) return encodeR2Error(R2_RES_ERR_HOST, 'bucket.put unavailable')
@@ -334,9 +307,7 @@ export async function runR2(
         if (!obj) {
           return encodeR2Error(R2_RES_ERR_PRECONDITION_FAILED, 'etag condition not satisfied')
         }
-        const w = responseHeader(R2_RES_OK_HEAD)
-        w.writeHead(toHead(obj))
-        return w.finish()
+        return encodeHead(obj)
       }
       case R2_OP_DELETE: {
         if (!bucket.delete) return encodeR2Error(R2_RES_ERR_HOST, 'bucket.delete unavailable')
@@ -365,9 +336,7 @@ export async function runR2(
         const value = req.op === R2_OP_UPLOAD_PART ? req.body : streams?.take(req.stream)
         if (!value) throw new Error('Missing R2 upload stream')
         try {
-          if (!bucket.resumeMultipartUpload)
-            throw new Error('bucket.resumeMultipartUpload unavailable')
-          const upload = bucket.resumeMultipartUpload(req.key, req.uploadId)
+          const upload = resumeUpload(bucket, req)
           const part = await upload.uploadPart(req.partNumber, value)
           const w = responseHeader(R2_RES_OK_PART)
           w.writeU16(part.partNumber)
@@ -378,24 +347,11 @@ export async function runR2(
           throw error
         }
       }
-      case R2_OP_COMPLETE_MULTIPART: {
-        if (!bucket.resumeMultipartUpload) {
-          return encodeR2Error(R2_RES_ERR_HOST, 'bucket.resumeMultipartUpload unavailable')
-        }
-        const upload = bucket.resumeMultipartUpload(req.key, req.uploadId)
-        const obj = await upload.complete(req.parts)
-        const w = responseHeader(R2_RES_OK_HEAD)
-        w.writeHead(toHead(obj))
-        return w.finish()
-      }
-      case R2_OP_ABORT_MULTIPART: {
-        if (!bucket.resumeMultipartUpload) {
-          return encodeR2Error(R2_RES_ERR_HOST, 'bucket.resumeMultipartUpload unavailable')
-        }
-        const upload = bucket.resumeMultipartUpload(req.key, req.uploadId)
-        await upload.abort()
+      case R2_OP_COMPLETE_MULTIPART:
+        return encodeHead(await resumeUpload(bucket, req).complete(req.parts))
+      case R2_OP_ABORT_MULTIPART:
+        await resumeUpload(bucket, req).abort()
         return responseHeader(R2_RES_OK_EMPTY).finish()
-      }
       default:
         return encodeR2Error(R2_RES_ERR_HOST, 'unsupported R2 op')
     }

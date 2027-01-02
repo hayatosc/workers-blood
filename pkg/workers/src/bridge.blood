@@ -511,19 +511,20 @@ pipeline.draw(overlay,command.options)}let result=await pipeline.output(options)
 image();if(!(stream instanceof ReadableStream)||stream.locked)throw TypeError("Invalid image output stream");if(!isImageType(contentType))
 throw cancelUnused(stream),TypeError("Invalid image content type");return{content_type:contentType,body:ctx.streams.add(stream)}}
 function imagesBinding(args,ctx){let images=binding(ctx.env,args.binding);if(!isRecord(images))throw TypeError("Invalid \
-Images binding");return images}async function hostedImage(op,args,ctx,sources){let{id,options}=args;if(op==="images.uplo\
-ad"||op==="images.list"||op==="images.update"){if(!isRecord(options))throw TypeError("Invalid image options");if(op==="i\
-mages.upload"){let source=imageSource(args,!1,ctx,sources);return bindingMethod(imagesBinding(args,ctx).hosted,"upload")(source,
-options)}if(op==="images.list")return bindingMethod(imagesBinding(args,ctx).hosted,"list")(options)}else if(op!=="images\
-.details"&&op!=="images.bytes"&&op!=="images.delete")throw TypeError(`Unknown Images operation: ${op}`);if(typeof id!=="\
-string")throw TypeError("Invalid image ID");let ref=bindingMethod(imagesBinding(args,ctx).hosted,"image")(id);return withMediaHandle(ref,
+Images binding");return images}async function hostedImage(op,args,ctx,sources,body){let{id,options}=args;if(op==="images\
+.upload"||op==="images.list"||op==="images.update"){if(!isRecord(options))throw TypeError("Invalid image options");if(op===
+"images.upload"){let source=body?.length?new Uint8Array(body).buffer:imageSource(args,!1,ctx,sources);return bindingMethod(imagesBinding(args,
+ctx).hosted,"upload")(source,options)}if(op==="images.list")return bindingMethod(imagesBinding(args,ctx).hosted,"list")(options)}else if(op!==
+"images.details"&&op!=="images.bytes"&&op!=="images.delete")throw TypeError(`Unknown Images operation: ${op}`);if(typeof id!==
+"string")throw TypeError("Invalid image ID");let ref=bindingMethod(imagesBinding(args,ctx).hosted,"image")(id);return withMediaHandle(ref,
 async(image)=>{if(op==="images.details")return bindingMethod(image,"details")();if(op==="images.update")return bindingMethod(image,
 "update")(options);if(op==="images.delete")return bindingMethod(image,"delete")();let data=await bindingMethod(image,"by\
 tes")();if(data===null)return null;if(!isBodyStream(data))throw TypeError("Invalid hosted image bytes");return ctx.streams.
-add(data)})}async function runImagesCall(op,args,ctx){let sources=[];try{if(op!=="images.info"&&op!=="images.transform"&&
-op!=="images.compose"&&op!=="images.text"){let result=takeHostJson(await hostedImage(op,args,ctx,sources));return json({result,
-error:null})}let source=imageSource(args,op==="images.text",ctx,sources),commands=op==="images.compose"?composition(args.
-transforms,ctx,sources):void 0,images=imagesBinding(args,ctx);if(op!=="images.info"){let result=await transformImage(images,
+add(data)})}async function runImagesCall(op,args,ctx,body){if(body?.length&&(op!=="images.upload"||args.stream!==void 0||
+args.text!==void 0))throw TypeError("Unexpected image bytes");let sources=[];try{if(op!=="images.info"&&op!=="images.tra\
+nsform"&&op!=="images.compose"&&op!=="images.text"){let result=takeHostJson(await hostedImage(op,args,ctx,sources,body));
+return json({result,error:null})}let source=imageSource(args,op==="images.text",ctx,sources),commands=op==="images.compo\
+se"?composition(args.transforms,ctx,sources):void 0,images=imagesBinding(args,ctx);if(op!=="images.info"){let result=await transformImage(images,
 source,args,ctx,commands);return json({result,error:null})}if(!isBodyStream(source))throw TypeError("Invalid Images bind\
 ing");let result=imageInfo(await bindingMethod(images,"info")(source));return json({result,error:null})}catch(error){for(let source of sources)
 cancelUnused(source);if(error instanceof DOMException)throw error;if(isRecord(error)&&positiveU32(error.code))return json({result:null,
@@ -1182,53 +1183,48 @@ bucket.list unavailable");let page=await bucket.list({...prefix&&{prefix},...cur
 typeof page.truncated!=="boolean")throw TypeError("Invalid R2 list response");for(let object of page.objects)this.writeStr(objectKey(object.
 key));if(count+=page.objects.length,!page.truncated)return;let next=page.cursor;if(typeof next!=="string"||!next||seen.has(next))
 throw TypeError("Missing or repeated R2 list cursor");return seen.add(next),readPage(next)};await readPage(),this.view.setUint32(offset,
-count,!0)}writeOptStr(s){if(s===null||s===void 0)this.writeU8(0);else this.writeU8(1),this.writeStr(s)}writeHead(head){this.
-writeStr(head.key),this.writeU64(head.size),this.writeStr(head.etag),this.writeOptStr(head.contentType)}}class R2Reader extends WireReader{readOptStr(){
-let tag=this.readU8();if(tag===0)return null;if(tag!==1)throw Error("Invalid WKR1 optional string tag");return this.readStr()}readCondition(){
-let tag=this.readU8();if(tag===R2_COND_NONE)return{kind:"none"};if(tag===R2_COND_ETAG_MATCHES)return{kind:"etagMatches",
-etag:this.readStr()};if(tag===R2_COND_ETAG_DOES_NOT_MATCH)return{kind:"etagDoesNotMatch",etag:this.readStr()};throw Error(`\
-WKR1 unknown condition tag: ${tag}`)}}function toR2OnlyIf(cond){if(cond.kind==="etagMatches")return{etagMatches:cond.etag};
-if(cond.kind==="etagDoesNotMatch")return{etagDoesNotMatch:cond.etag};return}function toHead(obj){return{key:obj.key,size:obj.
-size,etag:obj.etag,contentType:obj.httpMetadata?.contentType??null}}function responseHeader(status){let w=new R2Writer;return w.
-writeU32(R2_ABI_MAGIC),w.writeU8(status),w}function encodeR2Error(status,message){let w=responseHeader(status),text=typeof message===
-"string"?message:message instanceof Error?message.message:message===null||message===void 0?"":JSON.stringify(message);return w.
-writeStr(text),w.finish()}function decodeR2Request(bytes){let r=new R2Reader(bytes,"WKR1"),magic=r.readU32();if(magic!==
-R2_ABI_MAGIC)throw Error(`WKR1 bad magic: 0x${magic.toString(16)}`);let request=readR2Request(r);if(r.pos!==bytes.byteLength)
-throw Error("Trailing WKR1 bytes");return request}function readR2Request(r){let op=r.readU8();switch(op){case R2_OP_GET:
-return{op,key:r.readStr(),onlyIf:r.readCondition()};case R2_OP_HEAD:case R2_OP_DELETE:return{op,key:r.readStr()};case R2_OP_PUT:
-return{op,key:r.readStr(),contentType:r.readOptStr(),onlyIf:r.readCondition(),body:r.readBytes()};case R2_OP_LIST:return{op,
-prefix:r.readStr()};case R2_OP_CREATE_MULTIPART:return{op,key:r.readStr(),contentType:r.readOptStr()};case R2_OP_UPLOAD_PART:case R2_OP_UPLOAD_PART_STREAM:{
-let key=r.readStr(),uploadId=r.readStr(),partNumber=r.readU16();if(op===R2_OP_UPLOAD_PART)return{op,key,uploadId,partNumber,
-body:r.readBytes()};let stream=r.readU32();if(!stream)throw Error("Missing WKR1 upload stream");return{op,key,uploadId,partNumber,
-stream}}case R2_OP_COMPLETE_MULTIPART:{let key=r.readStr(),uploadId=r.readStr(),count=r.readU32(),parts=[];for(let i=0;i<
-count;i++)parts.push({partNumber:r.readU16(),etag:r.readStr()});return{op,key,uploadId,parts}}case R2_OP_ABORT_MULTIPART:
-return{op,key:r.readStr(),uploadId:r.readStr()};default:throw Error(`WKR1 unknown op: ${op}`)}}async function runR2(bucket,
-reqBytes,streams){let req;try{req=decodeR2Request(reqBytes)}catch(err){return encodeR2Error(R2_RES_ERR_HOST,err instanceof
-Error?err.message:String(err))}try{switch(req.op){case R2_OP_GET:{if(!bucket.get)return encodeR2Error(R2_RES_ERR_HOST,"b\
-ucket.get unavailable");let onlyIf=toR2OnlyIf(req.onlyIf),obj=await bucket.get(req.key,onlyIf?{onlyIf}:void 0);if(!obj)return responseHeader(R2_RES_NOT_FOUND).
-finish();if(typeof obj.arrayBuffer!=="function")return encodeR2Error(R2_RES_ERR_PRECONDITION_FAILED,"etag condition not \
-satisfied");let body=new Uint8Array(await obj.arrayBuffer()),w=responseHeader(R2_RES_OK_OBJECT);return w.writeHead(toHead(obj)),
-w.finishWithBytes(body)}case R2_OP_HEAD:{if(!bucket.head)return encodeR2Error(R2_RES_ERR_HOST,"bucket.head unavailable");
-let obj=await bucket.head(req.key);if(!obj)return responseHeader(R2_RES_NOT_FOUND).finish();let w=responseHeader(R2_RES_OK_HEAD);
-return w.writeHead(toHead(obj)),w.finish()}case R2_OP_PUT:{if(!bucket.put)return encodeR2Error(R2_RES_ERR_HOST,"bucket.p\
-ut unavailable");let opts={},onlyIf=toR2OnlyIf(req.onlyIf);if(onlyIf)opts.onlyIf=onlyIf;if(req.contentType)opts.httpMetadata=
-{contentType:req.contentType};let obj=await bucket.put(req.key,req.body,Object.keys(opts).length>0?opts:void 0);if(!obj)
-return encodeR2Error(R2_RES_ERR_PRECONDITION_FAILED,"etag condition not satisfied");let w=responseHeader(R2_RES_OK_HEAD);
-return w.writeHead(toHead(obj)),w.finish()}case R2_OP_DELETE:{if(!bucket.delete)return encodeR2Error(R2_RES_ERR_HOST,"bu\
-cket.delete unavailable");return await bucket.delete(req.key),responseHeader(R2_RES_OK_EMPTY).finish()}case R2_OP_LIST:{
-let w=responseHeader(R2_RES_OK_KEYS);return await w.writeKeys(bucket,req.prefix),w.finish()}case R2_OP_CREATE_MULTIPART:{
-if(!bucket.createMultipartUpload)return encodeR2Error(R2_RES_ERR_HOST,"bucket.createMultipartUpload unavailable");let opts=req.
-contentType?{httpMetadata:{contentType:req.contentType}}:void 0,upload=await bucket.createMultipartUpload(req.key,opts),
-w=responseHeader(R2_RES_OK_UPLOAD_ID);return w.writeStr(upload.uploadId),w.finish()}case R2_OP_UPLOAD_PART:case R2_OP_UPLOAD_PART_STREAM:{
-let value=req.op===R2_OP_UPLOAD_PART?req.body:streams?.take(req.stream);if(!value)throw Error("Missing R2 upload stream");
-try{if(!bucket.resumeMultipartUpload)throw Error("bucket.resumeMultipartUpload unavailable");let part=await bucket.resumeMultipartUpload(req.
-key,req.uploadId).uploadPart(req.partNumber,value),w=responseHeader(R2_RES_OK_PART);return w.writeU16(part.partNumber),w.
-writeStr(part.etag),w.finish()}catch(error){if(value instanceof ReadableStream)cancelUnused(value);throw error}}case R2_OP_COMPLETE_MULTIPART:{
-if(!bucket.resumeMultipartUpload)return encodeR2Error(R2_RES_ERR_HOST,"bucket.resumeMultipartUpload unavailable");let obj=await bucket.
-resumeMultipartUpload(req.key,req.uploadId).complete(req.parts),w=responseHeader(R2_RES_OK_HEAD);return w.writeHead(toHead(obj)),
-w.finish()}case R2_OP_ABORT_MULTIPART:{if(!bucket.resumeMultipartUpload)return encodeR2Error(R2_RES_ERR_HOST,"bucket.res\
-umeMultipartUpload unavailable");return await bucket.resumeMultipartUpload(req.key,req.uploadId).abort(),responseHeader(R2_RES_OK_EMPTY).
-finish()}default:return encodeR2Error(R2_RES_ERR_HOST,"unsupported R2 op")}}catch(err){let msg=err instanceof Error?err.
+count,!0)}}class R2Reader extends WireReader{readOptStr(){let tag=this.readU8();if(tag===0)return null;if(tag!==1)throw Error("\
+Invalid WKR1 optional string tag");return this.readStr()}readCondition(){let tag=this.readU8();if(tag===R2_COND_NONE)return{kind:"\
+none"};if(tag===R2_COND_ETAG_MATCHES)return{kind:"etagMatches",etag:this.readStr()};if(tag===R2_COND_ETAG_DOES_NOT_MATCH)
+return{kind:"etagDoesNotMatch",etag:this.readStr()};throw Error(`WKR1 unknown condition tag: ${tag}`)}}function toR2OnlyIf(cond){
+return cond.kind==="none"?void 0:{[cond.kind]:cond.etag}}function encodeHead(head,body){let w=responseHeader(body?R2_RES_OK_OBJECT:
+R2_RES_OK_HEAD);w.writeStr(head.key),w.writeU64(head.size),w.writeStr(head.etag);let type=head.httpMetadata?.contentType??
+void 0;if(w.writeU8(type===void 0?0:1),type!==void 0)w.writeStr(type);return body?w.finishWithBytes(body):w.finish()}function resumeUpload(bucket,
+req){if(!bucket.resumeMultipartUpload)throw Error("bucket.resumeMultipartUpload unavailable");return bucket.resumeMultipartUpload(req.
+key,req.uploadId)}function responseHeader(status){let w=new R2Writer;return w.writeU32(R2_ABI_MAGIC),w.writeU8(status),w}
+function encodeR2Error(status,message){let w=responseHeader(status),text=typeof message==="string"?message:message instanceof
+Error?message.message:message===null||message===void 0?"":JSON.stringify(message);return w.writeStr(text),w.finish()}function decodeR2Request(bytes){
+let r=new R2Reader(bytes,"WKR1"),magic=r.readU32();if(magic!==R2_ABI_MAGIC)throw Error(`WKR1 bad magic: 0x${magic.toString(16)}`);
+let request=readR2Request(r);if(r.pos!==bytes.byteLength)throw Error("Trailing WKR1 bytes");return request}function readR2Request(r){
+let op=r.readU8();switch(op){case R2_OP_GET:return{op,key:r.readStr(),onlyIf:r.readCondition()};case R2_OP_HEAD:case R2_OP_DELETE:
+return{op,key:r.readStr()};case R2_OP_PUT:return{op,key:r.readStr(),contentType:r.readOptStr(),onlyIf:r.readCondition(),
+body:r.readBytes()};case R2_OP_LIST:return{op,prefix:r.readStr()};case R2_OP_CREATE_MULTIPART:return{op,key:r.readStr(),
+contentType:r.readOptStr()};case R2_OP_UPLOAD_PART:case R2_OP_UPLOAD_PART_STREAM:{let key=r.readStr(),uploadId=r.readStr(),
+partNumber=r.readU16();if(op===R2_OP_UPLOAD_PART)return{op,key,uploadId,partNumber,body:r.readBytes()};let stream=r.readU32();
+if(!stream)throw Error("Missing WKR1 upload stream");return{op,key,uploadId,partNumber,stream}}case R2_OP_COMPLETE_MULTIPART:{
+let key=r.readStr(),uploadId=r.readStr(),count=r.readU32(),parts=[];for(let i=0;i<count;i++)parts.push({partNumber:r.readU16(),
+etag:r.readStr()});return{op,key,uploadId,parts}}case R2_OP_ABORT_MULTIPART:return{op,key:r.readStr(),uploadId:r.readStr()};default:
+throw Error(`WKR1 unknown op: ${op}`)}}async function runR2(bucket,reqBytes,streams){let req;try{req=decodeR2Request(reqBytes)}catch(err){
+return encodeR2Error(R2_RES_ERR_HOST,err instanceof Error?err.message:String(err))}try{switch(req.op){case R2_OP_GET:{if(!bucket.
+get)return encodeR2Error(R2_RES_ERR_HOST,"bucket.get unavailable");let onlyIf=toR2OnlyIf(req.onlyIf),obj=await bucket.get(req.
+key,onlyIf?{onlyIf}:void 0);if(!obj)return responseHeader(R2_RES_NOT_FOUND).finish();if(typeof obj.arrayBuffer!=="functi\
+on")return encodeR2Error(R2_RES_ERR_PRECONDITION_FAILED,"etag condition not satisfied");return encodeHead(obj,new Uint8Array(await obj.
+arrayBuffer()))}case R2_OP_HEAD:{if(!bucket.head)return encodeR2Error(R2_RES_ERR_HOST,"bucket.head unavailable");let obj=await bucket.
+head(req.key);if(!obj)return responseHeader(R2_RES_NOT_FOUND).finish();return encodeHead(obj)}case R2_OP_PUT:{if(!bucket.
+put)return encodeR2Error(R2_RES_ERR_HOST,"bucket.put unavailable");let opts={},onlyIf=toR2OnlyIf(req.onlyIf);if(onlyIf)opts.
+onlyIf=onlyIf;if(req.contentType)opts.httpMetadata={contentType:req.contentType};let obj=await bucket.put(req.key,req.body,
+Object.keys(opts).length>0?opts:void 0);if(!obj)return encodeR2Error(R2_RES_ERR_PRECONDITION_FAILED,"etag condition not \
+satisfied");return encodeHead(obj)}case R2_OP_DELETE:{if(!bucket.delete)return encodeR2Error(R2_RES_ERR_HOST,"bucket.del\
+ete unavailable");return await bucket.delete(req.key),responseHeader(R2_RES_OK_EMPTY).finish()}case R2_OP_LIST:{let w=responseHeader(R2_RES_OK_KEYS);
+return await w.writeKeys(bucket,req.prefix),w.finish()}case R2_OP_CREATE_MULTIPART:{if(!bucket.createMultipartUpload)return encodeR2Error(R2_RES_ERR_HOST,
+"bucket.createMultipartUpload unavailable");let opts=req.contentType?{httpMetadata:{contentType:req.contentType}}:void 0,
+upload=await bucket.createMultipartUpload(req.key,opts),w=responseHeader(R2_RES_OK_UPLOAD_ID);return w.writeStr(upload.uploadId),
+w.finish()}case R2_OP_UPLOAD_PART:case R2_OP_UPLOAD_PART_STREAM:{let value=req.op===R2_OP_UPLOAD_PART?req.body:streams?.
+take(req.stream);if(!value)throw Error("Missing R2 upload stream");try{let part=await resumeUpload(bucket,req).uploadPart(req.
+partNumber,value),w=responseHeader(R2_RES_OK_PART);return w.writeU16(part.partNumber),w.writeStr(part.etag),w.finish()}catch(error){
+if(value instanceof ReadableStream)cancelUnused(value);throw error}}case R2_OP_COMPLETE_MULTIPART:return encodeHead(await resumeUpload(bucket,
+req).complete(req.parts));case R2_OP_ABORT_MULTIPART:return await resumeUpload(bucket,req).abort(),responseHeader(R2_RES_OK_EMPTY).
+finish();default:return encodeR2Error(R2_RES_ERR_HOST,"unsupported R2 op")}}catch(err){let msg=err instanceof Error?err.
 message:String(err);if(/precondition/i.test(msg))return encodeR2Error(R2_RES_ERR_PRECONDITION_FAILED,msg);if("uploadId"in
 req&&(isRecord(err)&&(err.code===10024||err.code==="NoSuchUpload")||/no\s*such\s*upload|upload.*(?:not found|does not exist)|\b10024\b/i.
 test(msg)))return encodeR2Error(R2_RES_ERR_UPLOAD_NOT_FOUND,req.uploadId);return encodeR2Error(R2_RES_ERR_HOST,msg)}}function isObjectBody(value){
@@ -1448,41 +1444,41 @@ und fetch");break;case"hono":if(background)throw Error("Not a foreground middlew
 invocation);case"cache":return runCacheCall(op,args,wasmBody,invocation,defer);case"d1":return runD1Call(op,args,wasmBody,
 invocation,failed);case"queue":return runQueueCall(op,args,wasmBody,invocation);case"email":if(op==="email.send")return sendEmail(invocation,
 args.name,wasmBody);if(background||!invocation.email)throw Error("No active email delivery");return invocation.email.run(op,
-args,invocation);case"ai":return runAiCall(op,args,wasmBody,invocation);case"images":return runImagesCall(op,args,invocation);case"\
-video":return runVideoCall(op,args,invocation);case"kv":return runKvCall(op,args,wasmBody,invocation);case"r2":return runR2Call(op,
-args,wasmBody,invocation);case"durable":return runDurableCall(op,args,wasmBody,invocation);case"analytics":return runAnalyticsCall(op,
-args,invocation,wasmBody);case"pipeline":if(op==="pipeline.send")return sendPipeline(invocation,args.name,wasmBody);throw TypeError("\
-Unknown Pipeline operation");case"workflow":if(op.startsWith("workflow.subscription."))return(entry.subscriptions??=new WorkflowSubscriptions).
-run(op,args,wasmBody,invocation);return runWorkflowCall(op,args,wasmBody,invocation);case"vectorize":return runVectorizeCall(op,
-args,wasmBody,invocation);case"socket":return(invocation.sockets??=new Sockets).run(op,args,op==="socket.write"?wasmBody.
-slice():wasmBody,capacity);case"env":if(op!=="env.vars")throw TypeError("Unknown environment operation");return json(Object.
-fromEntries(Object.entries(env).filter(([,value])=>typeof value==="string")));case"hyperdrive":return(invocation.sockets??=
-new Sockets).hyperdrive(op,args,env);case"websocket":if(op.startsWith("websocket.client."))return(entry.websockets??=new WebSocketClients).
-run(op,args,wasmBody,invocation);if(op==="websocket.countOpen"){if(wasmBody.length)throw TypeError("Unexpected WebSocket\
- count payload");return json(countOpenWebSockets(invocation.durable,args.tag))}if(op==="websocket.broadcastText"||op==="\
-websocket.broadcastBinary")return broadcastWebSockets(invocation.durable,args.tag,op==="websocket.broadcastText"?decodeWireText(wasmBody):
-wasmBody.slice(),args.others===!0?invocation.websocket:void 0);if(op==="websocket.peers")return webSocketPeers(invocation,
-args.tag);if(op==="websocket.upgrade"||op==="websocket.hibernate"||op==="websocket.forward"){if(background||!invocation.
-request||invocation.writer||invocation.responseBody||invocation.upgrade)throw Error("Invalid WebSocket upgrade");if(op===
-"websocket.forward")return invocation.upgrade={response:await forwardWebSocket(invocation.value(args.id),invocation.request)},
-new Uint8Array;if(!handles(workerExports(wasmModule),"wb_handle_websocket"))throw Error("Missing WebSocket handler");let headers=websocketHeaders(invocation.
-request,args.protocol),body=wasmBody.slice();return invocation.upgrade=op==="websocket.hibernate"?{response:hibernatingWebSocket(invocation.
-durable,headers,body,args.tags)}:{headers,initial:body},new Uint8Array}if(args.id!==void 0){let peer=invocation.value(args.
-id);if(!(peer instanceof WebSocketConnection))throw TypeError("Invalid WebSocket peer");return peer.run(op,args,wasmBody)}
-if(!invocation.websocket||background)throw Error("Missing WebSocket connection");return invocation.websocket.run(op,args,
-wasmBody);case"stream":{let option=args.format;if(op==="stream.readInto")option=capacity;if(op==="stream.part")option=args.
-size;if(op==="stream.withLength")option=args.length;return invocation.streams.run(op,args.id,option,args.timeout_ms)}case"\
-pages":{if(!invocation.request||!isPagesContext(ctx))throw new MissingBinding("Missing Pages context");if(op==="pages.ro\
-ute")return json({function_path:ctx.functionPath,params:ctx.params});if(op==="pages.data"){let{data}=ctx,{name}=args;if(typeof name!==
-"string")throw TypeError("Invalid Pages field");return encodePlainJson(isObject(data)&&Object.hasOwn(data,name)?data[name]??
-null:null)}if(op==="pages.next"&&!background)return json(invocation.save({fetch:ctx.next.bind(ctx)}));throw Error("Inval\
-id Pages operation")}}switch(op){case"media.transform":return transformMedia(args,invocation);case"html.text":return htmlText(args,
-invocation);case"html.attribute":return htmlAttribute(args,invocation);case"html.attributes":return htmlAttribute(args,invocation,
-wasmBody);case"html.visit":{let{writer}=invocation;if(!writer||typeof args.id!=="number")throw Error("Invalid HTML visit");
-let source=invocation.streams.takeForTransform(args.id),selectors=JSON.parse(decodeWireText(wasmBody));return json(invocation.
-save(new HtmlVisits(source,selectors,(output)=>writer.writeStream(output))))}case"html.next":{let visits=invocation.value(args.
-id);if(!(visits instanceof HtmlVisits))throw TypeError("Invalid HTML visit");return visits.next(wasmBody.slice())}case"h\
-tml.rewrite":return rewriteHtml(args.id,wasmBody,invocation);case"scheduled.noRetry":if(!invocation.noRetry)throw Error("\
+args,invocation);case"ai":return runAiCall(op,args,wasmBody,invocation);case"images":return runImagesCall(op,args,invocation,
+wasmBody);case"video":return runVideoCall(op,args,invocation);case"kv":return runKvCall(op,args,wasmBody,invocation);case"\
+r2":return runR2Call(op,args,wasmBody,invocation);case"durable":return runDurableCall(op,args,wasmBody,invocation);case"\
+analytics":return runAnalyticsCall(op,args,invocation,wasmBody);case"pipeline":if(op==="pipeline.send")return sendPipeline(invocation,
+args.name,wasmBody);throw TypeError("Unknown Pipeline operation");case"workflow":if(op.startsWith("workflow.subscription\
+."))return(entry.subscriptions??=new WorkflowSubscriptions).run(op,args,wasmBody,invocation);return runWorkflowCall(op,args,
+wasmBody,invocation);case"vectorize":return runVectorizeCall(op,args,wasmBody,invocation);case"socket":return(invocation.
+sockets??=new Sockets).run(op,args,op==="socket.write"?wasmBody.slice():wasmBody,capacity);case"env":if(op!=="env.vars")
+throw TypeError("Unknown environment operation");return json(Object.fromEntries(Object.entries(env).filter(([,value])=>typeof value===
+"string")));case"hyperdrive":return(invocation.sockets??=new Sockets).hyperdrive(op,args,env);case"websocket":if(op.startsWith("\
+websocket.client."))return(entry.websockets??=new WebSocketClients).run(op,args,wasmBody,invocation);if(op==="websocket.\
+countOpen"){if(wasmBody.length)throw TypeError("Unexpected WebSocket count payload");return json(countOpenWebSockets(invocation.
+durable,args.tag))}if(op==="websocket.broadcastText"||op==="websocket.broadcastBinary")return broadcastWebSockets(invocation.
+durable,args.tag,op==="websocket.broadcastText"?decodeWireText(wasmBody):wasmBody.slice(),args.others===!0?invocation.websocket:
+void 0);if(op==="websocket.peers")return webSocketPeers(invocation,args.tag);if(op==="websocket.upgrade"||op==="websocke\
+t.hibernate"||op==="websocket.forward"){if(background||!invocation.request||invocation.writer||invocation.responseBody||
+invocation.upgrade)throw Error("Invalid WebSocket upgrade");if(op==="websocket.forward")return invocation.upgrade={response:await forwardWebSocket(invocation.
+value(args.id),invocation.request)},new Uint8Array;if(!handles(workerExports(wasmModule),"wb_handle_websocket"))throw Error("\
+Missing WebSocket handler");let headers=websocketHeaders(invocation.request,args.protocol),body=wasmBody.slice();return invocation.
+upgrade=op==="websocket.hibernate"?{response:hibernatingWebSocket(invocation.durable,headers,body,args.tags)}:{headers,initial:body},
+new Uint8Array}if(args.id!==void 0){let peer=invocation.value(args.id);if(!(peer instanceof WebSocketConnection))throw TypeError("\
+Invalid WebSocket peer");return peer.run(op,args,wasmBody)}if(!invocation.websocket||background)throw Error("Missing Web\
+Socket connection");return invocation.websocket.run(op,args,wasmBody);case"stream":{let option=args.format;if(op==="stre\
+am.readInto")option=capacity;if(op==="stream.part")option=args.size;if(op==="stream.withLength")option=args.length;return invocation.
+streams.run(op,args.id,option,args.timeout_ms)}case"pages":{if(!invocation.request||!isPagesContext(ctx))throw new MissingBinding("\
+Missing Pages context");if(op==="pages.route")return json({function_path:ctx.functionPath,params:ctx.params});if(op==="p\
+ages.data"){let{data}=ctx,{name}=args;if(typeof name!=="string")throw TypeError("Invalid Pages field");return encodePlainJson(isObject(data)&&
+Object.hasOwn(data,name)?data[name]??null:null)}if(op==="pages.next"&&!background)return json(invocation.save({fetch:ctx.
+next.bind(ctx)}));throw Error("Invalid Pages operation")}}switch(op){case"media.transform":return transformMedia(args,invocation);case"\
+html.text":return htmlText(args,invocation);case"html.attribute":return htmlAttribute(args,invocation);case"html.attribu\
+tes":return htmlAttribute(args,invocation,wasmBody);case"html.visit":{let{writer}=invocation;if(!writer||typeof args.id!==
+"number")throw Error("Invalid HTML visit");let source=invocation.streams.takeForTransform(args.id),selectors=JSON.parse(decodeWireText(wasmBody));
+return json(invocation.save(new HtmlVisits(source,selectors,(output)=>writer.writeStream(output))))}case"html.next":{let visits=invocation.
+value(args.id);if(!(visits instanceof HtmlVisits))throw TypeError("Invalid HTML visit");return visits.next(wasmBody.slice())}case"\
+html.rewrite":return rewriteHtml(args.id,wasmBody,invocation);case"scheduled.noRetry":if(!invocation.noRetry)throw Error("\
 Missing scheduled controller");invocation.noRetry();break;case"context.props":return encodeRpcJson(ctx?.props??null);case"\
 rpc.client":{let stub=invocation.value(args.id);if(!(stub instanceof RpcStub))throw TypeError("Invalid RPC stub");return json(invocation.
 save(stub.requestClient(args.method)))}case"rpc.body":{let input=invocation.rpcInput;if(input===void 0)return json(null);
