@@ -797,6 +797,14 @@ fn shared_asset(req: workers.Request) -> workers.host.StreamingResponse needs { 
     }
 }
 
+@derive(std.Json, std.JsonSchema)
+@std.Json(rename_all: "camelCase")
+struct TeaProduct {
+    name: str
+    price_yen: u32
+    tags: Vec<str>
+}
+
 fn stream(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host, workers.Env } fails { workers.host.CallError } {
     if req.path == "/render" {
         let browser = workers.host.BrowserRun { binding: "BROWSER" }
@@ -810,6 +818,7 @@ fn stream(req: workers.Request) -> workers.host.StreamingResponse needs { worker
             let response = try {
                 let ok = workers.status_ok()
                 match format {
+                    "json" => workers.Response.json(ok, browser.json<TeaProduct>(.Html(html), 8192u64, .Some("Read the product"))?),
                     "snapshot" => workers.Response.json(ok, browser.snapshot(.Html(html), [
                         .Content, .Markdown, .AccessibilityTree,
                         .Screenshot(.{ viewport: .Some(.{ width: 320u32, height: 180u32 }) }),

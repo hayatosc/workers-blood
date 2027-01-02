@@ -412,6 +412,7 @@ export async function runFetchCall(
       return json(result.success)
     }
     case 'browser.content':
+    case 'browser.json':
     case 'browser.links':
     case 'browser.markdown':
     case 'browser.pdf':

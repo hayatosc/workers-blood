@@ -485,3 +485,21 @@ test "Browser Run rejects incomplete and malformed snapshots" {
         assert value.is_none()
     }
 }
+
+test "Browser Run requests a schema derived from its result type with an optional prompt" (seed: u64) {
+    verify.property(seed: seed ^ 429u64, trials: 64) { mut t =>
+        let instruction = "Read ${t.utf8(96)}"
+        let prompt: Option<view str> = if t.bool() { .Some(instruction) } else { .None }
+        let .Ok(encoded) = (try browser_json_args<Vec<str>>("B", "url", prompt)) else { return false }
+        let field = if prompt.is_some() { "\"prompt\":${std.json.encode(instruction)}," } else { "" }
+        let schema = r#"{"type":"array","items":{"type":"string"}}"#
+        encoded == "{\"binding\":\"B\",\"source\":\"url\",\"options\":{${field}\"response_format\":{\"type\":\"json_schema\",\"json_schema\":$schema}}}"
+    }
+}
+
+test "Browser Run rejects blank prompts and values outside the requested type" {
+    assert (try browser_json_args<Vec<str>>("B", "url", .Some(" \t"))).err() == .Some(.Failed)
+    let page = workers.Response.ok_text(r#"{"success":true,"result":{"price":-1}}"#)
+    let value: Option<(Map<str, u32>, Option<BrowserPageInfo>)> = try browser_result<Map<str, u32>>(page)
+    assert value.is_none()
+}

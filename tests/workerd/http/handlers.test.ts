@@ -695,6 +695,32 @@ describe('Browser Run on workerd', () => {
     },
   )
 
+  it('requests structured data using the same Blood type that decodes the result', async () => {
+    const value = { name: '緑茶', priceYen: 480, tags: ['茶', '新茶'] }
+    const meta = { title: 'Tea shop' }
+    const quickAction = vi
+      .fn<() => Promise<Response>>()
+      .mockResolvedValue(Response.json({ success: true, result: value, meta }))
+    const response = await readPage('json', quickAction)
+    expect(quickAction).toHaveBeenCalledExactlyOnceWith('json', {
+      html: page,
+      prompt: 'Read the product',
+      response_format: {
+        type: 'json_schema',
+        json_schema: {
+          type: 'object',
+          properties: {
+            name: { type: 'string' },
+            priceYen: { type: 'integer', minimum: 0, maximum: 4294967295 },
+            tags: { type: 'array', items: { type: 'string' } },
+          },
+          required: ['name', 'priceYen', 'tags'],
+        },
+      },
+    })
+    expect(await response.json()).toEqual({ value, meta })
+  })
+
   it('captures text, an image and the accessibility tree in one browser call', async () => {
     const accessibilityTree = { role: 'RootWebArea', children: [{ role: 'heading', name: '茶' }] }
     const result = { content: page, markdown: '# 茶', screenshot: 'AP8B', accessibilityTree }

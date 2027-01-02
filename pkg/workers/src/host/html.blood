@@ -668,3 +668,37 @@ pub fn BrowserRun.snapshot(
     let response = browser_response("browser.snapshot", args, input, response_limit, read_timeout_ms)?
     browser_snapshot_result(response, formats)?
 }
+
+@derive(std.Json, Eq, Show)
+pub struct BrowserExtraction<T> {
+    pub value: T
+    pub meta: Option<BrowserPageInfo>
+}
+
+fn browser_json_args<T: std.JsonSchema>(binding: str, source: str, prompt: Option<view str>) -> str fails { CallError } {
+    let extra = 72u64
+    if prompt is .Some(text) {
+        if is_js_blank(text) { fail .Failed }
+        extra += std.json.str_encoded_len(text)
+    }
+    let schema = std.JsonSchema.json_schema<T>()
+    if !schema.is_object() || schema.len() == 0u64 { fail .Failed }
+    browser_args(binding, source, extra + host_json_size(schema)) { mut fields =>
+        if prompt is .Some(text) { fields.field_str("prompt", text) }
+        fields.field_object("response_format") { mut format =>
+            format.field_str("type", "json_schema")
+            format.field("json_schema", schema)
+        }
+    }
+}
+
+pub fn BrowserRun.json<T: std.Json + std.JsonSchema>(
+    browser: BrowserRun, page: BrowserPage, response_limit: u64,
+    prompt: Option<view str> = .None, read_timeout_ms: FetchTimeout = 0u32,
+) -> BrowserExtraction<T> needs { Host } fails { CallError, BodyTooLarge, BrowserRunError } {
+    let (source, input) = browser_source(page)?
+    let args = browser_json_args<T>(browser.binding, source, prompt)?
+    let response = browser_response("browser.json", args, input, response_limit, read_timeout_ms)?
+    let (value, meta) = browser_result<T>(response)?
+    BrowserExtraction<T> { value, meta }
+}
