@@ -107,8 +107,8 @@ test "Stream watermark ids and numeric bounds are checked in both directions" {
     let library = Stream { binding: "CLIPS" }
     let args = watermark_upload(library, BodyStream { id: 1u32 }, StreamWatermarkOptions {})?
     assert std.json.encode(args) == r#"{"binding":"CLIPS","stream":1}"#
-    assert (try watermark_upload(library, BodyStream { id: 0u32 }, StreamWatermarkOptions {})) is .Err(.Failed)
-    assert (try watermark_args(library, " \n")) is .Err(.Failed)
+    assert (try watermark_upload(library, BodyStream { id: 0u32 }, StreamWatermarkOptions {})) is .Err(.Invalid)
+    assert (try watermark_args(library, " \n")) is .Err(.Invalid)
     let positions: Vec<StreamWatermarkPosition> = [.UpperRight, .UpperLeft, .LowerLeft, .LowerRight, .Center]
     assert std.json.encode(positions) == r#"["upperRight","upperLeft","lowerLeft","lowerRight","center"]"#
     let mark = StreamWatermark {
@@ -185,10 +185,10 @@ test "Stream caption queries preserve language tags and optional track fields" {
     let video = Stream { binding: "CLIPS" }.video("one")?
     assert caption_args(video, .None)? == r#"{"binding":"CLIPS","id":"one"}"#
     assert caption_args(video, .Some("pt-BR"))? == r#"{"binding":"CLIPS","id":"one","language":"pt-BR"}"#
-    assert (try caption_args(video, .Some("　"))) is .Err(CallError.Failed)
+    assert (try caption_args(video, .Some("　"))) is .Err(CallError.Invalid)
     assert caption_args(video, .Some("ja"), .Some(42u32))? == r#"{"binding":"CLIPS","id":"one","language":"ja","stream":42}"#
-    assert (try caption_args(video, .None, .Some(42u32))) is .Err(CallError.Failed)
-    assert (try caption_args(video, .Some("ja"), .Some(0u32))) is .Err(CallError.Failed)
+    assert (try caption_args(video, .None, .Some(42u32))) is .Err(CallError.Invalid)
+    assert (try caption_args(video, .Some("ja"), .Some(0u32))) is .Err(CallError.Invalid)
     let track = std.json.decode<StreamCaption>(r#"{"label":"日本語","language":"ja"}"#)?
     assert track.generated.is_none() && track.status.is_none()
     let statuses: Vec<StreamFileStatus> = [.Ready, .InProgress, .Error]
@@ -257,7 +257,7 @@ fn take_video_result(move reply: StreamReply<Vec<u8>>) -> Vec<u8> fails { Stream
 
 test "Stream replies transfer the result or return exactly one typed service error" {
     let library = Stream { binding: "VIDEO" }
-    assert (try library.video(" \n")) is .Err(CallError.Failed)
+    assert (try library.video(" \n")) is .Err(CallError.Invalid)
     assert library.video("one")?.id == "one"
     let data = Vec.filled<u8>(65536u64, 42u8)
     let ok = StreamReply<Vec<u8>> { result: .Some(data), error: .None }
@@ -458,7 +458,7 @@ test "fetch image transforms keep the original format unless explicitly set" {
 test "fetch image options retain the numeric bounds of typed transformations after JSON decoding" (seed: u64) {
     for invalid in [r#"{"width":0}"#, r#"{"height":0}"#, r#"{"rotate":45}"#, r#"{"blur":251}"#, r#"{"sharpen":10.01}"#, r#"{"background":" "}"#] {
         let options = std.json.decode<FetchCfProperties>("{\"image\":$invalid}")?
-        assert (try fetch_args(FetchClient.global(.Manual), .None, .Some(options))) == .Err(.Failed)
+        assert (try fetch_args(FetchClient.global(.Manual), .None, .Some(options))) == .Err(.Invalid)
     }
     verify.property(seed: seed ^ 802u64, trials: 96) { mut t =>
         let quality = t.uint_span(0, 110)
@@ -510,7 +510,7 @@ test "Images text accepts up to a thousand Unicode characters without trimming t
         match (try image_text_input(request)) {
             .Ok(input) => expected && input.content == text && input.options.font.url == request.font_url &&
                 input.options.size.is_none() && input.options.color == color,
-            .Err(.Failed) => !expected,
+            .Err(.Invalid) => !expected,
             .Err(_) => false,
         }
     }

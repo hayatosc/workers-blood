@@ -38,7 +38,7 @@ pub struct WebSocketAutoResponse {
 pub fn WebSocketAutoResponse.validate(pair: WebSocketAutoResponse) fails { CallError }
     ensures { _ => pair.request.len() <= WEBSOCKET_AUTO_RESPONSE_MAX_BYTES && pair.response.len() <= WEBSOCKET_AUTO_RESPONSE_MAX_BYTES } {
     if pair.request.len() > WEBSOCKET_AUTO_RESPONSE_MAX_BYTES || pair.response.len() > WEBSOCKET_AUTO_RESPONSE_MAX_BYTES {
-        fail .Failed
+        fail .Invalid
     }
 }
 
@@ -99,8 +99,8 @@ struct WebSocketClientArgs {
 }
 
 fn websocket_request(req: workers.Request) -> Vec<u8> fails { CallError } {
-    if req.method != .Get || !req.body.is_empty() { fail .Failed }
-    workers.validate_fetch_url(req.url) catch { _ => fail .Failed }
+    if req.method != .Get || !req.body.is_empty() { fail .Invalid }
+    workers.validate_fetch_url(req.url) catch { _ => fail .Invalid }
     workers.encode_request(req)
 }
 
@@ -125,7 +125,7 @@ pub fn WebSocketClient.receive(socket: WebSocketClient, timeout_ms: WebSocketWai
 
 fn close_websocket_client(move socket: WebSocketClient, code: u16, reason: str) needs { Host } fails { CallError } {
     let WebSocketClient { id, protocol: _ } = socket
-    if reason.len() > WEBSOCKET_MAX_CLOSE_REASON_BYTES { fail .Failed }
+    if reason.len() > WEBSOCKET_MAX_CLOSE_REASON_BYTES { fail .Invalid }
     call_empty("websocket.client.close", std.json.encode(WebSocketClientArgs { id, code: .Some(code) }), reason)?
 }
 
@@ -184,9 +184,9 @@ fn index_hibernation_tags(tags: [str], mut indices: [u64]) -> u64 fails { CallEr
     ensures { count => count <= WEBSOCKET_MAX_TAGS && count <= tags.len() } {
     let count = 0u64
     for i in 0..tags.len() {
-        if tags[i].len() > WEBSOCKET_MAX_TAG_BYTES { fail .Failed }
+        if tags[i].len() > WEBSOCKET_MAX_TAG_BYTES { fail .Invalid }
         if std.slice.any(indices[0..count], { j => tags[j] == tags[i] }) { continue }
-        if count == WEBSOCKET_MAX_TAGS { fail .Failed }
+        if count == WEBSOCKET_MAX_TAGS { fail .Invalid }
         indices[count] = i
         count += 1u64
     }
@@ -300,7 +300,7 @@ struct WebSocketCloseArgs {
 }
 
 pub fn websocket_close(code: WebSocketCloseCode, reason: str = "") needs { Host } fails { CallError } {
-    if reason.len() > WEBSOCKET_MAX_CLOSE_REASON_BYTES { fail .Failed }
+    if reason.len() > WEBSOCKET_MAX_CLOSE_REASON_BYTES { fail .Invalid }
     call_empty("websocket.close", std.json.encode(WebSocketCloseArgs { code }), reason)?
 }
 
@@ -419,7 +419,7 @@ pub fn MemWebSocket.new<T: std.Json>(initial: T, tags: Option<Vec<str>> = .None)
     let state = WebSocketState.new(initial)
     let distinct: Option<Vec<str>> = match tags {
         .Some(values) => {
-            if state.bytes.len() > WEBSOCKET_ATTACHMENT_MAX_JSON_BYTES { fail .Failed }
+            if state.bytes.len() > WEBSOCKET_ATTACHMENT_MAX_JSON_BYTES { fail .Invalid }
             .Some(hibernation_tags(values.view_of())?)
         }
         .None => .None,
@@ -457,7 +457,7 @@ pub service WebSocketGroup {
 
 fn validate_group_tag(tag: Option<str>) fails { CallError } {
     if tag is .Some(name) {
-        if name.len() > WEBSOCKET_MAX_TAG_BYTES { fail .Failed }
+        if name.len() > WEBSOCKET_MAX_TAG_BYTES { fail .Invalid }
     }
 }
 
@@ -556,7 +556,7 @@ pub layer WebSocket.Memory(socket: std.sync.Shared<std.sync.Mutex<MemWebSocket>>
             s.state = value.clone()
             true
         }
-        if !saved { fail .Failed }
+        if !saved { fail .Invalid }
     }
 
     fn tags() -> Vec<str> fails { CallError } {
@@ -574,7 +574,7 @@ pub layer WebSocket.Memory(socket: std.sync.Shared<std.sync.Mutex<MemWebSocket>>
     }
 
     fn close(code: WebSocketCloseCode, reason: str) fails { CallError } {
-        if reason.len() > WEBSOCKET_MAX_CLOSE_REASON_BYTES { fail .Failed }
+        if reason.len() > WEBSOCKET_MAX_CLOSE_REASON_BYTES { fail .Invalid }
         record_frame(socket) { => .Close { code, reason: reason.clone() } }?
     }
 }

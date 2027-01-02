@@ -46,6 +46,7 @@ import {
   type DurableAlarmInfoLike,
   type DurableStorageLike,
 } from './durable.ts'
+import { encodeFailure, internalErrorResponse } from './failure.ts'
 import { EmailDelivery, sendEmail, type EmailMessageLike } from './email.ts'
 import { runAiCall } from './ai.ts'
 import { runImagesCall, runVideoCall, transformMedia } from './images.ts'
@@ -318,6 +319,7 @@ function createImports(
 ): WebAssembly.JspiImports {
   const { env } = invocation
   let pending: Uint8Array | undefined
+  let lastFailure: Uint8Array | undefined
   let lastTimeNs = 0n
   const copyResult = (outPtr: number, outLen: number, data: Uint8Array) =>
     writeOut(requireExports(getExports), outPtr, outLen, data)
@@ -325,6 +327,11 @@ function createImports(
     const rc = copyResult(outPtr, outLen, data)
     pending = rc < -2 ? data : undefined
     return rc
+  }
+  // Blood reads the details with `wb_take_failure`, so a refused call itself stays one integer.
+  const failed = (error: unknown) => {
+    lastFailure = encodeFailure(error)
+    return -1
   }
   function readBinding<T>(
     exports: BloodWasmExports,
@@ -376,7 +383,7 @@ function createImports(
       case 'cache':
         return runCacheCall(op, args, wasmBody, invocation, defer)
       case 'd1':
-        return runD1Call(op, args, wasmBody, invocation)
+        return runD1Call(op, args, wasmBody, invocation, failed)
       case 'queue':
         return runQueueCall(op, args, wasmBody, invocation)
       case 'email':
@@ -621,8 +628,8 @@ function createImports(
         const resp = await globalThis.fetch(decodeRequest(reqBytes))
         const out = await encodeResponse(resp, undefined, withStatus ? resp.statusText : '')
         return sendResult(outPtr, outLen, out)
-      } catch {
-        return -1
+      } catch (error) {
+        return failed(error)
       }
     }
   const defer = (start: () => Promise<unknown>): number => {
@@ -676,6 +683,12 @@ function createImports(
         const data = pending
         pending = undefined
         return data ? copyResult(outPtr, outLen, data) : -1
+      },
+      wb_take_failure(outPtr: number, outLen: number) {
+        if (!lastFailure) return -1
+        const rc = copyResult(outPtr, outLen, lastFailure)
+        if (rc >= 0) lastFailure = undefined
+        return rc
       },
       wb_fail_event(ptr: number, len: number) {
         throw new Error(readStr(requireExports(getExports), ptr, len))
@@ -787,6 +800,7 @@ function createImports(
         outLen: number,
       ) {
         const exports = requireExports(getExports)
+        lastFailure = undefined
         try {
           const op = readStr(exports, opPtr, opLen)
           const args: unknown = JSON.parse(readStr(exports, argsPtr, argsLen))
@@ -796,7 +810,7 @@ function createImports(
         } catch (error) {
           if (error instanceof MissingBinding) return -2
           if (error instanceof DOMException && error.name === 'TimeoutError') return -3
-          return -1
+          return failed(error)
         }
       },
       wb_sleep_ms: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
@@ -820,7 +834,11 @@ function createImports(
         },
         copyResult,
       ),
-      wb_d1_run: bindingImport(isD1Database, runD1, sendResult),
+      wb_d1_run: bindingImport(
+        isD1Database,
+        (db, request) => runD1(db, request, failed),
+        sendResult,
+      ),
       async wb_d1_exec_script(nsPtr: number, nsLen: number, scriptPtr: number, scriptLen: number) {
         const exports = requireExports(getExports)
         const script = readStr(exports, scriptPtr, scriptLen)
@@ -830,6 +848,7 @@ function createImports(
           await db.exec(script)
           return 0
         } catch (err) {
+          failed(err)
           return -10 - classifyD1Error(err)
         }
       },
@@ -853,8 +872,8 @@ function createImports(
             ...(delay > 0 && { delaySeconds: delay }),
           })
           return 0
-        } catch {
-          return -1
+        } catch (error) {
+          return failed(error)
         }
       },
       wb_r2_call: bindingImport(
@@ -1015,10 +1034,8 @@ async function dispatchFetch(
       entry === 'wb_handle_stream' || entry === 'wb_handle_hono',
     )
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err)
-    return new Response(request.method === 'HEAD' ? null : `failed to encode request: ${msg}`, {
-      status: 400,
-    })
+    console.warn('Unreadable request', err)
+    return new Response(request.method === 'HEAD' ? null : 'Bad Request', { status: 400 })
   }
   invocation.request = request
   const result = Promise.withResolvers<Response>()
@@ -1044,15 +1061,7 @@ async function dispatchFetch(
       if (invocation.responseBody) void invocation.responseBody.cancel(err).catch(() => undefined)
       if (invocation.writer) await invocation.writer.abort(err).catch(() => undefined)
       else if (invocation.passThrough || invocation.hono) result.reject(err)
-      else {
-        console.error(err)
-        result.resolve(
-          new Response(
-            request.method === 'HEAD' ? null : err instanceof Error ? err.message : String(err),
-            { status: 500 },
-          ),
-        )
-      }
+      else result.resolve(internalErrorResponse(request, err))
     }
   }
   void finish()

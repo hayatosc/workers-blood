@@ -342,7 +342,7 @@ test "DurablePages catches a repeated cursor, a lost prefix and a premature stop
 layer DurableBatch.Interrupted(stale: bool): DurableBatch {
     fn list_entries(_opts: DurableListOptions) -> Vec<DurableEntry> fails { DurableStorageError } {
         if stale { return [DurableEntry { key: "a", value: [] }] }
-        fail .HostFailure
+        fail .Host { op: "list", failure: Failure.new("Error", "refused") }
     }
     fn get_many(_keys: [str]) -> Vec<Option<Vec<u8>>> fails { DurableStorageError } { fail .Unavailable }
     fn compare_exchange_many(_changes: [DurableChange]) -> bool fails { DurableStorageError, DuplicateDurableKey } {
@@ -357,7 +357,7 @@ test "DurablePages retries the same range after a failed read or a stale page" {
         DurableStorage.put("b", [1u8])?
         assert pages.next_keys()? == .Some(["a"])
         provide { DurableBatch.Interrupted(false) } {
-            assert (try pages.next()) == .Err(.HostFailure)
+            assert (try pages.next()) == .Err(.Host { op: "list", failure: Failure.new("Error", "refused") })
         }
         provide { DurableBatch.Interrupted(true) } {
             assert (try pages.next()) == .Err(.BadWire)

@@ -85,7 +85,7 @@ fn append_analytics_field(mut body: std.bytes.Bytes, field: Option<Vec<u8>>) -> 
 }
 
 fn analytics_bytes_payload(binding: str, point: BinaryAnalyticsPoint) -> (AnalyticsBytesArgs, Vec<u8>) fails { CallError } {
-    let .Some(size) = point.size() else { fail .Failed }
+    let .Some(size) = point.size() else { fail .Invalid }
     let body = std.bytes.Bytes.with_capacity(size)
     let index = append_analytics_field(mut body, point.index)
     let blobs = Vec.with_capacity<Option<u64>>(point.blobs.len())
@@ -100,7 +100,7 @@ pub fn write_data_point_bytes(binding: str, point: BinaryAnalyticsPoint) needs {
 }
 
 pub fn write_data_point(binding: str, point: AnalyticsPoint) needs { Host } fails { CallError } {
-    if !point.valid() { fail .Failed }
+    if !point.valid() { fail .Invalid }
     let args = AnalyticsWrite { binding: binding.clone(), point: point.clone() }
     call_empty("analytics.write", std.json.encode(args))?
 }
@@ -153,7 +153,7 @@ fn MemAnalyticsLog.reserve(mut log: MemAnalyticsLog) -> bool {
 
 pub layer AnalyticsEngine.Memory(state: std.sync.Shared<std.sync.Mutex<MemAnalyticsLog>>): AnalyticsEngine, AnalyticsBytes {
     fn write(binding: str, point: AnalyticsPoint) fails { CallError } {
-        if !point.valid() { fail .Failed }
+        if !point.valid() { fail .Invalid }
         let written = std.sync.Shared.with_mutex(state) { mut log =>
             if !log.reserve() { return false }
             log.pending.push(AnalyticsWrite { binding: binding.clone(), point: point.clone() })
@@ -163,7 +163,7 @@ pub layer AnalyticsEngine.Memory(state: std.sync.Shared<std.sync.Mutex<MemAnalyt
     }
 
     fn write_bytes(binding: str, point: BinaryAnalyticsPoint) fails { CallError } {
-        if !point.valid() { fail .Failed }
+        if !point.valid() { fail .Invalid }
         let written = std.sync.Shared.with_mutex(state) { mut log =>
             if !log.reserve() { return false }
             log.binary.push(BinaryAnalyticsWrite { binding: binding.clone(), point: point.clone() })

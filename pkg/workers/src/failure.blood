@@ -1,0 +1,32 @@
+/// The one shape a refused host operation is reported in, whatever binding refused it.
+namespace workers
+
+/// What JavaScript threw: the error's `name` and `message`, the HTTP `status` it carries, and
+/// whether the platform says the same call may work when it is made again.
+@derive(std.Json, Eq, Show)
+pub struct Failure {
+    pub name: str
+    pub message: str
+    pub status: Option<u16> = .None
+    pub retryable: bool = false
+}
+
+pub fn Failure.new(name: str, message: str) -> Failure {
+    Failure { name: name.clone(), message: message.clone() }
+}
+
+@budget(max_heap_allocs: 0)
+fn Failure.bad_wire() -> Failure {
+    Failure { name: "BadWire", message: "unexpected reply from the host" }
+}
+
+@budget(max_heap_allocs: 0)
+fn Failure.timeout() -> Failure {
+    Failure { name: "TimeoutError", message: "the operation timed out", retryable: true }
+}
+
+/// Answers without the reason, which belongs in the log: 503 when trying again may work, else 500.
+pub fn Response.from_failure(failure: Failure) -> Response {
+    if failure.retryable { return Response.text(503u16, "Service Unavailable") }
+    Response.text(500u16, "Internal Server Error")
+}

@@ -1,9 +1,9 @@
 namespace workers
 
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 pub enum DurableStorageError {
     Unavailable
-    HostFailure
+    Host { op: str, failure: Failure }
     BadWire
 }
 
@@ -25,7 +25,7 @@ pub layer DurableAlarm.Memory: DurableAlarm needs { std.sys.Clock.TestControl } 
     fn set(time_ms: DurableAlarmTime) fails { DurableStorageError } {
         let now = std.sys.Clock.Test.reading() / 1_000_000u64
         let requested: u64 = time_ms
-        let .Some(time) = DurableAlarmTime.check(std.num.max<u64>(now, requested)) else { fail .HostFailure }
+        let .Some(time) = DurableAlarmTime.check(std.num.max<u64>(now, requested)) else { fail .Host { op: "durable.alarm.set", failure: Failure.new("RangeError", "alarm time out of range") } }
         std.sync.Shared.with_mutex(alarm) { mut slot => slot = .Some(time) }
     }
 

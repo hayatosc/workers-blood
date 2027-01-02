@@ -208,21 +208,17 @@ fn encode_queue_requests(binding: str, requests: Vec<QueueSendRequest>, delay: O
     finish_queue_args(move writer, delay)
 }
 
-fn queue_failure(binding: str, error: CallError) -> workers.QueueError {
-    match error {
-        .MissingBinding => .BindingNotFound { binding: binding.clone() },
-        .Failed => .HostFailure { code: -1 },
-        .Timeout => .HostFailure { code: -3 },
-        .BadWire => .HostFailure { code: -4 },
-    }
+fn queue_failure(op: str, binding: str, error: CallError) -> workers.QueueError needs { Host } {
+    if error is .MissingBinding { return .BindingNotFound { binding: binding.clone() } }
+    .Host { op: op.clone(), failure: error.failure() }
 }
 
 fn queue_call(op: str, binding: str, args: str, body: Vec<u8>) needs { Host } fails { workers.QueueError } {
-    call_ack(op, args, body.view_of()) catch { e => fail queue_failure(binding, e) }
+    call_ack(op, args, body.view_of()) catch { e => fail queue_failure(op, binding, e) }
 }
 
 fn queue_send_metrics(op: str, binding: str, args: str, body: Vec<u8>) -> Option<QueueMetrics> needs { Host } fails { workers.QueueError } {
-    call_queue_metrics(op, args, body.view_of()) catch { e => fail queue_failure(binding, e) }
+    call_queue_metrics(op, args, body.view_of()) catch { e => fail queue_failure(op, binding, e) }
 }
 
 @budget(max_heap_allocs: 1)

@@ -7,7 +7,7 @@ fn r2_err_response(err: workers.R2Error) -> workers.Response {
         workers.R2Error.PreconditionFailed { reason } => workers.Response.text(412u16, reason),
         workers.R2Error.UploadNotFound { upload_id } => workers.Response.not_found("upload not found: $upload_id"),
         workers.R2Error.BindingNotFound { binding } => workers.Response.internal_error("missing binding: $binding"),
-        workers.R2Error.HostFailure { code } => workers.Response.internal_error("r2 host error: $code"),
+        workers.R2Error.Host { failure, .. } => workers.Response.from_failure(failure),
         workers.R2Error.BadWire { reason } => workers.Response.internal_error("r2 wire error: $reason"),
     }
 }

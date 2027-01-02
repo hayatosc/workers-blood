@@ -1,11 +1,44 @@
 namespace workers.host
 
+/// Why a host call gave no result. It stays a plain code, so a refused call allocates nothing:
+/// `CallError.failure` reads what JavaScript said about a `.Failed` one.
 @derive(Copy, Eq, Show)
 pub enum CallError {
     MissingBinding,
+    /// JavaScript threw.
     Failed,
+    /// An argument was refused before the host was asked.
+    Invalid,
     Timeout,
     BadWire,
+}
+
+fn read_failure(take: |mut [u8]| -> i32 from { take }) -> Option<workers.Failure> {
+    let buf: [u8; 512] = [0u8; 512]
+    let rc = take(mut buf)
+    if rc >= 0 { return (try decode_host_json<workers.Failure>(buf[0..rc.to_u64()])).ok() }
+    if rc >= -3 { return .None }
+    let size = (0 - (rc + 3)).to_u64()
+    let out = Vec.filled<u8>(size, 0u8)
+    if take(mut out.items.slice_mut(0, size)) != size.to_i32() { return .None }
+    (try decode_host_json<workers.Failure>(out.view_of())).ok()
+}
+
+/// The details of the last host call that failed with `.Failed`, or that `workers.d1` mapped to a
+/// `sql.Error`. Reading them clears them, and the next host call does too.
+pub fn last_failure() -> Option<workers.Failure> needs { Host } {
+    read_failure { mut out => Host.take_failure(mut out) }
+}
+
+/// The error as a `workers.Failure`. Call it before the next host call, which clears the details.
+pub fn CallError.failure(error: CallError) -> workers.Failure needs { Host } {
+    match error {
+        .Failed => last_failure() ?? workers.Failure { name: "Error", message: "the host call failed" },
+        .MissingBinding => workers.Failure { name: "MissingBinding", message: "no such binding" },
+        .Invalid => workers.Failure { name: "TypeError", message: "invalid argument" },
+        .Timeout => workers.Failure.timeout(),
+        .BadWire => workers.Failure.bad_wire(),
+    }
 }
 
 @budget(max_heap_allocs: 0)

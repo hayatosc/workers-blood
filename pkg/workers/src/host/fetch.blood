@@ -108,9 +108,9 @@ pub layer FetcherHost: workers.Fetcher needs { Host } {
         let buf: Vec<u8> = Vec.filled<u8>(4096, 0u8)
         let rc = Host.http_fetch(encoded.view_of(), mut buf.items.slice_mut(0, buf.len()))
         let bytes = receive_result(rc, move buf) catch {
-            CallError.Failed => fail .NetworkError { message: "outbound fetch failed" },
+            CallError.Failed => fail .NetworkError { message: CallError.Failed.failure().message },
             CallError.BadWire => fail .BadWire { reason: "invalid fetch response length" },
-            CallError.MissingBinding | CallError.Timeout => fail .HostFailure { code: rc },
+            e => fail .Host { op: "fetch", failure: e.failure() },
         }
         decode_fetch_response_bytes(bytes.view_of())?
     }

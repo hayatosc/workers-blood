@@ -202,7 +202,7 @@ describe('AI Search on workerd with a local binding', () => {
         { TEST_SEARCH: { items: { get: () => ({ download }), upload } } },
       )
       expect(response.status).toBe(500)
-      expect(await response.text()).toContain('Failed')
+      expect(await response.text()).toContain('Invalid')
       expect(upload).not.toHaveBeenCalled()
       expect(cancel).toHaveBeenCalledOnce()
       expect(body.locked).toBe(false)

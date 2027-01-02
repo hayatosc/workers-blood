@@ -36,7 +36,7 @@ pub fn proxy(req: workers.Request) -> workers.Response needs { workers.Fetcher, 
         workers.FetchError.InvalidUrl { url: bad } => workers.Response.bad_request("invalid url: $bad"),
         workers.FetchError.NetworkError { message } => workers.Response.text(502u16, "upstream error: $message"),
         workers.FetchError.BadWire { reason } => workers.Response.text(502u16, "bad upstream wire: $reason"),
-        workers.FetchError.HostFailure { code } => workers.Response.text(502u16, "host failure: $code"),
+        workers.FetchError.Host { op, failure } => workers.Response.text(502u16, "$op: $failure"),
     }
 }
 

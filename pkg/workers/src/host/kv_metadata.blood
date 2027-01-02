@@ -38,16 +38,16 @@ struct KvTag<T> {
 }
 
 fn kv_read_tag<T: std.Json>(bytes: [u8], allow_missing: bool = false) -> KvTag<T> fails { workers.KvError } {
-    let tag = decode_host_json<KvTag<T>>(bytes) catch { _ => fail .HostFailure { code: -4 } }
-    if tag.missing && (!allow_missing || tag.metadata.is_some()) { fail .HostFailure { code: -4 } }
+    let tag = decode_host_json<KvTag<T>>(bytes) catch { _ => fail workers.KvError.bad_wire() }
+    if tag.missing && (!allow_missing || tag.metadata.is_some()) { fail workers.KvError.bad_wire() }
     tag
 }
 
 fn decode_kv_reader<T: std.Json>(data: [u8], discard: (BodyStream) -> () from { discard }) -> Option<KvReaderWithMetadata<T>> fails { workers.KvError } {
     if data.len == 0u64 { return .None }
     let r = std.bytes.Reader.new(data)
-    let .Some(id) = r.u32_le() else { fail .HostFailure { code: -4 } }
-    if id == 0u32 { fail .HostFailure { code: -4 } }
+    let .Some(id) = r.u32_le() else { fail workers.KvError.bad_wire() }
+    if id == 0u32 { fail workers.KvError.bad_wire() }
     let value = BodyStream { id }
     let tag = kv_read_tag<T>(data[r.pos()..]) catch { e => {
         discard(value)
@@ -133,7 +133,7 @@ fn decode_kv_metadata_batch<T: std.Json>(data: [u8], count: u64) -> Vec<KvString
     ensures { out => out.len() == count } {
     let r = std.bytes.Reader.new(data)
     let values = read_kv_values(mut r, count)?
-    let invalid = workers.KvError.HostFailure { code: -4 }
+    let invalid = workers.KvError.bad_wire()
     let tags = decode_host_json<Vec<KvTag<T>>>(data[r.pos()..]) catch { _ => fail invalid }
     if tags.len() != count { fail invalid }
     tags.reverse()

@@ -16,6 +16,7 @@ namespace workers.host
 pub extern service Host {
     fn call(op: [u8], args: [u8], body: [u8], mut out: [u8]) -> i32 = "wb_call"
     fn take_result(mut out: [u8]) -> i32 = "wb_take_result"
+    fn take_failure(mut out: [u8]) -> i32 = "wb_take_failure"
     fn fail_event(reason: [u8]) = "wb_fail_event"
     fn write_response(data: [u8]) = "wb_write_response"
     fn write_rpc_stream(id: u32) = "wb_write_rpc_stream"

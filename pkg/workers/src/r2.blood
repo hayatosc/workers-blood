@@ -12,7 +12,7 @@ pub enum R2Error {
     PreconditionFailed { reason: str }
     UploadNotFound { upload_id: str }
     BindingNotFound { binding: str }
-    HostFailure { code: i32 }
+    Host { op: str, failure: Failure }
     BadWire { reason: str }
 }
 
@@ -261,7 +261,7 @@ fn upload_stream_part(upload: R2Multipart, number: u16, body: workers.host.BodyS
     let .Some(size) = std.NonZeroU32.new(capacity) else { fail .BadWire { reason: "invalid R2 part size" } }
     let chunk = body.read_part(size) catch {
         workers.host.CallError.BadWire => fail .BadWire { reason: "invalid R2 stream part" },
-        _ => fail .HostFailure { code: -1 },
+        e => fail .Host { op: "r2.uploadPart", failure: e.failure() },
     }
     let .Some(part) = chunk else { return .None }
     .Some(workers.host.r2_upload_part_stream(upload.binding, upload.key, upload.upload_id, number, part.body)?)

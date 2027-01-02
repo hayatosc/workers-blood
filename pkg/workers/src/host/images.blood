@@ -205,8 +205,8 @@ struct ImageTextInput {
 
 @budget(max_heap_allocs: 0)
 fn validate_image_text(text: ImageText) fails { CallError } {
-    if text.content.len() == 0 || std.text.char_count(text.content) > 1000u64 || is_js_blank(text.font_url) { fail .Failed }
-    if text.color is .Some(color) && is_js_blank(color) { fail .Failed }
+    if text.content.len() == 0 || std.text.char_count(text.content) > 1000u64 || is_js_blank(text.font_url) { fail .Invalid }
+    if text.color is .Some(color) && is_js_blank(color) { fail .Invalid }
 }
 
 fn image_text_input(text: ImageText) -> ImageTextInput fails { CallError } {
@@ -315,13 +315,13 @@ pub fn FetchCfProperties.set_image(mut cf: FetchCfProperties, transform: ImageTr
 
 @budget(max_heap_allocs: 0)
 fn validate_fetch_image(image: FetchImage) fails { CallError } {
-    if image.step.width is .Some(n) && ImageDimension.check(n).is_none() { fail .Failed }
-    if image.step.height is .Some(n) && ImageDimension.check(n).is_none() { fail .Failed }
-    if image.step.rotate is .Some(n) && ImageRotation.check(n).is_none() { fail .Failed }
-    if image.step.blur is .Some(n) && ImageBlur.check(n).is_none() { fail .Failed }
-    if image.step.sharpen is .Some(n) && ImageSharpen.check(n).is_none() { fail .Failed }
-    if image.step.background is .Some(color) && is_js_blank(color) { fail .Failed }
-    if image.quality is .Some(n) && ImageQuality.check(n).is_none() { fail .Failed }
+    if image.step.width is .Some(n) && ImageDimension.check(n).is_none() { fail .Invalid }
+    if image.step.height is .Some(n) && ImageDimension.check(n).is_none() { fail .Invalid }
+    if image.step.rotate is .Some(n) && ImageRotation.check(n).is_none() { fail .Invalid }
+    if image.step.blur is .Some(n) && ImageBlur.check(n).is_none() { fail .Invalid }
+    if image.step.sharpen is .Some(n) && ImageSharpen.check(n).is_none() { fail .Invalid }
+    if image.step.background is .Some(color) && is_js_blank(color) { fail .Invalid }
+    if image.quality is .Some(n) && ImageQuality.check(n).is_none() { fail .Invalid }
 }
 
 fn image_steps(transforms: [ImageTransform]) -> Vec<ImageStep> {
@@ -706,7 +706,7 @@ struct StreamWatermarkUpload {
 
 fn watermark_upload(library: Stream, input: BodyStream, move options: StreamWatermarkOptions) -> StreamWatermarkUpload fails { CallError }
     ensures { args => args.stream == input.id && args.stream > 0u32 } {
-    if input.id == 0u32 { fail .Failed }
+    if input.id == 0u32 { fail .Invalid }
     let StreamWatermarkOptions { name, opacity, padding, scale, position } = options
     StreamWatermarkUpload {
         binding: library.binding.clone(), stream: input.id, name, position,
@@ -723,7 +723,7 @@ fn validate_watermark(mark: StreamWatermark) fails { CallError } {
 }
 
 fn watermark_args(library: Stream, id: str) -> str fails { CallError } {
-    if is_js_blank(id) { fail .Failed }
+    if is_js_blank(id) { fail .Invalid }
     std.json.encode(StreamWatermarkRef { binding: library.binding.clone(), id: id.clone() })
 }
 
@@ -797,7 +797,7 @@ pub struct StreamVideoRef {
 }
 
 pub fn Stream.video(library: Stream, id: str) -> StreamVideoRef fails { CallError } {
-    if is_js_blank(id) { fail .Failed }
+    if is_js_blank(id) { fail .Invalid }
     StreamVideoRef { binding: library.binding.clone(), id: id.clone() }
 }
 
@@ -860,7 +860,7 @@ fn video_patch(move update: StreamVideoUpdate) -> StreamVideoPatch fails { CallE
         .Keep => .None,
         .Clear => .Some(.None),
         .At(time) => {
-            let _ = std.time.parse_rfc3339(time) catch { _ => fail .Failed }
+            let _ = std.time.parse_rfc3339(time) catch { _ => fail .Invalid }
             .Some(.Some(time))
         },
     }
@@ -894,7 +894,7 @@ struct StreamClipArgs {
 
 fn clip_args(video: StreamVideoRef, start_time_seconds: u32, end_time_seconds: u32) -> StreamClipArgs fails { CallError }
     ensures { args => args.start_time_seconds == start_time_seconds && args.end_time_seconds == end_time_seconds && args.start_time_seconds < args.end_time_seconds } {
-    if start_time_seconds >= end_time_seconds { fail .Failed }
+    if start_time_seconds >= end_time_seconds { fail .Invalid }
     StreamClipArgs { binding: video.binding.clone(), id: video.id.clone(), start_time_seconds, end_time_seconds }
 }
 
@@ -908,7 +908,7 @@ pub fn StreamVideoRef.clip(video: StreamVideoRef, start_time_seconds: u32, end_t
 }
 
 pub fn Stream.videos(library: Stream, move query: StreamVideoQuery = StreamVideoQuery {}) -> Vec<StreamVideo> needs { Host } fails { CallError, StreamError } {
-    if !valid_video_query(query) { fail .Failed }
+    if !valid_video_query(query) { fail .Invalid }
     let limit = query.limit
     let args = VideoListArgs { binding: library.binding.clone(), query }
     let reply = call_json<StreamReply<Vec<StreamVideo>>>("video.list", std.json.encode(args), [])?
@@ -947,8 +947,8 @@ struct StreamCaptionArgs {
 }
 
 fn caption_args(video: StreamVideoRef, move language: Option<str>, stream: Option<u32> = .None) -> str fails { CallError } {
-    if language is .Some(tag) && is_js_blank(tag) { fail .Failed }
-    if stream.is_some() && (language.is_none() || stream == .Some(0u32)) { fail .Failed }
+    if language is .Some(tag) && is_js_blank(tag) { fail .Invalid }
+    if stream.is_some() && (language.is_none() || stream == .Some(0u32)) { fail .Invalid }
     std.json.encode(StreamCaptionArgs { binding: video.binding.clone(), id: video.id.clone(), language, stream })
 }
 

@@ -9,11 +9,9 @@ struct CacheArgs {
     stream: u32 = 0
 }
 
-fn cache_error(err: CallError) -> workers.CacheError {
-    match err {
-        .BadWire => .BadWire,
-        _ => .HostFailure,
-    }
+fn cache_error(op: str, error: CallError) -> workers.CacheError needs { Host } {
+    if error is .BadWire { return .BadWire }
+    .Host { op: op.clone(), failure: error.failure() }
 }
 
 /// A miss is JSON false; all hits, including HTTP 404s, are WKB1 responses.
@@ -43,7 +41,7 @@ fn cache_packet(name: Option<str>, req: workers.Request, head: workers.Response,
 
 fn put_cache_response(name: Option<str>, req: workers.Request, head: workers.Response, source: Option<BodyStream>) needs { Host } fails { workers.CacheError } {
     let (args, body) = cache_packet(name, req, head, source)?
-    call_ack("cache.put", args, body.view_of()) catch { e => fail cache_error(e) }
+    call_ack("cache.put", args, body.view_of()) catch { e => fail cache_error("cache.put", e) }
 }
 
 @budget(max_heap_allocs: 0)
@@ -56,7 +54,7 @@ fn validate_cache_transfer(source: Option<BodyStream>, client: Option<BodyStream
 
 pub fn cache_put_and_forward(name: Option<str>, req: workers.Request, move resp: StreamingResponse) -> StreamingResponse needs { Host } fails { workers.CacheError } {
     let (args, body) = cache_packet(name, req, resp.head, resp.body)?
-    let client = call_optional_stream("cache.defer", args, body.view_of()) catch { e => fail cache_error(e) }
+    let client = call_optional_stream("cache.defer", args, body.view_of()) catch { e => fail cache_error("cache.defer", e) }
     validate_cache_transfer(resp.body, client)?
     resp.body = client
     resp
@@ -68,7 +66,7 @@ pub fn cache_put_stream(name: Option<str>, req: workers.Request, resp: Streaming
 
 pub fn cache_match_stream(name: Option<str>, req: workers.Request, opts: workers.CacheQueryOptions = workers.CacheQueryOptions {}) -> StreamingResponse needs { Host } fails { workers.CacheError } {
     let args = CacheArgs { name: name.clone(), ignore_method: opts.ignore_method }
-    let result = call("cache.stream", std.json.encode(args), workers.encode_request(req)) catch { e => fail cache_error(e) }
+    let result = call("cache.stream", std.json.encode(args), workers.encode_request(req)) catch { e => fail cache_error("cache.stream", e) }
     if std.bytes.eq(result, "false") { fail .NotFound }
     let hit = decode_streaming_response(result) catch { _ => fail .BadWire }
     let _ = hit.head.headers.delete("cache-tag")
@@ -82,13 +80,13 @@ pub layer CacheHost: workers.Cache needs { Host } {
 
     fn match_request(name: Option<str>, req: workers.Request, opts: workers.CacheQueryOptions) -> workers.Response fails { workers.CacheError } {
         let args = CacheArgs { name: name.clone(), ignore_method: opts.ignore_method }
-        let result = call("cache.match", std.json.encode(args), workers.encode_request(req)) catch { e => fail cache_error(e) }
+        let result = call("cache.match", std.json.encode(args), workers.encode_request(req)) catch { e => fail cache_error("cache.match", e) }
         decode_cache_match(result)?
     }
 
     fn delete(name: Option<str>, req: workers.Request, opts: workers.CacheQueryOptions) fails { workers.CacheError } {
         let args = CacheArgs { name: name.clone(), ignore_method: opts.ignore_method }
-        let removed = call_bool("cache.delete", std.json.encode(args), workers.encode_request(req).view_of()) catch { e => fail cache_error(e) }
+        let removed = call_bool("cache.delete", std.json.encode(args), workers.encode_request(req).view_of()) catch { e => fail cache_error("cache.delete", e) }
         if !removed { fail .NotFound }
     }
 }

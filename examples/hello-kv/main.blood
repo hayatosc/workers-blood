@@ -36,7 +36,7 @@ fn kv_error_response(error: workers.KvError) -> workers.Response {
         .ValueTooLarge { .. } => workers.Response.text(413u16, "KV value exceeds 25 MiB"),
         .MalformedUtf8 => workers.Response.bad_request("not a text value"),
         .BindingNotFound { .. } => workers.Response.internal_error("KV binding not found"),
-        .HostFailure { .. } => workers.Response.internal_error("KV operation failed"),
+        .Host { failure, .. } => workers.Response.from_failure(failure),
     }
 }
 

@@ -6,7 +6,7 @@ pub enum FetchError {
     InvalidUrl { url: str }
     NetworkError { message: str }
     BadWire { reason: str }
-    HostFailure { code: i32 }
+    Host { op: str, failure: Failure }
 }
 
 fn checked_http_url(move parsed: std.url.Url, url: str) -> std.url.Url fails { FetchError }

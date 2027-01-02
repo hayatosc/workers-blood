@@ -489,7 +489,7 @@ test "hibernating WebSocket options encode the same ordered tags as the in-memor
         let protocol: Option<str> = if t.bool() { .Some(t.utf8(80)) } else { .None }
         let expected = expected_tags(input)
         match try hibernation_args(protocol, tags.view_of()) {
-            .Err(err) => expected.is_none() && err == .Failed,
+            .Err(err) => expected.is_none() && err == .Invalid,
             .Ok(wire) => {
                 let .Ok(args) = (try std.json.decode<HibernationOptions>(wire)) else { return false }
                 args.protocol == protocol && expected == .Some(args.tags)
@@ -657,7 +657,7 @@ test "WebSocket broadcast filters before copying and rejects oversized tags befo
     assert group_args(.None)? == "{}"
     assert group_args(.Some(""))? == r#"{"tag":""}"#
     assert group_args(.Some(name.clone()))? == "{\"tag\":\"${name}\"}"
-    assert (try group_args(.Some("${name}a"))) == .Err(.Failed)
+    assert (try group_args(.Some("${name}a"))) == .Err(.Invalid)
     let closed = MemWebSocket.new(false, .Some([name.clone()]))?
     closed.disconnect()
     let open = MemWebSocket.new(false, .Some(["news"]))?
@@ -667,10 +667,10 @@ test "WebSocket broadcast filters before copying and rejects oversized tags befo
         let data = Vec.filled<u8>(65_536u64, 255u8)
         assert WebSocketConnections.count_open(.None)? == 1u64
         assert WebSocketConnections.count_open(.Some(name.clone()))? == 0u64
-        assert (try WebSocketConnections.count_open(.Some("${name}a"))) == .Err(.Failed)
+        assert (try WebSocketConnections.count_open(.Some("${name}a"))) == .Err(.Invalid)
         assert send_to_inactive_group(data, .Some(name.clone()))? == WebSocketBroadcast { sent: 0u64, skipped: 1u64, failed: 0u64 }
-        assert (try WebSocketGroup.broadcast_text("no", .Some("${name}a"))) == .Err(.Failed)
-        assert (try WebSocketGroup.broadcast_bytes(data, .Some("${name}a"))) == .Err(.Failed)
+        assert (try WebSocketGroup.broadcast_text("no", .Some("${name}a"))) == .Err(.Invalid)
+        assert (try WebSocketGroup.broadcast_bytes(data, .Some("${name}a"))) == .Err(.Invalid)
     }
     std.sync.Shared.with_mutex(group) { mut members =>
         assert members[0].drain().is_empty()
@@ -698,7 +698,7 @@ test "WebSocket.Memory records independent frame snapshots and never sends after
         WebSocket.send_bytes(data)?
         data[1] = 9u8
         let reason = std.text.repeat("茶", 41u64)
-        assert (try WebSocket.close(code, "${reason}x")).err() == .Some(CallError.Failed)
+        assert (try WebSocket.close(code, "${reason}x")).err() == .Some(CallError.Invalid)
         WebSocket.send_text("")?
         WebSocket.close(code, reason)?
     }
@@ -715,7 +715,7 @@ test "WebSocket.Memory records independent frame snapshots and never sends after
 test "WebSocket.Memory preserves attachment bytes and tags across event scopes" {
     let fits = std.text.repeat("x", 16_371u64)
     let large = "${fits}y"
-    assert (try MemWebSocket.new(large, .Some([]))).err() == .Some(CallError.Failed)
+    assert (try MemWebSocket.new(large, .Some([]))).err() == .Some(CallError.Invalid)
     assert (try MemWebSocket.new(large)).is_ok()
     assert (try MemWebSocket.new(0u64, .Some([std.text.repeat("é", 129u64)]))).is_err()
     let socket = std.sync.Shared.new_mutex<MemWebSocket>(MemWebSocket.new(42u64, .Some(["tea", "茶", "tea"]))?)
@@ -723,7 +723,7 @@ test "WebSocket.Memory preserves attachment bytes and tags across event scopes" 
     provide { WebSocket.Memory(socket) } {
         assert WebSocket.tags()? == ["tea", "茶"]
         WebSocket.set_state(fits)?
-        assert (try WebSocket.set_state(large)).err() == .Some(CallError.Failed)
+        assert (try WebSocket.set_state(large)).err() == .Some(CallError.Invalid)
     }
     provide { WebSocket.Memory(socket) } {
         assert WebSocket.state<str>()? == fits
@@ -948,7 +948,7 @@ impl verify.Sut<SocketState, SocketAction> for SocketSut {
 fn socket_reply_matches(state: SocketState, action: SocketAction, sut: SocketSut) -> bool {
     let expected: Result<Vec<WebSocketOutput>, CallError> = match action {
         .Send(_) if state.closed => .Err(.Failed),
-        .InvalidClose => .Err(.Failed),
+        .InvalidClose => .Err(.Invalid),
         .Drain => .Ok(pending_frames(state)),
         _ => .Ok([]),
     }

@@ -1,0 +1,35 @@
+namespace workers.host
+
+fn failure_from(reply: Option<str>) -> (Option<workers.Failure>, u64) {
+    let takes = 0u64
+    let failure = read_failure { mut out =>
+        takes += 1u64
+        let .Some(text) = reply else { return -1 }
+        if text.len() > out.len { return -3 - text.len().to_i32() }
+        for i in 0..text.len() { out[i] = text.byte(i) }
+        text.len().to_i32()
+    }
+    (move failure, takes)
+}
+
+test "a refused host call reports what JavaScript threw, whatever its length" {
+    for message in ["KV PUT failed: 429 Too Many Requests", "", std.text.repeat("界", 400u64)] {
+        let sent = workers.Failure { name: "Error", message: message.clone(), status: .Some(429u16), retryable: true }
+        let (failure, takes) = failure_from(.Some(std.json.encode(sent)))
+        assert failure == .Some(sent) && takes == (if message.len() > 512u64 { 2u64 } else { 1u64 })
+    }
+    let (short, _) = failure_from(.Some(r#"{"name":"TypeError","message":"no"}"#))
+    assert short == .Some(workers.Failure.new("TypeError", "no"))
+    for reply in [Option<str>.None, .Some("not json"), .Some("{}")] {
+        let (failure, _) = failure_from(reply)
+        assert failure.is_none()
+    }
+}
+
+test "a failure answers without its reason" {
+    for retryable in [false, true] {
+        let res = workers.Response.from_failure(.{ name: "Error", message: "secret", retryable })
+        assert res.status == (if retryable { 503u16 } else { 500u16 })
+        assert !std.text.contains(workers.Response.into_text(move res)?, "secret")
+    }
+}

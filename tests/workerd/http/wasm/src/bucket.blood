@@ -37,6 +37,7 @@ fn route_bucket(req: workers.Request, stream: Option<workers.host.BodyStream> = 
         std.Malformed { .. } => workers.Response.bad_request("invalid URL encoding in query"),
         workers.host.CallError.MissingBinding => workers.Response.internal_error("missing BUCKET binding"),
         workers.host.CallError.Failed => workers.Response.internal_error("R2 operation failed"),
+        workers.host.CallError.Invalid => workers.Response.bad_request("invalid R2 request"),
         workers.host.CallError.Timeout => workers.Response.internal_error("R2 operation timed out"),
         workers.host.CallError.BadWire => workers.Response.internal_error("invalid R2 response"),
         workers.R2Error.InvalidKey { reason } => workers.Response.bad_request(reason),

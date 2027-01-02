@@ -1474,7 +1474,7 @@ describe('Images through Blood on workerd', () => {
     const url = 'https://app/images/text?label=' + 'x'.repeat(1001)
     const response = await worker.fetch(new Request(url, { method: 'POST' }), { IMAGES: { text } })
     expect(response.status).toBe(500)
-    expect(await response.text()).toContain('Failed')
+    expect(await response.text()).toContain('Invalid')
     expect(text).not.toHaveBeenCalled()
   })
 

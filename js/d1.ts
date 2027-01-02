@@ -129,8 +129,9 @@ export async function runD1Call(
   args: Record<string, unknown>,
   body: Uint8Array,
   invocation: Invocation,
+  report?: (error: unknown) => void,
 ): Promise<Uint8Array> {
-  if (op === 'd1.durable') return runDurableSql(invocation.durable?.storage, body)
+  if (op === 'd1.durable') return runDurableSql(invocation.durable?.storage, body, report)
   if (op === 'd1.withSession') {
     const db = binding(invocation.env, args.binding)
     if (!hasMethod(db, 'withSession')) throw new MissingBinding('Missing D1 session binding')
@@ -485,7 +486,11 @@ function directChanges(db: DurableSqlLike): number {
   }
 }
 
-function runDurableSql(storage: DurableStorageLike | undefined, body: Uint8Array): Uint8Array {
+function runDurableSql(
+  storage: DurableStorageLike | undefined,
+  body: Uint8Array,
+  report?: (error: unknown) => void,
+): Uint8Array {
   if (!storage?.sql || !storage.transactionSync)
     throw new MissingBinding('No active SQLite-backed Durable Object')
   const { sql } = storage
@@ -509,11 +514,16 @@ function runDurableSql(storage: DurableStorageLike | undefined, body: Uint8Array
       return w.finish()
     })
   } catch (error) {
+    report?.(error)
     return encodeD1Error(classifyD1Error(error))
   }
 }
 
-export async function runD1(db: D1DatabaseLike, reqBytes: Uint8Array): Promise<Uint8Array> {
+export async function runD1(
+  db: D1DatabaseLike,
+  reqBytes: Uint8Array,
+  report?: (error: unknown) => void,
+): Promise<Uint8Array> {
   let decoded: DecodedD1Request | D1BatchRequest
   try {
     decoded = decodeD1Frame(reqBytes)
@@ -534,7 +544,10 @@ export async function runD1(db: D1DatabaseLike, reqBytes: Uint8Array): Promise<U
       w.writeU32(results.length)
       for (const result of results) {
         const failure = writeFailure(result, true)
-        if (failure !== undefined) return encodeD1Error(failure)
+        if (failure !== undefined) {
+          report?.(result.error)
+          return encodeD1Error(failure)
+        }
         writeExecResult(w, result.meta)
         if (decoded.kind === D1_KIND_BATCH_STATS) writeStats(w, result.meta)
         if (decoded.kind !== D1_KIND_BATCH) writeBatchRows(w, result.results)
@@ -550,7 +563,10 @@ export async function runD1(db: D1DatabaseLike, reqBytes: Uint8Array): Promise<U
     ) {
       const res = await stmt.run()
       const failure = writeFailure(res, decoded.kind === D1_KIND_RUN_STATS)
-      if (failure !== undefined) return encodeD1Error(failure)
+      if (failure !== undefined) {
+        report?.(res.error)
+        return encodeD1Error(failure)
+      }
       if (decoded.kind === D1_KIND_RUN_STATS) {
         const w = new D1Writer()
         w.writeU8(D1_ERR_OK)
@@ -570,6 +586,7 @@ export async function runD1(db: D1DatabaseLike, reqBytes: Uint8Array): Promise<U
     const header = rows.next()
     return encodeD1RowsOk(header.done ? [] : header.value, rows)
   } catch (err) {
+    report?.(err)
     return encodeD1Error(classifyD1Error(err))
   }
 }

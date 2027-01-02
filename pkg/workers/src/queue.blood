@@ -17,7 +17,7 @@ pub enum QueueError {
     InvalidBatchCount { count: u64 }
     InvalidDelay { delay_sec: u64 }
     BindingNotFound { binding: str }
-    HostFailure { code: i32 }
+    Host { op: str, failure: Failure }
 }
 
 pub fn validate_queue_message_len(size: u64) fails { QueueError } ensures { _ => size <= QUEUE_MESSAGE_MAX_BYTES } {

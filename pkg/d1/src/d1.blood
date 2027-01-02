@@ -5,7 +5,7 @@ fn sql_call_error(e: workers.host.CallError) -> sql.Error {
         .MissingBinding => .Connection,
         .Timeout => .Timeout,
         .BadWire => .Decode,
-        .Failed => .Internal,
+        .Failed | .Invalid => .Internal,
     }
 }
 

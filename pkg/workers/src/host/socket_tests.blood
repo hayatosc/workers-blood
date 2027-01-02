@@ -102,7 +102,7 @@ fn run_reader(plan: ReaderPlan, mode: ReaderMode) -> Vec<ReaderOutcome> {
     let ended = false
     for step in plan.steps {
         let outcome = run_reader_step(mut reader, step) { mut pending, capacity =>
-            if ended { return .Err(.Failed) }
+            if ended { return .Err(.Invalid) }
             let start = next
             while next < plan.data.len() {
                 next += 1u64
@@ -253,7 +253,7 @@ impl verify.Sut<ReaderPosition, TimedRead> for ReaderSut {
         let deadline = pulls + step.budget
         let ignore = sut.fault == .IgnoreTimeout
         sut.outcome = run_reader_step(mut sut.reader, step.action) { mut buffer, capacity =>
-            if pulls > data.len() || capacity == 0u64 { return .Err(.Failed) }
+            if pulls > data.len() || capacity == 0u64 { return .Err(.Invalid) }
             if !ignore && pulls == deadline { return .Err(.Timeout) }
             if pulls < data.len() { buffer.push(data[pulls]) }
             pulls += 1u64

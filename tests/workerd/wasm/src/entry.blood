@@ -96,6 +96,7 @@ fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs {
                 workers.host.CallError.MissingBinding => workers.Response.internal_error("missing bucket"),
                 workers.host.CallError.Timeout => workers.Response.text(504, "R2 timed out"),
                 workers.host.CallError.Failed => workers.Response.internal_error("R2 read failed"),
+                workers.host.CallError.Invalid => workers.Response.bad_request("invalid R2 request"),
                 e => workers.Response.internal_error("R2 multipart failed: $e"),
             }
         }

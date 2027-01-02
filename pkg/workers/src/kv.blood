@@ -15,8 +15,13 @@ pub enum KvError {
     InvalidTtl { ttl: u64 }
     ValueTooLarge { size: u64 }
     BindingNotFound { binding: str }
-    HostFailure { code: i32 }
+    Host { op: str, failure: Failure }
     MalformedUtf8
+}
+
+@budget(max_heap_allocs: 0)
+pub fn KvError.bad_wire() -> KvError {
+    .Host { op: "kv", failure: Failure.bad_wire() }
 }
 
 /// Validates Cloudflare KV's 25 MiB maximum value size.
@@ -181,7 +186,7 @@ fn KvPages.advance(mut pages: KvPages, complete: bool, cursor: str) fails { KvEr
         pages.done = true
         return
     }
-    if cursor.is_empty() || !pages.seen.insert_str_view(cursor) { fail .HostFailure { code: -4 } }
+    if cursor.is_empty() || !pages.seen.insert_str_view(cursor) { fail KvError.bad_wire() }
     pages.options.cursor = cursor.clone()
 }
 
@@ -202,7 +207,7 @@ pub fn KvPages.next_with_metadata<T: std.Json>(mut pages: KvPages) -> Option<wor
 pub fn kv_get_json_batch<T: std.Json>(binding: str, keys: Vec<KvKey>, opts: KvGetOptions = KvGetOptions {}) -> Vec<Option<T>> needs { KvBulk } fails { KvError, workers.host.KvTooManyKeys, std.json.Bad }
     ensures { result => result.len() == keys.len() } {
     let values = KvBulk.get_text(binding, keys, opts)?
-    if values.len() != keys.len() { fail .HostFailure { code: -4 } }
+    if values.len() != keys.len() { fail KvError.bad_wire() }
     let out = Vec.with_capacity<Option<T>>(values.len())
     for value in values {
         match value {

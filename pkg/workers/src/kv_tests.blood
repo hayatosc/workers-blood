@@ -693,7 +693,7 @@ test "KvPages resumes from a caller cursor and retains it across invalid continu
     let pages = KvPages.new("KV", .{ cursor: "a+/=", prefix: "x:", limit: .Some(1u64) })
     pages.advance(false, "b")?
     for cursor in ["", "b", "a+/="] {
-        assert (try pages.advance(false, cursor)) == .Err(.HostFailure { code: -4 })
+        assert (try pages.advance(false, cursor)) == .Err(KvError.bad_wire())
         assert !pages.done && pages.options.cursor == "b"
     }
     pages.advance(false, "c")?

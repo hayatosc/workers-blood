@@ -2,13 +2,13 @@
 /// `.Some(name)` selects the namespace returned by `caches.open(name)`.
 namespace workers
 
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 pub enum CacheError {
     NotFound
     InvalidMethod
     PartialContent
     VaryStar
-    HostFailure
+    Host { op: str, failure: Failure }
     BadWire
 }
 

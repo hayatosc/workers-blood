@@ -79,7 +79,7 @@ pub fn BodyStream.html_text(stream: BodyStream, selector: str, limit: u64) -> Op
     ensures { value => match value { .Some(text) => text.len() <= limit, .None => true } } {
     if is_js_blank(selector) {
         stream.discard() ?? ()
-        fail CallError.Failed
+        fail CallError.Invalid
     }
     let args = HtmlTextArgs { id: stream.id, selector: selector.clone(), limit: std.num.min(limit, 9_007_199_254_740_991u64) }
     let reply = call_json<Option<HtmlTextReply>>("html.text", std.json.encode(args), [])?
@@ -96,7 +96,7 @@ struct HtmlAttribute {
 pub fn BodyStream.html_attribute(stream: BodyStream, selector: str, name: str) -> Option<str> needs { Host } fails { CallError } {
     if is_js_blank(selector) || !valid_html_attribute(name) {
         stream.discard() ?? ()
-        fail .Failed
+        fail .Invalid
     }
     let args = HtmlAttribute { id: stream.id, selector: selector.clone(), name: name.clone() }
     call_json<Option<str>>("html.attribute", std.json.encode(args), [])?
@@ -128,7 +128,7 @@ pub fn BodyStream.html_attributes(stream: BodyStream, queries: Vec<HtmlAttribute
     ensures { values => values.len() == queries.len() } {
     if !valid_html_queries(queries.view_of()) {
         stream.discard() ?? ()
-        fail .Failed
+        fail .Invalid
     }
     if queries.is_empty() {
         stream.discard()?
@@ -142,7 +142,7 @@ pub fn BodyStream.rewrite_html(stream: BodyStream, rules: Vec<HtmlRule>) -> Body
     for rule in rules {
         if !valid_html_rule(rule) {
             stream.discard() ?? ()
-            fail .Failed
+            fail .Invalid
         }
     }
     let (args, size) = handle_args(stream.id)

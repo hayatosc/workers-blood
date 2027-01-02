@@ -7,7 +7,7 @@ fn r2_rpc(binding: str, req: Vec<u8>) -> workers.R2WireResponse needs { Host } f
     let bytes = receive_result(rc, move buf) catch {
         CallError.MissingBinding => fail .BindingNotFound { binding: binding.clone() },
         CallError.BadWire => fail .BadWire { reason: "invalid R2 response length" },
-        CallError.Failed | CallError.Timeout => fail .HostFailure { code: rc },
+        e => fail .Host { op: "r2", failure: e.failure() },
     }
     workers.decode_r2_response(bytes.view_of())?
 }

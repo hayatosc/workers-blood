@@ -500,7 +500,8 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
             workers.host.BodyTooLarge { .. } => workers.Response.text(413u16, "input too large"),
             std.Malformed { .. } => workers.Response.bad_request("malformed input"),
             workers.host.CallError.MissingBinding | workers.host.CallError.BadWire |
-            workers.host.CallError.Timeout | workers.host.CallError.Failed => workers.Response.internal_error("body unavailable"),
+            workers.host.CallError.Timeout | workers.host.CallError.Failed |
+            workers.host.CallError.Invalid => workers.Response.internal_error("body unavailable"),
             e => workers.Response.internal_error("KV revision failed: $e"),
         },
         "/kv" => note_index() catch { e => workers.Response.internal_error("KV listing failed: $e") },
@@ -669,7 +670,7 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
                 workers.Response.no_content()
             } catch {
                 workers.host.CallError.MissingBinding => workers.Response.not_found("no database"),
-                workers.host.CallError.Failed | workers.host.CallError.Timeout | workers.host.CallError.BadWire => workers.Response.text(503u16, "database unavailable"),
+                workers.host.CallError.Failed | workers.host.CallError.Invalid | workers.host.CallError.Timeout | workers.host.CallError.BadWire => workers.Response.text(503u16, "database unavailable"),
             }
             response.with_header("Cache-Control", "no-store")
         },

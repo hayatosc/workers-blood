@@ -608,7 +608,7 @@ fn run_h2(
 fn buffer_h2(socket: workers.host.Socket, config: http.H2Config, mode: http.H2Mode) needs { workers.host.Host } fails { workers.host.CallError, http.H2Error } {
     if config.mode != mode { fail http.H2Error { stream: 0u32, code: .Protocol } }
     let window = std.num.max(config.connection_window, 65_536u32)
-    let .Some(size) = workers.host.SocketBufferSize.check(window.saturating_mul(2u32)) else { fail .Failed }
+    let .Some(size) = workers.host.SocketBufferSize.check(window.saturating_mul(2u32)) else { fail .Invalid }
     socket.read_ahead(size)?
 }
 

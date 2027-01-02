@@ -76,7 +76,7 @@ test "AI Search item filters leave absent pagination alone and encode every inde
     let options = search_item_filters(SearchItemQuery { metadata_filter: .Some(move tags) })?
     assert options.metadata_filter == .Some(r#"{"category":"茶"}"#)
     let bad = std.json.decode<std.json.Value>("true")?
-    assert (try search_item_filters(SearchItemQuery { metadata_filter: .Some(move bad) })) is .Err(.Failed)
+    assert (try search_item_filters(SearchItemQuery { metadata_filter: .Some(move bad) })) is .Err(.Invalid)
 }
 
 test "AI Search job descriptions count Unicode scalars across the 255 character limit" (seed: u64) {
@@ -187,10 +187,10 @@ test "AI Search namespace selection accepts one through ten nonempty IDs and exc
     for n in 0u64..13u64 {
         let options = AiSearchOptions { instance_ids: .Some(ids.clone()) }
         if n == 0u64 || n > 10u64 {
-            assert (try search_settings(move options)) is .Err(.Failed)
+            assert (try search_settings(move options)) is .Err(.Invalid)
         } else {
             let settings = search_settings(move options)?
-            assert (try search_args(named, settings)) is .Err(.Failed)
+            assert (try search_args(named, settings)) is .Err(.Invalid)
             assert search_args(namespace_binding, settings)? == r#"{"binding":"SEARCH"}"#
             let wire = std.json.decode<SearchSettings>(std.json.encode(settings))?
             assert wire.instance_ids == .Some(ids.clone())
@@ -198,7 +198,7 @@ test "AI Search namespace selection accepts one through ten nonempty IDs and exc
         ids.push("index-$n")
     }
     let blank = AiSearchOptions { instance_ids: .Some(["docs", "　"]) }
-    assert (try search_settings(move blank)) is .Err(.Failed)
+    assert (try search_settings(move blank)) is .Err(.Invalid)
 }
 
 test "AI Search accepts only requested sources for both matches and partial failures" (seed: u64) {
@@ -264,7 +264,7 @@ test "AI Search leaves defaults to the instance and distinguishes zero and false
     })?
     assert std.json.encode(settings) == r#"{"retrieval":{"context_expansion":0,"match_threshold":0.0,"metadata_only":false,"return_on_failure":false}}"#
     let filters = std.json.decode<std.json.Value>("[]")?
-    assert (try search_settings(AiSearchOptions { filters: .Some(move filters) })) is .Err(.Failed)
+    assert (try search_settings(AiSearchOptions { filters: .Some(move filters) })) is .Err(.Invalid)
 }
 
 test "AI Search preserves valid retrieval settings and text in the host request" (seed: u64) {
@@ -479,8 +479,8 @@ test "AI conversions omit unused groups and use the same gateway policy as model
     assert full.contains(r#""image":{"descriptionLanguage":"fr"}"#)
     assert std.json.encode(options).contains(r#""pdf_metadata":false"#)
     let blank = AiGatewayOptions { id: "  " }
-    assert (try validate_conversion_options(AiConversionOptions { gateway: .Some(blank.clone()) })) is .Err(.Failed)
-    assert (try ai_args(ai, "test/model", AiRunOptions { gateway: .Some(blank) })) is .Err(.Failed)
+    assert (try validate_conversion_options(AiConversionOptions { gateway: .Some(blank.clone()) })) is .Err(.Invalid)
+    assert (try ai_args(ai, "test/model", AiRunOptions { gateway: .Some(blank) })) is .Err(.Invalid)
 }
 
 test "Ai.run omits unset gateway options and preserves explicit false and zero" {

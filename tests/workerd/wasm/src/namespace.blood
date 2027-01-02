@@ -43,7 +43,7 @@ fn namespace_response(req: workers.Request) -> workers.Response needs { workers.
         workers.KvError.ValueTooLarge { .. } => workers.Response.text(413u16, if req.path == "/namespace" { "KV batch exceeds 25 MiB" } else { "KV value exceeds 25 MiB" }),
         workers.KvError.MalformedUtf8 => workers.Response.bad_request("not a text value"),
         workers.KvError.BindingNotFound { .. } => workers.Response.internal_error("KV binding not found"),
-        workers.KvError.HostFailure { .. } => workers.Response.internal_error("KV operation failed"),
+        workers.KvError.Host { op, failure } => workers.Response.internal_error("$op: ${std.json.encode(failure)}"),
     }
 }
 
