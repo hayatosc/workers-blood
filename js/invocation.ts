@@ -1,4 +1,10 @@
-import { decodeWireText, encodeResponse, readerChunks, type startResponse } from './abi.ts'
+import {
+  decodeWireText,
+  encodeResponse,
+  readerChunks,
+  type startResponse,
+  WireWriter,
+} from './abi.ts'
 import type { WebSocketConnection } from './websocket.ts'
 import type { Sockets } from './sockets.ts'
 import type { QueueDelivery } from './queue.ts'
@@ -127,6 +133,11 @@ interface Source {
   ended?: boolean
 }
 
+function takeChunk(source: Source, bytes: Uint8Array, capacity: number) {
+  source.pending = bytes.byteLength > capacity ? bytes.subarray(capacity) : undefined
+  return source.pending ? bytes.subarray(0, capacity) : bytes
+}
+
 export function readerStream(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   teeBranch = false,
@@ -246,6 +257,7 @@ export class Streams {
     source: Source,
     capacity: number,
     timeout?: number,
+    fill = false,
   ): Promise<Uint8Array> {
     if (source.ended) return new Uint8Array()
     if (source.reading) throw new Error('Stream read in progress')
@@ -254,30 +266,37 @@ export class Streams {
     let timer: ReturnType<typeof setTimeout> | undefined
     let expired: DOMException | undefined
     try {
-      let bytes = source.pending
-      if (!bytes) {
-        if (timeout) {
-          timer = setTimeout(() => {
-            expired = new DOMException('Stream read timed out', 'TimeoutError')
-            void reader.cancel(expired).catch(() => undefined)
-          }, timeout)
-        }
-        for await (const chunk of readerChunks(reader)) {
-          if (chunk.byteLength) {
-            bytes = chunk
-            break
-          }
-        }
+      if (source.pending && (!fill || source.pending.byteLength >= capacity))
+        return takeChunk(source, source.pending, capacity)
+      let part: WireWriter | undefined
+      let remaining = capacity
+      if (source.pending) {
+        part = new WireWriter(Math.min(capacity, 65536))
+        part.appendBytes(source.pending)
+        remaining -= source.pending.byteLength
+        source.pending = undefined
+      }
+      if (timeout) {
+        timer = setTimeout(() => {
+          expired = new DOMException('Stream read timed out', 'TimeoutError')
+          void reader.cancel(expired).catch(() => undefined)
+        }, timeout)
+      }
+      for await (const chunk of readerChunks(reader)) {
         if (expired) throw expired
+        if (!chunk.byteLength) continue
+        const bytes = takeChunk(source, chunk, remaining)
+        if (!fill || (!part && bytes.byteLength === capacity)) return bytes
+        part ??= new WireWriter(Math.min(capacity, 65536))
+        part.appendBytes(bytes)
+        remaining -= bytes.byteLength
+        if (!remaining) return part.finish()
       }
-      if (!bytes) {
-        reader.releaseLock()
-        source.reader = undefined
-        source.ended = true
-        return new Uint8Array()
-      }
-      source.pending = bytes.byteLength > capacity ? bytes.subarray(capacity) : undefined
-      return source.pending ? bytes.subarray(0, capacity) : bytes
+      if (expired) throw expired
+      reader.releaseLock()
+      source.reader = undefined
+      source.ended = true
+      return part?.finish() ?? new Uint8Array()
     } catch (error) {
       this.sources.delete(id)
       reader.releaseLock()
@@ -327,6 +346,20 @@ export class Streams {
         return new Uint8Array()
       case 'stream.read':
         return this.read(id, source, Infinity, timeoutMs(timeout, 'stream read'))
+      case 'stream.part': {
+        if (
+          typeof option !== 'number' ||
+          !Number.isInteger(option) ||
+          option < 1 ||
+          option > 0xffff_ffff
+        )
+          throw new TypeError('Invalid part size')
+        const bytes = await this.read(id, source, option, timeoutMs(timeout, 'stream read'), true)
+        if (!this.sources.has(id)) throw new Error('Unknown stream')
+        if (!bytes.byteLength) return json(null)
+        const body = this.add(new Blob([bodyBytes(bytes)]).stream())
+        return json({ body, size: bytes.byteLength })
+      }
       case 'stream.readInto':
         if (typeof option !== 'number' || !Number.isSafeInteger(option) || option <= 0)
           throw new TypeError('Invalid read capacity')

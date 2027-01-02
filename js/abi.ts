@@ -81,7 +81,7 @@ export class WireWriter {
     this.appendBytes(bytes)
   }
 
-  protected appendBytes(bytes: Uint8Array): void {
+  appendBytes(bytes: Uint8Array): void {
     this.ensure(bytes.byteLength)
     this.buf.set(bytes, this.pos)
     this.pos += bytes.byteLength

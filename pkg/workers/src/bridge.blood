@@ -489,6 +489,10 @@ function timeoutMs(value, operation) {
     throw new TypeError(`Invalid ${operation} timeout`);
   return value;
 }
+function takeChunk(source, bytes, capacity) {
+  source.pending = bytes.byteLength > capacity ? bytes.subarray(capacity) : undefined;
+  return source.pending ? bytes.subarray(0, capacity) : bytes;
+}
 function readerStream(reader, teeBranch = false, prefix) {
   let cancelled = false;
   let pending = prefix;
@@ -605,7 +609,7 @@ class Streams {
       return new ReadableStream({ start: (c) => c.close() });
     return source.reader ? readerStream(source.reader, false, source.pending) : source.stream;
   }
-  async read(id, source, capacity, timeout) {
+  async read(id, source, capacity, timeout, fill = false) {
     if (source.ended)
       return new Uint8Array;
     if (source.reading)
@@ -615,33 +619,44 @@ class Streams {
     let timer;
     let expired;
     try {
-      let bytes = source.pending;
-      if (!bytes) {
-        if (timeout) {
-          timer = setTimeout(() => {
-            expired = new DOMException("Stream read timed out", "TimeoutError");
-            reader.cancel(expired).catch(() => {
-              return;
-            });
-          }, timeout);
-        }
-        for await (const chunk of readerChunks(reader)) {
-          if (chunk.byteLength) {
-            bytes = chunk;
-            break;
-          }
-        }
+      if (source.pending && (!fill || source.pending.byteLength >= capacity))
+        return takeChunk(source, source.pending, capacity);
+      let part;
+      let remaining = capacity;
+      if (source.pending) {
+        part = new WireWriter(Math.min(capacity, 65536));
+        part.appendBytes(source.pending);
+        remaining -= source.pending.byteLength;
+        source.pending = undefined;
+      }
+      if (timeout) {
+        timer = setTimeout(() => {
+          expired = new DOMException("Stream read timed out", "TimeoutError");
+          reader.cancel(expired).catch(() => {
+            return;
+          });
+        }, timeout);
+      }
+      for await (const chunk of readerChunks(reader)) {
         if (expired)
           throw expired;
+        if (!chunk.byteLength)
+          continue;
+        const bytes = takeChunk(source, chunk, remaining);
+        if (!fill || !part && bytes.byteLength === capacity)
+          return bytes;
+        part ??= new WireWriter(Math.min(capacity, 65536));
+        part.appendBytes(bytes);
+        remaining -= bytes.byteLength;
+        if (!remaining)
+          return part.finish();
       }
-      if (!bytes) {
-        reader.releaseLock();
-        source.reader = undefined;
-        source.ended = true;
-        return new Uint8Array;
-      }
-      source.pending = bytes.byteLength > capacity ? bytes.subarray(capacity) : undefined;
-      return source.pending ? bytes.subarray(0, capacity) : bytes;
+      if (expired)
+        throw expired;
+      reader.releaseLock();
+      source.reader = undefined;
+      source.ended = true;
+      return part?.finish() ?? new Uint8Array;
     } catch (error) {
       this.sources.delete(id);
       reader.releaseLock();
@@ -691,6 +706,17 @@ class Streams {
         return new Uint8Array;
       case "stream.read":
         return this.read(id, source, Infinity, timeoutMs(timeout, "stream read"));
+      case "stream.part": {
+        if (typeof option !== "number" || !Number.isInteger(option) || option < 1 || option > 4294967295)
+          throw new TypeError("Invalid part size");
+        const bytes = await this.read(id, source, option, timeoutMs(timeout, "stream read"), true);
+        if (!this.sources.has(id))
+          throw new Error("Unknown stream");
+        if (!bytes.byteLength)
+          return json(null);
+        const body = this.add(new Blob([bodyBytes(bytes)]).stream());
+        return json({ body, size: bytes.byteLength });
+      }
       case "stream.readInto":
         if (typeof option !== "number" || !Number.isSafeInteger(option) || option <= 0)
           throw new TypeError("Invalid read capacity");
@@ -6294,7 +6320,7 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
           throw new Error("Missing WebSocket connection");
         return invocation.websocket.run(op, args, body);
       case "stream":
-        return invocation.streams.run(op, args.id, op === "stream.readInto" ? capacity : args.format, args.timeout_ms);
+        return invocation.streams.run(op, args.id, op === "stream.readInto" ? capacity : op === "stream.part" ? args.size : args.format, args.timeout_ms);
       case "pages": {
         if (!invocation.request || !isPagesContext(ctx))
           throw new MissingBinding("Missing Pages context");

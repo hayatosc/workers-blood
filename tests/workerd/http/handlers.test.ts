@@ -2693,6 +2693,28 @@ describe('Worker host calls on workerd', () => {
     })
   })
 
+  it('splits a stream at exact byte offsets into sized R2 uploads without Wasm reads', async () => {
+    const bytes = new TextEncoder().encode('tea🍵雪')
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const byte of bytes) controller.enqueue(Uint8Array.of(byte))
+        controller.close()
+      },
+    })
+    const request = new Request('https://app/upload?split', { method: 'POST', body })
+    const { response, sizes } = await measuredReads(() => worker.fetch(request, env))
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual([4, 4, 2])
+    expect(sizes).toEqual([])
+    expect(body.locked).toBe(false)
+    await Promise.all(
+      [0, 1, 2].map(async (index) => {
+        const obj = await env.BUCKET.get(`chunk-${index}`)
+        expect(await obj?.arrayBuffer()).toEqual(bytes.slice(index * 4, index * 4 + 4).buffer)
+      }),
+    )
+  })
+
   it('stores a generated R2 object with a known UTF-8 byte length without Wasm reads', async () => {
     const request = new Request('https://app/upload?store&length=13', {
       method: 'POST',

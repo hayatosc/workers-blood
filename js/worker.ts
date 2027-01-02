@@ -411,7 +411,7 @@ function createImports(
         return invocation.streams.run(
           op,
           args.id,
-          op === 'stream.readInto' ? capacity : args.format,
+          op === 'stream.readInto' ? capacity : op === 'stream.part' ? args.size : args.format,
           args.timeout_ms,
         )
       case 'pages': {

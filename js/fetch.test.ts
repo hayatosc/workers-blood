@@ -876,6 +876,74 @@ describe('outbound WebSocket clients', () => {
   })
 })
 
+describe('stream parts', () => {
+  it.each([0, -1, 0.1, null, '4', 0x1_0000_0000])(
+    'rejects part size %s without consuming the stream',
+    async (size) => {
+      const streams = new Streams()
+      const { id } = streams.add(new Blob(['bytes']).stream())
+      await expect(streams.run('stream.part', id, size)).rejects.toThrow('Invalid part size')
+      expect(await new Response(streams.take(id)).text()).toBe('bytes')
+    },
+  )
+
+  it('does not publish an incomplete part after disposal', async () => {
+    const streams = new Streams()
+    const waiting = Promise.withResolvers<void>()
+    const input = new ReadableStream<Uint8Array>(
+      {
+        start(c) {
+          c.enqueue(Uint8Array.of(1, 2))
+        },
+        pull() {
+          waiting.resolve()
+        },
+      },
+      { highWaterMark: 0 },
+    )
+    const { id } = streams.add(input)
+    const reading = streams.run('stream.part', id, 3)
+    await waiting.promise
+    expect(() => streams.take(id)).toThrow('Stream read in progress')
+    streams.dispose()
+    await expect(reading).rejects.toThrow('Unknown stream')
+    expect(input.locked).toBe(false)
+    expect(() => streams.take(2)).toThrow('Unknown stream')
+  })
+
+  it('fills a part across empty chunks without waiting for the following byte', async () => {
+    const streams = new Streams()
+    const cancel = vi.fn<() => void>()
+    const source = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(Uint8Array.of(0, 1))
+        c.enqueue(empty)
+        c.enqueue(Uint8Array.of(2, 3))
+      },
+      cancel,
+    })
+    const { id } = streams.add(source)
+    expect(await streams.run('stream.readInto', id, 1)).toEqual(Uint8Array.of(0))
+    expect(await streams.run('stream.part', id, 3)).toEqual(json({ body: { id: 2 }, size: 3 }))
+    await streams.run('stream.cancel', id)
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(source.locked).toBe(false)
+    const bytes = new Uint8Array(await new Response(streams.take(2)).arrayBuffer())
+    expect(bytes).toEqual(Uint8Array.of(1, 2, 3))
+  })
+
+  it('keeps partial reads, a short final part and EOF separate', async () => {
+    const streams = new Streams()
+    const { id } = streams.add(new Blob(['onetwox']).stream())
+    expect(await streams.run('stream.part', id, 3)).toEqual(json({ body: { id: 2 }, size: 3 }))
+    expect(await streams.run('stream.readInto', id, 3)).toEqual(new TextEncoder().encode('two'))
+    expect(await streams.run('stream.part', id, 3)).toEqual(json({ body: { id: 3 }, size: 1 }))
+    expect(await streams.run('stream.part', id, 3)).toEqual(json(null))
+    expect(await new Response(streams.take(3)).text()).toBe('x')
+    expect(await new Response(streams.take(2)).text()).toBe('one')
+  })
+})
+
 describe('stream read timeouts', () => {
   beforeEach(() => {
     vi.useFakeTimers()
@@ -884,7 +952,7 @@ describe('stream read timeouts', () => {
     vi.useRealTimers()
   })
 
-  it.each(['stream.read', 'stream.readInto'])(
+  it.each(['stream.read', 'stream.readInto', 'stream.part'])(
     'expires %s even when the source ignores cancellation',
     async (op) => {
       const streams = new Streams()
@@ -1562,7 +1630,14 @@ describe('invocation resources', () => {
   )
 
   it('checks full and bounded reads, cancel, transfer and used against a two-chunk model', async () => {
-    const actions = ['stream.read', 'stream.readInto', 'stream.cancel', 'stream.used', 'take']
+    const actions = [
+      'stream.read',
+      'stream.readInto',
+      'stream.part',
+      'stream.cancel',
+      'stream.used',
+      'take',
+    ]
     const bytes = Uint8Array.of(1, 2, 3, 4)
     const cases = Array.from({ length: actions.length ** 4 }, async (_, trace) => {
       const streams = new Streams()
@@ -1588,6 +1663,11 @@ describe('invocation resources', () => {
       const expected = steps.map((action) => {
         if (released) return 'Unknown stream'
         if (action === 'stream.used') return json(position > 0)
+        if (action === 'stream.part') {
+          const start = position
+          position = Math.min(bytes.length, position + 3)
+          return bytes.slice(start, position)
+        }
         if (action === 'stream.read' || action === 'stream.readInto') {
           const start = position
           const count = action === 'stream.readInto' ? 1 : 2 - (position % 2)
@@ -1600,15 +1680,23 @@ describe('invocation resources', () => {
         return empty
       })
       const actual: unknown[] = []
+      let nextPart = 2
+      const read = async (action: string) => {
+        if (action === 'take')
+          return new Uint8Array(await new Response(streams.take(id)).arrayBuffer())
+        if (action !== 'stream.part') return streams.run(action, id, 1)
+        const reply = await streams.run(action, id, 3)
+        if (new TextDecoder().decode(reply) === 'null') return empty
+        const part = nextPart++
+        const result = new Uint8Array(await new Response(streams.take(part)).arrayBuffer())
+        expect(reply).toEqual(json({ body: { id: part }, size: result.length }))
+        return result
+      }
       const act = async (step: number): Promise<void> => {
         if (step === steps.length) return
         const action = steps[step]
         try {
-          actual.push(
-            action === 'take'
-              ? new Uint8Array(await new Response(streams.take(id)).arrayBuffer())
-              : await streams.run(action, id, 1),
-          )
+          actual.push(await read(action))
         } catch (error) {
           if (!(error instanceof Error)) throw error
           actual.push(error.message)

@@ -1882,6 +1882,48 @@ test "generated body lengths detect omitted zeros and truncated byte counts" {
     }
 }
 
+test "stream parts preserve independent size and timeout fields" (seed: u64) {
+    verify.property(seed: seed ^ 812u64, trials: 128) { mut t =>
+        let id = t.uint_span(1, 4_294_967_294).to_u32()
+        let source = BodyStream { id }
+        let raw = t.uint_span(1, 4_294_967_295).to_u32()
+        let .Some(size) = std.NonZeroU32.new(raw) else { return false }
+        let deadline = if t.bool() { 0u32 } else { t.uint_span(1, 2_147_483_647).to_u32() }
+        let .Some(timeout) = FetchTimeout.check(deadline) else { return false }
+        let args = stream_read_args(source, timeout, .Some(size))
+        let .Ok(decoded) = (try std.json.decode<StreamReadArgs>(args)) else { return false }
+        if decoded.id != id || decoded.size != .Some(raw) { return false }
+        if deadline == 0u32 && decoded.timeout_ms.is_some() { return false }
+        if deadline != 0u32 && decoded.timeout_ms != .Some(deadline) { return false }
+        let body = BodyStream { id: t.uint_span(id.to_u64() + 1u64, 4_294_967_295).to_u32() }
+        let count = t.uint_span(1, raw.to_u64()).to_u32()
+        let part = StreamPart { body, size: count }
+        let bytes = encode_host_json(part)
+        let .Ok(reply) = (try decode_host_json<Option<StreamPart>>(bytes.view_of())) else { return false }
+        (try checked_stream_part(source, size, reply)) == .Ok(.Some(part))
+    }
+}
+
+test "stream parts accept only fresh handles and sizes within the requested bound" {
+    let numbers = [0u32, 1u32, 2u32, 5242880u32, std.u32.MAX - 1u32, std.u32.MAX]
+    for id in numbers {
+        let source = BodyStream { id }
+        assert (try checked_stream_part(source, 1u32, .None)).is_ok() == (id != 0u32)
+        for next in numbers {
+            for bound in numbers {
+                let .Some(capacity) = std.NonZeroU32.new(bound) else { continue }
+                for size in numbers {
+                    let part = StreamPart { body: .{ id: next }, size }
+                    let valid = id > 0u32 && id < next && size >= 1u32 && size <= bound
+                    let result = try checked_stream_part(source, capacity, .Some(part))
+                    if valid { assert result == .Ok(.Some(part)) }
+                    else { assert result == .Err(.BadWire) }
+                }
+            }
+        }
+    }
+}
+
 test "a stream tee requires two distinct fresh handles in allocation order" {
     for input in 0u32..8u32 {
         for first in 0u32..8u32 {

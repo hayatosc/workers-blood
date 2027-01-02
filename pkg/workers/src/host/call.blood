@@ -229,12 +229,41 @@ pub fn write_body_stream(body: BodyStream) needs { Host } fails { CallError } {
 @derive(std.Json, Copy)
 struct StreamReadArgs {
     id: u32
-    timeout_ms: FetchTimeout
+    @std.Json(omit_empty)
+    timeout_ms: Option<u32>
+    @std.Json(omit_empty)
+    size: Option<u32>
 }
 
-fn stream_read_args(stream: BodyStream, timeout_ms: FetchTimeout) -> str {
-    if timeout_ms == 0u32 { return std.json.encode(stream) }
-    std.json.encode(StreamReadArgs { id: stream.id, timeout_ms })
+fn stream_read_args(stream: BodyStream, timeout_ms: FetchTimeout, size: Option<u32> = .None) -> str {
+    if timeout_ms == 0u32 && size.is_none() { return std.json.encode(stream) }
+    let timeout: Option<u32> = if timeout_ms == 0u32 { .None } else { .Some(timeout_ms) }
+    std.json.encode(StreamReadArgs { id: stream.id, timeout_ms: timeout, size })
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct StreamPart {
+    pub body: BodyStream
+    pub size: u32
+}
+
+@budget(max_heap_allocs: 0)
+fn checked_stream_part(source: BodyStream, capacity: std.NonZeroU32, reply: Option<StreamPart>) -> Option<StreamPart> fails { CallError }
+    ensures { result => match result {
+        .Some(part) => part.body.id > source.id && part.size > 0u32 && part.size <= capacity,
+        .None => true,
+    } } {
+    if source.id == 0u32 { fail .BadWire }
+    if reply is .Some(part) {
+        if part.body.id <= source.id || part.size == 0u32 || part.size > capacity { fail .BadWire }
+    }
+    reply
+}
+
+pub fn BodyStream.read_part(stream: BodyStream, size: std.NonZeroU32, timeout_ms: FetchTimeout = 0u32) -> Option<StreamPart> needs { Host } fails { CallError } {
+    let args = stream_read_args(stream, timeout_ms, .Some(size))
+    let reply = call_json<Option<StreamPart>>("stream.part", args, [])?
+    checked_stream_part(stream, size, reply)?
 }
 
 pub fn BodyStream.read(stream: BodyStream, timeout_ms: FetchTimeout = 0u32) -> Vec<u8> needs { Host } fails { CallError } {

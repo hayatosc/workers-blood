@@ -762,6 +762,18 @@ fn stream(req: workers.Request) -> workers.host.StreamingResponse needs { worker
     if mode == .Some("defer") { return shared_asset(req)? }
     let source = workers.host.request_body()?
     if req.path == "/upload" {
+        if req.query_param("split").is_some() {
+            let .Some(input) = source else { return buffered(workers.Response.bad_request("missing upload")) }
+            let bucket = workers.host.R2Bucket.open("BUCKET")?
+            let sizes: Vec<u32> = []
+            while input.read_part(4u32, 1000u32)? is .Some(part) {
+                let key = workers.R2Key.parse("chunk-${sizes.len()}") catch { _ => fail .Failed }
+                let object = bucket.put_stream(key, part.body)?
+                if object.size != part.size.to_u64() { fail .Failed }
+                sizes.push(part.size)
+            }
+            return buffered(workers.Response.json(workers.status_ok(), sizes))
+        }
         let upload = Upload {
             source, fail_after_prefix: req.query_param("fail") == .Some("1"), empty: req.query_param("empty").is_some(),
         }
