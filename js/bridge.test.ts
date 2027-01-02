@@ -445,6 +445,20 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
     await expect(greet({ name: 'B' }, {}, ctx)).resolves.toBe('Hello, B!')
   })
 
+  it('returns complete UTF-8 context props across the inline reply boundary', async () => {
+    const { loaded, wasmMod } = await loadBridge('http')
+    const greet = loaded.createRpcHandler(wasmMod)
+    const overhead = JSON.stringify({ prefix: '' }).length
+    await Promise.all(
+      [4095, 4096, 4097, 4099, 16384].map(async (size) => {
+        const prefix = 'a'.repeat(size - overhead - 3) + '茶'
+        const props = { prefix }
+        expect(new TextEncoder().encode(JSON.stringify(props))).toHaveLength(size)
+        await expect(greet({ name: 'Bob' }, {}, { props })).resolves.toBe(`${prefix}, Bob!`)
+      }),
+    )
+  })
+
   it('returns live RPC bodies from Blood alongside ordinary JSON replies', async () => {
     const { loaded, wasmMod } = await loadBridge('http')
     const greet = loaded.createRpcHandler(wasmMod)
@@ -714,6 +728,32 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
       expect(await (await worker.fetch(new Request(url), warn(24))).json()).toEqual([false, true])
       expect(await (await worker.fetch(new Request(url), warn(0))).json()).toEqual([false, false])
       expect(memories).toHaveLength(1)
+    } finally {
+      instantiate.mockRestore()
+    }
+  })
+
+  it('writes a suspended KV result into the current Wasm memory after growth', async () => {
+    const { loaded, wasmMod } = await loadBridge()
+    const worker = loaded.createWorker(wasmMod)
+    const instantiate = vi.spyOn(WebAssembly, 'instantiate')
+    const data = Uint8Array.of(0, 255, 18, 39)
+    const get = vi.fn<() => Promise<ReadableStream<Uint8Array>>>(async () => {
+      const instance = instantiate.mock.results[0]
+      if (instance.type !== 'return') throw new Error('Missing Wasm instance')
+      const { memory } = (await instance.value).exports
+      if (!(memory instanceof WebAssembly.Memory)) throw new Error('Missing Wasm memory')
+      memory.grow(1)
+      return new Blob([data]).stream()
+    })
+    try {
+      const unused = vi.fn<() => void>()
+      const response = await worker.fetch(new Request('https://app/kv/key'), {
+        KV: { get, put: unused, delete: unused, list: unused },
+      })
+      expect(get).toHaveBeenCalledExactlyOnceWith('key', { type: 'stream' })
+      expect(response.status).toBe(200)
+      expect(new Uint8Array(await response.arrayBuffer())).toEqual(data)
     } finally {
       instantiate.mockRestore()
     }

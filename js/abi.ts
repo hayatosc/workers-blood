@@ -10,7 +10,7 @@ export const ABI_KIND_RESPONSE = 2
 export const ABI_KIND_RESPONSE_TEXT = 3
 export const ABI_KIND_RESPONSE_MANUAL = 4
 
-const encoder = new TextEncoder()
+export const encoder = new TextEncoder()
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 
 export function utf8ByteLength(

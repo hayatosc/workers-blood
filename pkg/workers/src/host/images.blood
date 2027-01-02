@@ -32,19 +32,130 @@ struct ImageReply<T> {
     error: Option<ImagesError>
 }
 
-fn image_result<T>(move reply: ImageReply<T>) -> T fails { CallError, ImagesError } {
+fn optional_image_result<T>(move reply: ImageReply<T>) -> Option<T> fails { CallError, ImagesError } {
     if reply.error is .Some(err) {
         if err.code == 0u32 || reply.result.is_some() { fail .BadWire }
         fail err
     }
-    let .Some(value) = reply.result else { fail .BadWire }
-    value
+    reply.result
+}
+
+fn image_result<T>(move reply: ImageReply<T>) -> T fails { CallError, ImagesError } {
+    optional_image_result(move reply)? ?? fail .BadWire
 }
 
 pub fn Images.info(images: Images, source: BodyStream) -> ImageInfo needs { Host } fails { CallError, ImagesError } {
     let args = ImageInput { binding: images.binding.clone(), stream: source.id }
     let reply = call_json<ImageReply<ImageInfo>>("images.info", std.json.encode(args), [])?
     image_result(move reply)?
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct HostedImage {
+    pub id: str
+    @std.Json(omit_empty)
+    pub filename: Option<str> = .None
+    @std.Json(omit_empty)
+    pub uploaded: Option<str> = .None
+    @std.Json(rename: "requireSignedURLs")
+    pub require_signed_urls: bool
+    @std.Json(rename: "meta", omit_empty)
+    pub metadata: Option<Map<str, std.json.Value>> = .None
+    pub variants: Vec<str>
+    @std.Json(omit_empty)
+    pub draft: Option<bool> = .None
+    @std.Json(omit_empty)
+    pub creator: Option<str> = .None
+}
+
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub enum ImageSortOrder { Asc, Desc }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct ImageListOptions {
+    @std.Json(omit_empty)
+    pub limit: Option<u32> = .None
+    @std.Json(omit_empty)
+    pub cursor: Option<str> = .None
+    @std.Json(omit_empty)
+    pub sort_order: Option<ImageSortOrder> = .None
+    @std.Json(omit_empty)
+    pub creator: Option<str> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct HostedImageList {
+    pub images: Vec<HostedImage>
+    @std.Json(omit_empty)
+    pub cursor: Option<str> = .None
+    pub list_complete: bool
+}
+
+@budget(max_heap_allocs: 0)
+fn valid_hosted_id(id: str) -> bool {
+    !is_js_blank(id) && std.text.char_count(id) <= 1024u64
+}
+
+@budget(max_heap_allocs: 1)
+fn image_options<T: std.Json>(binding: str, options: T) -> str {
+    let writer = binding_writer(binding, 11u64 + host_json_size(options))
+    writer.field("options", options)
+    writer.end_object()
+    writer.finish()
+}
+
+fn checked_image_page(move page: HostedImageList, options: ImageListOptions) -> HostedImageList fails { CallError }
+    ensures { result => result.list_complete || result.cursor.is_some() } {
+    if options.limit is .Some(n) && page.images.len() > n.to_u64() { fail .BadWire }
+    if !page.list_complete {
+        let .Some(next) = page.cursor else { fail .BadWire }
+        if is_js_blank(next) || page.cursor == options.cursor { fail .BadWire }
+    }
+    for item in page.images { if !valid_hosted_id(item.id) { fail .BadWire } }
+    page
+}
+
+pub fn Images.list(images: Images, options: ImageListOptions = ImageListOptions {}) -> HostedImageList needs { Host } fails { CallError, ImagesError } {
+    if options.limit == .Some(0u32) { fail .Invalid }
+    if options.cursor is .Some(cursor) && is_js_blank(cursor) { fail .Invalid }
+    let reply = call_json<ImageReply<HostedImageList>>("images.list", image_options(images.binding, options), [])?
+    checked_image_page(image_result(move reply)?, options)?
+}
+
+pub struct HostedImageRef {
+    priv binding: str
+    priv id: str
+}
+
+pub fn Images.hosted(images: Images, id: str) -> HostedImageRef fails { CallError } {
+    if !valid_hosted_id(id) { fail .Invalid }
+    HostedImageRef { binding: images.binding.clone(), id: id.clone() }
+}
+
+@budget(max_heap_allocs: 1)
+fn hosted_image_args(image: HostedImageRef) -> str {
+    let writer = binding_writer(image.binding, 6u64 + std.json.str_encoded_len(image.id))
+    writer.field_str("id", image.id)
+    writer.end_object()
+    writer.finish()
+}
+
+pub fn HostedImageRef.details(image: HostedImageRef) -> Option<HostedImage> needs { Host } fails { CallError, ImagesError } {
+    let reply = call_json<ImageReply<HostedImage>>("images.details", hosted_image_args(image), [])?
+    let found = optional_image_result(move reply)?
+    if found is .Some(item) && item.id != image.id { fail .BadWire }
+    found
+}
+
+pub fn HostedImageRef.bytes(image: HostedImageRef) -> Option<BodyStream> needs { Host } fails { CallError, ImagesError } {
+    let reply = call_handle_json<ImageReply<BodyStream>>("images.bytes", hosted_image_args(image))?
+    let found = optional_image_result(move reply)?
+    if found is .Some(stream) && stream.id == 0u32 { fail .BadWire }
+    found
 }
 
 pub type ImageDimension = u32 where self > 0u32
@@ -273,8 +384,11 @@ pub enum FetchImageMetadata {
     @std.Json(rename: "none") Strip,
 }
 
+pub type ImageDpr = f64 where self > 0.0 && self <= 2.0
+
 @derive(Copy)
 pub struct FetchImageOutput {
+    pub dpr: Option<ImageDpr> = .None
     pub format: Option<FetchImageFormat> = .None
     pub quality: Option<ImageQuality> = .None
     pub anim: Option<bool> = .None
@@ -282,9 +396,20 @@ pub struct FetchImageOutput {
 }
 
 @derive(std.Json)
+struct FetchImageDraw {
+    url: str
+    @std.Json(flatten)
+    step: ImageStep<str>
+    @std.Json(flatten)
+    options: ImageDrawOptions
+}
+
+@derive(std.Json)
 struct FetchImage {
     @std.Json(flatten)
     step: ImageStep<str>
+    @std.Json(omit_empty)
+    dpr: Option<f64>
     @std.Json(omit_empty)
     format: Option<FetchImageFormat>
     @std.Json(omit_empty)
@@ -293,10 +418,12 @@ struct FetchImage {
     anim: Option<bool>
     @std.Json(omit_empty)
     metadata: Option<FetchImageMetadata>
+    @std.Json(omit_empty)
+    draw: Vec<FetchImageDraw> = []
 }
 
 @budget(max_heap_allocs: 1)
-pub fn FetchCfProperties.set_image(mut cf: FetchCfProperties, transform: ImageTransform, output: FetchImageOutput = FetchImageOutput {}) {
+fn fetch_image_step(transform: ImageTransform) -> ImageStep<str> {
     let background: Option<str> = match transform.background {
         .Some(c) => {
             let alpha = c.alpha.to_f64() / 255.0
@@ -304,24 +431,73 @@ pub fn FetchCfProperties.set_image(mut cf: FetchCfProperties, transform: ImageTr
         },
         .None => .None,
     }
-    cf.image = .Some(FetchImage {
-        step: transform_fields(transform, move background),
+    transform_fields(transform, move background)
+}
+
+@budget(max_heap_allocs: 1)
+fn fetch_image(transform: ImageTransform, output: FetchImageOutput) -> FetchImage {
+    FetchImage {
+        step: fetch_image_step(transform),
+        dpr: match output.dpr { .Some(n) => .Some(n), .None => .None },
         format: output.format,
         quality: match output.quality { .Some(n) => .Some(n), .None => .None },
         anim: output.anim,
         metadata: output.metadata,
-    })
+    }
+}
+
+@budget(max_heap_allocs: 1)
+pub fn FetchCfProperties.set_image(mut cf: FetchCfProperties, transform: ImageTransform, output: FetchImageOutput = FetchImageOutput {}) {
+    let image = fetch_image(transform, output)
+    if std.mem.take(mut cf.image) is .Some(previous) { image.draw = move previous.draw }
+    cf.image = .Some(move image)
+}
+
+pub fn FetchCfProperties.add_image_overlay(mut cf: FetchCfProperties, move layer: ImageOverlay<str>) fails { CallError } {
+    if layer.transforms.len() > 1u64 { fail .Invalid }
+    workers.validate_fetch_url(layer.source) catch { _ => fail .Invalid }
+    let transform = if layer.transforms.is_empty() { ImageTransform {} } else { layer.transforms[0] }
+    let options = image_draw_options(layer)
+    let overlay = FetchImageDraw { url: layer.source, step: fetch_image_step(transform), options }
+    let image = std.mem.take(mut cf.image) ?? fetch_image(ImageTransform {}, FetchImageOutput {})
+    image.draw.push(move overlay)
+    cf.image = .Some(move image)
 }
 
 @budget(max_heap_allocs: 0)
-fn validate_fetch_image(image: FetchImage) fails { CallError } {
-    if image.step.width is .Some(n) && ImageDimension.check(n).is_none() { fail .Invalid }
-    if image.step.height is .Some(n) && ImageDimension.check(n).is_none() { fail .Invalid }
-    if image.step.rotate is .Some(n) && ImageRotation.check(n).is_none() { fail .Invalid }
-    if image.step.blur is .Some(n) && ImageBlur.check(n).is_none() { fail .Invalid }
-    if image.step.sharpen is .Some(n) && ImageSharpen.check(n).is_none() { fail .Invalid }
-    if image.step.background is .Some(color) && is_js_blank(color) { fail .Invalid }
+fn validate_image_step(step: ImageStep<str>) fails { CallError } {
+    if step.width is .Some(n) && ImageDimension.check(n).is_none() { fail .Invalid }
+    if step.height is .Some(n) && ImageDimension.check(n).is_none() { fail .Invalid }
+    if step.rotate is .Some(n) && ImageRotation.check(n).is_none() { fail .Invalid }
+    if step.blur is .Some(n) && ImageBlur.check(n).is_none() { fail .Invalid }
+    if step.sharpen is .Some(n) && ImageSharpen.check(n).is_none() { fail .Invalid }
+    if step.background is .Some(color) && is_js_blank(color) { fail .Invalid }
+}
+
+@budget(max_heap_allocs: 0)
+fn validate_fetch_image_fields(image: FetchImage) fails { CallError } {
+    validate_image_step(image.step)?
+    for layer in image.draw {
+        validate_image_step(layer.step)?
+        let options = layer.options
+        if options.left.is_some() && options.right.is_some() { fail .Invalid }
+        if options.top.is_some() && options.bottom.is_some() { fail .Invalid }
+        if options.opacity is .Some(n) && ImageOpacity.check(n).is_none() { fail .Invalid }
+        if options.repeat is .Some(repeat) {
+            match repeat {
+                .Bool { value } if value => (),
+                .Str { value } if value == "x" || value == "y" => (),
+                _ => fail .Invalid,
+            }
+        }
+    }
+    if image.dpr is .Some(n) && ImageDpr.check(n).is_none() { fail .Invalid }
     if image.quality is .Some(n) && ImageQuality.check(n).is_none() { fail .Invalid }
+}
+
+fn validate_fetch_image(image: FetchImage) fails { CallError } {
+    validate_fetch_image_fields(image)?
+    for layer in image.draw { workers.validate_fetch_url(layer.url) catch { _ => fail .Invalid } }
 }
 
 fn image_steps(transforms: [ImageTransform]) -> Vec<ImageStep> {
@@ -547,9 +723,9 @@ fn media_args(media: Media, source: BodyStream, output: MediaOutput, transform: 
     }
 }
 
-fn media_result(source: BodyStream, move bytes: Vec<u8>) -> StreamingResponse fails { CallError, MediaError } {
+fn media_result(source: BodyStream, bytes: [u8]) -> StreamingResponse fails { CallError, MediaError } {
     if source.id == 0u32 { fail .BadWire }
-    if !bytes.is_empty() && bytes[0] == '{' { fail decode_host_json<MediaError>(bytes.view_of())? }
+    if !bytes.is_empty() && bytes[0] == '{' { fail decode_host_json<MediaError>(bytes)? }
     let response = decode_streaming_response(bytes)?
     if response.body is .Some(body) && body.id <= source.id { fail .BadWire }
     response
@@ -557,7 +733,9 @@ fn media_result(source: BodyStream, move bytes: Vec<u8>) -> StreamingResponse fa
 
 pub fn Media.transform(media: Media, source: BodyStream, output: MediaOutput, transform: MediaTransform = MediaTransform {}) -> StreamingResponse needs { Host } fails { CallError, MediaError } {
     let args = media_args(media, source, output, transform)
-    media_result(source, call("media.transform", std.json.encode(args), [])?)?
+    call_decoded<StreamingResponse>("media.transform", std.json.encode(args), []) { bytes =>
+        media_result(source, bytes)?
+    }?
 }
 
 @derive(std.Json)

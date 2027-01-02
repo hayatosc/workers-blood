@@ -1472,6 +1472,36 @@ describe('Media Transformations through Blood with an injected binding', () => {
 })
 
 describe('Images through Blood on workerd', () => {
+  it('reads hosted images by ID and cursor and streams the original bytes', async () => {
+    const upload = (id: string, creator: string) =>
+      env.IMAGES.hosted.upload(gif.buffer, {
+        id,
+        creator,
+        filename: 'label.gif',
+        metadata: { published: false, size: gif.length, tags: ['tea'] },
+      })
+    await upload('art/a', 'studio')
+    await upload('art/b', 'studio')
+    await upload('art/c', 'archive')
+    const first: unknown = await (await call('/images/hosted')).json()
+    expect(first).toMatchObject({ listComplete: false, images: [{ id: 'art/a' }] })
+    if (!isRecord(first) || typeof first.cursor !== 'string') throw new Error('Missing cursor')
+    const second = await call('/images/hosted?cursor=' + encodeURIComponent(first.cursor))
+    expect(await second.json()).toMatchObject({ listComplete: true, images: [{ id: 'art/b' }] })
+    const details = await call('/images/hosted?id=art%2Fa')
+    expect(await details.json()).toMatchObject({
+      id: 'art/a',
+      filename: 'label.gif',
+      creator: 'studio',
+      requireSignedURLs: false,
+      meta: { published: false, size: gif.length, tags: ['tea'] },
+    })
+    const original = await call('/images/hosted?id=art%2Fa&original')
+    expect(new Uint8Array(await original.arrayBuffer())).toEqual(gif)
+    expect((await call('/images/hosted?id=missing')).status).toBe(404)
+    expect((await call('/images/hosted?id=missing&original')).status).toBe(404)
+  })
+
   it.each(['standalone image', 'watermark'])('renders a text label as a %s', async (kind) => {
     const overlay = kind === 'watermark'
     const bytes = Uint8Array.of(1, 2, 3)
@@ -2980,7 +3010,7 @@ describe('Worker host calls on workerd', () => {
     expect(fetch).toHaveBeenCalledTimes(2)
   })
 
-  it('sends fetch image settings without requiring an Images binding', async () => {
+  it('sends a resized image and its overlay without requiring an Images binding', async () => {
     const fetch = vi.fn<(input: Request) => Response>(() => new Response('resized'))
     const req = new Request('https://app/service?resize')
     const result = await worker.fetch(req, { SERVICE: { fetch } })
@@ -2992,10 +3022,22 @@ describe('Worker host calls on workerd', () => {
         height: 180,
         fit: 'pad',
         background: 'rgba(20,40,60,0.4980392156862745)',
+        dpr: 1.5,
         format: 'webp',
         quality: 85,
         anim: false,
         metadata: 'none',
+        draw: [
+          {
+            url: 'https://assets.example/logo.png',
+            width: 48,
+            right: 0,
+            bottom: 8,
+            opacity: 0.75,
+            repeat: 'x',
+            composite: 'over',
+          },
+        ],
       },
     })
   })
@@ -3026,6 +3068,27 @@ describe('Worker host calls on workerd', () => {
     expect(response.status).toBe(200)
     expect(await response.text()).toBe(cache)
     expect(fetch).toHaveBeenCalledOnce()
+  })
+
+  it('preserves binary service responses larger than the Wasm receive buffer', async () => {
+    const bytes = Uint8Array.from({ length: 131071 }, (_, i) => (i * 37) & 255)
+    const fetch = vi.fn<() => Response>(
+      () =>
+        new Response(bytes, {
+          status: 201,
+          statusText: 'Copied',
+          headers: { 'content-type': 'application/octet-stream', 'x-origin': 'store' },
+        }),
+    )
+    const response = await worker.fetch(new Request('https://app/service'), { SERVICE: { fetch } })
+    expect(fetch).toHaveBeenCalledOnce()
+    expect(response.status).toBe(201)
+    expect(response.statusText).toBe('Copied')
+    expect(response.headers.get('x-origin')).toBe('store')
+    expect(response.headers.get('content-type')).toBe('application/octet-stream')
+    const received = new Uint8Array(await response.arrayBuffer())
+    expect(received.length).toBe(bytes.length)
+    expect(received.every((byte, i) => byte === bytes[i])).toBe(true)
   })
 
   it.each([

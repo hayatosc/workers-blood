@@ -178,6 +178,19 @@ declare module 'cloudflare:workers' {
     NAMES: QueueTest
     BUCKET: R2Test
     ARCHIVE: R2Test
+    IMAGES: {
+      hosted: {
+        upload(
+          input: ArrayBuffer,
+          options: {
+            id: string
+            filename: string
+            creator: string
+            metadata: Record<string, unknown>
+          },
+        ): Promise<{ id: string }>
+      }
+    }
     STREAM: {
       upload(
         body: ReadableStream<Uint8Array>,

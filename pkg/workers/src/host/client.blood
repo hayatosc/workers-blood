@@ -278,8 +278,15 @@ fn fetch_args(client: FetchClient, stream: Option<BodyStream>, move cf: Option<F
 }
 
 pub fn FetchClient.fetch(client: FetchClient, req: workers.Request, move cf: Option<FetchCfProperties> = .None) -> workers.Response needs { Host } fails { CallError } {
-    let bytes = call("fetch.send", fetch_args(client, .None, move cf)?, workers.encode_request(req))?
-    workers.decode_response(bytes) catch { _ => fail .BadWire }
+    let args = fetch_args(client, .None, move cf)?
+    let buf: [u8; 4096] = [0u8; 4096]
+    let rc = Host.call("fetch.send", args, workers.encode_request(req), mut buf)
+    receive_response(rc, buf, { mut out => Host.take_result(mut out) }) catch {
+        CallError.Failed => fail .Failed,
+        CallError.Timeout => fail .Timeout,
+        CallError.MissingBinding => fail .MissingBinding,
+        _ => fail .BadWire,
+    }
 }
 
 pub layer BoundFetcher(client: FetchClient): workers.Fetcher needs { Host } {
@@ -321,17 +328,15 @@ pub fn StreamingResponse.finish(resp: StreamingResponse, move token: ResponseTok
     }
 }
 
-fn decode_streaming_response(bytes: Vec<u8>) -> StreamingResponse fails { CallError } {
-    let head = workers.decode_response(bytes) catch { _ => fail .BadWire }
-    let id = decode_host_json<u32>(head.body.view_of())?
-    head.body = []
+fn decode_streaming_response(bytes: [u8]) -> StreamingResponse fails { CallError } {
+    let (head, offset) = workers.decode_response_parts(bytes) catch { _ => fail .BadWire }
+    let id = decode_host_json<u32>(bytes[offset..])?
     let body: Option<BodyStream> = if id == 0 { .None } else { .Some(BodyStream { id }) }
     StreamingResponse { head, body }
 }
 
 fn stream_request(args: str, head: workers.Request, body: [u8]) -> StreamingResponse needs { Host } fails { CallError } {
-    let bytes = call("fetch.stream", args, workers.encode_request_slice(head, body))?
-    decode_streaming_response(bytes)?
+    call_decoded<StreamingResponse>("fetch.stream", args, workers.encode_request_slice(head, body), decode_streaming_response)?
 }
 
 pub fn FetchClient.stream(client: FetchClient, req: workers.Request, body: Option<BodyStream> = .None, move cf: Option<FetchCfProperties> = .None) -> StreamingResponse needs { Host } fails { CallError } {

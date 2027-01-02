@@ -192,6 +192,8 @@ test "abi response round-trips under property testing" (seed: u64) {
         let manual = t.bool()
         if manual { resp.encode_body = .Manual }
         let encoded = encode_response(resp)
+        let prefix = encode_response_prefix(resp)
+        if prefix.len() + body.len() != encoded.len() || !std.bytes.starts_with(encoded, prefix) { return false }
         let kind = if manual { ABI_KIND_RESPONSE_MANUAL } else if text.is_empty() { ABI_KIND_RESPONSE } else { ABI_KIND_RESPONSE_TEXT }
         if encoded[4] != kind { return false }
         let cut = t.pick(encoded.len())

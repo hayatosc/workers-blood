@@ -544,7 +544,7 @@ pub struct HonoResponseHead {
     pub headers: workers.Headers
 }
 
-fn hono_response_head(bytes: Vec<u8>) -> HonoResponseHead fails { CallError } {
+fn hono_response_head(bytes: [u8]) -> HonoResponseHead fails { CallError } {
     let response = decode_streaming_response(bytes)?
     if response.body.is_some() { fail .BadWire }
     let workers.Response { status, status_text, headers, .. } = move response.head
@@ -553,7 +553,7 @@ fn hono_response_head(bytes: Vec<u8>) -> HonoResponseHead fails { CallError } {
 
 pub fn hono_next(move token: ResponseToken) -> HonoResponseHead needs { Host } fails { CallError } {
     let ResponseToken { _sealed: _ } = token
-    hono_response_head(call("hono.next", "{}", [])?)?
+    call_decoded<HonoResponseHead>("hono.next", "{}", [], hono_response_head)?
 }
 
 pub fn incoming_properties<T: std.Json>() -> T needs { Host } fails { CallError } {

@@ -3,6 +3,7 @@ import {
   binding,
   bindingMethod,
   cancelUnused,
+  takeHostJson,
   hasMethod,
   isBindingTarget,
   isBodyStream,
@@ -171,20 +172,41 @@ async function transformImage(
   return { content_type: contentType, body: ctx.streams.add(stream) }
 }
 
+async function hostedImage(op: string, args: Record<string, unknown>, ctx: Invocation) {
+  const images = binding(ctx.env, args.binding)
+  if (!isRecord(images)) throw new TypeError('Invalid Images binding')
+  const { hosted } = images
+  if (op === 'images.list') {
+    if (!isRecord(args.options)) throw new TypeError('Invalid image list options')
+    return bindingMethod(hosted, 'list')(args.options)
+  }
+  if (typeof args.id !== 'string') throw new TypeError('Invalid image ID')
+  return withMediaHandle(bindingMethod(hosted, 'image')(args.id), async (image) => {
+    if (op === 'images.details') return bindingMethod(image, 'details')()
+    const data = await bindingMethod(image, 'bytes')()
+    if (data === null) return null
+    if (!isBodyStream(data)) throw new TypeError('Invalid hosted image bytes')
+    return ctx.streams.add(data)
+  })
+}
+
 export async function runImagesCall(
   op: string,
   args: Record<string, unknown>,
   ctx: Invocation,
 ): Promise<Uint8Array> {
-  if (
-    op !== 'images.info' &&
-    op !== 'images.transform' &&
-    op !== 'images.compose' &&
-    op !== 'images.text'
-  )
-    throw new TypeError(`Unknown Images operation: ${op}`)
   const sources: ReadableStream<Uint8Array>[] = []
   try {
+    if (op === 'images.list' || op === 'images.details' || op === 'images.bytes') {
+      return json({ result: takeHostJson(await hostedImage(op, args, ctx)), error: null })
+    }
+    if (
+      op !== 'images.info' &&
+      op !== 'images.transform' &&
+      op !== 'images.compose' &&
+      op !== 'images.text'
+    )
+      throw new TypeError(`Unknown Images operation: ${op}`)
     const source = imageSource(args, op === 'images.text', ctx, sources)
     const commands =
       op === 'images.compose' ? composition(args.transforms, ctx, sources) : undefined
@@ -247,12 +269,12 @@ async function videoAction(
   return json({ result: method === 'delete' ? true : result, error: null })
 }
 
-async function withVideoHandle<T>(
+async function withMediaHandle<T>(
   handle: unknown,
   run: (target: Record<string, unknown>) => Promise<T>,
 ) {
   const target: unknown = await handle
-  if (!isBindingTarget(target)) throw new TypeError('Invalid Stream handle')
+  if (!isBindingTarget(target)) throw new TypeError('Invalid media handle')
   try {
     return await run(target)
   } finally {
@@ -267,7 +289,7 @@ function captionLanguage(value: unknown, required: boolean) {
 }
 
 function videoDownloads(op: string, video: Record<string, unknown>, kind: unknown) {
-  return withVideoHandle(video.downloads, (downloads) => {
+  return withMediaHandle(video.downloads, (downloads) => {
     if (op === 'video.download.generate') return videoAction(downloads, 'generate', kind)
     if (op === 'video.download.delete') return videoAction(downloads, 'delete', kind)
     return videoAction(downloads, 'get')
@@ -281,7 +303,7 @@ function videoCaptions(
   stream: number | undefined,
   ctx: Invocation,
 ) {
-  return withVideoHandle(video.captions, async (captions) => {
+  return withMediaHandle(video.captions, async (captions) => {
     if (stream !== undefined) {
       if (!hasMethod(captions, 'upload')) throw new TypeError('Invalid Stream captions')
       const input = ctx.streams.take(stream)
@@ -310,7 +332,7 @@ function videoWatermarks(
   args: Record<string, unknown>,
   ctx: Invocation,
 ) {
-  return withVideoHandle(handle, async (watermarks) => {
+  return withMediaHandle(handle, async (watermarks) => {
     if (op === 'video.watermarks') return videoAction(watermarks, 'list')
     if (op === 'video.watermark.generate') {
       const { binding: _, stream, ...options } = args
@@ -338,7 +360,7 @@ export async function runVideoCall(op: string, args: Record<string, unknown>, ct
       return await videoWatermarks(op, library.watermarks, args, ctx)
     if (op === 'video.list') {
       const query = videoOptions(args.query, 'query')
-      return await withVideoHandle(library.videos, (videos) => videoAction(videos, 'list', query))
+      return await withMediaHandle(library.videos, (videos) => videoAction(videos, 'list', query))
     }
     if (typeof args.id !== 'string') throw new TypeError('Invalid Stream video request')
     if (op === 'video.clip') {
@@ -350,10 +372,10 @@ export async function runVideoCall(op: string, args: Record<string, unknown>, ct
     const open = bindingMethod(library, 'video')
     if (op === 'video.update') {
       const patch = videoOptions(args.patch, 'update')
-      return await withVideoHandle(open(args.id), (video) => videoAction(video, 'update', patch))
+      return await withMediaHandle(open(args.id), (video) => videoAction(video, 'update', patch))
     }
     if (op === 'video.delete')
-      return await withVideoHandle(open(args.id), (video) => videoAction(video, 'delete'))
+      return await withMediaHandle(open(args.id), (video) => videoAction(video, 'delete'))
     if (
       op === 'video.downloads' ||
       op === 'video.download.generate' ||
@@ -362,7 +384,7 @@ export async function runVideoCall(op: string, args: Record<string, unknown>, ct
       const { kind } = args
       if (op !== 'video.downloads' && typeof kind !== 'string')
         throw new TypeError('Invalid Stream download type')
-      return await withVideoHandle(open(args.id), (video) => videoDownloads(op, video, kind))
+      return await withMediaHandle(open(args.id), (video) => videoDownloads(op, video, kind))
     }
     const track = [
       'video.caption',
@@ -378,7 +400,7 @@ export async function runVideoCall(op: string, args: Record<string, unknown>, ct
       if (!positiveU32(args.stream)) throw new TypeError('Invalid caption stream')
       stream = args.stream
     }
-    return await withVideoHandle(open(args.id), (video) =>
+    return await withMediaHandle(open(args.id), (video) =>
       op === 'video.details'
         ? videoAction(video, 'details')
         : videoCaptions(op, video, language, stream, ctx),

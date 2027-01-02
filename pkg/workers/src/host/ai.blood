@@ -885,8 +885,7 @@ pub fn Ai.run<I: std.Json, O: std.Json>(ai: Ai, model: str, input: I, options: A
 }
 
 pub fn Ai.run_raw<I: std.Json>(ai: Ai, model: str, input: I, options: AiRunOptions = AiRunOptions {}) -> StreamingResponse needs { Host } fails { CallError } {
-    let bytes = call("ai.raw", ai_args(ai, model, options)?, encode_host_json(input))?
-    decode_streaming_response(bytes)?
+    call_decoded<StreamingResponse>("ai.raw", ai_args(ai, model, options)?, encode_host_json(input), decode_streaming_response)?
 }
 
 pub fn Ai.run_stream<I: std.Json>(ai: Ai, model: str, input: I, options: AiRunOptions = AiRunOptions {}) -> BodyStream needs { Host } fails { CallError } {

@@ -29,9 +29,10 @@ test "CacheHost encodes the namespace, method option and put boundary for JS" {
 
 test "CacheHost distinguishes a cached 404 from a miss and a malformed response" {
     let reply = workers.Response.not_found("cached").with_header("Cache-Tag", "articles")
-    let hit = decode_cache_match(workers.encode_response(reply))?
+    let wire = workers.encode_response(reply)
+    let hit = receive_cache_match(wire.len().to_i32(), wire.view_of()) { mut _ => -1i32 }?
     assert hit.status == 404u16
     assert !hit.headers.has("cache-tag")
-    assert (try decode_cache_match(std.bytes.of_str("false"))).err() == .Some(.NotFound)
-    assert (try decode_cache_match([])).err() == .Some(.BadWire)
+    assert (try receive_cache_match(5i32, "false-unused", { mut _ => -1i32 })).err() == .Some(.NotFound)
+    assert (try receive_cache_match(0i32, [], { mut _ => -1i32 })).err() == .Some(.BadWire)
 }

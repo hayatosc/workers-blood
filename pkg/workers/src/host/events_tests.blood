@@ -2250,6 +2250,74 @@ test "stream handle fields match standard JSON across decimal widths and optiona
     }
 }
 
+fn env_from_bytes(data: [u8]) -> Option<str> {
+    if data.len <= 256u64 { return env_result(data.len.to_i32(), data) { mut _ => -1i32 } }
+    env_result(-3i32 - data.len.to_i32(), data[0..256]) { mut out =>
+        if data.len != out.len() { return -1i32 }
+        for i in 0u64..data.len { out[i] = data[i] }
+        data.len.to_i32()
+    }
+}
+
+test "environment reads validate UTF-8 on both sides of the inline capacity" {
+    for length in [0u64, 1u64, 253u64, 254u64, 255u64, 256u64, 257u64, 4096u64] {
+        let value = std.text.repeat("a", length)
+        let unicode = "${value}茶"
+        assert env_from_bytes(value) == .Some(value)
+        assert env_from_bytes(unicode) == .Some(unicode)
+        let invalid = Vec.filled<u8>(length + 1u64, 0x61u8)
+        invalid[length] = 0xffu8
+        assert env_from_bytes(invalid.view_of()).is_none()
+    }
+    let before = std.perf.heap_allocs()
+    let absent = env_result(-1i32, []) { mut _ => 0i32 }
+    assert std.perf.heap_allocs() == before
+    assert absent.is_none()
+    assert env_result(-260i32, [], { mut _ => 256i32 }).is_none()
+}
+
+@budget(max_heap_allocs: 0)
+fn inline_number(rc: i32, bytes: [u8]) -> u64 fails { CallError } {
+    receive_decoded<u64>(rc, bytes, decode_host_json<u64>) { mut _ => -1 }?
+}
+
+test "inline JSON reads only the reported bytes and keeps scalar replies on the stack" {
+    assert inline_number(2i32, "42stale")? == 42u64
+    assert inline_number(20i32, "18446744073709551615")? == std.u64.MAX
+    for rc in [-1i32, -2i32, -3i32, -4i32, 0i32, 3i32] {
+        let reply = try inline_number(rc, "42")
+        assert reply == .Err(expected_empty_reply(rc) ?? CallError.BadWire)
+    }
+}
+
+test "JSON replies consume the retained buffer once only when the value overflows" (seed: u64) {
+    verify.property(.{ name: "json_reply", seed, trials: 64 }) { mut t =>
+        let value = t.uint_span(0u64, std.u64.MAX)
+        let capacity = t.pick(21u64)
+        let buf: [u8; 20] = [0u8; 20]
+        let size = std.text.write_decimal(mut buf, 0u64, value)
+        let retained = size > capacity
+        let rc = if retained { -3i32 - size.to_i32() } else { size.to_i32() }
+        let calls = 0u64
+        let decoded = try receive_decoded<u64>(rc, buf[0..capacity], decode_host_json<u64>) { mut out =>
+            calls += 1u64
+            if out.len() != size { return -1i32 }
+            std.text.write_decimal(mut out, 0u64, value).to_i32()
+        }
+        decoded == .Ok(value) && calls == (if retained { 1u64 } else { 0u64 })
+    }
+}
+
+test "a retained JSON reply must fill exactly the advertised capacity" {
+    for count in [-3i32, 0i32, 2i32, 4i32] {
+        let reply = try receive_decoded<u64>(-6i32, "12", decode_host_json<u64>) { mut out =>
+            let _ = std.text.write_decimal(mut out, 0u64, 123u64)
+            count
+        }
+        assert reply == .Err(.BadWire)
+    }
+}
+
 fn round_trip_handle<T: std.Json>(value: T) -> T fails { CallError } {
     receive_handle<T> { mut out =>
         let size = 0u64
@@ -2407,15 +2475,59 @@ test "scheduled events preserve millisecond precision and reject truncated JSON"
     }
 }
 
+fn host_reply_buffer(wire: [u8], capacity: u64) -> (i32, Vec<u8>) {
+    let buf = Vec.filled<u8>(capacity, 255u8)
+    if wire.len() > capacity { return (-3i32 - wire.len().to_i32(), buf) }
+    let size = std.slice.copy_bytes(mut buf.items.slice_mut(0, capacity), wire)
+    (size.to_i32(), buf)
+}
+
+test "buffered fetch responses keep status, headers and body across the retention threshold" (seed: u64) {
+    verify.property(seed: seed ^ 2181u64, trials: 64) { mut t =>
+        let body = t.bytes(512)
+        let reply = workers.Response.bytes(201u16, "application/octet-stream", body.clone())
+        reply.status_text = t.ascii(64)
+        reply.headers.set("X-Source", "origin")
+        if t.bool() { reply.encode_body = .Manual }
+        let wire = workers.encode_response(reply)
+        let capacity = match t.pick(4) {
+            0 => wire.len(),
+            1 => wire.len() - 1u64,
+            _ => t.uint_span(0u64, wire.len() + 32u64),
+        }
+        let (rc, buf) = host_reply_buffer(wire.view_of(), capacity)
+        let count = 0u64
+        let reply_result: Option<workers.Response> = try receive_response(rc, buf.view_of()) { mut out =>
+            count += 1u64
+            std.slice.copy_bytes(mut out, wire.view_of()).to_i32()
+        }
+        let .Some(decoded) = move reply_result else { return false }
+        decoded.body == body && decoded.status == reply.status && decoded.status_text == reply.status_text
+            && decoded.headers.entries() == reply.headers.entries() && decoded.encode_body == reply.encode_body
+            && count == (if wire.len() > capacity { 1u64 } else { 0u64 })
+    }
+}
+
 test "streaming response separates handle and HTTP payload for every status" (seed: u64) {
     verify.property(seed: seed ^ 512u64, trials: 300) { mut t =>
         let .Some(status) = workers.StatusCode.check(t.uint_span(100, 599).to_u16()) else { return false }
         let id = if t.pick(2) == 0 { 0u32 } else { t.uint_span(1, 4294967295).to_u32() }
         let response = workers.Response.text(status, "$id")
+        response.status_text = t.ascii(24)
+        if t.bool() { response.encode_body = .Manual }
         let bytes = workers.encode_response(response)
-        let .Ok(decoded) = (try decode_streaming_response(bytes)) else { return false }
+        let capacity = t.uint_span(0u64, bytes.len() + 12u64)
+        let (rc, inline) = host_reply_buffer(bytes.view_of(), capacity)
+        let calls = 0u64
+        let reply = try receive_decoded<StreamingResponse>(rc, inline.view_of(), decode_streaming_response) { mut out =>
+            calls += 1u64
+            std.slice.copy_bytes(mut out, bytes.view_of()).to_i32()
+        }
+        let .Ok(decoded) = move reply else { return false }
         let valid = match decoded.body { .Some(stream) => stream.id == id && id > 0, .None => id == 0 }
         valid && decoded.head.status == status && decoded.head.body.is_empty()
+            && decoded.head.status_text == response.status_text && decoded.head.encode_body == response.encode_body
+            && decoded.head.headers.entries() == response.headers.entries() && calls == (if bytes.len() > capacity { 1u64 } else { 0u64 })
     }
     for invalid in ["", "-1", "1e9", "4294967296", "null"] {
         let bytes = workers.encode_response(workers.Response.ok_text(invalid))

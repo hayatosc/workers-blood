@@ -347,6 +347,50 @@ describe('Media binding', () => {
   })
 })
 
+describe('hosted images', () => {
+  const args = { binding: 'IMAGES', id: 'folder/tea' }
+
+  it('releases the image reference and the returned metadata exactly once', async () => {
+    const release = vi.fn<() => void>()
+    const close = vi.fn<() => void>()
+    const details = () => ({ id: args.id, creator: undefined, [Symbol.dispose]: release })
+    const image = vi.fn<() => object>(() => ({ details, [Symbol.dispose]: close }))
+    const ctx = new Invocation({ IMAGES: { hosted: { image } } })
+    expect(await runImagesCall('images.details', args, ctx)).toEqual(
+      json({ result: { id: args.id }, error: null }),
+    )
+    expect(image).toHaveBeenCalledExactlyOnceWith(args.id)
+    expect(close).toHaveBeenCalledOnce()
+    expect(release).toHaveBeenCalledOnce()
+  })
+
+  it('releases a page even when its metadata cannot be represented as JSON', async () => {
+    const release = vi.fn<() => void>()
+    const list = () => ({ images: [{ meta: { price: Infinity } }], [Symbol.dispose]: release })
+    const ctx = new Invocation({ IMAGES: { hosted: { list } } })
+    await expect(runImagesCall('images.list', { ...args, options: {} }, ctx)).rejects.toThrow(
+      TypeError,
+    )
+    expect(release).toHaveBeenCalledOnce()
+  })
+
+  it('distinguishes a missing original from a service failure and rejects invalid streams', async () => {
+    const release = vi.fn<() => void>()
+    const bytes = vi
+      .fn<() => Promise<unknown>>()
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce({ code: 9412 })
+      .mockResolvedValueOnce({})
+    const image = () => ({ bytes, [Symbol.dispose]: release })
+    const ctx = new Invocation({ IMAGES: { hosted: { image } } })
+    const original = () => runImagesCall('images.bytes', args, ctx)
+    expect(await original()).toEqual(json({ result: null, error: null }))
+    expect(await original()).toEqual(json({ result: null, error: { code: 9412 } }))
+    await expect(original()).rejects.toThrow(TypeError)
+    expect(release).toHaveBeenCalledTimes(3)
+  })
+})
+
 describe('Images binding', () => {
   it('forwards the original stream once and normalizes raster fields', async () => {
     const info = vi.fn<Inspect>(async (stream) => {

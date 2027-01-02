@@ -354,7 +354,7 @@ test "Media results keep service errors distinct from stale body handles and inv
     let input = BodyStream { id: 3u32 }
     for id in 0u32..8u32 {
         let reply = workers.encode_response(workers.Response.ok_text("$id"))
-        let result = media_result(input, move reply) catch {
+        let result = media_result(input, reply) catch {
             CallError.BadWire => { assert id > 0u32 && id <= 3u32; continue },
             err => fail err,
         }
@@ -453,6 +453,73 @@ test "fetch image transforms keep the original format unless explicitly set" {
     assert raw == r#"{"image":{"flip":"v","format":"baseline-jpeg","quality":100,"anim":false,"metadata":"none"}}"#
     let decoded = std.json.decode<FetchCfProperties>(raw)?
     assert std.json.encode(decoded) == raw
+}
+
+test "fetch image pixel ratios preserve fractional scaling without changing CSS dimensions" (seed: u64) {
+    assert ImageDpr.check(std.f64.NAN).is_none()
+    verify.property(seed: seed ^ 2183u64, trials: 96) { mut t =>
+        let quarters = t.pick(18).to_i64() - 4i64
+        let dpr = quarters.to_f64() / 4.0
+        let raw = "{\"image\":{\"width\":320,\"dpr\":$dpr}}"
+        let .Ok(decoded) = (try std.json.decode<FetchCfProperties>(raw)) else { return false }
+        let valid = quarters >= 1i64 && quarters <= 8i64
+        let result = try fetch_args(FetchClient.global(.Manual), .None, .Some(decoded))
+        if result.is_ok() != valid { return false }
+        let .Some(ratio) = ImageDpr.check(dpr) else { return !valid }
+        let cf = FetchCfProperties.new()
+        cf.set_image(.{ width: .Some(320u32) }, .{ dpr: .Some(ratio) })
+        valid && std.json.encode(cf) == raw
+    }
+}
+
+test "fetch image layers preserve draw order and offsets when the base changes" (seed: u64) {
+    verify.property(seed: seed ^ 2191u64, trials: 64) { mut t =>
+        let cf = FetchCfProperties.new()
+        let count = t.uint_span(1, 6)
+        let parts: Vec<str> = []
+        let change = t.pick(count)
+        for i in 0..count {
+            let url = "https://assets.example/logo-$i.png"
+            let offset = t.draw<i32>()
+            let layer = ImageOverlay<str> {
+                source: url.clone(), transforms: [ImageTransform { width: .Some(48u32) }],
+                horizontal: .Right(offset), vertical: .Bottom(0i32),
+                opacity: ImageOpacity.check(0.5), repeat: .Some(.X), composite: .Some(.Over),
+            }
+            if (try cf.add_image_overlay(move layer)).is_err() { return false }
+            parts.push("{\"url\":\"$url\",\"width\":48,\"right\":$offset,\"bottom\":0,\"opacity\":0.5,\"repeat\":\"x\",\"composite\":\"over\"}")
+            if i == change { cf.set_image(.{ width: .Some(320u32) }) }
+        }
+        let draws = std.text.join(parts, ",")
+        let expected = "{\"image\":{\"width\":320,\"draw\":[$draws]}}"
+        if std.json.encode(cf) != expected { return false }
+        let .Ok(decoded) = (try std.json.decode<FetchCfProperties>(expected)) else { return false }
+        std.json.encode(decoded) == expected && (try fetch_args(FetchClient.global(.Manual), .None, .Some(decoded))).is_ok()
+    }
+}
+
+test "a failed fetch overlay leaves the previous configuration intact" {
+    let cf = FetchCfProperties.new()
+    cf.add_image_overlay(.{ source: "https://assets.example/logo", repeat: .Some(.Both) })?
+    let before = std.json.encode(cf)
+    assert before == r#"{"image":{"draw":[{"url":"https://assets.example/logo","repeat":true}]}}"#
+    assert (try cf.add_image_overlay(.{ source: "/relative" })) == .Err(.Invalid)
+    assert (try cf.add_image_overlay(.{ source: "https://assets.example/second", transforms: [.{}, .{}] })) == .Err(.Invalid)
+    assert std.json.encode(cf) == before
+}
+
+test "fetch dispatch checks overlay sources, transforms and positioning from JSON" {
+    for bad in [
+        r#""url":"relative""#,
+        r#""url":"https://assets.example/1","width":0"#,
+        r#""url":"https://assets.example/2","opacity":1.1"#,
+        r#""url":"https://assets.example/3","left":0,"right":0"#,
+        r#""url":"https://assets.example/4","top":1,"bottom":2"#,
+        r#""url":"https://assets.example/5","repeat":"z""#,
+    ] {
+        let cf = std.json.decode<FetchCfProperties>("{\"image\":{\"draw\":[{$bad}]}}")?
+        assert (try fetch_args(FetchClient.global(.Manual), .None, .Some(cf))) == .Err(.Invalid)
+    }
 }
 
 test "fetch image options retain the numeric bounds of typed transformations after JSON decoding" (seed: u64) {
@@ -596,6 +663,47 @@ test "Images sends native MIME types and ordered transformation options" (seed: 
                 ImageStep { width: .Some(w), height: .None, fit: .Some(.ScaleDown), rotate: .None },
             ]
     }
+}
+
+test "hosted image paths use a character limit and preserve subpaths" (seed: u64) {
+    let images = Images { binding: "IMAGES" }
+    assert (try images.hosted("　")).is_err()
+    verify.property(seed: seed ^ 2203u64, trials: 48) { mut t =>
+        let length = t.uint_span(1020, 1028)
+        let part = std.text.repeat(if t.bool() { "🍵" } else { "z" }, length - 4u64)
+        let path = "art/$part"
+        let .Ok(image) = (try images.hosted(path)) else { return length > 1024u64 }
+        length <= 1024u64 && hosted_image_args(image) == "{\"binding\":\"IMAGES\",\"id\":\"$path\"}"
+    }
+}
+
+test "hosted image pages enforce the requested count and progress of incomplete cursors" (seed: u64) {
+    let options = ImageListOptions { limit: .Some(2u32), cursor: .Some("start"), sort_order: .Some(.Desc) }
+    assert image_options("IMAGES", options) == r#"{"binding":"IMAGES","options":{"limit":2,"cursor":"start","sortOrder":"desc"}}"#
+    verify.property(seed: seed ^ 2207u64, trials: 64) { mut t =>
+        let count = t.pick(5u64)
+        let done = t.bool()
+        let cursor: Option<str> = match t.pick(4) {
+            0 => .None, 1 => .Some(""), 2 => .Some("start"), _ => .Some("next"),
+        }
+        let valid = count <= 2u64 && (done || cursor == .Some("next"))
+        let page = HostedImageList { images: [], cursor, list_complete: done }
+        for n in 0..count { page.images.push(HostedImage { id: "photo/$n", variants: [], require_signed_urls: false }) }
+        (try checked_image_page(move page, options)).is_ok() == valid
+    }
+}
+
+test "hosted image metadata keeps nested fields, explicit false and omitted fields distinct" {
+    let raw = r#"{"id":"art/1","requireSignedURLs":false,"meta":{"sizes":[1,2,null]},"variants":[],"draft":false}"#
+    let item = std.json.decode<HostedImage>(raw)?
+    assert std.json.encode(item) == raw
+    let page = HostedImageList {
+        images: [HostedImage { id: "", require_signed_urls: false, variants: [] }],
+        list_complete: true,
+    }
+    assert (try checked_image_page(move page, ImageListOptions {})).err() == .Some(.BadWire)
+    let absent = ImageReply<BodyStream> { result: .None, error: .None }
+    assert optional_image_result(move absent)? == .None
 }
 
 test "Images accepts exactly one successful result or nonzero service error" {

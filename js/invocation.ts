@@ -1,4 +1,5 @@
 import {
+  encoder,
   positiveInteger,
   isUnsigned,
   bodyBytes,
@@ -16,8 +17,6 @@ import type { DurableObjectStateLike, HonoContextLike } from './worker.ts'
 import type { EmailDelivery } from './email.ts'
 import type { Transactions } from './transaction.ts'
 import type { WorkflowRun } from './workflow.ts'
-
-const encoder = new TextEncoder()
 
 export function json(value: unknown): Uint8Array {
   const text = JSON.stringify(value)
@@ -126,7 +125,7 @@ function checkJson(value: unknown, kind: JsonKind | 'host', parents: Set<object>
   const out: Record<string, JsonValue> | undefined = kind === 'host' ? {} : undefined
   let index = 0
   for (const key of Reflect.ownKeys(value)) {
-    if (kind === 'RPC' && key === Symbol.dispose && isDisposable(value)) continue
+    if (kind !== 'JSON' && key === Symbol.dispose && isDisposable(value)) continue
     if (array && key === 'length') continue
     if (array && key !== String(index++)) throw new TypeError(`Invalid ${kind} index`)
     const property = Object.getOwnPropertyDescriptor(value, key)
@@ -149,8 +148,16 @@ export function encodePlainJson(value: unknown, kind: JsonKind = 'JSON'): Uint8A
   return json(plainJson(value, kind))
 }
 
+export function takeHostJson(value: unknown): JsonValue {
+  try {
+    return checkJson(value, 'host', new Set())
+  } finally {
+    if (isDisposable(value)) value[Symbol.dispose]()
+  }
+}
+
 export function encodeHostJson(value: unknown): Uint8Array {
-  return json(checkJson(value, 'host', new Set()))
+  return json(takeHostJson(value))
 }
 
 export function bindingMethod(value: unknown, key: string): (...args: unknown[]) => unknown {
@@ -307,20 +314,30 @@ export class Streams {
     return source
   }
 
+  private transferable(id: number): Source {
+    const source = this.get(id)
+    if (source.reading) throw new Error('Stream read in progress')
+    if (!source.reader && !source.ended && source.stream.locked)
+      throw new Error('Stream already locked')
+    return source
+  }
+
   signal(id: number): AbortSignal | undefined {
-    return this.get(id).signal
+    return this.transferable(id).signal
   }
 
   take(id: number): ReadableStream<Uint8Array> {
-    const signal = this.signal(id)
-    const stream = this.takeForTransform(id)
-    if (signal) (this.transferred ??= new WeakSet()).add(signal)
+    const source = this.transferable(id)
+    const stream = this.detach(id, source)
+    if (source.signal) (this.transferred ??= new WeakSet()).add(source.signal)
     return stream
   }
 
   takeForTransform(id: number): ReadableStream<Uint8Array> {
-    const source = this.get(id)
-    if (source.reading) throw new Error('Stream read in progress')
+    return this.detach(id, this.transferable(id))
+  }
+
+  private detach(id: number, source: Source): ReadableStream<Uint8Array> {
     this.sources.delete(id)
     if (source.ended) return new ReadableStream<Uint8Array>({ start: (c) => c.close() })
     return source.reader ? readerStream(source.reader, false, source.pending) : source.stream
@@ -608,8 +625,8 @@ export class TraceSpans {
 
 export class Invocation {
   readonly env: Record<string, unknown>
-  readonly streams = new Streams()
-  readonly values = new Map<number, unknown>()
+  private streamHandles?: Streams
+  private values?: unknown[]
   /** The derived class this event arrived at. */
   readonly className?: string
   /** `ctx.exports`: this Worker's own classes. */
@@ -641,6 +658,10 @@ export class Invocation {
     this.className = className
   }
 
+  get streams(): Streams {
+    return (this.streamHandles ??= new Streams())
+  }
+
   async runEntry<T>(run: () => Promise<T>, producer?: AbortSignal): Promise<T> {
     if (producer) (this.producers ??= new Set()).add(producer)
     else this.activeConsumers++
@@ -663,17 +684,16 @@ export class Invocation {
   private disposeIfIdle() {
     if (this.activeConsumers !== 0) return
     this.transactions?.dispose()
-    this.streams.dispose(this.passThrough ? this.request?.body : undefined, this.producers)
+    this.streamHandles?.dispose(this.passThrough ? this.request?.body : undefined, this.producers)
   }
 
   save(value: unknown): { id: number } {
-    const id = this.values.size + 1
-    this.values.set(id, value)
-    return { id }
+    return { id: (this.values ??= []).push(value) }
   }
 
   value(id: unknown): unknown {
-    if (typeof id !== 'number' || !this.values.has(id)) throw new Error('Unknown value')
-    return this.values.get(id)
+    if (!positiveU32(id) || !this.values || id > this.values.length)
+      throw new Error('Unknown value')
+    return this.values[id - 1]
   }
 }

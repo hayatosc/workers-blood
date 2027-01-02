@@ -34,17 +34,20 @@ async function firstPage(path: string) {
   return { page, cursor: page.cursor }
 }
 
-it('reads a large UTF-8 environment value once even when it exceeds the inline buffer', async () => {
-  const greeting = 'こんにちは'.repeat(50)
-  const read = vi.fn<() => string>().mockReturnValue(greeting)
-  const response = await worker.fetch(new Request('https://app/'), {
-    get GREETING() {
-      return read()
-    },
-  })
-  expect(await response.json()).toMatchObject({ message: greeting })
-  expect(read).toHaveBeenCalledOnce()
-})
+it.each([0, 85, 86, 250])(
+  'reads %i three-byte characters from the environment in one lookup',
+  async (length) => {
+    const greeting = '茶'.repeat(length)
+    const read = vi.fn<() => string>().mockReturnValue(greeting)
+    const response = await worker.fetch(new Request('https://app/'), {
+      get GREETING() {
+        return read()
+      },
+    })
+    expect(await response.json()).toMatchObject({ message: greeting })
+    expect(read).toHaveBeenCalledOnce()
+  },
+)
 
 describe('hello-kv Worker on workerd (Vitest)', () => {
   it('handles KV CRUD, prefix listing, and KvTtl refinement checks', async () => {

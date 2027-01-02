@@ -794,7 +794,12 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
                 cf.set_image(.{
                     width: .Some(320u32), height: .Some(180u32), fit: .Some(.Pad),
                     background: .Some(.{ red: 20u8, green: 40u8, blue: 60u8, alpha: 127u8 }),
-                }, .{ format: .Some(.Webp), quality: .Some(85u8), anim: .Some(false), metadata: .Some(.Strip) })
+                }, .{ dpr: workers.host.ImageDpr.check(1.5), format: .Some(.Webp), quality: .Some(85u8), anim: .Some(false), metadata: .Some(.Strip) })
+                cf.add_image_overlay(.{
+                    source: "https://assets.example/logo.png", transforms: [.{ width: .Some(48u32) }],
+                    horizontal: .Right(0i32), vertical: .Bottom(8i32), opacity: workers.host.ImageOpacity.check(0.75),
+                    repeat: .Some(.X), composite: .Some(.Over),
+                })?
                 return client.fetch(req, .Some(cf))?
             }
             if req.query_param("cache") == .Some("asset") { return client.fetch(req, .Some(asset_policy()?))? }
@@ -1116,7 +1121,26 @@ fn media_response(req: workers.Request) -> workers.host.StreamingResponse needs 
     }
 }
 
+fn hosted_image_response(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError, workers.host.ImagesError } {
+    let images = workers.host.Images { binding: "IMAGES" }
+    let id = req.query_param_decoded("id") catch { _ => fail .Failed }
+    let .Some(key) = id else {
+        let cursor = req.query_param_decoded("cursor") catch { _ => fail .Failed }
+        let page = images.list(.{ limit: .Some(1u32), cursor, sort_order: .Some(.Asc), creator: .Some("studio") })?
+        return buffered(workers.Response.json(workers.status_ok(), page))
+    }
+    let image = images.hosted(key)?
+    if req.query_param("original").is_some() {
+        let .Some(stream) = image.bytes()? else { return buffered(workers.Response.not_found("no image")) }
+        let head = workers.Response.new(workers.status_ok(), workers.Headers.new(), [])
+        return workers.host.StreamingResponse { head, body: .Some(stream) }
+    }
+    let .Some(item) = image.details()? else { return buffered(workers.Response.not_found("no image")) }
+    buffered(workers.Response.json(workers.status_ok(), item))
+}
+
 fn image_response(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError, workers.host.ImagesError } {
+    if req.path == "/images/hosted" { return hosted_image_response(req)? }
     if req.method != .Post { return buffered(workers.Response.method_not_allowed()) }
     let width: Option<workers.host.ImageDimension> = if req.path == "/images/resize" {
         let .Some(w) = preview_width(req) else {
@@ -1337,7 +1361,7 @@ fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs {
         response.finish(move token)
         return
     }
-    if req.path == "/images/info" || req.path == "/images/resize" || req.path == "/images/watermark" ||
+    if req.path == "/images/hosted" || req.path == "/images/info" || req.path == "/images/resize" || req.path == "/images/watermark" ||
         req.path == "/images/frame" || req.path == "/images/text" {
         let response = image_response(req) catch {
             workers.host.ImagesError { code } => buffered(workers.Response.text(422u16, "Images error $code")),
