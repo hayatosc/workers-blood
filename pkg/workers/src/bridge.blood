@@ -4400,10 +4400,14 @@ class Connection {
     this.reader = stream.getReader();
     this.buffered = true;
   }
-  read() {
+  read(capacity) {
     const result = this.readQueue.then(async () => {
       try {
         const bytes = await this.input.run(() => this.reading ??= this.chunk());
+        if (capacity !== undefined && bytes.length > capacity) {
+          this.reading = Promise.resolve(bytes.subarray(capacity));
+          return bytes.subarray(0, capacity);
+        }
         this.reading = undefined;
         return bytes;
       } catch (error) {
@@ -4427,6 +4431,7 @@ class Connection {
     if (this.input.closed)
       throw new Error("Socket read side closed");
     this.input.close();
+    this.reading = undefined;
     try {
       await this.reader.cancel();
     } finally {
@@ -4553,7 +4558,7 @@ class Sockets {
   async connectService(service, args) {
     return this.add(service.connect(...connectArgs(args)));
   }
-  async run(op, args, body) {
+  async run(op, args, body, capacity = 0) {
     if (op === "socket.connect") {
       const options = connectArgs(args);
       const { connect } = await import("cloudflare:sockets");
@@ -4575,9 +4580,15 @@ class Sockets {
         break;
       }
       case "socket.read":
+      case "socket.readInto":
       case "socket.receive":
         if (op === "socket.receive" !== (connection.inbound === "udp"))
           throw new TypeError("Socket read protocol mismatch");
+        if (op === "socket.readInto") {
+          if (!Number.isSafeInteger(capacity) || capacity < 1 || capacity > 2147483647)
+            throw new TypeError("Invalid socket read capacity");
+          return connection.read(capacity);
+        }
         return connection.read();
       case "socket.write":
         return connection.write(body);
@@ -6860,7 +6871,7 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
       case "vectorize":
         return runVectorizeCall(op, args, wasmBody, invocation);
       case "socket":
-        return (invocation.sockets ??= new Sockets).run(op, args, wasmBody.slice());
+        return (invocation.sockets ??= new Sockets).run(op, args, op === "socket.write" ? wasmBody.slice() : wasmBody, capacity);
       case "hyperdrive":
         return (invocation.sockets ??= new Sockets).hyperdrive(op, args, env);
       case "websocket":

@@ -438,7 +438,12 @@ function createImports(
       case 'vectorize':
         return runVectorizeCall(op, args, wasmBody, invocation)
       case 'socket':
-        return (invocation.sockets ??= new Sockets()).run(op, args, wasmBody.slice())
+        return (invocation.sockets ??= new Sockets()).run(
+          op,
+          args,
+          op === 'socket.write' ? wasmBody.slice() : wasmBody,
+          capacity,
+        )
       case 'hyperdrive':
         return (invocation.sockets ??= new Sockets()).hyperdrive(op, args, env)
       case 'websocket':

@@ -45,6 +45,63 @@ afterEach(() => {
   connect.mockReset()
 })
 
+describe('bounded TCP reads', () => {
+  it.each([false, true])(
+    'keeps suffixes in order for concurrent callers with read-ahead %s',
+    async (buffered) => {
+      const peer = new Peer()
+      const sockets = await dial(peer)
+      if (buffered) await sockets.run('socket.read_ahead', { ...handle, size: 8 }, empty)
+      const part = (size: number) => sockets.run('socket.readInto', handle, empty, size)
+      const whole = () => sockets.run('socket.read', handle, empty)
+      const pieces = Promise.all([part(1), part(2), whole(), part(4), part(3), whole()])
+      peer.incoming.enqueue(empty)
+      peer.incoming.enqueue(Uint8Array.of(1, 2, 3, 4, 5))
+      peer.incoming.enqueue(Uint8Array.of(6, 7))
+      peer.incoming.close()
+      expect(await pieces).toEqual([
+        Uint8Array.of(1),
+        Uint8Array.of(2, 3),
+        Uint8Array.of(4, 5),
+        Uint8Array.of(6, 7),
+        empty,
+        empty,
+      ])
+      await sockets.run('socket.close', handle, empty)
+    },
+  )
+
+  it('retains late data and a partial chunk when a read deadline expires', async () => {
+    const peer = new Peer()
+    const sockets = await dial(peer)
+    vi.useFakeTimers()
+    const deadline = (value: number) =>
+      sockets.run('socket.set_read_deadline', { ...handle, deadline: value }, empty)
+    const first = () => sockets.run('socket.readInto', handle, empty, 1)
+    await deadline(Date.now() + 10)
+    const waiting = first().catch((error: unknown) => error)
+    await vi.advanceTimersByTimeAsync(10)
+    expect(await waiting).toMatchObject({ name: 'TimeoutError' })
+    peer.incoming.enqueue(data)
+    await deadline(0)
+    expect(await first()).toEqual(data.subarray(0, 1))
+    await deadline(1)
+    await expect(first()).rejects.toMatchObject({ name: 'TimeoutError' })
+    await deadline(0)
+    expect(await sockets.run('socket.read', handle, empty)).toEqual(data.subarray(1))
+    await sockets.run('socket.close', handle, empty)
+  })
+
+  it.each([0, -1, 1.5, 0x80000000])('rejects capacity %s without consuming input', async (size) => {
+    const peer = new Peer()
+    const sockets = await dial(peer)
+    peer.incoming.enqueue(data)
+    await expect(sockets.run('socket.readInto', handle, empty, size)).rejects.toThrow('capacity')
+    expect(await sockets.run('socket.readInto', handle, empty, data.length)).toEqual(data)
+    await sockets.run('socket.close', handle, empty)
+  })
+})
+
 describe('TCP read-ahead', () => {
   it('pauses at the byte threshold, resumes in order and releases the original reader', async () => {
     const peer = new Peer()
@@ -331,6 +388,9 @@ describe('Sockets', () => {
         sockets.run('socket.read_ahead', { ...handle, size: 32 }, empty),
       ).rejects.toThrow('read-ahead')
       await expect(sockets.run('socket.read', handle, empty)).rejects.toThrow('protocol mismatch')
+      await expect(sockets.run('socket.readInto', handle, empty, 1)).rejects.toThrow(
+        'protocol mismatch',
+      )
       const receive = () => sockets.run('socket.receive', handle, empty)
       expect(await receive()).toEqual(Uint8Array.of(1))
       expect(await receive()).toEqual(Uint8Array.of(...data, 1))

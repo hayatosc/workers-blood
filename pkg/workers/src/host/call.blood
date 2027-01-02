@@ -81,16 +81,26 @@ fn uint_reply(rc: i32, buf: [u8]) -> Option<u64> fails { CallError } {
 }
 
 @budget(max_heap_allocs: 0)
-fn call_optional_uint(op: str, args: str, body: [u8] = []) -> Option<u64> needs { Host } fails { CallError } {
+fn call_optional_uint(op: str, args: [u8], body: [u8] = []) -> Option<u64> needs { Host } fails { CallError } {
     let out: [u8; 16] = [0u8; 16]
     let rc = Host.call(op, args, body, mut out)
     uint_reply(rc, out)?
 }
 
 @budget(max_heap_allocs: 0)
-fn call_uint(op: str, args: str, body: [u8] = []) -> u64 needs { Host } fails { CallError }
+fn call_uint(op: str, args: [u8], body: [u8] = []) -> u64 needs { Host } fails { CallError }
     ensures { n => n <= 9_007_199_254_740_991u64 } {
     call_optional_uint(op, args, body)? ?? fail .BadWire
+}
+
+@budget(max_heap_allocs: 0)
+fn handle_args(id: u32) -> ([u8; 17], u64) {
+    let data: [u8; 17] = [0u8; 17]
+    let prefix = r#"{"id":"#
+    for i in 0..prefix.len() { data[i] = prefix.byte(i) }
+    let end = std.text.write_decimal(mut data, prefix.len(), id.to_u64())
+    data[end] = '}'
+    (data, end + 1u64)
 }
 
 pub fn call(op: str, args: str, body: Vec<u8>) -> Vec<u8> needs { Host } fails { CallError } {
