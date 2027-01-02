@@ -208,7 +208,7 @@ export async function runKvCall(
       if (expiration && !expirationTtl && expiration < Math.floor(Date.now() / 1000) + 60) {
         return json(false)
       }
-      await ns.put(key, body, {
+      await ns.put(key, new Uint8Array(body), {
         ...metadataOptions(args.metadata_json),
         ...(expiration && { expiration }),
         ...(expirationTtl && { expirationTtl }),

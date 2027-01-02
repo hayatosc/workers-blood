@@ -115,7 +115,10 @@ describe('KV namespace calls', () => {
   it('passes raw put bytes, absolute and relative expiration, and omits zero options', async () => {
     const { call, kv } = namespace()
     const bytes = new Uint8Array([255, 0, 65])
-    await call('kv.put', { key: 'a', expiration: 2100000000, expiration_ttl: 120 }, bytes)
+    const view = Uint8Array.of(1, ...bytes, 2).subarray(1, -1)
+    const put = call('kv.put', { key: 'a', expiration: 2100000000, expiration_ttl: 120 }, view)
+    view.fill(0)
+    await put
     expect(kv.put).toHaveBeenCalledWith('a', bytes, { expiration: 2100000000, expirationTtl: 120 })
     await call('kv.put', { key: 'b', expiration: 0, expiration_ttl: 0 }, bytes)
     expect(kv.put).toHaveBeenCalledWith('b', bytes, {})

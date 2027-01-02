@@ -1319,7 +1319,7 @@ function runStorageCall(op, args, body, storage) {
       return out;
     }
     case "durable.storage.put":
-      kv.put(key, body);
+      kv.put(key, new Uint8Array(body));
       return json(true);
     case "durable.storage.delete":
       if (body.length)
@@ -3401,7 +3401,7 @@ async function runKvCall(op, args, body, ctx) {
       if (expiration && !expirationTtl && expiration < Math.floor(Date.now() / 1000) + 60) {
         return json(false);
       }
-      await ns.put(key, body, {
+      await ns.put(key, new Uint8Array(body), {
         ...metadataOptions(args.metadata_json),
         ...expiration && { expiration },
         ...expirationTtl && { expirationTtl }
@@ -5806,7 +5806,7 @@ async function runR2Call(op, args, body, ctx) {
     return putObject(ctx, args, ctx.streams.take(args.stream), op === "r2.putStreamIf");
   }
   if (op === "r2.put" || op === "r2.putIf") {
-    return putObject(ctx, args, body, op === "r2.putIf");
+    return putObject(ctx, args, new Uint8Array(body), op === "r2.putIf");
   }
   const bucket = binding(ctx.env, args.binding);
   if (!isRecord(bucket))
@@ -6571,51 +6571,51 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
     if (background && (op.startsWith("response.") || op === "context.pass"))
       throw new Error("Not a foreground fetch");
     const group = op.split(".", 1)[0];
-    if (group === "fetch")
-      return runFetchCall(op, args, wasmBody, invocation);
-    if (group === "cache")
-      return runCacheCall(op, args, wasmBody, invocation, defer);
-    if (group === "d1")
-      return runD1Call(op, args, wasmBody, invocation);
-    if (group === "queue")
-      return runQueueCall(op, args, wasmBody, invocation);
-    if (op === "email.send")
-      return sendEmail(invocation, args.name, wasmBody);
-    const body = wasmBody.slice();
     switch (group) {
+      case "fetch":
+        return runFetchCall(op, args, wasmBody, invocation);
+      case "cache":
+        return runCacheCall(op, args, wasmBody, invocation, defer);
+      case "d1":
+        return runD1Call(op, args, wasmBody, invocation);
+      case "queue":
+        return runQueueCall(op, args, wasmBody, invocation);
       case "email":
+        if (op === "email.send")
+          return sendEmail(invocation, args.name, wasmBody);
         if (background || !invocation.email)
           throw new Error("No active email delivery");
         return invocation.email.run(op, args, invocation);
       case "ai":
-        return runAiCall(op, args, body, invocation);
+        return runAiCall(op, args, wasmBody, invocation);
       case "images":
         return runImagesCall(op, args, invocation);
       case "video":
         return runVideoCall(op, args, invocation);
       case "kv":
-        return runKvCall(op, args, body, invocation);
+        return runKvCall(op, args, wasmBody, invocation);
       case "r2":
-        return runR2Call(op, args, body, invocation);
+        return runR2Call(op, args, wasmBody, invocation);
       case "durable":
-        return runDurableCall(op, args, body, invocation);
+        return runDurableCall(op, args, wasmBody, invocation);
       case "analytics":
-        return runAnalyticsCall(op, args, invocation, body);
+        return runAnalyticsCall(op, args, invocation, wasmBody);
       case "pipeline":
         if (op === "pipeline.send")
-          return sendPipeline(invocation, args.name, body);
+          return sendPipeline(invocation, args.name, wasmBody);
         throw new TypeError("Unknown Pipeline operation");
       case "workflow":
         if (op.startsWith("workflow.subscription."))
-          return (clients.subscriptions ??= new WorkflowSubscriptions).run(op, args, body, invocation);
-        return runWorkflowCall(op, args, body, invocation);
+          return (clients.subscriptions ??= new WorkflowSubscriptions).run(op, args, wasmBody, invocation);
+        return runWorkflowCall(op, args, wasmBody, invocation);
       case "vectorize":
-        return runVectorizeCall(op, args, body, invocation);
+        return runVectorizeCall(op, args, wasmBody, invocation);
       case "socket":
-        return (invocation.sockets ??= new Sockets).run(op, args, body);
+        return (invocation.sockets ??= new Sockets).run(op, args, wasmBody.slice());
       case "hyperdrive":
         return (invocation.sockets ??= new Sockets).hyperdrive(op, args, env);
-      case "websocket":
+      case "websocket": {
+        const body = wasmBody.slice();
         if (op.startsWith("websocket.client."))
           return (clients.websockets ??= new WebSocketClients).run(op, args, body, invocation);
         if (op === "websocket.countOpen") {
@@ -6643,6 +6643,7 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
         if (!invocation.websocket || background)
           throw new Error("Missing WebSocket connection");
         return invocation.websocket.run(op, args, body);
+      }
       case "stream": {
         let option = args.format;
         if (op === "stream.readInto")
@@ -6678,9 +6679,9 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
       case "html.attribute":
         return htmlAttribute(args, invocation);
       case "html.attributes":
-        return htmlAttribute(args, invocation, body);
+        return htmlAttribute(args, invocation, wasmBody);
       case "html.rewrite":
-        return rewriteHtml(args.id, body, invocation);
+        return rewriteHtml(args.id, wasmBody, invocation);
       case "scheduled.noRetry":
         if (!invocation.noRetry)
           throw new Error("Missing scheduled controller");
@@ -6700,7 +6701,7 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
       case "service.open":
         return openService(invocation, args.name);
       case "service.loopback":
-        return openService(invocation, args.name, { exports: ctx?.exports, props: body });
+        return openService(invocation, args.name, { exports: ctx?.exports, props: wasmBody });
       case "service.connect":
       case "service.rpcStream":
       case "service.rpc": {
@@ -6709,7 +6710,7 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
           throw new TypeError("Invalid service stub");
         if (op === "service.connect")
           return (invocation.sockets ??= new Sockets).connectService(service, args);
-        return service.call(args, body, invocation.streams, op === "service.rpcStream");
+        return service.call(args, wasmBody, invocation.streams, op === "service.rpcStream");
       }
       case "context.pass":
         if (!ctx?.passThroughOnException || !invocation.request)
@@ -6720,6 +6721,7 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
       case "body.generate": {
         if (!isEntryFn(requireExports(getExports).rawExports.wb_handle_body))
           throw new Error("Missing body producer");
+        const body = wasmBody.slice();
         const stream = generatedBodyStream(args.length);
         const failure = new AbortController;
         const writer = streamWriter(stream.writable, () => invocation.releaseProducer(failure.signal));
@@ -6743,20 +6745,22 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
       case "body.write":
         if (!producer)
           throw new Error("Not a body producer");
-        if (body.length)
-          await producer.writer.write(body);
+        if (wasmBody.length)
+          await producer.writer.write(wasmBody.slice());
         break;
       case "body.writeStream":
         if (!producer || typeof args.id !== "number" || invocation.streams.signal(args.id) === producer.signal)
           throw new Error("Invalid body stream write");
         await producer.writer.writeStream(invocation.streams.takeForTransform(args.id));
         break;
-      case "context.task":
+      case "context.task": {
         if (!isEntryFn(requireExports(getExports).rawExports.wb_handle_task))
           throw new Error("Missing task handler");
+        const body = wasmBody.slice();
         if (defer(() => runWithBytes(wasmModule, invocation, ctx, "wb_handle_task", body)) !== 0)
           throw new Error("Failed to register task");
         break;
+      }
       case "response.body":
         if (!invocation.request || invocation.responseBody || typeof args.id !== "number")
           throw new Error("Invalid response stream");
@@ -6765,7 +6769,7 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
       case "response.start": {
         if (!invocation.publish || invocation.writer)
           throw new Error("Invalid stream start");
-        const { response, writer } = startResponse(body, invocation.request?.method === "HEAD");
+        const { response, writer } = startResponse(wasmBody, invocation.request?.method === "HEAD");
         invocation.writer = writer;
         invocation.publish(response);
         break;
@@ -6773,7 +6777,7 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
       case "response.write":
         if (!invocation.writer)
           throw new Error("Missing stream writer");
-        await invocation.writer.write(body);
+        await invocation.writer.write(wasmBody.slice());
         break;
       case "response.writeStream":
         if (!invocation.writer || typeof args.id !== "number")
@@ -6781,7 +6785,7 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
         await invocation.writer.writeStream(invocation.streams.takeForTransform(args.id));
         break;
       default:
-        return runFetchCall(op, args, body, invocation);
+        return runFetchCall(op, args, wasmBody, invocation);
     }
     return new Uint8Array;
   };

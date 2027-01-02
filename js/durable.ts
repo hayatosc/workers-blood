@@ -380,7 +380,7 @@ function runStorageCall(
       return out
     }
     case 'durable.storage.put':
-      kv.put(key, body)
+      kv.put(key, new Uint8Array(body))
       return json(true)
     case 'durable.storage.delete':
       if (body.length) throw new TypeError('Unexpected Durable Object delete payload')

@@ -517,13 +517,14 @@ describe('R2Bucket host calls', () => {
     const body = new TextEncoder().encode('hello')
     const md5 = '5d41402abc4b2a76b9719d911017c592'
     bucket.put.mockResolvedValue(object)
-    expect(
-      await call(
-        'r2.put',
-        { http_metadata: metadata.http_metadata, custom_metadata: customMetadata, md5 },
-        body,
-      ),
-    ).toEqual(json(metadata))
+    const view = Uint8Array.of(1, ...body, 2).subarray(1, -1)
+    const put = call(
+      'r2.put',
+      { http_metadata: metadata.http_metadata, custom_metadata: customMetadata, md5 },
+      view,
+    )
+    view.fill(0)
+    expect(await put).toEqual(json(metadata))
     expect(bucket.put).toHaveBeenCalledWith(object.key, body, { httpMetadata, customMetadata, md5 })
     bucket.head.mockResolvedValue(object)
     expect(await call('r2.head')).toEqual(json(metadata))

@@ -778,7 +778,7 @@ export async function runR2Call(
     return putObject(ctx, args, ctx.streams.take(args.stream), op === 'r2.putStreamIf')
   }
   if (op === 'r2.put' || op === 'r2.putIf') {
-    return putObject(ctx, args, body, op === 'r2.putIf')
+    return putObject(ctx, args, new Uint8Array(body), op === 'r2.putIf')
   }
   const bucket = binding(ctx.env, args.binding)
   if (!isRecord(bucket)) throw new TypeError('Invalid R2 bucket')
