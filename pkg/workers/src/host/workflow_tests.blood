@@ -861,9 +861,7 @@ fn workflow_batch(failed: [bool]) -> WorkflowBatchResult {
     batch
 }
 
-fn ordered_batch(failed: Vec<bool>, reverse: bool) -> bool {
-    let batch = workflow_batch(failed.view_of())
-    if reverse { batch.created.reverse() }
+fn ordered_batch(failed: Vec<bool>, move batch: WorkflowBatchResult) -> bool {
     let .Ok(entries) = (try batch.into_results()) else { return false }
     if entries.len() != failed.len() { return false }
     for i in 0u64..entries.len() {
@@ -887,7 +885,10 @@ fn draw_workflow_batch(mut t: std.Tape) -> Vec<bool> {
 
 test "Workflow batches recover input order from created handles and unsorted errors" (seed: u64) {
     verify.property(seed: seed ^ 974u64, trials: 64) { mut t =>
-        ordered_batch(draw_workflow_batch(mut t), false)
+        let failed = draw_workflow_batch(mut t)
+        let batch = workflow_batch(failed.view_of())
+        for i in 0u64..batch.errors.len() { batch.errors.swap(i, t.pick(i + 1u64)) }
+        ordered_batch(failed, move batch)
     }
 }
 
@@ -895,13 +896,30 @@ test "Workflow batches cover every outcome of eight jobs and detect reordered ha
     for mask in 0u64..256u64 {
         let failed: Vec<bool> = []
         for index in 0u64..8u64 { failed.push((mask & (1u64 << index)) != 0u64) }
-        assert ordered_batch(failed, false)
+        assert ordered_batch(failed, workflow_batch(failed.view_of()))
     }
     let result = verify.check_compare<Vec<bool>, bool>(
         .{ name: "workflow_handle_order", seed: 974, trials: 64 },
-        draw_workflow_batch, { failed => ordered_batch(failed, true) }, { _ => true },
+        draw_workflow_batch, { failed =>
+            let batch = workflow_batch(failed.view_of())
+            batch.created.reverse()
+            ordered_batch(failed, move batch)
+        }, { _ => true },
     )
     verify.breaks("workflow_handle_order", result, kind: .Some(.DiffDiverge)).assert_caught()
+}
+
+test "Workflow batch indexing uses only the result allocation at the service limit" {
+    for stride in [0u64, 1u64, 2u64] {
+        let failed: Vec<bool> = []
+        for i in 0u64..WORKFLOW_MAX_BATCH { failed.push(stride != 0u64 && i % stride == 0u64) }
+        let batch = workflow_batch(failed.view_of())
+        let before = std.perf.heap_allocs()
+        let entries = batch.into_results()?
+        assert std.perf.heap_allocs() - before == 1u64
+        assert entries.len() == WORKFLOW_MAX_BATCH
+        for i in 0u64..entries.len() { assert entries[i].is_err() == failed[i] }
+    }
 }
 
 test "Workflow batches refuse duplicate or out-of-range error indices" {
