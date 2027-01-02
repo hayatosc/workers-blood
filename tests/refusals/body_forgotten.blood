@@ -1,0 +1,7 @@
+// refused: linear_not_consumed
+namespace refused.body_forgotten
+
+fn length_only() -> bool needs { workers.host.Host } fails { workers.host.CallError } {
+    let .Some(body) = workers.host.request_body()? else { return false }
+    true
+}

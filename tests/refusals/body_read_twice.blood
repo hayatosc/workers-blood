@@ -1,0 +1,6 @@
+// refused: use of moved value `body`
+namespace refused.body_read_twice
+
+fn twice(move body: workers.host.Body) -> (Vec<u8>, Vec<u8>) needs { workers.host.Host } fails { workers.host.CallError, workers.host.BodyTooLarge } {
+    (workers.host.Body.bytes(move body, 10u64)?, workers.host.Body.bytes(move body, 10u64)?)
+}

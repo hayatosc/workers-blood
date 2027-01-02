@@ -1,0 +1,8 @@
+// refused: fetch_all
+namespace refused.binding_unknown_operation
+
+@workers.binding("SESSIONS")
+@derive(workers.KvBinding)
+pub service Sessions {
+    fn fetch_all() -> Vec<str> fails { workers.KvError }
+}

@@ -1,0 +1,8 @@
+// refused: a meaning of its own
+namespace refused.object_reserved_name
+
+@workers.binding("COUNTER")
+@derive(workers.DurableObject)
+pub service Counter {
+    fn fetch(path: str) -> str fails { workers.Failure }
+}

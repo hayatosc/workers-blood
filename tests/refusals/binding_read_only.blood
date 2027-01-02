@@ -1,0 +1,10 @@
+// refused: delete
+namespace refused.binding_read_only
+
+@workers.binding("SESSIONS")
+@derive(workers.KvBinding)
+pub service Sessions {
+    fn get(key: workers.KvKey) -> Option<Vec<u8>> fails { workers.KvError }
+}
+
+fn clear(key: workers.KvKey) needs { Sessions } fails { workers.KvError } { Sessions.delete(key)? }

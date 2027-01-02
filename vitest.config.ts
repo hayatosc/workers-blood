@@ -16,6 +16,7 @@ export default defineConfig({
           exclude: [bridgeTests, networkTests],
         },
       },
+      { test: { name: 'refusals', include: ['tests/refusals/*.test.ts'] } },
       { test: { name: 'js-bridge', globalSetup, include: [bridgeTests] } },
       { test: { name: 'js-network', globalSetup, include: [networkTests] } },
       {
