@@ -261,6 +261,47 @@ test "R2 resumes a prior request's upload without creating another one" {
     }
 }
 
+test "R2 validates the full selection before allocating one destination body" {
+    let store = MemR2Store.new()
+    let key = R2Key.parse("archive")?
+    let old = store.put("B", key, [9u8], R2PutOptions.default())?
+    let id = store.create_multipart("B", key, .Some("application/zip"))
+    let first = store.upload_part("B", key, id, 1u16, Vec.filled<u8>(R2_MIN_PART_BYTES, 7u8))?
+    let _ = store.upload_part("B", key, id, 2u16, [2u8])?
+    let stale = store.upload_part("B", key, id, 3u16, [3u8])?
+    let last = store.upload_part("B", key, id, 3u16, [4u8, 5u8])?
+    let invalid: Vec<R2UploadedPart> = [first.clone(), stale]
+    let valid: Vec<R2UploadedPart> = [first, last]
+    let start = std.perf.heap_bytes()
+    assert (try store.complete_multipart("B", key, id, invalid)) is .Err(.PreconditionFailed { .. })
+    assert std.perf.heap_bytes() - start < 4096u64
+    assert store.active_uploads() == 1u64 && store.head("B", key) == .Some(old)
+    let before = std.perf.heap_bytes()
+    let head = store.complete_multipart("B", key, id, valid)?
+    let allocated = std.perf.heap_bytes() - before
+    assert head.size == R2_MIN_PART_BYTES + 2u64 && head.content_type == .Some("application/zip")
+    assert allocated < head.size + 4096u64
+    assert store.active_uploads() == 0u64
+    let .Some(object) = store.get("B", key, .None)? else { assert false; return }
+    assert object.body.len() == head.size
+    assert object.body[0] == 7u8 && object.body[R2_MIN_PART_BYTES - 1u64] == 7u8
+    assert object.body[R2_MIN_PART_BYTES] == 4u8 && object.body[R2_MIN_PART_BYTES + 1u64] == 5u8
+}
+
+test "R2 transfers the selected single part without cloning its bytes" {
+    let store = MemR2Store.new()
+    let key = R2Key.parse("blob")?
+    let _ = store.put("B", key, [9u8], R2PutOptions.default())?
+    let id = store.create_multipart("B", key, .None)
+    let parts: Vec<R2UploadedPart> = [store.upload_part("B", key, id, 7u16, Vec.filled<u8>(65536u64, 23u8))?]
+    let start = std.perf.heap_bytes()
+    let head = store.complete_multipart("B", key, id, parts)?
+    let allocated = std.perf.heap_bytes() - start
+    assert head.size == 65536u64 && allocated == 0u64
+    let .Some(object) = store.get("B", key, .None)? else { assert false; return }
+    assert object.body == Vec.filled<u8>(65536u64, 23u8)
+}
+
 test "R2 completion uses the selected parts and allows a small last part after replacement" {
     let store = MemR2Store.new()
     let key = R2Key.parse("replace")?

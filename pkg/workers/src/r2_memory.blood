@@ -71,17 +71,21 @@ pub fn MemR2Store.put(mut st: MemR2Store, binding: str, key: R2Key, body: Vec<u8
     if !check_condition(opts.only_if, st.entry(binding, key)) {
         fail .PreconditionFailed { reason: "etag condition not satisfied" }
     }
+    st.store_object(binding, key, body.clone(), opts.content_type)
+}
+
+fn MemR2Store.store_object(mut st: MemR2Store, binding: str, key: R2Key, move body: Vec<u8>, content_type: Option<str>) -> R2Head {
     let ver = st.next_version
     st.next_version += 1u64
     let head = R2Head {
         key: key.as_str(),
         size: body.len(),
         etag: format_etag(ver, body.len()),
-        content_type: opts.content_type.clone(),
+        content_type: content_type.clone(),
     }
     let i = st.buckets.ensure_str(binding, Map.new<str, MemR2Entry>())
     st.buckets.with_value_mut(i) { mut bucket =>
-        bucket.insert_str_view(key.raw, MemR2Entry { head: head.clone(), body: body.clone() })
+        bucket.insert_str_view(key.raw, MemR2Entry { head: head.clone(), body: std.mem.take(mut body) })
     }
     head
 }
@@ -146,14 +150,13 @@ fn validate_nonfinal_part(size: u64, first_size: u64) fails { R2Error }
     }
 }
 
-pub fn MemR2Store.complete_multipart(mut st: MemR2Store, binding: str, key: R2Key, upload_id: str, parts: Vec<R2UploadedPart>) -> R2Head fails { R2Error } {
-    let index = st.upload_index(binding, key, upload_id)?
-    let u: view MemR2Upload = st.uploads.values_view()[index]
-    validate_multipart_parts(parts.view_of())?
-    let combined: Vec<u8> = []
+@budget(max_heap_allocs: 0)
+fn MemR2Upload.selected_size(u: MemR2Upload, parts: [R2UploadedPart]) -> u64 fails { R2Error } {
+    validate_multipart_parts(parts)?
+    let total = 0u64
     let first_size = 0u64
-    for i in 0..parts.len() {
-        let part = parts[i]
+    for i in 0..parts.len {
+        let part: view R2UploadedPart = parts[i]
         let .Some(stored) = u.parts.get_view(part.part_number) else {
             fail .PreconditionFailed { reason: "missing uploaded part" }
         }
@@ -161,13 +164,26 @@ pub fn MemR2Store.complete_multipart(mut st: MemR2Store, binding: str, key: R2Ke
             fail .PreconditionFailed { reason: "part etag mismatch" }
         }
         if i == 0 { first_size = stored.0.len() }
-        if i + 1 < parts.len() { validate_nonfinal_part(stored.0.len(), first_size)? }
-        combined.append_copy(stored.0)
+        if i + 1 < parts.len { validate_nonfinal_part(stored.0.len(), first_size)? }
+        total += stored.0.len()
     }
-    let opts = R2PutOptions { content_type: u.content_type.clone(), only_if: .None }
-    let head = st.put(binding, key, combined, opts)?
-    let _ = st.uploads.remove(upload_id)
-    head
+    total
+}
+
+pub fn MemR2Store.complete_multipart(mut st: MemR2Store, binding: str, key: R2Key, upload_id: str, parts: Vec<R2UploadedPart>) -> R2Head fails { R2Error } {
+    let index = st.upload_index(binding, key, upload_id)?
+    let uploads = st.uploads.values_view()
+    let total = uploads[index].selected_size(parts.view_of())?
+    let .Some(upload) = st.uploads.remove(upload_id) else { fail .UploadNotFound { upload_id: upload_id.clone() } }
+    let single = parts.len() == 1u64
+    let combined = Vec.with_capacity<u8>(if single { 0u64 } else { total })
+    for part in parts {
+        let .Some((bytes, _)) = upload.parts.remove(part.part_number) else {
+            fail .PreconditionFailed { reason: "missing uploaded part" }
+        }
+        if single { combined = move bytes } else { combined.append_copy(bytes) }
+    }
+    st.store_object(binding, key, move combined, upload.content_type)
 }
 
 pub fn MemR2Store.abort_multipart(mut st: MemR2Store, binding: str, key: R2Key, upload_id: str) fails { R2Error } {
