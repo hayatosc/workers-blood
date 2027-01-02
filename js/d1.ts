@@ -153,7 +153,7 @@ export async function runD1Call(
     case 'd1.getBookmark':
       return json(session.getBookmark())
     case 'd1.run':
-      return runD1(session, body)
+      return runD1(session, body, report)
     default:
       throw new Error('Unknown D1 operation')
   }

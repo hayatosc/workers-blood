@@ -54,9 +54,9 @@ function generate(root: string, sources: readonly Source[], options: BuildOption
   execFileSync('blood', ['run', script], { cwd: root, stdio: 'inherit' })
   if (written() === before)
     throw new Error(`${script} did not write ${path}. It has to write next to --out.`)
-  const wasm = basename(options.out)
-  if (!readFileSync(path, 'utf8').includes(`/${wasm}"`))
-    throw new Error(`${path} does not import ${wasm}, the name that --out gives the Wasm module`)
+  const wasm = `./${basename(options.out)}`
+  if (!readFileSync(path, 'utf8').includes(JSON.stringify(wasm)))
+    throw new Error(`${path} does not import ${wasm}, where --out puts the Wasm module`)
   return path
 }
 

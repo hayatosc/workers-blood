@@ -808,7 +808,7 @@ Yt))throw TypeError("Invalid SQL cursor");if(e==="d1.cursorClose")return s.close
 ithSession"){let s=x(r.env,t.binding);if(!D(s,"withSession"))throw new A("Missing D1 session binding");if(typeof t.constraint!==
 "string")throw TypeError("Invalid D1 session constraint");let a=s.withSession(t.constraint);if(!Mr(a))throw TypeError("I\
 nvalid D1 session");return l(r.save(a))}let i=r.value(t.id);if(!Mr(i))throw TypeError("Invalid D1 session handle");switch(e){case"\
-d1.getBookmark":return l(i.getBookmark());case"d1.run":return Zt(i,n);default:throw Error("Unknown D1 operation")}}class be extends H{writeRows(e,
+d1.getBookmark":return l(i.getBookmark());case"d1.run":return Zt(i,n,o);default:throw Error("Unknown D1 operation")}}class be extends H{writeRows(e,
 t,n=!0){if(n)$r(this,e);let r=this.pos;if(n)this.writeU32(0);let o=0;for(let i of t){if(!n)continue;if(!Array.isArray(i)||
 !e.length||i.length!==e.length)throw TypeError("Invalid D1 row");for(let s of i)Jr(this,s);o++}if(n)this.view.setUint32(r,
 o,!0)}insertStats(e,t){let n=new be(128);Qt(n,t),this.insertBytes(e,n.finish())}writeDurableStatement(e,t,n){let r=t===$e||

@@ -29,7 +29,7 @@ export interface Binding {
 /** The bindings that `@workers.binding` names, with the kind its derive needs. */
 export function declaredBindings(sources: readonly Source[]): Binding[] {
   return sources.flatMap(({ path, text }) =>
-    [...text.matchAll(/((?:^@[^\n]*\n)+)(?:pub )?service (\w+)/gm)].flatMap(
+    [...text.matchAll(/((?:^(?:@|\/\/)[^\n]*\n)+)(?:pub )?service (\w+)/gm)].flatMap(
       ([, attributes = '', service = '']) => {
         const name = /@workers\.binding\("([^"]+)"\)/.exec(attributes)?.[1]
         const derived = /@derive\(([^)]*)\)/.exec(attributes)?.[1]?.split(',') ?? []

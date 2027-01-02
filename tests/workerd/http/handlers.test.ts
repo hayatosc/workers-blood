@@ -207,6 +207,29 @@ it('propagates the incoming abort through Blood to the subrequest and skips a ca
   expect(fetch).toHaveBeenCalledOnce()
 })
 
+it('gives up on a fetch when the client of the event leaves', async () => {
+  const client = new AbortController()
+  const started = Promise.withResolvers<AbortSignal>()
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+    const { signal } = new Request(input, init)
+    started.resolve(signal)
+    return new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(new Error('gone', { cause: signal.reason })))
+    })
+  })
+  try {
+    const url = 'https://app/abandoned?mode=request&target=https%3A%2F%2Fslow.example%2F'
+    const result = worker.fetch(new Request(url, { signal: client.signal }), {})
+    const signal = await started.promise
+    expect(signal.aborted).toBe(false)
+    client.abort()
+    await result
+    expect(signal.aborted).toBe(true)
+  } finally {
+    fetch.mockRestore()
+  }
+})
+
 it('enforces a Blood fetch timeout while waiting for headers or a buffered response body', async () => {
   const pending = Promise.withResolvers<Response>()
   const stalled = vi.fn<(request: Request) => Promise<Response>>().mockReturnValue(pending.promise)

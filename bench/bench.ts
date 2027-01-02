@@ -69,6 +69,7 @@ function request(port: number) {
   const begun = performance.now()
   return new Promise<number>((resolve, reject) => {
     const sent = get({ port, host: '127.0.0.1', path: '/', agent, timeout: 10_000 }, (response) => {
+      response.on('error', reject)
       response.resume()
       response.on('end', () => {
         if (response.statusCode === 200) resolve(performance.now() - begun)

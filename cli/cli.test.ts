@@ -17,6 +17,7 @@ pub service Notes {
 }
 
 @workers.binding("DB")
+/// Where the notes are.
 @derive(workers.d1.Binding)
 service Database {
 }
