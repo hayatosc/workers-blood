@@ -242,9 +242,19 @@ export async function transformMedia(args: Record<string, unknown>, ctx: Invocat
   }
 }
 
-function videoQuery(input: unknown) {
-  if (!isRecord(input) || Array.isArray(input)) throw new TypeError('Invalid Stream query')
-  return input
+function videoOptions(value: unknown, kind: 'query' | 'update') {
+  if (!isRecord(value) || Array.isArray(value)) throw new TypeError(`Invalid Stream ${kind}`)
+  return value
+}
+
+async function videoAction(
+  target: unknown,
+  method: 'list' | 'get' | 'generate' | 'details' | 'update' | 'delete' | 'clip',
+  ...args: unknown[]
+) {
+  const result = await bindingMethod(target, method)(...args)
+  if (method === 'list' && !Array.isArray(result)) throw new TypeError('Invalid Stream list')
+  return json({ result: method === 'delete' ? true : result, error: null })
 }
 
 async function withVideoHandle<T>(
@@ -267,18 +277,10 @@ function captionLanguage(value: unknown, required: boolean) {
 }
 
 function videoDownloads(op: string, video: Record<string, unknown>, kind: unknown) {
-  return withVideoHandle(video.downloads, async (downloads) => {
-    if (op === 'video.download.generate') {
-      if (!hasMethod(downloads, 'generate')) throw new TypeError('Invalid Stream downloads')
-      return json({ result: await downloads.generate(kind), error: null })
-    }
-    if (op === 'video.download.delete') {
-      if (!hasMethod(downloads, 'delete')) throw new TypeError('Invalid Stream downloads')
-      await downloads.delete(kind)
-      return json({ result: true, error: null })
-    }
-    if (!hasMethod(downloads, 'get')) throw new TypeError('Invalid Stream downloads')
-    return json({ result: await downloads.get(), error: null })
+  return withVideoHandle(video.downloads, (downloads) => {
+    if (op === 'video.download.generate') return videoAction(downloads, 'generate', kind)
+    if (op === 'video.download.delete') return videoAction(downloads, 'delete', kind)
+    return videoAction(downloads, 'get')
   })
 }
 
@@ -299,39 +301,17 @@ function videoCaptions(
         void cancelUnused(input)
       }
     }
-    if (op === 'video.caption.generate') {
-      if (!hasMethod(captions, 'generate')) throw new TypeError('Invalid Stream captions')
-      return json({ result: await captions.generate(language), error: null })
-    }
-    if (op === 'video.caption.delete') {
-      if (!hasMethod(captions, 'delete')) throw new TypeError('Invalid Stream captions')
-      await captions.delete(language)
-      return json({ result: true, error: null })
-    }
+    if (op === 'video.caption.generate') return videoAction(captions, 'generate', language)
+    if (op === 'video.caption.delete') return videoAction(captions, 'delete', language)
     if (op === 'video.captions') {
-      if (!hasMethod(captions, 'list')) throw new TypeError('Invalid Stream captions')
-      const result = language === undefined ? await captions.list() : await captions.list(language)
-      if (!Array.isArray(result)) throw new TypeError('Invalid caption list')
-      return json({ result, error: null })
+      return language === undefined
+        ? videoAction(captions, 'list')
+        : videoAction(captions, 'list', language)
     }
-    if (!hasMethod(captions, 'get')) throw new TypeError('Invalid Stream captions')
-    const body = await captions.get(language)
+    const body = await bindingMethod(captions, 'get')(language)
     if (!isBodyStream(body)) throw new TypeError('Invalid WebVTT stream')
     return json({ result: ctx.streams.add(body), error: null })
   })
-}
-
-function videoPatch(patch: unknown) {
-  if (!isRecord(patch) || Array.isArray(patch)) throw new TypeError('Invalid Stream update')
-  return patch
-}
-
-function watermarkOptions(args: Record<string, unknown>) {
-  const options: Record<string, unknown> = {}
-  for (const [key, value] of Object.entries(args)) {
-    if (key !== 'binding' && key !== 'stream') options[key] = value
-  }
-  return options
 }
 
 function videoWatermarks(
@@ -341,28 +321,21 @@ function videoWatermarks(
   ctx: Invocation,
 ) {
   return withVideoHandle(handle, async (watermarks) => {
-    if (op === 'video.watermarks' && hasMethod(watermarks, 'list')) {
-      const result = await watermarks.list()
-      if (!Array.isArray(result)) throw new TypeError('Invalid Stream watermark list')
-      return json({ result, error: null })
-    }
-    if (op === 'video.watermark.generate' && hasMethod(watermarks, 'generate')) {
-      if (!positiveU32(args.stream)) throw new TypeError('Invalid watermark stream')
-      const options = watermarkOptions(args)
-      const input = ctx.streams.take(args.stream)
+    if (op === 'video.watermarks') return videoAction(watermarks, 'list')
+    if (op === 'video.watermark.generate') {
+      const { binding: _, stream, ...options } = args
+      if (!positiveU32(stream)) throw new TypeError('Invalid watermark stream')
+      const generate = bindingMethod(watermarks, 'generate')
+      const input = ctx.streams.take(stream)
       try {
-        return json({ result: await watermarks.generate(input, options), error: null })
+        return json({ result: await generate(input, options), error: null })
       } finally {
         void cancelUnused(input)
       }
     }
     if (typeof args.id !== 'string') throw new TypeError('Invalid Stream watermark id')
-    if (op === 'video.watermark.get' && hasMethod(watermarks, 'get'))
-      return json({ result: await watermarks.get(args.id), error: null })
-    if (op === 'video.watermark.delete' && hasMethod(watermarks, 'delete')) {
-      await watermarks.delete(args.id)
-      return json({ result: true, error: null })
-    }
+    if (op === 'video.watermark.get') return videoAction(watermarks, 'get', args.id)
+    if (op === 'video.watermark.delete') return videoAction(watermarks, 'delete', args.id)
     throw new TypeError('Invalid Stream watermark request')
   })
 }
@@ -374,41 +347,23 @@ export async function runVideoCall(op: string, args: Record<string, unknown>, ct
     if (op === 'video.watermarks' || op.startsWith('video.watermark.'))
       return await videoWatermarks(op, library.watermarks, args, ctx)
     if (op === 'video.list') {
-      const query = videoQuery(args.query)
-      return await withVideoHandle(library.videos, async (videos) => {
-        if (!hasMethod(videos, 'list')) throw new TypeError('Invalid Stream videos')
-        const result = await videos.list(query)
-        if (!Array.isArray(result)) throw new TypeError('Invalid Stream list')
-        return json({ result, error: null })
-      })
+      const query = videoOptions(args.query, 'query')
+      return await withVideoHandle(library.videos, (videos) => videoAction(videos, 'list', query))
     }
     if (typeof args.id !== 'string') throw new TypeError('Invalid Stream video request')
     if (op === 'video.clip') {
       const { startTimeSeconds, endTimeSeconds } = args
-      if (
-        !hasMethod(library, 'clip') ||
-        typeof startTimeSeconds !== 'number' ||
-        typeof endTimeSeconds !== 'number'
-      )
+      if (typeof startTimeSeconds !== 'number' || typeof endTimeSeconds !== 'number')
         throw new TypeError('Invalid Stream clip')
-      const result = await library.clip(args.id, { startTimeSeconds, endTimeSeconds })
-      return json({ result, error: null })
+      return await videoAction(library, 'clip', args.id, { startTimeSeconds, endTimeSeconds })
     }
-    if (!hasMethod(library, 'video')) throw new TypeError('Invalid Stream video request')
+    const open = bindingMethod(library, 'video')
     if (op === 'video.update') {
-      const patch = videoPatch(args.patch)
-      return await withVideoHandle(library.video(args.id), async (video) => {
-        if (!hasMethod(video, 'update')) throw new TypeError('Invalid Stream video')
-        return json({ result: await video.update(patch), error: null })
-      })
+      const patch = videoOptions(args.patch, 'update')
+      return await withVideoHandle(open(args.id), (video) => videoAction(video, 'update', patch))
     }
-    if (op === 'video.delete') {
-      return await withVideoHandle(library.video(args.id), async (video) => {
-        if (!hasMethod(video, 'delete')) throw new TypeError('Invalid Stream video')
-        await video.delete()
-        return json({ result: true, error: null })
-      })
-    }
+    if (op === 'video.delete')
+      return await withVideoHandle(open(args.id), (video) => videoAction(video, 'delete'))
     if (
       op === 'video.downloads' ||
       op === 'video.download.generate' ||
@@ -417,9 +372,7 @@ export async function runVideoCall(op: string, args: Record<string, unknown>, ct
       const { kind } = args
       if (op !== 'video.downloads' && typeof kind !== 'string')
         throw new TypeError('Invalid Stream download type')
-      return await withVideoHandle(library.video(args.id), (video) =>
-        videoDownloads(op, video, kind),
-      )
+      return await withVideoHandle(open(args.id), (video) => videoDownloads(op, video, kind))
     }
     const track = [
       'video.caption',
@@ -435,11 +388,11 @@ export async function runVideoCall(op: string, args: Record<string, unknown>, ct
       if (!positiveU32(args.stream)) throw new TypeError('Invalid caption stream')
       stream = args.stream
     }
-    return await withVideoHandle(library.video(args.id), async (video) => {
-      if (op !== 'video.details') return videoCaptions(op, video, language, stream, ctx)
-      if (!hasMethod(video, 'details')) throw new TypeError('Invalid Stream video')
-      return json({ result: await video.details(), error: null })
-    })
+    return await withVideoHandle(open(args.id), (video) =>
+      op === 'video.details'
+        ? videoAction(video, 'details')
+        : videoCaptions(op, video, language, stream, ctx),
+    )
   } catch (error) {
     if (
       !isRecord(error) ||

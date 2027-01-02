@@ -196,6 +196,40 @@ describe('Stream library', () => {
     expect(() => ctx.streams.take(stream)).toThrow('Unknown stream')
   })
 
+  it('calls caption lists on their receiver and releases both handles on malformed results', async () => {
+    const released: string[] = []
+    const list = vi
+      .fn<(language?: string) => Promise<unknown>>()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce(null)
+    const captions = { list, [Symbol.dispose]: () => released.push('captions') }
+    const video = () => ({ captions, [Symbol.dispose]: () => released.push('video') })
+    const ctx = new Invocation({ STREAM: { video } })
+    const args = { binding: 'STREAM', id: 'one' }
+    expect(await runVideoCall('video.captions', args, ctx)).toEqual(
+      json({ result: [], error: null }),
+    )
+    await expect(runVideoCall('video.captions', { ...args, language: 'ja' }, ctx)).rejects.toThrow(
+      TypeError,
+    )
+    expect(list.mock.calls).toEqual([[], ['ja']])
+    for (const receiver of list.mock.contexts) expect(receiver).toBe(captions)
+    expect(released).toEqual(['captions', 'video', 'captions', 'video'])
+  })
+
+  it('keeps an unsubmitted watermark stream and disposes the unsupported target', async () => {
+    const dispose = vi.fn<() => void>()
+    const ctx = new Invocation({ STREAM: { watermarks: { [Symbol.dispose]: dispose } } })
+    const source = new ReadableStream<Uint8Array>()
+    const { id: stream } = ctx.streams.add(source)
+    await expect(
+      runVideoCall('video.watermark.generate', { binding: 'STREAM', stream }, ctx),
+    ).rejects.toThrow(TypeError)
+    expect(dispose).toHaveBeenCalledOnce()
+    expect(ctx.streams.take(stream)).toBe(source)
+    await source.cancel()
+  })
+
   it('keeps the caption stream available if the upload method is unavailable', async () => {
     const video = vi.fn<() => unknown>(() => ({ captions: {} }))
     const ctx = new Invocation({ STREAM: { video } })

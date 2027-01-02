@@ -1,10 +1,33 @@
 import { describe, expect, it, vi } from 'vitest'
-import { Invocation, MissingBinding, json } from './invocation.ts'
+import { Invocation, MissingBinding, bindingMethod, json } from './invocation.ts'
 import { decodeRpcReply, openService, RpcStub } from './rpc.ts'
 import { encodeResponse } from './abi.ts'
 import { runDurableCall } from './durable.ts'
 
 describe('service bindings', () => {
+  it('invokes a remote method with its receiver without looking up nested RPC properties', () => {
+    const read = new Proxy(
+      function (this: { prefix: string }, name: string) {
+        return this.prefix + name
+      },
+      {
+        get(_method, key) {
+          throw new TypeError(`Unexpected RPC property ${String(key)}`)
+        },
+      },
+    )
+    const lookup = vi.fn<() => void>()
+    const receiver = {
+      prefix: 'items/',
+      get read() {
+        lookup()
+        return read
+      },
+    }
+    expect(bindingMethod(receiver, 'read')('tea')).toBe('items/tea')
+    expect(lookup).toHaveBeenCalledOnce()
+  })
+
   it('releases the transferred stream if the RPC response cannot be constructed', async () => {
     const ctx = new Invocation({})
     const cancel = vi.fn<() => void>()

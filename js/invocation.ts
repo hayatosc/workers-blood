@@ -153,8 +153,9 @@ export function encodeHostJson(value: unknown): Uint8Array {
 }
 
 export function bindingMethod(value: unknown, key: string): (...args: unknown[]) => unknown {
-  if (!hasMethod(value, key)) throw new TypeError(`Invalid ${key} binding`)
-  return value[key].bind(value)
+  const method = isBindingTarget(value) && value[key]
+  if (typeof method !== 'function') throw new TypeError(`Invalid ${key} binding`)
+  return (...args): unknown => Reflect.apply(method, value, args)
 }
 
 export class MissingBinding extends Error {}
