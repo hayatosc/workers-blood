@@ -1060,53 +1060,48 @@ bucket.list unavailable");let page=await bucket.list({...prefix&&{prefix},...cur
 typeof page.truncated!=="boolean")throw TypeError("Invalid R2 list response");for(let object of page.objects)this.writeStr(objectKey(object.
 key));if(count+=page.objects.length,!page.truncated)return;let next=page.cursor;if(typeof next!=="string"||!next||seen.has(next))
 throw TypeError("Missing or repeated R2 list cursor");return seen.add(next),readPage(next)};await readPage(),this.view.setUint32(offset,
-count,!0)}writeOptStr(s){if(s===null||s===void 0)this.writeU8(0);else this.writeU8(1),this.writeStr(s)}writeHead(head){this.
-writeStr(head.key),this.writeU64(head.size),this.writeStr(head.etag),this.writeOptStr(head.contentType)}}class R2Reader extends WireReader{readOptStr(){
-let tag=this.readU8();if(tag===0)return null;if(tag!==1)throw Error("Invalid WKR1 optional string tag");return this.readStr()}readCondition(){
-let tag=this.readU8();if(tag===R2_COND_NONE)return{kind:"none"};if(tag===R2_COND_ETAG_MATCHES)return{kind:"etagMatches",
-etag:this.readStr()};if(tag===R2_COND_ETAG_DOES_NOT_MATCH)return{kind:"etagDoesNotMatch",etag:this.readStr()};throw Error(`\
-WKR1 unknown condition tag: ${tag}`)}}function toR2OnlyIf(cond){if(cond.kind==="etagMatches")return{etagMatches:cond.etag};
-if(cond.kind==="etagDoesNotMatch")return{etagDoesNotMatch:cond.etag};return}function toHead(obj){return{key:obj.key,size:obj.
-size,etag:obj.etag,contentType:obj.httpMetadata?.contentType??null}}function responseHeader(status){let w=new R2Writer;return w.
-writeU32(R2_ABI_MAGIC),w.writeU8(status),w}function encodeR2Error(status,message){let w=responseHeader(status),text=typeof message===
-"string"?message:message instanceof Error?message.message:message===null||message===void 0?"":JSON.stringify(message);return w.
-writeStr(text),w.finish()}function decodeR2Request(bytes){let r=new R2Reader(bytes,"WKR1"),magic=r.readU32();if(magic!==
-R2_ABI_MAGIC)throw Error(`WKR1 bad magic: 0x${magic.toString(16)}`);let request=readR2Request(r);if(r.pos!==bytes.byteLength)
-throw Error("Trailing WKR1 bytes");return request}function readR2Request(r){let op=r.readU8();switch(op){case R2_OP_GET:
-return{op,key:r.readStr(),onlyIf:r.readCondition()};case R2_OP_HEAD:case R2_OP_DELETE:return{op,key:r.readStr()};case R2_OP_PUT:
-return{op,key:r.readStr(),contentType:r.readOptStr(),onlyIf:r.readCondition(),body:r.readBytes()};case R2_OP_LIST:return{op,
-prefix:r.readStr()};case R2_OP_CREATE_MULTIPART:return{op,key:r.readStr(),contentType:r.readOptStr()};case R2_OP_UPLOAD_PART:case R2_OP_UPLOAD_PART_STREAM:{
-let key=r.readStr(),uploadId=r.readStr(),partNumber=r.readU16();if(op===R2_OP_UPLOAD_PART)return{op,key,uploadId,partNumber,
-body:r.readBytes()};let stream=r.readU32();if(!stream)throw Error("Missing WKR1 upload stream");return{op,key,uploadId,partNumber,
-stream}}case R2_OP_COMPLETE_MULTIPART:{let key=r.readStr(),uploadId=r.readStr(),count=r.readU32(),parts=[];for(let i=0;i<
-count;i++)parts.push({partNumber:r.readU16(),etag:r.readStr()});return{op,key,uploadId,parts}}case R2_OP_ABORT_MULTIPART:
-return{op,key:r.readStr(),uploadId:r.readStr()};default:throw Error(`WKR1 unknown op: ${op}`)}}async function runR2(bucket,
-reqBytes,streams){let req;try{req=decodeR2Request(reqBytes)}catch(err){return encodeR2Error(R2_RES_ERR_HOST,err instanceof
-Error?err.message:String(err))}try{switch(req.op){case R2_OP_GET:{if(!bucket.get)return encodeR2Error(R2_RES_ERR_HOST,"b\
-ucket.get unavailable");let onlyIf=toR2OnlyIf(req.onlyIf),obj=await bucket.get(req.key,onlyIf?{onlyIf}:void 0);if(!obj)return responseHeader(R2_RES_NOT_FOUND).
-finish();if(typeof obj.arrayBuffer!=="function")return encodeR2Error(R2_RES_ERR_PRECONDITION_FAILED,"etag condition not \
-satisfied");let body=new Uint8Array(await obj.arrayBuffer()),w=responseHeader(R2_RES_OK_OBJECT);return w.writeHead(toHead(obj)),
-w.finishWithBytes(body)}case R2_OP_HEAD:{if(!bucket.head)return encodeR2Error(R2_RES_ERR_HOST,"bucket.head unavailable");
-let obj=await bucket.head(req.key);if(!obj)return responseHeader(R2_RES_NOT_FOUND).finish();let w=responseHeader(R2_RES_OK_HEAD);
-return w.writeHead(toHead(obj)),w.finish()}case R2_OP_PUT:{if(!bucket.put)return encodeR2Error(R2_RES_ERR_HOST,"bucket.p\
-ut unavailable");let opts={},onlyIf=toR2OnlyIf(req.onlyIf);if(onlyIf)opts.onlyIf=onlyIf;if(req.contentType)opts.httpMetadata=
-{contentType:req.contentType};let obj=await bucket.put(req.key,req.body,Object.keys(opts).length>0?opts:void 0);if(!obj)
-return encodeR2Error(R2_RES_ERR_PRECONDITION_FAILED,"etag condition not satisfied");let w=responseHeader(R2_RES_OK_HEAD);
-return w.writeHead(toHead(obj)),w.finish()}case R2_OP_DELETE:{if(!bucket.delete)return encodeR2Error(R2_RES_ERR_HOST,"bu\
-cket.delete unavailable");return await bucket.delete(req.key),responseHeader(R2_RES_OK_EMPTY).finish()}case R2_OP_LIST:{
-let w=responseHeader(R2_RES_OK_KEYS);return await w.writeKeys(bucket,req.prefix),w.finish()}case R2_OP_CREATE_MULTIPART:{
-if(!bucket.createMultipartUpload)return encodeR2Error(R2_RES_ERR_HOST,"bucket.createMultipartUpload unavailable");let opts=req.
-contentType?{httpMetadata:{contentType:req.contentType}}:void 0,upload=await bucket.createMultipartUpload(req.key,opts),
-w=responseHeader(R2_RES_OK_UPLOAD_ID);return w.writeStr(upload.uploadId),w.finish()}case R2_OP_UPLOAD_PART:case R2_OP_UPLOAD_PART_STREAM:{
-let value=req.op===R2_OP_UPLOAD_PART?req.body:streams?.take(req.stream);if(!value)throw Error("Missing R2 upload stream");
-try{if(!bucket.resumeMultipartUpload)throw Error("bucket.resumeMultipartUpload unavailable");let part=await bucket.resumeMultipartUpload(req.
-key,req.uploadId).uploadPart(req.partNumber,value),w=responseHeader(R2_RES_OK_PART);return w.writeU16(part.partNumber),w.
-writeStr(part.etag),w.finish()}catch(error){if(value instanceof ReadableStream)cancelUnused(value);throw error}}case R2_OP_COMPLETE_MULTIPART:{
-if(!bucket.resumeMultipartUpload)return encodeR2Error(R2_RES_ERR_HOST,"bucket.resumeMultipartUpload unavailable");let obj=await bucket.
-resumeMultipartUpload(req.key,req.uploadId).complete(req.parts),w=responseHeader(R2_RES_OK_HEAD);return w.writeHead(toHead(obj)),
-w.finish()}case R2_OP_ABORT_MULTIPART:{if(!bucket.resumeMultipartUpload)return encodeR2Error(R2_RES_ERR_HOST,"bucket.res\
-umeMultipartUpload unavailable");return await bucket.resumeMultipartUpload(req.key,req.uploadId).abort(),responseHeader(R2_RES_OK_EMPTY).
-finish()}default:return encodeR2Error(R2_RES_ERR_HOST,"unsupported R2 op")}}catch(err){let msg=err instanceof Error?err.
+count,!0)}}class R2Reader extends WireReader{readOptStr(){let tag=this.readU8();if(tag===0)return null;if(tag!==1)throw Error("\
+Invalid WKR1 optional string tag");return this.readStr()}readCondition(){let tag=this.readU8();if(tag===R2_COND_NONE)return{kind:"\
+none"};if(tag===R2_COND_ETAG_MATCHES)return{kind:"etagMatches",etag:this.readStr()};if(tag===R2_COND_ETAG_DOES_NOT_MATCH)
+return{kind:"etagDoesNotMatch",etag:this.readStr()};throw Error(`WKR1 unknown condition tag: ${tag}`)}}function toR2OnlyIf(cond){
+return cond.kind==="none"?void 0:{[cond.kind]:cond.etag}}function encodeHead(head,body){let w=responseHeader(body?R2_RES_OK_OBJECT:
+R2_RES_OK_HEAD);w.writeStr(head.key),w.writeU64(head.size),w.writeStr(head.etag);let type=head.httpMetadata?.contentType??
+void 0;if(w.writeU8(type===void 0?0:1),type!==void 0)w.writeStr(type);return body?w.finishWithBytes(body):w.finish()}function resumeUpload(bucket,
+req){if(!bucket.resumeMultipartUpload)throw Error("bucket.resumeMultipartUpload unavailable");return bucket.resumeMultipartUpload(req.
+key,req.uploadId)}function responseHeader(status){let w=new R2Writer;return w.writeU32(R2_ABI_MAGIC),w.writeU8(status),w}
+function encodeR2Error(status,message){let w=responseHeader(status),text=typeof message==="string"?message:message instanceof
+Error?message.message:message===null||message===void 0?"":JSON.stringify(message);return w.writeStr(text),w.finish()}function decodeR2Request(bytes){
+let r=new R2Reader(bytes,"WKR1"),magic=r.readU32();if(magic!==R2_ABI_MAGIC)throw Error(`WKR1 bad magic: 0x${magic.toString(16)}`);
+let request=readR2Request(r);if(r.pos!==bytes.byteLength)throw Error("Trailing WKR1 bytes");return request}function readR2Request(r){
+let op=r.readU8();switch(op){case R2_OP_GET:return{op,key:r.readStr(),onlyIf:r.readCondition()};case R2_OP_HEAD:case R2_OP_DELETE:
+return{op,key:r.readStr()};case R2_OP_PUT:return{op,key:r.readStr(),contentType:r.readOptStr(),onlyIf:r.readCondition(),
+body:r.readBytes()};case R2_OP_LIST:return{op,prefix:r.readStr()};case R2_OP_CREATE_MULTIPART:return{op,key:r.readStr(),
+contentType:r.readOptStr()};case R2_OP_UPLOAD_PART:case R2_OP_UPLOAD_PART_STREAM:{let key=r.readStr(),uploadId=r.readStr(),
+partNumber=r.readU16();if(op===R2_OP_UPLOAD_PART)return{op,key,uploadId,partNumber,body:r.readBytes()};let stream=r.readU32();
+if(!stream)throw Error("Missing WKR1 upload stream");return{op,key,uploadId,partNumber,stream}}case R2_OP_COMPLETE_MULTIPART:{
+let key=r.readStr(),uploadId=r.readStr(),count=r.readU32(),parts=[];for(let i=0;i<count;i++)parts.push({partNumber:r.readU16(),
+etag:r.readStr()});return{op,key,uploadId,parts}}case R2_OP_ABORT_MULTIPART:return{op,key:r.readStr(),uploadId:r.readStr()};default:
+throw Error(`WKR1 unknown op: ${op}`)}}async function runR2(bucket,reqBytes,streams){let req;try{req=decodeR2Request(reqBytes)}catch(err){
+return encodeR2Error(R2_RES_ERR_HOST,err instanceof Error?err.message:String(err))}try{switch(req.op){case R2_OP_GET:{if(!bucket.
+get)return encodeR2Error(R2_RES_ERR_HOST,"bucket.get unavailable");let onlyIf=toR2OnlyIf(req.onlyIf),obj=await bucket.get(req.
+key,onlyIf?{onlyIf}:void 0);if(!obj)return responseHeader(R2_RES_NOT_FOUND).finish();if(typeof obj.arrayBuffer!=="functi\
+on")return encodeR2Error(R2_RES_ERR_PRECONDITION_FAILED,"etag condition not satisfied");return encodeHead(obj,new Uint8Array(await obj.
+arrayBuffer()))}case R2_OP_HEAD:{if(!bucket.head)return encodeR2Error(R2_RES_ERR_HOST,"bucket.head unavailable");let obj=await bucket.
+head(req.key);if(!obj)return responseHeader(R2_RES_NOT_FOUND).finish();return encodeHead(obj)}case R2_OP_PUT:{if(!bucket.
+put)return encodeR2Error(R2_RES_ERR_HOST,"bucket.put unavailable");let opts={},onlyIf=toR2OnlyIf(req.onlyIf);if(onlyIf)opts.
+onlyIf=onlyIf;if(req.contentType)opts.httpMetadata={contentType:req.contentType};let obj=await bucket.put(req.key,req.body,
+Object.keys(opts).length>0?opts:void 0);if(!obj)return encodeR2Error(R2_RES_ERR_PRECONDITION_FAILED,"etag condition not \
+satisfied");return encodeHead(obj)}case R2_OP_DELETE:{if(!bucket.delete)return encodeR2Error(R2_RES_ERR_HOST,"bucket.del\
+ete unavailable");return await bucket.delete(req.key),responseHeader(R2_RES_OK_EMPTY).finish()}case R2_OP_LIST:{let w=responseHeader(R2_RES_OK_KEYS);
+return await w.writeKeys(bucket,req.prefix),w.finish()}case R2_OP_CREATE_MULTIPART:{if(!bucket.createMultipartUpload)return encodeR2Error(R2_RES_ERR_HOST,
+"bucket.createMultipartUpload unavailable");let opts=req.contentType?{httpMetadata:{contentType:req.contentType}}:void 0,
+upload=await bucket.createMultipartUpload(req.key,opts),w=responseHeader(R2_RES_OK_UPLOAD_ID);return w.writeStr(upload.uploadId),
+w.finish()}case R2_OP_UPLOAD_PART:case R2_OP_UPLOAD_PART_STREAM:{let value=req.op===R2_OP_UPLOAD_PART?req.body:streams?.
+take(req.stream);if(!value)throw Error("Missing R2 upload stream");try{let part=await resumeUpload(bucket,req).uploadPart(req.
+partNumber,value),w=responseHeader(R2_RES_OK_PART);return w.writeU16(part.partNumber),w.writeStr(part.etag),w.finish()}catch(error){
+if(value instanceof ReadableStream)cancelUnused(value);throw error}}case R2_OP_COMPLETE_MULTIPART:return encodeHead(await resumeUpload(bucket,
+req).complete(req.parts));case R2_OP_ABORT_MULTIPART:return await resumeUpload(bucket,req).abort(),responseHeader(R2_RES_OK_EMPTY).
+finish();default:return encodeR2Error(R2_RES_ERR_HOST,"unsupported R2 op")}}catch(err){let msg=err instanceof Error?err.
 message:String(err);if(/precondition/i.test(msg))return encodeR2Error(R2_RES_ERR_PRECONDITION_FAILED,msg);if("uploadId"in
 req&&(isRecord(err)&&(err.code===10024||err.code==="NoSuchUpload")||/no\s*such\s*upload|upload.*(?:not found|does not exist)|\b10024\b/i.
 test(msg)))return encodeR2Error(R2_RES_ERR_UPLOAD_NOT_FOUND,req.uploadId);return encodeR2Error(R2_RES_ERR_HOST,msg)}}function isObjectBody(value){
