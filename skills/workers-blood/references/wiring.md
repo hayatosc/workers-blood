@@ -2,17 +2,17 @@
 
 ## Wasm event exports & dispatchers
 
-Export only the events your Worker handles in the `wasm/` cdylib package. Always provide `workers.host.Host` alongside any binding host layers inside the exported function.
+Export only the events your Worker handles in the `wasm/` cdylib package. Always provide `workers.host.Host` alongside any binding host layers inside the exported function; if the handler also uses `std.sys.Clock` or `std.Log`, additionally provide `workers.host.ClockHost` + `workers.host.Clock` or `workers.host.ConsoleHost` + `workers.host.Console(min_level)`.
 
 | `@export` name | Use case | Dispatcher in `workers.host` |
 | --- | --- | --- |
 | `wb_handle_fetch` | Buffered HTTP fetch | `dispatch_fetch(bytes, handler)` |
 | `wb_handle_stream` | Streaming HTTP fetch / WebSocket upgrade | `dispatch_stream(bytes, handler)` |
 | `wb_handle_hono` | Hono middleware (`createHonoMiddleware`) | `dispatch_stream` + `hono_next` |
-| `wb_handle_body` | Streaming request body callback | host stream callback |
+| `wb_handle_body` | Generated-body producer callback for `BodyStream.generate` (`write_body_*`) | host stream producer callback |
 | `wb_handle_task` | Deferred `waitUntil` background task | host task callback |
 | `wb_handle_queue` | Queue consumer (`WKQ1` batch) | `dispatch_queue` / `dispatch_queue_batch` / `dispatch_queue_optional` |
-| `wb_handle_queue_v8` | Queue consumer with V8 metadata/headers | `dispatch_queue` / `dispatch_queue_batch` |
+| `wb_handle_queue_v8` | Queue consumer with metadata-only `WKQ1` frames (bodies kept by-reference on invocation; fetched via `queue_v8_body`) | `dispatch_queue` / `dispatch_queue_batch` |
 | `wb_handle_scheduled` | Cron trigger | `dispatch_scheduled(bytes, handler)` |
 | `wb_handle_email` | Email Workers | `dispatch_email(bytes, handler)` |
 | `wb_handle_durable` | Durable Object `fetch` | `dispatch_fetch` / `dispatch_stream` |
@@ -24,16 +24,16 @@ Export only the events your Worker handles in the `wasm/` cdylib package. Always
 | `wb_handle_tail` | Tail Worker | `dispatch_tail(bytes, handler)` |
 | `wb_handle_connect` | Inbound TCP/UDP socket handler | `dispatch_connect(bytes, handler)` |
 
-## Service → Host layer → Test / Memory layer
+## Service → Production layer → Native test layer
 
-All host layers under `workers.host` require `workers.host.Host` (except `Clock` → `ClockHost` and `Console` → `ConsoleHost`).
+Production `*Host` and `Live` layers under `workers.host` require `workers.host.Host` (except `workers.host.Clock` → `workers.host.ClockHost` and `workers.host.Console` → `workers.host.ConsoleHost`). Native `Memory` and `Replay` test layers never require `workers.host.Host` and must not be paired with it in native `blood test`.
 
 | Service (`needs { ... }`) | Production layer | Native test layer |
 | --- | --- | --- |
 | `workers.Env` | `workers.host.EnvHost` | `workers.Env.Memory(entries)` |
 | `workers.Kv`, `KvNamespace`, `KvBulk` | `workers.host.KvHost` | `workers.Kv.Memory` *(needs `std.sys.Clock.Test`)* |
 | `workers.R2` | `workers.host.R2Host` | `workers.R2.Memory` |
-| `workers.Cache` | `workers.host.CacheHost` | `workers.Cache.Memory` or `workers.Cache.TimedMemory` *(needs `std.sys.Clock.Test`)* |
+| `workers.Cache` | `workers.host.CacheHost` | `workers.Cache.Memory` *(no clock)* / `workers.Cache.TimedMemory` *(needs `std.sys.Clock.Test`)* |
 | `workers.Fetcher` | `workers.host.FetcherHost` / `BoundFetcher(client)` | `workers.Fetcher.Memory(routes)` |
 | `workers.ExecutionContext` | `workers.host.ExecutionContextHost` | `workers.ExecutionContext.Memory(ctx_log)` |
 | `workers.Queue`, `QueueBatch` | `workers.host.QueueHost` | `workers.Queue.Memory(queue_log)` |
@@ -47,10 +47,10 @@ All host layers under `workers.host` require `workers.host.Host` (except `Clock`
 | `workers.host.WebSocketSession` | `workers.host.WebSocketSession.Live(socket)` | `workers.host.WebSocketSession.Memory(state)` |
 | `workers.host.WebSocketGroup`, `WebSocketConnections` | `workers.host.WebSocketGroup.Live` | `workers.host.WebSocketGroup.Memory(sockets)` |
 | `workers.host.WorkflowSteps` | `workers.host.WorkflowSteps.Live` | `workers.host.WorkflowSteps.Replay(history)` |
-| `sql.Db` *(via `workers.d1`)* | `workers.d1.Live(binding)` / `SessionLive(session)` / `DurableLive` | `sql.sqlite.Memory` *(portable SQL only)* |
-| `http.Call` *(via `workers.http`)* | `workers.http.FetchCall` / `StreamCall(client)` | `workers.http.FetchCall` + `workers.Fetcher.Memory(routes)` |
-| `std.sys.Clock` | `workers.host.Clock` | `std.sys.Clock.Test` |
-| `std.Log` | `workers.host.Console(min_level)` | standard test logger |
+| `sql.Db` *(via `workers.d1`)* | `workers.d1.Live(binding)` / `SessionLive(session)` / `DurableLive` | `sql.sqlite.Memory` *(with `std.sys.Clock.Live`, `std.sys.Random.Live`; portable SQL only)* |
+| `http.Call` *(via `workers.http`)* | `workers.http.FetchCall` *(needs `workers.Fetcher`, e.g. `workers.host.FetcherHost`)* / `workers.http.StreamCall(client)` *(needs `workers.host.Host`, `std.sys.Clock` via `Clock` + `ClockHost`)* | `workers.http.FetchCall` + `workers.Fetcher.Memory(routes)` |
+| `std.sys.Clock` | `workers.host.Clock` *(needs `workers.host.ClockHost`)* | `std.sys.Clock.Test` |
+| `std.Log` | `workers.host.Console(min_level)` *(needs `workers.host.ConsoleHost`)* | standard test logger |
 
 ## Linear resources & terminal operations
 
@@ -65,3 +65,5 @@ Each linear type must be consumed **exactly once** on every control-flow path:
 | `workers.host.IncomingEmail` | `accept`, `reject(reason)`, `forward(dest, ...)`, `forward_many(dests, ...)`, `reply(content)`, `retry` |
 | `workers.host.WebSocketClient` | `close`, `close_with(code, reason)` |
 | `workers.host.WorkflowSubscription` | `close` |
+| `workers.host.RpcReply` | return from a `dispatch_rpc_reply` handler |
+| `workers.http.SseWriter` | `SseWriter.finish` |

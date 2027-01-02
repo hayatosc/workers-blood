@@ -18,11 +18,11 @@ Every Workers binding is a Blood service declared in `needs { ... }`, and recove
 fn handle_kv_item(req: workers.Request, raw_key: str) -> workers.Response needs { workers.Kv } fails { workers.KvError }
 ```
 
-The SDK also distinguishes transport and binding errors (`CallError.MissingBinding`, `.Timeout`, `.BadWire`, `.Failed`) from an ordinary absent value (`Option.None`), so a missing binding never silently turns into a cache miss. See [`examples/hello-kv/main.blood`](examples/hello-kv/main.blood).
+On the host layer, transport and binding errors (`workers.host.CallError.MissingBinding`, `.Timeout`, `.BadWire`, `.Failed` — mapped onto domain errors such as `workers.KvError.BindingNotFound` and `.HostFailure` by `KvHost`) stay distinct from an ordinary absent value (`Option.None`), so an unconfigured binding does not silently become a cache miss in production. Native `workers.Kv.Memory` does not validate binding names and returns `.None` for unwritten namespaces. See [`examples/hello-kv/main.blood`](examples/hello-kv/main.blood).
 
 ### Deterministic native tests without `workerd`
 
-Because handlers depend only on abstract services, the same code runs against JSPI host layers in Wasm and in-memory layers in native `blood test` — no mock frameworks, no JavaScript runtime, and no `workerd` startup during unit tests.
+Handlers that depend only on portable services (rather than `workers.host.Host` directly, such as streaming `hello_kv.download`) run unchanged against JSPI host layers in Wasm and in-memory layers in native `blood test` — no mock frameworks, no JavaScript runtime, and no `workerd` startup during unit tests.
 
 ```blood
 provide { std.sys.Clock.Test, workers.Env.Memory(entries), workers.Kv.Memory } {
@@ -35,23 +35,17 @@ provide { std.sys.Clock.Test, workers.Env.Memory(entries), workers.Kv.Memory } {
 }
 ```
 
-Virtual time via `std.sys.Clock.Test` makes TTL expiry deterministic, and Blood's built-in `verify.property` runs directly against Workers handlers. Portable SQL handlers written against `sql.Db` can likewise run on `sql.sqlite.Memory` locally before targeting D1. See [`tests/integration/src/hello_kv_tests.blood`](tests/integration/src/hello_kv_tests.blood) and [`examples/d1-todos/main.blood`](examples/d1-todos/main.blood).
+Virtual time via `std.sys.Clock.Test` makes TTL expiry deterministic, and Blood's built-in `verify.property` runs directly against Workers handlers. Portable `sql.Db` handlers can likewise run locally with `provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory }` before targeting D1. See [`tests/integration/src/hello_kv_tests.blood`](tests/integration/src/hello_kv_tests.blood), [`tests/integration/src/d1_todos_tests.blood`](tests/integration/src/d1_todos_tests.blood), and [`examples/d1-todos/main.blood`](examples/d1-todos/main.blood).
 
 ### Linear types for Workers resources
 
-Forgotten `ack()` calls, double-acknowledged queue deliveries, or unclosed multipart uploads fail at compile time rather than leaking at runtime. `workers-blood` models `QueueMessage<T>`, `R2Multipart`, `ResponseToken`, `ResponseWriter`, `IncomingEmail`, `WebSocketClient`, and `WorkflowSubscription` as linear values that must be consumed exactly once:
+Forgotten `ack()` calls, double-acknowledged queue deliveries, or skipped multipart completion/abort calls fail at compile time. `workers-blood` models `workers.QueueMessage<T>`, `workers.R2Multipart`, `workers.host.ResponseToken`, `workers.host.ResponseWriter`, `workers.host.IncomingEmail`, `workers.host.WebSocketClient`, `workers.host.WorkflowSubscription`, and `workers.host.RpcReply` as linear values that must be consumed exactly once (for fallible remote operations like `R2Multipart.abort`, the type enforces attempting completion or abort even if the remote call itself fails):
 
 ```blood
-pub fn handle_queue(_queue: str, move msg: workers.QueueMessage<Vec<u8>>) -> workers.QueueDisposition needs { workers.Kv } {
-    let .Ok(key) = (try workers.KvKey.parse("q:${msg.id}")) else { return msg.retry(10) }
-    match (try workers.Kv.put("KV", key, msg.body, .None)) {
-        .Ok(_) => msg.ack(),
-        .Err(_) => msg.retry(10),
-    }
-}
+pub fn handle_queue(_queue: str, move msg: workers.QueueMessage<Vec<u8>>) -> workers.QueueDisposition needs { workers.Kv }
 ```
 
-See [`examples/queue-fetch/main.blood`](examples/queue-fetch/main.blood) and [`examples/r2-objects/main.blood`](examples/r2-objects/main.blood).
+Returning from `handle_queue` without consuming `msg` via `msg.ack()`, `msg.retry(...)`, `msg.retry_default()`, or `msg.implicit()` is a compile error. See [`examples/queue-fetch/main.blood`](examples/queue-fetch/main.blood) and [`examples/r2-objects/main.blood`](examples/r2-objects/main.blood).
 
 ### Platform invariants in types and a zero-capability core
 

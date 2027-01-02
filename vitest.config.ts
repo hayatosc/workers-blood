@@ -12,7 +12,7 @@ export default defineConfig({
       {
         test: {
           name: 'js',
-          include: ['js/**/*.test.ts'],
+          include: ['js/**/*.test.ts', 'scripts/**/*.test.ts'],
           exclude: [bridgeTests, networkTests],
         },
       },

@@ -5,9 +5,9 @@ description: Build, wire, and test Cloudflare Workers in Blood with workers-bloo
 
 # workers-blood
 
-Use the upstream `blood` skill for Blood syntax, compiler diagnostics, and standard-library APIs. This skill covers `workers-blood` architecture, boundary rules, and wiring.
+Use the upstream `blood` skill for Blood syntax, compiler diagnostics, and standard-library APIs. This skill covers `workers-blood` architecture, boundary rules, and wiring. Treat public Blood signatures and `js/worker.ts` as the source of truth for exact API details.
 
-For complete lookup tables of `@export("wb_handle_*")` entrypoints, Service → Host / Memory layer mappings, and linear resource terminal operations, read [`references/wiring.md`](references/wiring.md).
+For quick lookup tables of `@export("wb_handle_*")` entrypoints, Service → Host / Memory layer mappings, and linear resource terminal operations, read [`references/wiring.md`](references/wiring.md).
 
 ## Choose the package
 
@@ -55,7 +55,7 @@ test "handler works in memory" {
 ## Boundary rules
 
 - **Invocation isolation**: Every Workers event runs in a fresh Wasm instance. Never persist JS handles (streams, sockets, service stubs, D1 sessions) across invocations; persist bookmarks, IDs, or plain data.
-- **Native test wiring**: Check each `Memory` layer's required clock or state in [`references/wiring.md`](references/wiring.md). `Kv.Memory`, `Cache.TimedMemory`, `DurableAlarm.Memory`, and `RateLimiter.Memory` require `std.sys.Clock.Test`; advance virtual time with `std.sys.Clock.Test.advance(...)`. Use `sql.sqlite.Memory` for portable `sql.Db` logic (not D1 session bookmarks).
-- **Linear resources**: Consume `ResponseToken`, `ResponseWriter`, `QueueMessage<T>`, `R2Multipart`, `IncomingEmail`, `WebSocketClient`, and `WorkflowSubscription` exactly once via their terminal operation (see [`references/wiring.md`](references/wiring.md)). Non-linear invocation resources (`BodyStream`, socket handles) must still be consumed, forwarded, closed, or canceled and never reused after failure or transfer.
-- **Error separation**: Keep `CallError.MissingBinding`, `.Timeout`, `.BadWire`, and `.Failed` distinct from `Option.None`. Never collapse transport or binding failures into a cache miss or silent empty result.
+- **Native test wiring**: Check each `Memory` layer's required clock or state in [`references/wiring.md`](references/wiring.md). `workers.Kv.Memory`, `workers.Cache.TimedMemory`, `workers.DurableAlarm.Memory`, and `workers.host.RateLimiter.Memory` require `std.sys.Clock.Test`; advance virtual time with `std.sys.Clock.Test.advance(...)`. Use `sql.sqlite.Memory` (with `std.sys.Clock.Live` and `std.sys.Random.Live`) for portable `sql.Db` logic, not D1 session bookmarks.
+- **Linear resources**: Consume `workers.QueueMessage<T>`, `workers.R2Multipart`, `workers.host.ResponseToken`, `workers.host.ResponseWriter`, `workers.host.IncomingEmail`, `workers.host.WebSocketClient`, `workers.host.WorkflowSubscription`, `workers.host.RpcReply`, and `workers.http.SseWriter` exactly once via their terminal operation (see [`references/wiring.md`](references/wiring.md)). Non-linear invocation resources (`workers.host.BodyStream`, socket handles) must still be consumed, forwarded, closed, or canceled and never reused after failure or transfer.
+- **Error separation**: Keep `workers.host.CallError.MissingBinding`, `.Timeout`, `.BadWire`, and `.Failed` distinct from `Option.None`. Never collapse transport or binding failures into a cache miss or silent empty result.
 - **JSON integer safety**: JavaScript JSON cannot represent all 64-bit integers exactly. Encode IDs outside `±(2^53 - 1)` as strings in JSON APIs.
