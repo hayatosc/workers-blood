@@ -64,6 +64,17 @@ type JsonKind = 'RPC' | 'JSON'
 export type JsonValue =
   null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }
 
+export function isJsonScalar(value: unknown) {
+  return (
+    value === null ||
+    typeof value === 'string' ||
+    typeof value === 'boolean' ||
+    (typeof value === 'number' &&
+      Number.isFinite(value) &&
+      (!Number.isInteger(value) || Number.isSafeInteger(value)))
+  )
+}
+
 export function plainJson(value: unknown, kind: JsonKind = 'JSON'): JsonValue {
   checkJson(value, kind, new Set())
   return value
@@ -82,12 +93,9 @@ export function isDisposable(value: unknown): value is Disposable {
 function checkJson(value: unknown, kind: JsonKind, parents: Set<object>): asserts value is JsonValue
 function checkJson(value: unknown, kind: 'host', parents: Set<object>): JsonValue
 function checkJson(value: unknown, kind: JsonKind | 'host', parents: Set<object>): unknown {
-  if (value === null || typeof value === 'string' || typeof value === 'boolean') return value
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value)))
-      throw new TypeError(`Invalid ${kind === 'RPC' ? 'RPC' : 'JSON'} number`)
-    return value
-  }
+  if (isJsonScalar(value)) return value
+  if (typeof value === 'number')
+    throw new TypeError(`Invalid ${kind === 'RPC' ? 'RPC' : 'JSON'} number`)
   if (kind === 'host' && ArrayBuffer.isView(value)) {
     if (
       value instanceof Int8Array ||
