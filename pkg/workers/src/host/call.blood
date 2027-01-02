@@ -133,6 +133,13 @@ pub fn receive_result(rc: i32, move buf: Vec<u8>) -> Vec<u8> needs { Host } fail
     take_retained(size) { mut out => Host.take_result(mut out) }?
 }
 
+fn take_frame_body(move data: Vec<u8>, offset: u64) -> Vec<u8>
+    requires offset <= data.len() {
+    if data.len() - offset < offset { return data.view_of()[offset..].to_vec() }
+    data.consume(offset)
+    data
+}
+
 fn take_retained(size: u64, take: (mut [u8]) -> i32 from { take }) -> Vec<u8> fails { CallError }
     ensures { bytes => bytes.len() == size } {
     let out = Vec.filled<u8>(size, 0u8)

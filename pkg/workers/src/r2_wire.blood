@@ -217,17 +217,40 @@ fn r2_expect_end(r: std.bytes.Reader) fails { R2Error } {
     if !r.is_empty() { fail .BadWire { reason: "trailing WKR1 bytes" } }
 }
 
-pub fn decode_r2_response(data: [u8]) -> R2WireResponse fails { R2Error } {
-    let r = std.bytes.Reader.new(data)
-    let value = r2_read_response(mut r)?
-    r2_expect_end(r)?
-    value
+enum R2Frame {
+    Complete(R2WireResponse)
+    Object { head: R2Head, offset: u64 }
 }
 
-fn r2_read_response(mut r: std.bytes.Reader) -> R2WireResponse fails { R2Error } {
+fn decode_r2_frame(data: [u8]) -> R2Frame fails { R2Error }
+    ensures { frame => match frame {
+        .Complete(_) => true,
+        .Object { head, offset } => offset <= data.len() && head.size == data.len() - offset,
+    } } {
+    let r = std.bytes.Reader.new(data)
     let magic = r2_read_u32_le(mut r)?
     if magic != R2_ABI_MAGIC { fail .BadWire { reason: "bad WKR1 magic" } }
     let status = r2_read_u8(mut r)?
+    if status == R2_RES_OK_OBJECT {
+        let head = r2_read_head(mut r)?
+        let body = r2_read_bytes(mut r)?
+        if body.len() != head.size { fail .BadWire { reason: "R2 object size mismatch" } }
+        r2_expect_end(r)?
+        return .Object { head, offset: data.len() - body.len() }
+    }
+    let value = r2_read_response(mut r, status)?
+    r2_expect_end(r)?
+    .Complete(move value)
+}
+
+pub fn decode_r2_response(data: [u8]) -> R2WireResponse fails { R2Error } {
+    match decode_r2_frame(data)? {
+        .Complete(reply) => reply,
+        .Object { head, offset } => .OkObject { object: R2Object { head, body: data[offset..].to_vec() } },
+    }
+}
+
+fn r2_read_response(mut r: std.bytes.Reader, status: u8) -> R2WireResponse fails { R2Error } {
     if status == R2_RES_OK_EMPTY {
         return .OkEmpty
     }
@@ -236,13 +259,6 @@ fn r2_read_response(mut r: std.bytes.Reader) -> R2WireResponse fails { R2Error }
     }
     if status == R2_RES_OK_HEAD {
         return .OkHead { head: r2_read_head(mut r)? }
-    }
-    if status == R2_RES_OK_OBJECT {
-        let head = r2_read_head(mut r)?
-        let body = r2_read_bytes(mut r)?
-        if body.len() != head.size { fail .BadWire { reason: "R2 object size mismatch" } }
-        r2_expect_end(r)?
-        return .OkObject { object: R2Object { head, body: body.to_vec() } }
     }
     if status == R2_RES_OK_KEYS {
         let count = r2_read_u32_le(mut r)?.to_u64()
