@@ -1,7 +1,5 @@
 namespace visits.wasm
 
-const DAY_MS: u64 = 86_400_000
-
 @export("wb_main")
 pub fn wb_main(event: [u8]) {
     provide { workers.host.Live } {
@@ -9,7 +7,7 @@ pub fn wb_main(event: [u8]) {
         workers.host.on_fetch(event) { req => provide { visits.Visits.Remote("site") } { visits.handle(req) } }
         workers.host.on_scheduled(event) { tick =>
             provide { visits.Visits.Remote("site") } {
-                visits.close_day(tick.scheduled_time_ms - DAY_MS) catch { failure => workers.host.fail_with(failure) }
+                visits.close_day(tick.scheduled_time_ms) catch { failure => workers.host.fail_with(failure) }
             }
         }
         workers.host.on_object(event) { mut call =>

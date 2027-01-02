@@ -338,6 +338,8 @@ function createImports(
   ): Promise<Uint8Array> => {
     const dot = op.indexOf('.')
     switch (dot < 0 ? op : op.slice(0, dot)) {
+      case 'refused':
+        throw decodeFailure(wasmBody)
       case 'abort':
         return runAbortCall(op, args, invocation)
       case 'cpu': {
@@ -497,16 +499,18 @@ function createImports(
         if (!writer || typeof args.id !== 'number') throw new Error('Invalid HTML visit')
         const source = invocation.streams.takeForTransform(args.id)
         const selectors: unknown = JSON.parse(decodeWireText(wasmBody))
-        return json(
-          invocation.save(
-            new HtmlVisits(source, selectors, (output) => writer.writeStream(output)),
-          ),
-        )
+        return json(invocation.save(new HtmlVisits(source, selectors, writer)))
       }
       case 'html.next': {
         const visits = invocation.value(args.id)
         if (!(visits instanceof HtmlVisits)) throw new TypeError('Invalid HTML visit')
         return visits.next(wasmBody.slice())
+      }
+      case 'html.stop': {
+        const visits = invocation.value(args.id)
+        if (!(visits instanceof HtmlVisits)) throw new TypeError('Invalid HTML visit')
+        await visits.stop(new TypeError('Invalid HTML action'))
+        return new Uint8Array()
       }
       case 'html.rewrite':
         return rewriteHtml(args.id, wasmBody, invocation)
@@ -1181,8 +1185,7 @@ export function createWorkflow(wasmModule: WebAssembly.Module, className?: strin
   const execute = handles(names, 'wb_handle_workflow_step')
     ? workflowStepEntry(wasmModule, 'wb_handle_workflow_step', className)
     : undefined
-  // A step with a rollback handler asks the platform to keep its state, so `wb_main` does not imply one.
-  const rollback = names.has('wb_handle_workflow_rollback')
+  const rollback = handles(names, 'wb_handle_workflow_rollback')
     ? workflowStepEntry(wasmModule, 'wb_handle_workflow_rollback', className)
     : undefined
   return async (
@@ -1290,17 +1293,28 @@ export function createDurableObjectAlarm(wasmModule: WebAssembly.Module) {
   }
 }
 
-export function createDurableObjectFetch(wasmModule: WebAssembly.Module, className?: string) {
+export function createDurableObjectFetch(
+  wasmModule: WebAssembly.Module,
+  className?: string,
+  { requestHeaders }: WorkerOptions = {},
+) {
   if (!handles(workerExports(wasmModule), 'wb_handle_durable'))
     throw new Error('Missing wb_handle_durable export')
   return (request: Request, env: WorkerEnv, state: DurableObjectStateLike): Promise<Response> => {
     const invocation = new Invocation(env, className)
     invocation.durable = state
-    return dispatchFetch(wasmModule, request, invocation, state, 'wb_handle_durable')
+    return dispatchFetch(
+      wasmModule,
+      request,
+      invocation,
+      state,
+      'wb_handle_durable',
+      requestHeaders,
+    )
   }
 }
 
-export interface ClassSpec {
+export interface ClassSpec extends WorkerOptions {
   readonly name: string
   readonly ops: readonly string[]
 }
@@ -1348,7 +1362,7 @@ export function DurableObjectClass(
 ) {
   const names = workerExports(wasmModule)
   const fetchObject = handles(names, 'wb_handle_durable')
-    ? createDurableObjectFetch(wasmModule, spec.name)
+    ? createDurableObjectFetch(wasmModule, spec.name, spec)
     : undefined
   const sockets = handles(names, 'wb_handle_websocket')
     ? createDurableObjectWebSocket(wasmModule, spec.name)

@@ -17,9 +17,11 @@ fn start_host_call(call: workers.PendingCall) -> u32 needs { Host } {
             Host.start("kv.put", writer.finish(), value.view_of())
         }
         .QueueSend { binding, body, delay } => {
-            // JavaScript refuses the empty arguments, so an oversized message fails at `finish`.
-            let args = (try queue_single_args(binding, "bytes", body.len(), delay)).ok() ?? "{}"
-            Host.start("queue.send", args, body.view_of())
+            match try queue_single_args(binding, "bytes", body.len(), delay) {
+                .Ok(args) => Host.start("queue.send", args, body.view_of()),
+                // A refused message fails at `finish`, like one that the queue refuses.
+                .Err(error) => Host.start("refused", "{}", encode_host_json(error.failure()).view_of()),
+            }
         }
     }
 }

@@ -481,6 +481,33 @@ describe('SQLite-backed Durable Objects', () => {
     expect(rows.close).toHaveBeenCalledTimes(2)
   })
 
+  it.each([0, 1, 4, 5])('pages through %i rows two at a time, each of them once', async (count) => {
+    const { ctx, exec } = durableFixture()
+    const values = Array.from({ length: count }, (_, i) => [i])
+    const source = cursor(['id'], values)
+    exec.mockReturnValueOnce(source)
+    await runD1Call('d1.cursor', {}, buildD1Request(D1_KIND_QUERY, 'SELECT id FROM t'), ctx)
+    const next = () => runD1Call('d1.cursorRows', { id: 1, count: 2 }, new Uint8Array(), ctx)
+    const pages = Math.ceil(count / 2)
+    const all = await Promise.all(Array.from({ length: pages + 1 }, next))
+    const expected = Array.from({ length: pages + 1 }, (_, i) => values.slice(i * 2, i * 2 + 2))
+    expect(all).toEqual(expected.map((page) => encodeD1RowsOk(['id'], page)))
+    await runD1Call('d1.cursorClose', { id: 1 }, new Uint8Array(), ctx)
+    expect(source.close).toHaveBeenCalledOnce()
+  })
+
+  it('closes a cursor whose rows cannot be read', async () => {
+    const { ctx, exec } = durableFixture()
+    const source = cursor(['id'])
+    const raw = vi.fn<() => Iterable<unknown[]>>().mockImplementation(() => {
+      throw new Error('database is locked')
+    })
+    exec.mockReturnValueOnce({ ...source, raw })
+    const query = buildD1Request(D1_KIND_QUERY, 'SELECT id FROM t')
+    expect(await runD1Call('d1.cursor', {}, query, ctx)).toEqual(Uint8Array.of(D1_ERR_BUSY))
+    expect(source.close).toHaveBeenCalledOnce()
+  })
+
   it('closes a failed iterator and rolls back before reading another slot', async () => {
     const { events, exec, run } = durableFixture()
     const first = cursor(['id'])

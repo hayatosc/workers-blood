@@ -151,10 +151,12 @@ pub fn js_class(kind: str, name: str, ops: str) -> JsClass {
 struct ClassSpec {
     name: str
     ops: Vec<str>
+    @std.Json(rename: "requestHeaders", omit_empty)
+    request_headers: Option<Vec<str>>
 }
 
-fn class_js(class: JsClass) -> str {
-    let spec = std.json.encode(ClassSpec { name: class.name.clone(), ops: class.ops.clone() })
+fn class_js(class: JsClass, request_headers: Option<Vec<str>>) -> str {
+    let spec = std.json.encode(ClassSpec { name: class.name.clone(), ops: class.ops.clone(), request_headers: request_headers.clone() })
     "export class ${class.name} extends ${class.kind}Class(__wb_wasm, ${class.kind}, $spec) {}\n"
 }
 
@@ -168,7 +170,7 @@ pub fn module_js(wasm_import_path: str, classes: Vec<JsClass>, request_headers: 
         if !kinds.contains(class.kind) { kinds.push(class.kind.clone()) }
     }
     out.push("import { ${std.text.join(kinds, ", ")} } from \"cloudflare:workers\";\n")
-    for class in classes { out.push(class_js(class)) }
+    for class in classes { out.push(class_js(class, request_headers)) }
     out
 }
 
@@ -250,6 +252,7 @@ fn check_class_op(s: std.meta.Schema, class: str, kind: ClassKind, op: std.meta.
     }
     let known = op.sig.fails.len() == 1 && std.meta.def_info(s, op.sig.fails[0]).path == "workers.Failure"
     if !known { fail refused("$class.$name: write `fails { workers.Failure }`, since any call can fail on the way") }
+    if kind != .Object && (name == "init" || name == "alarm") { fail refused("$class.$name: only a Durable Object has `$name`, which the runtime calls; rename the operation") }
     if kind.runtime_op(name) && (!op.sig.params.is_empty() || !is_unit(s, op)) {
         fail refused("$class.$name is run by the runtime: write `fn $name() fails { workers.Failure }`")
     }

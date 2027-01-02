@@ -95,4 +95,13 @@ describe('addCpuSignal', () => {
     expect(exports.memory).toBeInstanceOf(WebAssembly.Memory)
     expect(addCpuSignal(edited)).toBe(edited)
   })
+
+  it('counts imported globals', () => {
+    // The same module with (import "m" "g" (global i32)) in front.
+    const imports = [2, 8, 1, 1, 0x6d, 1, 0x67, 3, 0x7f, 0]
+    const importing = Uint8Array.from([...module.subarray(0, 8), ...imports, ...module.subarray(8)])
+    const compiled = new WebAssembly.Module(Uint8Array.from(addCpuSignal(importing)))
+    const { exports } = new WebAssembly.Instance(compiled, { m: { g: 7 } })
+    expect(exports.__instance_signal).toHaveProperty('value', 0)
+  })
 })

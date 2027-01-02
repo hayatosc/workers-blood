@@ -69,6 +69,26 @@ pub fn on_connect(event: [u8], handler: IncomingSocket -> () from { handler }) n
     if takes("connect") { dispatch_connect(event, handler) }
 }
 
+/// An alarm of a Durable Object class that JavaScript writes. A derived class has an `alarm` operation.
+pub fn on_alarm(event: [u8], handler: Option<DurableAlarmInfo> -> () from { handler }) needs { Host } {
+    if takes("alarm") { dispatch_alarm(event, handler) }
+}
+
+/// A call that JavaScript passes to `createRpcHandler`. Derived classes arrive at `on_object`.
+pub fn on_rpc<A: std.Json, R: std.Json>(event: [u8], handler: A -> Result<R, str> from { handler }) needs { Host } {
+    if takes("rpc") { dispatch_rpc<A, R>(event, handler) }
+}
+
+/// Like `on_rpc`, for answers that are streams or responses.
+pub fn on_rpc_reply<A: std.Json>(event: [u8], handler: A -> Result<RpcReply, str> from { handler }) needs { Host } {
+    if takes("rpc") { dispatch_rpc_reply<A>(event, handler) }
+}
+
+/// A request that reaches `createHonoMiddleware`.
+pub fn on_hono(event: [u8], handler: (workers.Request, move ResponseToken) -> () from { handler }) needs { Host } {
+    if takes("hono") { dispatch_stream(event, handler) }
+}
+
 /// Work registered with `wait_until`, as the bytes it was registered with.
 pub fn on_task(event: [u8], handler: [u8] -> () from { handler }) needs { Host } {
     if takes("task") { handler(event) }
@@ -110,4 +130,9 @@ pub fn on_workflow<I: std.Json, O: std.Json>(event: [u8], class: str, handler: W
 /// One step of the `@derive(workers.Workflow)` class `class`.
 pub fn on_steps(event: [u8], class: str, handler: |mut workers.ObjectCall| -> Result<(), workers.Failure> from { handler }) needs { Host } {
     if takes("workflow_step", class) { dispatch_steps(event, handler) }
+}
+
+/// Undoes a finished step of the Workflow class `class`, for steps started with a rollback config.
+pub fn on_workflow_rollback<I: std.Json, O: std.Json>(event: [u8], class: str, handler: WorkflowRollbackContext<I, O> -> Result<(), str> from { handler }) needs { Host } {
+    if takes("workflow_rollback", class) { dispatch_workflow_rollback<I, O>(event, handler) }
 }

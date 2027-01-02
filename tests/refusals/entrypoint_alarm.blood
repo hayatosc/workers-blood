@@ -1,0 +1,8 @@
+// refused: only a Durable Object has `alarm`
+namespace refused.entrypoint_alarm
+
+@workers.binding("PRICES")
+@derive(workers.Entrypoint)
+pub service Prices {
+    fn alarm() fails { workers.Failure }
+}

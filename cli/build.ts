@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { gzipSync } from 'node:zlib'
@@ -48,9 +48,12 @@ function generate(root: string, sources: readonly Source[], options: BuildOption
   const script = options.script ?? scriptEntry(sources)
   if (!script) return undefined
   const path = join(dirname(resolve(root, options.out)), 'worker.mjs')
+  const written = () => statSync(path, { throwIfNoEntry: false, bigint: true })?.mtimeNs
+  const before = written()
   mkdirSync(dirname(path), { recursive: true })
   execFileSync('blood', ['run', script], { cwd: root, stdio: 'inherit' })
-  if (!existsSync(path)) throw new Error(`${script} did not write ${path}`)
+  if (written() === before)
+    throw new Error(`${script} did not write ${path}. It has to write next to --out.`)
   return path
 }
 

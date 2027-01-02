@@ -56,7 +56,9 @@
 | --- | --- |
 | `README.md` | Library positioning, installation, quick start, feature coverage, examples or architecture change. |
 | `skills/workers-blood/SKILL.md` | Package selection, entrypoint shape or host-boundary rules change. Keep it concise; do not duplicate API behavior that source, examples or tests already express. |
-| `docs/` | Limits, the mapping from JavaScript or deployment change. |
+| `docs/limits.md` | A limit or something unsupported changes. |
+| `docs/from-javascript.md` | The Blood counterpart of a JavaScript API changes. |
+| `docs/deploying.md` | The CLI, the build steps or the configuration of bindings and classes change. |
 | `CHANGELOG.md` | Any user-visible change. Breaking ones say how to move. |
 | `AGENTS.md` | Package boundaries, tooling, invariants, documentation ownership or verification steps change. |
 

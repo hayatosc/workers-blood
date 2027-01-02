@@ -624,19 +624,29 @@ pub layer WebSocketPeers.Memory(sockets: std.sync.Shared<std.sync.Mutex<Vec<MemW
     }
 
     fn load(peer: WebSocketPeer) -> WebSocketState fails { CallError } {
-        std.sync.Shared.with_mutex(sockets) { peers => peers[peer.id.to_u64()].state.clone() }
+        let state: Option<WebSocketState> = std.sync.Shared.with_mutex(sockets) { peers =>
+            let i = peer.id.to_u64()
+            if i < peers.len() { .Some(peers[i].state.clone()) } else { .None }
+        }
+        state ?? fail .Failed
     }
 
     fn save(peer: WebSocketPeer, value: WebSocketState) fails { CallError } {
         if value.bytes.len() > WEBSOCKET_ATTACHMENT_MAX_JSON_BYTES { fail .Invalid }
-        std.sync.Shared.with_mutex(sockets) { mut peers => peers[peer.id.to_u64()].state = value.clone() }
+        let known = std.sync.Shared.with_mutex(sockets) { mut peers =>
+            let i = peer.id.to_u64()
+            if i >= peers.len() { return false }
+            peers[i].state = value.clone()
+            true
+        }
+        if !known { fail .Failed }
     }
 
     fn send(peer: WebSocketPeer, output: WebSocketOutput) fails { CallError } {
         validate_output(output)?
         let sent = std.sync.Shared.with_mutex(sockets) { mut peers =>
             let i = peer.id.to_u64()
-            if peers[i].closed { return false }
+            if i >= peers.len() || peers[i].closed { return false }
             if output is .Close { .. } { peers[i].closed = true }
             peers[i].sent.push(output.clone())
             true

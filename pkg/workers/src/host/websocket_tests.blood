@@ -1110,6 +1110,10 @@ test "WebSocketPeers reaches one socket, or all but the one the event came from"
         WebSocketPeers.send(lobby[1], .Close { code: 1000u16, reason: "bye" })?
         assert WebSocketPeers.list(.Some("lobby"))?.len() == 1
         assert (try WebSocketPeers.send(lobby[1], .Text("late"))).is_err()
+        let unknown = WebSocketPeer { id: 9u32, tags: [], current: false }
+        assert (try unknown.state<str>()) == .Err(.Failed)
+        assert (try unknown.set_state("x")) == .Err(.Failed)
+        assert (try WebSocketPeers.send(unknown, .Text("x"))) == .Err(.Failed)
         assert (try WebSocketPeers.send(lobby[0], .Close { code: 1005u16, reason: "" })).err() == .Some(CallError.Invalid)
     }
 }

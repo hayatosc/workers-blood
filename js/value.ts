@@ -1,11 +1,11 @@
 import { decodePlainJson, isBindingTarget, isRecord, json, type Invocation } from './invocation.ts'
 
-/** Own properties of plain data, and inherited ones too where a class defines them. */
+/** Own properties of plain objects, and inherited ones too where a class defines them. */
 export function member(target: unknown, key: unknown): unknown {
   if (!isBindingTarget(target) || typeof key !== 'string')
     throw new TypeError('Missing value property')
   const parent: unknown = Object.getPrototypeOf(target)
-  const plain = parent === null || parent === Object.prototype || Array.isArray(target)
+  const plain = parent === null || parent === Object.prototype
   if (!(plain ? Object.hasOwn(target, key) : key in target))
     throw new TypeError('Missing value property')
   return Reflect.get(target, key)

@@ -24,13 +24,15 @@ test "a cookie refuses text that would change its meaning" {
     for name in ["", "a b", "a=b", "a;b", "茶"] { assert (try Cookie.new(name, "1")) == .Err(.InvalidName) }
     for value in ["a b", "a;b", "a,b", "\"a\"", "a\\b", "茶", "a\n"] { assert (try Cookie.new("a", value)) == .Err(.InvalidValue) }
     let cookie = Cookie.new("a", "1")?
-    for path in ["", "x", "/;Domain=evil"] {
+    for path in ["", "x", "/;Domain=evil", "/a b", "/茶"] {
         cookie.path = path.clone()
         assert (try cookie.header()) == .Err(.InvalidAttribute)
     }
     cookie.path = "/"
-    cookie.domain = .Some("a;b")
-    assert (try cookie.header()) == .Err(.InvalidAttribute)
+    for domain in ["", "a;b", "exa mple.com", "münchen.example"] {
+        cookie.domain = .Some(domain.clone())
+        assert (try cookie.header()) == .Err(.InvalidAttribute)
+    }
     let plain = Cookie.new("a", "1")?
     plain.secure = false
     assert (try plain.header()).is_ok()

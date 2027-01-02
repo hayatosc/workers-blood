@@ -38,9 +38,10 @@ fn page(req: workers.Request) -> workers.Response needs { workers.Calls } fails 
     let old = workers.start_kv_get("KV", key)
     let results = try workers.wait_all(move calls)
     let before = workers.Pending.wait(move old)?
+    let responses = results?
     workers.Pending.in_background(workers.start_kv_put("KV", key, [1u8]))?
     let sizes: Vec<u64> = []
-    for response in results? { sizes.push(response.body.len()) }
+    for response in responses { sizes.push(response.body.len()) }
     workers.Response.json(200u16, (sizes, before.is_some()))
 }
 

@@ -572,7 +572,12 @@ function openCursor(
   if ('statements' in request) return encodeD1Error(D1_ERR_USAGE)
   try {
     const cursor = sql.exec(request.sql, ...durableParams(request.params))
-    return encodeD1ExecOk(invocation.save(new DurableCursor(cursor)).id)
+    try {
+      return encodeD1ExecOk(invocation.save(new DurableCursor(cursor)).id)
+    } catch (error) {
+      cursor.close()
+      throw error
+    }
   } catch (error) {
     report?.(error)
     return encodeD1Error(classifyD1Error(error))

@@ -24,7 +24,7 @@ pub struct Cookie {
 pub enum CookieError {
     InvalidName
     InvalidValue
-    /// `path` or `domain` would end the attribute early.
+    /// `path` or `domain` has a character that browsers refuse or that ends the attribute early.
     InvalidAttribute
     /// `SameSite=None`, `Partitioned` and the `__Secure-` and `__Host-` prefixes need `secure`,
     /// and `__Host-` also needs `path: "/"` and no `domain`.
@@ -59,7 +59,7 @@ pub fn Cookie.expired(name: str) -> Cookie fails { CookieError } {
     cookie
 }
 
-fn is_attribute_byte(b: u8) -> bool { b >= 0x20u8 && b != 0x7fu8 && b != ';' }
+fn is_attribute_byte(b: u8) -> bool { b > 0x20u8 && b < 0x7fu8 && b != ';' }
 
 /// Browsers match these prefixes without regard to case.
 fn has_prefix(name: str, prefix: str) -> bool {

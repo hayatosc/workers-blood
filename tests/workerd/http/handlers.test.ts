@@ -639,6 +639,30 @@ describe('HTMLRewriter streams on workerd', () => {
     )
   })
 
+  it('asks once for each selector that matches one element', async () => {
+    const page = await call('/visited-page', {
+      method: 'POST',
+      body: '<a href="/none" data-note="title">n</a>',
+    })
+    expect(await page.text()).toBe(
+      '<a href="/none" data-note="title" rel="nofollow" title="noted">n</a><i>?</i>',
+    )
+  })
+
+  it.each([
+    ['asks for an invalid change', 'not a name'],
+    ['traps', 'trap'],
+  ])('ends the page when a handler %s', async (_, note) => {
+    const body = `<p data-note="${note}">x</p>${'<p>y</p>'.repeat(10_000)}`
+    const page = await call('/visited-page', { method: 'POST', body })
+    const outcome = await page.text().catch(() => 'broken off')
+    expect(outcome).toBe('broken off')
+  })
+
+  it('refuses to visit a page that was not sent', async () => {
+    expect((await call('/visited-page', { method: 'POST' })).status).toBe(400)
+  })
+
   it.each([
     ['<p>other</p>', null],
     ['<article></article><article>later</article>', ''],

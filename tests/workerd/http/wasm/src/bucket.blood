@@ -18,7 +18,7 @@ fn rpc_stream() -> Option<workers.host.BodyStream> needs { workers.host.Host } f
 fn handle_bucket(req: workers.Request) -> workers.Response needs { workers.host.Host } {
     read_bucket_request(req) catch {
         workers.host.BodyTooLarge { .. } => workers.Response.text(413, "request body too large"),
-        workers.host.CallError.Failed => workers.Response.bad_request("invalid body"),
+        workers.host.CallError.Failed | workers.host.CallError.Invalid => workers.Response.bad_request("invalid body"),
         e => workers.Response.internal_error("cannot read request body: $e"),
     }
 }

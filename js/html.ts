@@ -241,17 +241,21 @@ interface Visit {
   readonly settle: (actions: readonly ((element: RewriterElement) => void)[]) => void
 }
 
+interface PageWriter {
+  /** Ends when the whole page has gone. */
+  writeStream(output: ReadableStream<Uint8Array>): Promise<void>
+  abort(reason: unknown): Promise<void>
+}
+
 /** Hands each matched element to Blood and holds the parser until Blood has answered. */
 export class HtmlVisits {
   private arrival = Promise.withResolvers<Visit | undefined>()
   private current: Visit | undefined
 
-  /** `write` sends the transformed page on, and ends when the whole page has gone. */
-  constructor(
-    source: ReadableStream<Uint8Array>,
-    selectors: unknown,
-    write: (output: ReadableStream<Uint8Array>) => Promise<void>,
-  ) {
+  private readonly writer: PageWriter
+
+  constructor(source: ReadableStream<Uint8Array>, selectors: unknown, writer: PageWriter) {
+    this.writer = writer
     if (!Array.isArray(selectors) || !selectors.length) throw new TypeError('Missing HTML selector')
     const rewriter = new HTMLRewriter()
     for (const [index, selector] of selectors.entries()) {
@@ -259,7 +263,7 @@ export class HtmlVisits {
         throw new TypeError('Invalid HTML selector')
       rewriter.on(selector, { element: (element) => this.visit(index, element) })
     }
-    write(transform(source, rewriter)).then(
+    writer.writeStream(transform(source, rewriter)).then(
       () => this.arrival.resolve(undefined),
       (error: unknown) => this.arrival.reject(error),
     )
@@ -276,15 +280,26 @@ export class HtmlVisits {
 
   /** Applies `actions` to the element handed out last, and returns the next one or JSON null. */
   async next(actions: Uint8Array): Promise<Uint8Array> {
-    if (this.current) {
-      const list: unknown = JSON.parse(decodeWireText(actions))
-      if (!Array.isArray(list)) throw new TypeError('Invalid HTML actions')
-      const apply = list.map(handler)
-      this.arrival = Promise.withResolvers()
-      this.arrival.promise.catch(() => undefined)
-      this.current.settle(apply)
+    const { current } = this
+    if (current) {
+      try {
+        const list: unknown = JSON.parse(decodeWireText(actions))
+        if (!Array.isArray(list)) throw new TypeError('Invalid HTML actions')
+        const apply = list.map(handler)
+        this.arrival = Promise.withResolvers()
+        this.arrival.promise.catch(() => undefined)
+        current.settle(apply)
+      } catch (error) {
+        await this.writer.abort(error)
+        throw error
+      }
     }
     this.current = await this.arrival.promise
     return this.current?.info ?? json(null)
+  }
+
+  /** Breaks the page off, since the element handed out last gets no answer. */
+  stop(reason: unknown): Promise<void> {
+    return this.writer.abort(reason)
   }
 }

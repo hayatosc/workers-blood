@@ -420,6 +420,7 @@ export function streamWriter(output?: WritableStream<Uint8Array>, disconnected?:
     writer?.releaseLock()
     writer = undefined
   }
+  let piping: { stop: AbortController; ended: Promise<void> } | undefined
   if (disconnected) lock()
   return {
     releaseLock,
@@ -433,16 +434,24 @@ export function streamWriter(output?: WritableStream<Uint8Array>, disconnected?:
       }
       releaseLock()
       try {
-        await input.pipeTo(output, { preventClose: true, preventAbort: true })
+        const stop = new AbortController()
+        const { signal } = stop
+        const pipe = input.pipeTo(output, { preventClose: true, preventAbort: true, signal })
+        piping = { stop, ended: pipe.catch(() => undefined) }
+        await pipe
       } finally {
+        piping = undefined
         if (disconnected) lock()
       }
     },
     close() {
       return lock()?.close()
     },
-    abort(reason: unknown) {
-      return lock()?.abort(reason) ?? Promise.resolve()
+    async abort(reason: unknown) {
+      // A running pipe holds the lock until it ends.
+      piping?.stop.abort(reason)
+      await piping?.ended
+      await lock()?.abort(reason)
     },
   }
 }

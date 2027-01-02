@@ -107,17 +107,21 @@ pub fn kv_get_reader(binding: str, key: workers.KvKey, opts: workers.KvGetOption
     kv_call<Option<BodyStream>>(binding, "kv.get", args)?
 }
 
-fn kv_read_all(stream: BodyStream) -> Vec<u8> needs { Host } fails { workers.KvError } {
+fn kv_read_all(binding: str, stream: BodyStream) -> Vec<u8> needs { Host } fails { workers.KvError } {
     stream.collect(workers.KV_VALUE_MAX_BYTES) catch {
         BodyTooLarge { size } => fail .ValueTooLarge { size },
-        _ => fail workers.KvError.bad_wire(),
+        CallError.BadWire => fail workers.KvError.bad_wire(),
+        CallError.Failed => fail kv_host_error("kv.get", binding, .Failed),
+        CallError.Timeout => fail kv_host_error("kv.get", binding, .Timeout),
+        CallError.Invalid => fail kv_host_error("kv.get", binding, .Invalid),
+        CallError.MissingBinding => fail kv_host_error("kv.get", binding, .MissingBinding),
     }
 }
 
 fn kv_get_bytes(binding: str, key: workers.KvKey, opts: workers.KvGetOptions) -> Option<Vec<u8>> needs { Host } fails { workers.KvError } {
     match kv_get_reader(binding, key, opts)? {
         .None => .None,
-        .Some(stream) => .Some(kv_read_all(stream)?),
+        .Some(stream) => .Some(kv_read_all(binding, stream)?),
     }
 }
 

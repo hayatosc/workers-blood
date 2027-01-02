@@ -61,13 +61,15 @@ const agent = new Agent({ keepAlive: true, maxSockets: concurrency })
 function request(port: number) {
   const begun = performance.now()
   return new Promise<number>((resolve, reject) => {
-    get({ port, host: '127.0.0.1', path: '/', agent }, (response) => {
+    const sent = get({ port, host: '127.0.0.1', path: '/', agent, timeout: 10_000 }, (response) => {
       response.resume()
       response.on('end', () => {
         if (response.statusCode === 200) resolve(performance.now() - begun)
         else reject(new Error(`Status ${response.statusCode}`))
       })
-    }).on('error', reject)
+    })
+    sent.on('error', reject)
+    sent.on('timeout', () => sent.destroy(new Error('No answer in 10 seconds')))
   })
 }
 
@@ -97,6 +99,8 @@ async function measure(port: number) {
 }
 
 function listening(line: string): [string, number] | undefined {
+  // The Workers' own output is on the same stream.
+  if (!line.startsWith('{')) return undefined
   const event: unknown = JSON.parse(line)
   if (typeof event !== 'object' || !event || !('socket' in event) || !('port' in event))
     return undefined

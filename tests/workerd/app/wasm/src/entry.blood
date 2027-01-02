@@ -6,6 +6,14 @@ pub fn wb_main(event: [u8]) {
         workers.host.on_fetch(event, app_fixture.handle)
         workers.host.on_scheduled(event) { tick => app_fixture.tick(tick.cron) }
         workers.host.on_queue(event) { _queue, move message => app_fixture.consume(move message) }
+        workers.host.on_object_fetch(event, "Counter") { req, move token =>
+            let names: Vec<str> = []
+            for (name, _) in req.headers.entries() { names.push(name.clone()) }
+            workers.host.finish_fetch(move token, workers.Response.json(200u16, names))
+        }
+        // For callers that JavaScript writes by hand.
+        workers.host.on_alarm(event) { _info => app_fixture.tick("alarm") }
+        workers.host.on_rpc<str, str>(event) { name => .Ok("hello $name") }
         workers.host.on_object(event) { mut call =>
             provide { app_fixture.Counter.Live, app_fixture.Ledger.Live, app_fixture.Prices.Live } { try {
                 app_fixture.Counter.dispatch(mut call)?

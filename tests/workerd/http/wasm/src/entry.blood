@@ -77,6 +77,7 @@ fn plain_javascript() -> workers.Response needs { workers.host.Host } fails { wo
 /// A fetch to `target` that `mode` gives up on.
 fn abandoned(target: str, mode: str) -> workers.Response needs { workers.host.Host, workers.Calls } fails { workers.host.CallError } {
     let .Ok(request) = (try workers.Request.new(.Get, target)) else { return workers.Response.bad_request("invalid target") }
+    if mode != "controller" && mode != "timeout" && mode != "request" { return workers.Response.bad_request("unknown mode") }
     let client = workers.host.FetchClient.global(.Follow)
     let controller = workers.host.AbortController.new()?
     let never = workers.host.AbortController.new()?.signal()
@@ -100,6 +101,7 @@ fn std_echo(address: str) -> str needs { std.sys.Net, std.sys.Dns } fails { std.
     let .Ok(addr) = (try std.sys.SocketAddr.parse(address)) else { return "invalid address" }
     let port = match addr { .V4 { port, .. } | .V6 { port, .. } => port }
     let .Ok(hosts) = (try std.sys.Dns.resolve("localhost")) else { return "no address" }
+    if hosts.is_empty() { return "no address" }
     let .Ok(ip) = (try std.sys.IpAddr.parse(hosts[0])) else { return "invalid address" }
     let fd = std.sys.Net.connect(std.sys.SocketAddr.from_ip(ip, port), .None)?
     defer std.sys.Net.close_quiet(move fd)
@@ -1075,7 +1077,7 @@ fn gzip_response(req: workers.Request) -> workers.host.StreamingResponse needs {
     let decoded = input.decompress(.Gzip)?
     let bytes = decoded.collect(1_048_576u64) catch {
         workers.host.BodyTooLarge { .. } => return buffered(workers.Response.text(413u16, "expanded body exceeds 1 MiB")),
-        workers.host.CallError.Failed => return buffered(workers.Response.bad_request("invalid gzip body")),
+        workers.host.CallError.Failed | workers.host.CallError.Invalid => return buffered(workers.Response.bad_request("invalid gzip body")),
         err => fail err,
     }
     let response = workers.Response.bytes(workers.status_ok(), "application/octet-stream", move bytes)
@@ -1301,11 +1303,16 @@ fn service_body(skip: bool) -> workers.host.BodyStream needs { workers.host.Host
 }
 
 /// Labels each link with what KV knows about it.
-fn visit_page(writer: workers.host.ResponseWriter) needs { workers.host.Host } fails { workers.host.CallError } {
-    let .Some(body) = workers.host.request_body()? else { return }
-    writer.each_element(workers.host.Body.into_stream(move body), ["a[href]", "img"]) { mut element =>
+fn visit_page(writer: workers.host.ResponseWriter, move body: workers.host.Body) needs { workers.host.Host } fails { workers.host.CallError } {
+    writer.each_element(workers.host.Body.into_stream(move body), ["a[href]", "img", "[data-note]"]) { mut element =>
         if element.selector == 1u32 {
             element.apply(.Remove)
+            return
+        }
+        if element.selector == 2u32 {
+            let note = element.attribute("data-note") ?? ""
+            if note == "trap" { let _ = note.byte(note.len()) }
+            element.apply(.SetAttribute { name: note, value: "noted" })
             return
         }
         let href = element.attribute("HREF") ?? ""
@@ -1444,8 +1451,16 @@ fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs {
         return
     }
     if req.path == "/visited-page" {
+        let sent = workers.host.request_body() catch { e => {
+            workers.host.finish_fetch(move token, workers.Response.internal_error("request body unavailable: $e"))
+            return
+        } }
+        let .Some(page) = move sent else {
+            workers.host.finish_fetch(move token, workers.Response.bad_request("missing page"))
+            return
+        }
         let writer = workers.host.start_response(move token, workers.Response.html(200u16, ""))
-        visit_page(writer) catch { e => workers.host.fail_event("visit failed: $e") }
+        visit_page(writer, move page) catch { e => workers.host.fail_event("visit failed: $e") }
         writer.finish()
         return
     }

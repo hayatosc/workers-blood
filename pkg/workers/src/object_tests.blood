@@ -61,5 +61,7 @@ test "a class module exports the handlers and every derived class" {
 export class TestCounter extends DurableObjectClass(__wb_wasm, DurableObject, {"name":"TestCounter","ops":["add","reset","alarm"]}) {}
 export class TestSteps extends WorkflowEntrypointClass(__wb_wasm, WorkflowEntrypoint, {"name":"TestSteps","ops":["charge"]}) {}
 "#)
+    let narrow = module_js("./app.wasm", [TestCounter.js_class()], .Some(["accept"]))
+    assert narrow.contains(r#""alarm"],"requestHeaders":["accept"]}"#)
     assert module_js("./app.wasm", []) == worker_js("./app.wasm")
 }

@@ -128,6 +128,8 @@ pub service CallLog {
     fn deferred() -> Vec<PendingCall>
 }
 
+fn settled() -> Failure { Failure.new("TypeError", "the call was already settled") }
+
 struct MemCall {
     call: PendingCall
     result: Option<Result<Vec<u8>, Failure>>
@@ -136,6 +138,14 @@ struct MemCall {
 struct MemCalls {
     calls: Vec<MemCall>
     deferred: Vec<PendingCall>
+}
+
+/// The outcome of a call that nothing has settled yet, and the call itself.
+fn take_call(mut s: MemCalls, id: u32) -> Option<(Result<Vec<u8>, Failure>, PendingCall)> {
+    if id == 0u32 || id.to_u64() > s.calls.len() { return .None }
+    let i = id.to_u64() - 1u64
+    let .Some(result) = std.mem.take(mut s.calls[i].result) else { return .None }
+    .Some((result, s.calls[i].call.clone()))
 }
 
 fn stored_value(value: Option<Vec<u8>>) -> Vec<u8> {
@@ -175,16 +185,18 @@ pub layer Calls.Memory: Calls, CallLog needs { Kv, Queue, Fetcher } {
     }
 
     fn finish(id: u32) -> Vec<u8> fails { Failure } {
-        let taken = std.sync.Shared.with_mutex(state) { mut s => std.mem.take(mut s.calls[id.to_u64() - 1u64].result) }
-        let .Some(result) = taken else { fail Failure.new("TypeError", "the call was already settled") }
+        let taken = std.sync.Shared.with_mutex(state) { mut s => take_call(mut s, id) }
+        let .Some((result, _)) = move taken else { fail settled() }
         result?
     }
 
     fn defer(id: u32) fails { Failure } {
-        std.sync.Shared.with_mutex(state) { mut s =>
-            let call = s.calls[id.to_u64() - 1u64].call.clone()
+        let known = std.sync.Shared.with_mutex(state) { mut s =>
+            let .Some((_, call)) = take_call(mut s, id) else { return false }
             s.deferred.push(call)
+            true
         }
+        if !known { fail settled() }
     }
 
     fn deferred() -> Vec<PendingCall> {

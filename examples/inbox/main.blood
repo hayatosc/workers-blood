@@ -25,7 +25,7 @@ pub layer Summary.Model(model: str): Summary needs { workers.host.Host } {
 
 /// Files one message under its sender and subject.
 pub fn file(sender: str, subject: str, text: str) needs { Summary, workers.Kv } fails { workers.Failure } {
-    let key = workers.KvKey.parse("mail:$sender:$subject") catch { _ => fail workers.Failure.new("Error", "the subject is too long for a key") }
+    let key = workers.KvKey.parse("mail:$sender:$subject") catch { _ => fail workers.Failure.new("Error", "the mail key is too long") }
     let summary = Summary.of(text)?
     workers.Kv.put("INBOX", key, std.bytes.of_str(summary), .None) catch { e => fail e.failure() }
 }

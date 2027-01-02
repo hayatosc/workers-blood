@@ -27,20 +27,22 @@ const blocks = new Map(
 const links = texts.flatMap(([page, text]) =>
   [...text.matchAll(/\]\((?!https?:|#)([^)#]+)/g)].map(([, link = '']) => [page, link] as const),
 )
-let compiled: Compiled
+let compiled: Compiled | undefined
 
 beforeAll(async () => {
   compiled = await compile('documented', blocks)
 }, 120_000)
 
-afterAll(() => rm(compiled.root, { recursive: true, force: true }))
+afterAll(async () => {
+  if (compiled) await rm(compiled.root, { recursive: true, force: true })
+})
 
 it.each([...blocks.keys()])('%s compiles', (name) => {
-  expect(compiled.diagnostics.get(name)).toBeUndefined()
+  expect(compiled?.diagnostics.get(name)).toBeUndefined()
 })
 
 it('passes the tests that the pages show', async () => {
-  expect(await compiled.blood('test', 'documented')).toMatchObject({ code: 0 })
+  expect(await compiled?.blood('test', 'documented')).toMatchObject({ code: 0 })
 }, 120_000)
 
 it.each(links)('%s links to a file: %s', (page, link) => {

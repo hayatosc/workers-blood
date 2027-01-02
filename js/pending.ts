@@ -5,7 +5,8 @@ type HostCall = (op: string, args: Record<string, unknown>, body: Uint8Array) =>
 /**
  * Host calls Blood started and has not settled yet (`workers.Pending`).
  *
- * A call begins in the microtask after `start`, so one that `waitUntil` refuses never runs.
+ * A call begins in the microtask after `start`, so that it overlaps what Blood does next. One that
+ * is deferred right away, and that `waitUntil` refuses, never runs.
  */
 export class PendingCalls {
   private readonly running = new Map<number, { result: Promise<Uint8Array>; drop: () => void }>()

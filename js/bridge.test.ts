@@ -59,6 +59,7 @@ const wasmPaths = {
   hello: wasm['hello-kv'],
   http: wasm['http-host'],
   durable: wasm.workerd,
+  app: wasm.app,
 }
 
 async function loadBridge(handler: keyof typeof wasmPaths = 'hello') {
@@ -840,6 +841,22 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
       }),
     )
     expect(replies).toEqual(ids)
+  })
+
+  it('reaches the handlers of wb_main from classes that JavaScript writes', async () => {
+    const { loaded, wasmMod } = await loadBridge('app')
+    await expect(loaded.createRpcHandler(wasmMod)('Ada', {}, {})).resolves.toBe('hello Ada')
+    const put = vi.fn<() => Promise<void>>().mockResolvedValue()
+    const unused = vi.fn<() => void>()
+    const KV = { put, get: unused, delete: unused, list: unused }
+    const state = { id: { toString: () => 'a'.repeat(64) } }
+    await loaded.createDurableObjectAlarm(wasmMod)(undefined, { KV }, state)
+    expect(put).toHaveBeenCalledOnce()
+    const options = { requestHeaders: ['x-seen'] }
+    const fetchObject = loaded.createDurableObjectFetch(wasmMod, 'Counter', options)
+    const headers = { 'x-seen': '1', authorization: 'secret' }
+    const response = await fetchObject(new Request('https://object/', { headers }), {}, state)
+    expect(await response.json()).toEqual(['x-seen'])
   })
 
   it('preserves retry metadata and rejects an alarm delivery when the object write fails', async () => {

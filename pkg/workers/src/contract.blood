@@ -35,7 +35,8 @@ pub fn kv(binding: str) -> Vec<str> needs { workers.Kv, workers.KvNamespace } fa
     broken.unless(first.keys.len() == 1u64 && !first.list_complete && !first.cursor.is_empty(), "a full page says there is more")
     let rest = workers.KvNamespace.list(binding, workers.KvListOptions { prefix: "contract/", cursor: first.cursor.clone() })?
     broken.unless(rest.list_complete && rest.keys.len() == 1u64 && rest.keys[0].name == "contract/茶", "a cursor goes on where the page ended")
-    broken.unless(first.keys[0].expiration == 0u64 && rest.keys[0].expiration > 0u64, "only a key with a TTL has an expiration")
+    let paged = first.keys.len() == 1u64 && rest.keys.len() == 1u64
+    broken.unless(paged && first.keys[0].expiration == 0u64 && rest.keys[0].expiration > 0u64, "only a key with a TTL has an expiration")
     workers.Kv.delete(binding, a)?
     workers.Kv.delete(binding, a)?
     workers.Kv.delete(binding, b)?
@@ -51,7 +52,11 @@ pub fn r2(binding: str) -> Vec<str> needs { workers.R2 } fails { workers.R2Error
     broken.unless(empty.size == 0u64 && workers.R2.get(binding, key, .None)?.is_some(), "an empty object is not an absent one")
     let put = workers.R2.put(binding, key, [0u8, 255u8], workers.R2PutOptions { content_type: .Some("image/png") })?
     broken.unless(put.key == "contract/a" && put.size == 2u64 && put.etag != empty.etag, "a put describes the new object")
-    let .Some(read) = workers.R2.get(binding, key, .None)? else { return ["an object that was put reads back"] }
+    let .Some(read) = workers.R2.get(binding, key, .None)? else {
+        broken.unless(false, "an object that was put reads back")
+        workers.R2.delete(binding, key)?
+        return broken.promises
+    }
     broken.unless(read.body == [0u8, 255u8] && read.head == put, "an object reads back as the put described it")
     broken.unless(read.head.content_type == .Some("image/png"), "the content type is kept")
     broken.unless(workers.R2.head(binding, key)? == .Some(put.clone()), "a head equals the head of a get")
@@ -131,8 +136,8 @@ pub fn durable_alarm(later: workers.DurableAlarmTime) -> Vec<str> needs { worker
     broken.unless(workers.DurableAlarm.get()?.is_none(), "a deleted alarm is gone")
     workers.DurableAlarm.set(later)?
     broken.unless(alarm_is(later)?, "an alarm reads back to the millisecond")
-    let again: u64 = later
-    let .Some(moved) = workers.DurableAlarmTime.check(again + 1u64) else { return broken.promises }
+    // One millisecond earlier, since `later` may be the last time there is.
+    let moved = workers.DurableAlarmTime.check(later - 1u64) ?? later
     workers.DurableAlarm.set(moved)?
     broken.unless(alarm_is(moved)?, "a second alarm replaces the first")
     workers.DurableAlarm.delete()?
@@ -143,6 +148,8 @@ pub fn durable_alarm(later: workers.DurableAlarmTime) -> Vec<str> needs { worker
 pub fn cache(name: Option<str>) -> Vec<str> needs { workers.Cache } fails { workers.CacheError } {
     let broken = Broken {}
     let .Ok(request) = (try workers.Request.new(.Get, "https://contract.example/a?q=1")) else { return ["a request can be made"] }
+    let .Ok(other) = (try workers.Request.new(.Get, "https://contract.example/a?q=2")) else { return ["a request can be made"] }
+    let .Ok(post) = (try workers.Request.new(.Post, "https://contract.example/a?q=1")) else { return ["a request can be made"] }
     let options = workers.CacheQueryOptions {}
     let _ = (try workers.Cache.delete(name, request, options)).ok()
     broken.unless((try workers.Cache.match_request(name, request, options)) is .Err(.NotFound), "a miss is NotFound")
@@ -151,9 +158,7 @@ pub fn cache(name: Option<str>) -> Vec<str> needs { workers.Cache } fails { work
     let hit = workers.Cache.match_request(name, request, options)?
     broken.unless(hit.status == 404u16 && hit.body == [0u8, 255u8], "a hit has the status and the bytes that were put")
     broken.unless(hit.headers.get("content-type") == .Some("image/png"), "a hit has the headers that were put")
-    let .Ok(other) = (try workers.Request.new(.Get, "https://contract.example/a?q=2")) else { return ["a request can be made"] }
     broken.unless((try workers.Cache.match_request(name, other, options)) is .Err(.NotFound), "the query is part of the key")
-    let .Ok(post) = (try workers.Request.new(.Post, "https://contract.example/a?q=1")) else { return ["a request can be made"] }
     broken.unless((try workers.Cache.put(name, post, page)) == .Err(.InvalidMethod), "only GET requests can be stored")
     workers.Cache.delete(name, request, options)?
     broken.unless((try workers.Cache.delete(name, request, options)) == .Err(.NotFound), "deleting twice is NotFound")

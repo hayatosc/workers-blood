@@ -31,6 +31,7 @@ jobs:
           mise upgrade github:anomalyco/blood
           version=$(mise exec -- blood --version | cut -d' ' -f2)
           sed -i "s/toolchain: \"[^\"]*\"/toolchain: \"$version\"/" workspace.blood
+          grep -F "toolchain: \"$version\"" workspace.blood
           mise exec -- blood pkg lock
           mise exec -- blood pkg fetch
           git diff --stat

@@ -195,11 +195,9 @@ pub fn ResponseWriter.each_element(
     _writer: ResponseWriter, source: BodyStream, selectors: Vec<str>,
     on_element: |mut HtmlElement| -> () from { on_element },
 ) needs { Host } fails { CallError } {
-    for selector in selectors {
-        if is_js_blank(selector) {
-            source.discard() ?? ()
-            fail .Invalid
-        }
+    if selectors.is_empty() || selectors.any({ selector => is_js_blank(selector) }) {
+        source.discard() ?? ()
+        fail .Invalid
     }
     let (open, open_size) = handle_args(source.id)
     let visits = call_handle("html.visit", open[0..open_size], encode_host_json(selectors).view_of())?
@@ -209,7 +207,9 @@ pub fn ResponseWriter.each_element(
         let .Some(element) = call_json_bytes<Option<HtmlElement>>("html.next", next[0..next_size], actions.view_of())? else { return }
         on_element(mut element)
         for action in element.actions {
-            if !valid_html_rule(HtmlRule { selector: "*", action: action.clone() }) { fail .Invalid }
+            if valid_html_rule(HtmlRule { selector: "*", action: action.clone() }) { continue }
+            call_empty("html.stop", next[0..next_size]) ?? ()
+            fail .Invalid
         }
         actions = encode_host_json(element.actions)
     }

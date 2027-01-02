@@ -52,13 +52,15 @@ function append({ id, body }: Section, entry: number[]): Section {
  * either below all data or the last word of the stack.
  */
 export function addCpuSignal(module: Uint8Array): Uint8Array {
-  const exported = WebAssembly.Module.exports(new WebAssembly.Module(Uint8Array.from(module)))
-  if (exported.some(({ name }) => name === SIGNAL)) return module
+  const compiled = new WebAssembly.Module(Uint8Array.from(module))
+  if (WebAssembly.Module.exports(compiled).some(({ name }) => name === SIGNAL)) return module
   const parts = sections(module)
   const globals = parts.find(({ id }) => id === GLOBAL_SECTION)
   const exports = parts.find(({ id }) => id === EXPORT_SECTION)
   if (!globals || !exports) throw new Error('Not a module that wasm-ld linked')
-  const [index] = readU32(globals.body, 0)
+  // Imported globals come first in the numbering.
+  const imported = WebAssembly.Module.imports(compiled).filter(({ kind }) => kind === 'global')
+  const index = imported.length + readU32(globals.body, 0)[0]
   const name = new TextEncoder().encode(SIGNAL)
   // An immutable i32 that is 0, and a global export of it.
   const edited = parts.map((part) => {

@@ -18,7 +18,7 @@ fn add(req: workers.Request) -> workers.Response needs { sql.Db } fails { sql.Er
     workers.Response.json(workers.status_created(), saved)
 }
 
-pub fn handle(req: workers.Request) -> workers.Response needs { sql.Db } {
+pub fn handle(req: workers.Request) -> workers.Response needs { sql.Db, std.Log } {
     if req.path != "/notes" { return workers.Response.not_found("no such page") }
     try {
         match req.method {
@@ -26,5 +26,8 @@ pub fn handle(req: workers.Request) -> workers.Response needs { sql.Db } {
             .Post => add(req)?,
             _ => workers.Response.method_not_allowed(),
         }
-    } catch { e => workers.Response.internal_error("notes: $e") }
+    } catch { e => {
+        std.Log.error("the database refused: $e")
+        workers.Response.internal_error("the notes are unavailable")
+    } }
 }

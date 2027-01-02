@@ -13,18 +13,20 @@ const refused = names.flatMap((name) => {
   return expected ? [[name, expected] as const] : []
 })
 const accepted = names.filter((name) => !refused.some(([other]) => other === name))
-let compiled: Compiled
+let compiled: Compiled | undefined
 
 beforeAll(async () => {
   compiled = await compile('refused', files)
 }, 120_000)
 
-afterAll(() => rm(compiled.root, { recursive: true, force: true }))
+afterAll(async () => {
+  if (compiled) await rm(compiled.root, { recursive: true, force: true })
+})
 
 it.each(refused)('%s is refused: %s', (name, expected) => {
-  expect(compiled.diagnostics.get(name)).toContain(expected)
+  expect(compiled?.diagnostics.get(name)).toContain(expected)
 })
 
 it.each(accepted)('%s compiles', (name) => {
-  expect(compiled.diagnostics.get(name)).toBeUndefined()
+  expect(compiled?.diagnostics.get(name)).toBeUndefined()
 })
