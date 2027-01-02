@@ -1,3 +1,4 @@
+import { isU32, positiveU32 } from './abi.ts'
 import {
   binding,
   bindingMethod,
@@ -27,10 +28,6 @@ interface Transformer {
 
 function positiveInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
-}
-
-function positiveU32(value: unknown): value is number {
-  return positiveInteger(value) && value <= 0xffffffff
 }
 
 function isImageType(value: unknown): value is string {
@@ -71,8 +68,7 @@ function imageStep(value: unknown) {
   )
   const rgba = step.background
   if (rgba === undefined) return step
-  if (typeof rgba !== 'number' || !Number.isInteger(rgba) || rgba < 0 || rgba > 0xffffffff)
-    throw new TypeError('Invalid image background')
+  if (!isU32(rgba)) throw new TypeError('Invalid image background')
   const background = `rgba(${rgba >>> 24},${(rgba >>> 16) & 255},${(rgba >>> 8) & 255},${(rgba & 255) / 255})`
   return { ...step, background }
 }

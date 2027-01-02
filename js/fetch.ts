@@ -1,4 +1,4 @@
-import { bodyBytes, decodeRequest, encodeResponse, readerChunks } from './abi.ts'
+import { bodyBytes, decodeRequest, encodeResponse, optionalU32, readerChunks } from './abi.ts'
 import {
   binding,
   cancelUnused,
@@ -16,13 +16,6 @@ import {
 
 const encoder = new TextEncoder()
 
-function optionalUint32(value: unknown): value is number | undefined {
-  return (
-    value === undefined ||
-    (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 0xffffffff)
-  )
-}
-
 function dispatchOptions(value: unknown) {
   if (!isRecord(value) || Object.keys(value).some((key) => key !== 'limits' && key !== 'outbound'))
     throw new TypeError('Invalid dispatch options')
@@ -32,8 +25,8 @@ function dispatchOptions(value: unknown) {
   if (
     limits !== undefined &&
     (!isRecord(limits) ||
-      !optionalUint32(limits.cpuMs) ||
-      !optionalUint32(limits.subRequests) ||
+      !optionalU32(limits.cpuMs) ||
+      !optionalU32(limits.subRequests) ||
       Object.keys(limits).some((key) => key !== 'cpuMs' && key !== 'subRequests'))
   )
     throw new TypeError('Invalid dispatch limits')
@@ -64,7 +57,7 @@ function fetchCfProperties(cf: unknown) {
     (cacheKey !== undefined && typeof cacheKey !== 'string') ||
     (cacheTags !== undefined &&
       (!Array.isArray(cacheTags) || !cacheTags.every((tag) => typeof tag === 'string'))) ||
-    !optionalUint32(cacheTtl) ||
+    !optionalU32(cacheTtl) ||
     (cacheTtlByStatus !== undefined && !statusTtls(cacheTtlByStatus)) ||
     Object.keys(cf).some(
       (key) =>

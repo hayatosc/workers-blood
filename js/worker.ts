@@ -11,6 +11,7 @@ import {
   decodeWireText,
   encodeResponse,
   generatedBodyStream,
+  optionalU32,
   startResponse,
   streamWriter,
 } from './abi.ts'
@@ -1346,8 +1347,7 @@ export function createWorker(wasmModule: WebAssembly.Module): EmailWorkerHandler
         )
           throw new TypeError('Invalid tail event timestamp')
         for (const time of [cpuTime, wallTime]) {
-          if (time !== undefined && (!Number.isInteger(time) || time < 0 || time > 0xffff_ffff))
-            throw new TypeError('Invalid tail execution time')
+          if (!optionalU32(time)) throw new TypeError('Invalid tail execution time')
         }
       }
       await runWithBytes(wasmModule, new Invocation(env), ctx, 'wb_handle_tail', json(events))

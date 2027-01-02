@@ -2,7 +2,7 @@
 //
 // Magic: 0x31514B57 ("WKQ1") little-endian u32.
 
-import { decodeWireText, WireReader, WireWriter } from './abi.ts'
+import { decodeWireText, positiveU32, WireReader, WireWriter } from './abi.ts'
 import {
   binding,
   decodePlainJson,
@@ -110,7 +110,7 @@ function queueFrame<T extends QueueInput>(
     byId.set(id, msg)
     const ts = msg.timestamp instanceof Date ? msg.timestamp.getTime() : (msg.timestamp ?? 0)
     if (!Number.isSafeInteger(ts) || ts < 0) throw new TypeError('Invalid queue timestamp')
-    if (!Number.isInteger(attempts) || attempts < 1 || attempts > 0xffffffff) {
+    if (!positiveU32(attempts)) {
       throw new TypeError('Invalid queue attempts')
     }
     w.writeStr(id)

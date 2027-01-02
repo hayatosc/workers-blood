@@ -1,4 +1,4 @@
-import { bodyBytes, decodeWireText } from './abi.ts'
+import { bodyBytes, decodeWireText, positiveU32 } from './abi.ts'
 import {
   binding,
   bindingMethod,
@@ -139,11 +139,7 @@ async function uploadSearchItem(
   ctx: Invocation,
 ) {
   const { name, mime_type, stream } = args
-  if (
-    stream !== undefined &&
-    (typeof stream !== 'number' || !Number.isInteger(stream) || stream < 1 || stream > 0xffffffff)
-  )
-    throw new TypeError('Invalid AI Search stream')
+  if (stream !== undefined && !positiveU32(stream)) throw new TypeError('Invalid AI Search stream')
   const source = stream === undefined ? undefined : ctx.streams.take(stream)
   try {
     if (

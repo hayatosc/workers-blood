@@ -1,4 +1,4 @@
-import { decodeWireText, utf8ByteLength } from './abi.ts'
+import { decodeWireText, positiveU32, utf8ByteLength } from './abi.ts'
 import { cancelUnused, isRecord, json, readerStream, type Invocation } from './invocation.ts'
 
 type TextOp = 'setInnerContent' | 'prepend' | 'append' | 'before' | 'after' | 'replace'
@@ -60,8 +60,7 @@ function handler(action: unknown): Handler {
 }
 
 function htmlStreamId(id: unknown) {
-  if (typeof id !== 'number' || !Number.isInteger(id) || id < 1 || id > 0xffff_ffff)
-    throw new TypeError('Invalid HTML stream')
+  if (!positiveU32(id)) throw new TypeError('Invalid HTML stream')
   return id
 }
 

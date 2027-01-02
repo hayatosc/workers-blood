@@ -31,8 +31,20 @@ function decodeWireText(bytes) {
 function bodyBytes(data) {
   return data.buffer instanceof ArrayBuffer ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data);
 }
+function isUnsigned(value, max) {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= max;
+}
+function isU32(value) {
+  return isUnsigned(value, 4294967295);
+}
+function positiveU32(value) {
+  return isU32(value) && value > 0;
+}
+function optionalU32(value) {
+  return value === undefined || isU32(value);
+}
 function checkUnsigned(value, max) {
-  if (!Number.isInteger(value) || value < 0 || value > max)
+  if (!isUnsigned(value, max))
     throw new RangeError("Invalid unsigned integer");
 }
 
@@ -828,7 +840,7 @@ class Streams {
       case "stream.read":
         return this.read(id, source, Infinity, timeoutMs(timeout, "stream read"));
       case "stream.part": {
-        if (typeof option !== "number" || !Number.isInteger(option) || option < 1 || option > 4294967295)
+        if (!positiveU32(option))
           throw new TypeError("Invalid part size");
         const bytes = await this.read(id, source, option, timeoutMs(timeout, "stream read"), true);
         if (!this.sources.has(id))
@@ -1243,7 +1255,7 @@ var DURABLE_LIST_MAX_LIMIT = 2 ** 31 - 1;
 function encodeDurableAlarm(info) {
   if (info === undefined)
     return json(null);
-  if (typeof info.isRetry !== "boolean" || !Number.isInteger(info.retryCount) || info.retryCount < 0 || info.retryCount > 4294967295)
+  if (typeof info.isRetry !== "boolean" || !isU32(info.retryCount))
     throw new TypeError("Invalid Durable Object alarm metadata");
   return json({
     retry_count: info.retryCount,
@@ -1960,7 +1972,7 @@ async function runSearchJobs(op, args, body, ctx) {
 }
 async function uploadSearchItem(op, args, body, ctx) {
   const { name, mime_type, stream } = args;
-  if (stream !== undefined && (typeof stream !== "number" || !Number.isInteger(stream) || stream < 1 || stream > 4294967295))
+  if (stream !== undefined && !positiveU32(stream))
     throw new TypeError("Invalid AI Search stream");
   const source = stream === undefined ? undefined : ctx.streams.take(stream);
   try {
@@ -2111,9 +2123,6 @@ async function runAiCall(op, args, body, ctx) {
 function positiveInteger(value) {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
-function positiveU32(value) {
-  return positiveInteger(value) && value <= 4294967295;
-}
 function isImageType(value) {
   return typeof value === "string" && /^image\/[a-z0-9.+-]+$/.test(value);
 }
@@ -2146,7 +2155,7 @@ function imageStep(value) {
   const rgba = step.background;
   if (rgba === undefined)
     return step;
-  if (typeof rgba !== "number" || !Number.isInteger(rgba) || rgba < 0 || rgba > 4294967295)
+  if (!isU32(rgba))
     throw new TypeError("Invalid image background");
   const background = `rgba(${rgba >>> 24},${rgba >>> 16 & 255},${rgba >>> 8 & 255},${(rgba & 255) / 255})`;
   return { ...step, background };
@@ -2475,7 +2484,7 @@ function handler(action) {
   throw new TypeError("Invalid HTML action");
 }
 function htmlStreamId(id) {
-  if (typeof id !== "number" || !Number.isInteger(id) || id < 1 || id > 4294967295)
+  if (!positiveU32(id))
     throw new TypeError("Invalid HTML stream");
   return id;
 }
@@ -2633,16 +2642,13 @@ function rewriteHtml(stream, body, ctx) {
 
 // js/fetch.ts
 var encoder3 = new TextEncoder;
-function optionalUint32(value) {
-  return value === undefined || typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 4294967295;
-}
 function dispatchOptions(value) {
   if (!isRecord(value) || Object.keys(value).some((key) => key !== "limits" && key !== "outbound"))
     throw new TypeError("Invalid dispatch options");
   const { limits, outbound } = value;
   if (outbound !== undefined && !isRecord(outbound))
     throw new TypeError("Invalid outbound parameters");
-  if (limits !== undefined && (!isRecord(limits) || !optionalUint32(limits.cpuMs) || !optionalUint32(limits.subRequests) || Object.keys(limits).some((key) => key !== "cpuMs" && key !== "subRequests")))
+  if (limits !== undefined && (!isRecord(limits) || !optionalU32(limits.cpuMs) || !optionalU32(limits.subRequests) || Object.keys(limits).some((key) => key !== "cpuMs" && key !== "subRequests")))
     throw new TypeError("Invalid dispatch limits");
   return value;
 }
@@ -2656,7 +2662,7 @@ function fetchCfProperties(cf) {
   if (!isRecord(cf))
     throw new TypeError("Invalid fetch properties");
   const { cacheEverything, cacheKey, cacheTags, cacheTtl, cacheTtlByStatus } = cf;
-  if (cacheEverything !== undefined && typeof cacheEverything !== "boolean" || cacheKey !== undefined && typeof cacheKey !== "string" || cacheTags !== undefined && (!Array.isArray(cacheTags) || !cacheTags.every((tag) => typeof tag === "string")) || !optionalUint32(cacheTtl) || cacheTtlByStatus !== undefined && !statusTtls(cacheTtlByStatus) || Object.keys(cf).some((key) => !["cacheEverything", "cacheKey", "cacheTags", "cacheTtl", "cacheTtlByStatus"].includes(key)))
+  if (cacheEverything !== undefined && typeof cacheEverything !== "boolean" || cacheKey !== undefined && typeof cacheKey !== "string" || cacheTags !== undefined && (!Array.isArray(cacheTags) || !cacheTags.every((tag) => typeof tag === "string")) || !optionalU32(cacheTtl) || cacheTtlByStatus !== undefined && !statusTtls(cacheTtlByStatus) || Object.keys(cf).some((key) => !["cacheEverything", "cacheKey", "cacheTags", "cacheTtl", "cacheTtlByStatus"].includes(key)))
     throw new TypeError("Invalid fetch properties");
   return cf;
 }
@@ -3429,7 +3435,7 @@ function saveInstance(ctx, { id, instance }) {
   return { id, handle: ctx.save(instance).id };
 }
 function batchError(error, count) {
-  if (!isRecord(error) || typeof error.index !== "number" || !Number.isInteger(error.index) || error.index < 0 || error.index >= count || typeof error.code !== "number" || !Number.isInteger(error.code) || error.code < 0 || error.code > 4294967295 || typeof error.message !== "string")
+  if (!isRecord(error) || !isU32(error.index) || error.index >= count || !isU32(error.code) || typeof error.message !== "string")
     throw new TypeError("Invalid workflow batch error");
   return {
     index: error.index,
@@ -4044,7 +4050,7 @@ class Sockets {
     switch (op) {
       case "socket.read_ahead": {
         const size = args.size;
-        if (typeof size !== "number" || !Number.isInteger(size) || size <= 0 || size > 4294967295)
+        if (!positiveU32(size))
           throw new TypeError("Invalid socket read-ahead size");
         connection.readAhead(size);
         break;
@@ -4612,7 +4618,7 @@ function queueFrame(batch, referencesOnly) {
     const ts = msg.timestamp instanceof Date ? msg.timestamp.getTime() : msg.timestamp ?? 0;
     if (!Number.isSafeInteger(ts) || ts < 0)
       throw new TypeError("Invalid queue timestamp");
-    if (!Number.isInteger(attempts) || attempts < 1 || attempts > 4294967295) {
+    if (!positiveU32(attempts)) {
       throw new TypeError("Invalid queue attempts");
     }
     w.writeStr(id);
@@ -6896,7 +6902,7 @@ function createWorker(wasmModule) {
         if (eventTimestamp !== null && (!Number.isSafeInteger(eventTimestamp) || eventTimestamp < 0))
           throw new TypeError("Invalid tail event timestamp");
         for (const time of [cpuTime, wallTime]) {
-          if (time !== undefined && (!Number.isInteger(time) || time < 0 || time > 4294967295))
+          if (!optionalU32(time))
             throw new TypeError("Invalid tail execution time");
         }
       }

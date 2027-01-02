@@ -38,9 +38,24 @@ export function bodyBytes(data: Uint8Array): Uint8Array<ArrayBuffer> {
     : new Uint8Array(data)
 }
 
+function isUnsigned(value: unknown, max: number): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= max
+}
+
+export function isU32(value: unknown): value is number {
+  return isUnsigned(value, 0xffff_ffff)
+}
+
+export function positiveU32(value: unknown): value is number {
+  return isU32(value) && value > 0
+}
+
+export function optionalU32(value: unknown): value is number | undefined {
+  return value === undefined || isU32(value)
+}
+
 function checkUnsigned(value: number, max: number): void {
-  if (!Number.isInteger(value) || value < 0 || value > max)
-    throw new RangeError('Invalid unsigned integer')
+  if (!isUnsigned(value, max)) throw new RangeError('Invalid unsigned integer')
 }
 
 export class WireWriter {

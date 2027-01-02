@@ -3,6 +3,7 @@ import {
   decodeWireText,
   encodeResponse,
   fixedLengthStream,
+  positiveU32,
   readerChunks,
   type startResponse,
 } from './abi.ts'
@@ -432,13 +433,7 @@ export class Streams {
       case 'stream.read':
         return this.read(id, source, Infinity, timeoutMs(timeout, 'stream read'))
       case 'stream.part': {
-        if (
-          typeof option !== 'number' ||
-          !Number.isInteger(option) ||
-          option < 1 ||
-          option > 0xffff_ffff
-        )
-          throw new TypeError('Invalid part size')
+        if (!positiveU32(option)) throw new TypeError('Invalid part size')
         const bytes = await this.read(id, source, option, timeoutMs(timeout, 'stream read'), true)
         if (!this.sources.has(id)) throw new Error('Unknown stream')
         if (!bytes.byteLength) return json(null)

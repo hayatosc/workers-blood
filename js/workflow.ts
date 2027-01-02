@@ -1,4 +1,4 @@
-import { decodeWireText } from './abi.ts'
+import { decodeWireText, isU32 } from './abi.ts'
 import {
   binding,
   bindingMethod,
@@ -132,14 +132,9 @@ function saveInstance(ctx: Invocation, { id, instance }: ReturnType<typeof check
 function batchError(error: unknown, count: number) {
   if (
     !isRecord(error) ||
-    typeof error.index !== 'number' ||
-    !Number.isInteger(error.index) ||
-    error.index < 0 ||
+    !isU32(error.index) ||
     error.index >= count ||
-    typeof error.code !== 'number' ||
-    !Number.isInteger(error.code) ||
-    error.code < 0 ||
-    error.code > 0xffff_ffff ||
+    !isU32(error.code) ||
     typeof error.message !== 'string'
   )
     throw new TypeError('Invalid workflow batch error')

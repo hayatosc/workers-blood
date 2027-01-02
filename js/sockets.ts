@@ -1,4 +1,5 @@
 import type { Socket, connect as cloudflareConnect } from 'cloudflare:sockets'
+import { positiveU32 } from './abi.ts'
 import { binding, isRecord, json } from './invocation.ts'
 import type { RpcStub } from './rpc.ts'
 
@@ -341,8 +342,7 @@ export class Sockets {
     switch (op) {
       case 'socket.read_ahead': {
         const size = args.size
-        if (typeof size !== 'number' || !Number.isInteger(size) || size <= 0 || size > 0xffffffff)
-          throw new TypeError('Invalid socket read-ahead size')
+        if (!positiveU32(size)) throw new TypeError('Invalid socket read-ahead size')
         connection.readAhead(size)
         break
       }

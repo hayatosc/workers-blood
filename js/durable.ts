@@ -1,4 +1,4 @@
-import { WireWriter } from './abi.ts'
+import { isU32, WireWriter } from './abi.ts'
 import { RpcStub } from './rpc.ts'
 import {
   binding,
@@ -165,12 +165,7 @@ export interface DurableAlarmInfoLike {
 
 export function encodeDurableAlarm(info: DurableAlarmInfoLike | undefined): Uint8Array {
   if (info === undefined) return json(null)
-  if (
-    typeof info.isRetry !== 'boolean' ||
-    !Number.isInteger(info.retryCount) ||
-    info.retryCount < 0 ||
-    info.retryCount > 0xffffffff
-  )
+  if (typeof info.isRetry !== 'boolean' || !isU32(info.retryCount))
     throw new TypeError('Invalid Durable Object alarm metadata')
   return json({
     retry_count: info.retryCount,
