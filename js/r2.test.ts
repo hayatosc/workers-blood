@@ -335,6 +335,7 @@ describe('R2Bucket host calls', () => {
     cacheControl: 'public, max-age=3600',
     cacheExpiry: new Date(1800000000123),
   }
+  const requestHttpMetadata = { ...httpMetadata, cacheExpiry: httpMetadata.cacheExpiry.getTime() }
   const customMetadata = { author: 'Ada', revision: '2' }
   const object = {
     key: 'notes/doc',
@@ -397,9 +398,9 @@ describe('R2Bucket host calls', () => {
     const { bucket, call } = fixture()
     bucket.createMultipartUpload.mockResolvedValue({ uploadId: 'upload/茶' })
     const options = {
-      http_metadata: metadata.http_metadata,
-      custom_metadata: customMetadata,
-      storage_class: 'InfrequentAccess',
+      httpMetadata: requestHttpMetadata,
+      customMetadata,
+      storageClass: 'InfrequentAccess',
     }
     expect(await call('r2.createMultipart', options)).toEqual(json('upload/茶'))
     expect(bucket.createMultipartUpload).toHaveBeenCalledExactlyOnceWith(object.key, {
@@ -407,7 +408,7 @@ describe('R2Bucket host calls', () => {
       customMetadata,
       storageClass: 'InfrequentAccess',
     })
-    await call('r2.createMultipart', { http_metadata: {} })
+    await call('r2.createMultipart', {})
     expect(bucket.createMultipartUpload).toHaveBeenLastCalledWith(object.key, {
       customMetadata: {},
     })
@@ -418,9 +419,7 @@ describe('R2Bucket host calls', () => {
     async (reply) => {
       const { bucket, call } = fixture()
       bucket.createMultipartUpload.mockResolvedValueOnce(reply)
-      await expect(call('r2.createMultipart', { http_metadata: {} })).rejects.toThrow(
-        'Invalid R2 upload ID',
-      )
+      await expect(call('r2.createMultipart', {})).rejects.toThrow('Invalid R2 upload ID')
     },
   )
 
@@ -431,11 +430,7 @@ describe('R2Bucket host calls', () => {
     const md5 = '5d41402abc4b2a76b9719d911017c592'
     bucket.put.mockResolvedValue(object)
     const view = Uint8Array.of(1, ...body, 2).subarray(1, -1)
-    const put = call(
-      'r2.put',
-      { http_metadata: metadata.http_metadata, custom_metadata: customMetadata, md5 },
-      view,
-    )
+    const put = call('r2.put', { httpMetadata: requestHttpMetadata, customMetadata, md5 }, view)
     view.fill(0)
     expect(await put).toEqual(json(metadata))
     expect(bucket.put).toHaveBeenCalledWith(object.key, body, { httpMetadata, customMetadata, md5 })
@@ -463,13 +458,30 @@ describe('R2Bucket host calls', () => {
     const checksums = { [algorithm]: hex.toLowerCase() }
     const stored = { ...object, checksums: { toJSON: () => checksums } }
     bucket.put.mockResolvedValue(stored)
-    const options = { http_metadata: {}, checksum: { algorithm, hex } }
+    const options = { [algorithm]: hex }
     expect(await call('r2.put', options, body)).toEqual(json({ ...metadata, checksums }))
     expect(bucket.put).toHaveBeenCalledExactlyOnceWith(object.key, body, {
       customMetadata: {},
       [algorithm]: hex,
     })
     expect(bucket.put).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    { md5: 0 },
+    { unknown: 'ignored' },
+    { md5: 'one', sha1: 'two' },
+    { httpMetadata: { contentType: 42 } },
+  ])('rejects malformed write fields before calling R2 %#', async (options) => {
+    const { call, bucket } = fixture()
+    await expect(call('r2.put', options)).rejects.toThrow(TypeError)
+    expect(bucket.put).not.toHaveBeenCalled()
+  })
+
+  it('does not pass a whole-object checksum to multipart creation', async () => {
+    const { call, bucket } = fixture()
+    await expect(call('r2.createMultipart', { md5: 'a'.repeat(32) })).rejects.toThrow(TypeError)
+    expect(bucket.createMultipartUpload).not.toHaveBeenCalled()
   })
 
   it('preserves multiple stored checksums including short historical digests', async () => {
@@ -508,7 +520,7 @@ describe('R2Bucket host calls', () => {
     expect(bucket.get).toHaveBeenCalledExactlyOnceWith(object.key, { onlyIf })
     bucket.put.mockResolvedValueOnce(null)
     const body = Uint8Array.of(1)
-    const args = { binding: 'BUCKET', key: object.key, options: { http_metadata: {} }, only_if }
+    const args = { binding: 'BUCKET', key: object.key, options: {}, only_if }
     expect(await runR2Call('r2.putIf', args, body, ctx)).toEqual(json(null))
     expect(bucket.put).toHaveBeenCalledExactlyOnceWith(object.key, body, {
       customMetadata: {},
@@ -548,7 +560,7 @@ describe('R2Bucket host calls', () => {
       expect(bucket.get).toHaveBeenCalledExactlyOnceWith(object.key, { onlyIf })
       const body = Uint8Array.of(1)
       bucket.put.mockResolvedValueOnce(object)
-      const args = { binding: 'BUCKET', key: object.key, options: { http_metadata: {} }, only_if }
+      const args = { binding: 'BUCKET', key: object.key, options: {}, only_if }
       expect(await runR2Call('r2.putIf', args, body, ctx)).toEqual(json(metadata))
       expect(bucket.put).toHaveBeenCalledExactlyOnceWith(object.key, body, {
         customMetadata: {},
@@ -560,7 +572,7 @@ describe('R2Bucket host calls', () => {
   it('submits metadata and conditions in one write and preserves failures', async () => {
     const { bucket, ctx, call } = fixture()
     const body = Uint8Array.of(0, 255)
-    const options = { http_metadata: metadata.http_metadata, custom_metadata: customMetadata }
+    const options = { httpMetadata: requestHttpMetadata, customMetadata }
     const put = (condition: unknown) =>
       runR2Call(
         'r2.putIf',
@@ -716,7 +728,7 @@ describe('R2Bucket host calls', () => {
       binding: 'BUCKET',
       key: object.key,
       stream,
-      options: { http_metadata: {}, custom_metadata: customMetadata },
+      options: { customMetadata },
     }
     bucket.put.mockResolvedValueOnce(object)
     expect(await runR2Call('r2.putStream', args, new Uint8Array(), ctx)).toEqual(json(metadata))
@@ -739,7 +751,7 @@ describe('R2Bucket host calls', () => {
         key: object.key,
         stream,
         only_if,
-        options: { http_metadata: {} },
+        options: {},
       }
       return runR2Call('r2.putStreamIf', args, new Uint8Array(), ctx)
     }
@@ -755,7 +767,7 @@ describe('R2Bucket host calls', () => {
 
   it('rejects missing or conflicting streaming put inputs before writing', async () => {
     const { bucket, ctx } = fixture()
-    const args = { binding: 'BUCKET', key: object.key, options: { http_metadata: {} } }
+    const args = { binding: 'BUCKET', key: object.key, options: {} }
     await expect(runR2Call('r2.putStream', args, new Uint8Array(), ctx)).rejects.toThrow(/stream/u)
     const { id: stream } = ctx.streams.add(new ReadableStream<Uint8Array>())
     await expect(
@@ -768,7 +780,7 @@ describe('R2Bucket host calls', () => {
     'carries %s on guarded streams, buffers, heads and pages',
     async (storageClass) => {
       const { bucket, ctx, call } = fixture()
-      const options = { http_metadata: {}, storage_class: storageClass }
+      const options = { storageClass }
       const stored = { ...object, storageClass }
       const expected = { ...metadata, storage_class: storageClass }
       bucket.put.mockResolvedValue(stored)
@@ -810,7 +822,7 @@ describe('R2Bucket host calls', () => {
     'rejects an invalid storage class %o before upload',
     async (storage_class) => {
       const { bucket, call } = fixture()
-      await expect(call('r2.put', { http_metadata: {}, storage_class })).rejects.toThrow(
+      await expect(call('r2.put', { storageClass: storage_class })).rejects.toThrow(
         'Invalid R2 storage class',
       )
       expect(bucket.put).not.toHaveBeenCalled()
@@ -965,8 +977,6 @@ describe('R2Bucket host calls', () => {
     bucket.head.mockResolvedValue({ ...object, uploaded: new Date(NaN) })
     await expect(call('r2.head')).rejects.toThrow('Invalid R2 date')
     bucket.put.mockRejectedValue(new Error('digest mismatch'))
-    await expect(call('r2.put', { http_metadata: {}, md5: '0'.repeat(32) })).rejects.toThrow(
-      'digest mismatch',
-    )
+    await expect(call('r2.put', { md5: '0'.repeat(32) })).rejects.toThrow('digest mismatch')
   })
 })

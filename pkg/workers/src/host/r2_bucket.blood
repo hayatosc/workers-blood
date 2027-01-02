@@ -180,24 +180,6 @@ struct R2KeyArgs {
     key: str
 }
 
-@derive(std.Json)
-struct R2MultipartArgs {
-    binding: str
-    key: str
-    options: R2MultipartOptions
-}
-
-@derive(std.Json)
-struct R2PutArgs {
-    binding: str
-    key: str
-    options: R2BucketPutOptions
-    @std.Json(omit_empty)
-    only_if: Option<R2Conditional> = .None
-    @std.Json(omit_empty)
-    stream: Option<u32> = .None
-}
-
 pub fn R2Bucket.open(binding: str) -> R2Bucket needs { Host } fails { CallError } {
     let bucket = R2Bucket { binding: binding.clone() }
     call_ack("r2.open", std.json.encode(bucket))?
@@ -220,18 +202,91 @@ pub fn R2Bucket.get(bucket: R2Bucket, key: workers.R2Key) -> Option<R2ObjectBody
     result
 }
 
-fn R2Bucket.put_args(bucket: R2Bucket, key: workers.R2Key, options: R2BucketPutOptions, move only_if: Option<R2Conditional> = .None) -> R2PutArgs fails { CallError } {
+fn r2_string_field(mut writer: std.json.Writer, name: str, value: Option<str>) {
+    if value is .Some(text) && !text.is_empty() { writer.field(name, text) }
+}
+
+fn r2_header_present(value: Option<str>) -> bool {
+    if value is .Some(text) { return !text.is_empty() }
+    false
+}
+
+fn r2_has_headers(http: R2HttpMetadata) -> bool {
+    http.cache_expiry_ms.is_some() || r2_header_present(http.content_type) ||
+        r2_header_present(http.content_language) || r2_header_present(http.content_disposition) ||
+        r2_header_present(http.content_encoding) || r2_header_present(http.cache_control)
+}
+
+fn r2_metadata_size(http: R2HttpMetadata, custom: Map<str, str>, storage: Option<R2StorageClass>) -> u64 {
+    let size = 20u64 + host_json_size(custom)
+    if r2_has_headers(http) { size += 16u64 + host_json_size(http) }
+    if storage.is_some() { size += 35u64 }
+    size
+}
+
+fn write_r2_metadata(mut writer: std.json.Writer, http: R2HttpMetadata, custom: Map<str, str>, storage: Option<R2StorageClass>) {
+    if r2_has_headers(http) {
+        writer.field_object("httpMetadata") { mut headers =>
+            r2_string_field(mut headers, "contentType", http.content_type)
+            r2_string_field(mut headers, "contentLanguage", http.content_language)
+            r2_string_field(mut headers, "contentDisposition", http.content_disposition)
+            r2_string_field(mut headers, "contentEncoding", http.content_encoding)
+            r2_string_field(mut headers, "cacheControl", http.cache_control)
+            headers.field_opt("cacheExpiry", http.cache_expiry_ms)
+        }
+    }
+    writer.field("customMetadata", custom)
+    writer.field_opt("storageClass", storage)
+}
+
+fn r2_write_args(bucket: R2Bucket, key: workers.R2Key, options_size: u64, only_if: Option<R2Conditional>, stream: Option<u32>, emit: |mut std.json.Writer| -> () from { emit }) -> str {
+    let name = key.as_str()
+    let size = 72u64 + std.json.str_encoded_len(bucket.binding) + std.json.str_encoded_len(name) + options_size
+    if only_if is .Some(condition) { size += host_json_size(condition) }
+    let writer = std.json.Writer.with_capacity(size)
+    writer.begin_object()
+    writer.field("binding", bucket.binding)
+    writer.field("key", name)
+    writer.field_object("options") { mut fields => emit(mut fields) }
+    writer.field_opt("only_if", only_if)
+    writer.field_opt("stream", stream)
+    writer.end_object()
+    writer.finish()
+}
+
+@budget(max_heap_allocs: 2)
+fn R2Bucket.put_args(bucket: R2Bucket, key: workers.R2Key, options: R2BucketPutOptions, only_if: Option<R2Conditional> = .None, stream: Option<u32> = .None) -> str fails { CallError } {
     if !options.valid_checksum() { fail .Failed }
     if options.http_metadata.cache_expiry_ms is .Some(ms) && !valid_r2_date(ms) { fail .Failed }
     if only_if is .Some(condition) && !condition.valid() { fail .Failed }
-    R2PutArgs { binding: bucket.binding.clone(), key: key.as_str(), options: options.clone(), only_if }
+    let size = r2_metadata_size(options.http_metadata, options.custom_metadata, options.storage_class)
+    if options.checksum is .Some(digest) { size += 12u64 + digest.hex.len() }
+    if options.md5.is_some() { size += 41u64 }
+    r2_write_args(bucket, key, size, only_if, stream) { mut writer =>
+        write_r2_metadata(mut writer, options.http_metadata, options.custom_metadata, options.storage_class)
+        if options.checksum is .Some(digest) {
+            let name = match digest.algorithm {
+                .Md5 => "md5", .Sha1 => "sha1", .Sha256 => "sha256", .Sha384 => "sha384", .Sha512 => "sha512",
+            }
+            writer.field(name, digest.hex)
+        } else {
+            writer.field_opt("md5", options.md5)
+        }
+    }
+}
+
+@budget(max_heap_allocs: 2)
+fn R2Bucket.multipart_args(bucket: R2Bucket, key: workers.R2Key, options: R2MultipartOptions) -> str fails { CallError } {
+    if options.http_metadata.cache_expiry_ms is .Some(ms) && !valid_r2_date(ms) { fail .Failed }
+    let size = r2_metadata_size(options.http_metadata, options.custom_metadata, options.storage_class)
+    r2_write_args(bucket, key, size, .None, .None) { mut writer =>
+        write_r2_metadata(mut writer, options.http_metadata, options.custom_metadata, options.storage_class)
+    }
 }
 
 pub fn R2Bucket.create_multipart(bucket: R2Bucket, key: workers.R2Key, options: R2MultipartOptions = R2MultipartOptions {}) -> str needs { Host } fails { CallError }
     ensures { id => !id.is_empty() } {
-    if options.http_metadata.cache_expiry_ms is .Some(ms) && !valid_r2_date(ms) { fail .Failed }
-    let args = R2MultipartArgs { binding: bucket.binding.clone(), key: key.as_str(), options: options.clone() }
-    let id = call_json<str>("r2.createMultipart", std.json.encode(args), [])?
+    let id = call_json<str>("r2.createMultipart", bucket.multipart_args(key, options)?, [])?
     if id.is_empty() { fail .BadWire }
     id
 }
@@ -242,31 +297,29 @@ pub fn R2Bucket.begin_multipart(bucket: R2Bucket, key: workers.R2Key, options: R
 }
 
 pub fn R2Bucket.put(bucket: R2Bucket, key: workers.R2Key, body: Vec<u8>, options: R2BucketPutOptions = R2BucketPutOptions {}) -> R2Metadata needs { Host } fails { CallError } {
-    call_json<R2Metadata>("r2.put", std.json.encode(bucket.put_args(key, options)?), body)?
+    call_json<R2Metadata>("r2.put", bucket.put_args(key, options)?, body)?
 }
 
 pub fn R2Bucket.put_if(bucket: R2Bucket, key: workers.R2Key, body: Vec<u8>, condition: R2Conditional, options: R2BucketPutOptions = R2BucketPutOptions {}) -> Option<R2Metadata> needs { Host } fails { CallError } {
     let args = bucket.put_args(key, options, .Some(condition.clone()))?
-    call_json<Option<R2Metadata>>("r2.putIf", std.json.encode(args), body)?
+    call_json<Option<R2Metadata>>("r2.putIf", args, body)?
 }
 
-fn R2Bucket.stream_args(bucket: R2Bucket, key: workers.R2Key, body: BodyStream, options: R2BucketPutOptions, move only_if: Option<R2Conditional> = .None) -> R2PutArgs needs { Host } fails { CallError } {
-    let args = bucket.put_args(key, options, move only_if) catch { err => {
+fn R2Bucket.stream_args(bucket: R2Bucket, key: workers.R2Key, body: BodyStream, options: R2BucketPutOptions, only_if: Option<R2Conditional> = .None) -> str needs { Host } fails { CallError } {
+    bucket.put_args(key, options, only_if, .Some(body.id)) catch { err => {
         body.discard() ?? ()
         fail err
     } }
-    args.stream = .Some(body.id)
-    args
 }
 
 pub fn R2Bucket.put_stream(bucket: R2Bucket, key: workers.R2Key, body: BodyStream, options: R2BucketPutOptions = R2BucketPutOptions {}) -> R2Metadata needs { Host } fails { CallError } {
     let args = bucket.stream_args(key, body, options)?
-    call_json<R2Metadata>("r2.putStream", std.json.encode(args), [])?
+    call_json<R2Metadata>("r2.putStream", args, [])?
 }
 
 pub fn R2Bucket.put_stream_if(bucket: R2Bucket, key: workers.R2Key, body: BodyStream, condition: R2Conditional, options: R2BucketPutOptions = R2BucketPutOptions {}) -> Option<R2Metadata> needs { Host } fails { CallError } {
     let args = bucket.stream_args(key, body, options, .Some(condition.clone()))?
-    call_json<Option<R2Metadata>>("r2.putStreamIf", std.json.encode(args), [])?
+    call_json<Option<R2Metadata>>("r2.putStreamIf", args, [])?
 }
 
 pub enum R2CopyResult {
@@ -336,9 +389,9 @@ fn r2_list_args(binding: str, options: R2ListOptions) -> str fails { CallError }
     writer.begin_object()
     writer.field("binding", binding)
     writer.field_object("options") { mut fields =>
-        if options.prefix is .Some(p) && !p.is_empty() { fields.field("prefix", p) }
-        if options.delimiter is .Some(d) && !d.is_empty() { fields.field("delimiter", d) }
-        if options.cursor is .Some(c) && !c.is_empty() { fields.field("cursor", c) }
+        r2_string_field(mut fields, "prefix", options.prefix)
+        r2_string_field(mut fields, "delimiter", options.delimiter)
+        r2_string_field(mut fields, "cursor", options.cursor)
         fields.field_opt("startAfter", options.start_after)
         fields.field_opt("limit", options.limit)
         fields.field_array("include") { mut include =>

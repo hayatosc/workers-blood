@@ -204,6 +204,82 @@ test "R2 copies retain source metadata and use only the destination checksum" (s
     }
 }
 
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields: true)
+struct R2WriteHeaders {
+    content_type: Option<str> = .None
+    content_language: Option<str> = .None
+    content_disposition: Option<str> = .None
+    content_encoding: Option<str> = .None
+    cache_control: Option<str> = .None
+    cache_expiry: Option<i64> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields: true)
+struct R2WriteFields {
+    http_metadata: R2WriteHeaders = R2WriteHeaders {}
+    custom_metadata: Map<str, str>
+    storage_class: Option<R2StorageClass> = .None
+    md5: Option<str> = .None
+    sha1: Option<str> = .None
+    sha256: Option<str> = .None
+    sha384: Option<str> = .None
+    sha512: Option<str> = .None
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+struct R2PutArgs {
+    binding: str
+    key: str
+    options: R2WriteFields
+    only_if: Option<R2Conditional> = .None
+    stream: Option<u32> = .None
+}
+
+fn r2_digest_matches(fields: R2WriteFields, options: R2BucketPutOptions) -> bool {
+    let expected = R2Checksums { md5: options.md5.clone() }
+    if options.checksum is .Some(digest) {
+        match digest.algorithm {
+            .Md5 => expected.md5 = .Some(digest.hex.clone()),
+            .Sha1 => expected.sha1 = .Some(digest.hex.clone()),
+            .Sha256 => expected.sha256 = .Some(digest.hex.clone()),
+            .Sha384 => expected.sha384 = .Some(digest.hex.clone()),
+            .Sha512 => expected.sha512 = .Some(digest.hex.clone()),
+        }
+    }
+    expected.md5 == fields.md5 && expected.sha1 == fields.sha1 && expected.sha256 == fields.sha256 &&
+        expected.sha384 == fields.sha384 && expected.sha512 == fields.sha512
+}
+
+fn r2_header_matches(value: Option<str>, sent: Option<str>) -> bool {
+    if value == .Some("") { return sent.is_none() }
+    value == sent
+}
+
+fn r2_write_matches(fields: R2WriteFields, options: R2BucketPutOptions) -> bool {
+    let headers = fields.http_metadata
+    let http = options.http_metadata
+    r2_header_matches(http.content_type, headers.content_type) &&
+        r2_header_matches(http.content_language, headers.content_language) &&
+        r2_header_matches(http.content_disposition, headers.content_disposition) &&
+        r2_header_matches(http.content_encoding, headers.content_encoding) &&
+        r2_header_matches(http.cache_control, headers.cache_control) &&
+        http.cache_expiry_ms == headers.cache_expiry && fields.custom_metadata == options.custom_metadata &&
+        fields.storage_class == options.storage_class && r2_digest_matches(fields, options)
+}
+
+test "R2 uploads omit empty HTTP fields and keep zero expiry" {
+    let bucket = R2Bucket { binding: "R2" }
+    let key = workers.R2Key.parse("object")?
+    let options = R2BucketPutOptions { http_metadata: R2HttpMetadata { content_type: .Some("") } }
+    assert bucket.put_args(key, options)? == r#"{"binding":"R2","key":"object","options":{"customMetadata":{}}}"#
+    options.http_metadata.cache_expiry_ms = .Some(0i64)
+    let args = bucket.put_args(key, options)?
+    assert args.contains(r#""httpMetadata":{"cacheExpiry":0}"#)
+}
+
 test "R2 multipart metadata agrees with a single PUT without checksums" (seed: u64) {
     verify.property(seed: seed ^ 928u64, trials: 128) { mut t =>
         let source = draw_r2_metadata(mut t)
@@ -214,6 +290,15 @@ test "R2 multipart metadata agrees with a single PUT without checksums" (seed: u
         }
         let encoded = std.json.encode(options)
         let .Ok(put) = (try std.json.decode<R2BucketPutOptions>(encoded)) else { return false }
+        let bucket = R2Bucket { binding: "BUCKET" }
+        let .Ok(key) = (try workers.R2Key.parse(source.key)) else { return false }
+        let single = try bucket.put_args(key, put)
+        let multipart = try bucket.multipart_args(key, options)
+        if single != multipart { return false }
+        if single is .Ok(args) {
+            let .Ok(wire) = (try std.json.decode<R2PutArgs>(args)) else { return false }
+            if !r2_write_matches(wire.options, put) { return false }
+        }
         put.http_metadata == source.http_metadata && put.custom_metadata == source.custom_metadata
             && put.storage_class == source.storage_class && put.md5.is_none() && put.checksum.is_none()
             && (try std.json.decode<R2MultipartOptions>(encoded)) == .Ok(options)
@@ -297,8 +382,8 @@ fn checksum_request(c: ChecksumCase, fault: ChecksumFault) -> bool {
     let bucket = R2Bucket { binding: "BUCKET" }
     let .Ok(key) = (try workers.R2Key.parse("k")) else { return false }
     let .Ok(args) = (try bucket.put_args(key, options)) else { return false }
-    let .Ok(wire) = (try std.json.decode<R2PutArgs>(std.json.encode(args))) else { return false }
-    wire.options == options
+    let .Ok(wire) = (try std.json.decode<R2PutArgs>(args)) else { return false }
+    r2_digest_matches(wire.options, options)
 }
 
 test "R2 checksums agree with decoded lengths across typed and legacy writes" (seed: u64) {
@@ -333,9 +418,8 @@ test "R2 checksums preserve the algorithm names and independent stored fields" {
         let hex = std.text.repeat("Af", length / 2u64)
         let options = R2BucketPutOptions { checksum: .Some(R2Checksum { algorithm, hex }) }
         let args = bucket.put_args(key, options)?
-        let encoded = std.json.encode(args)
-        assert encoded.contains("\"algorithm\":\"$name\"")
-        assert std.json.decode<R2PutArgs>(encoded)?.options == options
+        assert args.contains("\"$name\":")
+        assert r2_digest_matches(std.json.decode<R2PutArgs>(args)?.options, options)
         let mixed = options.clone()
         mixed.md5 = .Some(std.text.repeat("0", 32))
         assert (try bucket.put_args(key, mixed)) is .Err(.Failed)
@@ -530,7 +614,10 @@ test "R2Conditional checks raw fields, HTTP conditions, precision and binding da
                         assert condition.valid() == valid
                         let built = try bucket.put_args(key, R2BucketPutOptions {}, .Some(condition.clone()))
                         match built {
-                            .Ok(args) => assert valid && args.only_if == .Some(condition),
+                            .Ok(args) => {
+                                let wire = std.json.decode<R2PutArgs>(args)?
+                                assert valid && wire.only_if == .Some(condition)
+                            },
                             .Err(err) => assert !valid && err == .Failed,
                         }
                         count += 1
@@ -588,7 +675,7 @@ fn r2_wire_instant(input: R2Instant, fault: R2TimeFault) -> Option<(Option<i64>,
     let bucket = R2Bucket { binding: "BUCKET" }
     let .Ok(key) = (try workers.R2Key.parse("k")) else { return .None }
     let .Ok(args) = (try bucket.put_args(key, R2BucketPutOptions {}, .Some(condition))) else { return .None }
-    let .Ok(wire) = (try std.json.decode<R2PutArgs>(std.json.encode(args))) else { return .None }
+    let .Ok(wire) = (try std.json.decode<R2PutArgs>(args)) else { return .None }
     let .Some(sent) = wire.only_if else { return .None }
     .Some((sent.uploaded_before_ms, sent.uploaded_after_ms, sent.seconds_granularity))
 }
@@ -631,14 +718,12 @@ test "conditional R2 writes carry metadata and exact timestamps together" (seed:
         let valid = match options.http_metadata.cache_expiry_ms {
             .Some(ms) => ms >= 0i64 && ms <= 9_223_372_036_854i64, .None => true,
         }
-        let sent = try bucket.put_args(key, options, .Some(condition.clone()))
+        let stream: Option<u32> = if t.bool() { .Some(t.uint_span(1, 4_294_967_295).to_u32()) } else { .None }
+        let sent = try bucket.put_args(key, options, .Some(condition.clone()), stream)
         if !valid { return sent.err() == .Some(.Failed) }
         let .Ok(args) = move sent else { return false }
-        if args.stream.is_some() { return false }
-        let stream: Option<u32> = if t.bool() { .Some(t.uint_span(1, 4_294_967_295).to_u32()) } else { .None }
-        args.stream = stream
-        let .Ok(decoded) = (try std.json.decode<R2PutArgs>(std.json.encode(args))) else { return false }
-        decoded.only_if == .Some(condition) && decoded.options == options && decoded.key == metadata.key
+        let .Ok(decoded) = (try std.json.decode<R2PutArgs>(args)) else { return false }
+        decoded.only_if == .Some(condition) && r2_write_matches(decoded.options, options) && decoded.key == metadata.key
             && decoded.stream == stream
     }
 }

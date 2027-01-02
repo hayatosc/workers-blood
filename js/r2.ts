@@ -471,18 +471,6 @@ const checksumLengths: Readonly<Record<string, number>> = {
   sha512: 128,
 }
 
-function checksumOption(options: Record<string, unknown>) {
-  const { checksum, md5 } = options
-  const legacy = md5 === undefined || md5 === null ? undefined : { algorithm: 'md5', hex: md5 }
-  const digest = checksum ?? legacy
-  if (digest === undefined) return {}
-  if (!isRecord(digest)) throw new TypeError('Invalid R2 checksum')
-  const { algorithm, hex } = digest
-  if (typeof algorithm !== 'string' || typeof hex !== 'string')
-    throw new TypeError('Invalid R2 checksum')
-  return { [algorithm]: hex }
-}
-
 function hasChecksumJson(value: unknown): value is { toJSON(): unknown } {
   return isRecord(value) && typeof value.toJSON === 'function'
 }
@@ -629,30 +617,33 @@ function returnedRange(value: unknown, size: number) {
 }
 
 function writeOptions(options: unknown, mode: 'put' | 'multipart') {
-  if (!isRecord(options) || !isRecord(options.http_metadata))
-    throw new TypeError('Invalid R2 write options')
-  const http = options.http_metadata
+  if (!isRecord(options) || Array.isArray(options)) throw new TypeError('Invalid R2 write options')
+  const { httpMetadata, customMetadata: custom, storageClass: storage, ...digest } = options
+  const keys = Object.keys(digest)
+  if (
+    keys.length > 1 ||
+    keys.some(
+      (key) =>
+        mode !== 'put' || !Object.hasOwn(checksumLengths, key) || typeof digest[key] !== 'string',
+    )
+  )
+    throw new TypeError('Invalid R2 checksum')
+  const storageClass = r2StorageClass(storage)
   const fields = {
-    contentType: optionalString(http.content_type),
-    contentLanguage: optionalString(http.content_language),
-    contentDisposition: optionalString(http.content_disposition),
-    contentEncoding: optionalString(http.content_encoding),
-    cacheControl: optionalString(http.cache_control),
-  }
-  const httpMetadata: Record<string, string | Date> = {}
-  for (const [key, value] of Object.entries(fields)) {
-    if (value) httpMetadata[key] = value
-  }
-  const expiry = http.cache_expiry_ms
-  if (expiry !== null && expiry !== undefined) {
-    httpMetadata.cacheExpiry = r2Date(expiry)
-  }
-  const storageClass = r2StorageClass(options.storage_class)
-  return {
-    ...(Object.keys(httpMetadata).length && { httpMetadata }),
+    customMetadata: customMetadata(custom),
     ...(storageClass && { storageClass }),
-    customMetadata: customMetadata(options.custom_metadata),
-    ...(mode === 'put' && checksumOption(options)),
+    ...digest,
+  }
+  if (httpMetadata === undefined) return fields
+  if (!isRecord(httpMetadata) || Array.isArray(httpMetadata))
+    throw new TypeError('Invalid R2 HTTP metadata')
+  const { cacheExpiry, ...headers } = httpMetadata
+  if (!Object.values(headers).every((value) => typeof value === 'string'))
+    throw new TypeError('Invalid R2 HTTP metadata')
+  return {
+    ...fields,
+    httpMetadata:
+      cacheExpiry === undefined ? headers : { ...headers, cacheExpiry: r2Date(cacheExpiry) },
   }
 }
 
