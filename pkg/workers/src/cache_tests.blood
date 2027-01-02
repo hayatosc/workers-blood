@@ -244,10 +244,11 @@ test "Cache.Memory rejects invalid puts without overwriting existing data" {
 
 fn assert_complete_hit(actual: Response, stored: Response) {
     assert actual.status == stored.status
+    assert actual.status_text == stored.status_text && actual.encode_body == stored.encode_body
     assert actual.body == stored.body
     assert actual.headers.len() == stored.headers.len()
-    for (name, value) in stored.headers.entries() {
-        assert actual.headers.get(name) == .Some(value.clone())
+    for (name, _) in stored.headers.entries() {
+        assert actual.headers.get_all(name) == stored.headers.get_all(name)
     }
 }
 
@@ -296,11 +297,15 @@ test "Cache.Memory only slices a response with a matching content length" {
         let req = cache_request(.Get)
         req.headers.set("range", "bytes=1-")
         let stored = Response.ok_text("abcdef")
-        for length in ["", "5", "7", "unknown"] {
+        for length in ["", "5", "7", "unknown", "+6", "6, 7", "18446744073709551622"] {
             if !length.is_empty() { stored.headers.set("content-length", length) }
             Cache.put(.None, req, stored)?
             assert_complete_hit(Cache.match_request(.None, req, CacheQueryOptions {})?, stored)
         }
+        stored.headers.set("content-length", "6")
+        stored.headers.append("content-length", "7")
+        Cache.put(.None, req, stored)?
+        assert_complete_hit(Cache.match_request(.None, req, CacheQueryOptions {})?, stored)
     }
 }
 

@@ -11,18 +11,26 @@ pub fn handle_with_bucket(req: workers.Request) -> workers.Response needs { work
 fn read_request(req: workers.Request) -> workers.Response needs { workers.host.Host, workers.R2 } fails { workers.host.CallError, workers.host.BodyTooLarge } {
     let put = req.method == .Put && (req.path.starts_with("/objects/") || req.path.starts_with("/bucket/"))
     let bulk_delete = req.method == .Delete && req.path == "/bucket"
-    if !put && !bulk_delete && !is_multipart(req) { return buffered(req) }
-    let .Some(body) = workers.host.request_body()? else { return buffered(req) }
+    if !put && !bulk_delete && !is_multipart(req) { return route(req) }
+    let .Some(body) = workers.host.request_body()? else { return route(req) }
     if is_multipart(req) {
         return multipart(req) { move upload => try workers.R2Multipart.complete_stream(move upload, body) }
     }
+    if req.path.starts_with("/bucket/") && req.headers.content_length() is .Some(n) {
+        if n == 0u64 {
+            let _ = body.collect(0u64)?
+            return route(req)
+        }
+        let .Some(length) = workers.host.BodyLength.check(n) else { return workers.Response.text(413, "request body too large") }
+        return route(req, .Some(body.with_length(length)?))
+    }
     let data = body.collect(std.u64.MAX)?
-    buffered(req.clone().with_body(move data))
+    route(req.clone().with_body(move data))
 }
 
-fn buffered(req: workers.Request) -> workers.Response needs { workers.host.Host, workers.R2 } {
+fn route(req: workers.Request, stream: Option<workers.host.BodyStream> = .None) -> workers.Response needs { workers.host.Host, workers.R2 } {
     if req.path != "/bucket" && !req.path.starts_with("/bucket/") { return handle(req) }
-    bucket_request(req) catch {
+    bucket_request(req, stream) catch {
         workers.DuplicateQueryParam { key } => workers.Response.bad_request("expected one $key"),
         std.Malformed { .. } => workers.Response.bad_request("invalid URL encoding in query"),
         workers.host.CallError.MissingBinding => workers.Response.internal_error("missing BUCKET binding"),
@@ -52,7 +60,7 @@ fn upload_checksum(headers: workers.Headers) -> Option<workers.host.R2Checksum> 
     checksum
 }
 
-fn bucket_request(req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError, std.Malformed, workers.DuplicateQueryParam } {
+fn bucket_request(req: workers.Request, stream: Option<workers.host.BodyStream>) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError, std.Malformed, workers.DuplicateQueryParam } {
     if req.method == .Delete && has_write_precondition(req.headers) {
         return workers.Response.bad_request("R2 does not support conditional deletes")
     }
@@ -118,7 +126,7 @@ fn bucket_request(req: workers.Request) -> workers.Response needs { workers.host
         }
         let source = req.query_param_unique("from")?
         let saved: Option<workers.host.R2Metadata> = if source is .Some(name) {
-            if !req.body.is_empty() { return workers.Response.bad_request("copy requests cannot include a body") }
+            if stream.is_some() || !req.body.is_empty() { return workers.Response.bad_request("copy requests cannot include a body") }
             let source_key = workers.R2Key.parse(name) catch { e => return r2_err_response(e) }
             match bucket.copy_from(key, bucket, source_key, only_if, move checksum)? {
                 .SourceNotFound => return workers.Response.not_found("source not found"),
@@ -152,9 +160,11 @@ fn bucket_request(req: workers.Request) -> workers.Response needs { workers.host
                 .Some(author) => options.custom_metadata.insert("author", author),
                 .None => (),
             }
-            match only_if {
-                .None => .Some(bucket.put(key, req.body, options)?),
-                .Some(condition) => bucket.put_if(key, req.body, condition, options)?,
+            match (stream, only_if) {
+                (.Some(input), .None) => .Some(bucket.put_stream(key, input, options)?),
+                (.Some(input), .Some(condition)) => bucket.put_stream_if(key, input, condition, options)?,
+                (.None, .None) => .Some(bucket.put(key, req.body, options)?),
+                (.None, .Some(condition)) => bucket.put_if(key, req.body, condition, options)?,
             }
         }
         let .Some(head) = saved else { return workers.Response.text(412, "precondition failed") }

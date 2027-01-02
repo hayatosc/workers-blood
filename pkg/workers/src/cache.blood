@@ -111,9 +111,8 @@ fn cache_response(req: Request, move resp: Response) -> Response {
     }
     let .Some(ranges) = req.headers.get_all_view("range") else { return resp }
     if ranges.len() != 1u64 { return resp }
-    let .Some(length) = resp.headers.get("content-length") else { return resp }
     let size = resp.body.len()
-    if (try range_number(length)) != .Ok(size) { return resp }
+    if resp.headers.content_length() != .Some(size) { return resp }
     let selected = cache_range(ranges[0], size) catch {
         CacheRangeError.Ignore => return resp,
         CacheRangeError.Unsatisfiable => return Response.new(416u16, Headers.new(), []).with_header("content-range", "bytes */$size"),

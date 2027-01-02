@@ -221,6 +221,15 @@ pub fn Headers.get(h: Headers, name: str) -> Option<str> {
     }
 }
 
+@budget(max_heap_allocs: 0)
+pub fn Headers.content_length(h: Headers) -> Option<u64> {
+    let .Some(values) = h.get_all_view("content-length") else { return .None }
+    if values.len() != 1u64 { return .None }
+    let value: view str = values[0][..]
+    if value.is_empty() || !std.text.is_ascii_digit(value.byte(0)) { return .None }
+    try std.num.parse_u64(value)
+}
+
 pub fn Headers.get_all(h: Headers, name: str) -> Vec<str> {
     match h.get_all_view(name) {
         .Some(vals) => vals.to_owned(),

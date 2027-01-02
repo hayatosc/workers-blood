@@ -3,7 +3,7 @@ import { env, exports } from 'cloudflare:workers'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ABI_KIND_RESPONSE_MANUAL, decodeResponse, encodeRequest } from '../../js/abi.ts'
 import { runFetchCall } from '../../js/fetch.ts'
-import { Invocation } from '../../js/invocation.ts'
+import { Invocation, Streams } from '../../js/invocation.ts'
 import type { R2MultipartUploadLike } from '../../js/r2.ts'
 import worker from '../../examples/r2-objects/worker.ts'
 
@@ -865,6 +865,56 @@ describe('r2-objects Worker on local R2', () => {
     expect(gotBytes.byteLength).toBe(payload.byteLength)
     expect(new TextDecoder().decode(gotBytes.slice(part1Size))).toBe('::part-two!!')
   })
+})
+
+it.each([false, true])(
+  'streams a sized upload to local R2 without reading its body into Wasm (guarded=%s)',
+  async (guarded) => {
+    const payload = new TextEncoder().encode('緑茶'.repeat(32 * 1024))
+    const input = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(payload.slice(0, 5))
+        controller.enqueue(payload.slice(5))
+        controller.close()
+      },
+    })
+    const headers = new Headers({
+      'content-length': String(payload.byteLength),
+      'content-type': 'text/plain',
+    })
+    if (guarded) headers.set('if-none-match', '*')
+    const request = new Request('https://app/bucket/sized', { method: 'PUT', headers, body: input })
+    const operations = vi.spyOn(Streams.prototype, 'run')
+    try {
+      const response = await worker.fetch(request, env)
+      expect(response.status).toBe(200)
+      expect(await response.json()).toMatchObject({ key: 'sized', size: payload.byteLength })
+      expect(operations.mock.calls.map(([op]) => op)).toEqual(['stream.withLength'])
+    } finally {
+      operations.mockRestore()
+    }
+    const stored = await env.BUCKET.get('sized')
+    expect(await stored?.arrayBuffer()).toEqual(payload.buffer)
+    expect(stored?.httpMetadata?.contentType).toBe('text/plain')
+    expect(input.locked).toBe(false)
+  },
+)
+
+it('checks a declared empty upload before creating the object', async () => {
+  const key = 'empty'
+  const write = (body: string) =>
+    worker.fetch(
+      new Request(`https://app/bucket/${key}`, {
+        method: 'PUT',
+        headers: { 'content-length': '0' },
+        body,
+      }),
+      env,
+    )
+  expect((await write('unexpected')).status).toBe(413)
+  expect(await env.BUCKET.head(key)).toBeNull()
+  expect((await write('')).status).toBe(200)
+  expect(await (await env.BUCKET.get(key))?.text()).toBe('')
 })
 
 it.each(['Standard', 'InfrequentAccess'])(

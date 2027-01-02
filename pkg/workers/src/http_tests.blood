@@ -64,6 +64,29 @@ fn header_value_bytes(h: Headers, name: str) -> u64 {
     total
 }
 
+test "content length reads one unsigned decimal without truncation or overflow" (seed: u64) {
+    verify.property(seed: seed ^ 541u64, trials: 128) { mut t =>
+        let n = match t.pick(5) {
+            0 => 0u64,
+            1 => std.u64.MAX,
+            2 => t.uint_span(4_294_967_294u64, 4_294_967_297u64),
+            _ => t.draw<u64>(),
+        }
+        let padding = std.text.repeat("0", t.pick(40))
+        let h = Headers.new()
+        if h.content_length().is_some() { return false }
+        h.set("Content-Length", "$padding$n")
+        if h.content_length() != .Some(n) { return false }
+        h.append("content-length", "$n")
+        if h.content_length().is_some() { return false }
+        for text in ["", "+$n", "-$n", "$n,$n", "18446744073709551616", "${n}x"] {
+            h.set("CONTENT-LENGTH", text)
+            if h.content_length().is_some() { return false }
+        }
+        true
+    }
+}
+
 test "header lookups and appends do not copy prior cookies" {
     let h = Headers.new()
     let name = HeaderName.parse("SET-COOKIE")?
