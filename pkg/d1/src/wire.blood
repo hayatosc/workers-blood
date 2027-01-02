@@ -78,6 +78,7 @@ fn push_val(mut buf: std.bytes.Bytes, v: sql.Val) fails { sql.Error } {
     }
 }
 
+@budget(max_heap_allocs: 1)
 pub fn encode_d1_request(kind: sql.BatchKind, query_sql: str, params: [sql.Val]) -> Vec<u8> fails { sql.Error } {
     let kbyte: u8 = match kind {
         .Exec => D1_KIND_EXEC,
@@ -92,20 +93,37 @@ fn validate_d1_statement(sql_bytes: u64, param_count: u64) fails { sql.Error }
     if sql_bytes > D1_MAX_SQL_BYTES || param_count > D1_MAX_PARAMS { fail .Usage }
 }
 
-fn push_statement(mut buf: std.bytes.Bytes, query_sql: str, params: [sql.Val]) fails { sql.Error } {
+@budget(max_heap_allocs: 0)
+fn statement_size(query_sql: str, params: [sql.Val]) -> u64 fails { sql.Error } {
     validate_d1_statement(query_sql.len(), params.len())?
-    push_str(mut buf, query_sql)
-    buf.push_u32_le(params.len().to_u32())
-    for i in 0u64..params.len() {
-        if params[i] is .Int(n) {
-            if n < -9_007_199_254_740_991i64 || n > 9_007_199_254_740_991i64 { fail .Usage }
+    let size = 8u64 + query_sql.len()
+    for param in params {
+        size += match param {
+            .Null => 1u64,
+            .Bool(_) => 2u64,
+            .Int(n) => {
+                if n < -9_007_199_254_740_991i64 || n > 9_007_199_254_740_991i64 { fail .Usage }
+                9u64
+            }
+            .Real(_) => 9u64,
+            .Text(text) => 5u64 + text.len(),
+            .Bytes(bytes) => 5u64 + bytes.len(),
+            .Ext { .. } => fail .Usage,
         }
-        push_val(mut buf, params[i])?
     }
+    size
 }
 
+fn push_statement(mut buf: std.bytes.Bytes, query_sql: str, params: [sql.Val]) fails { sql.Error } {
+    push_str(mut buf, query_sql)
+    buf.push_u32_le(params.len().to_u32())
+    for param in params { push_val(mut buf, param)? }
+}
+
+@budget(max_heap_allocs: 1)
 fn encode_d1_kind(kind: u8, query_sql: str, params: [sql.Val]) -> Vec<u8> fails { sql.Error } {
-    let buf = std.bytes.Bytes.new()
+    let size = statement_size(query_sql, params)?
+    let buf = std.bytes.Bytes.with_capacity(5u64 + size)
     buf.push_u32_le(WKD1_MAGIC)
     buf.push_byte(kind)
     push_statement(mut buf, query_sql, params)?
@@ -119,9 +137,9 @@ enum BatchOutput {
     Stats,
 }
 
-fn start_d1_batch(count: u64, output: BatchOutput) -> std.bytes.Bytes fails { sql.Error } {
+fn start_d1_batch(count: u64, output: BatchOutput, size: u64 = 0u64) -> std.bytes.Bytes fails { sql.Error } {
     if count == 0u64 || count > std.u32.MAX.to_u64() { fail .Usage }
-    let buf = std.bytes.Bytes.new()
+    let buf = std.bytes.Bytes.with_capacity(9u64 + size)
     buf.push_u32_le(WKD1_MAGIC)
     buf.push_byte(match output { .Metadata => D1_KIND_BATCH, .Rows => D1_KIND_BATCH_RESULTS, .Stats => D1_KIND_BATCH_STATS })
     buf.push_u32_le(count.to_u32())
@@ -135,13 +153,14 @@ fn sql_batch_output(ops: [sql.BatchOp]) -> BatchOutput {
     .Metadata
 }
 
+@budget(max_heap_allocs: 1)
 fn encode_d1_ops(tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<u8> fails { sql.Error } {
     if !(tx is .Auto) { fail .Usage }
     if ops.len() == 0u64 { return [] }
-    let buf = start_d1_batch(ops.len(), sql_batch_output(ops))?
-    for i in 0u64..ops.len() {
-        push_statement(mut buf, ops[i].sql, ops[i].params.view_of())?
-    }
+    let size = 0u64
+    for op in ops { size += statement_size(op.sql, op.params.view_of())? }
+    let buf = start_d1_batch(ops.len(), sql_batch_output(ops), size)?
+    for op in ops { push_statement(mut buf, op.sql, op.params.view_of())? }
     std.bytes.Bytes.into_vec(move buf)
 }
 
@@ -149,6 +168,7 @@ fn encode_d1_batch(queries: [sql.Query], output: BatchOutput = .Metadata) -> Vec
     let buf = start_d1_batch(queries.len(), output)?
     for i in 0u64..queries.len() {
         let (s, params) = queries[i].build(.Sqlite)?
+        buf.reserve(statement_size(s, params.view_of())?)
         push_statement(mut buf, s, params.view_of())?
     }
     std.bytes.Bytes.into_vec(move buf)

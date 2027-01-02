@@ -649,6 +649,50 @@ test "D1 limits detect character counting and per-statement parameter overflow" 
     ])
 }
 
+fn check_statement_frame(op: sql.BatchOp, mut r: std.bytes.Reader) -> bool fails { sql.Error } {
+    if read_str(mut r)? != op.sql || read_u32_le(mut r)?.to_u64() != op.params.len() { return false }
+    for param in op.params {
+        if read_val(mut r)? != param { return false }
+    }
+    true
+}
+
+fn single_frame_matches(op: sql.BatchOp, expected: u64) -> bool fails { sql.Error } {
+    let frame = encode_d1_request(op.kind, op.sql, op.params.view_of())?
+    if frame.len() != 5u64 + expected { return false }
+    let r = std.bytes.Reader.new(frame.view_of())
+    if read_u32_le(mut r)? != WKD1_MAGIC || read_u8(mut r)? != D1_KIND_QUERY { return false }
+    check_statement_frame(op, mut r)? && r.is_empty()
+}
+
+fn prepared_frames_match(ops: [sql.BatchOp]) -> bool fails { sql.Error } {
+    let frame = encode_d1_ops(.Auto, ops)?
+    let r = std.bytes.Reader.new(frame.view_of())
+    if read_u32_le(mut r)? != WKD1_MAGIC || read_u8(mut r)? != D1_KIND_BATCH_RESULTS { return false }
+    if read_u32_le(mut r)?.to_u64() != ops.len() { return false }
+    let size = 9u64
+    for i in 0u64..ops.len() {
+        let expected = statement_size(ops[i].sql, ops[i].params.view_of())?
+        if !single_frame_matches(ops[i], expected)? || !check_statement_frame(ops[i], mut r)? { return false }
+        size += expected
+    }
+    r.is_empty() && frame.len() == size
+}
+
+test "WKD1 prepared frames preserve every parameter and exact byte count" (seed: u64) {
+    verify.property(seed: seed ^ 512u64, trials: 64) { mut t =>
+        let ops: Vec<sql.BatchOp> = []
+        for i in 0u64..t.uint_span(1, 5) {
+            let n = if t.bool() { 100u64 } else { t.pick(100) }
+            let params = Vec.with_capacity<sql.Val>(n)
+            for _ in 0u64..n { params.push(draw_sql_val(mut t)) }
+            let tail = ",?".repeat(n)
+            ops.push(sql.BatchOp { kind: .Query, sql: "SELECT $i$tail", params })
+        }
+        (try prepared_frames_match(ops.view_of())) == .Ok(true)
+    }
+}
+
 test "WKD1 bind values stay inside D1 number precision" {
     for n in [-9_007_199_254_740_991i64, 9_007_199_254_740_991i64] {
         assert (try encode_d1_request(.Query, "SELECT ?", [.Int(n)])).is_ok()
