@@ -1,5 +1,13 @@
 import { utf8ByteLength, WireWriter } from './abi.ts'
-import { binding, cancelUnused, isRecord, json, plainJson, type Invocation } from './invocation.ts'
+import {
+  binding,
+  cancelUnused,
+  isBodyStream,
+  isRecord,
+  json,
+  plainJson,
+  type Invocation,
+} from './invocation.ts'
 
 const KV_BULK_MAX_BYTES = 25 * 1024 * 1024
 const encoder = new TextEncoder()
@@ -10,19 +18,10 @@ interface KvNamespace {
     options: { type: 'arrayBuffer' },
   ): Promise<ArrayBuffer | Uint8Array | null | undefined>
   getWithMetadata?(
-    key: string,
-    options: { type: 'stream'; cacheTtl?: number },
-  ): Promise<{
-    value: ReadableStream<Uint8Array> | null
-    metadata: unknown
-    cacheStatus?: string | null
-  }>
-  getWithMetadata?(
     key: string | string[],
-    options: { type: 'text'; cacheTtl?: number },
+    options: { type: 'text' | 'stream'; cacheTtl?: number },
   ): Promise<unknown>
-  get(key: string, options: { type: 'text'; cacheTtl?: number }): Promise<string | null>
-  get(keys: string[], options: { type: 'text'; cacheTtl?: number }): Promise<unknown>
+  get(key: string | string[], options: { type: 'text'; cacheTtl?: number }): Promise<unknown>
   get(
     key: string,
     options: { type: 'stream'; cacheTtl?: number },
@@ -47,27 +46,15 @@ export function isKvNamespace(value: unknown): value is KvNamespace {
   )
 }
 
-// Blood uses zero for unset numeric options. Never forward them as explicit zeroes.
-function numberOption(value: unknown, name: string): number | undefined {
-  if (value === undefined || value === 0) return undefined
-  if (typeof value !== 'number') throw new TypeError(`Invalid KV ${name}`)
-  return value
-}
-
-function cacheOptions(args: Record<string, unknown>) {
-  const cacheTtl = numberOption(args.cache_ttl, 'cacheTtl')
-  return cacheTtl ? { cacheTtl } : {}
+function readOptions<T extends 'stream' | 'text'>(type: T, cacheTtl: unknown) {
+  if (cacheTtl === undefined) return { type }
+  if (typeof cacheTtl !== 'number' || !cacheTtl) throw new TypeError('Invalid KV cacheTtl')
+  return { type, cacheTtl }
 }
 
 function kvKey(key: unknown): string {
   if (typeof key !== 'string') throw new TypeError('Invalid KV key')
   return key
-}
-
-function metadataOptions(encoded: unknown) {
-  if (encoded === undefined) return {}
-  if (typeof encoded !== 'string') throw new TypeError('Invalid KV metadata')
-  return { metadata: plainJson(JSON.parse(encoded)) }
 }
 
 function textResult(value: unknown) {
@@ -163,10 +150,11 @@ function bulkResult(keys: string[], entries: Map<unknown, unknown>, includeMetad
 }
 
 function listKey(key: unknown, includeMetadata: boolean) {
-  if (!isRecord(key)) throw new TypeError('Invalid KV list key')
+  if (!isRecord(key) || (key.expiration !== undefined && typeof key.expiration !== 'number'))
+    throw new TypeError('Invalid KV list key')
   return {
     name: kvKey(key.name),
-    expiration: numberOption(key.expiration, 'expiration') ?? 0,
+    expiration: key.expiration ?? 0,
     ...(includeMetadata && { metadata: plainJson(key.metadata ?? null) }),
   }
 }
@@ -180,17 +168,18 @@ export async function runKvCall(
   const ns = binding(ctx.env, args.binding)
   if (!isKvNamespace(ns)) throw new TypeError('Invalid KV namespace')
   if (op === 'kv.check') return json(true)
+  const { options = {}, cacheTtl } = args
+  if (!isRecord(options) || Array.isArray(options)) throw new TypeError('Invalid KV options')
   if (op === 'kv.list' || op === 'kv.list_metadata') {
-    const { prefix = '', cursor = '' } = args
-    const limit = numberOption(args.limit, 'limit')
-    if (typeof prefix !== 'string' || typeof cursor !== 'string') {
+    const { prefix, cursor, limit } = options
+    if (
+      (prefix !== undefined && typeof prefix !== 'string') ||
+      (cursor !== undefined && typeof cursor !== 'string') ||
+      (limit !== undefined && typeof limit !== 'number')
+    ) {
       throw new TypeError('Invalid KV list options')
     }
-    const page: unknown = await ns.list({
-      ...(prefix && { prefix }),
-      ...(cursor && { cursor }),
-      ...(limit && { limit }),
-    })
+    const page: unknown = await ns.list(options)
     if (
       !isRecord(page) ||
       !Array.isArray(page.keys) ||
@@ -210,14 +199,11 @@ export async function runKvCall(
 
   if (op === 'kv.stream_metadata') {
     if (typeof ns.getWithMetadata !== 'function') throw new TypeError('Invalid KV namespace')
-    const entry = await ns.getWithMetadata(kvKey(args.key), {
-      type: 'stream',
-      ...cacheOptions(args),
-    })
+    const entry = await ns.getWithMetadata(kvKey(args.key), readOptions('stream', cacheTtl))
     if (!isRecord(entry)) throw new TypeError('Invalid KV metadata result')
     const { value, metadata } = entry
     if (value === null && metadata === null) return json(null)
-    if (!(value instanceof ReadableStream)) throw new TypeError('Invalid KV stream')
+    if (!isBodyStream(value)) throw new TypeError('Invalid KV stream')
     try {
       const encoded = JSON.stringify(plainJson(metadata))
       const status = cacheStatus(entry.cacheStatus)
@@ -229,10 +215,10 @@ export async function runKvCall(
   }
 
   if (op === 'kv.metadata' || op === 'kv.bulk_metadata' || op === 'kv.bulk_text') {
-    const options = { type: 'text' as const, ...cacheOptions(args) }
+    const textOptions = readOptions('text', cacheTtl)
     if (op === 'kv.metadata') {
       if (typeof ns.getWithMetadata !== 'function') throw new TypeError('Invalid KV namespace')
-      const { value, tag } = metadataResult(await ns.getWithMetadata(kvKey(args.key), options))
+      const { value, tag } = metadataResult(await ns.getWithMetadata(kvKey(args.key), textOptions))
       if (value === null && tag.cache_status === undefined) return new Uint8Array()
       return singleResult(value ?? '', tag)
     }
@@ -241,8 +227,8 @@ export async function runKvCall(
     if (!keys.length) return bulkResult(keys, new Map(), op === 'kv.bulk_metadata')
     const entries: unknown =
       op === 'kv.bulk_text'
-        ? await ns.get(keys, options)
-        : await ns.getWithMetadata?.(keys, options)
+        ? await ns.get(keys, textOptions)
+        : await ns.getWithMetadata?.(keys, textOptions)
     if (!(entries instanceof Map)) throw new TypeError('Invalid KV bulk result')
     return bulkResult(keys, entries, op === 'kv.bulk_metadata')
   }
@@ -251,27 +237,30 @@ export async function runKvCall(
   switch (op) {
     case 'kv.text':
     case 'kv.get': {
-      const options = cacheOptions(args)
       if (op === 'kv.text') {
-        const text = await ns.get(key, { type: 'text', ...options })
+        const text = await ns.get(key, readOptions('text', cacheTtl))
         return singleResult(textResult(text))
       }
-      const value = await ns.get(key, { type: 'stream', ...options })
+      const value = await ns.get(key, readOptions('stream', cacheTtl))
       if (value === null) return json(null)
-      if (!(value instanceof ReadableStream)) throw new TypeError('Invalid KV stream')
+      if (!isBodyStream(value)) throw new TypeError('Invalid KV stream')
       return json(ctx.streams.add(value))
     }
     case 'kv.put': {
-      const expiration = numberOption(args.expiration, 'expiration')
-      const expirationTtl = numberOption(args.expiration_ttl, 'expirationTtl')
-      if (expiration && !expirationTtl && expiration < Math.floor(Date.now() / 1000) + 60) {
+      const { expiration, expirationTtl, metadata } = options
+      if (
+        (expiration !== undefined && typeof expiration !== 'number') ||
+        (expirationTtl !== undefined && typeof expirationTtl !== 'number')
+      )
+        throw new TypeError('Invalid KV expiration')
+      if (
+        expiration !== undefined &&
+        !expirationTtl &&
+        expiration < Math.floor(Date.now() / 1000) + 60
+      )
         return json(false)
-      }
-      await ns.put(key, new Uint8Array(body), {
-        ...metadataOptions(args.metadata_json),
-        ...(expiration && { expiration }),
-        ...(expirationTtl && { expirationTtl }),
-      })
+      if (metadata !== undefined) plainJson(metadata)
+      await ns.put(key, new Uint8Array(body), options)
       return json(true)
     }
     case 'kv.delete':

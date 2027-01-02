@@ -44,7 +44,7 @@ fn decode_kv_reader<T: std.Json>(hit: KvStreamReply) -> KvReaderWithMetadata<T> 
 
 pub fn kv_get_reader_with_metadata<T: std.Json>(binding: str, key: workers.KvKey, opts: workers.KvGetOptions = workers.KvGetOptions {}) -> Option<KvReaderWithMetadata<T>> needs { Host } fails { workers.KvError } {
     let args = kv_get_args(binding, key, opts)?
-    let reply = kv_call<Option<KvStreamReply>>(binding, "kv.stream_metadata", std.json.encode(args), [])?
+    let reply = kv_call<Option<KvStreamReply>>(binding, "kv.stream_metadata", args)?
     let .Some(hit) = reply else { return .None }
     let reader = decode_kv_reader<T>(hit) catch { std.json.Bad { .. } => {
         hit.value.discard() ?? ()
@@ -71,30 +71,43 @@ pub struct KvListWithMetadata<T> {
 
 pub fn kv_list_with_metadata<T: std.Json>(binding: str, opts: workers.KvListOptions) -> KvListWithMetadata<T> needs { Host } fails { workers.KvError } {
     let args = kv_list_args(binding, opts)
-    kv_call<KvListWithMetadata<T>>(binding, "kv.list_metadata", std.json.encode(args), [])?
+    kv_call<KvListWithMetadata<T>>(binding, "kv.list_metadata", args)?
 }
 
-fn kv_encode_metadata<T: std.Json>(metadata: T) -> str fails { KvMetadataTooLarge } {
-    let encoded = std.json.encode<T>(metadata)
-    if encoded.len() > KV_METADATA_MAX_BYTES { fail KvMetadataTooLarge { size: encoded.len() } }
-    encoded
+@budget(max_heap_allocs: 0)
+fn kv_metadata_size<T: std.Json>(metadata: T) -> u64 fails { KvMetadataTooLarge }
+    ensures { size => size <= KV_METADATA_MAX_BYTES } {
+    let size = host_json_size(metadata)
+    if size > KV_METADATA_MAX_BYTES { fail KvMetadataTooLarge { size } }
+    size
+}
+
+@budget(max_heap_allocs: 1)
+fn kv_metadata_args<T: std.Json>(binding: str, key: workers.KvKey, opts: workers.KvPutOptions, metadata: T) -> str fails { workers.KvError, KvMetadataTooLarge } {
+    let size = kv_metadata_size(metadata)?
+    kv_put_args(binding, key, opts, 12u64 + size) { mut fields => fields.field("metadata", metadata) }?
 }
 
 pub fn kv_put_with_metadata<T: std.Json>(binding: str, key: workers.KvKey, value: Vec<u8>, metadata: T, opts: workers.KvPutOptions = workers.KvPutOptions {}) needs { Host } fails { workers.KvError, KvMetadataTooLarge } {
-    kv_put_bytes(binding, key, value, opts, .Some(kv_encode_metadata<T>(metadata)?))?
+    let args = kv_metadata_args(binding, key, opts, metadata)?
+    workers.validate_kv_value_len(value.len())?
+    kv_ack(binding, "kv.put", args, value.view_of(), opts.expiration)?
 }
 
 pub fn kv_put_json_with_metadata<V: std.Json, M: std.Json>(binding: str, key: workers.KvKey, value: V, metadata: M, opts: workers.KvPutOptions = workers.KvPutOptions {}) needs { Host } fails { workers.KvError, KvMetadataTooLarge } {
-    let tag = kv_encode_metadata<M>(metadata)?
-    kv_put_bytes(binding, key, encode_host_json(value), opts, .Some(tag))?
+    let args = kv_metadata_args(binding, key, opts, metadata)?
+    let bytes = std.json.encode(value)
+    workers.validate_kv_value_len(bytes.len())?
+    kv_ack(binding, "kv.put", args, bytes, opts.expiration)?
 }
 
 pub fn kv_put_reader_with_metadata<T: std.Json>(binding: str, key: workers.KvKey, stream: BodyStream, metadata: T, opts: workers.KvPutOptions = workers.KvPutOptions {}) needs { Host } fails { workers.KvError, KvMetadataTooLarge } {
-    let encoded = kv_encode_metadata<T>(metadata) catch { err => {
+    let args = kv_metadata_args(binding, key, opts, metadata) catch { err => {
         stream.discard() ?? ()
         fail err
     } }
-    kv_write_reader(binding, key, stream, opts, .Some(encoded))?
+    let value = kv_read_all(stream)?
+    kv_ack(binding, "kv.put", args, value.view_of(), opts.expiration)?
 }
 
 @derive(std.Json, Copy)

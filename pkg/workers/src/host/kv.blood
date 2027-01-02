@@ -8,23 +8,17 @@ pub struct KvTooManyKeys {
     pub count: u64
 }
 
-@derive(std.Json)
-struct KvKeyArgs {
-    binding: str
-    key: str
-    cache_ttl: u64 = 0u64
-    expiration: u64 = 0u64
-    expiration_ttl: u64 = 0u64
-    @std.Json(omit_empty)
-    metadata_json: Option<str> = .None
+fn kv_writer(binding: str, spare: u64) -> std.json.Writer {
+    let writer = std.json.Writer.with_capacity(16u64 + std.json.str_encoded_len(binding) + spare)
+    writer.begin_object()
+    writer.field_str("binding", binding)
+    writer
 }
 
-@derive(std.Json)
-struct KvListArgs {
-    binding: str
-    prefix: str
-    cursor: str
-    limit: u64
+fn kv_key_writer(binding: str, key: workers.KvKey, spare: u64) -> std.json.Writer {
+    let writer = kv_writer(binding, 8u64 + std.json.str_encoded_len(key.raw) + spare)
+    writer.field_str("key", key.raw)
+    writer
 }
 
 fn kv_host_error(binding: str, error: CallError) -> workers.KvError {
@@ -36,26 +30,35 @@ fn kv_host_error(binding: str, error: CallError) -> workers.KvError {
     }
 }
 
-fn kv_call<T: std.Json>(binding: str, op: str, args: str, body: Vec<u8>) -> T needs { Host } fails { workers.KvError } {
-    call_json<T>(op, args, body) catch { e => fail kv_host_error(binding, e) }
+fn kv_call<T: std.Json>(binding: str, op: str, args: str) -> T needs { Host } fails { workers.KvError } {
+    call_json_bytes<T>(op, args, []) catch { e => fail kv_host_error(binding, e) }
 }
 
-fn kv_ack(op: str, args: KvKeyArgs, body: Vec<u8>) needs { Host } fails { workers.KvError } {
-    let ok = call_bool(op, std.json.encode(args), body.view_of()) catch { e => fail kv_host_error(args.binding, e) }
+fn kv_ack(binding: str, op: str, args: str, body: [u8] = [], expiration: u64 = 0u64) needs { Host } fails { workers.KvError } {
+    let ok = call_bool(op, args, body) catch { e => fail kv_host_error(binding, e) }
     if !ok {
-        if args.expiration != 0u64 { fail .InvalidTtl { ttl: args.expiration } }
+        if expiration != 0u64 { fail .InvalidTtl { ttl: expiration } }
         fail .HostFailure { code: -4 }
     }
 }
 
-fn kv_get_args(binding: str, key: workers.KvKey, opts: workers.KvGetOptions) -> KvKeyArgs fails { workers.KvError } {
-    KvKeyArgs { binding: binding.clone(), key: key.as_str(), cache_ttl: opts.checked_cache_ttl()? }
+fn kv_read_args(mut writer: std.json.Writer, ttl: workers.KvCacheTtl) {
+    if ttl != 0u64 { writer.field_u64("cacheTtl", ttl) }
+    writer.end_object()
+}
+
+@budget(max_heap_allocs: 1)
+fn kv_get_args(binding: str, key: workers.KvKey, opts: workers.KvGetOptions) -> str fails { workers.KvError } {
+    let ttl = opts.checked_cache_ttl()?
+    let writer = kv_key_writer(binding, key, if ttl == 0u64 { 0u64 } else { 30u64 })
+    kv_read_args(mut writer, ttl)
+    writer.finish()
 }
 
 fn kv_text_data(op: str, binding: str, key: workers.KvKey, opts: workers.KvGetOptions) -> Vec<u8> needs { Host } fails { workers.KvError } {
     let args = kv_get_args(binding, key, opts)?
     let out: [u8; 0] = []
-    let rc = Host.call(op, std.json.encode(args), [], mut out)
+    let rc = Host.call(op, args, [], mut out)
     receive_result(rc, []) catch { e => fail kv_host_error(binding, e) }
 }
 
@@ -91,7 +94,7 @@ pub fn kv_get_string(binding: str, key: workers.KvKey, opts: workers.KvGetOption
 /// Read chunks until EOF, or cancel the stream if done early. Misses have no stream.
 pub fn kv_get_reader(binding: str, key: workers.KvKey, opts: workers.KvGetOptions) -> Option<BodyStream> needs { Host } fails { workers.KvError } {
     let args = kv_get_args(binding, key, opts)?
-    kv_call<Option<BodyStream>>(binding, "kv.get", std.json.encode(args), [])?
+    kv_call<Option<BodyStream>>(binding, "kv.get", args)?
 }
 
 fn kv_read_all(stream: BodyStream) -> Vec<u8> needs { Host } fails { workers.KvError } {
@@ -108,64 +111,72 @@ fn kv_get_bytes(binding: str, key: workers.KvKey, opts: workers.KvGetOptions) ->
     }
 }
 
-fn kv_put_args(binding: str, key: workers.KvKey, opts: workers.KvPutOptions, metadata_json: Option<str>) -> KvKeyArgs fails { workers.KvError } {
+fn kv_put_args(binding: str, key: workers.KvKey, opts: workers.KvPutOptions, extra: u64, metadata: |mut std.json.Writer| -> () from { metadata }) -> str fails { workers.KvError } {
     let expiration = opts.checked_expiration()?
-    let ttl: u64 = match opts.expiration_ttl {
-        .Some(t) => t,
-        .None => 0u64,
+    let writer = kv_key_writer(binding, key, 52u64 + extra)
+    writer.field_object("options") { mut fields =>
+        if expiration != 0u64 { fields.field_u64("expiration", expiration) }
+        if opts.expiration_ttl is .Some(ttl) { fields.field_u64("expirationTtl", ttl) }
+        metadata(mut fields)
     }
-    KvKeyArgs { binding: binding.clone(), key: key.as_str(), expiration, expiration_ttl: ttl, metadata_json: metadata_json.clone() }
+    writer.end_object()
+    writer.finish()
 }
 
-fn kv_put_bytes(binding: str, key: workers.KvKey, value: Vec<u8>, opts: workers.KvPutOptions, metadata_json: Option<str> = .None) needs { Host } fails { workers.KvError } {
+@budget(max_heap_allocs: 1)
+fn kv_plain_args(binding: str, key: workers.KvKey, opts: workers.KvPutOptions) -> str fails { workers.KvError } {
+    kv_put_args(binding, key, opts, 0u64) { mut _fields => () }?
+}
+
+fn kv_put_bytes(binding: str, key: workers.KvKey, value: Vec<u8>, opts: workers.KvPutOptions) needs { Host } fails { workers.KvError } {
     workers.validate_kv_value_len(value.len())?
-    let args = kv_put_args(binding, key, opts, metadata_json)?
-    kv_ack("kv.put", args, value)?
-}
-
-fn kv_write_reader(binding: str, key: workers.KvKey, stream: BodyStream, opts: workers.KvPutOptions, metadata_json: Option<str>) needs { Host } fails { workers.KvError } {
-    let args = kv_put_args(binding, key, opts, metadata_json) catch { err => {
-        stream.discard() ?? ()
-        fail err
-    } }
-    kv_ack("kv.put", args, kv_read_all(stream)?)?
+    let args = kv_plain_args(binding, key, opts)?
+    kv_ack(binding, "kv.put", args, value.view_of(), opts.expiration)?
 }
 
 pub fn kv_put_reader(binding: str, key: workers.KvKey, stream: BodyStream, opts: workers.KvPutOptions) needs { Host } fails { workers.KvError } {
-    kv_write_reader(binding, key, stream, opts, .None)?
+    let args = kv_plain_args(binding, key, opts) catch { err => {
+        stream.discard() ?? ()
+        fail err
+    } }
+    let value = kv_read_all(stream)?
+    kv_ack(binding, "kv.put", args, value.view_of(), opts.expiration)?
 }
 
-fn kv_list_args(binding: str, opts: workers.KvListOptions) -> KvListArgs {
-    let limit: u64 = match opts.limit {
-        .Some(n) => n,
-        .None => 0u64,
+@budget(max_heap_allocs: 1)
+fn kv_list_args(binding: str, opts: workers.KvListOptions) -> str {
+    let size = 54u64 + std.json.str_encoded_len(opts.prefix) + std.json.str_encoded_len(opts.cursor)
+    let writer = kv_writer(binding, size)
+    writer.field_object("options") { mut fields =>
+        if !opts.prefix.is_empty() { fields.field_str("prefix", opts.prefix) }
+        if !opts.cursor.is_empty() { fields.field_str("cursor", opts.cursor) }
+        if opts.limit is .Some(n) { fields.field_u64("limit", n) }
     }
-    KvListArgs { binding: binding.clone(), prefix: opts.prefix.clone(), cursor: opts.cursor.clone(), limit }
+    writer.end_object()
+    writer.finish()
 }
 
 fn kv_list_page(binding: str, opts: workers.KvListOptions) -> workers.KvListResult needs { Host } fails { workers.KvError } {
-    let args = kv_list_args(binding, opts)
-    kv_call<workers.KvListResult>(binding, "kv.list", std.json.encode(args), [])?
+    kv_call<workers.KvListResult>(binding, "kv.list", kv_list_args(binding, opts))?
 }
 
-@derive(std.Json)
-struct KvBulkArgs {
-    binding: str
-    keys: Vec<str>
-    cache_ttl: u64
-}
-
-fn kv_bulk_args(binding: str, keys: Vec<workers.KvKey>, opts: workers.KvGetOptions) -> KvBulkArgs fails { workers.KvError, KvTooManyKeys } {
-    let cache_ttl = opts.checked_bulk_cache_ttl(keys.len())?
-    let names = Vec.with_capacity<str>(keys.len())
-    for key in keys { names.push(key.as_str()) }
-    KvBulkArgs { binding: binding.clone(), keys: names, cache_ttl }
+@budget(max_heap_allocs: 1)
+fn kv_bulk_args(binding: str, keys: Vec<workers.KvKey>, opts: workers.KvGetOptions) -> str fails { workers.KvError, KvTooManyKeys } {
+    let ttl = opts.checked_bulk_cache_ttl(keys.len())?
+    let size = 42u64
+    for key in keys { size += 1u64 + std.json.str_encoded_len(key.raw) }
+    let writer = kv_writer(binding, size)
+    writer.field_array("keys") { mut array =>
+        for key in keys { array.str(key.raw) }
+    }
+    kv_read_args(mut writer, ttl)
+    writer.finish()
 }
 
 fn kv_bulk_read(op: str, binding: str, keys: Vec<workers.KvKey>, opts: workers.KvGetOptions) -> Vec<u8> needs { Host } fails { workers.KvError, KvTooManyKeys } {
     let args = kv_bulk_args(binding, keys, opts)?
     if keys.is_empty() { return [] }
-    call_bytes(op, std.json.encode(args), []) catch { e => fail kv_host_error(binding, e) }
+    call_bytes(op, args, []) catch { e => fail kv_host_error(binding, e) }
 }
 
 fn read_kv_values(mut r: std.bytes.Reader, count: u64) -> Vec<Option<str>> fails { workers.KvError }
@@ -206,8 +217,9 @@ pub layer KvHost: workers.Kv, workers.KvNamespace, workers.KvBulk needs { Host }
     }
 
     fn check_binding(binding: str) fails { workers.KvError } {
-        let args = KvKeyArgs { binding: binding.clone(), key: "" }
-        kv_ack("kv.check", args, [])?
+        let writer = kv_writer(binding, 0u64)
+        writer.end_object()
+        kv_ack(binding, "kv.check", writer.finish())?
     }
 
     fn get(binding: str, key: workers.KvKey) -> Option<Vec<u8>> fails { workers.KvError } {
@@ -227,8 +239,7 @@ pub layer KvHost: workers.Kv, workers.KvNamespace, workers.KvBulk needs { Host }
     }
 
     fn delete(binding: str, key: workers.KvKey) fails { workers.KvError } {
-        let args = KvKeyArgs { binding: binding.clone(), key: key.as_str() }
-        kv_ack("kv.delete", args, [])?
+        kv_ack(binding, "kv.delete", kv_get_args(binding, key, .{})?)?
     }
 
     fn list(binding: str, opts: workers.KvListOptions) -> workers.KvListResult fails { workers.KvError } {

@@ -6,13 +6,13 @@ struct KvTestMetadata {
     enabled: bool
 }
 
-test "kv_encode_metadata measures serialized JSON bytes including quotes, escapes and UTF-8" {
+test "kv_metadata_size measures serialized JSON bytes including quotes, escapes and UTF-8" {
     let label = ""
     for _i in 0..510 { label.push("é") }
     label.push("\n")
-    assert kv_encode_metadata<str>(label)?.len() == KV_METADATA_MAX_BYTES
+    assert kv_metadata_size<str>(label)? == KV_METADATA_MAX_BYTES
     label.push("a")
-    let .Err(err) = (try kv_encode_metadata<str>(label)) else { assert false; return }
+    let .Err(err) = (try kv_metadata_size<str>(label)) else { assert false; return }
     assert err.size == 1025u64
 }
 
@@ -28,13 +28,18 @@ test "KV writes preserve metadata and send exactly the effective expiration opti
         }
         let ttl = if t.bool() { t.uint_span(60, 9_007_199_254_740_991u64) } else { 0u64 }
         let opts = workers.KvPutOptions { expiration, expiration_ttl: workers.KvTtl.check(ttl) }
-        let encoded = std.json.encode(t.utf8(128))
+        let label = t.utf8(128)
         let invalid = ttl == 0u64 && expiration != 0u64 && (expiration < 60u64 || expiration > 9_007_199_254_740_991u64)
-        match try kv_put_args("KV", key, opts, .Some(encoded.clone())) {
-            .Err(err) => invalid && err == .InvalidTtl { ttl: expiration },
-            .Ok(args) => !invalid && args.binding == "KV" && args.key == "file"
-                && args.metadata_json == .Some(encoded) && args.expiration_ttl == ttl
-                && args.expiration == (if ttl == 0u64 { expiration } else { 0u64 }),
+        let lifetime = if ttl != 0u64 { "\"expirationTtl\":$ttl," }
+            else if expiration != 0u64 { "\"expiration\":$expiration," }
+            else { "" }
+        let expected = "{\"binding\":\"KV\",\"key\":\"file\",\"options\":{$lifetime\"metadata\":${std.json.encode(label)}}}"
+        try {
+            let args = kv_metadata_args("KV", key, opts, label)?
+            !invalid && args == expected
+        } catch {
+            workers.KvError.InvalidTtl { ttl: rejected } => invalid && rejected == expiration,
+            _ => { assert false; return false },
         }
     }
 }
@@ -42,7 +47,7 @@ test "KV writes preserve metadata and send exactly the effective expiration opti
 test "KvStringWithMetadata decodes typed metadata and rejects mismatched schemas" (seed: u64) {
     verify.property(seed: seed ^ 842u64, trials: 160) { mut t =>
         let metadata = KvTestMetadata { label: t.utf8(120), enabled: t.pick(2) == 1 }
-        let .Ok(encoded) = (try kv_encode_metadata(metadata)) else { return false }
+        let encoded = std.json.encode(metadata)
         let wire = "{\"value\":\"\",\"metadata\":$encoded}"
         let .Ok(entry) = (try std.json.decode<KvStringWithMetadata<KvTestMetadata>>(wire)) else { return false }
         entry.value == .Some("") && entry.metadata == .Some(metadata)
@@ -162,6 +167,19 @@ test "KV readers preserve stream identity and optional typed metadata" (seed: u6
     }
 }
 
+@derive(std.Json)
+struct KvTestListArgs {
+    binding: str
+    options: KvTestListOptions
+}
+
+@derive(std.Json)
+struct KvTestListOptions {
+    prefix: str = ""
+    cursor: str
+    limit: u64
+}
+
 test "typed KV listings preserve optional metadata, expirations and opaque tokens" (seed: u64) {
     verify.property(seed: seed ^ 843u64, trials: 160) { mut t =>
         let metadata = KvTestMetadata { label: t.utf8(96), enabled: t.pick(2) == 1 }
@@ -173,9 +191,9 @@ test "typed KV listings preserve optional metadata, expirations and opaque token
         if page.keys[0].name != "a" || page.keys[0].expiration != 0 || page.keys[0].metadata.is_some() { return false }
         let limit = t.uint_span(1, 1000)
         let opts = workers.KvListOptions { prefix: t.utf8(64), cursor: page.cursor.clone(), limit: workers.KvListLimit.check(limit) }
-        let args = kv_list_args("KV", opts)
+        let .Ok(args) = (try std.json.decode<KvTestListArgs>(kv_list_args("KV", opts))) else { return false }
         page.keys[1].name == "b" && page.keys[1].expiration == expiration && page.keys[1].metadata == .Some(metadata)
-            && args.prefix == opts.prefix && args.cursor == cursor && args.limit == limit
+            && args.binding == "KV" && args.options.prefix == opts.prefix && args.options.cursor == cursor && args.options.limit == limit
     }
     let bad = r#"{"keys":[{"name":"k","expiration":0,"metadata":false}],"list_complete":true,"cursor":""}"#
     assert (try std.json.decode<KvListWithMetadata<KvTestMetadata>>(bad)).is_err()
@@ -287,15 +305,28 @@ test "KV bulk text decodes directly from the wire and rejects invalid frames" {
     assert err == .ValueTooLarge { size: workers.KV_VALUE_MAX_BYTES + 1u64 }
 }
 
+@derive(std.Json)
+struct KvTestReadArgs {
+    keys: Vec<str> = []
+    @std.Json(rename: "cacheTtl")
+    cache_ttl: Option<u64> = .None
+}
+
+test "KV leaves platform defaults unset" {
+    let key = workers.KvKey.parse("key")?
+    assert kv_plain_args("KV", key, .{})? == r#"{"binding":"KV","key":"key","options":{}}"#
+    assert kv_list_args("KV", .{}) == r#"{"binding":"KV","options":{}}"#
+}
+
 test "kv_bulk_args keeps repeated validated keys and cache TTL up to 100 keys" {
     let keys: Vec<workers.KvKey> = []
     let opts = workers.KvGetOptions { cache_ttl: 30u64 }
-    assert kv_bulk_args("KV", keys, opts)?.keys.is_empty()
-    for i in 0..100 { keys.push(workers.KvKey.parse("key:$i")?) }
-    let args = kv_bulk_args("KV", keys, opts)?
+    assert std.json.decode<KvTestReadArgs>(kv_bulk_args("KV", keys, opts)?)?.keys.is_empty()
+    for i in 0..100 { keys.push(workers.KvKey.parse("key:${i % 99}")?) }
+    let args = std.json.decode<KvTestReadArgs>(kv_bulk_args("KV", keys, opts)?)?
     assert args.keys.len() == KV_BULK_MAX_KEYS
-    assert args.keys[0] == "key:0" && args.keys[99] == "key:99"
-    assert args.cache_ttl == 30u64
+    assert args.keys[0] == "key:0" && args.keys[98] == "key:98" && args.keys[99] == "key:0"
+    assert args.cache_ttl == .Some(30u64)
     keys.push(workers.KvKey.parse("key:0")?)
     let _ = kv_bulk_args("KV", keys, opts) catch {
         KvTooManyKeys { count } => { assert count == 101u64; return },
@@ -309,8 +340,9 @@ test "single and bulk KV reads enforce the same cache TTL range" {
     let keys: Vec<workers.KvKey> = [key.clone()]
     for ttl in [0u64, 30u64, 9_007_199_254_740_991u64] {
         let opts = workers.KvGetOptions { cache_ttl: ttl }
-        assert kv_get_args("KV", key, opts)?.cache_ttl == ttl
-        assert kv_bulk_args("KV", keys, opts)?.cache_ttl == ttl
+        let expected: Option<u64> = if ttl == 0u64 { .None } else { .Some(ttl) }
+        assert std.json.decode<KvTestReadArgs>(kv_get_args("KV", key, opts)?)?.cache_ttl == expected
+        assert std.json.decode<KvTestReadArgs>(kv_bulk_args("KV", keys, opts)?)?.cache_ttl == expected
     }
     for ttl in [1u64, 29u64, 9_007_199_254_740_992u64] {
         let opts = workers.KvGetOptions { cache_ttl: ttl }
