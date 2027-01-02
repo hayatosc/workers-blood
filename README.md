@@ -22,9 +22,11 @@ On the host layer, transport and binding errors (`workers.host.CallError.Missing
 
 ### Deterministic native tests without `workerd`
 
-Handlers that depend only on portable services (rather than `workers.host.Host` directly, such as streaming `hello_kv.download`) run unchanged against JSPI host layers in Wasm and in-memory layers in native `blood test` — no mock frameworks, no JavaScript runtime, and no `workerd` startup during unit tests.
+Handlers that depend only on portable services (rather than `workers.host.Host` directly) run unchanged against JSPI host layers in Wasm and in-memory layers in native `blood test` — no mock frameworks, no JavaScript runtime, and no `workerd` startup during unit tests.
 
 ```blood
+// Excerpt from tests/integration/src/hello_kv_tests.blood (`kv_request` builds a `workers.Request`)
+let entries: Map<str, str> = Map.new<str, str>()
 provide { std.sys.Clock.Test, workers.Env.Memory(entries), workers.Kv.Memory } {
     let put = hello_kv.handle(kv_request(.Put, "/kv/foo", "?ttl=60", "bar"))
     assert put.status == 201u16
@@ -35,7 +37,7 @@ provide { std.sys.Clock.Test, workers.Env.Memory(entries), workers.Kv.Memory } {
 }
 ```
 
-Virtual time via `std.sys.Clock.Test` makes TTL expiry deterministic, and Blood's built-in `verify.property` runs directly against Workers handlers. Portable `sql.Db` handlers can likewise run locally with `provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory }` before targeting D1. See [`tests/integration/src/hello_kv_tests.blood`](tests/integration/src/hello_kv_tests.blood), [`tests/integration/src/d1_todos_tests.blood`](tests/integration/src/d1_todos_tests.blood), and [`examples/d1-todos/main.blood`](examples/d1-todos/main.blood).
+Virtual time via `std.sys.Clock.Test` makes TTL expiry deterministic, and Blood's built-in `verify.property` runs directly against Workers handlers. Portable `sql.Db` handlers such as `d1_todos.handle` can likewise run locally with `provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory }` before targeting D1 (host-only routes like `/todos/session`, which use `workers.d1.with_session` and `SessionLive` with client-persisted bookmarks, run in Wasm/`workerd`). See [`tests/integration/src/hello_kv_tests.blood`](tests/integration/src/hello_kv_tests.blood), [`tests/integration/src/d1_todos_tests.blood`](tests/integration/src/d1_todos_tests.blood), and [`examples/d1-todos/main.blood`](examples/d1-todos/main.blood).
 
 ### Linear types for Workers resources
 
@@ -45,7 +47,7 @@ Forgotten `ack()` calls, double-acknowledged queue deliveries, or skipped multip
 pub fn handle_queue(_queue: str, move msg: workers.QueueMessage<Vec<u8>>) -> workers.QueueDisposition needs { workers.Kv }
 ```
 
-Returning from `handle_queue` without consuming `msg` via `msg.ack()`, `msg.retry(...)`, or `msg.retry_default()` is a compile error (or `msg.implicit()` in an `Option<QueueDisposition>` handler dispatched with `workers.host.dispatch_queue_optional`). See [`examples/queue-fetch/main.blood`](examples/queue-fetch/main.blood) and [`examples/r2-objects/main.blood`](examples/r2-objects/main.blood).
+Returning from `handle_queue` without consuming `msg` via `msg.ack()`, `msg.retry(...)`, or `msg.retry_default()` is a compile error. For deferred deliveries in an `Option<QueueDisposition>` handler dispatched with `workers.host.dispatch_queue_optional` (taking a decoded `workers.RawQueueBatch` from `workers.decode_queue_batch(bytes)`), register the deferred task via `workers.host.wait_until_json` first and return `msg.implicit()` only after registration succeeds (returning `.Some(msg.retry(...))` on error). See [`examples/queue-fetch/main.blood`](examples/queue-fetch/main.blood), [`tests/integration/src/queue.blood`](tests/integration/src/queue.blood), and [`examples/r2-objects/main.blood`](examples/r2-objects/main.blood).
 
 ### Platform invariants in types and a zero-capability core
 

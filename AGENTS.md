@@ -15,11 +15,13 @@
 ## Toolchain
 
 - Bootstrap with `mise trust && mise bootstrap`.
-- Use Bun (`bun run ...`, `bunx cf ...`) and `cf` (`cloudflare.config.ts`). Do not use `npm`/`npx` or invoke `wrangler` directly.
-- After editing `js/*.ts`, run `bun run gen:bridge` (never hand-edit `pkg/workers/src/bridge.blood`).
+- Use Bun (`bun run ...`, `bunx cf ...`) and `cf` (`cloudflare.config.ts`). Do not use `npm`/`npx` or invoke `wrangler` directly in this repository.
+- After editing `js/*.ts`, run `bun run gen:bridge` (never hand-edit `pkg/workers/src/bridge.blood`), and keep binary wire protocols (`WKB1`, `WKD1`, `WKQ1`, `WKR1`) synchronized between `js/*.ts` and Blood in the same change.
 
 ## Rules
 
+- Do not add a root `package.blood` beside `workspace.blood`, and do not add `main()` to `pkg/workers` (it leaks capability requirements to consumers).
+- Treat public Blood signatures and tests as the source of truth, and update docs in the same change as behavior changes.
 - Keep `examples/` small and realistic; put test-only endpoints, binding doubles, and edge cases in `tests/workerd/` or `tests/integration/`.
 - Treat JS handles (streams, sockets, stubs, sessions) as invocation-local; persist bookmarks, IDs, or plain data instead.
 - Keep documentation in English, link to runnable examples instead of copying full handlers, and omit run-specific counts or commit hashes.
@@ -28,4 +30,4 @@
 
 - Static & Blood gate (bridge sync, formatting, lint, typecheck, and `blood test`): `hk check --all`
 - Full JS + `workerd` suite: `bun run test` (build changed examples first when tests load compiled Wasm)
-- Template changes (`_templates/` or `create.sh`): scaffold outside this repo with `sh "$PWD/create.sh"`, then run `npm install && blood pkg lock && blood pkg fetch && npm run build` (plus `npm start` for entrypoint/config changes).
+- Template changes (`_templates/` or `create.sh`): scaffold outside this repo with `sh "$PWD/create.sh"`, then run `npm install && blood pkg lock && blood pkg fetch && npm run build` (plus `npm start` for entrypoint/config changes) — `npm` is intentional here because the scaffolded template is a consumer npm project.

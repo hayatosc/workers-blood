@@ -39,6 +39,8 @@ pub fn wb_handle_fetch(req_bytes: [u8]) {
 
 // Native unit test (no JS runtime or workerd)
 test "handler works in memory" {
+    let entries: Map<str, str> = Map.new<str, str>()
+    let req = workers.Request { method: .Get, url: "https://example.com/", path: "/", query: "", headers: workers.Headers.new(), body: std.bytes.of_str("") }
     provide { std.sys.Clock.Test, workers.Env.Memory(entries), workers.Kv.Memory } {
         let resp = handle(req)
         assert resp.status == 200u16
@@ -50,23 +52,27 @@ test "handler works in memory" {
 
 1. Put `ffi: Ffi { symbols: ["wb_*"], common: Link { ld_flags: ["--allow-undefined"] } }` **only** in the Wasm entry `package.blood` — never in library packages, or native `blood test` fails.
 2. Compile the Wasm entry as a `wasm32-unknown-unknown` cdylib.
-3. From a separate native build package with filesystem access, emit the JS entrypoint with `workers.worker_js("./app.wasm")` (or `workers.pages_function_js("./app.wasm")` for Pages Functions). When you also need Durable Object, Workflow, or custom JS class exports, emit `workers.bridge_js()` (which outputs only the runtime and factory functions) and append the Wasm import, `export default createWorker(...)`, and your class exports:
+3. From a separate native build package with filesystem access, emit the JS entrypoint with `workers.worker_js("./app.wasm")` (or `workers.pages_function_js("./app.wasm")` for Pages Functions). When you also need Durable Object, Workflow, or `WorkerEntrypoint` RPC class exports, emit `workers.bridge_js()` (which outputs only the runtime and factory functions) and append the Wasm import, `export default createWorker(...)`, and your class exports. Each factory checks its required Wasm export at module load (for example, `createDurableObjectFetch(wasm)` throws `Missing wb_handle_durable export` if `wb_handle_durable` is absent). See `tests/workerd/worker.ts` and `tests/workerd/http/worker.ts` for full DO alarm/WebSocket, RPC (`createRpcHandler`), and Workflow examples:
 
 ```js
 // appended after workers.bridge_js()
-import { DurableObject } from "cloudflare:workers";
+import { DurableObject, WorkflowEntrypoint } from "cloudflare:workers";
 import wasm from "./app.wasm";
-const fetchObject = createDurableObjectFetch(wasm);
+const fetchObject = createDurableObjectFetch(wasm); // requires wb_handle_durable
+const runWorkflow = createWorkflow(wasm);           // requires wb_handle_workflow
 export default createWorker(wasm);
 export class MyDurableObject extends DurableObject {
   fetch(request) { return fetchObject(request, this.env, this.ctx); }
+}
+export class MyWorkflow extends WorkflowEntrypoint {
+  run(event, step) { return runWorkflow(event, step, this.env, this.ctx); }
 }
 ```
 
 ## Boundary rules
 
 - **Invocation isolation**: Every Workers event runs in a fresh Wasm instance. Never persist JS handles (streams, sockets, service stubs, D1 sessions) across invocations; persist bookmarks, IDs, or plain data.
-- **Native test wiring**: Check each `Memory` layer's required clock or state in [`references/wiring.md`](references/wiring.md). `workers.Kv.Memory`, `workers.Cache.TimedMemory`, `workers.DurableAlarm.Memory`, and `workers.host.RateLimiter.Memory` require `std.sys.Clock.Test`; advance virtual time with `std.sys.Clock.Test.advance(...)`. Use `sql.sqlite.Memory` (with `std.sys.Clock.Live` and `std.sys.Random.Live`) for portable `sql.Db` logic, not D1 session bookmarks.
+- **Native test wiring**: Check each `Memory` layer's required clock or state in [`references/wiring.md`](references/wiring.md). `workers.Kv.Memory`, `workers.Cache.TimedMemory`, `workers.DurableAlarm.Memory`, and `workers.host.RateLimiter.Memory` require a `std.sys.Clock.TestControl` provider (usually `std.sys.Clock.Test`); advance virtual time with `std.sys.Clock.Test.advance(...)`. Use `sql.sqlite.Memory` (with `std.sys.Clock.Live` and `std.sys.Random.Live`) for portable `sql.Db` logic, not D1 session bookmarks.
 - **Linear resources**: Consume `workers.QueueMessage<T>`, `workers.R2Multipart`, `workers.host.ResponseToken`, `workers.host.ResponseWriter`, `workers.host.IncomingEmail`, `workers.host.WebSocketClient`, `workers.host.WorkflowSubscription`, `workers.host.RpcReply`, and `workers.http.SseWriter` exactly once via their terminal operation (see [`references/wiring.md`](references/wiring.md)). Non-linear invocation resources (`workers.host.BodyStream`, socket handles) must still be consumed, forwarded, closed, or canceled and never reused after failure or transfer.
 - **Error separation**: Keep `workers.host.CallError.MissingBinding`, `.Timeout`, `.BadWire`, and `.Failed` distinct from `Option.None`. Never collapse transport or binding failures into a cache miss or silent empty result.
 - **JSON integer safety**: JavaScript JSON cannot represent all 64-bit integers exactly. Encode IDs outside `±(2^53 - 1)` as strings in JSON APIs.
