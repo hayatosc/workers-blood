@@ -202,6 +202,10 @@ pub fn DurableObjectStub.client(stub: DurableObjectStub, redirect: Redirect = .M
     FetchClient.with_binding(JsValue { id: stub.id }, redirect)
 }
 
+pub fn DurableObjectStub.rpc_client(stub: DurableObjectStub, method: str, redirect: Redirect = .Manual) -> FetchClient needs { Host } fails { CallError } {
+    rpc_client(stub.id, method, redirect)?
+}
+
 pub fn DurableObjectStub.fetch(stub: DurableObjectStub, req: workers.Request) -> workers.Response needs { Host } fails { CallError } {
     stub.client().fetch(req)?
 }

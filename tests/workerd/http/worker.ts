@@ -16,6 +16,15 @@ import {
 import mod from './app.wasm'
 
 export class Echo extends DurableObject {
+  describeRequest(request: Request) {
+    return Response.json({
+      method: request.method,
+      item: new URL(request.url).searchParams.get('item'),
+      label: request.headers.get('x-label'),
+      object: this.ctx.id.toString(),
+    })
+  }
+
   async measure(input: ReadableStream<Uint8Array>) {
     return (await new Response(input).bytes()).byteLength
   }
@@ -41,6 +50,14 @@ export class Echo extends DurableObject {
 const rpc = createRpcHandler(mod)
 
 export class Greeter extends WorkerEntrypoint<WorkerEnv> {
+  relayRequest(request: Request) {
+    return new Response(request.body, {
+      status: 202,
+      statusText: 'Relayed',
+      headers: { 'x-rendered-by': request.method },
+    })
+  }
+
   async render(name: string, input?: ReadableStream<Uint8Array>) {
     const response = await rpc({ name, response: true }, this.env, this.ctx, input)
     if (!(response instanceof Response)) throw new TypeError('Expected a greeting response')

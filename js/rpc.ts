@@ -110,12 +110,7 @@ export class RpcStub {
     }
   }
 
-  async rpc(
-    method: unknown,
-    body: Uint8Array,
-    output?: RpcOutput,
-    input?: ReadableStream<Uint8Array>,
-  ): Promise<Uint8Array> {
+  private resolveMethod(method: unknown) {
     const proto: unknown = Object.getPrototypeOf(this.#stub)
     if (
       typeof method !== 'string' ||
@@ -125,11 +120,33 @@ export class RpcStub {
       (isRecord(proto) && method in proto)
     )
       throw new TypeError(`Invalid ${this.kind} method`)
-    const args = decodeRpcJson(body)
-    if (!Array.isArray(args)) throw new TypeError('Invalid RPC arguments')
     const fn = this.#stub[method]
     if (typeof fn !== 'function') throw new TypeError(`Missing ${this.kind} method`)
-    const result: unknown = await Reflect.apply(fn, this.#stub, input ? [...args, input] : args)
+    return (args: unknown[]): unknown => Reflect.apply(fn, this.#stub, args)
+  }
+
+  requestClient(method: unknown) {
+    const invoke = this.resolveMethod(method)
+    return {
+      async fetch(request: Request) {
+        const result = await invoke([request])
+        if (result instanceof Response) return result
+        if (isBodyStream(result)) void cancelUnused(result)
+        if (isDisposable(result)) result[Symbol.dispose]()
+        throw new TypeError('Expected RPC response')
+      },
+    }
+  }
+
+  async rpc(
+    method: unknown,
+    body: Uint8Array,
+    output?: RpcOutput,
+    input?: ReadableStream<Uint8Array>,
+  ): Promise<Uint8Array> {
+    const args = decodeRpcJson(body)
+    if (!Array.isArray(args)) throw new TypeError('Invalid RPC arguments')
+    const result = await this.resolveMethod(method)(input ? [...args, input] : args)
     try {
       if (result instanceof Response) {
         if (output?.kind === 'response') return await output.streams.encodeResponse(result)

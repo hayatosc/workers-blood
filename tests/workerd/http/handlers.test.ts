@@ -2365,6 +2365,19 @@ describe('Worker host calls on workerd', () => {
     expect(empty.body).toBeNull()
   })
 
+  it('invokes a Durable Object RPC method with a Request through FetchClient', async () => {
+    const response = await call('/rpc-client?object&item=%E8%8C%B6', {
+      headers: { 'x-label': 'tea' },
+    })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({
+      method: 'GET',
+      item: '茶',
+      label: 'tea',
+      object: exports.Echo.idFromName('example').toString(),
+    })
+  })
+
   it('forwards a buffered HTTP response from a Blood RPC method', async () => {
     const response = await call('/rpc-stream?response')
     expect(response.status).toBe(201)
@@ -2376,6 +2389,7 @@ describe('Worker host calls on workerd', () => {
   it.each([
     ['/rpc-stream', 200, new Response(null).statusText, null],
     ['/rpc-stream?response', 201, 'Rendered', 'greeter'],
+    ['/rpc-client', 202, 'Relayed', 'POST'],
   ] as const)(
     'passes the request stream through Blood RPC before the upload ends on %s',
     async (route, status, statusText, renderer) => {

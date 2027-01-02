@@ -733,6 +733,16 @@ fn shared_asset(req: workers.Request) -> workers.host.StreamingResponse needs { 
 }
 
 fn stream(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host, workers.Env } fails { workers.host.CallError } {
+    if req.path == "/rpc-client" {
+        if req.query_param("object").is_some() {
+            let stub = workers.host.DurableObjectStub.get_by_name("ECHO", "example")?
+            let client = stub.rpc_client("describeRequest")?
+            return buffered(client.fetch(req)?)
+        }
+        let service = workers.host.RpcService.loopback("Greeter")?
+        let client = service.rpc_client("relayRequest")?
+        return client.stream(req, workers.host.request_body()?)?
+    }
     if req.path == "/rpc-stream" {
         let source = workers.host.request_body()?
         let response = req.query_param("response").is_some()
@@ -1167,7 +1177,7 @@ fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs {
         workers.host.upgrade_websocket<u64>(move token, 0u64, protocol)
         return
     }
-    if req.path == "/stream" || req.path == "/upload" || req.path == "/dispatch" || req.path == "/tee" || req.path == "/framed-payload" || req.path == "/rpc-stream" {
+    if req.path == "/stream" || req.path == "/upload" || req.path == "/dispatch" || req.path == "/tee" || req.path == "/framed-payload" || req.path == "/rpc-stream" || req.path == "/rpc-client" {
         let response = stream(req) catch { e => {
             workers.host.finish_fetch(move token, workers.Response.internal_error("upstream error: $e"))
             return

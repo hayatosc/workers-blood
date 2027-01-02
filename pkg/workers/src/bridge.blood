@@ -1022,17 +1022,35 @@ class RpcStub {
       throw error;
     }
   }
-  async rpc(method, body, output, input) {
+  resolveMethod(method) {
     const proto = Object.getPrototypeOf(this.#stub);
     if (typeof method !== "string" || !/^[a-zA-Z_$][\w$]*$/.test(method) || method in Function.prototype || reserved.has(method) || isRecord(proto) && method in proto)
       throw new TypeError(`Invalid ${this.kind} method`);
-    const args = decodeRpcJson(body);
-    if (!Array.isArray(args))
-      throw new TypeError("Invalid RPC arguments");
     const fn = this.#stub[method];
     if (typeof fn !== "function")
       throw new TypeError(`Missing ${this.kind} method`);
-    const result = await Reflect.apply(fn, this.#stub, input ? [...args, input] : args);
+    return (args) => Reflect.apply(fn, this.#stub, args);
+  }
+  requestClient(method) {
+    const invoke = this.resolveMethod(method);
+    return {
+      async fetch(request) {
+        const result = await invoke([request]);
+        if (result instanceof Response)
+          return result;
+        if (isBodyStream(result))
+          cancelUnused(result);
+        if (isDisposable(result))
+          result[Symbol.dispose]();
+        throw new TypeError("Expected RPC response");
+      }
+    };
+  }
+  async rpc(method, body, output, input) {
+    const args = decodeRpcJson(body);
+    if (!Array.isArray(args))
+      throw new TypeError("Invalid RPC arguments");
+    const result = await this.resolveMethod(method)(input ? [...args, input] : args);
     try {
       if (result instanceof Response) {
         if (output?.kind === "response")
@@ -6845,6 +6863,12 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
         break;
       case "context.props":
         return encodeRpcJson(ctx?.props ?? null);
+      case "rpc.client": {
+        const stub = invocation.value(args.id);
+        if (!(stub instanceof RpcStub))
+          throw new TypeError("Invalid RPC stub");
+        return json(invocation.save(stub.requestClient(args.method)));
+      }
       case "rpc.body": {
         const input = invocation.rpcInput;
         if (input === undefined)

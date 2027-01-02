@@ -511,6 +511,11 @@ function createImports(
         break
       case 'context.props':
         return encodeRpcJson(ctx?.props ?? null)
+      case 'rpc.client': {
+        const stub = invocation.value(args.id)
+        if (!(stub instanceof RpcStub)) throw new TypeError('Invalid RPC stub')
+        return json(invocation.save(stub.requestClient(args.method)))
+      }
       case 'rpc.body': {
         const input = invocation.rpcInput
         if (input === undefined) return json(null)

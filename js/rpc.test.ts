@@ -40,6 +40,43 @@ describe('service bindings', () => {
     ).rejects.toThrow('Invalid Durable Object stub')
     expect(() => new Invocation({}).value(1)).toThrow('Unknown value')
   })
+  it('binds a reusable HTTP client to one RPC method and preserves its receiver', async () => {
+    const requests = [
+      new Request('https://service.example/1'),
+      new Request('https://service.example/2'),
+    ]
+    const lookup = vi.fn<(request: Request) => Response>(function (
+      this: { label: string },
+      request,
+    ) {
+      return new Response(this.label + new URL(request.url).pathname)
+    })
+    const stub = new RpcStub({ fetch: globalThis.fetch, label: 'item', lookup }, 'Service')
+    const client = stub.requestClient('lookup')
+    expect(
+      await Promise.all(requests.map(async (request) => (await client.fetch(request)).text())),
+    ).toEqual(['item/1', 'item/2'])
+    expect(lookup.mock.calls).toEqual(requests.map((request) => [request]))
+    expect(() => stub.requestClient('fetch')).toThrow('Invalid Service method')
+    expect(() => stub.requestClient('missing')).toThrow('Missing Service method')
+  })
+
+  it('releases non-HTTP results from RPC request handlers', async () => {
+    const cancel = vi.fn<() => void>()
+    const dispose = vi.fn<() => void>()
+    const read = vi
+      .fn<() => unknown>()
+      .mockReturnValueOnce(new ReadableStream<Uint8Array>({ cancel }))
+      .mockReturnValueOnce({ [Symbol.dispose]: dispose })
+    const stub = new RpcStub({ fetch: globalThis.fetch, read }, 'Durable Object')
+    const client = stub.requestClient('read')
+    const request = new Request('https://service.example/')
+    await expect(client.fetch(request)).rejects.toThrow('Expected RPC response')
+    await expect(client.fetch(request)).rejects.toThrow('Expected RPC response')
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(dispose).toHaveBeenCalledOnce()
+  })
+
   it('passes the RPC stream through before any bytes are available', async () => {
     const cancel = vi.fn<(reason: unknown) => void>()
     const source = new ReadableStream<Uint8Array>({ cancel }, { highWaterMark: 0 })

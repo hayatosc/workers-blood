@@ -307,6 +307,26 @@ fn rpc_greet(input: RpcInput) -> Result<Vec<str>, str> {
     .Ok(out)
 }
 
+test "RPC clients cannot target global fetch or the stub's default fetch method" (seed: u64) {
+    verify.property(seed: seed ^ 649u64, trials: 128) { mut t =>
+        let id = t.uint_span(1, 4294967295).to_u32()
+        let target = match t.pick(3) {
+            0 => 0u32,
+            1 => id,
+            _ => t.uint_span(1, 4294967295).to_u32(),
+        }
+        let redirect: Redirect = match t.pick(3) { 0 => .Follow, 1 => .Manual, _ => .Error }
+        let invalid = target == 0 || target == id
+        match try checked_rpc_client(id, JsValue { id: target }, redirect) {
+            .Ok(client) => {
+                let .Ok(wire) = (try std.json.decode<FetchArgs>(fetch_args(client, .None))) else { return false }
+                !invalid && wire.target == target && wire.stream == 0 && client.redirect == redirect
+            }
+            .Err(error) => invalid && error == .BadWire,
+        }
+    }
+}
+
 test "RPC streams retain distinct nonzero input and output IDs" (seed: u64) {
     verify.property(seed: seed ^ 593u64, trials: 128) { mut t =>
         let id = if t.pick(4) == 0 { 0u32 } else { t.uint_span(1, 4294967295).to_u32() }

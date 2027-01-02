@@ -48,6 +48,24 @@ pub fn RpcService.client(service: RpcService, redirect: Redirect = .Manual) -> F
     FetchClient.with_binding(service.handle, redirect)
 }
 
+@budget(max_heap_allocs: 0)
+fn checked_rpc_client(id: u32, value: JsValue, redirect: Redirect) -> FetchClient fails { CallError }
+    ensures { client => client.target == value.id && client.target != 0u32 && client.target != id }
+    ensures { client => client.redirect == redirect } {
+    if value.id == id { fail .BadWire }
+    bound_client(value, redirect)?
+}
+
+fn rpc_client(id: u32, method: str, redirect: Redirect) -> FetchClient needs { Host } fails { CallError } {
+    let target = rpc_args(id, method, .None)?
+    let value = call_json<JsValue>("rpc.client", std.json.encode(target), [])?
+    checked_rpc_client(id, value, redirect)?
+}
+
+pub fn RpcService.rpc_client(service: RpcService, method: str, redirect: Redirect = .Manual) -> FetchClient needs { Host } fails { CallError } {
+    rpc_client(service.handle.id, method, redirect)?
+}
+
 pub fn RpcService.rpc<A: std.Json, R: std.Json>(service: RpcService, method: str, args: Vec<A>, body: Option<BodyStream> = .None) -> R needs { Host } fails { CallError } {
     rpc_call<A, R>("service.rpc", service.handle.id, method, args, body)?
 }
