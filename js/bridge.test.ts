@@ -564,6 +564,30 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
     await expect(greet(input, { step, attempt: 2 }, {})).resolves.toEqual(output)
   })
 
+  it('preserves byte payloads, delays and status codes on direct Queue imports', async () => {
+    const { loaded, wasmMod } = await loadBridge('durable')
+    const worker = loaded.createWorker(wasmMod)
+    const body = Uint8Array.of(0, 255, 10)
+    const send = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+    const JOBS = { send }
+    const submit = async (env: Record<string, unknown>, query = '') => {
+      const request = new Request('https://app/enqueue/import' + query, { method: 'POST', body })
+      return (await worker.fetch(request, env)).text()
+    }
+    expect(await submit({})).toBe('-2')
+    expect(await submit({ JOBS: {} })).toBe('-2')
+    expect(await submit({ JOBS })).toBe('0')
+    expect(await submit({ JOBS }, '?later')).toBe('0')
+    expect(send.mock.calls).toEqual([
+      [body, { contentType: 'bytes' }],
+      [body, { contentType: 'bytes', delaySeconds: 30 }],
+    ])
+    expect(send.mock.contexts[0]).toBe(JOBS)
+    send.mockRejectedValueOnce(new Error('queue full'))
+    expect(await submit({ JOBS })).toBe('-1')
+    expect(send).toHaveBeenCalledTimes(3)
+  })
+
   it('uses the same KV namespace for direct and deferred Wasm imports', async () => {
     const { loaded, wasmMod } = await loadBridge('durable')
     const worker = loaded.createWorker(wasmMod)

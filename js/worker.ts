@@ -18,6 +18,7 @@ import {
 import {
   encodeActiveSpanContext,
   encodePlainJson,
+  hasMethod,
   Invocation,
   TraceSpans,
   type TracingLike,
@@ -196,10 +197,6 @@ interface BloodWasmExports extends BloodTrapExports {
   rawExports: WebAssembly.Exports
 }
 
-interface QueueProducerLike {
-  send(body: Uint8Array, opts: { contentType: 'bytes'; delaySeconds?: number }): Promise<void>
-}
-
 function isWasmFunction(
   value: WebAssembly.ExportValue | undefined,
 ): value is (...args: number[]) => void {
@@ -237,10 +234,6 @@ function parseBloodExports(exports: WebAssembly.Exports): BloodWasmExports {
 
 function isD1Database(value: unknown): value is D1DatabaseLike {
   return isRecord(value) && typeof value.prepare === 'function'
-}
-
-function isQueueProducer(value: unknown): value is QueueProducerLike {
-  return isRecord(value) && typeof value.send === 'function'
 }
 
 function isR2Bucket(value: unknown): value is R2BucketLike {
@@ -377,18 +370,16 @@ function createImports(
     wasmBody: Uint8Array,
     capacity: number,
   ): Promise<Uint8Array> => {
-    if (invocation.upgrade && op.startsWith('response.')) throw new Error('Already upgraded')
-    if (invocation.hono?.delegated && op.startsWith('response.'))
-      throw new Error('Response already delegated')
-    if (background && (op.startsWith('response.') || op === 'context.pass'))
-      throw new Error('Not a foreground fetch')
-    const group = op.split('.', 1)[0]
-    switch (group) {
+    const dot = op.indexOf('.')
+    switch (dot < 0 ? op : op.slice(0, dot)) {
+      case 'response':
+        if (invocation.upgrade) throw new Error('Already upgraded')
+        if (invocation.hono?.delegated) throw new Error('Response already delegated')
+        if (background) throw new Error('Not a foreground fetch')
+        break
       case 'hono':
         if (background) throw new Error('Not a foreground middleware')
         return runHonoCall(op, args, wasmBody, invocation)
-      case 'fetch':
-        return runFetchCall(op, args, wasmBody, invocation)
       case 'cache':
         return runCacheCall(op, args, wasmBody, invocation, defer)
       case 'd1':
@@ -550,7 +541,7 @@ function createImports(
         return service.call(args, wasmBody, invocation.streams, op)
       }
       case 'context.pass':
-        if (!ctx?.passThroughOnException || !invocation.request)
+        if (background || !ctx?.passThroughOnException || !invocation.request)
           throw new Error('Missing fetch context')
         ctx.passThroughOnException()
         invocation.passThrough = true
@@ -875,15 +866,15 @@ function createImports(
           delaySec: number | bigint,
         ) => {
           const exports = requireExports(getExports)
-          const q = readBinding(exports, nsPtr, nsLen, isQueueProducer)
-          if (!q) return -2
+          const queue = readBinding(exports, nsPtr, nsLen, isRecord)
+          if (!hasMethod(queue, 'send')) return -2
           const delay = Number(delaySec)
           try {
             const body = readBytes(exports, bodyPtr, bodyLen).slice()
-            await q.send(
-              body,
-              delay > 0 ? { contentType: 'bytes', delaySeconds: delay } : { contentType: 'bytes' },
-            )
+            await queue.send(body, {
+              contentType: 'bytes',
+              ...(delay > 0 && { delaySeconds: delay }),
+            })
             return 0
           } catch {
             return -1

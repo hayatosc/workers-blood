@@ -132,6 +132,12 @@ fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs {
         workers.host.finish_fetch(move token, response)
         return
     }
+    if req.path == "/enqueue/import" {
+        let delay = if req.query_param("later").is_some() { 30u64 } else { 0u64 }
+        let code = workers.host.Host.queue_send("JOBS", req.body.view_of(), delay)
+        workers.host.finish_fetch(move token, workers.Response.json(200u16, code))
+        return
+    }
     if req.path == "/enqueue/batch" || req.path == "/enqueue" || req.path == "/enqueue/bytes" {
         let response = provide { workers.host.QueueHost } { integration.enqueue(req) }
         workers.host.finish_fetch(move token, response)
