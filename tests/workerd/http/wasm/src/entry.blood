@@ -176,8 +176,16 @@ fn workflow(req: workers.Request) -> workers.Response needs { workers.host.Host 
         ])?
         return workers.Response.json(workers.status_ok(), batch.errors)
     }
+    if req.method == .Delete && action == "batch" {
+        let ids = req.query_params_decoded("id") catch { _ => fail .Failed }
+        return workers.Response.json(200u16, flow.delete_batch(ids.view_of())?)
+    }
     let .Some(key) = id else { return workers.Response.bad_request("missing id") }
     let instance = flow.get(key)?
+    if req.method == .Delete {
+        instance.delete()?
+        return workers.Response.no_content()
+    }
     if action == "history" {
         let options = workers.host.WorkflowSubscriptionOptions {
             filter: .Some([.WorkflowStarted, .StepCompleted, .WorkflowCompleted]),

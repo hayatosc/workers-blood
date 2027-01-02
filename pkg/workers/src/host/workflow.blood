@@ -584,6 +584,60 @@ pub fn Workflow.create_many<T: std.Json>(workflow: Workflow, count: WorkflowBatc
     call_json_bytes<WorkflowBatchResult>("workflow.createBatch", std.json.encode(workflow), body)?
 }
 
+@derive(std.Json, Eq)
+pub struct WorkflowDeletedInstance {
+    pub id: str
+}
+
+@derive(std.Json, Eq)
+pub struct WorkflowDeleteError {
+    pub id: str
+    pub code: u32
+    pub message: str
+}
+
+@derive(std.Json, Eq)
+pub struct WorkflowBatchDeleteResult {
+    pub deleted: Vec<WorkflowDeletedInstance>
+    pub errors: Vec<WorkflowDeleteError>
+}
+
+@budget(max_heap_allocs: 1)
+fn workflow_delete_args(binding: str, ids: [str]) -> str fails { CallError } {
+    if WorkflowBatchSize.check(ids.len()).is_none() { fail .Failed }
+    let size = 10u64 + ids.len()
+    for id in ids {
+        validate_workflow_name(id)?
+        size += std.json.str_encoded_len(id)
+    }
+    let writer = binding_writer(binding, size)
+    writer.field_array("ids") { mut values =>
+        for id in ids { values.str(id) }
+    }
+    writer.end_object()
+    writer.finish()
+}
+
+@budget(max_heap_allocs: 0)
+fn validate_workflow_deletions(ids: [str], result: WorkflowBatchDeleteResult) fails { CallError }
+    ensures { _ => result.deleted.len() + result.errors.len() == ids.len() } {
+    if result.deleted.len() + result.errors.len() != ids.len() { fail .BadWire }
+    for id in ids {
+        let occurrences = std.slice.count(ids) { item => item == id }
+        let deleted = std.slice.count(result.deleted.view_of()) { item => item.id == id }
+        let errors = std.slice.count(result.errors.view_of()) { item => item.id == id }
+        if (deleted != 0 && errors != 0) || deleted + errors != occurrences { fail .BadWire }
+    }
+}
+
+pub fn Workflow.delete_batch(workflow: Workflow, ids: [str]) -> WorkflowBatchDeleteResult needs { Host } fails { CallError }
+    ensures { batch => batch.deleted.len() + batch.errors.len() == ids.len() } {
+    let args = workflow_delete_args(workflow.binding, ids)?
+    let result = call_json<WorkflowBatchDeleteResult>("workflow.deleteBatch", args, [])?
+    validate_workflow_deletions(ids, result)?
+    result
+}
+
 pub fn Workflow.get(workflow: Workflow, id: str) -> WorkflowInstance needs { Host } fails { CallError } {
     validate_workflow_name(id)?
     call_json_bytes<WorkflowInstance>("workflow.get", std.json.encode(workflow), id)?
@@ -726,6 +780,10 @@ pub fn WorkflowInstance.terminate(instance: WorkflowInstance) needs { Host } fai
 
 pub fn WorkflowInstance.terminate_with_rollback(instance: WorkflowInstance) needs { Host } fails { CallError } {
     call_empty("workflow.terminateWithRollback", std.json.encode(instance))?
+}
+
+pub fn WorkflowInstance.delete(move instance: WorkflowInstance) needs { Host } fails { CallError } {
+    call_empty("workflow.delete", std.json.encode(instance))?
 }
 
 pub fn WorkflowInstance.restart(instance: WorkflowInstance) needs { Host } fails { CallError } {

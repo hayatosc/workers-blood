@@ -25,12 +25,14 @@ function setup() {
     pause: vi.fn<() => Promise<void>>(),
     resume: vi.fn<() => Promise<void>>(),
     terminate: vi.fn<() => Promise<void>>(),
+    delete: vi.fn<() => Promise<void>>(),
     restart: vi.fn<() => Promise<void>>(),
   }
   const flow = {
     create: vi.fn<(value: unknown) => Promise<typeof instance>>().mockResolvedValue(instance),
     get: vi.fn<(value: unknown) => Promise<typeof instance>>().mockResolvedValue(instance),
     createBatch: vi.fn<(batch: unknown) => Promise<unknown>>(),
+    deleteBatch: vi.fn<(ids: string[]) => Promise<unknown>>(),
   }
   const ctx = new Invocation({ FLOW: flow })
   const run = (op: string, args: Record<string, unknown>, body: Uint8Array = empty) =>
@@ -449,7 +451,27 @@ describe('runWorkflowCall', () => {
     instance.pause.mockRejectedValueOnce(new Error('already paused'))
     await expect(run('pause', handle)).rejects.toThrow('already paused')
     await expect(setup().run('pause', handle)).rejects.toThrow('Unknown value')
-    await expect(run('delete', handle)).rejects.toThrow('Unknown workflow operation')
+    await expect(run('cancel', handle)).rejects.toThrow('Unknown workflow operation')
+  })
+
+  it('deletes only the named instance and awaits per-instance batch results', async () => {
+    const { instance, flow, run } = setup()
+    await run('get', binding, text('task_1'))
+    await expect(run('delete', { handle: 1, id: 'wrong' })).rejects.toThrow(
+      'Unexpected workflow instance ID',
+    )
+    expect(instance.delete).not.toHaveBeenCalled()
+    expect(await run('delete', { handle: 1, id: instance.id })).toEqual(empty)
+    expect(instance.delete.mock.contexts).toEqual([instance])
+    const result = {
+      deleted: [{ id: 'ok' }],
+      errors: [{ id: 'none', code: 10400, message: 'missing' }],
+    }
+    flow.deleteBatch.mockResolvedValueOnce(result)
+    await expect(run('deleteBatch', { ...binding, ids: ['ok', null] })).rejects.toThrow(TypeError)
+    const ids = ['none', 'ok']
+    expect(await run('deleteBatch', { ...binding, ids })).toEqual(json(result))
+    expect(flow.deleteBatch).toHaveBeenCalledExactlyOnceWith(ids)
   })
 
   it('rejects unsafe parameters and event payloads before calling the binding', async () => {

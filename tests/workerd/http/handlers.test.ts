@@ -1727,7 +1727,7 @@ describe('Workflows through Blood on workerd', () => {
     },
   )
 
-  it('starts multiple local instances with generated IDs and shared input', async () => {
+  it('starts local Workflows with shared input then deletes their state individually and in batches', async () => {
     const created = await call('/workflow?action=many&name=Team&retention=1&locality=1', {
       method: 'POST',
     })
@@ -1748,6 +1748,22 @@ describe('Workflows through Blood on workerd', () => {
           })
       }),
     )
+    const [first, second] = ids
+    const removed = await call('/workflow?id=' + first, { method: 'DELETE' })
+    expect(removed.status).toBe(204)
+    const query = new URLSearchParams({ action: 'batch' })
+    for (const id of [second, first, second, first]) query.append('id', id)
+    const batch = await call('/workflow?' + query.toString(), { method: 'DELETE' })
+    expect(batch.status).toBe(200)
+    expect(await batch.json()).toMatchObject({
+      deleted: [{ id: second }, { id: second }],
+      errors: [
+        { id: first, code: 10400 },
+        { id: first, code: 10400 },
+      ],
+    })
+    const again = await call('/workflow?action=batch&id=' + second, { method: 'DELETE' })
+    expect(await again.json()).toMatchObject({ deleted: [], errors: [{ id: second, code: 10400 }] })
   })
 
   it.each([2, 3])(

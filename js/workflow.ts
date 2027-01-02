@@ -365,6 +365,12 @@ export async function runWorkflowCall(
       : await workflow.step.do(name, callback)
     return encodeRpcJson(result)
   }
+  if (op === 'workflow.deleteBatch') {
+    const { ids } = args
+    if (!Array.isArray(ids) || !ids.every((id: unknown) => typeof id === 'string'))
+      throw new TypeError('Invalid workflow IDs')
+    return encodeRpcJson(await bindingMethod(binding(ctx.env, args.binding), 'deleteBatch')(ids))
+  }
   if (op === 'workflow.create' || op === 'workflow.createBatch' || op === 'workflow.get') {
     const workflow = binding(ctx.env, args.binding)
     if (op === 'workflow.get') {
@@ -444,6 +450,11 @@ export async function runWorkflowCall(
       await instance.terminate({ rollback: true })
       break
     }
+    case 'workflow.delete':
+      if (instance.id !== workflowName(args.id))
+        throw new TypeError('Unexpected workflow instance ID')
+      await bindingMethod(instance, 'delete')()
+      break
     case 'workflow.pause':
     case 'workflow.resume':
     case 'workflow.terminate':

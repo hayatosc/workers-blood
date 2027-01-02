@@ -879,6 +879,65 @@ test "Workflow batches refuse duplicate or out-of-range error indices" {
     }
 }
 
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+struct WorkflowDeleteRequest {
+    binding: str
+    ids: Vec<str>
+}
+
+test "Workflow deletion bounds apply before duplicate IDs are grouped" {
+    let ids: Vec<str> = []
+    assert (try workflow_delete_args("JOBS", ids.view_of())) == .Err(.Failed)
+    for n in 1u64..=WORKFLOW_MAX_BATCH {
+        ids.push("same")
+        let text = workflow_delete_args("JOBS", ids.view_of())?
+        let request = std.json.decode<WorkflowDeleteRequest>(text)?
+        assert request.ids == ids && request.ids.len() == n
+    }
+    ids.push("same")
+    assert (try workflow_delete_args("JOBS", ids.view_of())) == .Err(.Failed)
+    for bad in ["", "-id", "x y", "雪", std.text.repeat("x", 101u64)] {
+        let mixed = ["first", bad.clone(), "last"]
+        assert (try workflow_delete_args("JOBS", mixed)) == .Err(.Failed)
+    }
+}
+
+test "Workflow deletion reports each requested ID once per occurrence, including failures" (seed: u64) {
+    verify.property(seed: seed ^ 993u64, trials: 72) { mut t =>
+        let ids: Vec<str> = []
+        let result = WorkflowBatchDeleteResult { deleted: [], errors: [] }
+        for i in 0u64..t.uint_span(1u64, 32u64) {
+            let slot = t.pick(10)
+            let id = "job-$slot"
+            ids.push(id.clone())
+            if slot < 5 { result.deleted.push(WorkflowDeletedInstance { id }) }
+            else { result.errors.push(WorkflowDeleteError { id, code: 10400u32, message: "missing" }) }
+        }
+        let binding = t.utf8(64)
+        let .Ok(text) = (try workflow_delete_args(binding, ids.view_of())) else { return false }
+        let .Ok(request) = (try std.json.decode<WorkflowDeleteRequest>(text)) else { return false }
+        if request.ids != ids || request.binding != binding { return false }
+        result.deleted.reverse()
+        result.errors.reverse()
+        if (try validate_workflow_deletions(ids.view_of(), result)).is_err() { return false }
+        ids[0] = "other"
+        (try validate_workflow_deletions(ids.view_of(), result)) == .Err(.BadWire)
+    }
+}
+
+test "Workflow deletion rejects incomplete, substituted and conflicting outcomes" {
+    let ids = ["a", "a"]
+    for text in [
+        r#"{"deleted":[{"id":"a"}],"errors":[]}"#,
+        r#"{"deleted":[{"id":"a"},{"id":"b"}],"errors":[]}"#,
+        r#"{"deleted":[{"id":"a"}],"errors":[{"id":"a","code":10400,"message":"missing"}]}"#,
+    ] {
+        let result = std.json.decode<WorkflowBatchDeleteResult>(text)?
+        assert (try validate_workflow_deletions(ids, result)) == .Err(.BadWire)
+    }
+}
+
 test "all Workflow batch sizes encode one copy of the parameters with generated IDs" {
     assert WorkflowBatchSize.check(0u64).is_none()
     assert WorkflowBatchSize.check(101u64).is_none()
