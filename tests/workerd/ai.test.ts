@@ -587,7 +587,7 @@ describe('Workers AI with a local binding on workerd', () => {
       },
     ]
     const toMarkdown = vi
-      .fn<(docs: { name: string; blob: Blob }[]) => Promise<unknown>>()
+      .fn<(docs: { name: string; blob: Blob }[], options: unknown) => Promise<unknown>>()
       .mockResolvedValue(files)
     const bytes = Uint8Array.of(0, 254, 1)
     const response = await worker.fetch(new Request(url, { method: 'POST', body: bytes }), {
@@ -597,7 +597,14 @@ describe('Workers AI with a local binding on workerd', () => {
       files.map(({ mimeType, ...rest }) => ({ ...rest, mime_type: mimeType })),
     )
     expect(toMarkdown).toHaveBeenCalledOnce()
-    const [docs] = toMarkdown.mock.calls[0]
+    const [docs, options] = toMarkdown.mock.calls[0]
+    expect(options).toStrictEqual({
+      gateway: { id: 'test', cacheTtl: 0, collectLog: false },
+      conversionOptions: {
+        html: { hostname: 'https://docs.example/guide/', cssSelector: 'main' },
+        image: { descriptionLanguage: 'fr' },
+      },
+    })
     expect(docs.map(({ name }) => name)).toEqual(files.map(({ name }) => name))
     expect(docs.map(({ blob }) => blob.type)).toEqual(['application/pdf', '', 'text/html'])
     expect(new Uint8Array(await docs[0].blob.arrayBuffer())).toEqual(bytes)

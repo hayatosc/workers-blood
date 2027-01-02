@@ -843,17 +843,37 @@ pub struct AiRunOptions {
     pub gateway: Option<AiGatewayOptions> = .None
 }
 
-@derive(std.Json)
-struct AiArgs {
-    binding: str
-    model: str
-    options: AiRunOptions
+fn validate_ai_gateway(gateway: Option<AiGatewayOptions>) fails { CallError } {
+    if gateway is .Some(g) && is_js_blank(g.id) { fail .Failed }
 }
 
+fn write_ai_gateway(mut writer: std.json.Writer, gateway: Option<AiGatewayOptions>) {
+    if gateway is .Some(g) {
+        writer.field_object("gateway") { mut obj =>
+            obj.field("id", g.id)
+            obj.field_opt("skipCache", g.skip_cache)
+            obj.field_opt("cacheTtl", g.cache_ttl)
+            obj.field_opt("cacheKey", g.cache_key)
+            obj.field_opt("collectLog", g.collect_log)
+            obj.field_opt("metadata", g.metadata)
+        }
+    }
+}
+
+@budget(max_heap_allocs: 1)
 fn ai_args(ai: Ai, model: str, options: AiRunOptions) -> str fails { CallError } {
     if is_js_blank(model) { fail .Failed }
-    if options.gateway is .Some(gateway) && is_js_blank(gateway.id) { fail .Failed }
-    std.json.encode(AiArgs { binding: ai.binding.clone(), model: model.clone(), options: options.clone() })
+    validate_ai_gateway(options.gateway)?
+    let capacity = 40u64 + std.json.str_encoded_len(ai.binding) + std.json.str_encoded_len(model) + host_json_size(options)
+    let writer = std.json.Writer.with_capacity(capacity)
+    writer.begin_object()
+    writer.field("binding", ai.binding)
+    writer.field("model", model)
+    if options.gateway.is_some() {
+        writer.field_object("options") { mut opts => write_ai_gateway(mut opts, options.gateway) }
+    }
+    writer.end_object()
+    writer.finish()
 }
 
 fn ai_call<I: std.Json, O: std.Json>(op: str, ai: Ai, model: str, input: I, options: AiRunOptions) -> O needs { Host } fails { CallError } {
@@ -922,59 +942,92 @@ pub enum AiConversion {
     Error { id: str, name: str, mime_type: str, error: str }
 }
 
-@derive(std.Json)
-struct AiDocumentArgs {
-    binding: str
-    name: str
-    mime_type: str
-    options: AiConversionOptions
-}
-
 pub fn Ai.markdown_formats(ai: Ai) -> Vec<AiSupportedFormat> needs { Host } fails { CallError } {
     call_json<Vec<AiSupportedFormat>>("ai.markdownFormats", std.json.encode(ai), [])?
 }
 
 fn validate_conversion_options(options: AiConversionOptions) fails { CallError } {
+    validate_ai_gateway(options.gateway)?
     if options.html_base_url is .Some(url) {
         let _parsed = std.url.parse(url) catch { _ => fail .Failed }
     }
 }
 
+fn write_conversion_options(mut writer: std.json.Writer, options: AiConversionOptions) {
+    if options.format is .Some(format) {
+        writer.field_object("output") { mut obj => obj.field("format", format) }
+    }
+    if options.pdf_metadata is .Some(enabled) {
+        writer.field_object("pdf") { mut obj => obj.field_bool("metadata", enabled) }
+    }
+    if options.html_base_url.is_some() || options.html_css_selector.is_some() {
+        writer.field_object("html") { mut obj =>
+            obj.field_opt("hostname", options.html_base_url)
+            obj.field_opt("cssSelector", options.html_css_selector)
+        }
+    }
+    if options.image_language is .Some(lang) {
+        writer.field_object("image") { mut obj => obj.field("descriptionLanguage", lang) }
+    }
+}
+
+fn conversion_args(ai: Ai, options: AiConversionOptions, size: u64, emit: |mut std.json.Writer| -> () from { emit }) -> str {
+    let convert = options.format.is_some() || options.pdf_metadata.is_some() || options.html_base_url.is_some() ||
+        options.html_css_selector.is_some() || options.image_language.is_some()
+    let capacity = 128u64 + std.json.str_encoded_len(ai.binding) + size + host_json_size(options)
+    let writer = std.json.Writer.with_capacity(capacity)
+    writer.begin_object()
+    writer.field("binding", ai.binding)
+    emit(mut writer)
+    if convert || options.gateway.is_some() {
+        writer.field_object("options") { mut opts =>
+            write_ai_gateway(mut opts, options.gateway)
+            if convert {
+                opts.field_object("conversionOptions") { mut obj => write_conversion_options(mut obj, options) }
+            }
+        }
+    }
+    writer.end_object()
+    writer.finish()
+}
+
+@budget(max_heap_allocs: 1)
+fn document_args(ai: Ai, document: AiDocument, options: AiConversionOptions) -> str {
+    let size = std.json.str_encoded_len(document.name) + std.json.str_encoded_len(document.mime_type)
+    conversion_args(ai, options, size) { mut writer =>
+        writer.field("name", document.name)
+        writer.field("mime_type", document.mime_type)
+    }
+}
+
 pub fn Ai.to_markdown(ai: Ai, document: AiDocument, options: AiConversionOptions = AiConversionOptions {}) -> AiConversion needs { Host } fails { CallError } {
     validate_conversion_options(options)?
-    let args = AiDocumentArgs {
-        binding: ai.binding.clone(), name: document.name.clone(),
-        mime_type: document.mime_type.clone(), options: options.clone(),
-    }
-    call_json_bytes<AiConversion>("ai.toMarkdown", std.json.encode(args), document.data.view_of())?
+    call_json_bytes<AiConversion>("ai.toMarkdown", document_args(ai, document, options), document.data.view_of())?
 }
 
-@derive(std.Json)
-struct AiDocumentInfo {
-    name: str
-    mime_type: str
-    size: u64
-}
-
-@derive(std.Json)
-struct AiDocumentBatch {
-    binding: str
-    documents: Vec<AiDocumentInfo>
-    options: AiConversionOptions
-}
-
-fn pack_documents(ai: Ai, documents: [AiDocument], options: AiConversionOptions) -> (AiDocumentBatch, Vec<u8>) {
-    let infos = Vec.with_capacity<AiDocumentInfo>(documents.len())
+@budget(max_heap_allocs: 2)
+fn pack_documents(ai: Ai, documents: [AiDocument], options: AiConversionOptions) -> (str, Vec<u8>) {
+    let info_size = 0u64
     let size = 0u64
     for doc in documents {
-        infos.push(AiDocumentInfo { name: doc.name.clone(), mime_type: doc.mime_type.clone(), size: doc.data.len() })
+        info_size += 54u64 + std.json.str_encoded_len(doc.name) + std.json.str_encoded_len(doc.mime_type)
         size += doc.data.len()
+    }
+    let args = conversion_args(ai, options, info_size) { mut writer =>
+        writer.field_array("documents") { mut docs =>
+            for doc in documents {
+                docs.begin_object()
+                docs.field("name", doc.name)
+                docs.field("mime_type", doc.mime_type)
+                docs.field_u64("size", doc.data.len())
+                docs.end_object()
+            }
+        }
     }
     let bytes = std.bytes.Bytes.new()
     bytes.reserve(size)
     for doc in documents { bytes.push_bytes(doc.data.view_of()) }
-    let batch = AiDocumentBatch { binding: ai.binding.clone(), documents: infos, options: options.clone() }
-    (batch, std.bytes.Bytes.into_vec(move bytes))
+    (args, std.bytes.Bytes.into_vec(move bytes))
 }
 
 pub fn Ai.to_markdown_batch(ai: Ai, documents: [AiDocument], options: AiConversionOptions = AiConversionOptions {}) -> Vec<AiConversion> needs { Host } fails { CallError }
@@ -982,7 +1035,7 @@ pub fn Ai.to_markdown_batch(ai: Ai, documents: [AiDocument], options: AiConversi
     validate_conversion_options(options)?
     if documents.is_empty() { return [] }
     let (batch, bytes) = pack_documents(ai, documents, options)
-    let results = call_json<Vec<AiConversion>>("ai.toMarkdownBatch", std.json.encode(batch), bytes)?
+    let results = call_json<Vec<AiConversion>>("ai.toMarkdownBatch", batch, bytes)?
     if results.len() != documents.len() { fail .BadWire }
     results
 }

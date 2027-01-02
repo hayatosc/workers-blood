@@ -294,17 +294,9 @@ fn image_commands(operations: [ImageOperation]) -> Vec<ImageCommand> fails { Cal
     commands
 }
 
-@budget(max_heap_allocs: 0)
-fn image_json_size<T: std.Json>(input: T) -> u64 {
-    let scratch: [u8; 1] = [0u8]
-    let size = 0u64
-    std.Json.to_json(input, mut scratch, mut size)
-    size
-}
-
 fn image_args(images: Images, source: ImageBase, output: ImageOutput, step_bytes: u64, emit: |mut std.json.Writer| -> () from { emit }) -> str {
     let capacity = 72u64 + std.json.str_encoded_len(images.binding) + step_bytes
-    if source is .Text(input) { capacity += image_json_size(input) }
+    if source is .Text(input) { capacity += host_json_size(input) }
     if output.quality.is_some() { capacity += 14u64 }
     if output.anim.is_some() { capacity += 13u64 }
     let writer = std.json.Writer.with_capacity(capacity)
@@ -328,7 +320,7 @@ fn image_args(images: Images, source: ImageBase, output: ImageOutput, step_bytes
 @budget(max_heap_allocs: 1)
 fn image_transform_args(images: Images, source: ImageBase, transforms: [ImageTransform], output: ImageOutput) -> str {
     let size = transforms.len()
-    for step in transforms { size += image_json_size(image_step(step)) }
+    for step in transforms { size += host_json_size(image_step(step)) }
     image_args(images, source, output, size) { mut writer =>
         for step in transforms { writer.value(image_step(step)) }
     }
@@ -337,7 +329,7 @@ fn image_transform_args(images: Images, source: ImageBase, transforms: [ImageTra
 fn image_compose_args(images: Images, source: BodyStream, operations: [ImageOperation], output: ImageOutput) -> str fails { CallError } {
     let commands = image_commands(operations)?
     let size = commands.len()
-    for cmd in commands { size += image_json_size(cmd) }
+    for cmd in commands { size += host_json_size(cmd) }
     image_args(images, .Stream(source), output, size) { mut writer =>
         for cmd in commands { writer.value(cmd) }
     }

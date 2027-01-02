@@ -12,14 +12,6 @@ import {
   type Invocation,
 } from './invocation.ts'
 
-interface AiBinding {
-  run(model: string, input: Record<string, unknown>, options?: AiOptions): Promise<unknown>
-}
-
-function isAi(value: unknown): value is AiBinding {
-  return isRecord(value) && typeof value.run === 'function'
-}
-
 function searchInstance(ctx: Invocation, args: Record<string, unknown>) {
   const source = binding(ctx.env, args.binding)
   if (args.instance === undefined) return source
@@ -182,57 +174,21 @@ function registerAiStream(stream: ReadableStream<Uint8Array>, expected: boolean,
   throw new TypeError('Unexpected AI stream')
 }
 
-function aiOptions(options: unknown, raw: boolean) {
-  const base = raw ? { returnRawResponse: true } : undefined
-  if (options === undefined) return base
-  if (!isRecord(options) || Array.isArray(options)) throw new TypeError('Invalid AI options')
-  const { gateway } = options
-  if (gateway === undefined) return base
-  if (!isRecord(gateway)) throw new TypeError('Invalid AI gateway')
-  const { id, skip_cache, cache_ttl, cache_key, collect_log, metadata } = gateway
-  if (typeof id !== 'string') throw new TypeError('Invalid AI gateway options')
+function aiOptions(value: unknown, op: string) {
+  const { gateway, conversionOptions } = value === undefined ? {} : aiRecord(value)
+  if (gateway !== undefined && (!isRecord(gateway) || typeof gateway.id !== 'string'))
+    throw new TypeError('Invalid AI gateway')
+  if (conversionOptions !== undefined) {
+    if (op !== 'ai.toMarkdown' && op !== 'ai.toMarkdownBatch')
+      throw new TypeError('Unexpected AI conversion options')
+    aiRecord(conversionOptions)
+  }
+  if (gateway === undefined && conversionOptions === undefined && op !== 'ai.raw') return undefined
   return {
-    ...base,
-    gateway: {
-      id,
-      ...(skip_cache !== undefined && { skipCache: skip_cache }),
-      ...(cache_ttl !== undefined && { cacheTtl: cache_ttl }),
-      ...(cache_key !== undefined && { cacheKey: cache_key }),
-      ...(collect_log !== undefined && { collectLog: collect_log }),
-      ...(metadata !== undefined && { metadata }),
-    },
+    ...(gateway !== undefined && { gateway }),
+    ...(conversionOptions !== undefined && { conversionOptions }),
+    ...(op === 'ai.raw' && { returnRawResponse: true }),
   }
-}
-
-type AiOptions = ReturnType<typeof aiOptions>
-
-function markdownOptions(value: unknown = {}) {
-  if (!isRecord(value) || Array.isArray(value)) throw new TypeError('Invalid conversion options')
-  const { format, pdf_metadata, html_base_url, html_css_selector, image_language } = value
-  const gateway = aiOptions(value, false)
-  const html = {
-    ...(html_base_url !== undefined && { hostname: html_base_url }),
-    ...(html_css_selector !== undefined && { cssSelector: html_css_selector }),
-  }
-  const conversionOptions = {
-    ...(format !== undefined && { output: { format } }),
-    ...(pdf_metadata !== undefined && { pdf: { metadata: pdf_metadata } }),
-    ...(Object.keys(html).length && { html }),
-    ...(image_language !== undefined && { image: { descriptionLanguage: image_language } }),
-  }
-  return Object.keys(conversionOptions).length ? { ...gateway, conversionOptions } : gateway
-}
-
-interface MarkdownBinding {
-  toMarkdown(): { supported(): Promise<unknown> }
-  toMarkdown(
-    file: ReturnType<typeof markdownFile> | ReturnType<typeof markdownFile>[],
-    options?: ReturnType<typeof markdownOptions>,
-  ): Promise<unknown>
-}
-
-function isMarkdownBinding(value: unknown): value is MarkdownBinding {
-  return isRecord(value) && typeof value.toMarkdown === 'function'
 }
 
 function conversionResult(value: unknown, name: string) {
@@ -289,17 +245,15 @@ async function convertDocument(
   body: Uint8Array,
   ctx: Invocation,
 ) {
-  const ai = binding(ctx.env, args.binding)
-  if (!isMarkdownBinding(ai)) throw new TypeError('Invalid Markdown binding')
-  if (op === 'ai.markdownFormats') return encodePlainJson(await ai.toMarkdown().supported())
-  const options = markdownOptions(args.options)
+  const convert = bindingMethod(binding(ctx.env, args.binding), 'toMarkdown')
+  if (op === 'ai.markdownFormats')
+    return encodePlainJson(await bindingMethod(convert(), 'supported')())
+  const options = aiOptions(args.options, op)
   const input =
     op === 'ai.toMarkdownBatch'
       ? markdownBatch(args.documents, body)
       : markdownFile(args.name, args.mime_type, body)
-  const result = plainJson(
-    options ? await ai.toMarkdown(input, options) : await ai.toMarkdown(input),
-  )
+  const result = plainJson(options ? await convert(input, options) : await convert(input))
   if (!Array.isArray(input)) return json(conversionResult(result, input.name))
   if (!Array.isArray(result) || input.length !== result.length)
     throw new TypeError('Invalid conversion result count')
@@ -344,8 +298,7 @@ export async function runAiCall(
   if (op !== 'ai.run' && op !== 'ai.stream' && op !== 'ai.binary' && op !== 'ai.raw') {
     throw new TypeError(`Unknown AI operation: ${op}`)
   }
-  const ai = binding(ctx.env, args.binding)
-  if (!isAi(ai)) throw new TypeError('Invalid AI binding')
+  const run = bindingMethod(binding(ctx.env, args.binding), 'run')
   const { model } = args
   if (typeof model !== 'string') throw new TypeError('Invalid AI model')
   const input = decodePlainJson(body)
@@ -358,8 +311,8 @@ export async function runAiCall(
     throw new TypeError('Invalid AI stream flag')
   }
   if (op === 'ai.stream') input.stream = true
-  const options = aiOptions(args.options, op === 'ai.raw')
-  const result = options ? await ai.run(model, input, options) : await ai.run(model, input)
+  const options = aiOptions(args.options, op)
+  const result = options ? await run(model, input, options) : await run(model, input)
   if (isBodyStream(result))
     return registerAiStream(result, op === 'ai.stream' || op === 'ai.binary', ctx)
   if (result instanceof ArrayBuffer || ArrayBuffer.isView(result)) {

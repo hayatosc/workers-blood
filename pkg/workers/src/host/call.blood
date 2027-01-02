@@ -135,6 +135,14 @@ pub fn receive_result(rc: i32, move buf: Vec<u8>) -> Vec<u8> needs { Host } fail
     out
 }
 
+@budget(max_heap_allocs: 0)
+fn host_json_size<T: std.Json>(input: T) -> u64 {
+    let scratch: [u8; 1] = [0u8]
+    let size = 0u64
+    std.Json.to_json(input, mut scratch, mut size)
+    size
+}
+
 fn encode_host_json<T: std.Json>(value: T) -> Vec<u8> {
     std.bytes.Bytes.into_vec(std.text.into_bytes(std.json.encode(value)))
 }

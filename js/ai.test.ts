@@ -368,18 +368,7 @@ describe('Workers AI document conversion', () => {
       data: '',
     })
     const base = 'https://example.com/docs/page'
-    const value = await convert({
-      format: 'text',
-      html_base_url: base,
-      html_css_selector: 'main',
-      image_language: 'fr',
-      pdf_metadata: false,
-      gateway: { id: 'proxy', cache_ttl: 0 },
-    })
-    expect(value).toEqual(
-      json({ id: 'file', name, mime_type: media, format: 'text', tokens: 0, data: '' }),
-    )
-    expect(toMarkdown.mock.calls[0][1]).toEqual({
+    const options = {
       gateway: { id: 'proxy', cacheTtl: 0 },
       conversionOptions: {
         output: { format: 'text' },
@@ -387,8 +376,22 @@ describe('Workers AI document conversion', () => {
         image: { descriptionLanguage: 'fr' },
         pdf: { metadata: false },
       },
-    })
+    }
+    const value = await convert(options)
+    expect(value).toEqual(
+      json({ id: 'file', name, mime_type: media, format: 'text', tokens: 0, data: '' }),
+    )
+    expect(toMarkdown.mock.calls[0][1]).toEqual(options)
   })
+
+  it.each([false, [], 'text'])(
+    'rejects malformed conversion options %#',
+    async (conversionOptions) => {
+      const { convert, toMarkdown } = fixture()
+      await expect(convert({ conversionOptions })).rejects.toThrow(TypeError)
+      expect(toMarkdown).not.toHaveBeenCalled()
+    },
+  )
 
   it.each([
     { ...result, name: 'other' },
@@ -417,27 +420,14 @@ describe('Workers AI binding', () => {
     expect(run).toHaveBeenCalledWith('test/model', input)
     const gateway = {
       id: 'test',
-      skip_cache: false,
-      cache_ttl: 0,
-      collect_log: false,
-      cache_key: 'key',
+      skipCache: false,
+      cacheTtl: 0,
+      collectLog: false,
+      cacheKey: 'key',
       metadata: { tag: 'sample' },
     }
     expect(await call('ai.run', { options: { gateway } })).toEqual(json([0.5, -0.5]))
-    expect(run).toHaveBeenLastCalledWith(
-      'test/model',
-      { prompt: 'hi' },
-      {
-        gateway: {
-          id: 'test',
-          skipCache: false,
-          cacheTtl: 0,
-          collectLog: false,
-          cacheKey: 'key',
-          metadata: { tag: 'sample' },
-        },
-      },
-    )
+    expect(run).toHaveBeenLastCalledWith('test/model', { prompt: 'hi' }, { gateway })
   })
 
   it('adds stream:true to the input and registers a cancellable stream without consuming it', async () => {
@@ -493,7 +483,7 @@ describe('Workers AI binding', () => {
     })
     run.mockResolvedValueOnce(response)
     const input = { prompt: 'tea', stream: true }
-    const options = { gateway: { id: 'test', collect_log: false } }
+    const options = { gateway: { id: 'test', collectLog: false } }
     const bytes = await call('ai.raw', { options }, json(input))
     expect(run).toHaveBeenCalledWith('test/model', input, {
       gateway: { id: 'test', collectLog: false },
@@ -547,6 +537,9 @@ describe('Workers AI binding', () => {
     await expect(call('ai.run', {}, Uint8Array.of(123))).rejects.toThrow(SyntaxError)
     const withGateway = (gateway: unknown) => call('ai.stream', { options: { gateway } })
     await expect(withGateway({})).rejects.toThrow('gateway')
+    await expect(call('ai.run', { options: { conversionOptions: {} } })).rejects.toThrow(
+      'conversion options',
+    )
     expect(run).not.toHaveBeenCalled()
   })
 

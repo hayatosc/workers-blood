@@ -357,6 +357,19 @@ fn draw_documents(mut t: std.Tape) -> Vec<DocumentSample> {
     }
 }
 
+@derive(std.Json)
+struct AiDocumentInfo {
+    name: str
+    mime_type: str
+    size: u64
+}
+
+@derive(std.Json)
+struct AiDocumentBatch {
+    binding: str
+    documents: Vec<AiDocumentInfo>
+}
+
 fn unpack_documents(samples: Vec<DocumentSample>, reset_offset: bool) -> Option<Vec<DocumentSample>> {
     let docs: Vec<AiDocument> = []
     for s in samples {
@@ -364,8 +377,8 @@ fn unpack_documents(samples: Vec<DocumentSample>, reset_offset: bool) -> Option<
     }
     let options = AiConversionOptions { format: .Some(.Text), pdf_metadata: .Some(false) }
     let (batch, bytes) = pack_documents(Ai { binding: "AI" }, docs.view_of(), options)
-    let .Ok(wire) = (try std.json.decode<AiDocumentBatch>(std.json.encode(batch))) else { return .None }
-    if wire.binding != "AI" || wire.options != options { return .None }
+    let .Ok(wire) = (try std.json.decode<AiDocumentBatch>(batch)) else { return .None }
+    if wire.binding != "AI" || !batch.contains(r#""options":{"conversionOptions":{"output":{"format":"text"},"pdf":{"metadata":false}}}"#) { return .None }
     let files: Vec<DocumentSample> = []
     let offset = 0u64
     for info in wire.documents {
@@ -423,15 +436,62 @@ test "AI conversion results separate document errors from Markdown and plain tex
     assert (try std.json.decode<AiConversion>(r#"{"format":"error","id":"1","name":"doc","mime_type":"","error":"unsupported","tokens":1}"#)).is_err()
 }
 
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields: true)
+struct AiGatewayWire {
+    id: str
+    collect_log: bool
+    cache_key: str
+    metadata: Map<str, str>
+}
+
+@derive(std.Json)
+struct AiRunWire {
+    gateway: AiGatewayWire
+}
+
+@derive(std.Json)
+struct AiArgs {
+    binding: str
+    model: str
+    options: AiRunWire
+}
+
+test "AI conversions omit unused groups and use the same gateway policy as model runs" {
+    let ai = Ai { binding: "AI" }
+    let doc = AiDocument { name: "a.html", data: [] }
+    let none = document_args(ai, doc, AiConversionOptions {})
+    assert !none.contains("options")
+    let gateway = AiGatewayOptions { id: "g", cache_ttl: .Some(0u32), collect_log: .Some(false) }
+    let only_gateway = AiConversionOptions { gateway: .Some(gateway.clone()) }
+    let forwarded = document_args(ai, doc, only_gateway)
+    assert forwarded.contains(r#""options":{"gateway":{"id":"g","cacheTtl":0,"collectLog":false}}"#)
+    let options = AiConversionOptions {
+        gateway: .Some(gateway), format: .Some(.Text), pdf_metadata: .Some(false),
+        html_base_url: .Some("https://site.example/page"), html_css_selector: .Some("main"),
+        image_language: .Some(.Fr),
+    }
+    validate_conversion_options(options)?
+    let full = document_args(ai, doc, options)
+    assert full.contains(r#""output":{"format":"text"}"#)
+    assert full.contains(r#""pdf":{"metadata":false}"#)
+    assert full.contains(r#""html":{"hostname":"https://site.example/page","cssSelector":"main"}"#)
+    assert full.contains(r#""image":{"descriptionLanguage":"fr"}"#)
+    assert std.json.encode(options).contains(r#""pdf_metadata":false"#)
+    let blank = AiGatewayOptions { id: "  " }
+    assert (try validate_conversion_options(AiConversionOptions { gateway: .Some(blank.clone()) })) is .Err(.Failed)
+    assert (try ai_args(ai, "test/model", AiRunOptions { gateway: .Some(blank) })) is .Err(.Failed)
+}
+
 test "Ai.run omits unset gateway options and preserves explicit false and zero" {
     let ai = Ai { binding: "AI" }
     let defaults = ai_args(ai, "test/model", AiRunOptions {})?
-    assert defaults.contains(r#""options":{}"#)
+    assert !defaults.contains("options")
     let gateway = AiGatewayOptions { id: "default", skip_cache: .Some(false), cache_ttl: .Some(0u32) }
     let args = ai_args(ai, "test/model", AiRunOptions { gateway: .Some(gateway) })?
-    assert args.contains(r#""skip_cache":false"#)
-    assert args.contains(r#""cache_ttl":0"#)
-    assert !args.contains("collect_log") && !args.contains("metadata")
+    assert args.contains(r#""skipCache":false"#)
+    assert args.contains(r#""cacheTtl":0"#)
+    assert !args.contains("collectLog") && !args.contains("metadata")
 }
 
 test "Ai.run keeps binding, model, and gateway metadata distinct across JSON escaping" (seed: u64) {
@@ -441,9 +501,12 @@ test "Ai.run keeps binding, model, and gateway metadata distinct across JSON esc
         let metadata = Map.new<str, str>()
         metadata.insert("label", t.utf8(64))
         let gateway = AiGatewayOptions { id: "g-${t.utf8(32)}", metadata: .Some(metadata), collect_log: .Some(t.bool()), cache_key: .Some(t.utf8(64)) }
-        let options = AiRunOptions { gateway: .Some(gateway) }
+        let options = AiRunOptions { gateway: .Some(gateway.clone()) }
         let .Ok(encoded) = (try ai_args(ai, model, options)) else { return false }
         let args = std.json.decode<AiArgs>(encoded) catch { std.json.Bad { .. } => return false }
-        args.binding == ai.binding && args.model == model && args.options == options
+        let wire = args.options.gateway
+        args.binding == ai.binding && args.model == model && wire.id == gateway.id &&
+            gateway.collect_log == .Some(wire.collect_log) && gateway.cache_key == .Some(wire.cache_key) &&
+            gateway.metadata == .Some(wire.metadata)
     }
 }

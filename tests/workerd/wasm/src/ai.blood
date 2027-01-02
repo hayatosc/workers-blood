@@ -155,7 +155,12 @@ fn convert_file(req: workers.Request) -> workers.Response needs { workers.host.H
                 workers.host.AiDocument { name: "cover.html", mime_type: "text/html", data: std.bytes.of_str("<h1>茶</h1>") },
             ]
         }
-        let results = ai.to_markdown_batch(documents.view_of())?
+        let options = workers.host.AiConversionOptions {
+            html_base_url: .Some("https://docs.example/guide/"), html_css_selector: .Some("main"),
+            image_language: .Some(.Fr),
+            gateway: .Some(workers.host.AiGatewayOptions { id: "test", cache_ttl: .Some(0u32), collect_log: .Some(false) }),
+        }
+        let results = ai.to_markdown_batch(documents.view_of(), options)?
         return workers.Response.json(workers.status_ok(), results)
     }
     let options = workers.host.AiConversionOptions { format: .Some(.Text), pdf_metadata: .Some(false) }
