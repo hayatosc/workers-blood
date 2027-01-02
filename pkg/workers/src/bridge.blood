@@ -812,20 +812,17 @@ failed.add(error.index);let expected=instances?.[error.index].id;if(expected!==v
 id)throw TypeError("Unexpected workflow batch error ID")}let successful=instances?.filter((_,index)=>!failed.has(index)),
 created=result.created.map((item,index)=>checkedInstance(item,successful?.[index].id));if(new Set(created.map((item)=>item.
 id)).size!==created.length)throw TypeError("Duplicate created workflow ID");return json({created:created.map((item)=>saveInstance(ctx,
-item)),errors})}let instance=ctx.value(args.handle);if(!isRecord(instance)||!hasMethod(instance,"status"))throw TypeError("\
-Invalid workflow instance");switch(op){case"workflow.status":{let result=await instance.status();if(!isRecord(result)||typeof result.
-status!=="string")throw TypeError("Invalid workflow status");let{status,output,error,rollback}=result;return encodeRpcJson({status,
-...output!==void 0&&{output},...error!==void 0&&{error},...rollback!==void 0&&{rollback}})}case"workflow.sendEvent":{if(!hasMethod(instance,
-"sendEvent"))throw TypeError("Invalid workflow instance");let payload=decodeRpcJson(body);await instance.sendEvent({type:workflowName(args.
-event_type),payload});break}case"workflow.restartFrom":{if(!hasMethod(instance,"restart"))throw TypeError("Invalid workf\
-low instance");let name=stepName(args.name),{count,step_type:type}=args;if(typeof count!=="number"||!Number.isInteger(count)||
-type!=="do"&&type!=="sleep"&&type!=="waitForEvent")throw TypeError("Invalid Workflow restart target");await instance.restart({from:{name,
-count,type}});break}case"workflow.terminateWithRollback":{if(!hasMethod(instance,"terminate"))throw TypeError("Invalid w\
-orkflow instance");await instance.terminate({rollback:!0});break}case"workflow.delete":if(instance.id!==workflowName(args.
-id))throw TypeError("Unexpected workflow instance ID");await bindingMethod(instance,"delete")();break;case"workflow.paus\
-e":case"workflow.resume":case"workflow.terminate":case"workflow.restart":{let method=op.slice(9);if(!hasMethod(instance,
-method))throw TypeError("Invalid workflow instance");await instance[method]();break}default:throw Error("Unknown workflo\
-w operation")}return new Uint8Array}
+item)),errors})}let instance=ctx.value(args.handle);if(!isRecord(instance))throw TypeError("Invalid workflow instance");
+let getStatus=bindingMethod(instance,"status");switch(op){case"workflow.status":{let result=await getStatus();if(!isRecord(result)||
+typeof result.status!=="string")throw TypeError("Invalid workflow status");let{status,output,error,rollback}=result;return encodeRpcJson({status,
+...output!==void 0&&{output},...error!==void 0&&{error},...rollback!==void 0&&{rollback}})}case"workflow.sendEvent":{let payload=decodeRpcJson(body);
+await bindingMethod(instance,"sendEvent")({type:workflowName(args.event_type),payload});break}case"workflow.restartFrom":{
+let name=stepName(args.name),{count,step_type:type}=args;if(typeof count!=="number"||!Number.isInteger(count)||type!=="d\
+o"&&type!=="sleep"&&type!=="waitForEvent")throw TypeError("Invalid Workflow restart target");await bindingMethod(instance,
+"restart")({from:{name,count,type}});break}case"workflow.terminateWithRollback":await bindingMethod(instance,"terminate")({rollback:!0});
+break;case"workflow.delete":if(instance.id!==workflowName(args.id))throw TypeError("Unexpected workflow instance ID");await bindingMethod(instance,
+"delete")();break;case"workflow.pause":case"workflow.resume":case"workflow.terminate":case"workflow.restart":await bindingMethod(instance,
+op.slice(9))();break;default:throw Error("Unknown workflow operation")}return new Uint8Array}
 function queryOptions(args){let{binding:_,...options}=args;return options}async function runVectorizeCall(op,args,body,ctx){
 let index=binding(ctx.env,args.binding);if(op==="vectorize.describe")return encodeHostJson(await bindingMethod(index,"de\
 scribe")());let payload=JSON.parse(decodeWireText(body));switch(op){case"vectorize.insert":return encodeHostJson(await bindingMethod(index,
