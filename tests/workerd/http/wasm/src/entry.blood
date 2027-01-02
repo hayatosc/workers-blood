@@ -710,6 +710,17 @@ fn shared_asset(req: workers.Request) -> workers.host.StreamingResponse needs { 
 }
 
 fn stream(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host, workers.Env } fails { workers.host.CallError } {
+    if req.path == "/rpc-stream" {
+        let body = if req.query_param("object").is_some() {
+            let stub = workers.host.DurableObjectStub.get_by_name("ECHO", "example")?
+            workers.host.DurableObjectStub.rpc_stream<u32>(stub, "download", [196608u32])?
+        } else {
+            let service = workers.host.RpcService.with_props("Greeter", GreeterProps { prefix: "Welcome" })?
+            workers.host.RpcService.rpc_stream<str>(service, "download", ["緑茶"])?
+        }
+        let head = workers.Response.bytes(workers.status_ok(), "application/octet-stream", [])
+        return .{ head, body: .Some(body) }
+    }
     if req.path == "/framed-payload" {
         let .Some(body) = workers.host.request_body()? else { return buffered(workers.Response.bad_request("missing stream")) }
         let prefix: [u8; 4] = [0u8; 4]
@@ -1090,7 +1101,7 @@ fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs {
         workers.host.upgrade_websocket<u64>(move token, 0u64, protocol)
         return
     }
-    if req.path == "/stream" || req.path == "/upload" || req.path == "/dispatch" || req.path == "/tee" || req.path == "/framed-payload" {
+    if req.path == "/stream" || req.path == "/upload" || req.path == "/dispatch" || req.path == "/tee" || req.path == "/framed-payload" || req.path == "/rpc-stream" {
         let response = stream(req) catch { e => {
             workers.host.finish_fetch(move token, workers.Response.internal_error("upstream error: $e"))
             return

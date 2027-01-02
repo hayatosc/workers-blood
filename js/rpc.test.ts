@@ -23,6 +23,40 @@ describe('service bindings', () => {
     ).rejects.toThrow('Invalid Durable Object stub')
     expect(() => new Invocation({}).value(1)).toThrow('Unknown value')
   })
+  it('passes the RPC stream through before any bytes are available', async () => {
+    const cancel = vi.fn<(reason: unknown) => void>()
+    const source = new ReadableStream<Uint8Array>({ cancel }, { highWaterMark: 0 })
+    const download = vi.fn<() => ReadableStream<Uint8Array>>().mockReturnValue(source)
+    const stub = new RpcStub({ fetch: globalThis.fetch, download }, 'Service')
+    const ctx = new Invocation({})
+    expect(await stub.rpc('download', json(['part']), ctx.streams)).toEqual(json({ id: 1 }))
+    expect(download).toHaveBeenCalledExactlyOnceWith('part')
+    const body = ctx.streams.take(1)
+    expect(body).toBe(source)
+    await body.cancel('done')
+    expect(cancel).toHaveBeenCalledExactlyOnceWith('done')
+  })
+
+  it('cancels a stream received by a JSON call and rejects forged stream handles', async () => {
+    const cancel = vi.fn<() => void>()
+    const dispose = vi.fn<() => void>()
+    const source = new ReadableStream<Uint8Array>({ cancel })
+    const read = vi
+      .fn<() => unknown>()
+      .mockReturnValueOnce(source)
+      .mockReturnValueOnce({
+        id: 1,
+        [Symbol.dispose]: dispose,
+      })
+    const stub = new RpcStub({ fetch: globalThis.fetch, read }, 'Service')
+    const ctx = new Invocation({})
+    await expect(stub.rpc('read', json([]))).rejects.toThrow(TypeError)
+    expect(cancel).toHaveBeenCalledOnce()
+    await expect(stub.rpc('read', json([]), ctx.streams)).rejects.toThrow(TypeError)
+    expect(dispose).toHaveBeenCalledOnce()
+    expect(() => ctx.streams.take(1)).toThrow('Unknown stream')
+  })
+
   it('only applies props to an explicitly selected loopback factory', () => {
     const factory = vi.fn<() => unknown>(() => ({ fetch: globalThis.fetch }))
     const ctx = new Invocation({})

@@ -16,6 +16,10 @@ import {
 import mod from './app.wasm'
 
 export class Echo extends DurableObject {
+  download(size: number) {
+    return new Blob([Uint8Array.from({ length: size }, (_, i) => i)]).stream()
+  }
+
   fetch(req: Request): Response {
     return new Response(new URL(req.url).pathname, {
       headers: { 'x-object-id': this.ctx.id.toString() },
@@ -26,6 +30,10 @@ export class Echo extends DurableObject {
 const rpc = createRpcHandler(mod)
 
 export class Greeter extends WorkerEntrypoint<WorkerEnv> {
+  async download(name: string) {
+    return new Blob([await this.greet(name)]).stream()
+  }
+
   async greet(name: string): Promise<string> {
     const message = await rpc({ name }, this.env, this.ctx)
     if (typeof message !== 'string') throw new TypeError('Expected a greeting')

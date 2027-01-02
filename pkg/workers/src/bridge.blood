@@ -848,7 +848,7 @@ class RpcStub {
       throw new TypeError("Service does not support TCP connections");
     return this.#stub.connect(...args);
   }
-  async rpc(method, body) {
+  async rpc(method, body, streams) {
     const proto = Object.getPrototypeOf(this.#stub);
     if (typeof method !== "string" || !/^[a-zA-Z_$][\w$]*$/.test(method) || method in Function.prototype || reserved.has(method) || isRecord(proto) && method in proto)
       throw new TypeError(`Invalid ${this.kind} method`);
@@ -860,6 +860,14 @@ class RpcStub {
       throw new TypeError(`Missing ${this.kind} method`);
     const result = await Reflect.apply(fn, this.#stub, args);
     try {
+      if (isBodyStream(result)) {
+        if (streams)
+          return json(streams.add(result));
+        cancelUnused(result);
+        throw new TypeError("Unexpected RPC stream");
+      }
+      if (streams)
+        throw new TypeError("Expected RPC stream");
       return encodeRpcJson(result ?? null);
     } finally {
       if (isDisposable(result))
@@ -1266,11 +1274,11 @@ async function runDurableCall(op, args, body, ctx) {
       throw new Error("No active Durable Object");
     return json(idText(ctx.durable.id));
   }
-  if (op === "durable.rpc") {
+  if (op === "durable.rpc" || op === "durable.rpcStream") {
     const stub = ctx.value(args.id);
     if (!(stub instanceof DurableStub))
       throw new TypeError("Invalid Durable Object stub");
-    return stub.rpc(args.method, body);
+    return stub.rpc(args.method, body, op === "durable.rpcStream" ? ctx.streams : undefined);
   }
   if (op === "durable.stub") {
     const ref = ctx.value(args.id);
@@ -6389,13 +6397,14 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
       case "service.loopback":
         return openService(invocation, args.name, { exports: ctx?.exports, props: body });
       case "service.connect":
+      case "service.rpcStream":
       case "service.rpc": {
         const service = invocation.value(args.id);
         if (!(service instanceof RpcStub) || service.kind !== "Service")
           throw new TypeError("Invalid service stub");
         if (op === "service.connect")
           return (invocation.sockets ??= new Sockets).connectService(service, args);
-        return service.rpc(args.method, body);
+        return service.rpc(args.method, body, op === "service.rpcStream" ? invocation.streams : undefined);
       }
       case "context.pass":
         if (!ctx?.passThroughOnException || !invocation.request)

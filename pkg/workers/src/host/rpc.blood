@@ -42,6 +42,17 @@ pub fn RpcService.rpc<A: std.Json, R: std.Json>(service: RpcService, method: str
     rpc_call<A, R>("service.rpc", service.handle.id, method, args)?
 }
 
+@budget(max_heap_allocs: 0)
+fn checked_rpc_stream(stream: BodyStream) -> BodyStream fails { CallError }
+    ensures { result => result.id == stream.id && result.id != 0u32 } {
+    if stream.id == 0u32 { fail .BadWire }
+    stream
+}
+
+pub fn RpcService.rpc_stream<A: std.Json>(service: RpcService, method: str, args: Vec<A>) -> BodyStream needs { Host } fails { CallError } {
+    checked_rpc_stream(rpc_call<A, BodyStream>("service.rpcStream", service.handle.id, method, args)?)?
+}
+
 pub fn context_props<T: std.Json>() -> Option<T> needs { Host } fails { CallError } {
     call_json<Option<T>>("context.props", "{}", [])?
 }

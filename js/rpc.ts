@@ -1,13 +1,16 @@
 import type { Socket, connect as cloudflareConnect } from 'cloudflare:sockets'
 import {
   binding,
+  cancelUnused,
   decodePlainJson,
   encodePlainJson,
+  isBodyStream,
   isDisposable,
   isRecord,
   json,
   type Invocation,
   type JsonValue,
+  type Streams,
 } from './invocation.ts'
 
 export type { JsonValue } from './invocation.ts'
@@ -67,7 +70,7 @@ export class RpcStub {
     return this.#stub.connect(...args)
   }
 
-  async rpc(method: unknown, body: Uint8Array): Promise<Uint8Array> {
+  async rpc(method: unknown, body: Uint8Array, streams?: Streams): Promise<Uint8Array> {
     const proto: unknown = Object.getPrototypeOf(this.#stub)
     if (
       typeof method !== 'string' ||
@@ -83,6 +86,12 @@ export class RpcStub {
     if (typeof fn !== 'function') throw new TypeError(`Missing ${this.kind} method`)
     const result: unknown = await Reflect.apply(fn, this.#stub, args)
     try {
+      if (isBodyStream(result)) {
+        if (streams) return json(streams.add(result))
+        void cancelUnused(result)
+        throw new TypeError('Unexpected RPC stream')
+      }
+      if (streams) throw new TypeError('Expected RPC stream')
       return encodeRpcJson(result ?? null)
     } finally {
       if (isDisposable(result)) result[Symbol.dispose]()

@@ -2323,6 +2323,16 @@ describe('Worker host calls on workerd', () => {
     expect(fetch).toHaveBeenCalledOnce()
   })
 
+  it('forwards RPC streams from a loopback service and a Durable Object', async () => {
+    const [greeting, binary] = await Promise.all([call('/rpc-stream'), call('/rpc-stream?object')])
+    expect(greeting.status).toBe(200)
+    expect(await greeting.text()).toBe('Welcome, 緑茶!')
+    expect(binary.status).toBe(200)
+    const bytes = await binary.bytes()
+    expect(bytes.byteLength).toBe(192 * 1024)
+    expect(bytes.every((byte, i) => byte === (i & 255))).toBe(true)
+  })
+
   it('propagates Blood handler failures over RPC without affecting the next invocation', async () => {
     const error: unknown = await exports
       .Greeter({ props: {} })
