@@ -173,12 +173,49 @@ describe('KV namespace calls', () => {
     const view = Uint8Array.of(1, ...bytes, 2).subarray(1, -1)
     const put = call('kv.put', { key: 'a', options: { expirationTtl: 120 } }, view)
     view.fill(0)
-    await put
+    expect(await put).toEqual(json(bytes.length))
     expect(kv.put).toHaveBeenCalledWith('a', bytes, { expirationTtl: 120 })
     await call('kv.put', { key: 'b', options: {} }, bytes)
     expect(kv.put).toHaveBeenCalledWith('b', bytes, {})
     await call('kv.delete', { key: 'a' })
     expect(kv.delete).toHaveBeenCalledWith('a')
+  })
+
+  it('collects the unread suffix before handing bytes to KV', async () => {
+    const { ctx, call, kv } = namespace()
+    const { id } = ctx.streams.add(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(Uint8Array.of(0, 1, 2))
+          controller.enqueue(new Uint8Array())
+          controller.enqueue(Uint8Array.of(3, 4))
+          controller.close()
+        },
+      }),
+    )
+    expect(await ctx.streams.run('stream.readInto', id, 2)).toEqual(Uint8Array.of(0, 1))
+    expect(await call('kv.put', { key: 'rest', stream: id })).toEqual(json(3))
+    expect(kv.put).toHaveBeenCalledExactlyOnceWith('rest', Uint8Array.of(2, 3, 4), {})
+    expect(await ctx.streams.run('stream.read', id)).toHaveLength(0)
+    expect(await call('kv.put', { key: 'empty', stream: id })).toEqual(json(0))
+    expect(kv.put).toHaveBeenLastCalledWith('empty', new Uint8Array(), {})
+  })
+
+  it('reports the full overflowing chunk and discards the rest', async () => {
+    const { ctx } = namespace()
+    const cancel = vi.fn<() => void>()
+    const { id } = ctx.streams.add(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(Uint8Array.of(1, 2))
+          controller.enqueue(Uint8Array.of(3, 4, 5, 6, 7))
+        },
+        cancel,
+      }),
+    )
+    expect(await ctx.streams.collect(id, 3)).toBe(7)
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(() => ctx.streams.take(id)).toThrow('Unknown stream')
   })
 
   it('rejects absolute deadlines under 60 seconds before writing', async () => {
@@ -187,15 +224,13 @@ describe('KV namespace calls', () => {
     const clock = vi.spyOn(Date, 'now').mockReturnValue(now * 1000)
     try {
       expect(await call('kv.put', { key: 'a', options: { expiration: now - 1 } })).toEqual(
-        json(false),
+        json(null),
       )
       expect(await call('kv.put', { key: 'a', options: { expiration: now + 59 } })).toEqual(
-        json(false),
+        json(null),
       )
       expect(kv.put).not.toHaveBeenCalled()
-      expect(await call('kv.put', { key: 'a', options: { expiration: now + 60 } })).toEqual(
-        json(true),
-      )
+      expect(await call('kv.put', { key: 'a', options: { expiration: now + 60 } })).toEqual(json(0))
       expect(kv.put).toHaveBeenCalledTimes(1)
     } finally {
       clock.mockRestore()

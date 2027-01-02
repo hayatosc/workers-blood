@@ -34,12 +34,38 @@ fn kv_call<T: std.Json>(binding: str, op: str, args: str) -> T needs { Host } fa
     call_json_bytes<T>(op, args, []) catch { e => fail kv_host_error(binding, e) }
 }
 
-fn kv_ack(binding: str, op: str, args: str, body: [u8] = [], expiration: u64 = 0u64) needs { Host } fails { workers.KvError } {
-    let ok = call_bool(op, args, body) catch { e => fail kv_host_error(binding, e) }
-    if !ok {
+fn kv_ack(binding: str, op: str, args: str) needs { Host } fails { workers.KvError } {
+    call_ack(op, args) catch { e => fail kv_host_error(binding, e) }
+}
+
+struct KvWrite {
+    args: str
+    stream: Option<BodyStream>
+    expiration: u64
+}
+
+@budget(max_heap_allocs: 0)
+fn kv_write_size(reply: Option<u64>, expected: Option<u64>, expiration: u64) -> u64 fails { workers.KvError }
+    ensures { n => n <= workers.KV_VALUE_MAX_BYTES }
+    ensures { n => match reply { .Some(count) => n == count, .None => false } }
+    ensures { n => match expected { .Some(size) => n == size, .None => true } } {
+    let .Some(n) = reply else {
         if expiration != 0u64 { fail .InvalidTtl { ttl: expiration } }
         fail .HostFailure { code: -4 }
     }
+    if expected is .Some(size) && size != n { fail .HostFailure { code: -4 } }
+    workers.validate_kv_value_len(n)?
+    n
+}
+
+fn KvWrite.send(write: KvWrite, binding: str, value: [u8] = []) needs { Host } fails { workers.KvError } {
+    workers.validate_kv_value_len(value.len)?
+    let reply = call_optional_uint("kv.put", write.args, value) catch { e => {
+        if write.stream is .Some(reader) { reader.discard() ?? () }
+        fail kv_host_error(binding, e)
+    } }
+    let expected: Option<u64> = if write.stream.is_some() { .None } else { .Some(value.len) }
+    let _ = kv_write_size(reply, expected, write.expiration)?
 }
 
 fn kv_read_args(mut writer: std.json.Writer, ttl: workers.KvCacheTtl) {
@@ -111,36 +137,36 @@ fn kv_get_bytes(binding: str, key: workers.KvKey, opts: workers.KvGetOptions) ->
     }
 }
 
-fn kv_put_args(binding: str, key: workers.KvKey, opts: workers.KvPutOptions, extra: u64, metadata: |mut std.json.Writer| -> () from { metadata }) -> str fails { workers.KvError } {
+fn kv_put_args(binding: str, key: workers.KvKey, opts: workers.KvPutOptions, stream: Option<BodyStream>, extra: u64, metadata: |mut std.json.Writer| -> () from { metadata }) -> KvWrite fails { workers.KvError } {
     let expiration = opts.checked_expiration()?
-    let writer = kv_key_writer(binding, key, 52u64 + extra)
+    let size = if stream.is_some() { 74u64 } else { 52u64 }
+    let writer = kv_key_writer(binding, key, size + extra)
+    if stream is .Some(reader) { writer.field_u64("stream", reader.id.to_u64()) }
     writer.field_object("options") { mut fields =>
         if expiration != 0u64 { fields.field_u64("expiration", expiration) }
         if opts.expiration_ttl is .Some(ttl) { fields.field_u64("expirationTtl", ttl) }
         metadata(mut fields)
     }
     writer.end_object()
-    writer.finish()
+    KvWrite { args: writer.finish(), stream, expiration }
 }
 
 @budget(max_heap_allocs: 1)
-fn kv_plain_args(binding: str, key: workers.KvKey, opts: workers.KvPutOptions) -> str fails { workers.KvError } {
-    kv_put_args(binding, key, opts, 0u64) { mut _fields => () }?
+fn kv_plain_args(binding: str, key: workers.KvKey, opts: workers.KvPutOptions, stream: Option<BodyStream> = .None) -> KvWrite fails { workers.KvError } {
+    kv_put_args(binding, key, opts, stream, 0u64) { mut _fields => () }?
 }
 
 fn kv_put_bytes(binding: str, key: workers.KvKey, value: Vec<u8>, opts: workers.KvPutOptions) needs { Host } fails { workers.KvError } {
-    workers.validate_kv_value_len(value.len())?
-    let args = kv_plain_args(binding, key, opts)?
-    kv_ack(binding, "kv.put", args, value.view_of(), opts.expiration)?
+    let write = kv_plain_args(binding, key, opts)?
+    write.send(binding, value.view_of())?
 }
 
 pub fn kv_put_reader(binding: str, key: workers.KvKey, stream: BodyStream, opts: workers.KvPutOptions) needs { Host } fails { workers.KvError } {
-    let args = kv_plain_args(binding, key, opts) catch { err => {
+    let write = kv_plain_args(binding, key, opts, .Some(stream)) catch { err => {
         stream.discard() ?? ()
         fail err
     } }
-    let value = kv_read_all(stream)?
-    kv_ack(binding, "kv.put", args, value.view_of(), opts.expiration)?
+    write.send(binding)?
 }
 
 @budget(max_heap_allocs: 1)

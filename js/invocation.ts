@@ -5,7 +5,6 @@ import {
   fixedLengthStream,
   readerChunks,
   type startResponse,
-  WireWriter,
 } from './abi.ts'
 import type { WebSocketConnection } from './websocket.ts'
 import type { Sockets } from './sockets.ts'
@@ -195,6 +194,12 @@ function takeChunk(source: Source, bytes: Uint8Array, capacity: number) {
   return source.pending ? bytes.subarray(0, capacity) : bytes
 }
 
+function appendChunk(part: Uint8Array<ArrayBuffer>, chunk: Uint8Array) {
+  const offset = part.byteLength
+  part.buffer.resize(offset + chunk.byteLength)
+  part.set(chunk, offset)
+}
+
 export function readerStream(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   teeBranch = false,
@@ -323,14 +328,13 @@ export class Streams {
     let timer: ReturnType<typeof setTimeout> | undefined
     let expired: DOMException | undefined
     try {
-      if (source.pending && (!fill || source.pending.byteLength >= capacity))
-        return takeChunk(source, source.pending, capacity)
-      let part: WireWriter | undefined
-      let remaining = capacity
+      const part = fill
+        ? new Uint8Array(new ArrayBuffer(0, { maxByteLength: capacity }))
+        : undefined
       if (source.pending) {
-        part = new WireWriter(Math.min(capacity, 65536))
-        part.appendBytes(source.pending)
-        remaining -= source.pending.byteLength
+        if (!part || source.pending.byteLength >= capacity)
+          return takeChunk(source, source.pending, capacity)
+        appendChunk(part, source.pending)
         source.pending = undefined
       }
       if (timeout) {
@@ -342,18 +346,16 @@ export class Streams {
       for await (const chunk of readerChunks(reader)) {
         if (expired) throw expired
         if (!chunk.byteLength) continue
-        const bytes = takeChunk(source, chunk, remaining)
-        if (!fill || (!part && bytes.byteLength === capacity)) return bytes
-        part ??= new WireWriter(Math.min(capacity, 65536))
-        part.appendBytes(bytes)
-        remaining -= bytes.byteLength
-        if (!remaining) return part.finish()
+        const bytes = takeChunk(source, chunk, capacity - (part?.byteLength ?? 0))
+        if (!part || bytes.byteLength === capacity) return bytes
+        appendChunk(part, bytes)
+        if (part.byteLength === capacity) return part
       }
       if (expired) throw expired
       reader.releaseLock()
       source.reader = undefined
       source.ended = true
-      return part?.finish() ?? new Uint8Array()
+      return part ?? new Uint8Array()
     } catch (error) {
       this.sources.delete(id)
       reader.releaseLock()
@@ -362,6 +364,17 @@ export class Streams {
       if (timer !== undefined) clearTimeout(timer)
       source.reading = false
     }
+  }
+
+  async collect(id: unknown, limit: number): Promise<Uint8Array | number> {
+    if (typeof id !== 'number') throw new TypeError('Invalid stream id')
+    const source = this.get(id)
+    const bytes = await this.read(id, source, limit + 1, undefined, true)
+    if (!this.sources.has(id)) throw new Error('Unknown stream')
+    if (bytes.byteLength <= limit) return bytes
+    const size = bytes.byteLength + (source.pending?.byteLength ?? 0)
+    await this.run('stream.discard', id)
+    return size
   }
 
   async run(op: string, id: unknown, option?: unknown, timeout?: unknown): Promise<Uint8Array> {

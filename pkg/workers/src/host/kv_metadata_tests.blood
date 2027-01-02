@@ -35,8 +35,8 @@ test "KV writes preserve metadata and send exactly the effective expiration opti
             else { "" }
         let expected = "{\"binding\":\"KV\",\"key\":\"file\",\"options\":{$lifetime\"metadata\":${std.json.encode(label)}}}"
         try {
-            let args = kv_metadata_args("KV", key, opts, label)?
-            !invalid && args == expected
+            let write = kv_metadata_args("KV", key, opts, label)?
+            !invalid && write.args == expected && write.expiration == (if ttl == 0u64 { expiration } else { 0u64 })
         } catch {
             workers.KvError.InvalidTtl { ttl: rejected } => invalid && rejected == expiration,
             _ => { assert false; return false },
@@ -312,9 +312,38 @@ struct KvTestReadArgs {
     cache_ttl: Option<u64> = .None
 }
 
+test "KV write receipts match byte counts and distinguish overflow from an expired deadline" (seed: u64) {
+    verify.property(seed: seed ^ 858u64, trials: 128) { mut t =>
+        let limit = workers.KV_VALUE_MAX_BYTES
+        let size = match t.pick(5) {
+            0 => 0u64,
+            1 => limit,
+            2 => limit + 1u64,
+            _ => t.uint_span(1u64, limit * 2u64),
+        }
+        let expected: Option<u64> = match t.pick(3) {
+            0 => .None,
+            1 => .Some(size),
+            _ => .Some(size + 1u64),
+        }
+        let expiration = if t.bool() { t.uint_span(60u64, 2_000_000_000u64) } else { 0u64 }
+        let accepted = t.pick(4) != 0u64
+        let count: Option<u64> = if accepted { .Some(size) } else { .None }
+        let deadline = !accepted && expiration != 0u64
+        let aligned = expected.is_none() || expected == .Some(size)
+        match try kv_write_size(count, expected, expiration) {
+            .Ok(n) => accepted && aligned && n == size && n <= limit,
+            .Err(.ValueTooLarge { size: reported }) => accepted && aligned && reported == size && size > limit,
+            .Err(.InvalidTtl { ttl }) => deadline && ttl == expiration,
+            .Err(.HostFailure { code }) => code == -4 && (if accepted { !aligned } else { !deadline }),
+            _ => false,
+        }
+    }
+}
+
 test "KV leaves platform defaults unset" {
     let key = workers.KvKey.parse("key")?
-    assert kv_plain_args("KV", key, .{})? == r#"{"binding":"KV","key":"key","options":{}}"#
+    assert kv_plain_args("KV", key, .{})?.args == r#"{"binding":"KV","key":"key","options":{}}"#
     assert kv_list_args("KV", .{}) == r#"{"binding":"KV","options":{}}"#
 }
 

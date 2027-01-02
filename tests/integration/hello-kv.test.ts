@@ -446,6 +446,36 @@ describe('hello-kv Worker on workerd (Vitest)', () => {
     expect(await list.text()).toMatch(/"expiration":[1-9]\d+/)
   })
 
+  it.each([
+    { failure: 'a source error', blocks: 1, status: 500 },
+    { failure: 'a value over 25 MiB', blocks: 25, status: 413 },
+  ])('never starts a KV write after $failure', async ({ blocks, status }) => {
+    const cancel = vi.fn<() => void>()
+    const block = new Uint8Array(1024 * 1024)
+    let reads = 0
+    const value = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          if (reads++ < blocks) controller.enqueue(block)
+          else if (blocks === 1) throw new Error('read failed')
+          else if (reads === blocks + 1) controller.enqueue(Uint8Array.of(1))
+          else throw new Error('read past the limit')
+        },
+        cancel,
+      },
+      { highWaterMark: 0 },
+    )
+    const put = vi.fn<() => void>(unavailable)
+    const KV = { get: () => Promise.resolve(value), put, delete: unavailable, list: unavailable }
+    const request = new Request('https://app/namespace/copy?from=source&label=test', {
+      method: 'PUT',
+    })
+    const response = await namespaceWorker.fetch(request, { KV })
+    expect(response.status).toBe(status)
+    expect(put).not.toHaveBeenCalled()
+    expect(cancel).toHaveBeenCalledTimes(status === 413 ? 1 : 0)
+  })
+
   it('cancels the unread source and keeps the metadata error even if cleanup fails', async () => {
     const cancel = vi.fn<() => void>(unavailable)
     const pull = vi.fn<() => void>(unavailable)

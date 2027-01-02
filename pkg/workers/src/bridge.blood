@@ -590,6 +590,11 @@ function takeChunk(source, bytes, capacity) {
   source.pending = bytes.byteLength > capacity ? bytes.subarray(capacity) : undefined;
   return source.pending ? bytes.subarray(0, capacity) : bytes;
 }
+function appendChunk(part, chunk) {
+  const offset = part.byteLength;
+  part.buffer.resize(offset + chunk.byteLength);
+  part.set(chunk, offset);
+}
 function readerStream(reader, teeBranch = false, prefix) {
   let cancelled = false;
   let pending = prefix;
@@ -716,14 +721,11 @@ class Streams {
     let timer;
     let expired;
     try {
-      if (source.pending && (!fill || source.pending.byteLength >= capacity))
-        return takeChunk(source, source.pending, capacity);
-      let part;
-      let remaining = capacity;
+      const part = fill ? new Uint8Array(new ArrayBuffer(0, { maxByteLength: capacity })) : undefined;
       if (source.pending) {
-        part = new WireWriter(Math.min(capacity, 65536));
-        part.appendBytes(source.pending);
-        remaining -= source.pending.byteLength;
+        if (!part || source.pending.byteLength >= capacity)
+          return takeChunk(source, source.pending, capacity);
+        appendChunk(part, source.pending);
         source.pending = undefined;
       }
       if (timeout) {
@@ -739,21 +741,19 @@ class Streams {
           throw expired;
         if (!chunk.byteLength)
           continue;
-        const bytes = takeChunk(source, chunk, remaining);
-        if (!fill || !part && bytes.byteLength === capacity)
+        const bytes = takeChunk(source, chunk, capacity - (part?.byteLength ?? 0));
+        if (!part || bytes.byteLength === capacity)
           return bytes;
-        part ??= new WireWriter(Math.min(capacity, 65536));
-        part.appendBytes(bytes);
-        remaining -= bytes.byteLength;
-        if (!remaining)
-          return part.finish();
+        appendChunk(part, bytes);
+        if (part.byteLength === capacity)
+          return part;
       }
       if (expired)
         throw expired;
       reader.releaseLock();
       source.reader = undefined;
       source.ended = true;
-      return part?.finish() ?? new Uint8Array;
+      return part ?? new Uint8Array;
     } catch (error) {
       this.sources.delete(id);
       reader.releaseLock();
@@ -763,6 +763,19 @@ class Streams {
         clearTimeout(timer);
       source.reading = false;
     }
+  }
+  async collect(id, limit) {
+    if (typeof id !== "number")
+      throw new TypeError("Invalid stream id");
+    const source = this.get(id);
+    const bytes = await this.read(id, source, limit + 1, undefined, true);
+    if (!this.sources.has(id))
+      throw new Error("Unknown stream");
+    if (bytes.byteLength <= limit)
+      return bytes;
+    const size = bytes.byteLength + (source.pending?.byteLength ?? 0);
+    await this.run("stream.discard", id);
+    return size;
   }
   async run(op, id, option, timeout) {
     if (typeof id !== "number")
@@ -3090,7 +3103,7 @@ async function runFetchCall(op, args, body, ctx) {
 }
 
 // js/kv.ts
-var KV_BULK_MAX_BYTES = 25 * 1024 * 1024;
+var KV_MAX_BYTES = 25 * 1024 * 1024;
 var encoder4 = new TextEncoder;
 function isKvNamespace(value) {
   return isRecord(value) && ["get", "put", "list", "delete"].every((method) => typeof value[method] === "function");
@@ -3170,7 +3183,7 @@ function bulkResult(keys, entries, includeMetadata) {
     const value = row ? row.value : textResult(entry);
     if (value !== null) {
       size += utf8ByteLength(value, scratch);
-      if (size > KV_BULK_MAX_BYTES) {
+      if (size > KV_MAX_BYTES) {
         const error = new WireWriter(4);
         error.writeU32(size);
         return error.finish();
@@ -3286,12 +3299,16 @@ async function runKvCall(op, args, body, ctx) {
       const { expiration, expirationTtl, metadata } = options;
       if (expiration !== undefined && typeof expiration !== "number" || expirationTtl !== undefined && typeof expirationTtl !== "number")
         throw new TypeError("Invalid KV expiration");
+      const value = args.stream === undefined ? new Uint8Array(body) : await ctx.streams.collect(args.stream, KV_MAX_BYTES);
+      if (typeof value === "number")
+        return json(value);
       if (expiration !== undefined && !expirationTtl && expiration < Math.floor(Date.now() / 1000) + 60)
-        return json(false);
+        return json(null);
       if (metadata !== undefined)
         plainJson(metadata);
-      await ns.put(key, new Uint8Array(body), options);
-      return json(true);
+      const size = value.byteLength;
+      await ns.put(key, value, options);
+      return json(size);
     }
     case "kv.delete":
       await ns.delete(key);

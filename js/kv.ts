@@ -9,7 +9,7 @@ import {
   type Invocation,
 } from './invocation.ts'
 
-const KV_BULK_MAX_BYTES = 25 * 1024 * 1024
+const KV_MAX_BYTES = 25 * 1024 * 1024
 const encoder = new TextEncoder()
 
 interface KvNamespace {
@@ -128,7 +128,7 @@ function bulkResult(keys: string[], entries: Map<unknown, unknown>, includeMetad
     const value = row ? row.value : textResult(entry)
     if (value !== null) {
       size += utf8ByteLength(value, scratch)
-      if (size > KV_BULK_MAX_BYTES) {
+      if (size > KV_MAX_BYTES) {
         const error = new WireWriter(4)
         error.writeU32(size)
         return error.finish()
@@ -253,15 +253,21 @@ export async function runKvCall(
         (expirationTtl !== undefined && typeof expirationTtl !== 'number')
       )
         throw new TypeError('Invalid KV expiration')
+      const value =
+        args.stream === undefined
+          ? new Uint8Array(body)
+          : await ctx.streams.collect(args.stream, KV_MAX_BYTES)
+      if (typeof value === 'number') return json(value)
       if (
         expiration !== undefined &&
         !expirationTtl &&
         expiration < Math.floor(Date.now() / 1000) + 60
       )
-        return json(false)
+        return json(null)
       if (metadata !== undefined) plainJson(metadata)
-      await ns.put(key, new Uint8Array(body), options)
-      return json(true)
+      const size = value.byteLength
+      await ns.put(key, value, options)
+      return json(size)
     }
     case 'kv.delete':
       await ns.delete(key)
