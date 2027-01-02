@@ -84,10 +84,12 @@ const A_KEY: str = "contract/a"
 const B_KEY: str = "contract/b"
 const C_KEY: str = "contract/茶"
 
+/// Run it in an object of its own: `delete_all` is one of the promises, and empties the object.
 pub fn durable_storage() -> Vec<str>
     needs { workers.DurableStorage, workers.DurableBatch, workers.DurableWriteBatch, workers.DurableTransactions }
     fails { workers.DurableStorageError } {
     let broken = Broken {}
+    workers.DurableWriteBatch.delete_all()?
     workers.DurableStorage.put(A_KEY, [])?
     broken.unless(workers.DurableStorage.get(A_KEY)? == .Some([]), "an empty value is not an absent one")
     broken.unless(workers.DurableStorage.delete(A_KEY)? && !workers.DurableStorage.delete(A_KEY)?, "delete says whether the key was there")

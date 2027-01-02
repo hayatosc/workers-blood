@@ -27,6 +27,13 @@ it('undoes what is around a transaction that cannot be committed', async () => {
   expect(ended).toEqual(['3 kept', '1 undone'])
 })
 
+it('keeps nothing of a transaction that did not begin', async () => {
+  const transaction = vi.fn<() => Promise<never>>().mockRejectedValue(new Error('no storage'))
+  const transactions = new Transactions({ transaction })
+  await expect(transactions.begin()).rejects.toThrow('no storage')
+  expect(() => transactions.commit({ id: 1 })).toThrow('No such open transaction')
+})
+
 it('commits and undoes from the inside out', async () => {
   const { ended, transactions } = storage(0)
   const outer = await transactions.begin()
