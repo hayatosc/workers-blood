@@ -97,7 +97,7 @@ describe('Email Worker through Blood on workerd', () => {
   }
 
   it.each(['send', 'reply'])(
-    'passes original bytes and inline content through %s',
+    'passes original bytes, inline content and custom headers through %s',
     async (action) => {
       const { message, open, forward, setReject } = delivery()
       const bytes = Uint8Array.from({ length: 65_537 }, (_, i) => i)
@@ -117,6 +117,10 @@ describe('Email Worker through Blood on workerd', () => {
       const outgoing = {
         from: message.to,
         subject: 'Copy',
+        headers: {
+          'X-Case_ID': '案件 42',
+          'Auto-Submitted': action === 'reply' ? 'auto-replied' : 'auto-generated',
+        },
         html: '<img src="cid:tea">',
         attachments: [
           {

@@ -23,6 +23,8 @@ function singleLine(value: unknown): value is string {
 
 const maxRecipients = 50
 const maxAttachments = 32
+const maxHeaderBytes = 16 * 1024
+const maxStandardHeaders = 20
 const maxSubjectChars = 998
 const maxMessageBytes = 25 * 1024 * 1024
 
@@ -63,6 +65,63 @@ function emailParts(value: unknown) {
   throw new TypeError('Invalid email body')
 }
 
+const standardHeaders = new Set([
+  'in-reply-to',
+  'references',
+  'thread-index',
+  'thread-topic',
+  'list-unsubscribe',
+  'list-unsubscribe-post',
+  'list-id',
+  'list-archive',
+  'list-help',
+  'list-owner',
+  'list-post',
+  'list-subscribe',
+  'precedence',
+  'auto-submitted',
+  'content-language',
+  'keywords',
+  'comments',
+  'importance',
+  'priority',
+  'sensitivity',
+  'organization',
+  'require-recipient-valid-since',
+  'expires',
+  'reply-by',
+  'archived-at',
+  'otp-token',
+])
+
+function emailHeaders(value: unknown) {
+  if (value === undefined) return undefined
+  if (!isRecord(value) || Array.isArray(value)) throw new TypeError('Invalid email headers')
+  const encoder = new TextEncoder()
+  const names = new Set<string>()
+  const headers: Record<string, string> = {}
+  let standard = 0
+  let size = 0
+  for (const [name, text] of Object.entries(value)) {
+    if (name.length > 100 || !/^[a-zA-Z0-9_-]+$/u.test(name) || !emailField(text))
+      throw new TypeError('Invalid email header')
+    const key = name.toLowerCase()
+    if (names.has(key)) throw new TypeError('Duplicate email header')
+    names.add(key)
+    if (!key.startsWith('x-') || key.length === 2) {
+      if (!standardHeaders.has(key)) throw new TypeError('Unsupported email header')
+      if (++standard > maxStandardHeaders) throw new TypeError('Too many standard email headers')
+    }
+    if (text.length > 2048) throw new TypeError('Email header value too large')
+    const bytes = encoder.encode(text).length
+    if (bytes > 2048) throw new TypeError('Email header value too large')
+    size += name.length + bytes + 4
+    if (size > maxHeaderBytes) throw new TypeError('Email headers too large')
+    headers[name] = text
+  }
+  return names.size ? headers : undefined
+}
+
 function attachmentBytes(content: string) {
   if (/\s/u.test(content)) throw new TypeError('Invalid email attachment data')
   try {
@@ -99,6 +158,7 @@ function emailContent(value: unknown) {
   )
     throw new TypeError('Invalid email subject')
   const parts = emailParts(value.body)
+  const headers = emailHeaders(value.headers)
   if (!Array.isArray(files) || files.length > maxAttachments)
     throw new TypeError('Invalid email attachments')
   const attachments = files.map(attachment)
@@ -112,6 +172,7 @@ function emailContent(value: unknown) {
     from: address(sender),
     subject,
     ...parts,
+    ...(headers && { headers }),
     ...(attachments.length && { attachments: attachments.map(decodeAttachment) }),
     ...(replyTo !== undefined && { replyTo: address(replyTo) }),
   }

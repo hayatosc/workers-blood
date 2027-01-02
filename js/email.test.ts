@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import { describe, expect, it, vi } from 'vitest'
 import { EmailDelivery, sendEmail, type EmailMessageLike } from './email.ts'
 import { Invocation, json, MissingBinding } from './invocation.ts'
@@ -52,6 +53,68 @@ describe('Email Sending binding', () => {
 
   const report = { filename: '報告.pdf', mime_type: 'application/pdf', base64: 'AAH/' }
   const logo = { filename: 'logo.png', mime_type: 'image/png', base64: 'AQI=', content_id: 'icon' }
+
+  it('accepts each standard header from Blood and counts X-fields separately', async () => {
+    const source = await readFile(
+      new URL('../pkg/workers/src/host/email.blood', import.meta.url),
+      'utf8',
+    )
+    const list = /const EMAIL_STANDARD_HEADERS:[^=]+=\s*\[([^\]]+)\]/u.exec(source)?.[1] ?? ''
+    const names = Array.from(list.matchAll(/"([^"]+)"/gu), (match) => match[1])
+    expect(new Set(names).size).toBe(26)
+    const { send, submit } = outbox()
+    const fields = (start: number, end?: number) => ({
+      'X-Case_ID': '案件 42',
+      ...Object.fromEntries(names.slice(start, end).map((name) => [name, 'value'])),
+    })
+    const groups = [fields(0, 20), fields(20)]
+    await Promise.all(
+      groups.map((headers) => submit({ ...message, content: { ...content, headers } })),
+    )
+    for (const headers of groups) {
+      expect(send).toHaveBeenCalledWith(expect.objectContaining({ headers }))
+    }
+    const headers = fields(0, 21)
+    await expect(submit({ ...message, content: { ...content, headers } })).rejects.toThrow(
+      'headers',
+    )
+    expect(send).toHaveBeenCalledTimes(2)
+  })
+
+  it('counts header names, UTF-8 values and line framing up to 16 KiB', async () => {
+    const { send, submit } = outbox()
+    const value = '緑'.repeat(680) + 'a'
+    const headers = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`x-${i}`, value]))
+    await submit({ ...message, content: { ...content, headers } })
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ headers }))
+    headers['x-7'] += 'a'
+    await expect(submit({ ...message, content: { ...content, headers } })).rejects.toThrow(
+      'headers',
+    )
+    expect(send).toHaveBeenCalledOnce()
+  })
+
+  it.each(
+    [
+      [],
+      null,
+      { From: 'other@example.org' },
+      { Date: 'tomorrow' },
+      { Unknown: 'x' },
+      { 'X-': 'x' },
+      { 'X-雪': 'x' },
+      { 'X-A': 'a', 'x-a': 'b' },
+      { 'X-tag': 1 },
+      { 'X-tag': ' ' },
+      { 'X-tag': 'a\nb' },
+      { 'X-tag': '🍵'.repeat(513) },
+      { ['X-' + 'a'.repeat(99)]: 'x' },
+    ].map((headers) => ({ headers })),
+  )('rejects invalid or duplicate headers before sending %#', async ({ headers }) => {
+    const { send, submit } = outbox()
+    await expect(submit({ ...message, content: { ...content, headers } })).rejects.toThrow('header')
+    expect(send).not.toHaveBeenCalled()
+  })
 
   it('sends regular and inline attachments in order with their exact Base64 bytes', async () => {
     const { send, submit } = outbox()
@@ -219,6 +282,7 @@ describe('Email Worker deliveries', () => {
     const { delivery, reply, call } = fixture()
     const file = { filename: 'note.txt', mime_type: 'text/plain', base64: 'dGVh' }
     expect(() => call('email.reply', { ...content, attachments: [null] })).toThrow('attachment')
+    expect(() => call('email.reply', { ...content, headers: { Date: 'today' } })).toThrow('header')
     call('email.reply', { ...content, attachments: [file] })
     expect(reply).not.toHaveBeenCalled()
     await delivery.finish()

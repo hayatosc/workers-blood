@@ -9,6 +9,8 @@ fn email_line(value: str) -> bool {
 
 pub const EMAIL_MAX_RECIPIENTS: u64 = 50u64
 pub const EMAIL_MAX_ATTACHMENTS: u64 = 32u64
+pub const EMAIL_MAX_HEADER_BYTES: u64 = 16u64 * 1024u64
+pub const EMAIL_MAX_STANDARD_HEADERS: u64 = 20u64
 pub const EMAIL_MAX_SUBJECT_CHARS: u64 = 998u64
 pub const EMAIL_MAX_BYTES: u64 = 25u64 * 1024u64 * 1024u64
 
@@ -54,6 +56,8 @@ pub struct EmailContent {
     pub reply_to: Option<EmailAddress> = .None
     @std.Json(omit_empty)
     pub attachments: Vec<EmailAttachment> = []
+    @std.Json(omit_empty)
+    pub headers: Map<str, str> = Map.new<str, str>()
 }
 
 @derive(std.Json, Eq)
@@ -72,6 +76,9 @@ pub enum EmailSendError {
     InvalidRecipientCount { count: u64 }
     TooManyAttachments { count: u64 }
     InvalidAttachment { index: u64 }
+    InvalidHeader { index: u64 }
+    TooManyStandardHeaders
+    HeadersTooLarge
     EmptyBody
     ContentTooLarge
     Rejected { code: str }
@@ -92,6 +99,50 @@ fn valid_mailbox(address: EmailAddress) -> bool {
         }
     }
     at
+}
+
+@budget(max_heap_allocs: 0)
+fn is_standard_email_header(name: str) -> bool {
+    for allowed in EMAIL_STANDARD_HEADERS {
+        if std.text.eq_ignore_ascii_case(name, allowed) { return true }
+    }
+    false
+}
+
+const EMAIL_STANDARD_HEADERS: [str; 26] = [
+    "In-Reply-To", "References", "Thread-Index", "Thread-Topic",
+    "List-Unsubscribe", "List-Unsubscribe-Post", "List-Id", "List-Archive", "List-Help",
+    "List-Owner", "List-Post", "List-Subscribe", "Precedence", "Auto-Submitted",
+    "Content-Language", "Keywords", "Comments", "Importance", "Priority", "Sensitivity", "Organization",
+    "Require-Recipient-Valid-Since", "Expires", "Reply-By", "Archived-At", "OTP-Token",
+]
+
+@budget(max_heap_allocs: 0)
+fn validate_email_headers(headers: Map<str, str>) fails { EmailSendError } {
+    let names = headers.keys_view()
+    let values = headers.values_view()
+    let standard = 0u64
+    let size = 0u64
+    for index in 0..names.len() {
+        let name: view str = names[index]
+        let value: view str = values[index]
+        if name.len() > 100 || value.len() > 2048 || is_js_blank(value) || !email_line(value) { fail .InvalidHeader { index } }
+        if name.len() > 2 && std.text.ascii_lower(name.byte(0)) == 'x' && name.byte(1) == '-' {
+            for i in 2..name.len() {
+                let byte = name.byte(i)
+                if !std.text.is_ascii_alnum(byte) && byte != '-' && byte != '_' { fail .InvalidHeader { index } }
+            }
+        } else {
+            if !is_standard_email_header(name) { fail .InvalidHeader { index } }
+            standard += 1
+            if standard > EMAIL_MAX_STANDARD_HEADERS { fail .TooManyStandardHeaders }
+        }
+        size += name.len() + value.len() + 4u64
+        if size > EMAIL_MAX_HEADER_BYTES { fail .HeadersTooLarge }
+        for previous in 0..index {
+            if std.text.eq_ignore_ascii_case(name, names[previous]) { fail .InvalidHeader { index } }
+        }
+    }
 }
 
 @budget(max_heap_allocs: 0)
@@ -131,6 +182,7 @@ pub fn EmailContent.validate(content: EmailContent) fails { EmailSendError }
     }
     if size == 0 { fail .EmptyBody }
     if size > EMAIL_MAX_BYTES { fail .ContentTooLarge }
+    validate_email_headers(content.headers)?
     if content.attachments.len() > EMAIL_MAX_ATTACHMENTS { fail .TooManyAttachments { count: content.attachments.len() } }
     let remaining = EMAIL_MAX_BYTES - size
     for index in 0..content.attachments.len() {

@@ -29,6 +29,8 @@ fn handle_email(move message: workers.host.IncomingEmail) -> workers.host.EmailD
         body: .Html { html: "<img src=\"cid:tea\">" },
         attachments: [file, icon],
     }
+    content.headers.insert("X-Case_ID", "案件 42")
+    content.headers.insert("Auto-Submitted", if action == "reply" { "auto-replied" } else { "auto-generated" })
     if action == "reply" { return message.reply(move content) }
     let outgoing = workers.host.OutgoingEmail {
         content,

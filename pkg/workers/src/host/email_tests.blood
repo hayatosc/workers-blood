@@ -16,6 +16,9 @@ test "EmailSender.Memory preserves ordinary and inline attachments through the J
     let state = std.sync.Shared.new_mutex<MemEmailOutbox>(MemEmailOutbox.new("OUT"))
     defer std.sync.Shared.release_mutex(move state)
     let message = sample_outgoing()
+    message.content.headers.insert("List-Unsubscribe", "<https://example.com/leave>")
+    message.content.headers.insert("List-Unsubscribe-Post", "List-Unsubscribe=One-Click")
+    message.content.headers.insert("X-Case_ID", "案件 42")
     message.content.attachments = [
         EmailAttachment.from_bytes("添付.bin", "application/octet-stream", [0u8, 1u8, 255u8])?,
         EmailAttachment.from_bytes("logo.png", "image/png", [1u8, 2u8], .Some("logo"))?,
@@ -34,6 +37,84 @@ test "EmailSender.Memory preserves ordinary and inline attachments through the J
     }
     let sent = std.sync.Shared.with_mutex(state) { mut outbox => outbox.drain() }
     assert sent.len() == 1 && sent[0].message == message
+}
+
+test "email headers are unique across case and count only standard names against the field limit" {
+    let content = sample_outgoing().content
+    for (name, value) in [
+        ("Date", "now"), ("Reply-To", "one@example.org"), ("Foo", "bar"), ("X-", "x"),
+        ("X-a:b", "value"), ("X-雪", "yes"), ("X-id", " "), ("X-id", "bad\nvalue"),
+    ] {
+        content.headers.insert(name.clone(), value.clone())
+        assert (try content.validate()) == .Err(.InvalidHeader { index: 0u64 })
+        content.headers.clear()
+    }
+    let name = std.text.repeat("a", 98u64)
+    content.headers.insert("X-${name}0", "a")
+    assert (try content.validate()) == .Err(.InvalidHeader { index: 0u64 })
+    content.headers.clear()
+    content.headers.insert("X-$name", "a")
+    content.headers.insert("x-$name", "b")
+    assert (try content.validate()) == .Err(.InvalidHeader { index: 1u64 })
+    content.headers.clear()
+    content.headers.insert("X-Case_ID", "case 42")
+    for i in 0..EMAIL_MAX_STANDARD_HEADERS {
+        content.headers.insert(std.text.ascii_lower_str(EMAIL_STANDARD_HEADERS[i]), "one")
+    }
+    content.validate()?
+    content.headers.insert(EMAIL_STANDARD_HEADERS[EMAIL_MAX_STANDARD_HEADERS].clone(), "two")
+    assert (try content.validate()) == .Err(.TooManyStandardHeaders)
+}
+
+@derive(Copy, Show)
+struct HeaderBatch {
+    lines: u64
+    chars: u64
+    suffix: u64
+}
+
+fn draw_header_batch(mut t: std.Tape) -> HeaderBatch {
+    if t.pick(4) == 0 { return HeaderBatch { lines: 8, chars: 680, suffix: t.pick(6) } }
+    HeaderBatch {
+        lines: [1u64, 2, 7, 8, 9, 10][t.pick(6)],
+        chars: [0u64, 680, 681, 682, 683, t.pick(685)][t.pick(6)],
+        suffix: t.pick(4),
+    }
+}
+
+fn header_batch_fits(input: HeaderBatch) -> bool {
+    let headers = Map.new<str, str>()
+    let value = std.text.repeat("緑", input.chars)
+    value.push(std.text.repeat("a", input.suffix))
+    for i in 0..input.lines { headers.insert("X-$i", value.clone()) }
+    (try validate_email_headers(headers)).is_ok()
+}
+
+fn expected_header_budget(input: HeaderBatch) -> bool {
+    let bytes = input.chars * 3u64 + input.suffix
+    bytes > 0 && bytes <= 2048 && (bytes + 7u64) * input.lines <= 16384
+}
+
+test "email header limits match UTF-8 wire size including separators and CRLF" (seed: u64) {
+    verify.compare<HeaderBatch, bool>(
+        .{ name: "email_headers", seed, trials: 96 }, draw_header_batch,
+        header_batch_fits, expected_header_budget,
+    )
+}
+
+test "header budgets catch character counts and missing line framing" {
+    for name in ["count_characters", "ignore_framing"] {
+        let verdict = verify.check_compare<HeaderBatch, bool>(
+            .{ name: name.clone(), seed: 351u64, trials: 96 }, draw_header_batch,
+            { input =>
+                let width = if name == "count_characters" { 1u64 } else { 3u64 }
+                let overhead = if name == "ignore_framing" { 3u64 } else { 7u64 }
+                let bytes = input.chars * width + input.suffix
+                bytes > 0 && bytes <= 2048 && (bytes + overhead) * input.lines <= 16384
+            }, header_batch_fits,
+        )
+        verify.breaks(name, verdict, kind: .Some(.DiffDiverge)).assert_caught()
+    }
 }
 
 test "email budgets count padded Base64 across all attachments and UTF-8 body parts" {
