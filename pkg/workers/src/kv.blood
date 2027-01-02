@@ -32,7 +32,9 @@ pub struct KvKey {
     priv raw: str
 }
 
-pub fn KvKey.parse(s: str) -> KvKey fails { KvError } ensures { k => k.raw.len() >= 1 && k.raw.len() <= KV_KEY_MAX_BYTES } {
+@budget(max_heap_allocs: 0)
+fn validate_kv_key(s: str) fails { KvError }
+    ensures { _ => s.len() >= 1 && s.len() <= KV_KEY_MAX_BYTES } {
     if s.is_empty() {
         fail .InvalidKey { reason: "key must not be empty" }
     }
@@ -42,15 +44,26 @@ pub fn KvKey.parse(s: str) -> KvKey fails { KvError } ensures { k => k.raw.len()
     if s == "." || s == ".." {
         fail .InvalidKey { reason: "key must not be '.' or '..'" }
     }
+}
+
+@budget(max_heap_allocs: 1)
+pub fn KvKey.parse(s: str) -> KvKey fails { KvError } ensures { k => k.raw.len() >= 1 && k.raw.len() <= KV_KEY_MAX_BYTES } {
+    validate_kv_key(s)?
     KvKey { raw: s.clone() }
 }
 
-pub fn KvKey.from_path(encoded: str) -> KvKey fails { KvError } {
+@budget(max_heap_allocs: 1)
+pub fn KvKey.from_path(encoded: str) -> KvKey fails { KvError }
+    ensures { k => k.raw.len() >= 1 && k.raw.len() <= KV_KEY_MAX_BYTES } {
+    if encoded.len() > KV_KEY_MAX_BYTES && (encoded.len() > KV_KEY_MAX_BYTES * 3u64 || !encoded.contains("%")) {
+        fail .InvalidKey { reason: "key exceeds 512 bytes" }
+    }
     let key = ""
     std.url.decode_segment(encoded, mut key) catch {
         std.Malformed { .. } => fail .InvalidKey { reason: "invalid URL encoding in key" }
     }
-    KvKey.parse(key)?
+    validate_kv_key(key)?
+    KvKey { raw: key }
 }
 
 pub fn KvKey.as_str(k: KvKey) -> str {

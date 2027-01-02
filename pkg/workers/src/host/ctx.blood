@@ -20,10 +20,10 @@ pub layer ExecutionContextHost: workers.ExecutionContext needs { Host } {
                     .Some(t) => t,
                     .None => 0u64,
                 }
-                check_registration(Host.ctx_wait_until_kv_put(binding, key.as_str(), value.view_of(), ttl_sec), binding)?
+                check_registration(Host.ctx_wait_until_kv_put(binding, key.raw, value.view_of(), ttl_sec), binding)?
             }
             .KvDelete { binding, key } => {
-                check_registration(Host.ctx_wait_until_kv_delete(binding, key.as_str()), binding)?
+                check_registration(Host.ctx_wait_until_kv_delete(binding, key.raw), binding)?
             }
         }
     }

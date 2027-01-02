@@ -26,7 +26,24 @@ test "KvKey.from_path decodes once and checks length in decoded UTF-8 bytes" {
     for _i in 0..256 { raw.push("%C3%A9") }
     assert KvKey.from_path(raw)?.as_str().len() == 512u64
     raw.push("a")
+    let before = std.perf.heap_allocs()
     assert (try KvKey.from_path(raw)).is_err()
+    assert std.perf.heap_allocs() == before
+}
+
+test "KV and R2 path keys enforce their own limits after one component decode" (seed: u64) {
+    verify.property(seed: seed ^ 942u64, trials: 72) { mut t =>
+        let value = match t.pick(5) {
+            0 => std.text.repeat("茶", t.pick(400)),
+            1 => std.text.repeat("%", t.pick(1030)),
+            2 => t.ascii(1030),
+            _ => t.utf8(200),
+        }
+        let path = ""
+        std.url.encode_component(mut path, value)
+        (try KvKey.from_path(path)) == (try KvKey.parse(value)) &&
+            (try R2Key.from_path(path)) == (try R2Key.parse(value))
+    }
 }
 
 test "KvTtl enforces the minimum and JS safe integer ceiling" {

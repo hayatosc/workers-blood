@@ -22,22 +22,35 @@ pub struct R2Key {
     priv raw: str
 }
 
-pub fn R2Key.parse(s: str) -> R2Key fails { R2Error } ensures { k => k.raw.len() >= 1 && k.raw.len() <= R2_KEY_MAX_BYTES } {
+@budget(max_heap_allocs: 0)
+fn validate_r2_key(s: str) fails { R2Error }
+    ensures { _ => s.len() >= 1 && s.len() <= R2_KEY_MAX_BYTES } {
     if s.is_empty() {
         fail .InvalidKey { reason: "R2 key must not be empty" }
     }
     if s.len() > R2_KEY_MAX_BYTES {
         fail .InvalidKey { reason: "R2 key exceeds 1024 bytes" }
     }
+}
+
+@budget(max_heap_allocs: 1)
+pub fn R2Key.parse(s: str) -> R2Key fails { R2Error } ensures { k => k.raw.len() >= 1 && k.raw.len() <= R2_KEY_MAX_BYTES } {
+    validate_r2_key(s)?
     R2Key { raw: s.clone() }
 }
 
-pub fn R2Key.from_path(encoded: str) -> R2Key fails { R2Error } {
+@budget(max_heap_allocs: 1)
+pub fn R2Key.from_path(encoded: str) -> R2Key fails { R2Error }
+    ensures { k => k.raw.len() >= 1 && k.raw.len() <= R2_KEY_MAX_BYTES } {
+    if encoded.len() > R2_KEY_MAX_BYTES && (encoded.len() > R2_KEY_MAX_BYTES * 3u64 || !encoded.contains("%")) {
+        fail .InvalidKey { reason: "R2 key exceeds 1024 bytes" }
+    }
     let key = ""
     std.url.decode_segment(encoded, mut key) catch {
         std.Malformed { .. } => fail .InvalidKey { reason: "invalid URL encoding in R2 key" }
     }
-    R2Key.parse(key)?
+    validate_r2_key(key)?
+    R2Key { raw: key }
 }
 
 pub fn R2Key.as_str(k: R2Key) -> str {

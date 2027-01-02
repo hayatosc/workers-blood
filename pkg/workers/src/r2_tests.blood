@@ -87,7 +87,9 @@ test "R2Key.from_path decodes once before applying UTF-8 length limits" {
     for _i in 0..512 { encoded.push("%C3%A9") }
     assert R2Key.from_path(encoded)?.as_str().len() == 1024u64
     encoded.push("!")
+    let before = std.perf.heap_allocs()
     assert (try R2Key.from_path(encoded)).is_err()
+    assert std.perf.heap_allocs() == before
 }
 
 test "multipart byte uploads keep empty, full and short final parts in byte order" {
