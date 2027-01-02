@@ -402,7 +402,7 @@ test "WebSocket handles keep explicit zero waits and close codes on the wire" (s
     }
 }
 
-test "WebSocket receive preserves event and decoding failure across the retention threshold" (seed: u64) {
+test "WebSocket borrowed frames and retained events agree across the retention threshold" (seed: u64) {
     verify.property(seed: seed ^ 2269u64, trials: 96) { mut t =>
         let frame = std.bytes.Bytes.new()
         let tag = t.pick(6)
@@ -423,7 +423,19 @@ test "WebSocket receive preserves event and decoding failure across the retentio
             calls += 1u64
             std.slice.copy_bytes(mut out, frame.view_of()).to_i32()
         }
-        actual == (try WebSocketEvent.decode(frame.view_of())) && calls == (if frame.len() > capacity { 1u64 } else { 0u64 })
+        if calls != (if frame.len() > capacity { 1u64 } else { 0u64 }) { return false }
+        if actual != (try WebSocketEvent.decode(frame.view_of())) { return false }
+        let before = std.perf.heap_allocs()
+        let borrowed = try WebSocketFrame.decode(frame.view_of())
+        if tag != 2u64 && std.perf.heap_allocs() != before { return false }
+        match (borrowed, actual) {
+            (.Ok(.Text { utf8 }), .Ok(.Text { text })) => std.bytes.eq(utf8, text),
+            (.Ok(.Binary { data }), .Ok(.Binary { data: owned })) => std.bytes.eq(data, owned.view_of()),
+            (.Ok(.Close { info }), .Ok(.Close { info: other })) => info == other,
+            (.Ok(.Error), .Ok(.Error)) => true,
+            (.Err(.BadWire), .Err(.BadWire)) => true,
+            _ => false,
+        }
     }
 }
 
@@ -438,6 +450,13 @@ test "WebSocket receive reuses retained text and binary payloads" {
         let received = receive_websocket(rc, []) { mut out => std.slice.copy_bytes(mut out, frame.view_of()).to_i32() }?
         assert std.perf.heap_allocs() - before == 1u64
         assert received == WebSocketEvent.decode(frame.view_of())?
+        let start = std.perf.heap_allocs()
+        let matches = match WebSocketFrame.decode(frame.view_of())? {
+            .Text { utf8 } => kind == 0u8 && std.bytes.eq(utf8, text),
+            .Binary { data } => kind == 1u8 && std.bytes.eq(data, text),
+            _ => false,
+        }
+        assert matches && std.perf.heap_allocs() == start
     }
 }
 

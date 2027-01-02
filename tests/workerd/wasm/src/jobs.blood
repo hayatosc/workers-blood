@@ -87,13 +87,13 @@ struct JobMessage {
     last_ping_ms: Option<u64>
 }
 
-fn handle_job_socket(event: workers.host.WebSocketEvent) needs { workers.host.Host } fails { workers.host.CallError } {
+fn handle_job_socket(event: workers.host.WebSocketFrame) needs { workers.host.Host } fails { workers.host.CallError } {
     match event {
-        .Text { text } if text == "bye" => {
+        .Text { utf8 } if std.bytes.eq(utf8, "bye") => {
             let .Some(code) = workers.host.WebSocketCloseCode.check(4000u16) else { fail .Failed }
             workers.host.websocket_close(code, "done")?
         }
-        .Text { text } => {
+        .Text { utf8 } => {
             let current = workers.host.websocket_state<u64>()?
             if current == std.u64.MAX { fail .Failed }
             let sequence = current + 1u64
@@ -101,13 +101,13 @@ fn handle_job_socket(event: workers.host.WebSocketEvent) needs { workers.host.Ho
                 sequence,
                 object_id: workers.host.durable_object_id()?,
                 tags: workers.host.websocket_tags()?,
-                text: text.clone(),
+                text: std.text.from_utf8_slice(utf8) catch { _ => fail .BadWire },
                 last_ping_ms: workers.host.WebSocketAutoResponse.last_sent_ms()?,
             }
             workers.host.set_websocket_state(sequence)?
             workers.host.websocket_send_text(std.json.encode(reply))?
         }
-        .Binary { data } => workers.host.websocket_send_bytes(data)?,
+        .Binary { data } => workers.host.websocket_send_slice(data)?,
         .Close { .. } | .Error => (),
     }
 }
@@ -115,7 +115,7 @@ fn handle_job_socket(event: workers.host.WebSocketEvent) needs { workers.host.Ho
 @export("wb_handle_websocket")
 pub fn wb_handle_websocket(bytes: [u8]) {
     provide { workers.host.Host } {
-        workers.host.dispatch_websocket(bytes) { event =>
+        workers.host.dispatch_websocket_frame(bytes) { event =>
             handle_job_socket(event) catch { e => workers.host.fail_event("job socket failed: $e") }
         }
     }

@@ -176,15 +176,38 @@ pub fn WebSocket.set_state<T: std.Json>(value: T) needs { WebSocket } fails { Ca
     WebSocket.save(WebSocketState.new(value))?
 }
 
-pub fn WebSocketEvent.decode(bytes: [u8]) -> WebSocketEvent fails { CallError } {
-    if bytes.len() == 0 { fail .BadWire }
-    let payload = bytes[1..bytes.len()]
+pub enum WebSocketFrame {
+    Text { utf8: [u8] }
+    Binary { data: [u8] }
+    Close { info: WebSocketClose }
+    Error
+}
+
+fn parse_websocket_frame(bytes: [u8]) -> WebSocketFrame from { bytes } fails { CallError } {
+    if bytes.is_empty() { fail .BadWire }
+    let payload = bytes[1..]
     match bytes[0] {
-        0u8 => .Text { text: std.text.from_utf8_slice(payload) catch { _ => fail .BadWire } },
-        1u8 => .Binary { data: payload.to_vec() },
+        0u8 => .Text { utf8: payload },
+        1u8 => .Binary { data: payload },
         2u8 => .Close { info: decode_task<WebSocketClose>(payload)? },
-        3u8 if payload.len() == 0 => .Error,
+        3u8 if payload.is_empty() => .Error,
         _ => fail .BadWire,
+    }
+}
+
+pub fn WebSocketFrame.decode(bytes: [u8]) -> WebSocketFrame from { bytes } fails { CallError } {
+    let frame = parse_websocket_frame(bytes)?
+    if frame is .Text { utf8 } && !std.bytes.is_valid_utf8(utf8) { fail .BadWire }
+    frame
+}
+
+pub fn WebSocketEvent.decode(bytes: [u8]) -> WebSocketEvent fails { CallError } {
+    let frame = parse_websocket_frame(bytes)?
+    match move frame {
+        .Text { utf8 } => .Text { text: std.text.from_utf8_slice(utf8) catch { _ => fail .BadWire } },
+        .Binary { data } => .Binary { data: data.to_vec() },
+        .Close { info } => .Close { info },
+        .Error => .Error,
     }
 }
 
@@ -265,6 +288,14 @@ pub fn dispatch_websocket(bytes: [u8], handler: WebSocketEvent -> () from { hand
     handler(event)
 }
 
+pub fn dispatch_websocket_frame(bytes: [u8], handler: WebSocketFrame -> () from { handler }) needs { Host } {
+    let event = WebSocketFrame.decode(bytes) catch { e => {
+        fail_event("invalid WebSocket event: $e")
+        return
+    } }
+    handler(event)
+}
+
 pub fn websocket_state<T: std.Json>() -> T needs { Host } fails { CallError } {
     call_json<T>("websocket.state", "{}", [])?
 }
@@ -281,8 +312,13 @@ pub fn websocket_send_text(text: str) needs { Host } fails { CallError } {
     call_empty("websocket.text", "{}", text)?
 }
 
+@budget(max_heap_allocs: 0)
+pub fn websocket_send_slice(data: [u8]) needs { Host } fails { CallError } {
+    call_empty("websocket.binary", "{}", data)?
+}
+
 pub fn websocket_send_bytes(data: Vec<u8>) needs { Host } fails { CallError } {
-    call_empty("websocket.binary", "{}", data.view_of())?
+    websocket_send_slice(data.view_of())?
 }
 
 @derive(std.Json, Copy)
