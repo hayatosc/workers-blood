@@ -20,6 +20,7 @@ pub fn wb_handle_queue(batch_bytes: [u8]) {
         workers.host.KvHost,
     } {
         workers.host.dispatch_queue(batch_bytes) { queue, move msg =>
+            if queue == "objects" { return integration.index_object(move msg) }
             if queue == "orders" { return record_order(msg.decode_json<QueueOrder>()) }
             integration.process_message(move msg) catch { e => {
                 workers.host.fail_event("queue storage failed: $e")

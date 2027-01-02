@@ -74,7 +74,20 @@ pub fn enqueue(req: workers.Request) -> workers.Response needs { workers.host.Ho
     workers.Response.method_not_allowed()
 }
 
-fn handle_queue(_queue: str, move msg: workers.QueueMessage<Vec<u8>>) -> workers.QueueDisposition needs { workers.Kv } {
+pub fn index_object(move msg: workers.QueueMessage<Vec<u8>>) -> workers.QueueDisposition needs { workers.Kv } {
+    let .Ok(event) = (try workers.R2Event.decode(msg.body.view_of())) else { return msg.retry_default() }
+    let .Ok(key) = (try workers.KvKey.parse("${event.bucket}/${event.key.as_str()}")) else { return msg.retry_default() }
+    let change = match event.action {
+        .PutObject { etag, .. } | .CopyObject { etag, .. } | .CompleteMultipartUpload { etag, .. } =>
+            try workers.kv_put_text("KV", key, etag, .None),
+        .DeleteObject | .LifecycleDeletion => try workers.Kv.delete("KV", key),
+    }
+    if change.is_err() { return msg.retry(10u64) }
+    msg.ack()
+}
+
+fn handle_queue(queue: str, move msg: workers.QueueMessage<Vec<u8>>) -> workers.QueueDisposition needs { workers.Kv } {
+    if queue == "objects" { return index_object(move msg) }
     match (try process_message(move msg)) {
         .Ok(disposition) => disposition,
         .Err(_) => .Retried { delay_sec: 10u64 },
