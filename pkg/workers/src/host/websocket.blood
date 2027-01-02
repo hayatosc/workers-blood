@@ -240,11 +240,7 @@ fn hibernation_args(protocol: Option<str>, tags: [str]) -> str fails { CallError
 @budget(max_heap_allocs: 1)
 fn websocket_string_arg(key: str, value: Option<str>) -> str {
     let .Some(text) = value else { return "{}" }
-    let writer = std.json.Writer.with_capacity(3u64 + std.json.str_encoded_len(key) + std.json.str_encoded_len(text))
-    writer.begin_object()
-    writer.field_str(key, text)
-    writer.end_object()
-    writer.finish()
+    string_arg(key, text)
 }
 
 pub fn upgrade_websocket<T: std.Json>(move token: ResponseToken, initial: T, protocol: Option<str> = .None) needs { Host } {

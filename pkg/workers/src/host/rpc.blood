@@ -27,7 +27,7 @@ fn rpc_call<A: std.Json, R: std.Json>(op: str, id: u32, method: str, args: Vec<A
 }
 
 fn open_service(op: str, name: str, props: Vec<u8>) -> RpcService needs { Host } fails { CallError } {
-    let handle = call_handle(op, std.json.encode(BindingName { name: name.clone() }), props.view_of())?
+    let handle = call_handle(op, binding_name(name), props.view_of())?
     RpcService { handle }
 }
 
