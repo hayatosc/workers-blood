@@ -3602,13 +3602,29 @@ async function runWorkflowCall(op, args, body, ctx) {
       await workflow.step[method](name, input);
       return new Uint8Array;
     }
-    const { execute } = workflow;
+    const { execute, rollback } = workflow;
     if (!execute)
       throw new MissingBinding("Missing wb_handle_workflow_step export");
     const callback = (context) => execute(input, context);
-    const { config } = args;
+    const { config, rollback: rollbackConfig } = args;
     if (config !== undefined && !isStepConfig(config))
       throw new TypeError("Invalid Workflow step config");
+    if (rollbackConfig !== undefined) {
+      if (!rollback)
+        throw new MissingBinding("Missing wb_handle_workflow_rollback export");
+      if (!isStepConfig(rollbackConfig) || rollbackConfig.sensitive !== undefined)
+        throw new TypeError("Invalid Workflow rollback config");
+      return encodeRpcJson(await workflow.step.do(name, config ?? {}, callback, {
+        rollbackConfig,
+        async rollback({ ctx: context, error, output }) {
+          await rollback({
+            input,
+            error: { name: error.name, message: error.message },
+            output: output === undefined ? null : { value: output }
+          }, context);
+        }
+      }));
+    }
     const result = config ? await workflow.step.do(name, config, callback) : await workflow.step.do(name, callback);
     return encodeRpcJson(result);
   }
@@ -6626,7 +6642,7 @@ function runWithBytes(wasmModule, invocation, ctx, exportName, inputBytes, produ
   let rpcReply;
   let capturedQueueResult = null;
   const clients = {};
-  const imports = createImports(wasmModule, invocation, clients, ctx, exportName === "wb_handle_task" || exportName === "wb_handle_rpc" || exportName === "wb_handle_workflow" || exportName === "wb_handle_workflow_step" || producer !== undefined, producer, () => instanceExports, (response) => {
+  const imports = createImports(wasmModule, invocation, clients, ctx, exportName === "wb_handle_task" || exportName === "wb_handle_rpc" || exportName === "wb_handle_workflow" || exportName === "wb_handle_workflow_step" || exportName === "wb_handle_workflow_rollback" || producer !== undefined, producer, () => instanceExports, (response) => {
     if (capturedResponse !== null || rpcReply !== undefined)
       throw new Error("Multiple responses");
     if (response instanceof Uint8Array)
@@ -6779,12 +6795,10 @@ async function runJsonEntry(wasmModule, invocation, ctx, name, input) {
     throw new Error(`Missing ${name} result`);
   return decodeRpcJson(capturedResponse);
 }
-function createWorkflowStep(wasmModule) {
-  if (!workerExports(wasmModule).has("wb_handle_workflow_step"))
-    throw new Error("Missing wb_handle_workflow_step export");
+function workflowStepEntry(wasmModule, entry) {
   return (input, context, env, ctx) => {
     const { name, count } = context.step;
-    return runJsonEntry(wasmModule, new Invocation(env), ctx, "wb_handle_workflow_step", {
+    return runJsonEntry(wasmModule, new Invocation(env), ctx, entry, {
       name,
       count,
       attempt: context.attempt,
@@ -6792,16 +6806,24 @@ function createWorkflowStep(wasmModule) {
     });
   };
 }
+function createWorkflowStep(wasmModule) {
+  if (!workerExports(wasmModule).has("wb_handle_workflow_step"))
+    throw new Error("Missing wb_handle_workflow_step export");
+  return workflowStepEntry(wasmModule, "wb_handle_workflow_step");
+}
 function createWorkflow(wasmModule) {
   const names = workerExports(wasmModule);
   if (!names.has("wb_handle_workflow"))
     throw new Error("Missing wb_handle_workflow export");
-  const execute = names.has("wb_handle_workflow_step") ? createWorkflowStep(wasmModule) : undefined;
+  const entry = (name) => names.has(name) ? workflowStepEntry(wasmModule, name) : undefined;
+  const execute = entry("wb_handle_workflow_step");
+  const rollback = entry("wb_handle_workflow_rollback");
   return async (event, step, env, ctx) => {
     const invocation = new Invocation(env);
     invocation.workflow = {
       step,
-      execute: execute && ((input, context) => execute(input, context, env, ctx))
+      execute: execute && ((input, context) => execute(input, context, env, ctx)),
+      rollback: rollback && ((input, context) => rollback(input, context, env, ctx))
     };
     return runJsonEntry(wasmModule, invocation, ctx, "wb_handle_workflow", workflowEvent(event));
   };

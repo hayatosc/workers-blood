@@ -946,6 +946,7 @@ function runWithBytes(
       exportName === 'wb_handle_rpc' ||
       exportName === 'wb_handle_workflow' ||
       exportName === 'wb_handle_workflow_step' ||
+      exportName === 'wb_handle_workflow_rollback' ||
       producer !== undefined,
     producer,
     () => instanceExports,
@@ -1134,11 +1135,13 @@ export interface DurableObjectStateLike extends ExecutionContextLike {
 
 export type { DurableAlarmInfoLike } from './durable.ts'
 
+type WorkflowStepExport = 'wb_handle_workflow_step' | 'wb_handle_workflow_rollback'
+
 async function runJsonEntry(
   wasmModule: WebAssembly.Module,
   invocation: Invocation,
   ctx: ExecutionContextLike | undefined,
-  name: 'wb_handle_workflow' | 'wb_handle_workflow_step',
+  name: 'wb_handle_workflow' | WorkflowStepExport,
   input: unknown,
 ): Promise<JsonValue> {
   const { capturedResponse } = await runWithBytes(
@@ -1154,9 +1157,7 @@ async function runJsonEntry(
 
 export type { WorkflowEventLike, WorkflowStepLike, WorkflowStepContextLike } from './workflow.ts'
 
-export function createWorkflowStep(wasmModule: WebAssembly.Module) {
-  if (!workerExports(wasmModule).has('wb_handle_workflow_step'))
-    throw new Error('Missing wb_handle_workflow_step export')
+function workflowStepEntry(wasmModule: WebAssembly.Module, entry: WorkflowStepExport) {
   return (
     input: unknown,
     context: WorkflowStepContextLike,
@@ -1164,7 +1165,7 @@ export function createWorkflowStep(wasmModule: WebAssembly.Module) {
     ctx?: ExecutionContextLike,
   ): Promise<JsonValue> => {
     const { name, count } = context.step
-    return runJsonEntry(wasmModule, new Invocation(env), ctx, 'wb_handle_workflow_step', {
+    return runJsonEntry(wasmModule, new Invocation(env), ctx, entry, {
       name,
       count,
       attempt: context.attempt,
@@ -1173,10 +1174,19 @@ export function createWorkflowStep(wasmModule: WebAssembly.Module) {
   }
 }
 
+export function createWorkflowStep(wasmModule: WebAssembly.Module) {
+  if (!workerExports(wasmModule).has('wb_handle_workflow_step'))
+    throw new Error('Missing wb_handle_workflow_step export')
+  return workflowStepEntry(wasmModule, 'wb_handle_workflow_step')
+}
+
 export function createWorkflow(wasmModule: WebAssembly.Module) {
   const names = workerExports(wasmModule)
   if (!names.has('wb_handle_workflow')) throw new Error('Missing wb_handle_workflow export')
-  const execute = names.has('wb_handle_workflow_step') ? createWorkflowStep(wasmModule) : undefined
+  const entry = (name: WorkflowStepExport) =>
+    names.has(name) ? workflowStepEntry(wasmModule, name) : undefined
+  const execute = entry('wb_handle_workflow_step')
+  const rollback = entry('wb_handle_workflow_rollback')
   return async (
     event: WorkflowEventLike,
     step: WorkflowStepLike,
@@ -1187,6 +1197,7 @@ export function createWorkflow(wasmModule: WebAssembly.Module) {
     invocation.workflow = {
       step,
       execute: execute && ((input, context) => execute(input, context, env, ctx)),
+      rollback: rollback && ((input, context) => rollback(input, context, env, ctx)),
     }
     return runJsonEntry(wasmModule, invocation, ctx, 'wb_handle_workflow', workflowEvent(event))
   }

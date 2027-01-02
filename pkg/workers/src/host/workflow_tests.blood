@@ -268,6 +268,61 @@ test "Workflow step policies preserve defaults, zero retries and per-attempt lim
     assert custom == r#"{"name":"write","config":{"retries":{"limit":10000,"delay":300}}}"#
 }
 
+test "Workflow rollback receives the original step and distinguishes missing output from JSON null" (seed: u64) {
+    verify.property(seed: seed ^ 863u64, trials: 100) { mut t =>
+        let original = t.utf8(128)
+        let count = t.uint_span(1, 8192).to_u32()
+        let attempt = t.uint_span(1, 128).to_u32()
+        let reason = t.utf8(96)
+        let output: Option<Option<str>> = match t.pick(3) {
+            0 => .None, 1 => .Some(.None), _ => .Some(.Some(t.utf8(128))),
+        }
+        let encoded = match output {
+            .Some(value) => "{\"value\":${std.json.encode(value)}}",
+            .None => "null",
+        }
+        let payload = "{\"input\":${std.json.encode(original)},\"output\":$encoded,\"error\":{\"name\":\"Error\",\"message\":${std.json.encode(reason)}}}"
+        let wire = "{\"name\":\"reserve\",\"count\":$count,\"attempt\":$attempt,\"input\":$payload}"
+        let .Ok(ctx) = (try decode_workflow_rollback<str, Option<str>>(wire)) else { return false }
+        ctx.step.name == "reserve" && ctx.step.count == count && ctx.step.attempt == attempt && ctx.step.input == original
+            && ctx.output == output && ctx.error.name == "Error" && ctx.error.message == reason
+    }
+    for raw in [
+        r#"{"name":"reserve","count":0,"attempt":1,"input":{"input":1,"error":{"name":"E","message":""}}}"#,
+        r#"{"name":"reserve","count":1,"attempt":0,"input":{"input":1,"error":{"name":"E","message":""}}}"#,
+        r#"{"name":"reserve","count":1,"attempt":1,"input":{"input":1,"output":{"value":false},"error":{"name":"E","message":""}}}"#,
+        r#"{"name":"reserve","count":1,"attempt":1,"input":{"input":1}}"#,
+    ] {
+        assert (try decode_workflow_rollback<u32, str>(raw)).is_err()
+    }
+}
+
+test "Workflow rollback policies preserve defaults and are part of replay identity" {
+    let defaults = WorkflowStepConfig { rollback: .Some(WorkflowStepRollbackConfig {}) }
+    assert workflow_run_args("book", defaults) == r#"{"name":"book","rollback":{}}"#
+    let retries = WorkflowRetries { limit: 0u32, delay_ms: 0u64 }
+    let config = publish_config()
+    config.rollback = .Some(WorkflowStepRollbackConfig { retries: .Some(retries), timeout_ms: .Some(500u64) })
+    let wire = workflow_run_args("publish", config)
+    assert wire.contains(r#""rollback":{"retries":{"limit":0,"delay":0},"timeout":500}"#)
+    let policies: Vec<Option<WorkflowStepRollbackConfig>> = [
+        .None, .Some(WorkflowStepRollbackConfig {}),
+        .Some(WorkflowStepRollbackConfig { timeout_ms: .Some(500u64) }),
+        .Some(WorkflowStepRollbackConfig { retries: .Some(retries), timeout_ms: .Some(501u64) }),
+        config.rollback,
+    ]
+    for rollback in policies {
+        let actual = publish_config()
+        actual.rollback = rollback
+        let step = WorkflowReplayStep.success("publish", "draft", true, config)
+        let history = WorkflowReplay.new([step])
+        let result = replay_step(mut history, .Run, "publish", encode_host_json("draft"), actual)
+        assert history.is_complete() == (rollback == config.rollback)
+        if rollback == config.rollback { assert result == .Ok(encode_host_json(true)) }
+        else { assert result == .Err(.BadWire) }
+    }
+}
+
 @budget(max_heap_allocs: 0)
 fn replay_output(mut history: WorkflowReplay, input: Vec<u8>) -> Result<Vec<u8>, CallError> {
     replay_step(mut history, .Run, "large", input)

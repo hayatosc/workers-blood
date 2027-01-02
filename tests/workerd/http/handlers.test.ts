@@ -1688,6 +1688,45 @@ describe('Workflows through Blood on workerd', () => {
       .toMatchObject({ status: 'complete', output: { message: 'Hello, Cloudflare!' } })
   })
 
+  it.each([
+    { state: 'completed', message: 'Hello, Tea!', reason: 'delivery canceled' },
+    { state: 'failed', message: 'no output', reason: 'greeting step failed: CallError.Failed' },
+  ])(
+    'rolls back a $state greeting step in a fresh Wasm invocation',
+    async ({ state, message, reason }) => {
+      const id = 'rollback-' + state
+      await using flow = await introspectWorkflowInstance(env.TEST_GREETINGS, id)
+      if (state === 'failed') {
+        await flow.modify(async (m) => {
+          await m.disableRetryDelays()
+          await m.mockStepError({ name: 'Build greeting' }, new Error('unavailable'), 3)
+        })
+      }
+      const created = await call('/workflow?action=create&cancel=1&id=' + id + '&name=Tea', {
+        method: 'POST',
+      })
+      expect(await created.text()).toBe(id)
+      await flow.waitForStatus('errored')
+      expect(await workflowStatus(id)).toMatchObject({
+        status: 'errored',
+        error: { message: reason },
+      })
+      const history = await call('/workflow?action=history&all=1&id=' + id)
+      const events: unknown = await history.json()
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: 'rollback_step_started',
+          stepName: 'Build greeting-1',
+          config: { timeout: 5000, retries: { limit: 0, delay: 0, backoff: 'exponential' } },
+        }),
+      )
+      expect(events).toContainEqual(expect.objectContaining({ type: 'rollback_completed' }))
+      expect(await env.KV.get('last-rollback')).toBe(
+        ['Build greeting', 1, 'Tea', message, reason].join('|'),
+      )
+    },
+  )
+
   it('starts multiple local instances with generated IDs and shared input', async () => {
     const created = await call('/workflow?action=many&name=Team&retention=1', { method: 'POST' })
     expect(created.status).toBe(200)

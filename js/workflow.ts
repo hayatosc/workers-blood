@@ -37,20 +37,37 @@ export interface WorkflowStepConfigLike {
 
 type WorkflowCallback = (context: WorkflowStepContextLike) => Promise<JsonValue>
 
+interface WorkflowRollbackOptions {
+  rollback(context: {
+    ctx: WorkflowStepContextLike
+    error: Error
+    output: JsonValue | undefined
+  }): Promise<void>
+  rollbackConfig: Pick<WorkflowStepConfigLike, 'retries' | 'timeout'>
+}
+
 export interface WorkflowStepLike {
   do(
     name: string,
     ...args:
-      [callback: WorkflowCallback] | [config: WorkflowStepConfigLike, callback: WorkflowCallback]
+      | [callback: WorkflowCallback]
+      | [
+          config: WorkflowStepConfigLike,
+          callback: WorkflowCallback,
+          rollback?: WorkflowRollbackOptions,
+        ]
   ): Promise<unknown>
   waitForEvent?(name: string, options: { type: string; timeout?: number }): Promise<unknown>
   sleep?(name: string, durationMs: number): Promise<void>
   sleepUntil?(name: string, timestampMs: number): Promise<void>
 }
 
+type StepEntry = (input: JsonValue, context: WorkflowStepContextLike) => Promise<JsonValue>
+
 export interface WorkflowRun {
   readonly step: WorkflowStepLike
-  readonly execute?: (input: JsonValue, context: WorkflowStepContextLike) => Promise<JsonValue>
+  readonly execute?: StepEntry
+  readonly rollback?: StepEntry
 }
 
 export function workflowEvent(event: WorkflowEventLike) {
@@ -322,12 +339,32 @@ export async function runWorkflowCall(
       await workflow.step[method](name, input)
       return new Uint8Array()
     }
-    const { execute } = workflow
+    const { execute, rollback } = workflow
     if (!execute) throw new MissingBinding('Missing wb_handle_workflow_step export')
     const callback: WorkflowCallback = (context) => execute(input, context)
-    const { config } = args
+    const { config, rollback: rollbackConfig } = args
     if (config !== undefined && !isStepConfig(config))
       throw new TypeError('Invalid Workflow step config')
+    if (rollbackConfig !== undefined) {
+      if (!rollback) throw new MissingBinding('Missing wb_handle_workflow_rollback export')
+      if (!isStepConfig(rollbackConfig) || rollbackConfig.sensitive !== undefined)
+        throw new TypeError('Invalid Workflow rollback config')
+      return encodeRpcJson(
+        await workflow.step.do(name, config ?? {}, callback, {
+          rollbackConfig,
+          async rollback({ ctx: context, error, output }) {
+            await rollback(
+              {
+                input,
+                error: { name: error.name, message: error.message },
+                output: output === undefined ? null : { value: output },
+              },
+              context,
+            )
+          },
+        }),
+      )
+    }
     const result = config
       ? await workflow.step.do(name, config, callback)
       : await workflow.step.do(name, callback)

@@ -124,6 +124,24 @@ pub fn wb_handle_workflow_step(bytes: [u8]) {
     }
 }
 
+fn cancel_greeting(ctx: workers.host.WorkflowRollbackContext<http_fixture.GreetingInput, http_fixture.GreetingResult>) -> Result<(), str> needs { workers.host.Host, workers.Kv } {
+    let message = match ctx.output {
+        .Some(result) => result.message.clone(),
+        .None => "no output",
+    }
+    let count: u32 = ctx.step.count
+    let line = "${ctx.step.name}|${count}|${ctx.step.input.name}|${message}|${ctx.error.message}"
+    record("last-rollback", std.bytes.of_str(line))
+    .Ok(())
+}
+
+@export("wb_handle_workflow_rollback")
+pub fn wb_handle_workflow_rollback(bytes: [u8]) {
+    provide { workers.host.Host, workers.host.KvHost } {
+        workers.host.dispatch_workflow_rollback<http_fixture.GreetingInput, http_fixture.GreetingResult>(bytes, cancel_greeting)
+    }
+}
+
 fn workflow(req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError } {
     let flow = workers.host.Workflow { binding: "GREETINGS" }
     let id = req.query_param("id")
@@ -135,6 +153,7 @@ fn workflow(req: workers.Request) -> workers.Response needs { workers.host.Host 
     } else { .None }
     if req.method == .Post && action == "create" {
         if req.query_param("wait") == .Some("1") { params.wait_for_name = .Some(true) }
+        if req.query_param("cancel") == .Some("1") { params.cancel_delivery = .Some(true) }
         let instance = flow.create(workers.host.WorkflowCreate { id, params, retention })?
         return workers.Response.ok_text(instance.id)
     }

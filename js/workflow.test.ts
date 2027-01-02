@@ -245,6 +245,43 @@ describe('runWorkflowCall', () => {
     expect(execute).not.toHaveBeenCalled()
   })
 
+  it('requires the rollback export only when registering compensation', async () => {
+    const ctx = new Invocation({})
+    const perform = vi.fn<WorkflowStepLike['do']>().mockResolvedValue(null)
+    const execute = vi.fn<NonNullable<WorkflowRun['execute']>>()
+    const rollback = vi.fn<NonNullable<WorkflowRun['rollback']>>().mockResolvedValue(null)
+    const input = { order: 'tea' }
+    const register = (policy: unknown) =>
+      runWorkflowCall('workflow.step', { name: 'reserve', rollback: policy }, json(input), ctx)
+    ctx.workflow = { step: { do: perform }, execute }
+    await expect(register({})).rejects.toThrow(MissingBinding)
+    ctx.workflow = { step: { do: perform }, execute, rollback }
+    await expect(register({ sensitive: 'output' })).rejects.toThrow(TypeError)
+    await expect(register({ retries: { delay: 100 } })).rejects.toThrow(TypeError)
+    expect(perform).not.toHaveBeenCalled()
+    const policy = { retries: { limit: 1, delay: 20 }, timeout: 2000 }
+    expect(await register(policy)).toEqual(json(null))
+    const options = perform.mock.calls[0]?.[3]
+    if (!options) throw new Error('Missing rollback options')
+    expect(options.rollbackConfig).toEqual(policy)
+    expect(rollback).not.toHaveBeenCalled()
+    const original = { step: { name: 'reserve', count: 2 }, attempt: 3 }
+    const error = new RangeError('canceled')
+    const reason = { name: 'RangeError', message: 'canceled' }
+    await options.rollback({ ctx: original, error, output: null })
+    expect(rollback).toHaveBeenLastCalledWith(
+      { input, error: reason, output: { value: null } },
+      original,
+    )
+    await options.rollback({ ctx: original, error, output: undefined })
+    expect(rollback).toHaveBeenLastCalledWith({ input, error: reason, output: null }, original)
+    rollback.mockRejectedValueOnce(new Error('unavailable'))
+    await expect(options.rollback({ ctx: original, error, output: 12 })).rejects.toThrow(
+      'unavailable',
+    )
+    expect(execute).not.toHaveBeenCalled()
+  })
+
   it('routes relative sleeps and absolute deadlines without a step callback export', async () => {
     const ctx = new Invocation({})
     const perform = vi.fn<WorkflowStepLike['do']>()

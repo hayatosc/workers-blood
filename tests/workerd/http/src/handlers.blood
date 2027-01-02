@@ -271,6 +271,8 @@ pub struct GreetingInput {
     pub name: str
     @std.Json(omit_empty)
     pub wait_for_name: Option<bool> = .None
+    @std.Json(omit_empty)
+    pub cancel_delivery: Option<bool> = .None
 }
 
 @derive(std.Json, Eq)
@@ -299,7 +301,15 @@ fn greeting_config() -> workers.host.WorkflowStepConfig {
 }
 
 fn greeting_from_input(input: GreetingInput) -> Result<GreetingResult, str> needs { workers.host.WorkflowSteps } {
-    let result = workers.host.WorkflowSteps.run<GreetingInput, GreetingResult>(GREETING_STEP, input, greeting_config()) catch { e => return .Err("greeting step failed: $e") }
+    let config = greeting_config()
+    if input.cancel_delivery == .Some(true) {
+        config.rollback = .Some(workers.host.WorkflowStepRollbackConfig {
+            retries: .Some(workers.host.WorkflowRetries { limit: 0u32, delay_ms: 0u64 }),
+            timeout_ms: .Some(5000u64),
+        })
+    }
+    let result = workers.host.WorkflowSteps.run<GreetingInput, GreetingResult>(GREETING_STEP, input, config) catch { e => return .Err("greeting step failed: $e") }
+    if input.cancel_delivery == .Some(true) { return .Err("delivery canceled") }
     .Ok(result)
 }
 
