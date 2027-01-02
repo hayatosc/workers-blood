@@ -94,10 +94,18 @@ it('round-trips Vectorize V2 through Wasm with an invocation-local binding', asy
     (['insert', 'upsert'] as const).map(async (op) => {
       expect(await (await post(op, [vector])).json()).toEqual({ mutation_id: op })
       expect(index[op]).toHaveBeenCalledWith([vector])
+      const bare = { id: 'b', values: vector.values }
+      const withMetadata = { ...bare, id: 'c', metadata: vector.metadata }
+      expect((await post(op, [bare, withMetadata])).status).toBe(200)
+      expect(index[op]).toHaveBeenLastCalledWith([bare, withMetadata])
     }),
   )
   expect(await (await post('get', ['a'])).json()).toEqual([vector])
   expect(index.getByIds).toHaveBeenCalledWith(['a'])
+  index.getByIds.mockResolvedValueOnce([{ id: 'a', values: vector.values }])
+  expect(await (await post('get', ['a'])).json()).toEqual([
+    { id: 'a', values: vector.values, namespace: null, metadata: null },
+  ])
   const second = { ...vector, id: 'b' }
   index.getByIds
     .mockResolvedValueOnce([second, vector])
