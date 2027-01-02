@@ -108,6 +108,8 @@ describe('Email Worker through Blood on workerd', () => {
         .mockResolvedValue({ messageId: 'sent' })
       const reply = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
       open.mockReturnValue(new Blob([bytes]).stream())
+      const subject = 'a'.repeat(998)
+      message.headers.set('subject', subject)
       await worker.email(
         { ...message, rawSize: bytes.length, reply },
         {
@@ -118,7 +120,7 @@ describe('Email Worker through Blood on workerd', () => {
       expect(open).toHaveBeenCalledOnce()
       const outgoing = {
         from: message.to,
-        subject: 'Copy',
+        subject,
         headers: {
           'X-Case_ID': '案件 42',
           'Auto-Submitted': action === 'reply' ? 'auto-replied' : 'auto-generated',
@@ -148,6 +150,18 @@ describe('Email Worker through Blood on workerd', () => {
       expect(setReject).not.toHaveBeenCalled()
     },
   )
+
+  it.each(['send', 'reply'])('rejects an oversized subject in Blood before %s', async (action) => {
+    const { message } = delivery()
+    message.headers.set('subject', 'a'.repeat(999))
+    const send = vi.fn<() => Promise<unknown>>()
+    const reply = vi.fn<() => Promise<void>>()
+    await expect(
+      worker.email({ ...message, reply }, { EMAIL_ACTION: action, REPORT_EMAIL: { send } }),
+    ).rejects.toThrow(action === 'reply' ? 'InvalidSubject' : 'email handler requested retry')
+    expect(send).not.toHaveBeenCalled()
+    expect(reply).not.toHaveBeenCalled()
+  })
 
   it('stores the exact MIME bytes only in the inbox namespace', async () => {
     const { message, open, forward, setReject } = delivery()

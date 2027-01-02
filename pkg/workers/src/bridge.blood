@@ -1601,12 +1601,6 @@ function singleLine(value) {
   return typeof value === "string" && !value.includes("\r") && !value.includes(`
 `) && !value.includes("\x00");
 }
-var maxRecipients = 50;
-var maxAttachments = 32;
-var maxHeaderBytes = 16 * 1024;
-var maxStandardHeaders = 20;
-var maxSubjectChars = 998;
-var maxMessageBytes = 25 * 1024 * 1024;
 function emailField(value) {
   return singleLine(value) && value.trim().length > 0;
 }
@@ -1652,65 +1646,20 @@ function emailParts(value) {
   }
   throw new TypeError("Invalid email body");
 }
-var standardHeaders = new Set([
-  "in-reply-to",
-  "references",
-  "thread-index",
-  "thread-topic",
-  "list-unsubscribe",
-  "list-unsubscribe-post",
-  "list-id",
-  "list-archive",
-  "list-help",
-  "list-owner",
-  "list-post",
-  "list-subscribe",
-  "precedence",
-  "auto-submitted",
-  "content-language",
-  "keywords",
-  "comments",
-  "importance",
-  "priority",
-  "sensitivity",
-  "organization",
-  "require-recipient-valid-since",
-  "expires",
-  "reply-by",
-  "archived-at",
-  "otp-token"
-]);
 function emailHeaders(value) {
   if (value === undefined)
     return;
   if (!isRecord(value) || Array.isArray(value))
     throw new TypeError("Invalid email headers");
-  const encoder = new TextEncoder;
   const names = new Set;
   const headers = {};
-  let standard = 0;
-  let size = 0;
   for (const [name, text] of Object.entries(value)) {
-    if (name.length > 100 || !/^[a-zA-Z0-9_-]+$/u.test(name) || !emailField(text))
+    if (!/^[a-zA-Z][a-zA-Z0-9_-]+$/u.test(name) || !emailField(text))
       throw new TypeError("Invalid email header");
     const key = name.toLowerCase();
     if (names.has(key))
       throw new TypeError("Duplicate email header");
     names.add(key);
-    if (!key.startsWith("x-") || key.length === 2) {
-      if (!standardHeaders.has(key))
-        throw new TypeError("Unsupported email header");
-      if (++standard > maxStandardHeaders)
-        throw new TypeError("Too many standard email headers");
-    }
-    if (text.length > 2048)
-      throw new TypeError("Email header value too large");
-    const bytes = encoder.encode(text).length;
-    if (bytes > 2048)
-      throw new TypeError("Email header value too large");
-    size += name.length + bytes + 4;
-    if (size > maxHeaderBytes)
-      throw new TypeError("Email headers too large");
     headers[name] = text;
   }
   return names.size ? headers : undefined;
@@ -1732,9 +1681,6 @@ function attachment(value) {
     throw new TypeError("Invalid email attachment");
   if (contentId !== undefined && !emailField(contentId))
     throw new TypeError("Invalid attachment content ID");
-  return { filename, type, base64, contentId };
-}
-function decodeAttachment({ filename, type, base64, contentId }) {
   const content = attachmentBytes(base64);
   if (contentId === undefined)
     return { filename, type, content, disposition: "attachment" };
@@ -1744,23 +1690,17 @@ function emailContent(value) {
   if (!isRecord(value))
     throw new TypeError("Invalid email content");
   const { subject, sender, reply_to: replyTo, attachments: files = [] } = value;
-  if (!emailField(subject) || subject.length > maxSubjectChars * 2 || Array.from(subject).length > maxSubjectChars)
+  if (!emailField(subject))
     throw new TypeError("Invalid email subject");
-  const parts = emailParts(value.body);
-  const headers = emailHeaders(value.headers);
-  if (!Array.isArray(files) || files.length > maxAttachments)
+  if (!Array.isArray(files))
     throw new TypeError("Invalid email attachments");
-  const attachments = files.map(attachment);
-  const remaining = attachments.reduce((limit, file) => limit - file.base64.length, maxMessageBytes);
-  const length = (parts.text?.length ?? 0) + (parts.html?.length ?? 0);
-  if (length > remaining || length * 3 > remaining && utf8ByteLength(parts.text ?? "") + utf8ByteLength(parts.html ?? "") > remaining)
-    throw new TypeError("Email body too large");
+  const headers = emailHeaders(value.headers);
   return {
     from: address(sender),
     subject,
-    ...parts,
+    ...emailParts(value.body),
     ...headers && { headers },
-    ...attachments.length && { attachments: attachments.map(decodeAttachment) },
+    ...files.length && { attachments: files.map(attachment) },
     ...replyTo !== undefined && { replyTo: address(replyTo) }
   };
 }
@@ -1771,8 +1711,7 @@ function outgoingEmail(body) {
   const { to, cc, bcc } = message;
   if (!Array.isArray(to) || !Array.isArray(cc) || !Array.isArray(bcc))
     throw new TypeError("Invalid email recipients");
-  const count = to.length + cc.length + bcc.length;
-  if (!count || count > maxRecipients)
+  if (!to.length && !cc.length && !bcc.length)
     throw new TypeError("Invalid email recipient count");
   return {
     ...emailContent(message.content),
@@ -1781,17 +1720,12 @@ function outgoingEmail(body) {
     ...bcc.length && { bcc: bcc.map(address) }
   };
 }
-function isEmailSender(value) {
-  return isRecord(value) && typeof value.send === "function";
-}
 async function sendEmail(ctx, name, body) {
   const message = outgoingEmail(body);
-  const sender = binding(ctx.env, name);
-  if (!isEmailSender(sender))
-    throw new TypeError("Invalid email binding");
+  const send = bindingMethod(binding(ctx.env, name), "send");
   let result;
   try {
-    result = await sender.send(message);
+    result = await send(message);
   } catch (error) {
     if (isRecord(error) && typeof error.code === "string" && /^E_[A-Z0-9_]+$/u.test(error.code))
       return json({ code: error.code });

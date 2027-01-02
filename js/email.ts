@@ -1,5 +1,11 @@
-import { utf8ByteLength } from './abi.ts'
-import { binding, decodePlainJson, isRecord, json, type Invocation } from './invocation.ts'
+import {
+  binding,
+  bindingMethod,
+  decodePlainJson,
+  isRecord,
+  json,
+  type Invocation,
+} from './invocation.ts'
 
 export interface EmailMessageLike {
   readonly from: string
@@ -21,13 +27,6 @@ function singleLine(value: unknown): value is string {
     !value.includes('\0')
   )
 }
-
-const maxRecipients = 50
-const maxAttachments = 32
-const maxHeaderBytes = 16 * 1024
-const maxStandardHeaders = 20
-const maxSubjectChars = 998
-const maxMessageBytes = 25 * 1024 * 1024
 
 function emailField(value: unknown): value is string {
   return singleLine(value) && value.trim().length > 0
@@ -70,58 +69,17 @@ function emailParts(value: unknown) {
   throw new TypeError('Invalid email body')
 }
 
-const standardHeaders = new Set([
-  'in-reply-to',
-  'references',
-  'thread-index',
-  'thread-topic',
-  'list-unsubscribe',
-  'list-unsubscribe-post',
-  'list-id',
-  'list-archive',
-  'list-help',
-  'list-owner',
-  'list-post',
-  'list-subscribe',
-  'precedence',
-  'auto-submitted',
-  'content-language',
-  'keywords',
-  'comments',
-  'importance',
-  'priority',
-  'sensitivity',
-  'organization',
-  'require-recipient-valid-since',
-  'expires',
-  'reply-by',
-  'archived-at',
-  'otp-token',
-])
-
 function emailHeaders(value: unknown) {
   if (value === undefined) return undefined
   if (!isRecord(value) || Array.isArray(value)) throw new TypeError('Invalid email headers')
-  const encoder = new TextEncoder()
   const names = new Set<string>()
   const headers: Record<string, string> = {}
-  let standard = 0
-  let size = 0
   for (const [name, text] of Object.entries(value)) {
-    if (name.length > 100 || !/^[a-zA-Z0-9_-]+$/u.test(name) || !emailField(text))
+    if (!/^[a-zA-Z][a-zA-Z0-9_-]+$/u.test(name) || !emailField(text))
       throw new TypeError('Invalid email header')
     const key = name.toLowerCase()
     if (names.has(key)) throw new TypeError('Duplicate email header')
     names.add(key)
-    if (!key.startsWith('x-') || key.length === 2) {
-      if (!standardHeaders.has(key)) throw new TypeError('Unsupported email header')
-      if (++standard > maxStandardHeaders) throw new TypeError('Too many standard email headers')
-    }
-    if (text.length > 2048) throw new TypeError('Email header value too large')
-    const bytes = encoder.encode(text).length
-    if (bytes > 2048) throw new TypeError('Email header value too large')
-    size += name.length + bytes + 4
-    if (size > maxHeaderBytes) throw new TypeError('Email headers too large')
     headers[name] = text
   }
   return names.size ? headers : undefined
@@ -143,10 +101,6 @@ function attachment(value: unknown) {
     throw new TypeError('Invalid email attachment')
   if (contentId !== undefined && !emailField(contentId))
     throw new TypeError('Invalid attachment content ID')
-  return { filename, type, base64, contentId }
-}
-
-function decodeAttachment({ filename, type, base64, contentId }: ReturnType<typeof attachment>) {
   const content = attachmentBytes(base64)
   if (contentId === undefined)
     return { filename, type, content, disposition: 'attachment' as const }
@@ -156,31 +110,15 @@ function decodeAttachment({ filename, type, base64, contentId }: ReturnType<type
 function emailContent(value: unknown) {
   if (!isRecord(value)) throw new TypeError('Invalid email content')
   const { subject, sender, reply_to: replyTo, attachments: files = [] } = value
-  if (
-    !emailField(subject) ||
-    subject.length > maxSubjectChars * 2 ||
-    Array.from(subject).length > maxSubjectChars
-  )
-    throw new TypeError('Invalid email subject')
-  const parts = emailParts(value.body)
+  if (!emailField(subject)) throw new TypeError('Invalid email subject')
+  if (!Array.isArray(files)) throw new TypeError('Invalid email attachments')
   const headers = emailHeaders(value.headers)
-  if (!Array.isArray(files) || files.length > maxAttachments)
-    throw new TypeError('Invalid email attachments')
-  const attachments = files.map(attachment)
-  const remaining = attachments.reduce((limit, file) => limit - file.base64.length, maxMessageBytes)
-  const length = (parts.text?.length ?? 0) + (parts.html?.length ?? 0)
-  if (
-    length > remaining ||
-    (length * 3 > remaining &&
-      utf8ByteLength(parts.text ?? '') + utf8ByteLength(parts.html ?? '') > remaining)
-  )
-    throw new TypeError('Email body too large')
   return {
     from: address(sender),
     subject,
-    ...parts,
+    ...emailParts(value.body),
     ...(headers && { headers }),
-    ...(attachments.length && { attachments: attachments.map(decodeAttachment) }),
+    ...(files.length && { attachments: files.map(attachment) }),
     ...(replyTo !== undefined && { replyTo: address(replyTo) }),
   }
 }
@@ -191,8 +129,7 @@ function outgoingEmail(body: Uint8Array) {
   const { to, cc, bcc } = message
   if (!Array.isArray(to) || !Array.isArray(cc) || !Array.isArray(bcc))
     throw new TypeError('Invalid email recipients')
-  const count = to.length + cc.length + bcc.length
-  if (!count || count > maxRecipients) throw new TypeError('Invalid email recipient count')
+  if (!to.length && !cc.length && !bcc.length) throw new TypeError('Invalid email recipient count')
   return {
     ...emailContent(message.content),
     ...(to.length && { to: to.map(address) }),
@@ -201,19 +138,12 @@ function outgoingEmail(body: Uint8Array) {
   }
 }
 
-function isEmailSender(
-  value: unknown,
-): value is { send(message: ReturnType<typeof outgoingEmail>): Promise<unknown> } {
-  return isRecord(value) && typeof value.send === 'function'
-}
-
 export async function sendEmail(ctx: Invocation, name: unknown, body: Uint8Array) {
   const message = outgoingEmail(body)
-  const sender = binding(ctx.env, name)
-  if (!isEmailSender(sender)) throw new TypeError('Invalid email binding')
+  const send = bindingMethod(binding(ctx.env, name), 'send')
   let result: unknown
   try {
-    result = await sender.send(message)
+    result = await send(message)
   } catch (error) {
     if (isRecord(error) && typeof error.code === 'string' && /^E_[A-Z0-9_]+$/u.test(error.code))
       return json({ code: error.code })

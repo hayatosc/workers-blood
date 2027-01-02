@@ -23,6 +23,7 @@ fn handle_email(move message: workers.host.IncomingEmail) -> workers.host.EmailD
         headers.insert("X-Original-Recipient", message.envelope.recipient.clone())
         return message.forward_many(["team@example.org", "archive@example.org"], move headers)
     }
+    let .Ok(subject) = (try message.header("subject")) else { return message.retry() }
     let .Ok(raw) = (try message.raw()) else { return message.retry() }
     let data: Option<Vec<u8>> = try raw.collect(message.envelope.raw_size)
     let .Some(bytes) = data else { return message.retry() }
@@ -30,7 +31,7 @@ fn handle_email(move message: workers.host.IncomingEmail) -> workers.host.EmailD
     let .Ok(icon) = (try workers.host.EmailAttachment.from_bytes("tea.png", "image/png", [0u8, 255u8], .Some("tea"))) else { return message.retry() }
     let content = workers.host.EmailContent {
         sender: workers.host.EmailAddress { email: message.envelope.recipient.clone() },
-        subject: "Copy",
+        subject: subject ?? "Copy",
         body: .Html { html: "<img src=\"cid:tea\">" },
         attachments: [file, icon],
     }

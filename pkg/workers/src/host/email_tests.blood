@@ -42,7 +42,7 @@ test "EmailSender.Memory preserves ordinary and inline attachments through the J
 test "email headers are unique across case and count only standard names against the field limit" {
     let content = sample_outgoing().content
     for (name, value) in [
-        ("Date", "now"), ("Reply-To", "one@example.org"), ("Foo", "bar"), ("X-", "x"),
+        ("Date", "now"), ("From", "other@example.org"), ("Reply-To", "one@example.org"), ("Unknown", "x"), ("X-", "x"),
         ("X-a:b", "value"), ("X-雪", "yes"), ("X-id", " "), ("X-id", "bad\nvalue"),
     ] {
         content.headers.insert(name.clone(), value.clone())
@@ -64,6 +64,20 @@ test "email headers are unique across case and count only standard names against
     content.validate()?
     content.headers.insert(EMAIL_STANDARD_HEADERS[EMAIL_MAX_STANDARD_HEADERS].clone(), "two")
     assert (try content.validate()) == .Err(.TooManyStandardHeaders)
+}
+
+test "standard email headers are distinct and accepted in mixed case" {
+    let content = sample_outgoing().content
+    for i in 0..EMAIL_STANDARD_HEADERS.len() {
+        let name = std.text.ascii_lower_str(EMAIL_STANDARD_HEADERS[i])
+        for j in 0..i { assert !std.text.eq_ignore_ascii_case(name, EMAIL_STANDARD_HEADERS[j]) }
+        content.headers.insert(name, "value")
+        content.headers.insert("X-Case_ID", "案件 42")
+        content.validate()?
+        content.headers.insert(EMAIL_STANDARD_HEADERS[i].clone(), "other")
+        assert (try content.validate()) == .Err(.InvalidHeader { index: 2u64 })
+        content.headers.clear()
+    }
 }
 
 @derive(Copy, Show)
@@ -96,6 +110,9 @@ fn expected_header_budget(input: HeaderBatch) -> bool {
 }
 
 test "email header limits match UTF-8 wire size including separators and CRLF" (seed: u64) {
+    assert header_batch_fits(.{ lines: 8, chars: 680, suffix: 1 })
+    assert !header_batch_fits(.{ lines: 8, chars: 680, suffix: 2 })
+    assert !header_batch_fits(.{ lines: 1, chars: 683, suffix: 0 })
     verify.compare<HeaderBatch, bool>(
         .{ name: "email_headers", seed, trials: 96 }, draw_header_batch,
         header_batch_fits, expected_header_budget,
