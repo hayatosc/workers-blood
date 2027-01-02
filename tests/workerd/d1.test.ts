@@ -9,6 +9,71 @@ const call = (path: string, init?: RequestInit) =>
 
 afterEach(reset)
 
+describe('typed batches on a D1 session', () => {
+  it('reads back each insert in its own batch on local D1', async () => {
+    expect((await call('/init', { method: 'POST' })).status).toBe(200)
+    const titles = ['Tea', '珈琲']
+    const todos = await Promise.all(
+      titles.map(async (title) => {
+        const response = await call('/todos/session-batch', {
+          method: 'POST',
+          body: JSON.stringify({ title }),
+        })
+        expect(response.status).toBe(201)
+        expect(response.headers.get('x-d1-bookmark')).toBeTruthy()
+        return parseTodo(await response.json())
+      }),
+    )
+    expect(todos.map((todo) => todo.title)).toEqual(titles)
+    expect(todos[0].id).not.toBe(todos[1].id)
+  })
+
+  it('submits a typed write and read together through the session', async () => {
+    const title = "don't split"
+    const run = vi.fn<() => never>()
+    const raw = vi.fn<() => never>()
+    const write = { run }
+    const read = { raw }
+    const bind = vi.fn<(title: string) => typeof write>(() => write)
+    const prepare = (sql: string) => (sql.startsWith('INSERT') ? { bind } : read)
+    const batch = vi.fn<() => Promise<unknown>>().mockResolvedValue([
+      { success: true, meta: { changes: 1 }, results: null },
+      { success: true, results: [{ done: 0, title, id: 92 }] },
+    ])
+    const session = { prepare, batch, getBookmark: () => 'after-insert' }
+    const req = new Request('https://app/todos/session-batch', {
+      method: 'POST',
+      body: JSON.stringify({ title }),
+    })
+    const response = await worker.fetch(req, { DB: { withSession: () => session } })
+    expect(batch).toHaveBeenCalledExactlyOnceWith([write, read])
+    expect(bind).toHaveBeenCalledExactlyOnceWith(title)
+    expect(run).not.toHaveBeenCalled()
+    expect(raw).not.toHaveBeenCalled()
+    expect(response.status).toBe(201)
+    expect(response.headers.get('x-d1-bookmark')).toBe('after-insert')
+    expect(await response.json()).toEqual({ id: 92, title, done: 0 })
+  })
+
+  it('never retries a typed write or issues a bookmark for a malformed read result', async () => {
+    const batch = vi.fn<() => Promise<unknown>>().mockResolvedValue([
+      { success: true, meta: { changes: 1 }, results: [] },
+      { success: true, results: [{ title: 'missing id and done' }] },
+    ])
+    const getBookmark = vi.fn<() => string>(() => 'incomplete')
+    const session = { prepare: () => ({ bind: () => ({}) }), batch, getBookmark }
+    const req = new Request('https://app/todos/session-batch', {
+      method: 'POST',
+      body: JSON.stringify({ title: 'one attempt' }),
+    })
+    const response = await worker.fetch(req, { DB: { withSession: () => session } })
+    expect(response.status).toBe(500)
+    expect(batch).toHaveBeenCalledOnce()
+    expect(getBookmark).not.toHaveBeenCalled()
+    expect(response.headers.has('x-d1-bookmark')).toBe(false)
+  })
+})
+
 describe('typed inserts on D1 and Durable Object SQLite', () => {
   it.each(['?returning', '?returning&session', '?returning&list=generated'])(
     'returns generated ids and defaults from every statement %s',

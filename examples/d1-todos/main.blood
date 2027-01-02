@@ -65,6 +65,27 @@ fn delete_batch(req: workers.Request) -> workers.Response needs { sql.Db } {
     }
 }
 
+pub fn collection(req: workers.Request) -> workers.Response needs { sql.Db } {
+    match req.method {
+        .Get => try {
+            let todos = sql"SELECT id, title, done FROM todos ORDER BY id".query_as<Todo>()?
+            workers.Response.json(workers.status_ok(), TodoList { todos })
+        } catch {
+            e => workers.Response.internal_error("list failed: $e"),
+        },
+        .Post => {
+            let title = parse_title(req) catch { resp => return resp }
+            try {
+                let created = sql"INSERT INTO todos(title, done) VALUES($title, 0) RETURNING id, title, done".returning_one<Todo>()?
+                workers.Response.json(workers.status_created(), created)
+            } catch {
+                e => workers.Response.internal_error("insert failed: $e"),
+            }
+        },
+        _ => workers.Response.method_not_allowed(),
+    }
+}
+
 pub fn handle(req: workers.Request) -> workers.Response needs { sql.Db } {
     if req.path == "/todos/batch" && req.method is .Delete { return delete_batch(req) }
     if req.path == "/init" {
@@ -76,28 +97,7 @@ pub fn handle(req: workers.Request) -> workers.Response needs { sql.Db } {
             e => workers.Response.internal_error("init failed: $e")
         }
     }
-    if req.path == "/todos" {
-        match req.method {
-            .Get => {
-                return try {
-                    let todos = sql"SELECT id, title, done FROM todos ORDER BY id".query_as<Todo>()?
-                    workers.Response.json(workers.status_ok(), TodoList { todos })
-                } catch {
-                    e => workers.Response.internal_error("list failed: $e")
-                }
-            }
-            .Post => {
-                let title = parse_title(req) catch { resp => return resp }
-                return try {
-                    let created = sql"INSERT INTO todos(title, done) VALUES($title, 0) RETURNING id, title, done".returning_one<Todo>()?
-                    workers.Response.json(workers.status_created(), created)
-                } catch {
-                    e => workers.Response.internal_error("insert failed: $e")
-                }
-            }
-            _ => return workers.Response.method_not_allowed(),
-        }
-    }
+    if req.path == "/todos" { return collection(req) }
     if req.path.starts_with("/todos/") {
         let rest = req.path[7..req.path.len()].clone()
         if rest.ends_with("/done") {

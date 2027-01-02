@@ -31,21 +31,8 @@ fn session_todos(req: workers.Request) -> workers.Response needs { workers.host.
         .None => if req.method is .Post { .FirstPrimary } else { .FirstUnconstrained },
     }
     let session = workers.d1.with_session("DB", start)?
-    let response = provide { workers.d1.SessionLive(session) } {
-        if req.method is .Post {
-            let title = d1_todos.parse_title(req) catch { resp => return resp }
-            let batch = sql.batch()
-            let write = batch.exec(sql"INSERT INTO todos(title) VALUES($title)")
-            let read = batch.query_one<d1_todos.Todo>(sql"SELECT id, title, done FROM todos WHERE id = last_insert_rowid()")
-            let results = batch.run()?
-            if results.exec(write)? != 1i64 { fail .Internal }
-            let todo = results.one(read)?
-            workers.Response.json(workers.status_created(), todo)
-        } else {
-            let todos = sql"SELECT id, title, done FROM todos ORDER BY id".query_as<d1_todos.Todo>()?
-            workers.Response.json(workers.status_ok(), d1_todos.TodoList { todos })
-        }
-    }
+    let response = provide { workers.d1.SessionLive(session) } { d1_todos.collection(req) }
+    if !response.is_ok() { return response }
     if session.get_bookmark()? is .Some(bookmark) {
         return workers.Response.with_header(move response, "x-d1-bookmark", bookmark)
     }
