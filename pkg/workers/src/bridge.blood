@@ -394,11 +394,12 @@ options===void 0?void 0:aiRecord(args.options),items=searchCollection(ctx,args,"
 {type:mime_type}));return encodePlainJson(options?await upload(name,content,options):await upload(name,content))}finally{
 cancelUnused(source)}}function registerAiStream(stream,expected,ctx){if(expected&&!stream.locked)return json(ctx.streams.
 add(stream));throw cancelUnused(stream),TypeError("Unexpected AI stream")}function aiOptions(value,op){let{gateway,conversionOptions,
-queueRequest}=value===void 0?{}:aiRecord(value);if(gateway!==void 0&&(!isRecord(gateway)||typeof gateway.id!=="string"))
-throw TypeError("Invalid AI gateway");if(conversionOptions!==void 0){if(op!=="ai.toMarkdown"&&op!=="ai.toMarkdownBatch")
-throw TypeError("Unexpected AI conversion options");aiRecord(conversionOptions)}if(queueRequest!==void 0&&(op!=="ai.run"||
-queueRequest!==!0))throw TypeError("Invalid AI batch option");if(!queueRequest&&gateway===void 0&&conversionOptions===void 0&&
-op!=="ai.raw")return;return{...gateway!==void 0&&{gateway},...queueRequest&&{queueRequest},...conversionOptions!==void 0&&
+queueRequest,tags}=value===void 0?{}:aiRecord(value);if(gateway!==void 0&&(!isRecord(gateway)||typeof gateway.id!=="stri\
+ng"))throw TypeError("Invalid AI gateway");let convert=op==="ai.toMarkdown"||op==="ai.toMarkdownBatch";if(tags!==void 0&&
+(convert||!isStringArray(tags)))throw TypeError("Invalid AI tags");if(conversionOptions!==void 0){if(!convert)throw TypeError("\
+Unexpected AI conversion options");aiRecord(conversionOptions)}if(queueRequest!==void 0&&(op!=="ai.run"||queueRequest!==
+!0))throw TypeError("Invalid AI batch option");if(!queueRequest&&!gateway&&!tags&&!conversionOptions&&op!=="ai.raw")return;
+return{...gateway!==void 0&&{gateway},...queueRequest&&{queueRequest},...tags!==void 0&&{tags},...conversionOptions!==void 0&&
 {conversionOptions},...op==="ai.raw"&&{returnRawResponse:!0}}}function conversionResult(value,name){if(!isRecord(value)||
 value.name!==name||typeof value.id!=="string")throw TypeError("Invalid conversion result");let{id,format,tokens,data,error}=value,
 mime_type=value.mimeType??value.mimetype;if(typeof mime_type!=="string")throw TypeError("Invalid conversion media type");

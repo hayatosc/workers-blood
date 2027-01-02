@@ -209,6 +209,7 @@ fn inference(path: str, input: Prompt) -> workers.host.StreamingResponse needs {
         let gateway = workers.host.AiGatewayOptions { id: "test", skip_cache: .Some(false), cache_ttl: .Some(60u32) }
         let options = workers.host.AiRunOptions { gateway: .Some(gateway) }
         if path == "/ai/raw" { return ai.run_raw<Prompt>("test/text", input, options)? }
+        options.tags = ["team:docs", "v1.2", "team:docs"]
         let answer = ai.run<Prompt, Answer>("test/text", input, options)?
         return workers.host.StreamingResponse { head: workers.Response.ok_text(answer.response), body: .None }
     }

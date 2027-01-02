@@ -16,6 +16,21 @@ pub fn is_js_blank(value: str) -> bool {
     true
 }
 
+@budget(max_heap_allocs: 0)
+fn index_distinct_tags(tags: [str], mut indices: [u64], max_count: u64, max_bytes: u64) -> u64 fails { CallError }
+    requires indices.len() == max_count
+    ensures { count => count <= max_count && count <= tags.len() } {
+    let count = 0u64
+    for i in 0..tags.len() {
+        if tags[i].len() > max_bytes { fail .Failed }
+        if std.slice.any(indices[0..count], { j => tags[j] == tags[i] }) { continue }
+        if count == max_count { fail .Failed }
+        indices[count] = i
+        count += 1u64
+    }
+    count
+}
+
 fn result_size(rc: i32, capacity: u64) -> u64 fails { CallError }
     ensures { n => (rc >= 0 && n == rc.to_u64() && n <= capacity) || (rc < -3 && n > capacity) } {
     if rc == -3 { fail .Timeout }
