@@ -97,7 +97,8 @@ fn call_bool(op: str, args: [u8], body: [u8] = []) -> bool needs { Host } fails 
     bool_reply(rc, out)?
 }
 
-fn call_ack(op: str, args: str, body: [u8] = []) needs { Host } fails { CallError } {
+@budget(max_heap_allocs: 0)
+fn call_ack(op: str, args: [u8], body: [u8] = []) needs { Host } fails { CallError } {
     if !call_bool(op, args, body)? { fail .BadWire }
 }
 
@@ -127,9 +128,9 @@ fn call_uint(op: str, args: [u8], body: [u8] = []) -> u64 needs { Host } fails {
 }
 
 @budget(max_heap_allocs: 0)
-fn decimal_field(mut data: [u8], at: u64, prefix: str, value: u32) -> u64 {
+fn decimal_field(mut data: [u8], at: u64, prefix: str, value: u64) -> u64 {
     for i in 0..prefix.len() { data[at + i] = prefix.byte(i) }
-    std.text.write_decimal(mut data, at + prefix.len(), value.to_u64())
+    std.text.write_decimal(mut data, at + prefix.len(), value)
 }
 
 @budget(max_heap_allocs: 0)
@@ -143,12 +144,30 @@ fn handle_args(id: u32, timeout_ms: FetchTimeout = 0u32, size: Option<u32> = .No
 fn handle_fields(id: u32, timeout: Option<u32>, size: Option<u32> = .None) -> ([u8; 59], u64)
     ensures { result => result.1 >= 8u64 && result.1 <= result.0.len() } {
     let data: [u8; 59] = [0u8; 59]
-    let end = decimal_field(mut data, 0u64, r#"{"id":"#, id)
+    let end = decimal_field(mut data, 0u64, r#"{"id":"#, id.to_u64())
     if timeout is .Some(timeout_ms) {
-        end = decimal_field(mut data, end, r#","timeout_ms":"#, timeout_ms)
+        end = decimal_field(mut data, end, r#","timeout_ms":"#, timeout_ms.to_u64())
     }
     if size is .Some(n) {
-        end = decimal_field(mut data, end, r#","size":"#, n)
+        end = decimal_field(mut data, end, r#","size":"#, n.to_u64())
+    }
+    data[end] = '}'
+    (data, end + 1u64)
+}
+
+@derive(Copy)
+enum SocketField {
+    Deadline(u64)
+    CloseCode(u16)
+}
+
+@budget(max_heap_allocs: 0)
+fn socket_field_args(id: u32, field: SocketField) -> ([u8; 59], u64)
+    ensures { result => result.1 <= result.0.len() } {
+    let (data, n) = handle_args(id)
+    let end = match field {
+        .Deadline(ms) => decimal_field(mut data, n - 1u64, r#","deadline":"#, ms),
+        .CloseCode(code) => decimal_field(mut data, n - 1u64, r#","code":"#, code.to_u64()),
     }
     data[end] = '}'
     (data, end + 1u64)
