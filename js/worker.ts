@@ -22,6 +22,7 @@ import {
   type TracingLike,
   isBodyStream,
   isRecord,
+  lookupBinding,
   json,
   MissingBinding,
   spanFields,
@@ -46,7 +47,7 @@ import { runAiCall } from './ai.ts'
 import { runImagesCall, runVideoCall, transformMedia } from './images.ts'
 import { htmlAttribute, htmlText, rewriteHtml } from './html.ts'
 import { runFetchCall, runHonoCall } from './fetch.ts'
-import { runKvCall } from './kv.ts'
+import { isKvNamespace, runKvCall } from './kv.ts'
 import { runCacheCall } from './cache.ts'
 import {
   runWorkflowCall,
@@ -193,44 +194,20 @@ interface BloodWasmExports extends BloodTrapExports {
   rawExports: WebAssembly.Exports
 }
 
-interface KvNamespaceLike {
-  get(
-    key: string,
-    opts: { type: 'arrayBuffer' },
-  ): Promise<ArrayBuffer | Uint8Array | null | undefined>
-  put(key: string, value: Uint8Array, opts?: { expirationTtl: number }): Promise<void>
-  delete(key: string): Promise<void>
-  list(opts?: { prefix: string }): Promise<{ keys?: Array<{ name: string }> }>
-}
-
 interface QueueProducerLike {
   send(body: Uint8Array, opts: { contentType: 'bytes'; delaySeconds?: number }): Promise<void>
 }
 
-function isAllocFn(
+function isWasmFunction(
   value: WebAssembly.ExportValue | undefined,
-): value is (size: number, align: number) => number {
+): value is (...args: number[]) => void {
   return typeof value === 'function'
 }
 
-function isFreeFn(
+function isPointerFunction(
   value: WebAssembly.ExportValue | undefined,
-): value is (ptr: number, size: number) => void {
-  return typeof value === 'function'
-}
-
-function isVoidFn(value: WebAssembly.ExportValue | undefined): value is () => void {
-  return typeof value === 'function'
-}
-
-function isPtrFn(value: WebAssembly.ExportValue | undefined): value is () => number {
-  return typeof value === 'function'
-}
-
-function isEntryFn(
-  value: WebAssembly.ExportValue | undefined,
-): value is (p: number, len: number) => void {
-  return typeof value === 'function'
+): value is (...args: number[]) => number {
+  return isWasmFunction(value)
 }
 
 function parseBloodExports(exports: WebAssembly.Exports): BloodWasmExports {
@@ -238,62 +215,34 @@ function parseBloodExports(exports: WebAssembly.Exports): BloodWasmExports {
   if (!(memory instanceof WebAssembly.Memory)) {
     throw new Error('wasm module does not export memory')
   }
-  if (!isAllocFn(blood_alloc)) {
+  if (!isPointerFunction(blood_alloc)) {
     throw new Error('wasm module does not export blood_alloc')
   }
-  if (!isFreeFn(blood_free)) {
+  if (!isWasmFunction(blood_free)) {
     throw new Error('wasm module does not export blood_free')
   }
   return {
     memory,
     blood_alloc,
     blood_free,
-    __wasm_call_ctors: isVoidFn(__wasm_call_ctors) ? __wasm_call_ctors : undefined,
-    __blood_last_trap_ptr: isPtrFn(__blood_last_trap_ptr) ? __blood_last_trap_ptr : undefined,
+    __wasm_call_ctors: isWasmFunction(__wasm_call_ctors) ? __wasm_call_ctors : undefined,
+    __blood_last_trap_ptr: isPointerFunction(__blood_last_trap_ptr)
+      ? __blood_last_trap_ptr
+      : undefined,
     rawExports: exports,
   }
-}
-
-function isKvNamespace(value: unknown): value is KvNamespaceLike {
-  return (
-    isRecord(value) &&
-    typeof value.get === 'function' &&
-    typeof value.put === 'function' &&
-    typeof value.delete === 'function' &&
-    typeof value.list === 'function'
-  )
-}
-
-function getKvNamespace(env: WorkerEnv, name: string): KvNamespaceLike | undefined {
-  const value = env[name]
-  return isKvNamespace(value) ? value : undefined
 }
 
 function isD1Database(value: unknown): value is D1DatabaseLike {
   return isRecord(value) && typeof value.prepare === 'function'
 }
 
-function getD1Database(env: WorkerEnv, name: string): D1DatabaseLike | undefined {
-  const value = env[name]
-  return isD1Database(value) ? value : undefined
-}
-
 function isQueueProducer(value: unknown): value is QueueProducerLike {
   return isRecord(value) && typeof value.send === 'function'
 }
 
-function getQueueProducer(env: WorkerEnv, name: string): QueueProducerLike | undefined {
-  const value = env[name]
-  return isQueueProducer(value) ? value : undefined
-}
-
 function isR2Bucket(value: unknown): value is R2BucketLike {
   return isRecord(value) && typeof value.get === 'function'
-}
-
-function getR2Bucket(env: WorkerEnv, name: string): R2BucketLike | undefined {
-  const value = env[name]
-  return isR2Bucket(value) ? value : undefined
 }
 
 function suspending(fn: (...args: never[]) => Promise<unknown>): WebAssembly.Suspending {
@@ -360,6 +309,12 @@ interface BodyProducer {
   signal: AbortSignal
 }
 
+async function runKvWrite(write: (() => Promise<void>) | undefined) {
+  if (!write) return -2
+  await write()
+  return 0
+}
+
 function createImports(
   wasmModule: WebAssembly.Module,
   invocation: Invocation,
@@ -379,6 +334,16 @@ function createImports(
     pending = rc < -2 ? data : undefined
     return rc
   }
+  function readBinding<T>(
+    exports: BloodWasmExports,
+    ptr: number,
+    len: number,
+    check: (value: unknown) => value is T,
+  ) {
+    const value = lookupBinding(env, readStr(exports, ptr, len))
+    return check(value) ? value : undefined
+  }
+
   const call = async (
     op: string,
     args: Record<string, unknown>,
@@ -476,7 +441,7 @@ function createImports(
             }
             return new Uint8Array()
           }
-          if (!isEntryFn(requireExports(getExports).rawExports.wb_handle_websocket))
+          if (!isWasmFunction(requireExports(getExports).rawExports.wb_handle_websocket))
             throw new Error('Missing WebSocket handler')
           const headers = websocketHeaders(invocation.request, args.protocol)
           const body = wasmBody.slice()
@@ -564,7 +529,7 @@ function createImports(
         invocation.passThrough = true
         break
       case 'body.generate': {
-        if (!isEntryFn(requireExports(getExports).rawExports.wb_handle_body))
+        if (!isWasmFunction(requireExports(getExports).rawExports.wb_handle_body))
           throw new Error('Missing body producer')
         const body = wasmBody.slice()
         const stream = generatedBodyStream(args.length)
@@ -603,7 +568,7 @@ function createImports(
         await producer.writer.writeStream(invocation.streams.takeForTransform(args.id))
         break
       case 'context.task': {
-        if (!isEntryFn(requireExports(getExports).rawExports.wb_handle_task))
+        if (!isWasmFunction(requireExports(getExports).rawExports.wb_handle_task))
           throw new Error('Missing task handler')
         const body = wasmBody.slice()
         if (defer(() => runWithBytes(wasmModule, invocation, ctx, 'wb_handle_task', body)) !== 0)
@@ -659,6 +624,37 @@ function createImports(
     }
     task.resolve(Promise.resolve().then(start))
     return 0
+  }
+
+  function deferKvWrite(write: (() => Promise<void>) | undefined) {
+    return write ? defer(write) : -2
+  }
+
+  const kvPut = (
+    nsPtr: number,
+    nsLen: number,
+    keyPtr: number,
+    keyLen: number,
+    valPtr: number,
+    valLen: number,
+    ttlSec: number | bigint,
+  ) => {
+    const exports = requireExports(getExports)
+    const ns = readBinding(exports, nsPtr, nsLen, isKvNamespace)
+    if (!ns) return undefined
+    const key = readStr(exports, keyPtr, keyLen)
+    const value = readBytes(exports, valPtr, valLen).slice()
+    const ttl = Number(ttlSec)
+    const opts = ttl > 0 ? { expirationTtl: ttl } : undefined
+    return () => ns.put(key, value, opts)
+  }
+
+  const kvDelete = (nsPtr: number, nsLen: number, keyPtr: number, keyLen: number) => {
+    const exports = requireExports(getExports)
+    const ns = readBinding(exports, nsPtr, nsLen, isKvNamespace)
+    if (!ns) return undefined
+    const key = readStr(exports, keyPtr, keyLen)
+    return () => ns.delete(key)
   }
 
   return {
@@ -777,7 +773,7 @@ function createImports(
       wb_env_get(keyPtr: number, keyLen: number, outPtr: number, outLen: number) {
         const exports = requireExports(getExports)
         const key = readStr(exports, keyPtr, keyLen)
-        const val = env ? env[key] : undefined
+        const val = env ? lookupBinding(env, key) : undefined
         if (typeof val !== 'string') return -1
         return sendResult(outPtr, outLen, encoder.encode(val))
       },
@@ -792,9 +788,8 @@ function createImports(
           outLen: number,
         ) => {
           const exports = requireExports(getExports)
-          const nsName = readStr(exports, nsPtr, nsLen)
           const key = readStr(exports, keyPtr, keyLen)
-          const ns = getKvNamespace(env, nsName)
+          const ns = readBinding(exports, nsPtr, nsLen, isKvNamespace)
           if (!ns) return -2
           const val = await ns.get(key, { type: 'arrayBuffer' })
           if (val === null || val === undefined) return -1
@@ -803,39 +798,9 @@ function createImports(
         },
       ),
 
-      wb_kv_put: suspending(
-        async (
-          nsPtr: number,
-          nsLen: number,
-          keyPtr: number,
-          keyLen: number,
-          valPtr: number,
-          valLen: number,
-          ttlSec: number | bigint,
-        ) => {
-          const exports = requireExports(getExports)
-          const nsName = readStr(exports, nsPtr, nsLen)
-          const key = readStr(exports, keyPtr, keyLen)
-          const value = readBytes(exports, valPtr, valLen).slice()
-          const ns = getKvNamespace(env, nsName)
-          if (!ns) return -2
-          const ttl = Number(ttlSec)
-          const opts = ttl > 0 ? { expirationTtl: ttl } : undefined
-          await ns.put(key, value, opts)
-          return 0
-        },
-      ),
-
-      wb_kv_delete: suspending(
-        async (nsPtr: number, nsLen: number, keyPtr: number, keyLen: number) => {
-          const exports = requireExports(getExports)
-          const nsName = readStr(exports, nsPtr, nsLen)
-          const key = readStr(exports, keyPtr, keyLen)
-          const ns = getKvNamespace(env, nsName)
-          if (!ns) return -2
-          await ns.delete(key)
-          return 0
-        },
+      wb_kv_put: suspending((...args: Parameters<typeof kvPut>) => runKvWrite(kvPut(...args))),
+      wb_kv_delete: suspending((...args: Parameters<typeof kvDelete>) =>
+        runKvWrite(kvDelete(...args)),
       ),
 
       wb_kv_list: suspending(
@@ -848,9 +813,8 @@ function createImports(
           outLen: number,
         ) => {
           const exports = requireExports(getExports)
-          const nsName = readStr(exports, nsPtr, nsLen)
           const prefix = readStr(exports, prefixPtr, prefixLen)
-          const ns = getKvNamespace(env, nsName)
+          const ns = readBinding(exports, nsPtr, nsLen, isKvNamespace)
           if (!ns) return -2
           const res = await ns.list(prefix ? { prefix } : undefined)
           const names = (res?.keys ?? []).map((k) => k.name).join('\n')
@@ -868,8 +832,7 @@ function createImports(
           outLen: number,
         ) => {
           const exports = requireExports(getExports)
-          const nsName = readStr(exports, nsPtr, nsLen)
-          const db = getD1Database(env, nsName)
+          const db = readBinding(exports, nsPtr, nsLen, isD1Database)
           if (!db) return -2
           const out = await runD1(db, readBytes(exports, reqPtr, reqLen))
           return sendResult(outPtr, outLen, out)
@@ -879,9 +842,8 @@ function createImports(
       wb_d1_exec_script: suspending(
         async (nsPtr: number, nsLen: number, scriptPtr: number, scriptLen: number) => {
           const exports = requireExports(getExports)
-          const nsName = readStr(exports, nsPtr, nsLen)
           const script = readStr(exports, scriptPtr, scriptLen)
-          const db = getD1Database(env, nsName)
+          const db = readBinding(exports, nsPtr, nsLen, isD1Database)
           if (!db || typeof db.exec !== 'function') return -2
           try {
             await db.exec(script)
@@ -909,34 +871,9 @@ function createImports(
         }
       },
 
-      wb_ctx_wait_until_kv_put(
-        nsPtr: number,
-        nsLen: number,
-        keyPtr: number,
-        keyLen: number,
-        valPtr: number,
-        valLen: number,
-        ttlSec: number | bigint,
-      ) {
-        const exports = requireExports(getExports)
-        const nsName = readStr(exports, nsPtr, nsLen)
-        const key = readStr(exports, keyPtr, keyLen)
-        const value = readBytes(exports, valPtr, valLen).slice()
-        const ns = getKvNamespace(env, nsName)
-        if (!ns) return -2
-        const ttl = Number(ttlSec)
-        const opts = ttl > 0 ? { expirationTtl: ttl } : undefined
-        return defer(() => ns.put(key, value, opts))
-      },
-
-      wb_ctx_wait_until_kv_delete(nsPtr: number, nsLen: number, keyPtr: number, keyLen: number) {
-        const exports = requireExports(getExports)
-        const nsName = readStr(exports, nsPtr, nsLen)
-        const key = readStr(exports, keyPtr, keyLen)
-        const ns = getKvNamespace(env, nsName)
-        if (!ns) return -2
-        return defer(() => ns.delete(key))
-      },
+      wb_ctx_wait_until_kv_put: (...args: Parameters<typeof kvPut>) => deferKvWrite(kvPut(...args)),
+      wb_ctx_wait_until_kv_delete: (...args: Parameters<typeof kvDelete>) =>
+        deferKvWrite(kvDelete(...args)),
 
       wb_queue_send: suspending(
         async (
@@ -947,8 +884,7 @@ function createImports(
           delaySec: number | bigint,
         ) => {
           const exports = requireExports(getExports)
-          const nsName = readStr(exports, nsPtr, nsLen)
-          const q = getQueueProducer(env, nsName)
+          const q = readBinding(exports, nsPtr, nsLen, isQueueProducer)
           if (!q) return -2
           const delay = Number(delaySec)
           try {
@@ -974,8 +910,7 @@ function createImports(
           outLen: number,
         ) => {
           const exports = requireExports(getExports)
-          const nsName = readStr(exports, nsPtr, nsLen)
-          const bucket = getR2Bucket(env, nsName)
+          const bucket = readBinding(exports, nsPtr, nsLen, isR2Bucket)
           if (!bucket) return -2
           const out = await runR2(bucket, readBytes(exports, reqPtr, reqLen), invocation.streams)
           return sendResult(outPtr, outLen, out)
@@ -1036,7 +971,7 @@ function runWithBytes(
     }
 
     const fn = instanceExports.rawExports[exportName]
-    if (!isEntryFn(fn)) {
+    if (!isWasmFunction(fn)) {
       throw new Error(`wasm module does not export ${exportName}`)
     }
 

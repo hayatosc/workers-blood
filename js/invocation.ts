@@ -160,8 +160,12 @@ export function bindingMethod(value: unknown, key: string): (...args: unknown[])
 
 export class MissingBinding extends Error {}
 
+export function lookupBinding(env: Record<string, unknown>, name: unknown): unknown {
+  return typeof name === 'string' && Object.hasOwn(env, name) ? env[name] : undefined
+}
+
 export function binding(env: Record<string, unknown>, name: unknown): unknown {
-  const value = typeof name === 'string' && Object.hasOwn(env, name) ? env[name] : undefined
+  const value = lookupBinding(env, name)
   if (value === undefined) throw new MissingBinding('Binding not found')
   return value
 }

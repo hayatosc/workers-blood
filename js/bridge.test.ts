@@ -564,6 +564,46 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
     await expect(greet(input, { step, attempt: 2 }, {})).resolves.toEqual(output)
   })
 
+  it('uses the same KV namespace for direct and deferred Wasm imports', async () => {
+    const { loaded, wasmMod } = await loadBridge('durable')
+    const worker = loaded.createWorker(wasmMod)
+    const data = Uint8Array.of(0, 255)
+    const kv = {
+      get: vi.fn<() => Promise<Uint8Array>>().mockResolvedValue(data),
+      list: vi.fn<() => Promise<unknown>>().mockResolvedValue({ keys: [{ name: 'now' }] }),
+      put: vi
+        .fn<(key: string, data: Uint8Array, options?: unknown) => Promise<void>>()
+        .mockResolvedValue(undefined),
+      delete: vi.fn<(key: string) => Promise<void>>().mockResolvedValue(undefined),
+    }
+    const pending: Promise<unknown>[] = []
+    const send = async (env: Record<string, unknown>) => {
+      const request = new Request('https://app/namespace?imports', { method: 'POST', body: data })
+      const response = await worker.fetch(request, env, {
+        waitUntil(task) {
+          pending.push(task)
+        },
+      })
+      const codes: unknown = await response.json()
+      return codes
+    }
+    expect(await send({})).toEqual([-2, -2, -2, -2, -2, -2])
+    const inherited = {}
+    Object.setPrototypeOf(inherited, { KV: kv })
+    expect(await send(inherited)).toEqual([-2, -2, -2, -2, -2, -2])
+    expect(pending).toHaveLength(0)
+    expect(await send({ KV: kv })).toEqual([0, 2, 3, 0, 0, 0])
+    expect(pending).toHaveLength(2)
+    await Promise.all(pending)
+    expect(kv.get).toHaveBeenCalledExactlyOnceWith('now', { type: 'arrayBuffer' })
+    expect(kv.list).toHaveBeenCalledExactlyOnceWith({ prefix: 'n' })
+    expect(kv.put.mock.calls).toEqual([
+      ['now', data, { expirationTtl: 60 }],
+      ['later', data, undefined],
+    ])
+    expect(kv.delete.mock.calls).toEqual([['now'], ['old']])
+  })
+
   it('executes real hello-kv Wasm directly from the embedded ESM source', async () => {
     const { loaded, wasmMod } = await loadBridge()
     const worker = loaded.createWorker(wasmMod)

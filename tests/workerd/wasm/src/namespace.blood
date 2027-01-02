@@ -20,6 +20,19 @@ fn labeled_download(encoded_key: str) -> workers.host.StreamingResponse needs { 
 }
 
 fn namespace_response(req: workers.Request) -> workers.Response needs { workers.KvNamespace, workers.KvBulk, workers.host.Host } {
+    if req.path == "/namespace" && req.query_param("imports").is_some() {
+        let buf = Vec.filled<u8>(64u64, 0u8)
+        let data = req.body.view_of()
+        let codes: Vec<i32> = [
+            workers.host.Host.kv_put("KV", "now", data, 60u64),
+            workers.host.Host.kv_get("KV", "now", mut buf.items.slice_mut(0, buf.len())),
+            workers.host.Host.kv_list("KV", "n", mut buf.items.slice_mut(0, buf.len())),
+            workers.host.Host.kv_delete("KV", "now"),
+            workers.host.Host.ctx_wait_until_kv_put("KV", "later", data, 0u64),
+            workers.host.Host.ctx_wait_until_kv_delete("KV", "old"),
+        ]
+        return workers.Response.json(200u16, codes)
+    }
     namespace_request(req) catch {
         workers.host.KvMetadataTooLarge { .. } => workers.Response.bad_request("KV metadata exceeds 1024 bytes"),
         workers.host.KvTooManyKeys { .. } => workers.Response.bad_request("KV bulk reads accept at most 100 keys"),

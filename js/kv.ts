@@ -5,6 +5,10 @@ const KV_BULK_MAX_BYTES = 25 * 1024 * 1024
 const encoder = new TextEncoder()
 
 interface KvNamespace {
+  get(
+    key: string,
+    options: { type: 'arrayBuffer' },
+  ): Promise<ArrayBuffer | Uint8Array | null | undefined>
   getWithMetadata?(
     key: string,
     options: { type: 'stream'; cacheTtl?: number },
@@ -26,13 +30,17 @@ interface KvNamespace {
   put(
     key: string,
     value: Uint8Array,
-    options: { expiration?: number; expirationTtl?: number; metadata?: unknown },
+    options?: { expiration?: number; expirationTtl?: number; metadata?: unknown },
   ): Promise<void>
-  list(options: { prefix?: string; limit?: number; cursor?: string }): Promise<unknown>
+  list(options?: {
+    prefix?: string
+    limit?: number
+    cursor?: string
+  }): Promise<{ keys?: Array<{ name: string }> }>
   delete(key: string): Promise<void>
 }
 
-function isKvNamespace(value: unknown): value is KvNamespace {
+export function isKvNamespace(value: unknown): value is KvNamespace {
   return (
     isRecord(value) &&
     ['get', 'put', 'list', 'delete'].every((method) => typeof value[method] === 'function')
