@@ -1340,18 +1340,23 @@ var maxMessageBytes = 25 * 1024 * 1024;
 function emailField(value) {
   return singleLine(value) && value.trim().length > 0;
 }
-function address(value) {
-  if (!isRecord(value) || typeof value.email !== "string")
-    throw new TypeError("Invalid email address");
-  const { email, name } = value;
+function isMailbox(email) {
+  if (typeof email !== "string")
+    return false;
   const at = email.indexOf("@");
   if (at < 1 || at === email.length - 1 || at !== email.lastIndexOf("@") || /[,;<>]/u.test(email))
-    throw new TypeError("Invalid email address");
+    return false;
   for (let i = 0;i < email.length; i++) {
     const code = email.charCodeAt(i);
     if (code <= 32 || code === 127)
-      throw new TypeError("Invalid email address");
+      return false;
   }
+  return true;
+}
+function address(value) {
+  if (!isRecord(value) || !isMailbox(value.email))
+    throw new TypeError("Invalid email address");
+  const { email, name } = value;
   if (name === undefined)
     return email;
   if (!emailField(name))
@@ -1528,6 +1533,40 @@ async function sendEmail(ctx, name, body) {
     throw new TypeError("Invalid email receipt");
   return json({ message_id: result.messageId });
 }
+function forwardHeaders(value) {
+  if (value === undefined)
+    return;
+  if (!isRecord(value) || Array.isArray(value))
+    throw new TypeError("Invalid forwarding headers");
+  const headers = new Headers;
+  for (const [name, text] of Object.entries(value)) {
+    if (!/^[Xx]-.+/u.test(name) || !singleLine(text) || headers.has(name))
+      throw new TypeError("Invalid forwarding header");
+    headers.set(name, text);
+  }
+  return headers;
+}
+function forwardAction(message, args) {
+  if ("destination" in args && "destinations" in args)
+    throw new TypeError("Ambiguous email destinations");
+  const values = "destinations" in args ? args.destinations : [args.destination];
+  if (!Array.isArray(values) || !values.length)
+    throw new TypeError("Missing email destinations");
+  const destinations = new Set;
+  for (const value of values) {
+    if (!isMailbox(value) || destinations.has(value))
+      throw new TypeError("Invalid email destination");
+    destinations.add(value);
+  }
+  const headers = forwardHeaders(args.headers);
+  return async () => {
+    const attempts = Array.from(destinations, async (to) => headers ? message.forward(to, new Headers(headers)) : message.forward(to));
+    const results = await Promise.allSettled(attempts);
+    const failure = results.find((result) => result.status === "rejected");
+    if (failure)
+      throw failure.reason;
+  };
+}
 
 class EmailDelivery {
   envelope;
@@ -1580,12 +1619,9 @@ class EmailDelivery {
         break;
       }
       case "email.forward": {
-        const { destination } = args;
         if (!this.canForward)
           throw new Error("Email cannot be forwarded");
-        if (!singleLine(destination) || !destination.trim())
-          throw new TypeError("Invalid email destination");
-        this.action = () => this.message.forward(destination);
+        this.action = forwardAction(this.message, args);
         break;
       }
       case "email.reply": {

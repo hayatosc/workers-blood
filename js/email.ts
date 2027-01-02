@@ -8,7 +8,7 @@ export interface EmailMessageLike {
   readonly rawSize: number
   readonly canBeForwarded?: boolean
   setReject(reason: string): void
-  forward(destination: string): Promise<unknown>
+  forward(destination: string, headers?: Headers): Promise<unknown>
   reply?(message: ReturnType<typeof emailContent>): Promise<unknown>
 }
 
@@ -32,17 +32,21 @@ function emailField(value: unknown): value is string {
   return singleLine(value) && value.trim().length > 0
 }
 
-function address(value: unknown) {
-  if (!isRecord(value) || typeof value.email !== 'string')
-    throw new TypeError('Invalid email address')
-  const { email, name } = value
+function isMailbox(email: unknown): email is string {
+  if (typeof email !== 'string') return false
   const at = email.indexOf('@')
   if (at < 1 || at === email.length - 1 || at !== email.lastIndexOf('@') || /[,;<>]/u.test(email))
-    throw new TypeError('Invalid email address')
+    return false
   for (let i = 0; i < email.length; i++) {
     const code = email.charCodeAt(i)
-    if (code <= 32 || code === 127) throw new TypeError('Invalid email address')
+    if (code <= 32 || code === 127) return false
   }
+  return true
+}
+
+function address(value: unknown) {
+  if (!isRecord(value) || !isMailbox(value.email)) throw new TypeError('Invalid email address')
+  const { email, name } = value
   if (name === undefined) return email
   if (!emailField(name)) throw new TypeError('Invalid email display name')
   return { email, name }
@@ -217,6 +221,40 @@ export async function sendEmail(ctx: Invocation, name: unknown, body: Uint8Array
   return json({ message_id: result.messageId })
 }
 
+function forwardHeaders(value: unknown) {
+  if (value === undefined) return undefined
+  if (!isRecord(value) || Array.isArray(value)) throw new TypeError('Invalid forwarding headers')
+  const headers = new Headers()
+  for (const [name, text] of Object.entries(value)) {
+    if (!/^[Xx]-.+/u.test(name) || !singleLine(text) || headers.has(name))
+      throw new TypeError('Invalid forwarding header')
+    headers.set(name, text)
+  }
+  return headers
+}
+
+function forwardAction(message: EmailMessageLike, args: Record<string, unknown>) {
+  if ('destination' in args && 'destinations' in args)
+    throw new TypeError('Ambiguous email destinations')
+  const values = 'destinations' in args ? args.destinations : [args.destination]
+  if (!Array.isArray(values) || !values.length) throw new TypeError('Missing email destinations')
+  const destinations = new Set<string>()
+  for (const value of values) {
+    if (!isMailbox(value) || destinations.has(value))
+      throw new TypeError('Invalid email destination')
+    destinations.add(value)
+  }
+  const headers = forwardHeaders(args.headers)
+  return async () => {
+    const attempts = Array.from(destinations, async (to) =>
+      headers ? message.forward(to, new Headers(headers)) : message.forward(to),
+    )
+    const results = await Promise.allSettled(attempts)
+    const failure = results.find((result) => result.status === 'rejected')
+    if (failure) throw failure.reason
+  }
+}
+
 export class EmailDelivery {
   readonly envelope: Uint8Array
   private readonly message: EmailMessageLike
@@ -270,11 +308,8 @@ export class EmailDelivery {
         break
       }
       case 'email.forward': {
-        const { destination } = args
         if (!this.canForward) throw new Error('Email cannot be forwarded')
-        if (!singleLine(destination) || !destination.trim())
-          throw new TypeError('Invalid email destination')
-        this.action = () => this.message.forward(destination)
+        this.action = forwardAction(this.message, args)
         break
       }
       case 'email.reply': {

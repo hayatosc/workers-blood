@@ -17,7 +17,12 @@ pub fn wb_handle_scheduled(bytes: [u8]) {
 }
 
 fn handle_email(move message: workers.host.IncomingEmail) -> workers.host.EmailDisposition needs { workers.host.Host, workers.Env, workers.host.EmailSender } {
-    let .Some(action) = workers.Env.get("ATTACHMENT_ACTION") else { return integration.receive_email(move message) }
+    let .Some(action) = workers.Env.get("EMAIL_ACTION") else { return integration.receive_email(move message) }
+    if action == "forward" {
+        let headers = Map.new<str, str>()
+        headers.insert("X-Original-Recipient", message.envelope.recipient.clone())
+        return message.forward_many(["team@example.org", "archive@example.org"], move headers)
+    }
     let .Ok(raw) = (try message.raw()) else { return message.retry() }
     let data: Option<Vec<u8>> = try raw.collect(message.envelope.raw_size)
     let .Some(bytes) = data else { return message.retry() }

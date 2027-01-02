@@ -69,7 +69,9 @@ describe('Email Worker through Blood on workerd', () => {
   const content = Uint8Array.of(0, 255, 99, 13, 10, 128)
 
   function delivery() {
-    const forward = vi.fn<(to: string) => Promise<void>>().mockResolvedValue(undefined)
+    const forward = vi
+      .fn<(to: string, headers?: Headers) => Promise<void>>()
+      .mockResolvedValue(undefined)
     const setReject = vi.fn<(reason: string) => void>()
     const open = vi.fn<() => ReadableStream<Uint8Array>>(
       () =>
@@ -109,7 +111,7 @@ describe('Email Worker through Blood on workerd', () => {
       await worker.email(
         { ...message, rawSize: bytes.length, reply },
         {
-          ATTACHMENT_ACTION: action,
+          EMAIL_ACTION: action,
           REPORT_EMAIL: { send },
         },
       )
@@ -218,6 +220,19 @@ describe('Email Worker through Blood on workerd', () => {
     await expect(worker.email(message, bindings)).rejects.toThrow('email handler requested retry')
     expect(open).not.toHaveBeenCalled()
     expect(forward).not.toHaveBeenCalled()
+    expect(setReject).not.toHaveBeenCalled()
+  })
+
+  it('forwards one message to both destinations with the original recipient and no body read', async () => {
+    const { message, open, forward, setReject } = delivery()
+    await worker.email(message, { EMAIL_ACTION: 'forward' })
+    expect(
+      forward.mock.calls.map(([to, headers]) => [to, headers?.get('X-Original-Recipient')]),
+    ).toEqual([
+      ['team@example.org', message.to],
+      ['archive@example.org', message.to],
+    ])
+    expect(open).not.toHaveBeenCalled()
     expect(setReject).not.toHaveBeenCalled()
   })
 

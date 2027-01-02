@@ -303,11 +303,22 @@ pub fn EmailEnvelope.into_message(move envelope: EmailEnvelope) -> IncomingEmail
     IncomingEmail { envelope, _sealed: 0u8 }
 }
 
+@derive(std.Json, Eq)
+pub struct EmailForwarding {
+    pub destinations: Vec<str>
+    @std.Json(omit_empty)
+    pub headers: Map<str, str> = Map.new<str, str>()
+}
+
 @derive(Eq, Show)
 pub enum EmailDisposition {
     Accept
     Reject { reason: str }
     Forward { destination: str }
+    ForwardMany {
+        @std.Show(show: show_forwarding)
+        forwarding: EmailForwarding
+    }
     Reply {
         @std.Show(show: show_reply)
         content: EmailContent
@@ -316,6 +327,10 @@ pub enum EmailDisposition {
 }
 
 fn show_reply(_content: EmailContent, mut out: str) {
+    out.push("<REDACTED>")
+}
+
+fn show_forwarding(_forwarding: EmailForwarding, mut out: str) {
     out.push("<REDACTED>")
 }
 
@@ -329,9 +344,15 @@ pub fn IncomingEmail.reject(move message: IncomingEmail, reason: str) -> EmailDi
     .Reject { reason: reason.clone() }
 }
 
-pub fn IncomingEmail.forward(move message: IncomingEmail, destination: str) -> EmailDisposition {
+pub fn IncomingEmail.forward(move message: IncomingEmail, destination: str, move headers: Map<str, str> = Map.new<str, str>()) -> EmailDisposition {
+    if !headers.is_empty() { return message.forward_many([destination.clone()], move headers) }
     let IncomingEmail { envelope: _, _sealed: _ } = message
     .Forward { destination: destination.clone() }
+}
+
+pub fn IncomingEmail.forward_many(move message: IncomingEmail, move destinations: Vec<str>, move headers: Map<str, str> = Map.new<str, str>()) -> EmailDisposition {
+    let IncomingEmail { envelope: _, _sealed: _ } = message
+    .ForwardMany { forwarding: EmailForwarding { destinations, headers } }
 }
 
 pub fn IncomingEmail.reply(move message: IncomingEmail, move content: EmailContent) -> EmailDisposition {
@@ -370,6 +391,7 @@ fn email_command(move decision: EmailDisposition) -> Option<(str, str)> {
         .Accept => .Some(("email.accept", "{}")),
         .Reject { reason } => .Some(("email.reject", std.json.encode(EmailReject { reason }))),
         .Forward { destination } => .Some(("email.forward", std.json.encode(EmailForward { destination }))),
+        .ForwardMany { forwarding } => .Some(("email.forward", std.json.encode(forwarding))),
         .Reply { content } => .Some(("email.reply", std.json.encode(content))),
         .Retry => .None,
     }

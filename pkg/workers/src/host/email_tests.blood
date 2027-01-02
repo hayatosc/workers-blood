@@ -457,7 +457,7 @@ test "email envelopes preserve null reverse paths, availability and exact MIME s
 }
 
 @derive(Copy, Eq, Show)
-enum MailAction { Accept, Reject, Forward, Reply, Retry }
+enum MailAction { Accept, Reject, Forward, ForwardMany, Reply, Retry }
 
 @derive(Show)
 struct MailCase {
@@ -467,11 +467,12 @@ struct MailCase {
 }
 
 fn draw_mail_case(mut t: std.Tape) -> MailCase {
-    let action: MailAction = match t.pick(5) {
+    let action: MailAction = match t.pick(6) {
         0 => .Accept,
         1 => .Reject,
         2 => .Forward,
         3 => .Reply,
+        4 => .ForwardMany,
         _ => .Retry,
     }
     MailCase { action, destination: "team+${t.pick(100)}@example.org", reason: "No such \"box\" ${t.pick(9)}" }
@@ -483,6 +484,11 @@ fn mail_command_for(input: MailCase) -> Option<(str, str)> {
         .Accept => message.accept(),
         .Reject => message.reject(input.reason),
         .Forward => message.forward(input.destination),
+        .ForwardMany => {
+            let headers = Map.new<str, str>()
+            headers.insert("X-Route", input.reason.clone())
+            message.forward_many([input.destination.clone(), "archive@example.org"], move headers)
+        },
         .Reply => message.reply(EmailContent {
             sender: EmailAddress { email: "box@example.net" },
             subject: "Re: request",
@@ -498,9 +504,23 @@ fn expected_mail_command(input: MailCase) -> Option<(str, str)> {
         .Accept => .Some(("email.accept", "{}")),
         .Reject => .Some(("email.reject", "{\"reason\":${std.json.encode(input.reason)}}")),
         .Forward => .Some(("email.forward", "{\"destination\":${std.json.encode(input.destination)}}")),
+        .ForwardMany => .Some(("email.forward", "{\"destinations\":[${std.json.encode(input.destination)},\"archive@example.org\"],\"headers\":{\"X-Route\":${std.json.encode(input.reason)}}}")),
         .Reply => .Some(("email.reply", "{\"sender\":{\"email\":\"box@example.net\"},\"subject\":\"Re: request\",\"body\":{\"format\":\"text\",\"text\":${std.json.encode(input.reason)}}}")),
         .Retry => .None,
     }
+}
+
+test "forwarding headers remain attached to a single destination without appearing in displays" {
+    let message = EmailEnvelope { sender: "user@example.net", recipient: "box@example.net", raw_size: 0 }.into_message()
+    let headers = Map.new<str, str>()
+    headers.insert("X-Ticket", "ticket-42")
+    let decision = message.forward("team@example.org", headers.clone())
+    let display = std.text.show(decision)
+    assert display.contains("<REDACTED>") && !display.contains("ticket-42")
+    let .Some((op, args)) = email_command(move decision) else { assert false; return }
+    assert op == "email.forward"
+    let forwarding = std.json.decode<EmailForwarding>(args)?
+    assert forwarding.destinations == ["team@example.org"] && forwarding.headers == headers
 }
 
 test "email replies carry only content and redact the reply when displayed" {
@@ -525,16 +545,16 @@ test "email decisions preserve destinations and reasons without staging temporar
     )
 }
 
-test "email decisions detect permanent rejection on retry and forwarding to the sender" {
-    for reject_retry in [true, false] {
-        let name = if reject_retry { "reject_transient" } else { "forward_to_sender" }
+test "email decisions detect permanent rejection on retry, misrouting and dropped destinations" {
+    for name in ["reject_transient", "forward_to_sender", "first_recipient_only"] {
         let verdict = verify.check_compare<MailCase, Option<(str, str)>>(
             .{ name: name.clone(), seed: 862, trials: 80 },
             draw_mail_case,
             { input =>
                 let changed = input.clone()
-                if reject_retry && input.action == .Retry { changed.action = .Reject }
-                if !reject_retry && input.action == .Forward { changed.destination = "user@example.net" }
+                if name == "reject_transient" && input.action == .Retry { changed.action = .Reject }
+                if name == "forward_to_sender" && input.action == .Forward { changed.destination = "user@example.net" }
+                if name == "first_recipient_only" && input.action == .ForwardMany { changed.action = .Forward }
                 mail_command_for(changed)
             },
             expected_mail_command,

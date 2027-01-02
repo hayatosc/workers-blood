@@ -368,6 +368,61 @@ describe('Email Worker deliveries', () => {
     expect(() => call('email.reply', content)).toThrow('reply unavailable')
   })
 
+  it('checks every destination and forwarding header before committing to a batch', async () => {
+    const { delivery, forward, call, setReject } = fixture()
+    const destinations = ['first@example.org', 'second@example.org']
+    for (const args of [
+      { destinations: [] },
+      { destinations: 'first@example.org' },
+      { destinations, destination: 'third@example.org' },
+      { destinations: [...destinations, 'broken'] },
+      { destinations: [...destinations, destinations[0]] },
+      { destinations, headers: { 'X-Route': 'case', Subject: 'ignored' } },
+      { destinations, headers: { 'X-Route': 'case', 'x-route': 'copy' } },
+      { destinations, headers: { 'X-Route': 'first\nsecond' } },
+      { destinations, headers: { 'X-': 'case' } },
+    ])
+      expect(() => call('email.forward', args)).toThrow(/destination|forwarding header/u)
+    const headers = { 'X-Route': 'case' }
+    call('email.forward', { destinations, headers })
+    expect(forward).not.toHaveBeenCalled()
+    headers['X-Route'] = 'changed'
+    destinations.length = 0
+    await delivery.finish()
+    const [[first, a], [second, b]] = forward.mock.calls
+    expect([first, second]).toEqual(['first@example.org', 'second@example.org'])
+    expect(a?.get('X-Route')).toBe('case')
+    expect(b?.get('X-Route')).toBe('case')
+    expect(a).not.toBe(b)
+    expect(setReject).not.toHaveBeenCalled()
+  })
+
+  it('waits for every forward even if one throws immediately and never retries a partial delivery', async () => {
+    const { delivery, forward, call, setReject } = fixture()
+    const pending = Promise.withResolvers<void>()
+    const error = new Error('failed first')
+    forward
+      .mockImplementationOnce(() => {
+        throw error
+      })
+      .mockReturnValueOnce(pending.promise)
+      .mockRejectedValueOnce(new Error('failed last'))
+    const destinations = ['first@example.org', 'pending@example.org', 'last@example.org']
+    call('email.forward', { destinations })
+    const finished = vi.fn<(value: unknown) => void>()
+    const result = delivery.finish().then(finished, finished)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(finished).not.toHaveBeenCalled()
+    expect(forward.mock.calls).toEqual(destinations.map((to) => [to]))
+    expect(() => call('email.accept')).toThrow('already handled')
+    pending.resolve()
+    await result
+    expect(finished).toHaveBeenCalledExactlyOnceWith(error)
+    await expect(delivery.finish()).rejects.toThrow('already handled')
+    expect(forward).toHaveBeenCalledTimes(3)
+    expect(setReject).not.toHaveBeenCalled()
+  })
+
   it('propagates a failed forward without issuing a permanent rejection or retrying locally', async () => {
     const { delivery, forward, setReject, call } = fixture()
     forward.mockRejectedValueOnce(new Error('temporary failure'))
