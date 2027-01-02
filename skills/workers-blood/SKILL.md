@@ -52,42 +52,20 @@ test "handler works in memory" {
 
 1. Put `ffi: Ffi { symbols: ["wb_*"], common: Link { ld_flags: ["--allow-undefined"] } }` **only** in the Wasm entry `package.blood` — never in library packages, or native `blood test` fails.
 2. Compile the Wasm entry as a `wasm32-unknown-unknown` cdylib.
-3. From a separate native build package with filesystem access, emit the JS entrypoint with `workers.worker_js("./app.wasm")` (or `workers.pages_function_js("./app.wasm")` for Pages Functions). When you also need Durable Object, Workflow, or `WorkerEntrypoint` RPC class exports, emit `workers.bridge_js()` (which outputs only the runtime and factory functions) and append the Wasm import, `export default createWorker(...)`, and **only** the factories and classes whose `wb_handle_*` exports exist in your Wasm module — each factory throws `Missing wb_handle_* export` at module load if its export is absent. See `tests/workerd/worker.ts` and `tests/workerd/http/worker.ts` for full examples (including hibernating WebSockets):
+3. From a separate native build package with filesystem access, emit the JS entrypoint with `workers.worker_js("./app.wasm")` (or `workers.pages_function_js("./app.wasm")` for Pages Functions). When you also need class exports (`DurableObject`, `WorkflowEntrypoint`, or `WorkerEntrypoint` RPC), emit `workers.bridge_js()` (runtime and factory functions only) and append a single `import wasm from "./app.wasm"`, a single `export default createWorker(wasm)`, and **only** the factories and class methods whose `wb_handle_*` exports exist in your Wasm module (calling any factory whose export is missing throws `Missing wb_handle_* export` at module load). Example for a fetch-only Durable Object (`wb_handle_durable`):
 
 ```js
-// Durable Object (keep only the factories matching your Wasm exports)
+// appended after workers.bridge_js()
 import { DurableObject } from "cloudflare:workers";
 import wasm from "./app.wasm";
-const fetchObject = createDurableObjectFetch(wasm); // requires wb_handle_durable
-const alarmObject = createDurableObjectAlarm(wasm); // requires wb_handle_alarm
+const fetchObject = createDurableObjectFetch(wasm);
 export default createWorker(wasm);
 export class MyDurableObject extends DurableObject {
   fetch(request) { return fetchObject(request, this.env, this.ctx); }
-  alarm(info) { return alarmObject(info, this.env, this.ctx); }
 }
 ```
 
-```js
-// Workflow (requires wb_handle_workflow)
-import { WorkflowEntrypoint } from "cloudflare:workers";
-import wasm from "./app.wasm";
-const runWorkflow = createWorkflow(wasm);
-export default createWorker(wasm);
-export class MyWorkflow extends WorkflowEntrypoint {
-  run(event, step) { return runWorkflow(event, step, this.env, this.ctx); }
-}
-```
-
-```js
-// WorkerEntrypoint RPC (requires wb_handle_rpc)
-import { WorkerEntrypoint } from "cloudflare:workers";
-import wasm from "./app.wasm";
-const rpc = createRpcHandler(wasm);
-export default createWorker(wasm);
-export class MyService extends WorkerEntrypoint {
-  greet(name) { return rpc({ name }, this.env, this.ctx); }
-}
-```
+For additional class exports in the same entrypoint file, add only the matching factories and delegating methods from `tests/workerd/worker.ts` (`createDurableObjectAlarm` for `wb_handle_alarm`, `createDurableObjectWebSocket` for `wb_handle_websocket`) and `tests/workerd/http/worker.ts` (`createWorkflow` for `wb_handle_workflow`, `createRpcHandler` for `wb_handle_rpc`).
 
 ## Boundary rules
 
