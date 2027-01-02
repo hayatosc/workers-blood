@@ -421,19 +421,20 @@ op==="ai.createJob"||op==="ai.jobInfo"||op==="ai.cancelJob"||op==="ai.jobLogs")r
 "ai.items"||op==="ai.itemInfo"||op==="ai.syncItem"||op==="ai.download"||op==="ai.itemLogs"||op==="ai.itemChunks"||op==="\
 ai.deleteItem")return runSearchItems(op,args,body,ctx);if(op==="ai.search"||op==="ai.searchChat"||op==="ai.searchStream")
 return runSearch(op,args,body,ctx);if(op==="ai.toMarkdown"||op==="ai.toMarkdownBatch"||op==="ai.markdownFormats")return convertDocument(op,
-args,body,ctx);if(op==="ai.models"){let ai=binding(ctx.env,args.binding),models=await bindingMethod(ai,"models")(aiRecord(decodePlainJson(body)));
-if(!Array.isArray(models))throw TypeError("Invalid AI model list");return encodePlainJson(models)}if(op!=="ai.run"&&op!==
-"ai.stream"&&op!=="ai.binary"&&op!=="ai.raw")throw TypeError(`Unknown AI operation: ${op}`);let run=bindingMethod(binding(ctx.
-env,args.binding),"run"),{model}=args;if(typeof model!=="string")throw TypeError("Invalid AI model");let input=decodePlainJson(body);
-if(!isRecord(input))throw TypeError("Invalid AI input");if(input.stream!==void 0&&(typeof input.stream!=="boolean"||op!==
-"ai.raw"&&input.stream!==(op==="ai.stream")))throw TypeError("Invalid AI stream flag");if(op==="ai.stream")input.stream=
-!0;let options=aiOptions(args.options,op),result=options?await run(model,input,options):await run(model,input);if(isBodyStream(result))
-return registerAiStream(result,op==="ai.stream"||op==="ai.binary",ctx);if(result instanceof ArrayBuffer||ArrayBuffer.isView(result)){
-if(op!=="ai.binary")throw TypeError("Unexpected AI bytes");let bytes=result instanceof ArrayBuffer?new Uint8Array(result):
-new Uint8Array(result.buffer,result.byteOffset,result.byteLength),stream=new ReadableStream({start(controller){controller.
-enqueue(bytes),controller.close()}});return json(ctx.streams.add(stream))}if(result instanceof Response){if(op==="ai.raw")
-return ctx.streams.encodeResponse(result);throw cancelUnused(result.body),TypeError("Invalid AI result")}if(op!=="ai.run")
-throw TypeError("Invalid AI result");return encodePlainJson(result)}
+args,body,ctx);if(op==="ai.models"||op==="ai.websearch"){let ai=binding(ctx.env,args.binding),result=await bindingMethod(ai,
+op.slice(3))(aiRecord(decodePlainJson(body)));if(op==="ai.websearch")return aiResult(op,result,ctx);if(!Array.isArray(result))
+throw TypeError("Invalid AI model list");return encodePlainJson(result)}if(op!=="ai.run"&&op!=="ai.stream"&&op!=="ai.bin\
+ary"&&op!=="ai.raw")throw TypeError(`Unknown AI operation: ${op}`);let run=bindingMethod(binding(ctx.env,args.binding),"\
+run"),{model}=args;if(typeof model!=="string")throw TypeError("Invalid AI model");let input=decodePlainJson(body);if(!isRecord(input))
+throw TypeError("Invalid AI input");if(input.stream!==void 0&&(typeof input.stream!=="boolean"||op!=="ai.raw"&&input.stream!==
+(op==="ai.stream")))throw TypeError("Invalid AI stream flag");if(op==="ai.stream")input.stream=!0;let options=aiOptions(args.
+options,op),result=options?await run(model,input,options):await run(model,input);return aiResult(op,result,ctx)}function aiResult(op,
+result,ctx){if(isBodyStream(result))return registerAiStream(result,op==="ai.stream"||op==="ai.binary",ctx);if(result instanceof
+ArrayBuffer||ArrayBuffer.isView(result)){if(op!=="ai.binary")throw TypeError("Unexpected AI bytes");let bytes=result instanceof
+ArrayBuffer?new Uint8Array(result):new Uint8Array(result.buffer,result.byteOffset,result.byteLength),stream=new ReadableStream({start(controller){
+controller.enqueue(bytes),controller.close()}});return json(ctx.streams.add(stream))}if(result instanceof Response){if(op===
+"ai.raw"||op==="ai.websearch")return ctx.streams.encodeResponse(result);throw cancelUnused(result.body),TypeError("Inval\
+id AI result")}if(op!=="ai.run")throw TypeError("Invalid AI result");return encodePlainJson(result)}
 function isImageType(value){return typeof value==="string"&&/^image\/[a-z0-9.+-]+$/.test(value)}function imageInfo(value){
 if(!isRecord(value)||!isImageType(value.format))throw TypeError("Invalid image format");let{format,fileSize,width,height}=value;
 if(format==="image/svg+xml")return{format};if(!positiveInteger(fileSize)||!positiveU32(width)||!positiveU32(height))throw TypeError("\

@@ -275,11 +275,12 @@ export async function runAiCall(
     return runSearch(op, args, body, ctx)
   if (op === 'ai.toMarkdown' || op === 'ai.toMarkdownBatch' || op === 'ai.markdownFormats')
     return convertDocument(op, args, body, ctx)
-  if (op === 'ai.models') {
+  if (op === 'ai.models' || op === 'ai.websearch') {
     const ai = binding(ctx.env, args.binding)
-    const models = await bindingMethod(ai, 'models')(aiRecord(decodePlainJson(body)))
-    if (!Array.isArray(models)) throw new TypeError('Invalid AI model list')
-    return encodePlainJson(models)
+    const result = await bindingMethod(ai, op.slice('ai.'.length))(aiRecord(decodePlainJson(body)))
+    if (op === 'ai.websearch') return aiResult(op, result, ctx)
+    if (!Array.isArray(result)) throw new TypeError('Invalid AI model list')
+    return encodePlainJson(result)
   }
   if (op !== 'ai.run' && op !== 'ai.stream' && op !== 'ai.binary' && op !== 'ai.raw') {
     throw new TypeError(`Unknown AI operation: ${op}`)
@@ -299,6 +300,10 @@ export async function runAiCall(
   if (op === 'ai.stream') input.stream = true
   const options = aiOptions(args.options, op)
   const result = options ? await run(model, input, options) : await run(model, input)
+  return aiResult(op, result, ctx)
+}
+
+function aiResult(op: string, result: unknown, ctx: Invocation) {
   if (isBodyStream(result))
     return registerAiStream(result, op === 'ai.stream' || op === 'ai.binary', ctx)
   if (result instanceof ArrayBuffer || ArrayBuffer.isView(result)) {
@@ -316,7 +321,7 @@ export async function runAiCall(
     return json(ctx.streams.add(stream))
   }
   if (result instanceof Response) {
-    if (op === 'ai.raw') return ctx.streams.encodeResponse(result)
+    if (op === 'ai.raw' || op === 'ai.websearch') return ctx.streams.encodeResponse(result)
     void cancelUnused(result.body)
     throw new TypeError('Invalid AI result')
   }

@@ -622,6 +622,43 @@ describe('Workers AI with a local binding on workerd', () => {
     expect(await result.json()).toEqual(formats)
   })
 
+  it('forwards Web Search results and gateway errors without repeating a query', async () => {
+    const query = '茶の産地 🍵'
+    const items = [
+      { title: '茶', url: 'https://example.org/tea', description: '緑茶'.repeat(1200) },
+    ]
+    const result = { items, metadata: { query, requestId: 'found', latencyMs: 63 } }
+    const websearch = vi
+      .fn<() => Promise<Response>>()
+      .mockResolvedValueOnce(Response.json(result))
+      .mockResolvedValueOnce(
+        new Response('busy', { status: 429, headers: { 'Retry-After': '25' } }),
+      )
+    const invoke = (body: string) =>
+      worker.fetch(new Request('https://app/ai/websearch', { method: 'POST', body }), {
+        TEST_AI: { websearch },
+      })
+    const rejected = await invoke('🍵'.repeat(1025))
+    expect(rejected.status).toBe(500)
+    expect(await rejected.text()).toBe('search failed: CallError.Failed')
+    expect(websearch).not.toHaveBeenCalled()
+    const found = await invoke(query)
+    expect(found.status).toBe(200)
+    expect(await found.json()).toEqual(result)
+    expect(websearch).toHaveBeenCalledExactlyOnceWith({
+      gatewayId: 'main',
+      query,
+      provider: 'exa',
+      limit: 3,
+      byokAlias: 'news',
+    })
+    const limited = await invoke(query)
+    expect(limited.status).toBe(429)
+    expect(limited.headers.get('retry-after')).toBe('25')
+    expect(await limited.text()).toBe('busy')
+    expect(websearch).toHaveBeenCalledTimes(2)
+  })
+
   it('submits one inference batch and reuses its receipt across Workers invocations', async () => {
     const inputs = [{ prompt }, { prompt: 'second' }]
     const model = 'test/text'

@@ -147,7 +147,7 @@ fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs {
         workers.host.finish_fetch(move token, vector_request(req))
         return
     }
-    if req.path == "/ai/search" || req.path == "/ai/chat" || req.path == "/ai/items" || req.path == "/ai/jobs" {
+    if req.path == "/ai/search" || req.path == "/ai/websearch" || req.path == "/ai/chat" || req.path == "/ai/items" || req.path == "/ai/jobs" {
         let response = search_docs(req) catch { e => {
             workers.host.finish_fetch(move token, workers.Response.internal_error("search failed: $e"))
             return
