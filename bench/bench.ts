@@ -76,8 +76,10 @@ function request(port: number) {
 /** Runs `requests` requests, `lanes` of them at a time, and returns each one's milliseconds. */
 async function run(port: number, lanes: number) {
   const times: number[] = []
+  let started = 0
   const lane = async (): Promise<void> => {
-    if (times.length + lanes > requests) return
+    if (started === requests) return
+    started++
     times.push(await request(port))
     return lane()
   }
@@ -115,8 +117,10 @@ try {
     if (ports.size === 2) break
   }
   console.table(sizes)
-  const plain = await measure(ports.get('plain') ?? 0)
-  const blood = await measure(ports.get('blood') ?? 0)
+  const [plainPort, bloodPort] = [ports.get('plain'), ports.get('blood')]
+  if (!plainPort || !bloodPort) throw new Error('workerd ended before it listened')
+  const plain = await measure(plainPort)
+  const blood = await measure(bloodPort)
   console.table({ plain, blood })
 } finally {
   agent.destroy()

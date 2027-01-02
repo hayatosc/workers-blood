@@ -267,10 +267,10 @@ class HttpWriter extends WireWriter {
     const start = this.pos
     this.writeU32(0)
     let count = 0
-    for (const name of names) {
+    for (const name of new Set(names.map((item) => item.toLowerCase()))) {
       const value = headers.get(name)
       if (value === null) continue
-      this.writeStr(name.toLowerCase())
+      this.writeStr(name)
       this.writeStr(value)
       count++
     }

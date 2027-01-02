@@ -25,6 +25,9 @@ test "worker_js appends escaped wasm import and default export" {
     assert entry.starts_with(js)
     assert entry.contains("import __wb_wasm from \"./app.wasm\";")
     assert entry.ends_with("export default createWorker(__wb_wasm);\n")
+    let narrow = worker_js("./app.wasm", .Some(["x-token"]))
+    assert narrow.ends_with(r#"createWorker(__wb_wasm, { requestHeaders: ["x-token"] });
+"#)
 
     let escaped = worker_js("./dir\"name\\test\nline\r.wasm")
     assert escaped.contains("import __wb_wasm from \"./dir\\\"name\\\\test\\nline\\r.wasm\";")

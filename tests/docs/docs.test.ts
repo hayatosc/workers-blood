@@ -15,7 +15,7 @@ const texts = await Promise.all(
 // gets a namespace of its own here.
 const blocks = new Map(
   texts.flatMap(([page, text]) =>
-    [...text.matchAll(/^```blood\n([\s\S]*?)^```$/gm)].map(([, code = ''], index) => {
+    [...text.matchAll(/^```blood *\n([\s\S]*?)^``` *$/gm)].map(([, code = ''], index) => {
       const name = `${page.replace(/^.*\/|\.md$/g, '').replaceAll('-', '_')}_${index + 1}`
       return [
         `${name}.blood`,

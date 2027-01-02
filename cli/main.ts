@@ -20,9 +20,9 @@ Options of build, dev and check:
   --no-optimize      Skip wasm-opt and minification (dev always does)
 `
 
-/** A failed compiler run has printed its own errors. */
+/** A compiler that ran and failed has printed its own errors. One that is missing has no status. */
 function report(error: unknown) {
-  if (error instanceof Error && 'status' in error) return
+  if (error instanceof Error && 'status' in error && error.status !== null) return
   console.error(error instanceof Error ? error.message : error)
 }
 

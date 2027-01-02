@@ -485,3 +485,14 @@ test "Socket handles, deadlines and optional addresses use the host JSON shape" 
     assert std.json.decode<Option<str>>("null")?.is_none()
     assert std.json.decode<Option<str>>(r#""[::1]:80""#)? == .Some("[::1]:80")
 }
+
+test "std.sys errors keep a missed deadline and a missing binding apart from a refusal" {
+    for (error, number) in [(CallError.Timeout, std.os.ETIMEDOUT), (.MissingBinding, std.os.ENOTSUP), (.Failed, std.os.ECONNREFUSED)] {
+        assert socket_error(error, std.os.ECONNREFUSED, "db:5432") == std.sys.io_of(number, "db:5432")
+    }
+}
+
+test "is_name refuses what would end a host inside an address" {
+    for host in ["db", "my_db.internal", "xn--n3h.example", "雪.example"] { assert is_name(host) }
+    for host in ["db:5432", "a b", "user@db", "db/x", "[::1]", "db\n"] { assert !is_name(host) }
+}

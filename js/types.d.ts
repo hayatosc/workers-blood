@@ -3,7 +3,7 @@ declare module '*.wasm' {
   export default mod
 }
 
-declare module '*/dist/worker.mjs' {
+declare module '*/worker.mjs' {
   const worker: {
     scheduled(event: object, env: object, ctx: object): Promise<void>
     email(message: object, env: object): Promise<void>

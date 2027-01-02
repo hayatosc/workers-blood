@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { cp, mkdtemp, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -39,7 +39,7 @@ export async function compile(name: string, files: ReadonlyMap<string, string>):
     ffi: Ffi { symbols: ["wb_*"] }
 }
 `
-  await cp(join(packages, 'd1/package.blood'), join(root, name, 'package.blood'))
+  await mkdir(join(root, name))
   const written = [...files, ['package.blood', manifest] as const]
   await Promise.all(written.map(([file, text]) => writeFile(join(root, name, file), text)))
   await writeFile(
@@ -51,13 +51,14 @@ export async function compile(name: string, files: ReadonlyMap<string, string>):
       (output) => ({ ...output, code: 0 }),
       (error: Failed) => error,
     )
-  await blood('pkg', 'lock')
-  const { stdout } = await blood('check', '--json')
-  const report: unknown = JSON.parse(stdout)
-  if (!isReport(report)) throw new Error(stdout)
+  const locked = await blood('pkg', 'lock')
+  if (locked.code !== 0) throw new Error(`blood pkg lock failed: ${locked.code} ${locked.stderr}`)
+  const { stdout, stderr } = await blood('check', '--json')
+  const report: unknown = stdout.startsWith('{') ? JSON.parse(stdout) : undefined
+  if (!isReport(report)) throw new Error(`blood check gave no report: ${stdout}${stderr}`)
   const diagnostics = new Map<string, string>()
   for (const text of report.diagnostics) {
-    const file = new RegExp(`${name}/(\\w+\\.blood)`).exec(text)?.[1]
+    const file = new RegExp(`${name}/([^/\\s]+\\.blood)`).exec(text)?.[1]
     if (!file) throw new Error(`Unexpected diagnostic: ${text}`)
     diagnostics.set(file, [diagnostics.get(file), text].filter(Boolean).join('\n'))
   }

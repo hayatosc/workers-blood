@@ -18,8 +18,9 @@ describe('encodeFailure', () => {
   })
 
   it('reports anything else that was thrown without trusting its shape', () => {
-    expect(decode('plain')).toEqual({ name: 'Error', message: 'plain' })
-    expect(decode(null)).toEqual({ name: 'Error', message: 'null' })
+    const plain = { name: 'Error', status: null, retryable: false }
+    expect(decode('pla\ud800in')).toEqual({ ...plain, message: 'pla\ufffdin' })
+    expect(decode(null)).toEqual({ ...plain, message: 'null' })
     const hostile = {
       name: 1,
       get message(): string {

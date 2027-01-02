@@ -474,7 +474,9 @@ struct TransactionId { id: u32 }
 
 pub layer DurableStorageHost: workers.DurableStorage, workers.DurableBatch, workers.DurableWriteBatch, workers.DurableTransactions needs { Host } {
     fn begin() -> u32 fails { workers.DurableStorageError } {
-        call_json<u32>("durable.transaction.begin", "{}", []) catch { e => fail durable_storage_error("durable.transaction.begin", e) }
+        let id = call_json<u32>("durable.transaction.begin", "{}", []) catch { e => fail durable_storage_error("durable.transaction.begin", e) }
+        if id == 0u32 { fail .BadWire }
+        id
     }
 
     fn commit(id: u32) fails { workers.DurableStorageError } {

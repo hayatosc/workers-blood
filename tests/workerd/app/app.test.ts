@@ -1,11 +1,15 @@
 import {
+  createExecutionContext,
+  createScheduledController,
   evictDurableObject,
   introspectWorkflowInstance,
   reset,
   runDurableObjectAlarm,
+  waitOnExecutionContext,
 } from 'cloudflare:test'
 import { env, exports } from 'cloudflare:workers'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import worker from './build/worker.mjs'
 
 afterEach(reset)
 
@@ -109,6 +113,19 @@ describe('a derived Workflow', () => {
 })
 
 describe('wb_main', () => {
+  it('runs cron events and takes queue messages', async () => {
+    const ctx = createExecutionContext()
+    const event = createScheduledController({ cron: '*/5 * * * *', scheduledTime: 0 })
+    await worker.scheduled(event, env, ctx)
+    await waitOnExecutionContext(ctx)
+    expect(await env.KV.get('tick')).toBe('*/5 * * * *')
+    await env.JOBS.send('pack the tea', { contentType: 'text' })
+    await vi.waitFor(
+      async () => expect(await env.KV.get('consumed')).toContain('pack the tea'),
+      5000,
+    )
+  })
+
   it('buffers a request body and refuses one above the limit', async () => {
     expect(await (await post(70_000)).json()).toBe(70_000)
     expect((await post(16_777_217)).status).toBe(413)

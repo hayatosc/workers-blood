@@ -386,13 +386,19 @@ pub service EdgeCache {
     fn invalidate(what: CachePurge) fails { CacheError }
 }
 
+@derive(Eq, Show)
+pub enum EdgeCacheCall {
+    Purge(CachePurge)
+    Invalidate(CachePurge)
+}
+
 /// Keeps what was asked for, for a test to read.
-pub layer EdgeCache.Recorded(log: std.sync.Shared<std.sync.Mutex<Vec<CachePurge>>>): EdgeCache {
+pub layer EdgeCache.Recorded(log: std.sync.Shared<std.sync.Mutex<Vec<EdgeCacheCall>>>): EdgeCache {
     fn purge(what: CachePurge) fails { CacheError } {
-        std.sync.Shared.with_mutex(log) { mut seen => seen.push(what.clone()) }
+        std.sync.Shared.with_mutex(log) { mut seen => seen.push(.Purge(what.clone())) }
     }
 
     fn invalidate(what: CachePurge) fails { CacheError } {
-        std.sync.Shared.with_mutex(log) { mut seen => seen.push(what.clone()) }
+        std.sync.Shared.with_mutex(log) { mut seen => seen.push(.Invalidate(what.clone())) }
     }
 }

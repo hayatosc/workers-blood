@@ -75,6 +75,10 @@ pub fn tick(cron: str) needs { workers.Kv } {
     workers.Kv.put("KV", key, std.bytes.of_str(cron), .None) ?? ()
 }
 
-pub fn consume(move message: workers.QueueMessage<Vec<u8>>) -> workers.QueueDisposition {
-    message.ack()
+pub fn consume(move message: workers.QueueMessage<Vec<u8>>) -> workers.QueueDisposition needs { workers.Kv } {
+    let .Ok(key) = (try workers.KvKey.parse("consumed")) else { return message.retry(0u64) }
+    match try workers.Kv.put("KV", key, message.body, .None) {
+        .Ok(_) => message.ack(),
+        .Err(_) => message.retry(0u64),
+    }
 }

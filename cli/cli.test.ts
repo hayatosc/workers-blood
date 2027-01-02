@@ -1,5 +1,9 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { compare, declaredBindings, exportedClasses } from './check.ts'
+import { init } from './init.ts'
 import { scriptEntry, wasmEntry } from './project.ts'
 import { addCpuSignal } from './wasm.ts'
 
@@ -76,6 +80,21 @@ describe('entries', () => {
     expect(() => wasmEntry([script])).toThrow('--entry')
     const two = [manifest('a.wb_main', 'a/package.blood'), manifest('b.wb_main', 'b/package.blood')]
     expect(() => wasmEntry(two)).toThrow('a.wb_main, b.wb_main')
+  })
+})
+
+describe('init', () => {
+  it('names the package as npm allows, and refuses what is in the way', async () => {
+    const parent = await mkdtemp(join(tmpdir(), 'workers-blood-init-'))
+    try {
+      const made = init(join(parent, 'My Worker!'))
+      const manifest: unknown = JSON.parse(await readFile(join(made, 'package.json'), 'utf8'))
+      expect(manifest).toHaveProperty('name', 'my-worker')
+      expect(() => init(made)).toThrow('not empty')
+      expect(() => init(join(made, 'package.json'))).toThrow('Not a directory')
+    } finally {
+      await rm(parent, { recursive: true, force: true })
+    }
   })
 })
 

@@ -87,6 +87,5 @@ pub fn JsValue.bytes(value: JsValue) -> Vec<u8> needs { Host } fails { CallError
 
 /// A `ReadableStream` of bytes, to read or to send as a body.
 pub fn JsValue.stream(value: JsValue) -> Body needs { Host } fails { CallError } {
-    let .Some(body) = arrived(.Some(call_stream("value.stream", std.json.encode(value), [])?)) else { fail .BadWire }
-    body
+    Body { stream: call_stream("value.stream", std.json.encode(value))? }
 }

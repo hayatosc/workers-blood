@@ -63,9 +63,9 @@ export class InstancePool {
     use: (exports: WebAssembly.Exports) => Promise<T>,
   ): Promise<T> {
     const instance = this.idle.pop() ?? (await this.create(imports))
-    instance.current = imports
-    cpuSignal(instance.exports)?.fill(0)
     try {
+      instance.current = imports
+      cpuSignal(instance.exports)?.fill(0)
       const result = await use(instance.exports)
       this.keep(instance)
       return result

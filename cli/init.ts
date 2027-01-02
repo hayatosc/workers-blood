@@ -1,4 +1,4 @@
-import { cpSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -12,11 +12,19 @@ function packageInfo(): { name: string; version: string } {
   return { name: String(info.name), version: String(info.version) }
 }
 
+/** npm takes lower case only, and no spaces. */
+function packageName(directory: string): string {
+  const name = directory.toLowerCase().replaceAll(/[^a-z0-9._-]+/g, '-')
+  return name.replaceAll(/^[._-]+|-+$/g, '') || 'worker'
+}
+
 /** Starts a project from the template that `create.sh` uses, built by this CLI. */
 export function init(directory: string): string {
   const target = resolve(directory)
-  if (existsSync(target) && readdirSync(target).length)
-    throw new Error(`Directory is not empty: ${target}`)
+  if (existsSync(target)) {
+    if (!statSync(target).isDirectory()) throw new Error(`Not a directory: ${target}`)
+    if (readdirSync(target).length) throw new Error(`Directory is not empty: ${target}`)
+  }
   cpSync(template, target, { recursive: true })
   const config = join(target, 'cloudflare.config.ts')
   // The newest local runtime lags behind the date by some days.
@@ -29,7 +37,7 @@ export function init(directory: string): string {
   )
   const { name, version } = packageInfo()
   const manifest = {
-    name: basename(target),
+    name: packageName(basename(target)),
     version: '0.0.0',
     private: true,
     type: 'module',

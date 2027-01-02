@@ -371,7 +371,7 @@ test "KV write receipts match byte counts and distinguish overflow from an expir
             .Ok(n) => accepted && aligned && n == size && n <= limit,
             .Err(.ValueTooLarge { size: reported }) => accepted && aligned && reported == size && size > limit,
             .Err(.InvalidTtl { ttl }) => deadline && ttl == expiration,
-            .Err(.Host { .. }) => (if accepted { !aligned } else { !deadline }),
+            .Err(e) if e == workers.KvError.bad_wire() => (if accepted { !aligned } else { !deadline }),
             _ => false,
         }
     }

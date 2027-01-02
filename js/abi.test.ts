@@ -77,11 +77,11 @@ function readFields(r: WireReader) {
 }
 
 describe('declared request headers', () => {
-  it('are the only ones encoded, in the order declared', async () => {
+  it('are the only ones encoded, each of them once', async () => {
     const headers = { accept: 'text/html', cookie: 'a=1', 'x-other': 'no' }
     const request = new Request('https://app/', { headers })
     const decoded = decodeRequest(
-      await encodeRequest(request, true, ['Cookie', 'missing', 'accept']),
+      await encodeRequest(request, true, ['Cookie', 'missing', 'accept', 'cookie']),
     )
     expect([...decoded.headers]).toEqual([
       ['accept', 'text/html'],

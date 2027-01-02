@@ -496,6 +496,13 @@ describe('SQLite-backed Durable Objects', () => {
     expect(source.close).toHaveBeenCalledOnce()
   })
 
+  it('opens a cursor only for a query', async () => {
+    const { ctx, exec } = durableFixture()
+    const write = buildD1Request(D1_KIND_EXEC, 'DELETE FROM t')
+    expect(await runD1Call('d1.cursor', {}, write, ctx)).toEqual(Uint8Array.of(D1_ERR_USAGE))
+    expect(exec).not.toHaveBeenCalled()
+  })
+
   it('closes a cursor whose rows cannot be read', async () => {
     const { ctx, exec } = durableFixture()
     const source = cursor(['id'])

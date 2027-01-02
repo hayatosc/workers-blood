@@ -75,8 +75,20 @@ export class Transactions {
   }
 }
 
+/** One that can't end as asked takes those around it back with it. */
 function inOrder(open: Open[], end: (transaction: Open) => Promise<void>): Promise<void> {
-  return open.reduce((ended, item) => ended.then(() => end(item)), Promise.resolve())
+  const undoAfter = async (item: Open, error: unknown) => {
+    await undo(item).catch(() => undefined)
+    throw error
+  }
+  return open.reduce(
+    (ended, item) =>
+      ended.then(
+        () => end(item),
+        (error: unknown) => undoAfter(item, error),
+      ),
+    Promise.resolve(),
+  )
 }
 
 async function undo({ end, done }: Open) {

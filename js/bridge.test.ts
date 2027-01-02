@@ -7,6 +7,7 @@ import {
   extractEmbeddedJs,
   renderBridgeBlood,
 } from '../scripts/gen-bridge.ts'
+import { cpuSignal } from './instance.ts'
 import { TraceSpans, type TracingLike } from './invocation.ts'
 import type {
   createDurableObjectAlarm,
@@ -841,6 +842,29 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
       }),
     )
     expect(replies).toEqual(ids)
+  })
+
+  it('reads the CPU warning of its own event only', async () => {
+    const { loaded } = await loadBridge('http')
+    const module = new WebAssembly.Module(
+      Uint8Array.from(addCpuSignal(readFileSync(wasmPaths.http))),
+    )
+    const instantiate = vi.spyOn(WebAssembly, 'instantiate')
+    // The runtime writes the warning into the same cell.
+    const now = async () => {
+      const made: unknown = await instantiate.mock.results[0]?.value
+      if (made instanceof WebAssembly.Instance) cpuSignal(made.exports)?.fill(1)
+    }
+    try {
+      const worker = loaded.createWorker(module)
+      const ask = async (): Promise<unknown> =>
+        (await worker.fetch(new Request('https://app/cpu'), { WARN: { now } })).json()
+      expect(await ask()).toEqual([false, true])
+      expect(await ask()).toEqual([false, true])
+      expect(instantiate).toHaveBeenCalledOnce()
+    } finally {
+      instantiate.mockRestore()
+    }
   })
 
   it('reaches the handlers of wb_main from classes that JavaScript writes', async () => {

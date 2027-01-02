@@ -561,7 +561,7 @@ function openCursor(
   } catch {
     return encodeD1Error(D1_ERR_USAGE)
   }
-  if ('statements' in request) return encodeD1Error(D1_ERR_USAGE)
+  if ('statements' in request || request.kind !== D1_KIND_QUERY) return encodeD1Error(D1_ERR_USAGE)
   try {
     const cursor = sql.exec(request.sql, ...durableParams(request.params))
     try {

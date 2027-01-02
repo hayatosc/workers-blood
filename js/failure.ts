@@ -13,8 +13,7 @@ function field(error: object, key: string): unknown {
 
 /** The one shape a failed host operation crosses the Wasm boundary in (`workers.Failure`). */
 export function encodeFailure(error: unknown): Uint8Array {
-  if (typeof error !== 'object' || error === null)
-    return json({ name: 'Error', message: String(error).slice(0, MAX_MESSAGE_LENGTH) })
+  if (typeof error !== 'object' || error === null) return encodeFailure(new Error(String(error)))
   const name = field(error, 'name')
   const message = field(error, 'message')
   const status = field(error, 'status')

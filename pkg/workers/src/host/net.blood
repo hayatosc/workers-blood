@@ -8,13 +8,25 @@ const NAMED: u32 = 0xf000_0000u32
 
 fn refuse(path: str) -> std.sys.IoError { std.sys.io_of(std.os.ENOTSUP, path) }
 
+/// What would end the host in an address, or can't stand in one.
+fn is_name(host: str) -> bool { !std.bytes.of_str(host).any({ b => b <= 32u8 || std.bytes.of_str(":/?#@[]\\").any({ c => c == b }) }) }
+
+/// A missing binding and a missed deadline keep their own numbers. `other` stands for the rest.
+fn socket_error(error: CallError, other: i32, path: str) -> std.sys.IoError {
+    std.sys.io_of(match error {
+        .Timeout => std.os.ETIMEDOUT,
+        .MissingBinding => std.os.ENOTSUP,
+        _ => other,
+    }, path)
+}
+
 fn socket_of(fd: std.os.Fd) -> Socket fails { std.sys.IoError } {
     let .Some(id) = fd.borrow().virtual_id() else { fail std.sys.io_of(std.os.EBADF, "") }
     Socket { id }
 }
 
 fn dial(address: str) -> std.os.Fd needs { Host } fails { std.sys.IoError } {
-    let socket = Socket.connect(address, workers.SocketOptions { allow_half_open: true, ..workers.SocketOptions.default() }) catch { _ => fail std.sys.io_of(std.os.ECONNREFUSED, address) }
+    let socket = Socket.connect(address, workers.SocketOptions { allow_half_open: true, ..workers.SocketOptions.default() }) catch { e => fail socket_error(e, std.os.ECONNREFUSED, address) }
     std.os.Fd.virtual(socket.id) ?? fail std.sys.io_of(std.os.EMFILE, address)
 }
 
@@ -36,7 +48,8 @@ fn dial_addr(addr: std.sys.SocketAddr, names: std.sync.Shared<std.sync.Mutex<Vec
 
 fn send_all(fd: std.os.Fd, bytes: [u8]) needs { Host } fails { std.sys.IoError } {
     if bytes.len == 0u64 { return }
-    let _ = socket_of(fd)?.write_slice(bytes) catch { _ => fail std.sys.io_of(std.os.EPIPE, "") }
+    let socket = socket_of(fd)?
+    let _ = socket.write_slice(bytes) catch { e => fail socket_error(e, std.os.EPIPE, "") }
 }
 
 /// Streams only: a Worker can't listen or send datagrams, and those operations fail `ENOTSUP`.
@@ -46,7 +59,7 @@ pub layer SocketNet: std.sys.Net, std.sys.Dns needs { Host } {
     let names: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex<Vec<str>>([])
 
     fn resolve(host: str) -> Vec<str> fails { std.sys.DnsError } {
-        if host.is_empty() || host.len() > 253u64 { fail .InvalidHost { host: host.clone() } }
+        if host.is_empty() || host.len() > 253u64 || !is_name(host) { fail .InvalidHost { host: host.clone() } }
         let index = std.sync.Shared.with_mutex(names) { mut known =>
             for i in 0u64..known.len() {
                 if known[i] == host { return i }
@@ -96,13 +109,15 @@ pub layer SocketNet: std.sys.Net, std.sys.Dns needs { Host } {
     fn recv_upto(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
         if max_bytes == 0u64 { return 0u64 }
         let chunk = Vec.filled<u8>(std.num.min(max_bytes, 16_384u64), 0u8)
-        let size = socket_of(fd)?.read_into(mut chunk.items.slice_mut(0, chunk.len())) catch { _ => fail std.sys.io_of(std.os.ECONNRESET, "") }
+        let socket = socket_of(fd)?
+        let size = socket.read_into(mut chunk.items.slice_mut(0, chunk.len())) catch { e => fail socket_error(e, std.os.ECONNRESET, "") }
         into.push_bytes(chunk.view_of()[0..size])
         size
     }
 
     fn shutdown_write(fd: std.os.Fd) fails { std.sys.IoError } {
-        socket_of(fd)?.close_write() catch { _ => fail std.sys.io_of(std.os.ENOTCONN, "") }
+        let socket = socket_of(fd)?
+        socket.close_write() catch { e => fail socket_error(e, std.os.ENOTCONN, "") }
     }
 
     fn close(move fd: std.os.Fd) fails { std.sys.IoError } {

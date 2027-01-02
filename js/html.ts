@@ -249,7 +249,9 @@ interface PageWriter {
 
 /** Hands each matched element to Blood and holds the parser until Blood has answered. */
 export class HtmlVisits {
-  private arrival = Promise.withResolvers<Visit | undefined>()
+  private arrival = Promise.withResolvers<Visit>()
+  /** Settles once: the whole page has gone, or it broke off. */
+  private readonly sent: Promise<undefined>
   private current: Visit | undefined
 
   private readonly writer: PageWriter
@@ -263,11 +265,8 @@ export class HtmlVisits {
         throw new TypeError('Invalid HTML selector')
       rewriter.on(selector, { element: (element) => this.visit(index, element) })
     }
-    writer.writeStream(transform(source, rewriter)).then(
-      () => this.arrival.resolve(undefined),
-      (error: unknown) => this.arrival.reject(error),
-    )
-    this.arrival.promise.catch(() => undefined)
+    this.sent = writer.writeStream(transform(source, rewriter)).then(() => undefined)
+    this.sent.catch(() => undefined)
   }
 
   private async visit(selector: number, element: RewriterElement) {
@@ -287,14 +286,13 @@ export class HtmlVisits {
         if (!Array.isArray(list)) throw new TypeError('Invalid HTML actions')
         const apply = list.map(handler)
         this.arrival = Promise.withResolvers()
-        this.arrival.promise.catch(() => undefined)
         current.settle(apply)
       } catch (error) {
         await this.writer.abort(error)
         throw error
       }
     }
-    this.current = await this.arrival.promise
+    this.current = await Promise.race([this.arrival.promise, this.sent])
     return this.current?.info ?? json(null)
   }
 
