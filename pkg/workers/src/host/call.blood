@@ -354,14 +354,11 @@ enum ByteSource {
 }
 
 fn ByteSource.append(source: ByteSource, mut bytes: Vec<u8>, capacity: u64) needs { Host } fails { CallError } {
-    match source {
-        .Body(stream) => {
-            let _ = bytes.write_zeroed_u8(capacity) { mut out => stream.read_into(mut out)? }
-        },
-        .Tcp(socket) => {
-            let chunk = socket.read()?
-            bytes.append_move(move chunk)
-        },
+    let _ = bytes.write_zeroed_u8(capacity) { mut out =>
+        match source {
+            .Body(stream) => stream.read_into(mut out)?,
+            .Tcp(socket) => socket.read_into(mut out)?,
+        }
     }
 }
 

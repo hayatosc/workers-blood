@@ -11,6 +11,7 @@ import mod from './app.wasm'
 import { createPagesFunction } from '../../../js/worker.ts'
 import { PIPELINE_MAX_BYTES } from '../../../js/analytics.ts'
 import { upgradeWebSocket } from '../../../js/websocket.ts'
+import { Sockets } from '../../../js/sockets.ts'
 import { htmlAttribute, htmlText, rewriteHtml } from '../../../js/html.ts'
 import { Invocation, isRecord, json, Streams } from '../../../js/invocation.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -1825,6 +1826,49 @@ describe('Inbound sockets through Blood on workerd', () => {
     const bytes = new Uint8Array(await response)
     expect(bytes.subarray(0, data.length)).toEqual(data)
     expect(new TextDecoder().decode(bytes.subarray(data.length))).toBe(address)
+  })
+
+  it('reads only the delimiter budget and one probe byte from a large TCP chunk', async () => {
+    const cancel = vi.fn<() => void>()
+    const readable = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(1024 * 1024).fill(65))
+      },
+      cancel,
+    })
+    const writes: Uint8Array[] = []
+    const writable = new WritableStream<Uint8Array>({
+      write(bytes) {
+        writes.push(bytes)
+      },
+    })
+    if (!worker.connect) throw new Error('Missing connect handler')
+    const dispatch = vi.spyOn(Sockets.prototype, 'run')
+    try {
+      await worker.connect(
+        {
+          protocol: 'tcp',
+          readable,
+          writable,
+          opened: Promise.resolve({ localAddress: 'frame.example:9000' }),
+          closed: Promise.resolve(),
+          close: () => Promise.resolve(),
+          startTls() {
+            throw new Error('Unexpected socket upgrade')
+          },
+        },
+        {},
+      )
+      const sizes = dispatch.mock.settledResults
+        .filter((_result, i) => dispatch.mock.calls[i][0].startsWith('socket.read'))
+        .map((result) => (result.type === 'fulfilled' ? result.value.byteLength : -1))
+      expect(sizes).toEqual([17])
+      expect(writes).toEqual([new TextEncoder().encode('long header')])
+      expect(cancel).toHaveBeenCalledOnce()
+      expect(readable.locked).toBe(false)
+    } finally {
+      dispatch.mockRestore()
+    }
   })
 
   it('echoes separate UDP packets including an empty one until the flow ends', async () => {

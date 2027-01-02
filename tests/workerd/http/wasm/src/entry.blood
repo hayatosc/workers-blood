@@ -1219,6 +1219,12 @@ fn echo_connection(incoming: workers.host.IncomingSocket) needs { workers.host.H
     match incoming {
         .Tcp(socket) => {
             let local = socket.local_addr()? ?? ""
+            if local == "frame.example:9000" {
+                let reader = socket.reader()
+                let response = read_frame(mut reader)?
+                let _ = socket.write_slice(response.body.view_of())?
+                return
+            }
             if local == "h2.example:9000" { return http_fixture.h2_echo(socket)? }
             if local != "echo.example:9000" { return http_fixture.h2_stream_server(socket)? }
             let buffer: [u8; 2048] = [0u8; 2048]
