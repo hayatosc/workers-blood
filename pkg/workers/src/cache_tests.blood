@@ -11,6 +11,19 @@ fn cache_request(method: Method) -> Request {
     }
 }
 
+test "cache freshness reads repeated policy lines and dated metadata without allocating" {
+    let headers = Headers.new()
+    headers.append("cache-control", "public, no-transform, immutable")
+    headers.append("cache-control", "proxy-revalidate, must-revalidate")
+    headers.set("date", "Thu, 01 Jan 1970 00:00:01 GMT")
+    headers.set("expires", "Thu, 01 Jan 1970 00:01:01 GMT")
+    headers.set("age", "                         3")
+    let .Some(fresh) = cache_freshness(headers, 2u64 * CACHE_SECOND) else { assert false; return }
+    assert fresh.age(2u64 * CACHE_SECOND) == .Some(3u64)
+    assert fresh.age(58u64 * CACHE_SECOND) == .Some(59u64)
+    assert fresh.age(59u64 * CACHE_SECOND).is_none()
+}
+
 test "Cache.TimedMemory expires before validation or byte selection without ticking on reads" {
     provide { std.sys.Clock.Test, Cache.TimedMemory } {
         std.sys.Clock.Test.set_step(std.time.seconds(10i64))

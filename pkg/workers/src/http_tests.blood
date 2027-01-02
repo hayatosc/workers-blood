@@ -51,6 +51,12 @@ fn append_cookie(mut h: Headers, name: HeaderName, value: HeaderValue) {
 }
 
 @budget(max_heap_allocs: 0)
+fn first_header_bytes(h: Headers, name: str) -> u64 {
+    let .Some(value) = h.get_view(name) else { return 0u64 }
+    value.len()
+}
+
+@budget(max_heap_allocs: 0)
 fn header_value_bytes(h: Headers, name: str) -> u64 {
     let .Some(values) = h.get_all_view(name) else { return 0u64 }
     let total = 0u64
@@ -67,6 +73,8 @@ test "header lookups and appends do not copy prior cookies" {
     }
     append_cookie(mut h, name, value)
     assert read_first_header(h) == .Some("cookie-0=1; Path=/; Secure; HttpOnly")
+    assert first_header_bytes(h, "Set-Cookie") == "cookie-0=1; Path=/; Secure; HttpOnly".len()
+    assert first_header_bytes(h, "absent") == 0u64
     assert h.get_all("SET-cookie")[32] == value.as_str()
     let bytes = 10u64 * "cookie-0=1; Path=/; Secure; HttpOnly".len()
         + 22u64 * "cookie-10=1; Path=/; Secure; HttpOnly".len() + value.as_str().len()
@@ -75,6 +83,9 @@ test "header lookups and appends do not copy prior cookies" {
     let field = "access-control-allow-headers"
     h.append(field, "x-custom-application-header")
     assert header_value_bytes(h, field) == "x-custom-application-header".len()
+    assert first_header_bytes(h, field) == "x-custom-application-header".len()
+    let .Some(first) = h.get_view("Access-Control-Allow-Headers") else { assert false; return }
+    assert first == "x-custom-application-header"
     let .Some(values) = h.get_all_view("Access-Control-Allow-Headers") else { assert false; return }
     assert values[0] == "x-custom-application-header"
     let copy = h.get_all("set-cookie")
@@ -226,6 +237,81 @@ test "raw query lookup matches a split-based reference" (seed: u64) {
         req.query = if t.bool() { "?$query" } else { query }
         req.query_param(name) == expected
     }
+}
+
+@derive(Copy, Eq, Show)
+struct HttpDateCase {
+    day: i64
+    second: i64
+    invalid: bool
+}
+
+fn draw_http_date(mut t: std.Tape) -> HttpDateCase {
+    HttpDateCase {
+        day: t.pick(3_652_425u64).to_i64() - 719_528i64,
+        second: t.pick(86_400u64).to_i64(),
+        invalid: t.bool(),
+    }
+}
+
+fn expected_http_seconds(sample: HttpDateCase) -> Option<i64> {
+    if sample.invalid { return .None }
+    .Some(sample.day * 86_400i64 + sample.second)
+}
+
+@derive(Copy, Eq)
+enum HttpDateFault { None, IgnoreWeekday, ClampPreEpoch, DropSeconds }
+
+fn parse_http_sample(sample: HttpDateCase, fault: HttpDateFault) -> Option<i64> {
+    let utc = std.time.utc(std.time.Timestamp { ns: sample.second * 1_000_000_000i64 })
+    utc.date = std.time.civil_from_days(sample.day)
+    let text = std.time.format_civil(utc, "%a, %d %b %Y %T GMT")
+    if sample.invalid && fault != .IgnoreWeekday {
+        let wrong = std.time.weekday_short(std.time.weekday(std.time.civil_from_days(sample.day + 1i64)))
+        let rest: view str = text[3..]
+        text = "$wrong$rest"
+    }
+    let .Some(seconds) = http_date_seconds(text) else { return .None }
+    if fault == .ClampPreEpoch && seconds < 0i64 { return .Some(0i64) }
+    if fault == .DropSeconds { return .Some(seconds - sample.second % 60i64) }
+    .Some(seconds)
+}
+
+test "HTTP dates round-trip across four-digit years and reject mismatched weekdays" (seed: u64) {
+    verify.compare<HttpDateCase, Option<i64>>(
+        .{ name: "http_dates", seed: seed ^ 691u64, trials: 128 },
+        draw_http_date, { sample => parse_http_sample(sample, .None) }, expected_http_seconds,
+    )
+}
+
+test "HTTP date comparison detects weekday, pre-epoch and precision faults" {
+    let faults: Vec<(str, HttpDateFault)> = [
+        ("ignore_weekday", .IgnoreWeekday), ("clamp_epoch", .ClampPreEpoch), ("drop_seconds", .DropSeconds),
+    ]
+    for (name, fault) in faults {
+        let verdict = verify.check_compare<HttpDateCase, Option<i64>>(
+            .{ name: name.clone(), seed: 691u64, trials: 128 },
+            draw_http_date, { sample => parse_http_sample(sample, fault) }, expected_http_seconds,
+        )
+        verify.breaks(name, verdict, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
+test "HTTP dates require canonical separators, unsigned decimal fields and valid calendar times" {
+    assert http_date_seconds("Sat, 01 Jan 0000 00:00:00 GMT") == .Some(-62167219200i64)
+    assert http_date_seconds("Fri, 31 Dec 9999 23:59:59 GMT") == .Some(253402300799i64)
+    assert http_date_seconds("Tue, 29 Feb 2000 00:00:00 GMT") == .Some(951782400i64)
+    for value in [
+        "Thu; 01 Jan 1970 00:00:00 GMT", "Thu, +1 Jan 1970 00:00:00 GMT",
+        "Sat, 01 Jan +000 00:00:00 GMT", "Thu, 01-Jan-1970 00:00:00 GMT",
+        "Thu, 01 Jan 1970 +0:00:00 GMT", "Thu, 01 Jan 1970 00:+0:00 GMT",
+        "Thu, 01 Jan 1970 00:00:+0 GMT", "Thu, 01 Jan 1970 00.00.00 GMT",
+        "Thu, 01 Jan 1970 00:00:00 UTC", "Thu, 01 Jan 1970 24:00:00 GMT",
+        "Thu, 01 Jan 1970 00:60:00 GMT", "Thu, 01 Jan 1970 00:00:61 GMT",
+        "Thu, 29 Feb 1900 00:00:00 GMT", "Thu, 01 Já 1970 00:00:00 GMT",
+        "Thu, 01 Jan 1970 00:00é00 GMT", "Thu, 01 Jan 1970 00:00:é GMT",
+        "Thu, 01 Jan 1970 00:00:00 GMT ", "Thu, 01 Jan 1970 00:00:00 GM",
+    ] { assert http_date_seconds(value).is_none() }
 }
 
 test "HeaderName and HeaderValue enforce RFC 9110 constraints" {

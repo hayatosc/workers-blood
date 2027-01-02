@@ -44,14 +44,14 @@ struct CacheKey {
 
 fn cache_not_modified(request: Headers, stored: Headers) -> bool {
     if request.get_all_view("if-none-match") is .Some(conditions) {
-        let .Some(tag) = stored.get("etag") else { return false }
+        let .Some(tag) = stored.get_view("etag") else { return false }
         let current: view str = if tag.starts_with("W/") { tag[2..] } else { tag[..] }
         if conditions.len() == 1u64 { return etag_contains(conditions[0], current, true) == .Some(true) }
         return etag_contains(std.text.join(conditions, ", "), current, true) == .Some(true)
     }
     let .Some(since) = request.get_all_view("if-modified-since") else { return false }
     if since.len() != 1u64 { return false }
-    let .Some(modified) = stored.get("last-modified") else { return false }
+    let .Some(modified) = stored.get_view("last-modified") else { return false }
     let .Some(limit) = http_date_seconds(since[0]) else { return false }
     let .Some(timestamp) = http_date_seconds(modified) else { return false }
     timestamp <= limit
@@ -182,8 +182,8 @@ fn CachePolicy.read(mut policy: CachePolicy, line: str) -> bool {
 
 const CACHE_SECOND: u64 = 1_000_000_000u64
 
-fn cache_time(header: Option<str>) -> Option<u64> {
-    let .Some(value) = header else { return .None }
+fn cache_time(headers: Headers, name: str) -> Option<u64> {
+    let .Some(value) = headers.get_view(name) else { return .None }
     let .Some(seconds) = http_date_seconds(value) else { return .None }
     if seconds < 0i64 { return .Some(0u64) }
     .Some(seconds.to_u64().saturating_mul(CACHE_SECOND))
@@ -203,6 +203,7 @@ fn CacheFreshness.age(fresh: CacheFreshness, now: u64) -> Option<u64> {
     .Some(age / CACHE_SECOND)
 }
 
+@budget(max_heap_allocs: 0)
 fn cache_freshness(headers: Headers, now: u64) -> Option<CacheFreshness> {
     let policy = CachePolicy {}
     if headers.get_all_view("cache-control") is .Some(lines) {
@@ -211,14 +212,14 @@ fn cache_freshness(headers: Headers, now: u64) -> Option<CacheFreshness> {
         }
     }
     if !policy.strip_cookie && headers.has("set-cookie") { return .None }
-    let date = cache_time(headers.get("date")) ?? now
+    let date = cache_time(headers, "date") ?? now
     let lifetime_ns = if policy.shared is .Some(shared) { shared.saturating_mul(CACHE_SECOND) }
         else if policy.max_age is .Some(max_age) { max_age.saturating_mul(CACHE_SECOND) }
         else {
-            let .Some(end) = cache_time(headers.get("expires")) else { return .None }
+            let .Some(end) = cache_time(headers, "expires") else { return .None }
             end.saturating_sub(date)
         }
-    let age = match headers.get("age") {
+    let age = match headers.get_view("age") {
         .None => 0u64,
         .Some(text) => range_number(text.trim_view()) ?? 0u64,
     }
