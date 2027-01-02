@@ -10,6 +10,7 @@ import {
   decodeRequest,
   decodeWireText,
   encodeResponse,
+  generatedBodyStream,
   startResponse,
   streamWriter,
 } from './abi.ts'
@@ -468,7 +469,7 @@ function createImports(
       case 'body.generate': {
         if (!isEntryFn(requireExports(getExports).rawExports.wb_handle_body))
           throw new Error('Missing body producer')
-        const stream = new TransformStream<Uint8Array, Uint8Array>()
+        const stream = generatedBodyStream(args.length)
         const failure = new AbortController()
         const writer = streamWriter(stream.writable, () =>
           invocation.releaseProducer(failure.signal),

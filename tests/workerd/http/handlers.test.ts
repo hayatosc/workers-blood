@@ -2636,6 +2636,40 @@ describe('Worker host calls on workerd', () => {
     })
   })
 
+  it('stores a generated R2 object with a known UTF-8 byte length without Wasm reads', async () => {
+    const request = new Request('https://app/upload?store&length=13', {
+      method: 'POST',
+      body: '茶',
+    })
+    const { response, sizes } = await measuredReads(() => worker.fetch(request, env))
+    expect(response.status).toBe(200)
+    expect(await response.text()).toBe('13')
+    expect(await (await env.BUCKET.get('upload'))?.text()).toBe('begin:茶:end')
+    expect(sizes).toEqual([])
+  })
+
+  it('distinguishes an empty generated R2 object from an unspecified length', async () => {
+    const response = await call('/upload?store&empty&length=0', { method: 'POST' })
+    expect(await response.text()).toBe('0')
+    expect(await (await env.BUCKET.get('upload'))?.text()).toBe('')
+  })
+
+  it('rejects a generated R2 upload without a known length', async () => {
+    const response = await call('/upload?store', { method: 'POST', body: '茶' })
+    expect(response.status).toBe(500)
+    expect(await env.BUCKET.head('upload')).toBeNull()
+  })
+
+  it.each([12, 14])('fails a 13-byte generated body with declared length %i', async (length) => {
+    const request = new Request(`https://app/upload?reply=stream&length=${length}`, {
+      method: 'POST',
+      body: '茶',
+    })
+    const response = await worker.fetch(request, env)
+    expect(response.status).toBe(200)
+    await expect(response.arrayBuffer()).rejects.toThrow(/FixedLengthStream/u)
+  })
+
   it('pipes a binary upload between generated chunks without reading it into Wasm', async () => {
     const bytes = Uint8Array.from({ length: 196608 }, (_, i) => i % 251)
     const request = new Request('https://app/upload', { method: 'POST', body: bytes })

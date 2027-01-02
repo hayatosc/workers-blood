@@ -279,6 +279,13 @@ function decodeResponse(bytes, stream, headOnly = false) {
     throw new Error("Unexpected response stream");
   return new Response(stream ?? body, init);
 }
+function generatedBodyStream(length) {
+  if (length === undefined)
+    return new TransformStream;
+  if (typeof length !== "number" || !Number.isSafeInteger(length) || length < 0)
+    throw new TypeError("Invalid generated body length");
+  return new FixedLengthStream(BigInt(length));
+}
 function streamWriter(output, disconnected) {
   let writer;
   const lock = () => {
@@ -6286,7 +6293,7 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
       case "body.generate": {
         if (!isEntryFn(requireExports(getExports).rawExports.wb_handle_body))
           throw new Error("Missing body producer");
-        const stream = new TransformStream;
+        const stream = generatedBodyStream(args.length);
         const failure = new AbortController;
         const writer = streamWriter(stream.writable, () => invocation.releaseProducer(failure.signal));
         const produce = async () => {

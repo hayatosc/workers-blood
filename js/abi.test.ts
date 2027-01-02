@@ -14,6 +14,7 @@ import {
   decodeResponse,
   encodeRequest,
   encodeResponse,
+  generatedBodyStream,
   startResponse,
   streamWriter,
 } from './abi.ts'
@@ -311,6 +312,13 @@ describe('WKB1 ABI contract', () => {
     expect(decoded.statusText).toBe('File')
     expect(await decoded.text()).toBe('7')
   })
+
+  it.each([null, '4', -1, 0.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1])(
+    'rejects an invalid generated body length %s before construction',
+    (length) => {
+      expect(() => generatedBodyStream(length)).toThrow('Invalid generated body length')
+    },
+  )
 
   it('interleaves writes and streams without closing the destination at source EOF', async () => {
     const { response, writer } = startResponse(buildResponseBytes(200, []))

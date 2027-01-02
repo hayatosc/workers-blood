@@ -302,6 +302,13 @@ export function decodeResponse(
 
 declare const FixedLengthStream: new (length: bigint) => TransformStream<Uint8Array, Uint8Array>
 
+export function generatedBodyStream(length: unknown) {
+  if (length === undefined) return new TransformStream<Uint8Array, Uint8Array>()
+  if (typeof length !== 'number' || !Number.isSafeInteger(length) || length < 0)
+    throw new TypeError('Invalid generated body length')
+  return new FixedLengthStream(BigInt(length))
+}
+
 export function streamWriter(output?: WritableStream<Uint8Array>, disconnected?: () => void) {
   let writer: WritableStreamDefaultWriter<Uint8Array> | undefined
   const lock = () => {

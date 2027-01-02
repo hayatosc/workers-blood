@@ -192,8 +192,25 @@ pub fn BodyStream.decompress(stream: BodyStream, format: CompressionFormat) -> B
     stream_codec("stream.decompress", stream, format)?
 }
 
-pub fn BodyStream.generate<T: std.Json>(payload: T) -> BodyStream needs { Host } fails { CallError } {
-    call_json<BodyStream>("body.generate", "{}", encode_host_json(payload))?
+pub type BodyLength = u64 where self <= 9_007_199_254_740_991u64
+
+@derive(std.Json)
+struct GeneratedBodyArgs {
+    length: u64
+}
+
+fn generated_body_args(length: Option<BodyLength>) -> str {
+    match length {
+        .None => "{}",
+        .Some(n) => std.json.encode(GeneratedBodyArgs { length: n }),
+    }
+}
+
+pub fn BodyStream.generate<T: std.Json>(payload: T, length: Option<BodyLength> = .None) -> BodyStream needs { Host } fails { CallError }
+    ensures { stream => stream.id != 0u32 } {
+    let stream = call_json<BodyStream>("body.generate", generated_body_args(length), encode_host_json(payload))?
+    if stream.id == 0u32 { fail .BadWire }
+    stream
 }
 
 @budget(max_heap_allocs: 0)

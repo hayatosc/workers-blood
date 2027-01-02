@@ -11,6 +11,7 @@ export default defineConfig({
     },
     env: {
       KV: bindings.kv(),
+      BUCKET: bindings.r2(),
       IMAGES: bindings.images(),
       STREAM: bindings.stream(),
       LIMIT: bindings.rateLimit({ namespace: '1001', simple: { limit: 3, period: 60 } }),

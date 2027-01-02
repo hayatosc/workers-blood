@@ -1840,6 +1840,48 @@ test "manual fetch preserves target, redirect, stream and response encoding inde
     }
 }
 
+fn draw_body_length(mut t: std.Tape) -> u64 {
+    match t.pick(6) {
+        0 => 0u64,
+        1 => t.uint_span(4_294_967_294, 4_294_967_297),
+        2 => t.uint_span(9_007_199_254_740_989, 9_007_199_254_740_994),
+        3 => t.draw<u64>(),
+        _ => t.pick(9_007_199_254_740_992u64),
+    }
+}
+
+fn body_length_wire(n: u64) -> Option<str> {
+    let .Some(length) = BodyLength.check(n) else { return .None }
+    .Some(generated_body_args(.Some(length)))
+}
+
+fn expected_body_length(n: u64) -> Option<str> {
+    if n >= (1u64 << 53u64) { return .None }
+    .Some("{\"length\":$n}")
+}
+
+test "generated bodies distinguish an unknown length from every safe byte count" (seed: u64) {
+    assert generated_body_args(.None) == "{}"
+    verify.compare<u64, Option<str>>(
+        .{ name: "body_length", seed, trials: 128 },
+        draw_body_length, body_length_wire, expected_body_length,
+    )
+}
+
+test "generated body lengths detect omitted zeros and truncated byte counts" {
+    for name in ["omit_zero", "truncate"] {
+        let result = verify.check_compare<u64, Option<str>>(
+            .{ name: name.clone(), seed: 865, trials: 128 },
+            draw_body_length, { n =>
+                if name == "omit_zero" && n == 0u64 { return .Some(generated_body_args(.None)) }
+                if name == "truncate" { return body_length_wire(n & 0xffff_ffffu64) }
+                body_length_wire(n)
+            }, expected_body_length,
+        )
+        verify.breaks(name, result, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
 test "a stream tee requires two distinct fresh handles in allocation order" {
     for input in 0u32..8u32 {
         for first in 0u32..8u32 {
