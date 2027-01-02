@@ -2377,19 +2377,82 @@ function attributeQueries(queries) {
   }
   return groups;
 }
-async function htmlAttribute(args, ctx, body) {
-  const reader = ctx.streams.take(htmlStreamId(args.id)).getReader();
+async function inspectHtml(ctx, id, register) {
+  const reader = ctx.streams.take(htmlStreamId(id)).getReader();
   const source = readerStream(reader);
   try {
+    const rewriter = new HTMLRewriter;
+    register(rewriter, () => void reader.cancel().catch(() => {
+      return;
+    }));
+    await transform(source, rewriter).pipeTo(new WritableStream);
+  } catch (error) {
+    cancelUnused(source);
+    throw error;
+  }
+}
+async function htmlText(args, ctx) {
+  const { selector, limit } = args;
+  let matched = false;
+  let done = false;
+  let size = 0;
+  let overflow;
+  let text = "";
+  await inspectHtml(ctx, args.id, (rewriter, stop) => {
+    if (typeof selector !== "string" || !selector.trim())
+      throw new TypeError("Invalid HTML selector");
+    if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 0)
+      throw new TypeError("Invalid HTML text limit");
+    const encoder = new TextEncoder;
+    const finish = () => {
+      if (done)
+        return;
+      done = true;
+      stop();
+    };
+    rewriter.on(selector, {
+      element(element) {
+        if (matched)
+          return;
+        matched = true;
+        try {
+          element.onEndTag(finish);
+        } catch (error) {
+          if (!(error instanceof TypeError) || !error.message.endsWith("No end tag."))
+            throw error;
+          finish();
+        }
+      },
+      text(chunk) {
+        if (!matched || done || !chunk.text)
+          return;
+        const remaining = limit - size;
+        const bytes = chunk.text.length > remaining ? remaining + 1 : encoder.encode(chunk.text).byteLength;
+        if (bytes > remaining) {
+          overflow = limit + 1;
+          finish();
+          return;
+        }
+        text += chunk.text;
+        size += bytes;
+      }
+    });
+  });
+  if (overflow !== undefined)
+    return json({ kind: "tooLarge", size: overflow });
+  return json(matched ? { kind: "found", text } : null);
+}
+async function htmlAttribute(args, ctx, body) {
+  let values = [];
+  await inspectHtml(ctx, args.id, (rewriter, stop) => {
     const queries = body ? JSON.parse(decodeWireText(body)) : [{ selector: args.selector, name: args.name }];
     if (!Array.isArray(queries))
       throw new TypeError("Invalid HTML attribute queries");
     if (!queries.length) {
-      cancelUnused(source);
-      return json([]);
+      stop();
+      return;
     }
-    const rewriter = new HTMLRewriter;
-    const values = Array.from(queries, () => null);
+    values = Array.from(queries, () => null);
     let remaining = queries.length;
     for (const [selector, names] of attributeQueries(queries)) {
       rewriter.on(selector, {
@@ -2403,19 +2466,13 @@ async function htmlAttribute(args, ctx, body) {
             names.delete(name);
             remaining -= indexes.length;
             if (!remaining)
-              reader.cancel().catch(() => {
-                return;
-              });
+              stop();
           }
         }
       });
     }
-    await transform(source, rewriter).pipeTo(new WritableStream);
-    return json(body ? values : values[0]);
-  } catch (error) {
-    cancelUnused(source);
-    throw error;
-  }
+  });
+  return json(body ? values : values[0]);
 }
 function rewriteHtml(stream, body, ctx) {
   const id = htmlStreamId(stream);
@@ -6258,6 +6315,8 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
     switch (op) {
       case "media.transform":
         return transformMedia(args, invocation);
+      case "html.text":
+        return htmlText(args, invocation);
       case "html.attribute":
         return htmlAttribute(args, invocation);
       case "html.attributes":

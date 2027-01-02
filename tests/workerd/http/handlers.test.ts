@@ -11,7 +11,7 @@ import mod from './app.wasm'
 import { createPagesFunction } from '../../../js/worker.ts'
 import { PIPELINE_MAX_BYTES } from '../../../js/analytics.ts'
 import { upgradeWebSocket } from '../../../js/websocket.ts'
-import { htmlAttribute, rewriteHtml } from '../../../js/html.ts'
+import { htmlAttribute, htmlText, rewriteHtml } from '../../../js/html.ts'
 import { Invocation, isRecord, json, Streams } from '../../../js/invocation.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -592,6 +592,63 @@ describe('Stream video library on workerd', () => {
 })
 
 describe('HTMLRewriter streams on workerd', () => {
+  it.each([
+    ['<p>other</p>', null],
+    ['<article></article><article>later</article>', ''],
+    ['<article> 茶 <b>葉</b> &amp; 水<!-- hidden --></article>', ' 茶 葉 &amp; 水'],
+    ['<article>a<article>b</article>c</article><article>d</article>', 'abc'],
+    ['<article>open <i>tag', 'open tag'],
+  ])('collects text chunks of just the first matching element in %s', async (body, expected) => {
+    const response = await call('/excerpt', { method: 'POST', body })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toBe(expected)
+  })
+
+  it('returns an empty string for a matching element with no end tag', async () => {
+    const response = await call('/excerpt?selector=img', { method: 'POST', body: '<img>other' })
+    expect(await response.json()).toBe('')
+  })
+
+  it.each([
+    { selector: '', limit: 10 },
+    { selector: '[', limit: 10 },
+    { selector: 'p', limit: -1 },
+    { selector: 'p', limit: 2.5 },
+    { selector: 'p', limit: Number.MAX_SAFE_INTEGER + 1 },
+  ])('releases rejected HTML text input for %j', async (query) => {
+    const ctx = new Invocation({})
+    const cancel = vi.fn<() => void>()
+    const body = new ReadableStream<Uint8Array>({ cancel })
+    const { id } = ctx.streams.add(body)
+    await expect(htmlText({ id, ...query }, ctx)).rejects.toThrow(/Invalid HTML|selector/i)
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(body.locked).toBe(false)
+  })
+
+  it.each([
+    ['<article>茶<b>水</b>!</article>', 200, '茶水!'],
+    ['<article>茶<b>水</b>!!', 413, 'text too large'],
+  ] as const)(
+    'stops reading an open HTML source at the end tag or byte limit in %s',
+    async (page, status, expected) => {
+      const cancel = vi.fn<() => void>()
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (const byte of new TextEncoder().encode(page)) controller.enqueue(Uint8Array.of(byte))
+        },
+        cancel,
+      })
+      const request = new Request('https://app/excerpt?limit=7', { method: 'POST', body })
+      const { response, sizes } = await measuredReads(() => worker.fetch(request, {}))
+      expect(response.status).toBe(status)
+      const result: unknown = status === 200 ? await response.json() : await response.text()
+      expect(result).toBe(expected)
+      expect(sizes).toEqual([])
+      expect(cancel).toHaveBeenCalledOnce()
+      expect(body.locked).toBe(false)
+    },
+  )
+
   it.each([
     ['<meta name="title" content="other">', null],
     ['<meta property="og:title" content=""><meta property="og:title" content="later">', ''],

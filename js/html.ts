@@ -3,6 +3,7 @@ import { cancelUnused, isRecord, json, readerStream, type Invocation } from './i
 
 type TextOp = 'setInnerContent' | 'prepend' | 'append' | 'before' | 'after' | 'replace'
 type RewriterElement = Record<TextOp, (text: string, options: { html: false }) => void> & {
+  onEndTag(handler: () => void): void
   getAttribute(name: string): string | null
   setAttribute(name: string, value: string): void
   removeAttribute(name: string): void
@@ -13,7 +14,10 @@ type RewriterElement = Record<TextOp, (text: string, options: { html: false }) =
 type Handler = (element: RewriterElement) => void
 
 declare class HTMLRewriter {
-  on(selector: string, handlers: { element: Handler }): this
+  on(
+    selector: string,
+    handlers: { element: Handler; text?: (chunk: { text: string }) => void },
+  ): this
   transform(response: Response): Response
 }
 
@@ -91,24 +95,87 @@ function attributeQueries(queries: unknown[]) {
   return groups
 }
 
+async function inspectHtml(
+  ctx: Invocation,
+  id: unknown,
+  register: (rewriter: HTMLRewriter, stop: () => void) => void,
+) {
+  const reader = ctx.streams.take(htmlStreamId(id)).getReader()
+  const source = readerStream(reader)
+  try {
+    const rewriter = new HTMLRewriter()
+    register(rewriter, () => void reader.cancel().catch(() => undefined))
+    await transform(source, rewriter).pipeTo(new WritableStream<Uint8Array>())
+  } catch (error) {
+    void cancelUnused(source)
+    throw error
+  }
+}
+
+export async function htmlText(args: Record<string, unknown>, ctx: Invocation) {
+  const { selector, limit } = args
+  let matched = false
+  let done = false
+  let size = 0
+  let overflow: number | undefined
+  let text = ''
+  await inspectHtml(ctx, args.id, (rewriter, stop) => {
+    if (typeof selector !== 'string' || !selector.trim())
+      throw new TypeError('Invalid HTML selector')
+    if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 0)
+      throw new TypeError('Invalid HTML text limit')
+    const encoder = new TextEncoder()
+    const finish = () => {
+      if (done) return
+      done = true
+      stop()
+    }
+    rewriter.on(selector, {
+      element(element) {
+        if (matched) return
+        matched = true
+        try {
+          element.onEndTag(finish)
+        } catch (error) {
+          if (!(error instanceof TypeError) || !error.message.endsWith('No end tag.')) throw error
+          finish()
+        }
+      },
+      text(chunk) {
+        if (!matched || done || !chunk.text) return
+        const remaining = limit - size
+        const bytes =
+          chunk.text.length > remaining ? remaining + 1 : encoder.encode(chunk.text).byteLength
+        if (bytes > remaining) {
+          overflow = limit + 1
+          finish()
+          return
+        }
+        text += chunk.text
+        size += bytes
+      },
+    })
+  })
+  if (overflow !== undefined) return json({ kind: 'tooLarge', size: overflow })
+  return json(matched ? { kind: 'found', text } : null)
+}
+
 export async function htmlAttribute(
   args: Record<string, unknown>,
   ctx: Invocation,
   body?: Uint8Array,
 ) {
-  const reader = ctx.streams.take(htmlStreamId(args.id)).getReader()
-  const source = readerStream(reader)
-  try {
+  let values: (string | null)[] = []
+  await inspectHtml(ctx, args.id, (rewriter, stop) => {
     const queries: unknown = body
       ? JSON.parse(decodeWireText(body))
       : [{ selector: args.selector, name: args.name }]
     if (!Array.isArray(queries)) throw new TypeError('Invalid HTML attribute queries')
     if (!queries.length) {
-      void cancelUnused(source)
-      return json([])
+      stop()
+      return
     }
-    const rewriter = new HTMLRewriter()
-    const values: (string | null)[] = Array.from(queries, () => null)
+    values = Array.from(queries, () => null)
     let remaining = queries.length
     for (const [selector, names] of attributeQueries(queries)) {
       rewriter.on(selector, {
@@ -119,17 +186,13 @@ export async function htmlAttribute(
             for (const index of indexes) values[index] = value
             names.delete(name)
             remaining -= indexes.length
-            if (!remaining) void reader.cancel().catch(() => undefined)
+            if (!remaining) stop()
           }
         },
       })
     }
-    await transform(source, rewriter).pipeTo(new WritableStream<Uint8Array>())
-    return json(body ? values : values[0])
-  } catch (error) {
-    void cancelUnused(source)
-    throw error
-  }
+  })
+  return json(body ? values : values[0])
 }
 
 export function rewriteHtml(stream: unknown, body: Uint8Array, ctx: Invocation): Uint8Array {

@@ -1,6 +1,70 @@
 namespace workers.host
 
 @derive(Eq, Show)
+struct HtmlTextCase {
+    limit: u64
+    text: Option<str>
+}
+
+fn draw_html_text(mut t: std.Tape) -> HtmlTextCase {
+    let text: Option<str> = match t.pick(5) {
+        0 => .None, 1 => .Some(""), 2 => .Some("🍵"), _ => .Some(t.utf8(80)),
+    }
+    let size = match text { .Some(value) => value.len(), .None => 0u64 }
+    let limit = match t.pick(5) {
+        0 => 0u64, 1 => size, 2 => size.saturating_sub(1u64), 3 => size + 1u64, _ => t.pick(81),
+    }
+    HtmlTextCase { limit, text }
+}
+
+fn read_html_text(c: HtmlTextCase, limit: u64) -> Result<Option<str>, CallError> {
+    let value: Option<HtmlTextReply> = match c.text {
+        .None => .None,
+        .Some(text) => .Some(.Found { text: text.clone() }),
+    }
+    let bytes = encode_host_json(value)
+    let .Ok(decoded) = (try decode_host_json<Option<HtmlTextReply>>(bytes.view_of())) else { return .Err(.BadWire) }
+    let result = checked_html_text(move decoded, limit) catch { _ => return .Err(.BadWire) }
+    .Ok(result)
+}
+
+fn expected_html_text(c: HtmlTextCase) -> Result<Option<str>, CallError> {
+    if c.text is .Some(text) && text.len() > c.limit { return .Err(.BadWire) }
+    .Ok(c.text.clone())
+}
+
+test "HTML text replies preserve absence and empty matches within UTF-8 limits" (seed: u64) {
+    verify.compare<HtmlTextCase, Result<Option<str>, CallError>>(
+        .{ name: "html_text", seed, trials: 96 }, draw_html_text,
+        { c => read_html_text(c, c.limit) }, expected_html_text,
+    )
+}
+
+test "HTML text replies detect missing limits and dropped empty matches" {
+    for name in ["ignore_limit", "drop_empty"] {
+        let verdict = verify.check_compare<HtmlTextCase, Result<Option<str>, CallError>>(
+            .{ name: name.clone(), seed: 409, trials: 96 },
+            draw_html_text, { c =>
+                if name == "drop_empty" && c.text == .Some("") { return .Ok(.None) }
+                read_html_text(c, if name == "ignore_limit" { std.u64.MAX } else { c.limit })
+            }, expected_html_text,
+        )
+        verify.breaks(name, verdict, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
+test "HTML text overflow reports must exceed the limit and fit a JavaScript integer" {
+    for size in [0u64, 3u64, 4u64, 9_007_199_254_740_991u64, 9_007_199_254_740_992u64] {
+        let valid = size == 4u64 || size == 9_007_199_254_740_991u64
+        let _ = checked_html_text(.Some(.TooLarge { size }), 3u64) catch {
+            BodyTooLarge { size: n } => { assert valid && n == size; continue },
+            e => { assert !valid && e == .BadWire; continue },
+        }
+        assert false
+    }
+}
+
+@derive(Eq, Show)
 struct HtmlBatchCase {
     count: u64
     reply: Vec<Option<str>>

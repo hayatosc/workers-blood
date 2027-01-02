@@ -447,6 +447,16 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
         _ if req.path.starts_with("/kv/") => provide { workers.host.KvHost } { http_fixture.lookup(req) },
         "/health" => workers.Response.ok_text("ok"),
         "/clock" => clock_sample(),
+        "/excerpt" => {
+            let .Some(input) = workers.host.request_body()? else { return workers.Response.bad_request("missing page") }
+            let selector = req.query_param("selector") ?? "article"
+            let limit = std.num.parse_u64(req.query_param("limit") ?? "256") catch { _ => fail .Failed }
+            let text = input.html_text(selector, limit) catch {
+                workers.host.BodyTooLarge { .. } => return workers.Response.text(413u16, "text too large"),
+                e => fail e,
+            }
+            workers.Response.json(workers.status_ok(), text)
+        },
         "/meta" => {
             let .Some(input) = workers.host.request_body()? else { return workers.Response.bad_request("missing page") }
             let title = input.html_attribute("meta[property='og:title']", "content")?

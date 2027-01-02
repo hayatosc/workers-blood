@@ -46,6 +46,47 @@ fn valid_html_rule(rule: HtmlRule) -> bool {
 }
 
 @derive(std.Json)
+struct HtmlTextArgs {
+    id: u32
+    selector: str
+    limit: u64
+}
+
+@derive(std.Json)
+@std.Json(tag: "kind", rename_all: "camelCase", deny_unknown_fields: true)
+enum HtmlTextReply {
+    Found { text: str }
+    TooLarge { size: u64 }
+}
+
+@budget(max_heap_allocs: 0)
+fn checked_html_text(move reply: Option<HtmlTextReply>, limit: u64) -> Option<str> fails { CallError, BodyTooLarge }
+    ensures { value => match value { .Some(text) => text.len() <= limit, .None => true } } {
+    match move reply {
+        .None => .None,
+        .Some(.Found { text }) => {
+            if text.len() > limit { fail CallError.BadWire }
+            .Some(text)
+        },
+        .Some(.TooLarge { size }) => {
+            if size <= limit || size > 9_007_199_254_740_991u64 { fail CallError.BadWire }
+            fail BodyTooLarge { size }
+        },
+    }
+}
+
+pub fn BodyStream.html_text(stream: BodyStream, selector: str, limit: u64) -> Option<str> needs { Host } fails { CallError, BodyTooLarge }
+    ensures { value => match value { .Some(text) => text.len() <= limit, .None => true } } {
+    if is_js_blank(selector) {
+        stream.discard() ?? ()
+        fail CallError.Failed
+    }
+    let args = HtmlTextArgs { id: stream.id, selector: selector.clone(), limit: std.num.min(limit, 9_007_199_254_740_991u64) }
+    let reply = call_json<Option<HtmlTextReply>>("html.text", std.json.encode(args), [])?
+    checked_html_text(move reply, limit)?
+}
+
+@derive(std.Json)
 struct HtmlAttribute {
     id: u32
     selector: str
