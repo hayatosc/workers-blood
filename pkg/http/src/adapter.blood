@@ -467,14 +467,18 @@ pub fn read_sse(stream: workers.host.BodyStream, on_event: http.SseEvent -> bool
     stream.read_chunks() { bytes => feed_sse(mut parser, bytes, on_event)? }?
 }
 
+priv const H2_RETAINED_OUTPUT_LIMIT: u64 = 65_536u64
+
 fn flush_h2(
     mut output: std.bytes.Bytes,
-    write: Vec<u8> -> Result<u64, workers.host.CallError> from { write }
+    write: [u8] -> Result<u64, workers.host.CallError> from { write }
 ) fails { workers.host.CallError } {
-    if output.len() == 0u64 { return }
-    let bytes = std.bytes.Bytes.into_vec(std.mem.replace(mut output, std.bytes.Bytes.new()))
-    match write(bytes) {
-        .Ok(n) => { if n != bytes.len() { fail .BadWire } },
+    let size = output.len()
+    if size == 0u64 { return }
+    let result = write(output.view_of())
+    if size > H2_RETAINED_OUTPUT_LIMIT { output = std.bytes.Bytes.new() } else { output.clear() }
+    match result {
+        .Ok(n) => { if n != size { fail .BadWire } },
         .Err(err) => fail err,
     }
 }
@@ -483,12 +487,13 @@ struct H2State {
     conn: http.H2Conn
     input: Vec<u8> = []
     at: u64 = 0u64
+    end: u64 = 0u64
     output: std.bytes.Bytes
 }
 
 fn open_h2(
     role: http.H2Role, config: http.H2Config,
-    write: Vec<u8> -> Result<u64, workers.host.CallError> from { write }
+    write: [u8] -> Result<u64, workers.host.CallError> from { write }
 ) -> H2State fails { workers.host.CallError } {
     let output = std.bytes.Bytes.new()
     let conn = http.H2Conn.open(role, config, mut output)
@@ -498,20 +503,28 @@ fn open_h2(
 
 fn h2_ready(
     mut state: H2State,
-    read: () -> Result<Vec<u8>, workers.host.CallError> from { read }
-) -> bool fails { workers.host.CallError, http.H2Error } {
+    read: |mut [u8]| -> Result<u64, workers.host.CallError> from { read }
+) -> bool fails { workers.host.CallError, http.H2Error }
+    ensures { ready => !ready || (state.at < state.end && state.end <= state.input.len()) } {
     if state.conn.draining() && state.conn.active() == 0u64 { return false }
-    if state.at < state.input.len() { return true }
-    state.input = match read() { .Ok(data) => data, .Err(err) => fail err }
+    if state.at < state.end { return true }
+    if state.input.is_empty() { state.input = Vec.filled<u8>(http.CLIENT_READ_CHUNK_BYTES, 0u8) }
+    let size = state.input.len()
+    let count = match read(mut state.input.items.slice_mut(0u64, size)) {
+        .Ok(n) if n <= size => n,
+        .Ok(_) => fail .BadWire,
+        .Err(err) => fail err,
+    }
     state.at = 0u64
-    if !state.input.is_empty() { return true }
+    state.end = count
+    if count != 0u64 { return true }
     state.conn.finish()?
     false
 }
 
 fn deliver_h2<T>(
     move result: Result<T, http.H2Error>, mut output: std.bytes.Bytes,
-    write: Vec<u8> -> Result<u64, workers.host.CallError> from { write }
+    write: [u8] -> Result<u64, workers.host.CallError> from { write }
 ) -> T fails { workers.host.CallError, http.H2Error } {
     let sent = try flush_h2(mut output, write)
     match move result {
@@ -528,11 +541,11 @@ fn deliver_h2<T>(
 
 fn next_h2(
     mut state: H2State,
-    read: () -> Result<Vec<u8>, workers.host.CallError> from { read },
-    write: Vec<u8> -> Result<u64, workers.host.CallError> from { write }
+    read: |mut [u8]| -> Result<u64, workers.host.CallError> from { read },
+    write: [u8] -> Result<u64, workers.host.CallError> from { write }
 ) -> Option<http.H2Event> fails { workers.host.CallError, http.H2Error } {
     while h2_ready(mut state, read)? {
-        let result = try state.conn.receive(state.input.view_of(), mut state.at, mut state.output)
+        let result = try state.conn.receive(state.input.view_of()[0..state.end], mut state.at, mut state.output)
         let event = deliver_h2(move result, mut state.output, write)?
         if event.is_some() { return event }
     }
@@ -541,8 +554,8 @@ fn next_h2(
 
 fn poll_h2(
     mut state: H2State,
-    read: () -> Result<Vec<u8>, workers.host.CallError> from { read },
-    write: Vec<u8> -> Result<u64, workers.host.CallError> from { write }
+    read: |mut [u8]| -> Result<u64, workers.host.CallError> from { read },
+    write: [u8] -> Result<u64, workers.host.CallError> from { write }
 ) -> http.H2Poll fails { workers.host.CallError, http.H2Error } {
     flush_h2(mut state.output, write)?
     let ready = h2_ready(mut state, read) catch {
@@ -550,7 +563,7 @@ fn poll_h2(
         err => fail err,
     }
     if !ready { return .Eof }
-    let result = try state.conn.receive_stream(state.input.view_of(), mut state.at, mut state.output)
+    let result = try state.conn.receive_stream(state.input.view_of()[0..state.end], mut state.at, mut state.output)
     let event = deliver_h2(move result, mut state.output, write)?
     match move event {
         .None => .Progress,
@@ -571,8 +584,8 @@ fn respond_h2(mut conn: http.H2Conn, stream: u32, move response: http.H2Message,
 
 fn run_h2(
     config: http.H2Config,
-    read: () -> Result<Vec<u8>, workers.host.CallError> from { read },
-    write: Vec<u8> -> Result<u64, workers.host.CallError> from { write },
+    read: |mut [u8]| -> Result<u64, workers.host.CallError> from { read },
+    write: [u8] -> Result<u64, workers.host.CallError> from { write },
     handle: (move http.H2Message) -> http.H2Message from { handle }
 ) fails { workers.host.CallError, http.H2Error } {
     if config.mode is .Streaming { fail http.H2Error { stream: 0u32, code: .Protocol } }
@@ -604,7 +617,7 @@ pub fn serve_h2(
     handle: (move http.H2Message) -> http.H2Message from { handle }
 ) needs { workers.host.Host } fails { workers.host.CallError, http.H2Error } {
     buffer_h2(socket, config, .Buffered)?
-    run_h2(config, { => try socket.read() }, { bytes => try socket.write(bytes) }, handle)?
+    run_h2(config, { mut out => try socket.read_into(mut out) }, { bytes => try socket.write_slice(bytes) }, handle)?
 }
 
 pub struct H2Client {
@@ -614,19 +627,19 @@ pub struct H2Client {
 
 pub fn H2Client.open(socket: workers.host.Socket, config: http.H2Config = http.H2Config {}) -> H2Client needs { workers.host.Host } fails { workers.host.CallError, http.H2Error } {
     buffer_h2(socket, config, .Buffered)?
-    let state = open_h2(.Client, config, { bytes => try socket.write(bytes) })?
+    let state = open_h2(.Client, config, { bytes => try socket.write_slice(bytes) })?
     H2Client { socket, state }
 }
 
 pub fn H2Client.request(mut client: H2Client, move message: http.H2Message) -> u32 needs { workers.host.Host } fails { workers.host.CallError, http.H2Error } {
     let socket = client.socket
     let result = try client.state.conn.request(move message, mut client.state.output)
-    deliver_h2(move result, mut client.state.output, { bytes => try socket.write(bytes) })?
+    deliver_h2(move result, mut client.state.output, { bytes => try socket.write_slice(bytes) })?
 }
 
 pub fn H2Client.next(mut client: H2Client) -> Option<http.H2Event> needs { workers.host.Host } fails { workers.host.CallError, http.H2Error } {
     let socket = client.socket
-    next_h2(mut client.state, { => try socket.read() }, { bytes => try socket.write(bytes) })?
+    next_h2(mut client.state, { mut out => try socket.read_into(mut out) }, { bytes => try socket.write_slice(bytes) })?
 }
 
 pub fn H2Client.active(client: H2Client) -> u64 {
@@ -640,13 +653,13 @@ pub fn H2Client.draining(client: H2Client) -> bool {
 pub fn H2Client.cancel(mut client: H2Client, stream: u32) needs { workers.host.Host } fails { workers.host.CallError } {
     let socket = client.socket
     client.state.conn.cancel(stream, mut client.state.output)
-    flush_h2(mut client.state.output, { bytes => try socket.write(bytes) })?
+    flush_h2(mut client.state.output, { bytes => try socket.write_slice(bytes) })?
 }
 
 pub fn H2Client.drain(mut client: H2Client) needs { workers.host.Host } fails { workers.host.CallError } {
     let socket = client.socket
     client.state.conn.drain(mut client.state.output)
-    flush_h2(mut client.state.output, { bytes => try socket.write(bytes) })?
+    flush_h2(mut client.state.output, { bytes => try socket.write_slice(bytes) })?
 }
 
 pub struct H2Session {
@@ -659,18 +672,18 @@ pub fn H2Session.open(
     config: http.H2Config = http.H2Config { mode: .Streaming }
 ) -> H2Session needs { workers.host.Host } fails { workers.host.CallError, http.H2Error } {
     buffer_h2(socket, config, .Streaming)?
-    let state = open_h2(role, config, { bytes => try socket.write(bytes) })?
+    let state = open_h2(role, config, { bytes => try socket.write_slice(bytes) })?
     H2Session { socket, state }
 }
 
 pub fn H2Session.flush(mut session: H2Session) needs { workers.host.Host } fails { workers.host.CallError } {
     let socket = session.socket
-    flush_h2(mut session.state.output, { bytes => try socket.write(bytes) })?
+    flush_h2(mut session.state.output, { bytes => try socket.write_slice(bytes) })?
 }
 
 pub fn H2Session.poll(mut session: H2Session) -> http.H2Poll needs { workers.host.Host } fails { workers.host.CallError, http.H2Error } {
     let socket = session.socket
-    poll_h2(mut session.state, { => try socket.read() }, { bytes => try socket.write(bytes) })?
+    poll_h2(mut session.state, { mut out => try socket.read_into(mut out) }, { bytes => try socket.write_slice(bytes) })?
 }
 
 pub fn H2Session.next(mut session: H2Session) -> Option<http.H2StreamEvent> needs { workers.host.Host } fails { workers.host.CallError, http.H2Error } {
