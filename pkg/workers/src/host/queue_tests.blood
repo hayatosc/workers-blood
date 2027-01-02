@@ -273,14 +273,42 @@ test "queue sends with and without metrics share the same single and batch frami
     verify.property(seed: seed ^ 806u64, trials: 128) { mut t =>
         let bytes = t.bytes(128)
         let delay: Option<workers.QueueDelay> = if t.bool() { workers.QueueDelay.check(t.pick(86401)) } else { .None }
-        let message = QueueSendRequest.bytes(bytes)
+        let binding = t.utf8(172)
+        let message = match t.pick(4) {
+            0 => QueueSendRequest.text(t.utf8(128)),
+            1 => QueueSendRequest.json<bool>(t.bool()),
+            2 => QueueSendRequest.bytes(bytes),
+            _ => QueueSendRequest.v8(JsValue { id: t.pick(1u64 << 32u64).to_u32() }),
+        }
         message.delay = delay
-        let .Ok(one) = (try queue_single_args("JOBS", "bytes", bytes.len(), delay)) else { return false }
-        let .Ok((args, body)) = (try queue_batch_payload("JOBS", [message], .None)) else { return false }
-        one == args && body == bytes
+        let .Ok((args, body)) = (try queue_batch_payload(binding, [message.clone()], .None)) else { return false }
+        let one = try with_queue_send<bool>(binding, message.content_type, message.body.len(), delay) { view =>
+            std.bytes.eq(view, args)
+        }
+        one == .Ok(true) && body == message.body
     }
     let size = workers.QUEUE_MESSAGE_MAX_BYTES + 1u64
-    assert (try queue_single_args("JOBS", "bytes", size, .None)) == .Err(.MessageTooLarge { size })
+    let sent = false
+    let result = try with_queue_send<()>("JOBS", "bytes", size, .None) { _ => sent = true }
+    assert result == .Err(.MessageTooLarge { size }) && !sent
+}
+
+test "single queue sends allocate only when escaped headers exceed the stack buffer" {
+    let delay = workers.QueueDelay.check(workers.QUEUE_MAX_DELAY_SEC)
+    for n in [0u64, 1u64, 64u64, 77u64, 78u64, 120u64, 512u64] {
+        let binding = std.text.repeat("\"", n)
+        binding.push("x")
+        let writer = queue_writer(binding, 1u64)
+        write_queue_item(mut writer, "bytes", workers.QUEUE_MESSAGE_MAX_BYTES, delay)
+        let args = finish_queue_args(move writer, .None)
+        let before = std.perf.heap_allocs()
+        let equal = with_queue_send<bool>(binding, "bytes", workers.QUEUE_MESSAGE_MAX_BYTES, delay) { view =>
+            std.bytes.eq(view, args)
+        }?
+        let allocations = std.perf.heap_allocs() - before
+        assert equal
+        assert allocations == (if args.len() > 256u64 { 1u64 } else { 0u64 })
+    }
 }
 
 test "QueueSendRequest.delayed validates before framing, preserving overrides and JSON escapes" (seed: u64) {

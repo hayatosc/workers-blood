@@ -42,6 +42,23 @@ pub fn proxy(req: workers.Request) -> workers.Response needs { workers.Fetcher, 
 
 pub fn enqueue(req: workers.Request) -> workers.Response needs { workers.host.Host, workers.QueueBatch } {
     if req.method == .Post {
+        if req.path == "/enqueue/direct" {
+            return try {
+                let jobs = workers.host.QueueProducer.open("JOBS")?
+                let bytes = req.body.view_of()
+                if req.query_param("text").is_some() {
+                    jobs.send_text(req.text()?)?
+                } else if bytes.len() >= 2u64 {
+                    jobs.send_bytes(bytes[1u64..bytes.len() - 1u64], .Some(0u64))?
+                } else {
+                    return workers.Response.bad_request("missing frame")
+                }
+                workers.Response.no_content()
+            } catch {
+                std.Malformed { .. } => workers.Response.bad_request("expected text"),
+                e => workers.Response.internal_error("queue send failed: $e"),
+            }
+        }
         if req.path == "/enqueue/bytes" {
             let parsed: Option<Vec<Vec<u8>>> = try req.json<Vec<Vec<u8>>>()
             let .Some(values) = parsed else { return workers.Response.bad_request("expected byte arrays") }

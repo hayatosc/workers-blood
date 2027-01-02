@@ -214,6 +214,12 @@ function expectQueueMetrics(metrics: unknown) {
   expect(metrics).toHaveProperty('oldest_message_timestamp_ms')
 }
 
+const enqueueDirect = (body: BodyInit, bindings: Parameters<typeof worker.fetch>[1], suffix = '') =>
+  worker.fetch(
+    new Request('https://app/enqueue/direct' + suffix, { method: 'POST', body }),
+    bindings,
+  )
+
 async function deliveredJobs() {
   const { keys } = await env.KV.list({ prefix: 'q:' })
   const values = await Promise.all(keys.map(({ name }) => env.KV.get(name)))
@@ -598,6 +604,23 @@ describe('typed queue calls through JSPI', () => {
       expect(metrics).not.toHaveBeenCalled()
     },
   )
+
+  it('sends borrowed UTF-8 and byte windows without changing delay semantics', async () => {
+    const send = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+    const bindings = { JOBS: { send, sendBatch: vi.fn<() => Promise<void>>() } }
+    const frame = new Uint8Array([99, 0, 255, 7, 98])
+    expect((await enqueueDirect(frame, bindings)).status).toBe(204)
+    expect(send).toHaveBeenCalledExactlyOnceWith(new Uint8Array([0, 255, 7]), {
+      contentType: 'bytes',
+      delaySeconds: 0,
+    })
+    expect((await enqueueDirect('緑茶', bindings, '?text=1')).status).toBe(204)
+    expect(send).toHaveBeenLastCalledWith('緑茶', { contentType: 'text' })
+    expect(bindings.JOBS.sendBatch).not.toHaveBeenCalled()
+    expect((await enqueueDirect('緑茶', env, '?text=1')).status).toBe(204)
+    expect((await enqueueDirect('[chai]', env)).status).toBe(204)
+    await expect.poll(deliveredJobs, { timeout: 4000 }).toEqual(['chai', '緑茶'])
+  })
 
   it('returns the single-send metrics and delivers a single job to KV', async () => {
     const req = new Request('https://app/enqueue', { method: 'POST', body: 'single job' })

@@ -17,8 +17,11 @@ fn start_host_call(call: workers.PendingCall) -> u32 needs { Host } {
             Host.start("kv.put", writer.finish(), value.view_of())
         }
         .QueueSend { binding, body, delay } => {
-            match try queue_single_args(binding, "bytes", body.len(), delay) {
-                .Ok(args) => Host.start("queue.send", args, body.view_of()),
+            let id = try with_queue_send<u32>(binding, "bytes", body.len(), delay) { args =>
+                Host.start("queue.send", args, body.view_of())
+            }
+            match id {
+                .Ok(id) => id,
                 // A refused message fails at `finish`, like one that the queue refuses.
                 .Err(error) => Host.start("refused", "{}", encode_host_json(error.failure()).view_of()),
             }

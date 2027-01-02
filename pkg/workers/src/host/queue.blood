@@ -3,12 +3,12 @@ namespace workers.host
 
 pub layer QueueHost: workers.Queue, workers.QueueBatch needs { Host } {
     fn send(binding: str, body: Vec<u8>, delay: Option<workers.QueueDelay>) fails { workers.QueueError } {
-        queue_send_one(binding, "bytes", body, delay)?
+        queue_send_one(binding, "bytes", body.view_of(), delay)?
     }
 
     fn send_bytes(binding: str, items: [workers.QueueBatchItem], delay: Option<workers.QueueDelay>) fails { workers.QueueError } {
         let (args, body) = queue_bytes_payload(binding, items, delay)?
-        queue_call("queue.sendBatch", binding, args, body)?
+        queue_call("queue.sendBatch", binding, args, body.view_of())?
     }
 }
 
@@ -120,7 +120,7 @@ fn decode_queue_metrics(bytes: [u8]) -> QueueMetrics fails { CallError }
 }
 
 @budget(max_heap_allocs: 0)
-fn call_queue_metrics(op: str, args: str, body: [u8] = []) -> Option<QueueMetrics> needs { Host } fails { CallError } {
+fn call_queue_metrics(op: str, args: [u8], body: [u8] = []) -> Option<QueueMetrics> needs { Host } fails { CallError } {
     let out: [u8; 160] = [0u8; 160]
     let rc = Host.call(op, args, body, mut out)
     let size = inline_size(rc, out.len())?
@@ -243,34 +243,61 @@ fn queue_failure(op: str, binding: str, error: CallError) -> workers.QueueError 
     .Host { op: op.clone(), failure: error.failure() }
 }
 
-fn queue_call(op: str, binding: str, args: str, body: Vec<u8>) needs { Host } fails { workers.QueueError } {
-    call_ack(op, args, body.view_of()) catch { e => fail queue_failure(op, binding, e) }
+fn queue_call(op: str, binding: str, args: [u8], body: [u8]) needs { Host } fails { workers.QueueError } {
+    call_ack(op, args, body) catch { e => fail queue_failure(op, binding, e) }
 }
 
-fn queue_send_metrics(op: str, binding: str, args: str, body: Vec<u8>) -> Option<QueueMetrics> needs { Host } fails { workers.QueueError } {
-    call_queue_metrics(op, args, body.view_of()) catch { e => fail queue_failure(op, binding, e) }
+fn queue_send_metrics(op: str, binding: str, args: [u8], body: [u8]) -> Option<QueueMetrics> needs { Host } fails { workers.QueueError } {
+    call_queue_metrics(op, args, body) catch { e => fail queue_failure(op, binding, e) }
 }
 
-@budget(max_heap_allocs: 1)
-fn queue_single_args(binding: str, content_type: str, size: u64, delay: Option<workers.QueueDelay>) -> str fails { workers.QueueError } {
+@budget(max_heap_allocs: 0)
+fn write_queue_send(mut args: [u8], binding: str, content_type: str, size: u64, delay: Option<workers.QueueDelay>) -> u64 {
+    let at = 0u64
+    std.json.put(mut args, mut at, r#"{"binding":"#)
+    std.json.put_str(mut args, mut at, binding)
+    std.json.put(mut args, mut at, r#","messages":[{"content_type":"#)
+    std.json.put_str(mut args, mut at, content_type)
+    std.json.put(mut args, mut at, r#","size":"#)
+    std.Json.to_json(size, mut args, mut at)
+    std.json.put(mut args, mut at, r#","delay_sec":"#)
+    std.Json.to_json(queue_delay_sec(delay), mut args, mut at)
+    std.json.put(mut args, mut at, r#"}],"delay_sec":null}"#)
+    at
+}
+
+fn with_queue_send<T>(binding: str, content_type: str, size: u64, delay: Option<workers.QueueDelay>, send: |[u8]| -> T from {} fails E) -> T fails { workers.QueueError, E } {
     workers.validate_queue_message_len(size)?
+    let args: [u8; 256] = [0u8; 256]
+    let len = write_queue_send(mut args, binding, content_type, size, delay)
+    if len <= args.len() { return send(args[0..len])? }
     let writer = queue_writer(binding, 1u64)
     write_queue_item(mut writer, content_type, size, delay)
-    finish_queue_args(move writer, .None)
+    send(finish_queue_args(move writer, .None))?
 }
 
-fn queue_send_one(binding: str, content_type: str, body: Vec<u8>, delay: Option<workers.QueueDelay>) needs { Host } fails { workers.QueueError } {
-    let args = queue_single_args(binding, content_type, body.len(), delay)?
-    queue_call("queue.send", binding, args, body)?
+fn queue_send_one(binding: str, content_type: str, body: [u8], delay: Option<workers.QueueDelay>) needs { Host } fails { workers.QueueError } {
+    with_queue_send<()>(binding, content_type, body.len(), delay) { args =>
+        queue_call("queue.send", binding, args, body)?
+    }?
+}
+
+pub fn QueueProducer.send_bytes(producer: QueueProducer, body: [u8], delay: Option<workers.QueueDelay> = .None) needs { Host } fails { workers.QueueError } {
+    queue_send_one(producer.binding, "bytes", body, delay)?
+}
+
+pub fn QueueProducer.send_text(producer: QueueProducer, text: str, delay: Option<workers.QueueDelay> = .None) needs { Host } fails { workers.QueueError } {
+    queue_send_one(producer.binding, "text", text, delay)?
 }
 
 pub fn QueueProducer.send(producer: QueueProducer, message: QueueSendRequest) needs { Host } fails { workers.QueueError } {
-    queue_send_one(producer.binding, message.content_type, message.body, message.delay)?
+    queue_send_one(producer.binding, message.content_type, message.body.view_of(), message.delay)?
 }
 
 pub fn QueueProducer.send_with_metrics(producer: QueueProducer, message: QueueSendRequest) -> Option<QueueMetrics> needs { Host } fails { workers.QueueError } {
-    let args = queue_single_args(producer.binding, message.content_type, message.body.len(), message.delay)?
-    queue_send_metrics("queue.sendWithMetrics", producer.binding, args, message.body)?
+    with_queue_send<Option<QueueMetrics>>(producer.binding, message.content_type, message.body.len(), message.delay) { args =>
+        queue_send_metrics("queue.sendWithMetrics", producer.binding, args, message.body.view_of())?
+    }?
 }
 
 fn queue_batch_payload(binding: str, messages: Vec<QueueSendRequest>, delay: Option<workers.QueueDelay>) -> (str, Vec<u8>) fails { workers.QueueError } {
@@ -281,12 +308,12 @@ fn queue_batch_payload(binding: str, messages: Vec<QueueSendRequest>, delay: Opt
 
 pub fn QueueProducer.send_batch(producer: QueueProducer, messages: Vec<QueueSendRequest>, delay: Option<workers.QueueDelay> = .None) needs { Host } fails { workers.QueueError } {
     let (args, body) = queue_batch_payload(producer.binding, messages, delay)?
-    queue_call("queue.sendBatch", producer.binding, args, body)?
+    queue_call("queue.sendBatch", producer.binding, args, body.view_of())?
 }
 
 pub fn QueueProducer.send_batch_with_metrics(producer: QueueProducer, messages: Vec<QueueSendRequest>, delay: Option<workers.QueueDelay> = .None) -> Option<QueueMetrics> needs { Host } fails { workers.QueueError } {
     let (args, body) = queue_batch_payload(producer.binding, messages, delay)?
-    queue_send_metrics("queue.sendBatchWithMetrics", producer.binding, args, body)?
+    queue_send_metrics("queue.sendBatchWithMetrics", producer.binding, args, body.view_of())?
 }
 
 pub fn queue_body(id: str) -> Vec<u8> needs { Host } fails { CallError } {
