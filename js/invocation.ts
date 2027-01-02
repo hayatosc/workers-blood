@@ -595,8 +595,8 @@ export class TraceSpans {
 
 export class Invocation {
   readonly env: Record<string, unknown>
-  readonly streams = new Streams()
-  readonly values = new Map<number, unknown>()
+  private streamHandles?: Streams
+  private values?: unknown[]
   noRetry?: () => void
   sockets?: Sockets
   websocket?: WebSocketConnection
@@ -622,6 +622,10 @@ export class Invocation {
     this.env = env
   }
 
+  get streams(): Streams {
+    return (this.streamHandles ??= new Streams())
+  }
+
   async runEntry<T>(run: () => Promise<T>, producer?: AbortSignal): Promise<T> {
     if (producer) (this.producers ??= new Set()).add(producer)
     else this.activeConsumers++
@@ -643,17 +647,16 @@ export class Invocation {
 
   private disposeIfIdle() {
     if (this.activeConsumers === 0)
-      this.streams.dispose(this.passThrough ? this.request?.body : undefined, this.producers)
+      this.streamHandles?.dispose(this.passThrough ? this.request?.body : undefined, this.producers)
   }
 
   save(value: unknown): { id: number } {
-    const id = this.values.size + 1
-    this.values.set(id, value)
-    return { id }
+    return { id: (this.values ??= []).push(value) }
   }
 
   value(id: unknown): unknown {
-    if (typeof id !== 'number' || !this.values.has(id)) throw new Error('Unknown value')
-    return this.values.get(id)
+    if (!positiveU32(id) || !this.values || id > this.values.length)
+      throw new Error('Unknown value')
+    return this.values[id - 1]
   }
 }

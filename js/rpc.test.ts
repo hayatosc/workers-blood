@@ -44,6 +44,22 @@ describe('service bindings', () => {
     expect(cancel).toHaveBeenCalledTimes(invalid.length)
   })
 
+  it('keeps one-based handles for every saved value in its own invocation', () => {
+    const left = new Invocation({})
+    const right = new Invocation({})
+    const values = [undefined, null, false, 0, {}, Symbol('opaque')]
+    const handles = values.map((value) => left.save(value))
+    expect(right.save('other')).toEqual({ id: 1 })
+    for (const [index, { id }] of handles.entries()) {
+      expect(id).toBe(index + 1)
+      expect(left.value(id)).toBe(values[index])
+    }
+    expect(right.value(1)).toBe('other')
+    for (const id of [0, -1, 1.5, '1', null, NaN, values.length + 1, 2 ** 32 + 1]) {
+      expect(() => left.value(id)).toThrow('Unknown value')
+    }
+  })
+
   it('isolates handles, keeps the receiver and distinguishes services from object stubs', async () => {
     const service = {
       fetch: globalThis.fetch,

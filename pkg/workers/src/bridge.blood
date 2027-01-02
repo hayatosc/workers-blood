@@ -177,12 +177,13 @@ now())}));if(count>0)this.open.set(context.spanId,span),saved=!0;return count}fi
 if(!isRecord(record)||typeof record.span_id!=="string")return;let span=this.open.get(record.span_id);if(!span)return;this.
 open.delete(record.span_id);try{spanFields(span,record.fields);let code=record.status;if(code==="ok"||code==="error")span.
 setStatus({code})}finally{span.end()}}dispose(){if(this.open.size===0)return;for(let span of[...this.open.values()].toReversed())
-try{span.end()}catch{continue}this.open.clear()}}class Invocation{env;streams=new Streams;values=new Map;noRetry;sockets;websocket;upgrade;queue;email;durable;workflow;analyticsWrites=0;request;hono;requestStream;rpcInput;responseBody;publish;writer;passThrough=!1;activeConsumers=0;producers;constructor(env){
-this.env=env}async runEntry(run,producer){if(producer)(this.producers??=new Set).add(producer);else this.activeConsumers++;
-try{return await run()}finally{if(producer)this.releaseProducer(producer);else this.activeConsumers--,this.disposeIfIdle()}}releaseProducer(signal){
-this.producers?.delete(signal),this.disposeIfIdle()}disposeIfIdle(){if(this.activeConsumers===0)this.streams.dispose(this.
-passThrough?this.request?.body:void 0,this.producers)}save(value){let id=this.values.size+1;return this.values.set(id,value),
-{id}}value(id){if(typeof id!=="number"||!this.values.has(id))throw Error("Unknown value");return this.values.get(id)}}
+try{span.end()}catch{continue}this.open.clear()}}class Invocation{env;streamHandles;values;noRetry;sockets;websocket;upgrade;queue;email;durable;workflow;analyticsWrites=0;request;hono;requestStream;rpcInput;responseBody;publish;writer;passThrough=!1;activeConsumers=0;producers;constructor(env){
+this.env=env}get streams(){return this.streamHandles??=new Streams}async runEntry(run,producer){if(producer)(this.producers??=
+new Set).add(producer);else this.activeConsumers++;try{return await run()}finally{if(producer)this.releaseProducer(producer);else
+this.activeConsumers--,this.disposeIfIdle()}}releaseProducer(signal){this.producers?.delete(signal),this.disposeIfIdle()}disposeIfIdle(){
+if(this.activeConsumers===0)this.streamHandles?.dispose(this.passThrough?this.request?.body:void 0,this.producers)}save(value){
+return{id:(this.values??=[]).push(value)}}value(id){if(!positiveU32(id)||!this.values||id>this.values.length)throw Error("\
+Unknown value");return this.values[id-1]}}
 function decodeRpcJson(bytes){return decodePlainJson(bytes,"RPC")}function encodeRpcJson(value){return encodePlainJson(value,
 "RPC")}function decodeRpcReply({id,head},streams){if(!head)return streams.take(id);let body=id?streams.take(id):void 0;try{
 return decodeResponse(head,body)}catch(error){throw cancelUnused(body),error}}var reserved=new Set(["prototype","then","\

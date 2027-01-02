@@ -233,7 +233,7 @@ describe('Durable Object handles', () => {
     await expect(call('id', { id: other })).rejects.toThrow('No active Durable Object')
     ctx.durable = { id }
     expect(await call('id', { id: other })).toEqual(json(text))
-    expect(ctx.values.size).toBe(0)
+    expect(() => ctx.value(1)).toThrow('Unknown value')
     ctx.durable = { id: { toString: () => 'invalid' } }
     await expect(call('id', {})).rejects.toThrow('Invalid Durable Object ID')
   })
