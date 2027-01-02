@@ -510,6 +510,32 @@ pub fn Response.text(status: StatusCode, body: str) -> Response {
     Response { status, headers: h, body: std.bytes.of_str(body) }
 }
 
+/// A page. Put other people's text into it through `escape_html`.
+pub fn Response.html(status: StatusCode, body: str) -> Response {
+    Response.bytes(status, "text/html; charset=utf-8", std.bytes.of_str(body))
+}
+
+/// `text` as it can stand in HTML text or in a quoted attribute.
+pub fn escape_html(text: str) -> str {
+    let out = std.text.with_capacity(text.len() + 16u64)
+    let start = 0u64
+    for i in 0..text.len() {
+        let entity = match text.byte(i) {
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            '"' => "&quot;",
+            '\'' => "&#39;",
+            _ => continue,
+        }
+        out.push(text[start..i])
+        out.push(entity)
+        start = i + 1u64
+    }
+    out.push(text[start..])
+    out
+}
+
 pub fn Response.ok_text(body: str) -> Response {
     Response.text(status_ok(), body)
 }

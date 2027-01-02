@@ -1,0 +1,63 @@
+namespace workers
+
+pub enum CorsOrigins {
+    /// Any page may read the responses. Never combined with credentials.
+    Any
+    /// Exactly these origins, such as `https://app.example.com`.
+    Only(Vec<str>)
+}
+
+/// Which pages of other origins may call this Worker.
+pub struct Cors {
+    pub origins: CorsOrigins
+    pub methods: Vec<Method> = [.Get, .Head, .Post]
+    /// Request headers a page may send beyond the simple ones.
+    pub headers: Vec<str> = []
+    /// Response headers a page's script may read beyond the simple ones.
+    pub expose: Vec<str> = []
+    /// Lets pages send cookies. It needs `Only`, since a browser refuses it for any origin.
+    pub credentials: bool = false
+    /// Seconds a browser may reuse a preflight answer.
+    pub max_age: Option<u32> = .None
+}
+
+fn allowed_origin(cors: Cors, req: Request) -> Option<str> {
+    let .Some(origin) = req.header("origin") else { return .None }
+    match cors.origins {
+        .Any => if cors.credentials { .None } else { .Some("*") },
+        .Only(list) => if list.contains(origin) { .Some(origin) } else { .None },
+    }
+}
+
+fn add_origin(cors: Cors, req: Request, mut headers: Headers) -> bool {
+    // A response to an allowed origin must not be reused for another.
+    if cors.origins is .Only(_) { headers.append("vary", "Origin") }
+    let .Some(origin) = allowed_origin(cors, req) else { return false }
+    headers.set("access-control-allow-origin", origin)
+    if cors.credentials { headers.set("access-control-allow-credentials", "true") }
+    true
+}
+
+fn preflight(cors: Cors, req: Request) -> Response {
+    let response = Response.no_content()
+    if !add_origin(cors, req, mut response.headers) { return response }
+    let methods: Vec<str> = []
+    for method in cors.methods { methods.push(method.as_str()) }
+    response.headers.set("access-control-allow-methods", std.text.join(methods, ", "))
+    if !cors.headers.is_empty() { response.headers.set("access-control-allow-headers", std.text.join(cors.headers, ", ")) }
+    if cors.max_age is .Some(seconds) { response.headers.set("access-control-max-age", "$seconds") }
+    response
+}
+
+/// Answers a preflight itself and adds the CORS headers to every other response.
+/// An origin that is not allowed still reaches `handler`, but its page cannot read the answer.
+pub fn Cors.handle(cors: Cors, req: Request, handler: Request -> Response from { handler }) -> Response {
+    if req.method == .Options && req.headers.has("origin") && req.headers.has("access-control-request-method") {
+        return preflight(cors, req)
+    }
+    let response = handler(req)
+    if add_origin(cors, req, mut response.headers) && !cors.expose.is_empty() {
+        response.headers.set("access-control-expose-headers", std.text.join(cors.expose, ", "))
+    }
+    response
+}

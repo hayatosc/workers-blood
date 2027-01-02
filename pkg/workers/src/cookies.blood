@@ -1,0 +1,114 @@
+namespace workers
+
+@derive(Copy, Eq, Show)
+pub enum SameSite { Strict, Lax, None }
+
+/// A cookie as `Set-Cookie` sends it. The defaults keep it from scripts, from plain HTTP and from
+/// other sites; loosen them one field at a time.
+@derive(Eq, Show)
+pub struct Cookie {
+    priv name: str
+    priv value: str
+    pub path: str = "/"
+    pub domain: Option<str> = .None
+    /// Seconds to keep it. `None` ends it with the browser session, and 0 deletes it.
+    pub max_age: Option<u64> = .None
+    pub http_only: bool = true
+    pub secure: bool = true
+    pub same_site: SameSite = .Lax
+    /// Keeps one jar per top-level site (`Partitioned`, CHIPS).
+    pub partitioned: bool = false
+}
+
+@derive(Eq, Show)
+pub enum CookieError {
+    InvalidName
+    InvalidValue
+    /// `path` or `domain` would end the attribute early.
+    InvalidAttribute
+    /// `SameSite=None`, `Partitioned` and the `__Secure-` and `__Host-` prefixes need `secure`,
+    /// and `__Host-` also needs `path: "/"` and no `domain`.
+    Insecure
+}
+
+@budget(max_heap_allocs: 0)
+fn is_cookie_byte(b: u8) -> bool {
+    b == 0x21u8 || (b >= 0x23u8 && b <= 0x2bu8) || (b >= 0x2du8 && b <= 0x3au8) || (b >= 0x3cu8 && b <= 0x5bu8) || (b >= 0x5du8 && b <= 0x7eu8)
+}
+
+@budget(max_heap_allocs: 0)
+fn all_bytes(text: str, allowed: u8 -> bool from { allowed }) -> bool {
+    for i in 0..text.len() {
+        if !allowed(text.byte(i)) { return false }
+    }
+    true
+}
+
+/// Refuses a name or value that a cookie cannot carry as it is. Encode other values first, for
+/// example with `std.url.encode_component` or base64url.
+pub fn Cookie.new(name: str, value: str) -> Cookie fails { CookieError } {
+    if name.is_empty() || !all_bytes(name, is_header_tchar) { fail .InvalidName }
+    if !all_bytes(value, is_cookie_byte) { fail .InvalidValue }
+    Cookie { name: name.clone(), value: value.clone() }
+}
+
+/// A cookie that deletes the browser's own. `path` and `domain` must match the one that set it.
+pub fn Cookie.expired(name: str) -> Cookie fails { CookieError } {
+    let cookie = Cookie.new(name, "")?
+    cookie.max_age = .Some(0u64)
+    cookie
+}
+
+fn is_attribute_byte(b: u8) -> bool { b >= 0x20u8 && b != 0x7fu8 && b != ';' }
+
+/// Browsers match these prefixes without regard to case.
+fn has_prefix(name: str, prefix: str) -> bool {
+    name.len() >= prefix.len() && std.text.eq_ignore_ascii_case(name[0..prefix.len()], prefix)
+}
+
+fn Cookie.check(cookie: Cookie) fails { CookieError } {
+    if !all_bytes(cookie.path, is_attribute_byte) || !cookie.path.starts_with("/") { fail .InvalidAttribute }
+    if cookie.domain is .Some(domain) && (domain.is_empty() || !all_bytes(domain, is_attribute_byte)) { fail .InvalidAttribute }
+    let host = has_prefix(cookie.name, "__Host-")
+    let prefixed = host || has_prefix(cookie.name, "__Secure-")
+    if !cookie.secure && (prefixed || cookie.partitioned || cookie.same_site == .None) { fail .Insecure }
+    if host && (cookie.path != "/" || cookie.domain.is_some()) { fail .Insecure }
+}
+
+/// The `Set-Cookie` field value.
+pub fn Cookie.header(cookie: Cookie) -> str fails { CookieError } {
+    cookie.check()?
+    let out = "${cookie.name}=${cookie.value}; Path=${cookie.path}"
+    if cookie.domain is .Some(domain) { out.push("; Domain=$domain") }
+    if cookie.max_age is .Some(seconds) { out.push("; Max-Age=$seconds") }
+    if cookie.http_only { out.push("; HttpOnly") }
+    if cookie.secure { out.push("; Secure") }
+    out.push(match cookie.same_site { .Strict => "; SameSite=Strict", .Lax => "; SameSite=Lax", .None => "; SameSite=None" })
+    if cookie.partitioned { out.push("; Partitioned") }
+    out
+}
+
+/// Adds one `Set-Cookie` field, next to any the response already has.
+pub fn Response.with_cookie(move resp: Response, cookie: Cookie) -> Response fails { CookieError } {
+    resp.headers.append("set-cookie", cookie.header()?)
+    resp
+}
+
+/// The value of the first cookie named `name`, as the browser sent it. A value in double quotes
+/// comes without them.
+pub fn Request.cookie(req: Request, name: str) -> Option<str> {
+    let .Some(fields) = req.headers.get_all_view("cookie") else { return .None }
+    for field in fields {
+        for pair in std.text.split(field.clone(), ";") {
+            let part = pair.trim()
+            let .Ok(at) = (try std.text.find(part, "=")) else { continue }
+            if part[0..at] != name { continue }
+            let value = part[at + 1u64..]
+            if value.len() >= 2u64 && value.starts_with("\"") && value.ends_with("\"") {
+                return .Some(value[1..value.len() - 1u64].clone())
+            }
+            return .Some(value.clone())
+        }
+    }
+    .None
+}
