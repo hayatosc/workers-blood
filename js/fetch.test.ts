@@ -150,6 +150,36 @@ describe('multipart fetch', () => {
     },
   )
 
+  it('keeps earlier files available when a later file has a read in progress', async () => {
+    const ctx = new Invocation({})
+    const initial = new ReadableStream<Uint8Array>()
+    const first = ctx.streams.add(initial)
+    const pulled = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>()
+    const second = ctx.streams.add(
+      new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            pulled.resolve(controller)
+          },
+        },
+        { highWaterMark: 0 },
+      ),
+    )
+    const reading = ctx.streams.run('stream.read', second.id)
+    const controller = await pulled.promise
+    const fetch = vi.fn<(req: Request) => Promise<Response>>()
+    await expect(
+      sendMultipart(ctx, [multipartFile(first, 0), multipartFile(second, 1)], fetch),
+    ).rejects.toThrow('Stream read in progress')
+    expect(fetch).not.toHaveBeenCalled()
+    controller.enqueue(Uint8Array.of(7))
+    controller.close()
+    expect(await reading).toEqual(Uint8Array.of(7))
+    expect(ctx.streams.take(first.id)).toBe(initial)
+    await initial.cancel()
+    ctx.streams.dispose()
+  })
+
   it('checks all file handles and metadata before transferring any stream', async () => {
     const ctx = new Invocation({})
     const source = new ReadableStream<Uint8Array>()
@@ -165,6 +195,18 @@ describe('multipart fetch', () => {
       sendMultipart(ctx, [multipartFile(body, 0, 'a', 'text/plain\r\nx: 1')], fetch),
     ).rejects.toThrow(TypeError)
     await expect(sendMultipart(ctx, [multipartFile(body, -1)], fetch)).rejects.toThrow(TypeError)
+    const file = new ReadableStream<Uint8Array>()
+    const stream = ctx.streams.add(file)
+    const reader = file.getReader()
+    try {
+      await expect(
+        sendMultipart(ctx, [multipartFile(body, 0), multipartFile(stream, 0)], fetch),
+      ).rejects.toThrow('Stream already locked')
+    } finally {
+      reader.releaseLock()
+    }
+    expect(ctx.streams.take(stream.id)).toBe(file)
+    await file.cancel()
     expect(fetch).not.toHaveBeenCalled()
     expect(ctx.streams.take(body.id)).toBe(source)
     await source.cancel()

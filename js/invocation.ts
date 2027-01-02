@@ -294,20 +294,30 @@ export class Streams {
     return source
   }
 
+  private transferable(id: number): Source {
+    const source = this.get(id)
+    if (source.reading) throw new Error('Stream read in progress')
+    if (!source.reader && !source.ended && source.stream.locked)
+      throw new Error('Stream already locked')
+    return source
+  }
+
   signal(id: number): AbortSignal | undefined {
-    return this.get(id).signal
+    return this.transferable(id).signal
   }
 
   take(id: number): ReadableStream<Uint8Array> {
-    const signal = this.signal(id)
-    const stream = this.takeForTransform(id)
-    if (signal) (this.transferred ??= new WeakSet()).add(signal)
+    const source = this.transferable(id)
+    const stream = this.detach(id, source)
+    if (source.signal) (this.transferred ??= new WeakSet()).add(source.signal)
     return stream
   }
 
   takeForTransform(id: number): ReadableStream<Uint8Array> {
-    const source = this.get(id)
-    if (source.reading) throw new Error('Stream read in progress')
+    return this.detach(id, this.transferable(id))
+  }
+
+  private detach(id: number, source: Source): ReadableStream<Uint8Array> {
     this.sources.delete(id)
     if (source.ended) return new ReadableStream<Uint8Array>({ start: (c) => c.close() })
     return source.reader ? readerStream(source.reader, false, source.pending) : source.stream
