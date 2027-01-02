@@ -102,9 +102,16 @@ fn decimal_field(mut data: [u8], at: u64, prefix: str, value: u32) -> u64 {
 @budget(max_heap_allocs: 0)
 fn handle_args(id: u32, timeout_ms: FetchTimeout = 0u32, size: Option<u32> = .None) -> ([u8; 59], u64)
     ensures { result => result.1 >= 8u64 && result.1 <= result.0.len() } {
+    let timeout: Option<u32> = if timeout_ms == 0u32 { .None } else { .Some(timeout_ms) }
+    handle_fields(id, timeout, size)
+}
+
+@budget(max_heap_allocs: 0)
+fn handle_fields(id: u32, timeout: Option<u32>, size: Option<u32> = .None) -> ([u8; 59], u64)
+    ensures { result => result.1 >= 8u64 && result.1 <= result.0.len() } {
     let data: [u8; 59] = [0u8; 59]
     let end = decimal_field(mut data, 0u64, r#"{"id":"#, id)
-    if timeout_ms != 0u32 {
+    if timeout is .Some(timeout_ms) {
         end = decimal_field(mut data, end, r#","timeout_ms":"#, timeout_ms)
     }
     if size is .Some(n) {

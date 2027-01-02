@@ -390,6 +390,57 @@ test "WebSocket close codes exclude reserved wire values" {
     }
 }
 
+test "WebSocket handles keep explicit zero waits and close codes on the wire" (seed: u64) {
+    verify.property(seed: seed ^ 2267u64, trials: 64) { mut t =>
+        let id = t.draw<u32>()
+        let wait = if t.bool() { 0u32 } else { t.uint_span(1, 2_147_483_647).to_u32() }
+        let code = t.uint_span(1000, 4999).to_u16()
+        let (recv, n) = handle_fields(id, .Some(wait))
+        let (close, k) = websocket_close_args(id, code)
+        std.bytes.eq(recv[0..n], "{\"id\":$id,\"timeout_ms\":$wait}") &&
+            std.bytes.eq(close[0..k], "{\"id\":$id,\"code\":$code}")
+    }
+}
+
+test "WebSocket receive preserves event and decoding failure across the retention threshold" (seed: u64) {
+    verify.property(seed: seed ^ 2269u64, trials: 96) { mut t =>
+        let frame = std.bytes.Bytes.new()
+        let tag = t.pick(6)
+        if tag != 5u64 {
+            frame.push_byte(tag.to_u8())
+            if t.bool() { frame.push_bytes(t.bytes(512)) }
+            else if tag == 0u64 { frame.push_str(t.utf8(256)) }
+            else if tag == 2u64 { frame.push_str(r#"{"code":1000,"reason":"完了","was_clean":true}"#) }
+        }
+        let capacity = match t.pick(3) {
+            0 => 0u64,
+            1 => frame.len(),
+            _ => t.uint_span(0, frame.len() + 8u64),
+        }
+        let (rc, inline) = host_reply_buffer(frame.view_of(), capacity)
+        let calls = 0u64
+        let actual = try receive_websocket(rc, inline) { mut out =>
+            calls += 1u64
+            std.slice.copy_bytes(mut out, frame.view_of()).to_i32()
+        }
+        actual == (try WebSocketEvent.decode(frame.view_of())) && calls == (if frame.len() > capacity { 1u64 } else { 0u64 })
+    }
+}
+
+test "WebSocket receive reuses retained text and binary payloads" {
+    let text = std.text.repeat("🍵\u{0}", 13_000u64)
+    for kind in [0u8, 1u8] {
+        let frame = std.bytes.Bytes.new()
+        frame.push_byte(kind)
+        frame.push_str(text)
+        let rc = -3i32 - frame.len().to_i32()
+        let before = std.perf.heap_allocs()
+        let received = receive_websocket(rc, []) { mut out => std.slice.copy_bytes(mut out, frame.view_of()).to_i32() }?
+        assert std.perf.heap_allocs() - before == 1u64
+        assert received == WebSocketEvent.decode(frame.view_of())?
+    }
+}
+
 test "WebSocket events preserve binary bytes, text including NUL and peer close metadata" (seed: u64) {
     verify.property(seed: seed ^ 811u64, trials: 150) { mut t =>
         let text = t.utf8(256)

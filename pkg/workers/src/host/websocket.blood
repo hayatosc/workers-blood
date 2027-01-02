@@ -89,13 +89,13 @@ struct WebSocketHandshake {
     protocol: Option<str>
 }
 
-@derive(std.Json, Copy)
-struct WebSocketClientArgs {
-    id: u32
-    @std.Json(omit_empty)
-    timeout_ms: Option<u32> = .None
-    @std.Json(omit_empty)
-    code: Option<u16> = .None
+@budget(max_heap_allocs: 0)
+fn websocket_close_args(id: u32, code: u16) -> ([u8; 59], u64)
+    ensures { result => result.1 <= result.0.len() } {
+    let (data, n) = handle_args(id)
+    let end = decimal_field(mut data, n - 1u64, r#","code":"#, code.to_u32())
+    data[end] = '}'
+    (data, end + 1u64)
 }
 
 fn websocket_request(req: workers.Request) -> Vec<u8> fails { CallError } {
@@ -110,23 +110,42 @@ pub fn FetchClient.connect_websocket(client: FetchClient, req: workers.Request) 
     WebSocketClient { id: opened.id, protocol: opened.protocol }
 }
 
+@budget(max_heap_allocs: 0)
 pub fn WebSocketClient.send_text(socket: WebSocketClient, text: str) needs { Host } fails { CallError } {
-    call_empty("websocket.client.text", std.json.encode(WebSocketClientArgs { id: socket.id }), text)?
+    let (args, size) = handle_args(socket.id)
+    call_empty("websocket.client.text", args[0..size], text)?
 }
 
+@budget(max_heap_allocs: 0)
 pub fn WebSocketClient.send_bytes(socket: WebSocketClient, bytes: [u8]) needs { Host } fails { CallError } {
-    call_empty("websocket.client.binary", std.json.encode(WebSocketClientArgs { id: socket.id }), bytes)?
+    let (args, size) = handle_args(socket.id)
+    call_empty("websocket.client.binary", args[0..size], bytes)?
+}
+
+fn receive_websocket(rc: i32, buf: [u8], take: (mut [u8]) -> i32 from { take }) -> WebSocketEvent fails { CallError } {
+    let size = result_size(rc, buf.len())?
+    if size <= buf.len() { return WebSocketEvent.decode(buf[0..size])? }
+    let frame = take_retained(size, take)?
+    let kind = frame[0]
+    if kind > 1u8 { return WebSocketEvent.decode(frame)? }
+    let data = take_frame_body(move frame, 1u64)
+    if kind == 1u8 { return .Binary { data } }
+    let text = std.bytes.Bytes.into_str(std.bytes.Bytes.from_vec(move data)) catch { _ => fail .BadWire }
+    .Text { text }
 }
 
 pub fn WebSocketClient.receive(socket: WebSocketClient, timeout_ms: WebSocketWait = 0u32) -> WebSocketEvent needs { Host } fails { CallError } {
-    let args = std.json.encode(WebSocketClientArgs { id: socket.id, timeout_ms: .Some(timeout_ms) })
-    WebSocketEvent.decode(call("websocket.client.receive", args, [])?)?
+    let (args, size) = handle_fields(socket.id, .Some(timeout_ms))
+    let buf: [u8; 4096] = [0u8; 4096]
+    let rc = Host.call("websocket.client.receive", args[0..size], [], mut buf)
+    receive_websocket(rc, buf) { mut out => Host.take_result(mut out) }?
 }
 
 fn close_websocket_client(move socket: WebSocketClient, code: u16, reason: str) needs { Host } fails { CallError } {
     let WebSocketClient { id, protocol: _ } = socket
     if reason.len() > WEBSOCKET_MAX_CLOSE_REASON_BYTES { fail .Failed }
-    call_empty("websocket.client.close", std.json.encode(WebSocketClientArgs { id, code: .Some(code) }), reason)?
+    let (args, size) = websocket_close_args(id, code)
+    call_empty("websocket.client.close", args[0..size], reason)?
 }
 
 pub fn WebSocketClient.close(move socket: WebSocketClient) needs { Host } fails { CallError } {
