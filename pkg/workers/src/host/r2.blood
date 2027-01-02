@@ -1,15 +1,30 @@
 /// JSPI host layer implementing `workers.R2` over the `WKR1` binary RPC import.
 namespace workers.host
 
+fn receive_r2_response(rc: i32, buf: [u8], take: (mut [u8]) -> i32 from { take }) -> workers.R2WireResponse fails { CallError, workers.R2Error } {
+    let size = result_size(rc, buf.len())?
+    if size <= buf.len() { return workers.decode_r2_response(buf[0..size])? }
+    let data = take_retained(size, take)?
+    match workers.decode_r2_frame(data.view_of())? {
+        .Complete(reply) => reply,
+        .Object { head, offset } => {
+            let body = take_frame_body(move data, offset)
+            .OkObject { object: workers.R2Object { head, body } }
+        }
+    }
+}
+
 fn r2_rpc(binding: str, req: Vec<u8>) -> workers.R2WireResponse needs { Host } fails { workers.R2Error } {
-    let buf: Vec<u8> = Vec.filled<u8>(4096, 0u8)
-    let rc = Host.r2_call(binding, req.view_of(), mut buf.items.slice_mut(0, buf.len()))
-    let bytes = receive_result(rc, move buf) catch {
+    let buf: [u8; 4096] = [0u8; 4096]
+    let rc = Host.r2_call(binding, req.view_of(), mut buf)
+    receive_r2_response(rc, buf, { mut out => Host.take_result(mut out) }) catch {
         CallError.MissingBinding => fail .BindingNotFound { binding: binding.clone() },
         CallError.BadWire => fail .BadWire { reason: "invalid R2 response length" },
-        e => fail .Host { op: "r2", failure: e.failure() },
+        CallError.Failed => fail .Host { op: "r2", failure: CallError.Failed.failure() },
+        CallError.Timeout => fail .Host { op: "r2", failure: CallError.Timeout.failure() },
+        CallError.Invalid => fail .Host { op: "r2", failure: CallError.Invalid.failure() },
+        other => fail other,
     }
-    workers.decode_r2_response(bytes.view_of())?
 }
 
 fn uploaded_part(move reply: workers.R2WireResponse, part_number: u16) -> workers.R2UploadedPart fails { workers.R2Error }

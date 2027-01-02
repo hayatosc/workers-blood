@@ -639,9 +639,9 @@ fn validate_returned_range(part: R2ReturnedRange, size: u64) fails { CallError }
     if part.offset > size || part.length > size - part.offset { fail .BadWire }
 }
 
-fn decode_r2_get(bytes: Vec<u8>) -> R2GetResult fails { CallError, R2InvalidRange } {
+fn decode_r2_get(bytes: [u8]) -> R2GetResult fails { CallError, R2InvalidRange } {
     if std.bytes.eq(bytes, "\"invalid_range\"") { fail R2InvalidRange {} }
-    let reply = decode_host_json<Option<R2GetReply>>(bytes.view_of())?
+    let reply = decode_host_json<Option<R2GetReply>>(bytes)?
     let .Some(hit) = reply else { return .NotFound }
     let .Some(body) = hit.body else {
         if hit.range.is_some() { fail .BadWire }
@@ -654,7 +654,7 @@ fn decode_r2_get(bytes: Vec<u8>) -> R2GetResult fails { CallError, R2InvalidRang
 
 pub fn R2Bucket.get_with_options(bucket: R2Bucket, key: workers.R2Key, options: R2GetOptions) -> R2GetResult needs { Host } fails { CallError, R2InvalidRange } {
     let args = r2_get_args(bucket, key, options)?
-    decode_r2_get(call("r2.get", args, [])?)?
+    call_decoded<R2GetResult>("r2.get", args, [], decode_r2_get)?
 }
 
 struct R2ReadConditions {

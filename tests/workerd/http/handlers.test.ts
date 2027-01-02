@@ -1472,17 +1472,60 @@ describe('Media Transformations through Blood with an injected binding', () => {
 })
 
 describe('Images through Blood on workerd', () => {
+  it('stores an image stream, replaces metadata, and reports deletion only once', async () => {
+    const url = '/images/hosted?id=posters%2Ftea'
+    const saved = await call(url, { method: 'POST', body: gif })
+    const fields = { id: 'posters/tea', filename: 'poster.gif', creator: 'press' }
+    expect(await saved.json()).toMatchObject({ ...fields, meta: { stage: 'proof' } })
+    const updated = await call(url, { method: 'PATCH' })
+    expect(await updated.json()).toMatchObject({ ...fields, requireSignedURLs: false })
+    const item: unknown = await (await call(url)).json()
+    expect(isRecord(item) && item.meta).toEqual({ approved: true })
+    expect(new Uint8Array(await (await call(url + '&original')).arrayBuffer())).toEqual(gif)
+    expect(await (await call(url, { method: 'DELETE' })).json()).toBe(true)
+    expect(await (await call(url, { method: 'DELETE' })).json()).toBe(false)
+    expect((await call(url)).status).toBe(404)
+  })
+
+  it('uploads base64 with a generated image ID', async () => {
+    const saved = await call('/images/hosted?base64', {
+      method: 'POST',
+      body: btoa(String.fromCharCode(...gif)),
+    })
+    const item: unknown = await saved.json()
+    if (!isRecord(item) || typeof item.id !== 'string') throw new Error('Missing image ID')
+    const original = await call('/images/hosted?original&id=' + encodeURIComponent(item.id))
+    expect(new Uint8Array(await original.arrayBuffer())).toEqual(gif)
+  })
+
   it('reads hosted images by ID and cursor and streams the original bytes', async () => {
-    const upload = (id: string, creator: string) =>
+    const upload = (id: string, creator: string, priority: number) =>
       env.IMAGES.hosted.upload(gif.buffer, {
         id,
         creator,
         filename: 'label.gif',
-        metadata: { published: false, size: gif.length, tags: ['tea'] },
+        metadata: {
+          published: false,
+          size: gif.length,
+          tags: ['tea'],
+          priority,
+          config: { region: 'jp' },
+        },
       })
-    await upload('art/a', 'studio')
-    await upload('art/b', 'studio')
-    await upload('art/c', 'archive')
+    await upload('art/a', 'studio', 1)
+    await upload('art/b', 'studio', 2)
+    await upload('art/c', 'archive', 2)
+    const filter = {
+      metadata: {
+        published: false,
+        'config.region': { in: ['jp', 'us'] },
+        priority: { gte: 2, lt: 4 },
+      },
+    }
+    const filtered = await call(
+      '/images/hosted?filter=' + encodeURIComponent(JSON.stringify(filter)),
+    )
+    expect(await filtered.json()).toMatchObject({ listComplete: true, images: [{ id: 'art/b' }] })
     const first: unknown = await (await call('/images/hosted')).json()
     expect(first).toMatchObject({ listComplete: false, images: [{ id: 'art/a' }] })
     if (!isRecord(first) || typeof first.cursor !== 'string') throw new Error('Missing cursor')

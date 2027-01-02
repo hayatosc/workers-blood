@@ -98,13 +98,7 @@ fn receive_response(rc: i32, buf: [u8], take: (mut [u8]) -> i32 from { take }) -
     if size <= buf.len() { return workers.decode_response(buf[0..size])? }
     let data = take_retained(size, take)?
     let (head, offset) = workers.decode_response_parts(data.view_of())?
-    let count = data.len() - offset
-    if count < offset {
-        head.body = data.view_of()[offset..].to_vec()
-    } else {
-        data.consume(offset)
-        head.body = move data
-    }
+    head.body = take_frame_body(move data, offset)
     head
 }
 

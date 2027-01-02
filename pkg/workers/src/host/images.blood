@@ -15,12 +15,6 @@ pub struct ImageInfo {
     pub height: Option<u32> = .None
 }
 
-@derive(std.Json)
-struct ImageInput {
-    binding: str
-    stream: u32
-}
-
 @derive(std.Json, Copy, Eq, Show)
 pub struct ImagesError {
     pub code: u32
@@ -45,8 +39,10 @@ fn image_result<T>(move reply: ImageReply<T>) -> T fails { CallError, ImagesErro
 }
 
 pub fn Images.info(images: Images, source: BodyStream) -> ImageInfo needs { Host } fails { CallError, ImagesError } {
-    let args = ImageInput { binding: images.binding.clone(), stream: source.id }
-    let reply = call_json<ImageReply<ImageInfo>>("images.info", std.json.encode(args), [])?
+    let writer = binding_writer(images.binding, 20u64)
+    writer.field("stream", source.id)
+    writer.end_object()
+    let reply = call_json<ImageReply<ImageInfo>>("images.info", writer.finish(), [])?
     image_result(move reply)?
 }
 
@@ -71,7 +67,42 @@ pub struct HostedImage {
 
 @derive(std.Json, Copy, Eq, Show)
 @std.Json(rename_all: "camelCase")
+pub enum ImageEncoding { Base64 }
+
+@derive(std.Json)
+pub struct ImageUploadOptions {
+    @std.Json(omit_empty)
+    pub id: Option<str> = .None
+    @std.Json(omit_empty)
+    pub filename: Option<str> = .None
+    @std.Json(rename: "requireSignedURLs", omit_empty)
+    pub require_signed_urls: Option<bool> = .None
+    @std.Json(omit_empty)
+    pub metadata: Option<Map<str, std.json.Value>> = .None
+    @std.Json(omit_empty)
+    pub creator: Option<str> = .None
+    @std.Json(omit_empty)
+    pub encoding: Option<ImageEncoding> = .None
+}
+
+@derive(std.Json)
+pub struct ImageUpdateOptions {
+    @std.Json(rename: "requireSignedURLs", omit_empty)
+    pub require_signed_urls: Option<bool> = .None
+    @std.Json(omit_empty)
+    pub metadata: Option<Map<str, std.json.Value>> = .None
+    @std.Json(omit_empty)
+    pub creator: Option<str> = .None
+}
+
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "camelCase")
 pub enum ImageSortOrder { Asc, Desc }
+
+@derive(std.Json)
+pub struct ImageListFilter {
+    pub metadata: Map<str, std.json.Value>
+}
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
@@ -84,6 +115,8 @@ pub struct ImageListOptions {
     pub sort_order: Option<ImageSortOrder> = .None
     @std.Json(omit_empty)
     pub creator: Option<str> = .None
+    @std.Json(omit_empty)
+    pub filter: Option<ImageListFilter> = .None
 }
 
 @derive(std.Json)
@@ -101,11 +134,39 @@ fn valid_hosted_id(id: str) -> bool {
 }
 
 @budget(max_heap_allocs: 1)
-fn image_options<T: std.Json>(binding: str, options: T) -> str {
-    let writer = binding_writer(binding, 11u64 + host_json_size(options))
+fn image_options<T: std.Json>(binding: str, options: T, stream: u32 = 0u32, id: str = "") -> str {
+    let writer = binding_writer(binding, 38u64 + host_json_size(options) + std.json.str_encoded_len(id))
+    if stream != 0u32 { writer.field("stream", stream) }
+    if !id.is_empty() { writer.field_str("id", id) }
     writer.field("options", options)
     writer.end_object()
     writer.finish()
+}
+
+fn checked_image_options(move args: str, has_metadata: bool) -> str fails { CallError } {
+    if has_metadata {
+        let input = std.json.Pull.new(args)
+        if (try js_json_value(mut input, .Object)) != .Ok(true) || !input.at_end() { fail .Invalid }
+    }
+    args
+}
+
+fn image_upload_args(images: Images, source: BodyStream, options: ImageUploadOptions) -> str fails { CallError } {
+    if source.id == 0u32 { fail .Invalid }
+    if options.id is .Some(id) && (!valid_hosted_id(id) || options.require_signed_urls == .Some(true)) { fail .Invalid }
+    checked_image_options(image_options(images.binding, options, source.id), options.metadata.is_some())?
+}
+
+fn image_update_args(image: HostedImageRef, options: ImageUpdateOptions) -> str fails { CallError } {
+    if options.require_signed_urls == .Some(true) && (try std.Uuid.parse(image.id)).is_err() { fail .Invalid }
+    checked_image_options(image_options(image.binding, options, 0u32, image.id), options.metadata.is_some())?
+}
+
+pub fn Images.upload(images: Images, source: BodyStream, options: ImageUploadOptions = ImageUploadOptions {}) -> HostedImage needs { Host } fails { CallError, ImagesError } {
+    let reply = call_json<ImageReply<HostedImage>>("images.upload", image_upload_args(images, source, options)?, [])?
+    let item = image_result(move reply)?
+    if !valid_hosted_id(item.id) || (options.id is .Some(id) && item.id != id) { fail .BadWire }
+    item
 }
 
 fn checked_image_page(move page: HostedImageList, options: ImageListOptions) -> HostedImageList fails { CallError }
@@ -119,9 +180,79 @@ fn checked_image_page(move page: HostedImageList, options: ImageListOptions) -> 
     page
 }
 
+@budget(max_heap_allocs: 0)
+fn image_filter_path(key: str) -> bool {
+    let depth = 1u64
+    let start = 0u64
+    for i in 0..key.len() {
+        let c = key.byte(i)
+        if c == '.' {
+            if i == start || depth == 5u64 { return false }
+            depth += 1
+            start = i + 1
+        } else if !std.text.is_ascii_alnum(c) && c != '_' { return false }
+    }
+    start < key.len()
+}
+
+fn image_filter_number(value: std.json.Value) -> bool {
+    let .Some(n) = value.as_f64() else { return false }
+    std.f64.abs(n) <= 9_007_199_254_740_991.0
+}
+
+fn image_filter_scalar(value: std.json.Value) -> bool {
+    value.is_str() || value.is_bool() || image_filter_number(value)
+}
+
+fn image_filter_in(value: std.json.Value) -> bool {
+    let .List { items } = value else { return false }
+    if items.len() == 0 || items.len() > 10 { return false }
+    let strings = items[0].is_str()
+    for i in 0..items.len() {
+        let item: view std.json.Value = items[i]
+        if strings {
+            let .Str { value: text } = item else { return false }
+            if text.contains("|") { return false }
+        } else if !image_filter_number(item) { return false }
+    }
+    true
+}
+
+fn image_conditions(value: std.json.Value) -> u64 fails { CallError }
+    ensures { count => count > 0u64 && count <= 5u64 } {
+    let .Object { keys, values } = value else {
+        if !image_filter_scalar(value) { fail .Invalid }
+        return 1u64
+    }
+    if keys.len() == 0 || keys.len() > 5 || keys.len() != values.len() { fail .Invalid }
+    for i in 0..keys.len() {
+        for j in 0..i { if keys[j] == keys[i] { fail .Invalid } }
+        let ok = match keys[i] {
+            "eq" => image_filter_scalar(values[i]),
+            "in" => image_filter_in(values[i]),
+            "gt" | "gte" | "lt" | "lte" => image_filter_number(values[i]),
+            _ => false,
+        }
+        if !ok { fail .Invalid }
+    }
+    keys.len()
+}
+
+@budget(max_heap_allocs: 0)
+fn validate_image_filter(filter: ImageListFilter) fails { CallError } {
+    if filter.metadata.is_empty() || filter.metadata.len() > 5 { fail .Invalid }
+    let conditions = 0u64
+    filter.metadata.for_each { key, value =>
+        if !image_filter_path(key) { fail .Invalid }
+        conditions += image_conditions(value)?
+        if conditions > 5u64 { fail .Invalid }
+    }
+}
+
 pub fn Images.list(images: Images, options: ImageListOptions = ImageListOptions {}) -> HostedImageList needs { Host } fails { CallError, ImagesError } {
     if options.limit == .Some(0u32) { fail .Invalid }
     if options.cursor is .Some(cursor) && is_js_blank(cursor) { fail .Invalid }
+    if options.filter is .Some(filter) { validate_image_filter(filter)? }
     let reply = call_json<ImageReply<HostedImageList>>("images.list", image_options(images.binding, options), [])?
     checked_image_page(image_result(move reply)?, options)?
 }
@@ -156,6 +287,18 @@ pub fn HostedImageRef.bytes(image: HostedImageRef) -> Option<BodyStream> needs {
     let found = optional_image_result(move reply)?
     if found is .Some(stream) && stream.id == 0u32 { fail .BadWire }
     found
+}
+
+pub fn HostedImageRef.update(image: HostedImageRef, options: ImageUpdateOptions) -> HostedImage needs { Host } fails { CallError, ImagesError } {
+    let reply = call_json<ImageReply<HostedImage>>("images.update", image_update_args(image, options)?, [])?
+    let item = image_result(move reply)?
+    if item.id != image.id { fail .BadWire }
+    item
+}
+
+pub fn HostedImageRef.delete(image: HostedImageRef) -> bool needs { Host } fails { CallError, ImagesError } {
+    let reply = call_handle_json<ImageReply<bool>>("images.delete", hosted_image_args(image))?
+    image_result(move reply)?
 }
 
 pub type ImageDimension = u32 where self > 0u32
@@ -294,53 +437,34 @@ struct ImageDrawOptions {
     composite: Option<ImageComposite>
 }
 
-@derive(std.Json)
-struct ImageFont {
-    url: str
-}
-
-@derive(std.Json)
-struct ImageTextOptions {
-    font: ImageFont
-    @std.Json(omit_empty)
-    size: Option<u32>
-    @std.Json(omit_empty)
-    color: Option<str>
-}
-
-@derive(std.Json)
-struct ImageTextInput {
-    content: str
-    options: ImageTextOptions
-}
-
 @budget(max_heap_allocs: 0)
 fn validate_image_text(text: ImageText) fails { CallError } {
     if text.content.len() == 0 || std.text.char_count(text.content) > 1000u64 || is_js_blank(text.font_url) { fail .Invalid }
     if text.color is .Some(color) && is_js_blank(color) { fail .Invalid }
 }
 
-fn image_text_input(text: ImageText) -> ImageTextInput fails { CallError } {
+fn image_text_size(text: ImageText) -> u64 fails { CallError } {
     validate_image_text(text)?
-    let options = ImageTextOptions {
-        font: ImageFont { url: text.font_url.clone() },
-        size: match text.size { .Some(n) => .Some(n), .None => .None },
-        color: text.color.clone(),
-    }
-    ImageTextInput { content: text.content.clone(), options }
+    let size = 48u64 + std.json.str_encoded_len(text.content) + std.json.str_encoded_len(text.font_url)
+    if text.size.is_some() { size += 18u64 }
+    if text.color is .Some(color) { size += 9u64 + std.json.str_encoded_len(color) }
+    size
 }
 
-enum ImageBase {
-    Stream(BodyStream)
-    Text(ImageTextInput)
-}
-
-@derive(std.Json)
-@std.Json(tag: "op", rename_all: "camelCase")
-enum ImageCommand {
-    Transform { step: ImageStep<u32> }
-    Draw { stream: u32, transforms: Vec<ImageStep<u32>>, options: ImageDrawOptions }
-    DrawText { text: ImageTextInput, transforms: Vec<ImageStep<u32>>, options: ImageDrawOptions }
+fn write_image_text(mut writer: std.json.Writer, text: ImageText) {
+    writer.key("text")
+    writer.begin_object()
+    writer.field_str("content", text.content)
+    writer.key("options")
+    writer.begin_object()
+    writer.key("font")
+    writer.begin_object()
+    writer.field_str("url", text.font_url)
+    writer.end_object()
+    if text.size is .Some(size) { let n: u32 = size; writer.field("size", n) }
+    writer.field_opt("color", text.color)
+    writer.end_object()
+    writer.end_object()
 }
 
 @derive(std.Json)
@@ -500,12 +624,6 @@ fn validate_fetch_image(image: FetchImage) fails { CallError } {
     for layer in image.draw { workers.validate_fetch_url(layer.url) catch { _ => fail .Invalid } }
 }
 
-fn image_steps(transforms: [ImageTransform]) -> Vec<ImageStep> {
-    let steps = Vec.with_capacity<ImageStep>(transforms.len())
-    for step in transforms { steps.push(image_step(step)) }
-    steps
-}
-
 fn image_draw_options<T>(layer: ImageOverlay<T>) -> ImageDrawOptions {
     ImageDrawOptions {
         left: match layer.horizontal { .Left(n) => .Some(n), _ => .None },
@@ -523,60 +641,93 @@ fn image_draw_options<T>(layer: ImageOverlay<T>) -> ImageDrawOptions {
     }
 }
 
-fn image_commands(operations: [ImageOperation]) -> Vec<ImageCommand> fails { CallError } {
-    let commands = Vec.with_capacity<ImageCommand>(operations.len())
-    for op in operations {
-        match op {
-            .Transform(step) => commands.push(.Transform { step: image_step(step) }),
-            .Draw(layer) => commands.push(.Draw {
-                stream: layer.source.id, transforms: image_steps(layer.transforms), options: image_draw_options(layer),
-            }),
-            .DrawText(layer) => commands.push(.DrawText {
-                text: image_text_input(layer.source)?, transforms: image_steps(layer.transforms), options: image_draw_options(layer),
-            }),
-        }
-    }
-    commands
+fn image_steps_size(transforms: [ImageTransform]) -> u64 {
+    let size = transforms.len()
+    for step in transforms { size += host_json_size(image_step(step)) }
+    size
 }
 
-fn image_args(images: Images, source: ImageBase, output: ImageOutput, step_bytes: u64, emit: |mut std.json.Writer| -> () from { emit }) -> str {
-    let capacity = 72u64 + std.json.str_encoded_len(images.binding) + step_bytes
-    if source is .Text(input) { capacity += host_json_size(input) }
-    if output.quality.is_some() { capacity += 14u64 }
-    if output.anim.is_some() { capacity += 13u64 }
-    let writer = std.json.Writer.with_capacity(capacity)
-    writer.begin_object()
-    writer.field("binding", images.binding)
-    match source {
-        .Stream(body) => writer.field("stream", body.id),
-        .Text(input) => writer.field("text", input),
-    }
+fn write_image_steps(mut writer: std.json.Writer, transforms: [ImageTransform]) {
     writer.key("transforms")
     writer.begin_array()
-    emit(mut writer)
+    for step in transforms { writer.value(image_step(step)) }
     writer.end_array()
+}
+
+fn image_args(images: Images, output: ImageOutput, size: u64, emit: |mut std.json.Writer| -> () from { emit }) -> str {
+    let capacity = 60u64 + size
+    if output.quality.is_some() { capacity += 14u64 }
+    if output.anim.is_some() { capacity += 13u64 }
+    let writer = binding_writer(images.binding, capacity)
+    emit(mut writer)
     writer.field("format", output.format)
     if output.quality is .Some(q) { let value: u8 = q; writer.field("quality", value) }
-    if output.anim is .Some(anim) { writer.field_bool("anim", anim) }
+    writer.field_opt("anim", output.anim)
     writer.end_object()
     writer.finish()
 }
 
 @budget(max_heap_allocs: 1)
-fn image_transform_args(images: Images, source: ImageBase, transforms: [ImageTransform], output: ImageOutput) -> str {
-    let size = transforms.len()
-    for step in transforms { size += host_json_size(image_step(step)) }
-    image_args(images, source, output, size) { mut writer =>
-        for step in transforms { writer.value(image_step(step)) }
+fn image_transform_args(images: Images, source: BodyStream, transforms: [ImageTransform], output: ImageOutput) -> str {
+    image_args(images, output, image_steps_size(transforms)) { mut writer =>
+        writer.field("stream", source.id)
+        write_image_steps(mut writer, transforms)
     }
 }
 
+@budget(max_heap_allocs: 1)
+fn image_text_args(images: Images, text: ImageText, transforms: [ImageTransform], output: ImageOutput) -> str fails { CallError } {
+    let size = image_text_size(text)? + image_steps_size(transforms)
+    image_args(images, output, size) { mut writer =>
+        write_image_text(mut writer, text)
+        write_image_steps(mut writer, transforms)
+    }
+}
+
+fn image_overlay_size<T>(layer: ImageOverlay<T>) -> u64 {
+    68u64 + image_steps_size(layer.transforms) + host_json_size(image_draw_options(layer))
+}
+
+fn write_image_overlay<T>(mut writer: std.json.Writer, layer: ImageOverlay<T>) {
+    write_image_steps(mut writer, layer.transforms)
+    writer.field("options", image_draw_options(layer))
+}
+
+@budget(max_heap_allocs: 1)
 fn image_compose_args(images: Images, source: BodyStream, operations: [ImageOperation], output: ImageOutput) -> str fails { CallError } {
-    let commands = image_commands(operations)?
-    let size = commands.len()
-    for cmd in commands { size += host_json_size(cmd) }
-    image_args(images, .Stream(source), output, size) { mut writer =>
-        for cmd in commands { writer.value(cmd) }
+    let size = 0u64
+    for op in operations {
+        size += match op {
+            .Transform(step) => 28u64 + host_json_size(image_step(step)),
+            .Draw(layer) => image_overlay_size(layer),
+            .DrawText(layer) => image_overlay_size(layer) + image_text_size(layer.source)?,
+        }
+    }
+    image_args(images, output, size) { mut writer =>
+        writer.field("stream", source.id)
+        writer.key("transforms")
+        writer.begin_array()
+        for op in operations {
+            writer.begin_object()
+            match op {
+                .Transform(step) => {
+                    writer.field_str("op", "transform")
+                    writer.field("step", image_step(step))
+                }
+                .Draw(layer) => {
+                    writer.field_str("op", "draw")
+                    writer.field("stream", layer.source.id)
+                    write_image_overlay(mut writer, layer)
+                }
+                .DrawText(layer) => {
+                    writer.field_str("op", "drawText")
+                    write_image_text(mut writer, layer.source)
+                    write_image_overlay(mut writer, layer)
+                }
+            }
+            writer.end_object()
+        }
+        writer.end_array()
     }
 }
 
@@ -589,12 +740,11 @@ fn image_output(op: str, args: str) -> StreamingResponse needs { Host } fails { 
 }
 
 pub fn Images.transform(images: Images, source: BodyStream, transforms: [ImageTransform], output: ImageOutput) -> StreamingResponse needs { Host } fails { CallError, ImagesError } {
-    image_output("images.transform", image_transform_args(images, .Stream(source), transforms, output))?
+    image_output("images.transform", image_transform_args(images, source, transforms, output))?
 }
 
 pub fn Images.text(images: Images, text: ImageText, transforms: [ImageTransform], output: ImageOutput) -> StreamingResponse needs { Host } fails { CallError, ImagesError } {
-    let input = image_text_input(text)?
-    image_output("images.text", image_transform_args(images, .Text(move input), transforms, output))?
+    image_output("images.text", image_text_args(images, text, transforms, output)?)?
 }
 
 pub fn Images.compose(images: Images, source: BodyStream, operations: [ImageOperation], output: ImageOutput) -> StreamingResponse needs { Host } fails { CallError, ImagesError } {

@@ -1,5 +1,58 @@
 namespace workers.host
 
+fn r2_object_frame(head: workers.R2Head, body: [u8]) -> Vec<u8> {
+    let frame = std.bytes.Bytes.new()
+    frame.push_u32_le(workers.R2_ABI_MAGIC)
+    frame.push_byte(workers.R2_RES_OK_OBJECT)
+    workers.write_str(mut frame, head.key)
+    frame.push_u64_le(head.size)
+    workers.write_str(mut frame, head.etag)
+    workers.r2_write_opt_str(mut frame, head.content_type)
+    workers.write_bytes(mut frame, body)
+    std.bytes.Bytes.into_vec(move frame)
+}
+
+test "WKR1 reads the same binary object across inline and retained buffers" (seed: u64) {
+    verify.property(seed: seed ^ 2251u64, trials: 64) { mut t =>
+        let body = t.bytes(512)
+        let head = workers.R2Head {
+            key: t.utf8(128), etag: t.ascii(50), size: body.len(),
+            content_type: if t.bool() { .Some(t.utf8(64)) } else { .None },
+        }
+        let frame = r2_object_frame(head, body)
+        let capacity = match t.pick(4) {
+            0 => frame.len(),
+            1 => frame.len() - 1u64,
+            _ => t.uint_span(0u64, frame.len() + 16u64),
+        }
+        let (rc, inline) = host_reply_buffer(frame, capacity)
+        let calls = 0u64
+        let reply: Option<workers.R2WireResponse> = try receive_r2_response(rc, inline) { mut out =>
+            calls += 1u64
+            std.slice.copy_bytes(mut out, frame).to_i32()
+        }
+        let .Some(.OkObject { object }) = move reply else { return false }
+        object.head == head && object.body == body && calls == (if capacity < frame.len() { 1u64 } else { 0u64 })
+    }
+}
+
+test "WKR1 keeps only one allocation for a retained object with short metadata" {
+    let body = Vec.filled<u8>(65_536u64, 0xffu8)
+    let head = workers.R2Head { key: "key", etag: "tag", size: body.len(), content_type: .None }
+    let frame = r2_object_frame(head, body)
+    let rc = -3i32 - frame.len().to_i32()
+    let before = std.perf.heap_allocs()
+    let reply = receive_r2_response(rc, []) { mut out => std.slice.copy_bytes(mut out, frame).to_i32() }?
+    assert std.perf.heap_allocs() - before == 1u64
+    let .OkObject { object } = move reply else { assert false; return }
+    assert object.body == body && object.head == head
+    let short: Option<workers.R2WireResponse> = try receive_r2_response(rc, []) { mut out => out.len().to_i32() - 1i32 }
+    assert short.is_none()
+    frame.push(0u8)
+    let trailing: Option<workers.R2WireResponse> = try receive_r2_response(rc - 1i32, []) { mut out => std.slice.copy_bytes(mut out, frame).to_i32() }
+    assert trailing.is_none()
+}
+
 @derive(Eq, Show)
 struct R2Continuation {
     truncated: bool
