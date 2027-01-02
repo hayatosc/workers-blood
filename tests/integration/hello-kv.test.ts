@@ -205,7 +205,10 @@ describe('hello-kv Worker on workerd (Vitest)', () => {
             ['b', miss],
           ]),
         ),
-      list: () => Promise.resolve({ keys: [], list_complete: true, cacheStatus: 'STALE' }),
+      list: vi
+        .fn<() => Promise<unknown>>()
+        .mockResolvedValueOnce({ keys: [], list_complete: true, cacheStatus: 'StAlE' })
+        .mockResolvedValueOnce({ keys: [], list_complete: true, cacheStatus: 'FUTURE' }),
     }
     const read = async (url: string) => {
       const response = await namespaceWorker.fetch(new Request('https://app' + url), { KV })
@@ -220,7 +223,7 @@ describe('hello-kv Worker on workerd (Vitest)', () => {
     expect(await read('/namespace?type=metadata&keys=b,a,b')).toEqual([absent, cached, absent])
     const page = { keys: [], list_complete: true, cursor: '', cache_status: 'stale' }
     expect(await read('/namespace')).toEqual(page)
-    expect(await read('/namespace?type=metadata')).toEqual(page)
+    expect(await read('/namespace?type=metadata')).toEqual({ ...page, cache_status: 'unknown' })
   })
 
   it('decodes the keys selector while keeping escaped commas inside each key', async () => {

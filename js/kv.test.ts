@@ -66,7 +66,7 @@ describe('KV namespace calls', () => {
       .mockResolvedValueOnce({ value: null, metadata: null })
     const args = { key: 'raw', cacheTtl: 60 }
     expect(await call('kv.stream_metadata', args)).toEqual(
-      json({ value: { id: 1 }, metadata_json: 'false', cache_status: 'miss' }),
+      Uint8Array.of(1, 0, 0, 0, ...json({ metadata: false, cache_status: 'MISS' })),
     )
     expect(kv.getWithMetadata).toHaveBeenCalledExactlyOnceWith('raw', {
       type: 'stream',
@@ -76,7 +76,7 @@ describe('KV namespace calls', () => {
     expect(ctx.streams.take(1)).toBe(value)
     expect(value.locked).toBe(false)
     await value.cancel()
-    expect(await call('kv.stream_metadata', args)).toEqual(json(null))
+    expect(await call('kv.stream_metadata', args)).toHaveLength(0)
     expect(() => ctx.streams.take(2)).toThrow('Unknown stream')
   })
 
@@ -145,26 +145,17 @@ describe('KV namespace calls', () => {
     expect(await call('kv.metadata', { key: 'c' })).toEqual(new Uint8Array())
   })
 
-  it.each([
-    'hit',
-    'miss',
-    'expired',
-    'stale',
-    'bypass',
-    'revalidated',
-    'updating',
-    'dynamic',
-    'unknown',
-  ])('keeps the %s cache status on KV list pages', async (status) => {
+  it('forwards the original cache status and ignores absent status fields', async () => {
     const { call, kv } = namespace()
-    kv.list.mockResolvedValueOnce({
-      keys: [],
-      list_complete: true,
-      cacheStatus: status === 'unknown' ? 'FUTURE' : status.toUpperCase(),
-    })
+    kv.list
+      .mockResolvedValueOnce({ keys: [], list_complete: true, cacheStatus: 'New-Status' })
+      .mockResolvedValueOnce({ keys: [], list_complete: true, cacheStatus: null })
+      .mockResolvedValueOnce({ keys: [], list_complete: true, cacheStatus: 23 })
     expect(await call('kv.list')).toEqual(
-      json({ keys: [], list_complete: true, cursor: '', cache_status: status }),
+      json({ keys: [], list_complete: true, cache_status: 'New-Status' }),
     )
+    expect(await call('kv.list')).toEqual(json({ keys: [], list_complete: true }))
+    await expect(call('kv.list')).rejects.toThrow('Invalid KV cache status')
   })
 
   it('snapshots raw bytes before writing and forwards native expiration options', async () => {
@@ -295,7 +286,6 @@ describe('KV namespace calls', () => {
         json({
           keys: [{ name: 'a', expiration: 0 }],
           list_complete: true,
-          cursor: '',
         }),
       )
     },
@@ -383,7 +373,7 @@ describe('KV namespace calls', () => {
     expect(await call('kv.metadata', { key: 'a' })).toEqual(
       Uint8Array.of(
         ...new TextEncoder().encode('hello'),
-        ...json({ metadata: false, cache_status: 'hit' }),
+        ...json({ metadata: false, cache_status: 'HIT' }),
         5,
         0,
         0,
@@ -466,7 +456,6 @@ describe('KV namespace calls', () => {
           { name: 'a2', expiration: 99 },
         ],
         list_complete: true,
-        cursor: '',
       }),
     )
     expect(kv.list).toHaveBeenCalledWith(opts)
@@ -507,7 +496,7 @@ describe('KV namespace calls', () => {
     const { kv, call } = namespace()
     expect(await call('kv.check')).toEqual(json(true))
     await expect(call('kv.check', { binding: 'unknown' })).rejects.toBeInstanceOf(MissingBinding)
-    kv.list.mockResolvedValueOnce({ keys: [], list_complete: false })
+    kv.list.mockResolvedValueOnce({ keys: [], list_complete: 0 })
     await expect(call('kv.list')).rejects.toThrow('Invalid KV list result')
   })
 

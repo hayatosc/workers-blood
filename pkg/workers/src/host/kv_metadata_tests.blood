@@ -159,12 +159,48 @@ test "KV readers preserve stream identity and optional typed metadata" (seed: u6
         let stream = BodyStream { id: t.uint_span(1, 4294967295).to_u32() }
         let tag = KvTestMetadata { label: t.utf8(120), enabled: t.bool() }
         let metadata: Option<KvTestMetadata> = if t.bool() { .Some(tag) } else { .None }
-        let cache_status: Option<workers.KvCacheStatus> = if t.bool() { .Some(.Updating) } else { .None }
-        let reply = KvStreamReply { value: stream, metadata_json: std.json.encode(metadata), cache_status }
-        let .Ok(decoded) = (try std.json.decode<KvStreamReply>(std.json.encode(reply))) else { return false }
-        let .Ok(reader) = (try decode_kv_reader<KvTestMetadata>(decoded)) else { return false }
-        reader.value == stream && reader.metadata == metadata && reader.cache_status == cache_status
+        let status: Option<str> = if t.bool() { .Some("UPDATING") } else { .None }
+        let expected: Option<workers.KvCacheStatus> = if status.is_some() { .Some(.Updating) } else { .None }
+        let data = std.bytes.Bytes.new()
+        data.push_u32_le(stream.id)
+        data.push_str(std.json.encode(KvTag { metadata: metadata.clone(), cache_status: status }))
+        let .Ok(.Some(reader)) = (try decode_kv_reader<KvTestMetadata>(data.view_of()) { _ => assert false }) else { return false }
+        reader.value == stream && reader.metadata == metadata && reader.cache_status == expected
     }
+}
+
+test "KV reader decoding discards a published stream exactly once on invalid metadata" {
+    let discarded: Vec<u32> = []
+    let miss = decode_kv_reader<str>([]) { stream => discarded.push(stream.id) }?
+    assert miss.is_none() && discarded.is_empty()
+    for suffix in ["", "null", r#"{"metadata":5}"#, r#"{"metadata":null,"missing":true}"#] {
+        let data = std.bytes.Bytes.new()
+        data.push_u32_le(713u32)
+        data.push_str(suffix)
+        let result = try decode_kv_reader<str>(data.view_of()) { stream => discarded.push(stream.id) }
+        assert result.is_err() && discarded == [713u32]
+        discarded.clear()
+    }
+}
+
+test "KV cache status is case insensitive and preserves missing and future values" {
+    assert kv_cache_status(.None).is_none()
+    let cases: Vec<(str, workers.KvCacheStatus)> = [
+        ("HIT", .Hit), ("miss", .Miss), ("Expired", .Expired), ("StAlE", .Stale),
+        ("BYPASS", .Bypass), ("REVALIDATED", .Revalidated), ("UPDATING", .Updating),
+        ("DYNAMIC", .Dynamic), ("future", .Unknown), ("", .Unknown),
+    ]
+    for (raw, expected) in cases { assert kv_cache_status(.Some(raw.clone())) == .Some(expected) }
+}
+
+test "KV listing cursors must progress on every incomplete page" {
+    let reply = KvListReply<workers.KvListKey> { keys: [], list_complete: false }
+    assert (try reply.check_cursor("first")).is_err()
+    reply.cursor = "first"
+    assert (try reply.check_cursor("first")).is_err()
+    reply.check_cursor("other")?
+    reply.list_complete = true
+    reply.check_cursor("first")?
 }
 
 @derive(std.Json)
@@ -215,7 +251,7 @@ test "KV single text consumes its buffer and decodes metadata at the byte bounda
         let .Ok(.Some(actual)) = (try decode_kv_text(move bytes)) else { return false }
         if actual != text { return false }
         let status: Option<workers.KvCacheStatus> = if t.bool() { .Some(.Hit) } else { .None }
-        let tag = KvTag { metadata: metadata.clone(), cache_status: status }
+        let tag = KvTag { metadata: metadata.clone(), cache_status: if status.is_some() { .Some("Hit") } else { .None } }
         let tagged = tagged_text_bytes(text, std.json.encode(tag))
         let .Ok(entry) = (try decode_kv_text_with_metadata<str>(move tagged)) else { return false }
         entry.value == .Some(text) && entry.metadata == metadata && entry.cache_status == status
@@ -248,7 +284,7 @@ test "KV bulk values preserve raw text, misses and aligned metadata" (seed: u64)
             if t.pick(4) == 0 {
                 data.push_byte(0)
                 values.push(.None)
-                tags.push(KvTag { metadata: .None, missing: true, cache_status: .Some(.Miss) })
+                tags.push(KvTag { metadata: .None, missing: true, cache_status: .Some("miss") })
                 continue
             }
             let text = if t.bool() { t.utf8(96) } else { "" }
@@ -258,7 +294,7 @@ test "KV bulk values preserve raw text, misses and aligned metadata" (seed: u64)
             size += text.len().to_u32()
             values.push(.Some(text))
             let metadata: Option<str> = if t.bool() { .Some(t.utf8(16)) } else { .None }
-            tags.push(KvTag { metadata, cache_status: if t.bool() { .Some(.Hit) } else { .None } })
+            tags.push(KvTag { metadata, cache_status: if t.bool() { .Some("hit") } else { .None } })
         }
         data.put_u32_le(0, size)
         let count = values.len()
@@ -270,7 +306,7 @@ test "KV bulk values preserve raw text, misses and aligned metadata" (seed: u64)
         let .Ok(rows) = (try decode_kv_metadata_batch<str>(data.view_of(), count)) else { return false }
         if rows.len() != count { return false }
         for i in 0..count {
-            if rows[i].value != values[i] || rows[i].metadata != tags[i].metadata || rows[i].cache_status != tags[i].cache_status { return false }
+            if rows[i].value != values[i] || rows[i].metadata != tags[i].metadata || rows[i].cache_status != kv_cache_status(tags[i].cache_status) { return false }
         }
         data.put_u32_le(0, size + 1u32)
         (try decode_kv_metadata_batch<str>(data.view_of(), count)).is_err()

@@ -62,22 +62,10 @@ function textResult(value: unknown) {
   return value
 }
 
-const cacheStatuses = new Set([
-  'hit',
-  'miss',
-  'expired',
-  'stale',
-  'bypass',
-  'revalidated',
-  'updating',
-  'dynamic',
-])
-
 function cacheStatus(raw: unknown) {
   if (raw === null || raw === undefined) return undefined
   if (typeof raw !== 'string') throw new TypeError('Invalid KV cache status')
-  const status = raw.toLowerCase()
-  return cacheStatuses.has(status) ? status : 'unknown'
+  return raw
 }
 
 function metadataResult(entry: unknown) {
@@ -184,15 +172,14 @@ export async function runKvCall(
       !isRecord(page) ||
       !Array.isArray(page.keys) ||
       typeof page.list_complete !== 'boolean' ||
-      (page.cursor !== undefined && typeof page.cursor !== 'string') ||
-      (!page.list_complete && (!page.cursor || page.cursor === cursor))
+      (page.cursor !== undefined && typeof page.cursor !== 'string')
     ) {
       throw new TypeError('Invalid KV list result')
     }
     return json({
       keys: page.keys.map((key: unknown) => listKey(key, op === 'kv.list_metadata')),
       list_complete: page.list_complete,
-      cursor: page.cursor ?? '',
+      cursor: page.cursor,
       cache_status: cacheStatus(page.cacheStatus),
     })
   }
@@ -202,12 +189,17 @@ export async function runKvCall(
     const entry = await ns.getWithMetadata(kvKey(args.key), readOptions('stream', cacheTtl))
     if (!isRecord(entry)) throw new TypeError('Invalid KV metadata result')
     const { value, metadata } = entry
-    if (value === null && metadata === null) return json(null)
+    if (value === null && metadata === null) return new Uint8Array()
     if (!isBodyStream(value)) throw new TypeError('Invalid KV stream')
     try {
-      const encoded = JSON.stringify(plainJson(metadata))
-      const status = cacheStatus(entry.cacheStatus)
-      return json({ value: ctx.streams.add(value), metadata_json: encoded, cache_status: status })
+      const tag = json({
+        metadata: plainJson(metadata),
+        cache_status: cacheStatus(entry.cacheStatus),
+      })
+      const result = new WireWriter(4 + tag.length)
+      result.writeU32(ctx.streams.add(value).id)
+      result.appendBytes(tag)
+      return result.finish()
     } catch (error) {
       void cancelUnused(value)
       throw error

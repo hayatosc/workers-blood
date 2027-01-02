@@ -81,7 +81,7 @@ fn kv_get_args(binding: str, key: workers.KvKey, opts: workers.KvGetOptions) -> 
     writer.finish()
 }
 
-fn kv_text_data(op: str, binding: str, key: workers.KvKey, opts: workers.KvGetOptions) -> Vec<u8> needs { Host } fails { workers.KvError } {
+fn kv_read_data(op: str, binding: str, key: workers.KvKey, opts: workers.KvGetOptions) -> Vec<u8> needs { Host } fails { workers.KvError } {
     let args = kv_get_args(binding, key, opts)?
     let out: [u8; 0] = []
     let rc = Host.call(op, args, [], mut out)
@@ -113,7 +113,7 @@ fn decode_kv_text(move data: Vec<u8>) -> Option<str> fails { workers.KvError } {
 }
 
 pub fn kv_get_string(binding: str, key: workers.KvKey, opts: workers.KvGetOptions = workers.KvGetOptions {}) -> Option<str> needs { Host } fails { workers.KvError } {
-    let data = kv_text_data("kv.text", binding, key, opts)?
+    let data = kv_read_data("kv.text", binding, key, opts)?
     decode_kv_text(move data)?
 }
 
@@ -182,8 +182,44 @@ fn kv_list_args(binding: str, opts: workers.KvListOptions) -> str {
     writer.finish()
 }
 
+@budget(max_heap_allocs: 0)
+fn kv_cache_status(status: Option<str>) -> Option<workers.KvCacheStatus> {
+    let .Some(raw) = status else { return .None }
+    if std.text.eq_ignore_ascii_case(raw, "hit") { return .Some(.Hit) }
+    if std.text.eq_ignore_ascii_case(raw, "miss") { return .Some(.Miss) }
+    if std.text.eq_ignore_ascii_case(raw, "expired") { return .Some(.Expired) }
+    if std.text.eq_ignore_ascii_case(raw, "stale") { return .Some(.Stale) }
+    if std.text.eq_ignore_ascii_case(raw, "bypass") { return .Some(.Bypass) }
+    if std.text.eq_ignore_ascii_case(raw, "revalidated") { return .Some(.Revalidated) }
+    if std.text.eq_ignore_ascii_case(raw, "updating") { return .Some(.Updating) }
+    if std.text.eq_ignore_ascii_case(raw, "dynamic") { return .Some(.Dynamic) }
+    .Some(.Unknown)
+}
+
+@derive(std.Json)
+struct KvListReply<T> {
+    keys: Vec<T>
+    list_complete: bool
+    cursor: str = ""
+    cache_status: Option<str> = .None
+}
+
+fn KvListReply.check_cursor<T>(page: KvListReply<T>, previous: str) fails { workers.KvError }
+    ensures { _ => page.list_complete || (!page.cursor.is_empty() && page.cursor != previous) } {
+    if !page.list_complete && (page.cursor.is_empty() || page.cursor == previous) { fail .HostFailure { code: -4 } }
+}
+
+fn kv_list_reply<T: std.Json>(op: str, binding: str, opts: workers.KvListOptions) -> KvListReply<T> needs { Host } fails { workers.KvError } {
+    let page = kv_call<KvListReply<T>>(binding, op, kv_list_args(binding, opts))?
+    page.check_cursor(opts.cursor)?
+    page
+}
+
 fn kv_list_page(binding: str, opts: workers.KvListOptions) -> workers.KvListResult needs { Host } fails { workers.KvError } {
-    kv_call<workers.KvListResult>(binding, "kv.list", kv_list_args(binding, opts))?
+    let page = kv_list_reply<workers.KvListKey>("kv.list", binding, opts)?
+    workers.KvListResult {
+        keys: move page.keys, list_complete: page.list_complete, cursor: move page.cursor, cache_status: kv_cache_status(page.cache_status),
+    }
 }
 
 @budget(max_heap_allocs: 1)
