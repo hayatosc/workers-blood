@@ -172,17 +172,35 @@ async function transformImage(
   return { content_type: contentType, body: ctx.streams.add(stream) }
 }
 
-async function hostedImage(op: string, args: Record<string, unknown>, ctx: Invocation) {
+function imagesBinding(args: Record<string, unknown>, ctx: Invocation) {
   const images = binding(ctx.env, args.binding)
   if (!isRecord(images)) throw new TypeError('Invalid Images binding')
-  const { hosted } = images
-  if (op === 'images.list') {
-    if (!isRecord(args.options)) throw new TypeError('Invalid image list options')
-    return bindingMethod(hosted, 'list')(args.options)
+  return images
+}
+
+async function hostedImage(
+  op: string,
+  args: Record<string, unknown>,
+  ctx: Invocation,
+  sources: ReadableStream<Uint8Array>[],
+) {
+  const { id, options } = args
+  if (op === 'images.upload' || op === 'images.list' || op === 'images.update') {
+    if (!isRecord(options)) throw new TypeError('Invalid image options')
+    if (op === 'images.upload') {
+      const source = imageSource(args, false, ctx, sources)
+      return bindingMethod(imagesBinding(args, ctx).hosted, 'upload')(source, options)
+    }
+    if (op === 'images.list') return bindingMethod(imagesBinding(args, ctx).hosted, 'list')(options)
+  } else if (op !== 'images.details' && op !== 'images.bytes' && op !== 'images.delete') {
+    throw new TypeError(`Unknown Images operation: ${op}`)
   }
-  if (typeof args.id !== 'string') throw new TypeError('Invalid image ID')
-  return withMediaHandle(bindingMethod(hosted, 'image')(args.id), async (image) => {
+  if (typeof id !== 'string') throw new TypeError('Invalid image ID')
+  const ref = bindingMethod(imagesBinding(args, ctx).hosted, 'image')(id)
+  return withMediaHandle(ref, async (image) => {
     if (op === 'images.details') return bindingMethod(image, 'details')()
+    if (op === 'images.update') return bindingMethod(image, 'update')(options)
+    if (op === 'images.delete') return bindingMethod(image, 'delete')()
     const data = await bindingMethod(image, 'bytes')()
     if (data === null) return null
     if (!isBodyStream(data)) throw new TypeError('Invalid hosted image bytes')
@@ -197,21 +215,19 @@ export async function runImagesCall(
 ): Promise<Uint8Array> {
   const sources: ReadableStream<Uint8Array>[] = []
   try {
-    if (op === 'images.list' || op === 'images.details' || op === 'images.bytes') {
-      return json({ result: takeHostJson(await hostedImage(op, args, ctx)), error: null })
-    }
     if (
       op !== 'images.info' &&
       op !== 'images.transform' &&
       op !== 'images.compose' &&
       op !== 'images.text'
-    )
-      throw new TypeError(`Unknown Images operation: ${op}`)
+    ) {
+      const result = takeHostJson(await hostedImage(op, args, ctx, sources))
+      return json({ result, error: null })
+    }
     const source = imageSource(args, op === 'images.text', ctx, sources)
     const commands =
       op === 'images.compose' ? composition(args.transforms, ctx, sources) : undefined
-    const images = binding(ctx.env, args.binding)
-    if (!isRecord(images)) throw new TypeError('Invalid Images binding')
+    const images = imagesBinding(args, ctx)
     if (op !== 'images.info') {
       const result = await transformImage(images, source, args, ctx, commands)
       return json({ result, error: null })

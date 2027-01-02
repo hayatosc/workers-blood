@@ -350,6 +350,35 @@ describe('Media binding', () => {
 describe('hosted images', () => {
   const args = { binding: 'IMAGES', id: 'folder/tea' }
 
+  it('checks options before consuming the stream and cancels a rejected upload once', async () => {
+    const save = vi.fn<Inspect>().mockRejectedValue({ code: 9403 })
+    const { call, source, cancel } = upload({ hosted: { upload: save } })
+    await expect(call('images.upload', { options: [] })).rejects.toThrow(TypeError)
+    const options = { id: args.id, encoding: 'base64', requireSignedURLs: false }
+    expect(await call('images.upload', { options })).toEqual(
+      json({ result: null, error: { code: 9403 } }),
+    )
+    expect(save).toHaveBeenCalledExactlyOnceWith(source, options)
+    expect(cancel).toHaveBeenCalledOnce()
+    await expect(call('images.upload', { options })).rejects.toThrow('Unknown stream')
+  })
+
+  it('keeps an explicit false delete result and releases the image even on update failure', async () => {
+    const release = vi.fn<() => void>()
+    const update = vi.fn<(options: unknown) => Promise<void>>().mockRejectedValue({ code: 9404 })
+    const image = () => ({ update, delete: () => false, [Symbol.dispose]: release })
+    const ctx = new Invocation({ IMAGES: { hosted: { image } } })
+    const options = { metadata: {}, requireSignedURLs: false }
+    expect(await runImagesCall('images.update', { ...args, options }, ctx)).toEqual(
+      json({ result: null, error: { code: 9404 } }),
+    )
+    expect(update).toHaveBeenCalledExactlyOnceWith(options)
+    expect(await runImagesCall('images.delete', args, ctx)).toEqual(
+      json({ result: false, error: null }),
+    )
+    expect(release).toHaveBeenCalledTimes(2)
+  })
+
   it('releases the image reference and the returned metadata exactly once', async () => {
     const release = vi.fn<() => void>()
     const close = vi.fn<() => void>()

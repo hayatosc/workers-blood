@@ -677,6 +677,54 @@ test "hosted image paths use a character limit and preserve subpaths" (seed: u64
     }
 }
 
+test "hosted image uploads keep defaults, custom paths and explicit options distinct" (seed: u64) {
+    let images = Images { binding: "IMAGES" }
+    let source = BodyStream { id: 9u32 }
+    assert image_upload_args(images, source, ImageUploadOptions {})? == r#"{"binding":"IMAGES","stream":9,"options":{}}"#
+    let options = ImageUploadOptions {
+        id: .Some("art/茶"), filename: .Some("tea.gif"), encoding: .Some(.Base64),
+        require_signed_urls: .Some(false), creator: .Some("studio"),
+    }
+    assert image_upload_args(images, source, options)? ==
+        r#"{"binding":"IMAGES","stream":9,"options":{"id":"art/茶","filename":"tea.gif","requireSignedURLs":false,"creator":"studio","encoding":"base64"}}"#
+    verify.property(seed: seed ^ 2213u64, trials: 48) { mut t =>
+        let id: Option<str> = match t.pick(3) { 0 => .None, 1 => .Some(""), _ => .Some("art/茶"), }
+        let signed = t.bool()
+        let n = t.pick(3).to_u32()
+        let valid = n != 0u32 && (id.is_none() || (id == .Some("art/茶") && !signed))
+        let params = ImageUploadOptions { id, require_signed_urls: .Some(signed) }
+        (try image_upload_args(images, BodyStream { id: n }, params)).is_ok() == valid
+    }
+}
+
+test "hosted image updates keep replacement metadata separate from omitted metadata" {
+    let images = Images { binding: "IMAGES" }
+    let image = images.hosted("art/茶")?
+    let cleared = ImageUpdateOptions { require_signed_urls: .Some(false), metadata: .Some(Map.new<str, std.json.Value>()) }
+    assert image_update_args(image, cleared)? == r#"{"binding":"IMAGES","id":"art/茶","options":{"requireSignedURLs":false,"metadata":{}}}"#
+    let by = ImageUpdateOptions { creator: .Some("editor") }
+    assert image_update_args(image, by)? == r#"{"binding":"IMAGES","id":"art/茶","options":{"creator":"editor"}}"#
+    let signed = ImageUpdateOptions { require_signed_urls: .Some(true) }
+    assert (try image_update_args(image, signed)).err() == .Some(.Failed)
+    let generated = images.hosted("649163a5-27fa-4db2-b308-30f08674b76f")?
+    assert (try image_update_args(generated, signed)).is_ok()
+}
+
+test "hosted image metadata rejects unsafe integers at any depth" (seed: u64) {
+    let images = Images { binding: "IMAGES" }
+    let source = BodyStream { id: 1u32 }
+    let image = images.hosted("tea")?
+    verify.property(seed: seed ^ 2221u64, trials: 32) { mut t =>
+        let n = t.uint_span(9007199254740988u64, 9007199254740995u64)
+        let sign = if t.bool() { "-" } else { "" }
+        let raw = "{\"metadata\":{\"tags\":[{\"id\":$sign$n}]}}"
+        let .Ok(upload) = (try std.json.decode<ImageUploadOptions>(raw)) else { return false }
+        let .Ok(update) = (try std.json.decode<ImageUpdateOptions>(raw)) else { return false }
+        let safe = n <= 9007199254740991u64
+        (try image_upload_args(images, source, upload)).is_ok() == safe && (try image_update_args(image, update)).is_ok() == safe
+    }
+}
+
 test "hosted image pages enforce the requested count and progress of incomplete cursors" (seed: u64) {
     let options = ImageListOptions { limit: .Some(2u32), cursor: .Some("start"), sort_order: .Some(.Desc) }
     assert image_options("IMAGES", options) == r#"{"binding":"IMAGES","options":{"limit":2,"cursor":"start","sortOrder":"desc"}}"#

@@ -233,35 +233,9 @@ pub fn PipelineBatch.records<T: std.Json>(batch: PipelineBatch) -> Vec<T> fails 
     std.json.decode<Vec<T>>(batch.payload)?
 }
 
-fn pipeline_value(mut input: std.json.Pull, kind: std.json.Kind) -> bool fails { std.json.Bad } {
-    match kind {
-        .Number => {
-            let value = input.read_f64()?
-            return value >= -9_007_199_254_740_991.0 && value <= 9_007_199_254_740_991.0
-        }
-        .Array => {
-            input.enter_array()?
-            loop {
-                let .Some(child) = input.next_elem_kind()? else { break }
-                if !pipeline_value(mut input, child)? { return false }
-            }
-        }
-        .Object => {
-            input.enter_object()?
-            loop {
-                let .Some(_) = input.next_field_key()? else { break }
-                let child = input.peek_kind()?
-                if !pipeline_value(mut input, child)? { return false }
-            }
-        }
-        _ => input.skip_value()?,
-    }
-    true
-}
-
 fn pipeline_record(mut input: std.json.Pull) -> bool fails { std.json.Bad } {
     if input.next_elem_kind()? != .Some(.Object) { return false }
-    pipeline_value(mut input, .Object)?
+    js_json_value(mut input, .Object)?
 }
 
 fn pipeline_batch(binding: str, move payload: str, count: u64) -> PipelineBatch fails { PipelineInvalid }

@@ -1435,6 +1435,32 @@ describe('Media Transformations through Blood with an injected binding', () => {
 })
 
 describe('Images through Blood on workerd', () => {
+  it('stores an image stream, replaces metadata, and reports deletion only once', async () => {
+    const url = '/images/hosted?id=posters%2Ftea'
+    const saved = await call(url, { method: 'POST', body: gif })
+    const fields = { id: 'posters/tea', filename: 'poster.gif', creator: 'press' }
+    expect(await saved.json()).toMatchObject({ ...fields, meta: { stage: 'proof' } })
+    const updated = await call(url, { method: 'PATCH' })
+    expect(await updated.json()).toMatchObject({ ...fields, requireSignedURLs: false })
+    const item: unknown = await (await call(url)).json()
+    expect(isRecord(item) && item.meta).toEqual({ approved: true })
+    expect(new Uint8Array(await (await call(url + '&original')).arrayBuffer())).toEqual(gif)
+    expect(await (await call(url, { method: 'DELETE' })).json()).toBe(true)
+    expect(await (await call(url, { method: 'DELETE' })).json()).toBe(false)
+    expect((await call(url)).status).toBe(404)
+  })
+
+  it('uploads base64 with a generated image ID', async () => {
+    const saved = await call('/images/hosted?base64', {
+      method: 'POST',
+      body: btoa(String.fromCharCode(...gif)),
+    })
+    const item: unknown = await saved.json()
+    if (!isRecord(item) || typeof item.id !== 'string') throw new Error('Missing image ID')
+    const original = await call('/images/hosted?original&id=' + encodeURIComponent(item.id))
+    expect(new Uint8Array(await original.arrayBuffer())).toEqual(gif)
+  })
+
   it('reads hosted images by ID and cursor and streams the original bytes', async () => {
     const upload = (id: string, creator: string) =>
       env.IMAGES.hosted.upload(gif.buffer, {

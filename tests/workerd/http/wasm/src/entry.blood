@@ -1038,12 +1038,32 @@ fn media_response(req: workers.Request) -> workers.host.StreamingResponse needs 
 fn hosted_image_response(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError, workers.host.ImagesError } {
     let images = workers.host.Images { binding: "IMAGES" }
     let id = req.query_param_decoded("id") catch { _ => fail .Failed }
+    if req.method == .Post {
+        let .Some(body) = workers.host.request_body()? else { return buffered(workers.Response.bad_request("missing image")) }
+        let metadata = Map.new<str, std.json.Value>()
+        metadata.insert("stage", .Str { value: "proof" })
+        let options = workers.host.ImageUploadOptions {
+            id, filename: .Some("poster.gif"), creator: .Some("press"), metadata: .Some(metadata),
+        }
+        if req.query_param("base64").is_some() { options.encoding = .Some(.Base64) }
+        let item = images.upload(body, options)?
+        return buffered(workers.Response.json(workers.status_ok(), item))
+    }
     let .Some(key) = id else {
         let cursor = req.query_param_decoded("cursor") catch { _ => fail .Failed }
         let page = images.list(.{ limit: .Some(1u32), cursor, sort_order: .Some(.Asc), creator: .Some("studio") })?
         return buffered(workers.Response.json(workers.status_ok(), page))
     }
     let image = images.hosted(key)?
+    if req.method == .Patch {
+        let metadata = Map.new<str, std.json.Value>()
+        metadata.insert("approved", .Bool { value: true })
+        let updated = image.update(.{ metadata: .Some(metadata), require_signed_urls: .Some(false) })?
+        return buffered(workers.Response.json(workers.status_ok(), updated))
+    }
+    if req.method == .Delete {
+        return buffered(workers.Response.json(workers.status_ok(), image.delete()?))
+    }
     if req.query_param("original").is_some() {
         let .Some(stream) = image.bytes()? else { return buffered(workers.Response.not_found("no image")) }
         let head = workers.Response.new(workers.status_ok(), workers.Headers.new(), [])

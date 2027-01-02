@@ -71,6 +71,36 @@ pub struct HostedImage {
 
 @derive(std.Json, Copy, Eq, Show)
 @std.Json(rename_all: "camelCase")
+pub enum ImageEncoding { Base64 }
+
+@derive(std.Json)
+pub struct ImageUploadOptions {
+    @std.Json(omit_empty)
+    pub id: Option<str> = .None
+    @std.Json(omit_empty)
+    pub filename: Option<str> = .None
+    @std.Json(rename: "requireSignedURLs", omit_empty)
+    pub require_signed_urls: Option<bool> = .None
+    @std.Json(omit_empty)
+    pub metadata: Option<Map<str, std.json.Value>> = .None
+    @std.Json(omit_empty)
+    pub creator: Option<str> = .None
+    @std.Json(omit_empty)
+    pub encoding: Option<ImageEncoding> = .None
+}
+
+@derive(std.Json)
+pub struct ImageUpdateOptions {
+    @std.Json(rename: "requireSignedURLs", omit_empty)
+    pub require_signed_urls: Option<bool> = .None
+    @std.Json(omit_empty)
+    pub metadata: Option<Map<str, std.json.Value>> = .None
+    @std.Json(omit_empty)
+    pub creator: Option<str> = .None
+}
+
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "camelCase")
 pub enum ImageSortOrder { Asc, Desc }
 
 @derive(std.Json)
@@ -101,11 +131,39 @@ fn valid_hosted_id(id: str) -> bool {
 }
 
 @budget(max_heap_allocs: 1)
-fn image_options<T: std.Json>(binding: str, options: T) -> str {
-    let writer = binding_writer(binding, 11u64 + host_json_size(options))
+fn image_options<T: std.Json>(binding: str, options: T, stream: u32 = 0u32, id: str = "") -> str {
+    let writer = binding_writer(binding, 38u64 + host_json_size(options) + std.json.str_encoded_len(id))
+    if stream != 0u32 { writer.field("stream", stream) }
+    if !id.is_empty() { writer.field_str("id", id) }
     writer.field("options", options)
     writer.end_object()
     writer.finish()
+}
+
+fn checked_image_options(move args: str, has_metadata: bool) -> str fails { CallError } {
+    if has_metadata {
+        let input = std.json.Pull.new(args)
+        if (try js_json_value(mut input, .Object)) != .Ok(true) || !input.at_end() { fail .Failed }
+    }
+    args
+}
+
+fn image_upload_args(images: Images, source: BodyStream, options: ImageUploadOptions) -> str fails { CallError } {
+    if source.id == 0u32 { fail .Failed }
+    if options.id is .Some(id) && (!valid_hosted_id(id) || options.require_signed_urls == .Some(true)) { fail .Failed }
+    checked_image_options(image_options(images.binding, options, source.id), options.metadata.is_some())?
+}
+
+fn image_update_args(image: HostedImageRef, options: ImageUpdateOptions) -> str fails { CallError } {
+    if options.require_signed_urls == .Some(true) && (try std.Uuid.parse(image.id)).is_err() { fail .Failed }
+    checked_image_options(image_options(image.binding, options, 0u32, image.id), options.metadata.is_some())?
+}
+
+pub fn Images.upload(images: Images, source: BodyStream, options: ImageUploadOptions = ImageUploadOptions {}) -> HostedImage needs { Host } fails { CallError, ImagesError } {
+    let reply = call_json<ImageReply<HostedImage>>("images.upload", image_upload_args(images, source, options)?, [])?
+    let item = image_result(move reply)?
+    if !valid_hosted_id(item.id) || (options.id is .Some(id) && item.id != id) { fail .BadWire }
+    item
 }
 
 fn checked_image_page(move page: HostedImageList, options: ImageListOptions) -> HostedImageList fails { CallError }
@@ -156,6 +214,18 @@ pub fn HostedImageRef.bytes(image: HostedImageRef) -> Option<BodyStream> needs {
     let found = optional_image_result(move reply)?
     if found is .Some(stream) && stream.id == 0u32 { fail .BadWire }
     found
+}
+
+pub fn HostedImageRef.update(image: HostedImageRef, options: ImageUpdateOptions) -> HostedImage needs { Host } fails { CallError, ImagesError } {
+    let reply = call_json<ImageReply<HostedImage>>("images.update", image_update_args(image, options)?, [])?
+    let item = image_result(move reply)?
+    if item.id != image.id { fail .BadWire }
+    item
+}
+
+pub fn HostedImageRef.delete(image: HostedImageRef) -> bool needs { Host } fails { CallError, ImagesError } {
+    let reply = call_handle_json<ImageReply<bool>>("images.delete", hosted_image_args(image))?
+    image_result(move reply)?
 }
 
 pub type ImageDimension = u32 where self > 0u32
