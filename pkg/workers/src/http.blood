@@ -51,6 +51,28 @@ pub type StatusCode = u16 where self >= 100u16 && self <= 599u16
 
 pub type RedirectStatus = u16 where self == 301u16 || self == 302u16 || self == 303u16 || self == 307u16 || self == 308u16
 
+impl std.Eq for StatusCode {
+    fn eq(a: StatusCode, b: StatusCode) -> bool { a == b }
+}
+
+impl std.Show for StatusCode {
+    fn show(status: StatusCode, mut out: str) {
+        let code: u16 = status
+        std.Show.show(code, mut out)
+    }
+}
+
+impl std.Eq for RedirectStatus {
+    fn eq(a: RedirectStatus, b: RedirectStatus) -> bool { a == b }
+}
+
+impl std.Show for RedirectStatus {
+    fn show(status: RedirectStatus, mut out: str) {
+        let code: u16 = status
+        std.Show.show(code, mut out)
+    }
+}
+
 pub fn status_ok() -> StatusCode { 200u16 }
 pub fn status_created() -> StatusCode { 201u16 }
 pub fn status_no_content() -> StatusCode { 204u16 }
