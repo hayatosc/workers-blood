@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import * as worker from '../js/worker.ts'
 
 const scriptDir = dirname(fileURLToPath(import.meta.url))
 export const repoRoot = resolve(scriptDir, '..')
@@ -22,10 +23,9 @@ export function bundleBridgeJs(): string {
       'build',
       'js/worker.ts',
       '--target=browser',
-      '--format=esm',
+      '--format=cjs',
       '--external=cloudflare:sockets',
-      '--minify-syntax',
-      '--minify-whitespace',
+      '--minify',
       '--line-limit=120',
     ],
     {
@@ -33,8 +33,23 @@ export function bundleBridgeJs(): string {
       encoding: 'utf8',
     },
   )
-  const normalized = raw.replaceAll('\r\n', '\n')
-  return normalized.endsWith('\n') ? normalized : `${normalized}\n`
+  const factories = Object.keys(worker).toSorted()
+  const body = raw.replaceAll('\r\n', '\n')
+  const exports = Object.entries(worker)
+    .toSorted(([a], [b]) => (a < b ? -1 : 1))
+    .map(([name, factory]) => {
+      // `rest` holds the optional parameters, which `length` leaves out.
+      const names = Array.from({ length: factory.length }, (_, index) => `arg${index}`)
+      const list = [...names, '...rest'].join(',')
+      return `function ${name}(${list}){return __wb.${name}(${list})}`
+    })
+  return `const __wb = (module => {
+${body}
+return module.exports
+})({})
+${exports.join('\n')}
+export{${factories.join(',')}};
+`
 }
 
 export function renderBridgeBlood(jsSource: string): string {

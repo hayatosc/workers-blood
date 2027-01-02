@@ -8,50 +8,24 @@ import {
   renderBridgeBlood,
 } from '../scripts/gen-bridge.ts'
 import { cpuSignal } from './instance.ts'
-import { TraceSpans, type TracingLike } from './invocation.ts'
-import type {
-  createDurableObjectAlarm,
-  createDurableObjectFetch,
-  createHonoMiddleware,
-  createPagesFunction,
-  createRpcHandler,
-  createWorkflow,
-  createWorkflowStep,
-  WorkflowStepLike,
-  createWorker,
-} from './worker.ts'
+import { isRecord, TraceSpans, type TracingLike } from './invocation.ts'
+import * as workerSource from './worker.ts'
+import type { WorkflowStepLike } from './worker.ts'
 
-interface BridgeModule {
-  createWorker: typeof createWorker
-  createDurableObjectFetch: typeof createDurableObjectFetch
-  createDurableObjectAlarm: typeof createDurableObjectAlarm
-  createHonoMiddleware: typeof createHonoMiddleware
-  createPagesFunction: typeof createPagesFunction
-  createRpcHandler: typeof createRpcHandler
-  createWorkflow: typeof createWorkflow
-  createWorkflowStep: typeof createWorkflowStep
-}
+const factories = Object.entries(workerSource)
 
-function isBridgeModule(value: unknown): value is BridgeModule {
+function isBridgeModule(value: unknown): value is typeof workerSource {
   return (
-    typeof value === 'object' &&
-    value !== null &&
-    'createWorker' in value &&
-    typeof value.createWorker === 'function' &&
-    'createDurableObjectAlarm' in value &&
-    typeof value.createDurableObjectAlarm === 'function' &&
-    'createDurableObjectFetch' in value &&
-    typeof value.createDurableObjectFetch === 'function' &&
-    'createHonoMiddleware' in value &&
-    typeof value.createHonoMiddleware === 'function' &&
-    'createPagesFunction' in value &&
-    typeof value.createPagesFunction === 'function' &&
-    'createRpcHandler' in value &&
-    typeof value.createRpcHandler === 'function' &&
-    'createWorkflow' in value &&
-    typeof value.createWorkflow === 'function' &&
-    'createWorkflowStep' in value &&
-    typeof value.createWorkflowStep === 'function'
+    isRecord(value) &&
+    Object.keys(value).length === factories.length &&
+    factories.every(([name, source]) => {
+      const exported = value[name]
+      return (
+        typeof exported === 'function' &&
+        exported.name === name &&
+        exported.length === source.length
+      )
+    })
   )
 }
 
@@ -69,7 +43,7 @@ async function loadBridge(handler: keyof typeof wasmPaths = 'hello') {
   const dataUrl = `data:text/javascript;base64,${Buffer.from(embeddedJs, 'utf8').toString('base64')}`
   const loaded: unknown = await import(dataUrl)
   if (!isBridgeModule(loaded)) {
-    throw new Error('Missing bridge export')
+    throw new Error('Bridge factories differ from js/worker.ts')
   }
 
   const wasmBytes = readFileSync(wasmPaths[handler])
@@ -811,6 +785,9 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
     const { loaded, wasmMod } = await loadBridge()
     expect(() => loaded.createDurableObjectFetch(wasmMod)).toThrow('Missing wb_handle_durable')
     expect(() => loaded.createDurableObjectAlarm(wasmMod)).toThrow('Missing wb_handle_alarm')
+    expect(() => loaded.createDurableObjectWebSocket(wasmMod)).toThrow(
+      'Missing wb_handle_websocket',
+    )
   })
 
   it('uses the active Durable Object identity and propagates failed RPC storage reads', async () => {
