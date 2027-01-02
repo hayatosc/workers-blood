@@ -512,6 +512,54 @@ pub fn incoming_properties<T: std.Json>() -> T needs { Host } fails { CallError 
     call_json<T>("request.cf", "{}", [])?
 }
 
+@derive(std.Json)
+pub struct RequestMetadata {
+    @std.Json(omit_empty)
+    pub colo: Option<str> = .None
+    @std.Json(omit_empty)
+    pub country: Option<str> = .None
+    @std.Json(omit_empty)
+    pub is_eu_country: Option<bool> = .None
+    @std.Json(omit_empty)
+    pub continent: Option<str> = .None
+    @std.Json(rename: "region", omit_empty)
+    pub region_name: Option<str> = .None
+    @std.Json(omit_empty)
+    pub region_code: Option<str> = .None
+    @std.Json(omit_empty)
+    pub city: Option<str> = .None
+    @std.Json(omit_empty)
+    pub postal_code: Option<str> = .None
+    @std.Json(omit_empty)
+    pub metro_code: Option<str> = .None
+    @std.Json(omit_empty)
+    pub latitude: Option<str> = .None
+    @std.Json(omit_empty)
+    pub longitude: Option<str> = .None
+    @std.Json(omit_empty)
+    pub timezone: Option<str> = .None
+    @std.Json(omit_empty)
+    pub asn: Option<u32> = .None
+    @std.Json(omit_empty)
+    pub as_organization: Option<str> = .None
+    @std.Json(omit_empty)
+    pub http_protocol: Option<str> = .None
+    @std.Json(omit_empty)
+    pub request_priority: Option<str> = .None
+    @std.Json(omit_empty)
+    pub client_accept_encoding: Option<str> = .None
+    @std.Json(omit_empty)
+    pub client_tcp_rtt_ms: Option<f64> = .None
+    @std.Json(omit_empty)
+    pub client_quic_rtt_ms: Option<f64> = .None
+    @std.Json(omit_empty)
+    pub delivery_rate_bytes_per_sec: Option<u64> = .None
+}
+
+pub fn request_metadata() -> Option<RequestMetadata> needs { Host } fails { CallError } {
+    call_json<Option<RequestMetadata>>("request.metadata", "{}", [])?
+}
+
 pub fn request_body() -> Option<BodyStream> needs { Host } fails { CallError } {
     call_json<Option<BodyStream>>("request.body", "{}", [])?
 }

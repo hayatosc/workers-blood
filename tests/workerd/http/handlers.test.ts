@@ -2665,6 +2665,67 @@ describe('Worker host calls on workerd', () => {
     expect(await env.KV.get('last-task', 'arrayBuffer')).toStrictEqual(bytes.buffer)
   })
 
+  it('reads typed request metadata without including unrelated properties', async () => {
+    const cf = {
+      colo: 'CDG',
+      country: 'FR',
+      isEUCountry: '1',
+      continent: 'EU',
+      region: 'Île-de-France',
+      regionCode: 'IDF',
+      city: 'Paris',
+      postalCode: '75001',
+      metroCode: '001',
+      latitude: '48.85660',
+      longitude: '2.35220',
+      timezone: 'Europe/Paris',
+      asn: 64512,
+      asOrganization: 'Example',
+      httpProtocol: 'HTTP/3',
+      requestPriority: 'weight=192',
+      clientAcceptEncoding: 'br, gzip',
+      clientQuicRtt: 17.5,
+      edgeL4: { deliveryRate: 123456 },
+      hostMetadata: { tenant: 'store' },
+    }
+    const init = { method: 'GET', cf }
+    const response = await worker.fetch(new Request('https://app/request-metadata', init), env)
+    expect(await response.json()).toEqual({
+      colo: 'CDG',
+      country: 'FR',
+      is_eu_country: true,
+      continent: 'EU',
+      region: 'Île-de-France',
+      region_code: 'IDF',
+      city: 'Paris',
+      postal_code: '75001',
+      metro_code: '001',
+      latitude: '48.85660',
+      longitude: '2.35220',
+      timezone: 'Europe/Paris',
+      asn: 64512,
+      as_organization: 'Example',
+      http_protocol: 'HTTP/3',
+      request_priority: 'weight=192',
+      client_accept_encoding: 'br, gzip',
+      client_quic_rtt_ms: 17.5,
+      delivery_rate_bytes_per_sec: 123456,
+    })
+  })
+
+  it('retains zero RTT and explicit false independently from missing request metadata', async () => {
+    const cf = { clientTcpRtt: 0, isEUCountry: false, country: null, edgeL4: { deliveryRate: 0 } }
+    const init = { method: 'GET', cf }
+    const response = await worker.fetch(new Request('https://app/request-metadata', init), env)
+    expect(await response.json()).toEqual({
+      client_tcp_rtt_ms: 0,
+      is_eu_country: false,
+      delivery_rate_bytes_per_sec: 0,
+    })
+    const local = await worker.fetch(new Request('https://app/request-metadata'), env)
+    expect(await local.json()).toBeNull()
+  })
+
   it('reads incoming properties, invokes service bindings and addresses a real named object', async () => {
     const init = { method: 'GET', cf: { country: 'JP', asn: 123 } }
     const req = new Request('https://app/country', init)

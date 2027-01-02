@@ -504,6 +504,24 @@ struct RouteParams {
     path: Vec<str>
 }
 
+test "request metadata keeps absent geography separate from zero transport metrics" (seed: u64) {
+    verify.property(seed: seed ^ 650u64, trials: 128) { mut t =>
+        let country: Option<str> = match t.pick(3) { 0 => .None, 1 => .Some("T1"), _ => .Some("JP") }
+        let eu: Option<bool> = match t.pick(3) { 0 => .None, 1 => .Some(false), _ => .Some(true) }
+        let name: Option<str> = if t.bool() { .Some(t.utf8(24)) } else { .None }
+        let latency = if t.bool() { 0.0 } else { t.pick(4000).to_f64() / 4.0 }
+        let quic = t.bool()
+        let rate = if t.bool() { 0u64 } else { t.pick(9_007_199_254_740_992u64) }
+        let rtt = if quic { "client_quic_rtt_ms" } else { "client_tcp_rtt_ms" }
+        let wire = "{\"country\":${std.json.encode(country)},\"is_eu_country\":${std.json.encode(eu)},\"region\":${std.json.encode(name)},\"$rtt\":$latency,\"delivery_rate_bytes_per_sec\":$rate}"
+        let .Ok(.Some(decoded)) = (try decode_host_json<Option<RequestMetadata>>(wire)) else { return false }
+        let active = if quic { decoded.client_quic_rtt_ms } else { decoded.client_tcp_rtt_ms }
+        let absent = if quic { decoded.client_tcp_rtt_ms } else { decoded.client_quic_rtt_ms }
+        decoded.country == country && decoded.region_name == name && decoded.is_eu_country == eu
+            && active == .Some(latency) && absent.is_none() && decoded.delivery_rate_bytes_per_sec == .Some(rate)
+    }
+}
+
 test "Pages routes distinguish one dynamic segment from an ordered catch-all" (seed: u64) {
     verify.property(seed: seed ^ 519u64, trials: 140) { mut t =>
         let user = t.utf8(80)

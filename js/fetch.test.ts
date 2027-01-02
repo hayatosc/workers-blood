@@ -1501,6 +1501,21 @@ describe('invocation resources', () => {
     expect(limit).toHaveBeenLastCalledWith({ key: 'account', delta: 0xffffffff })
   })
 
+  it('reads request metadata without serializing unrelated binding data', async () => {
+    const ctx = new Invocation({})
+    const read = () => runFetchCall('request.metadata', {}, empty, ctx)
+    expect(await read()).toEqual(json(null))
+    const serialize = vi.fn<() => string>().mockReturnValue('custom data')
+    const cf = { colo: 'NRT', hostMetadata: { toJSON: serialize } }
+    ctx.request = Object.assign(new Request('https://example.org'), { cf })
+    expect(await read()).toEqual(json({ colo: 'NRT' }))
+    expect(serialize).not.toHaveBeenCalled()
+    expect(await runFetchCall('request.cf', {}, empty, ctx)).toEqual(
+      json({ colo: 'NRT', hostMetadata: 'custom data' }),
+    )
+    expect(serialize).toHaveBeenCalledOnce()
+  })
+
   it('keeps typed bindings, arbitrary JSON and nested incoming properties local to the invocation', async () => {
     const value = {
       botManagement: { jsDetection: { passed: true } },

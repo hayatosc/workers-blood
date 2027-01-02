@@ -352,6 +352,34 @@ export async function withFetchSignal(
   }
 }
 
+function requestMetadata(request?: Request) {
+  const cf: unknown = request && 'cf' in request ? request.cf : undefined
+  if (cf === undefined || cf === null) return json(null)
+  if (!isRecord(cf) || Array.isArray(cf)) throw new TypeError('Invalid incoming properties')
+  return json({
+    colo: cf.colo,
+    country: cf.country,
+    is_eu_country: cf.isEUCountry === '1' ? true : cf.isEUCountry,
+    continent: cf.continent,
+    region: cf.region,
+    region_code: cf.regionCode,
+    city: cf.city,
+    postal_code: cf.postalCode,
+    metro_code: cf.metroCode,
+    latitude: cf.latitude,
+    longitude: cf.longitude,
+    timezone: cf.timezone,
+    asn: cf.asn,
+    as_organization: cf.asOrganization,
+    http_protocol: cf.httpProtocol,
+    request_priority: cf.requestPriority,
+    client_accept_encoding: cf.clientAcceptEncoding,
+    client_tcp_rtt_ms: cf.clientTcpRtt,
+    client_quic_rtt_ms: cf.clientQuicRtt,
+    delivery_rate_bytes_per_sec: isRecord(cf.edgeL4) ? cf.edgeL4.deliveryRate : undefined,
+  })
+}
+
 export async function runFetchCall(
   op: string,
   args: Record<string, unknown>,
@@ -409,6 +437,8 @@ export async function runFetchCall(
       return encodePlainJson(ctx.value(args.id))
     case 'value.parse':
       return json(ctx.save(decodePlainJson(body)))
+    case 'request.metadata':
+      return requestMetadata(ctx.request)
     case 'request.cf': {
       const req = ctx.request
       if (!req || !('cf' in req) || !req.cf) throw new Error('Missing incoming properties')
