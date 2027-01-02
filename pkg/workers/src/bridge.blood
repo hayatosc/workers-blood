@@ -279,12 +279,27 @@ function decodeResponse(bytes, stream, headOnly = false) {
     throw new Error("Unexpected response stream");
   return new Response(stream ?? body, init);
 }
-function generatedBodyStream(length) {
-  if (length === undefined)
-    return new TransformStream;
+function fixedLengthStream(length) {
   if (typeof length !== "number" || !Number.isSafeInteger(length) || length < 0)
-    throw new TypeError("Invalid generated body length");
-  return new FixedLengthStream(BigInt(length));
+    throw new TypeError("Invalid body length");
+  let remaining = length;
+  const transform = {
+    expectedLength: length,
+    transform(chunk, controller) {
+      if (chunk.byteLength > remaining)
+        throw new TypeError("Body exceeds declared length");
+      remaining -= chunk.byteLength;
+      controller.enqueue(chunk);
+    },
+    flush() {
+      if (remaining !== 0)
+        throw new TypeError("Body ended before declared length");
+    }
+  };
+  return new TransformStream(transform);
+}
+function generatedBodyStream(length) {
+  return length === undefined ? new TransformStream : fixedLengthStream(length);
 }
 function streamWriter(output, disconnected) {
   let writer;
@@ -345,8 +360,8 @@ function startResponse(bytes, headOnly = false) {
   if (body?.length !== 0)
     throw new Error("Unexpected response stream");
   const raw = init.headers.get("content-length");
-  const length = raw && /^\+?\d+$/u.test(raw) ? BigInt(raw) : 0n;
-  const stream = length > 0n && typeof FixedLengthStream !== "undefined" ? new FixedLengthStream(length) : new TransformStream;
+  const length = raw && /^\+?\d+$/u.test(raw) ? Number(raw) : undefined;
+  const stream = generatedBodyStream(length);
   const response = new Response(stream.readable, init);
   return { response, writer: streamWriter(stream.writable) };
 }
@@ -678,11 +693,16 @@ class Streams {
         const second = this.add(readerStream(right.getReader(), true), source.signal);
         return json({ first, second });
       }
+      case "stream.withLength":
       case "stream.compress":
       case "stream.decompress": {
         const input = this.takeForTransform(id);
-        const format = option;
         try {
+          if (op === "stream.withLength") {
+            const stream = input.pipeThrough(fixedLengthStream(option));
+            return json(this.add(stream, source.signal));
+          }
+          const format = option;
           if (format !== "gzip" && format !== "deflate" && format !== "deflate-raw")
             throw new TypeError("Invalid compression format");
           const codec = op === "stream.compress" ? new CompressionStream(format) : new DecompressionStream(format);
@@ -6319,8 +6339,16 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
         if (!invocation.websocket || background)
           throw new Error("Missing WebSocket connection");
         return invocation.websocket.run(op, args, body);
-      case "stream":
-        return invocation.streams.run(op, args.id, op === "stream.readInto" ? capacity : op === "stream.part" ? args.size : args.format, args.timeout_ms);
+      case "stream": {
+        let option = args.format;
+        if (op === "stream.readInto")
+          option = capacity;
+        if (op === "stream.part")
+          option = args.size;
+        if (op === "stream.withLength")
+          option = args.length;
+        return invocation.streams.run(op, args.id, option, args.timeout_ms);
+      }
       case "pages": {
         if (!invocation.request || !isPagesContext(ctx))
           throw new MissingBinding("Missing Pages context");

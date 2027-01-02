@@ -316,9 +316,22 @@ describe('WKB1 ABI contract', () => {
   it.each([null, '4', -1, 0.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1])(
     'rejects an invalid generated body length %s before construction',
     (length) => {
-      expect(() => generatedBodyStream(length)).toThrow('Invalid generated body length')
+      expect(() => generatedBodyStream(length)).toThrow('Invalid body length')
     },
   )
+
+  it('finishes an empty response with an explicit zero length', async () => {
+    const { response, writer } = startResponse(buildResponseBytes(200, [['content-length', '0']]))
+    const body = response.arrayBuffer()
+    await writer.close()
+    expect(await body).toHaveProperty('byteLength', 0)
+    expect(response.headers.get('content-length')).toBe('0')
+  })
+
+  it('rejects a response length that cannot be counted exactly', () => {
+    const head = buildResponseBytes(200, [['content-length', '9007199254740993']])
+    expect(() => startResponse(head)).toThrow('Invalid body length')
+  })
 
   it('interleaves writes and streams without closing the destination at source EOF', async () => {
     const { response, writer } = startResponse(buildResponseBytes(200, []))

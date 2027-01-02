@@ -1,6 +1,7 @@
 import {
   decodeWireText,
   encodeResponse,
+  fixedLengthStream,
   readerChunks,
   type startResponse,
   WireWriter,
@@ -317,11 +318,16 @@ export class Streams {
         const second = this.add(readerStream(right.getReader(), true), source.signal)
         return json({ first, second })
       }
+      case 'stream.withLength':
       case 'stream.compress':
       case 'stream.decompress': {
         const input = this.takeForTransform(id)
-        const format = option
         try {
+          if (op === 'stream.withLength') {
+            const stream = input.pipeThrough(fixedLengthStream(option))
+            return json(this.add(stream, source.signal))
+          }
+          const format = option
           if (format !== 'gzip' && format !== 'deflate' && format !== 'deflate-raw')
             throw new TypeError('Invalid compression format')
           const codec =

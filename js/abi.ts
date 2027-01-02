@@ -300,13 +300,28 @@ export function decodeResponse(
   return new Response(stream ?? body, init)
 }
 
-declare const FixedLengthStream: new (length: bigint) => TransformStream<Uint8Array, Uint8Array>
+export function fixedLengthStream(length: unknown) {
+  if (typeof length !== 'number' || !Number.isSafeInteger(length) || length < 0)
+    throw new TypeError('Invalid body length')
+  let remaining = length
+  const transform: Transformer<Uint8Array, Uint8Array> & { expectedLength: number } = {
+    expectedLength: length,
+    transform(chunk, controller) {
+      if (chunk.byteLength > remaining) throw new TypeError('Body exceeds declared length')
+      remaining -= chunk.byteLength
+      controller.enqueue(chunk)
+    },
+    flush() {
+      if (remaining !== 0) throw new TypeError('Body ended before declared length')
+    },
+  }
+  return new TransformStream(transform)
+}
 
 export function generatedBodyStream(length: unknown) {
-  if (length === undefined) return new TransformStream<Uint8Array, Uint8Array>()
-  if (typeof length !== 'number' || !Number.isSafeInteger(length) || length < 0)
-    throw new TypeError('Invalid generated body length')
-  return new FixedLengthStream(BigInt(length))
+  return length === undefined
+    ? new TransformStream<Uint8Array, Uint8Array>()
+    : fixedLengthStream(length)
 }
 
 export function streamWriter(output?: WritableStream<Uint8Array>, disconnected?: () => void) {
@@ -362,11 +377,8 @@ export function startResponse(bytes: Uint8Array, headOnly = false) {
   }
   if (body?.length !== 0) throw new Error('Unexpected response stream')
   const raw = init.headers.get('content-length')
-  const length = raw && /^\+?\d+$/u.test(raw) ? BigInt(raw) : 0n
-  const stream =
-    length > 0n && typeof FixedLengthStream !== 'undefined'
-      ? new FixedLengthStream(length)
-      : new TransformStream<Uint8Array, Uint8Array>()
+  const length = raw && /^\+?\d+$/u.test(raw) ? Number(raw) : undefined
+  const stream = generatedBodyStream(length)
   const response = new Response(stream.readable, init)
   return { response, writer: streamWriter(stream.writable) }
 }

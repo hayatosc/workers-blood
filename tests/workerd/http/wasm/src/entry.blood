@@ -782,7 +782,11 @@ fn stream(req: workers.Request) -> workers.host.StreamingResponse needs { worker
             let .Some(size) = workers.host.BodyLength.check(n) else { fail .Failed }
             .Some(size)
         } else { .None }
-        let body = workers.host.BodyStream.generate<Upload>(upload, length)?
+        let body = if req.query_param("fixed").is_some() {
+            let .Some(input) = source else { fail .Failed }
+            let .Some(size) = length else { fail .Failed }
+            input.with_length(size)?
+        } else { workers.host.BodyStream.generate<Upload>(upload, length)? }
         if req.query_param("store").is_some() {
             let bucket = workers.host.R2Bucket.open("BUCKET")?
             let key = workers.R2Key.parse("upload") catch { _ => fail .Failed }

@@ -1031,22 +1031,25 @@ describe('ResponseWriter stream transfer', () => {
     expect(body.locked).toBe(false)
   })
 
-  it('cancels a stalled service body when the client leaves after the prefix', async () => {
-    const pulling = Promise.withResolvers<void>()
-    const cancel = vi.fn<() => void>()
-    const body = new ReadableStream<Uint8Array>(
-      { pull: () => pulling.resolve(), cancel },
-      { highWaterMark: 0 },
-    )
-    const response = await writeServiceStream(body)
-    const reader = response.body?.getReader()
-    if (!reader) throw new TypeError('Missing response body')
-    expect((await reader.read()).value).toEqual(new TextEncoder().encode('first'))
-    await pulling.promise
-    await reader.cancel()
-    await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce())
-    expect(body.locked).toBe(false)
-  })
+  it.each(['', '&length=12'])(
+    'cancels a stalled service body when the client leaves after the prefix %s',
+    async (options) => {
+      const pulling = Promise.withResolvers<void>()
+      const cancel = vi.fn<() => void>()
+      const body = new ReadableStream<Uint8Array>(
+        { pull: () => pulling.resolve(), cancel },
+        { highWaterMark: 0 },
+      )
+      const response = await writeServiceStream(body, options)
+      const reader = response.body?.getReader()
+      if (!reader) throw new TypeError('Missing response body')
+      expect((await reader.read()).value).toEqual(new TextEncoder().encode('first'))
+      await pulling.promise
+      await reader.cancel()
+      await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce())
+      expect(body.locked).toBe(false)
+    },
+  )
 
   it('cancels a HEAD source without pulling it', async () => {
     const pull = vi.fn<() => void>()
@@ -2677,21 +2680,27 @@ describe('Worker host calls on workerd', () => {
     expect(input.locked).toBe(false)
   })
 
-  it('releases a blocked input when the client cancels a generated response', async () => {
-    const cancel = vi.fn<() => void>()
-    const input = new ReadableStream<Uint8Array>({ cancel })
-    const req = new Request('https://app/upload?reply=stream', { method: 'POST', body: input })
-    const response = await worker.fetch(req, {})
-    const reader = response.body?.getReader()
-    if (!reader) throw new Error('missing generated response')
-    expect(new TextDecoder().decode((await reader.read()).value)).toBe('begin:')
-    await reader.cancel()
-    reader.releaseLock()
-    await vi.waitFor(() => {
-      expect(cancel).toHaveBeenCalledOnce()
-      expect(input.locked).toBe(false)
-    })
-  })
+  it.each(['', '&length=11'])(
+    'releases a blocked input when the client cancels a generated response %s',
+    async (query) => {
+      const cancel = vi.fn<() => void>()
+      const input = new ReadableStream<Uint8Array>({ cancel })
+      const req = new Request(`https://app/upload?reply=stream${query}`, {
+        method: 'POST',
+        body: input,
+      })
+      const response = await worker.fetch(req, {})
+      const reader = response.body?.getReader()
+      if (!reader) throw new Error('missing generated response')
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe('begin:')
+      await reader.cancel()
+      reader.releaseLock()
+      await vi.waitFor(() => {
+        expect(cancel).toHaveBeenCalledOnce()
+        expect(input.locked).toBe(false)
+      })
+    },
+  )
 
   it('splits a stream at exact byte offsets into sized R2 uploads without Wasm reads', async () => {
     const bytes = new TextEncoder().encode('tea🍵雪')
@@ -2713,6 +2722,65 @@ describe('Worker host calls on workerd', () => {
         expect(await obj?.arrayBuffer()).toEqual(bytes.slice(index * 4, index * 4 + 4).buffer)
       }),
     )
+  })
+
+  it.each([0, 10])(
+    'stores a %i-byte stream with an explicit length without reading it into Wasm',
+    async (length) => {
+      const bytes = new TextEncoder().encode('tea🍵雪').subarray(0, length)
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (const byte of bytes) controller.enqueue(Uint8Array.of(byte))
+          controller.close()
+        },
+      })
+      const req = new Request(`https://app/upload?fixed&store&length=${length}`, {
+        method: 'POST',
+        body,
+      })
+      const { response, sizes } = await measuredReads(() => worker.fetch(req, env))
+      expect(response.status).toBe(200)
+      expect(await response.text()).toBe(String(length))
+      const stored = await env.BUCKET.get('upload')
+      expect(await stored?.arrayBuffer()).toEqual(bytes.slice().buffer)
+      expect(sizes).toEqual([])
+    },
+  )
+
+  it.each([2, 4])(
+    'signals a byte length mismatch when a 3-byte stream declares %i',
+    async (length) => {
+      const req = new Request(`https://app/upload?fixed&reply=stream&length=${length}`, {
+        method: 'POST',
+        body: '茶',
+      })
+      const response = await worker.fetch(req, env)
+      expect(response.status).toBe(200)
+      await expect(response.arrayBuffer()).rejects.toThrow(/declared length/u)
+    },
+  )
+
+  it('cancels the fixed-length source if the response consumer stops', async () => {
+    const cancel = vi.fn<() => void>()
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(Uint8Array.of(7))
+      },
+      cancel,
+    })
+    const req = new Request('https://app/upload?fixed&reply=stream&length=6', {
+      method: 'POST',
+      body,
+    })
+    const response = await worker.fetch(req, env)
+    const reader = response.body?.getReader()
+    expect((await reader?.read())?.value).toEqual(Uint8Array.of(7))
+    await reader?.cancel()
+    reader?.releaseLock()
+    await vi.waitFor(() => {
+      expect(cancel).toHaveBeenCalledOnce()
+      expect(body.locked).toBe(false)
+    })
   })
 
   it('stores a generated R2 object with a known UTF-8 byte length without Wasm reads', async () => {
@@ -2746,7 +2814,7 @@ describe('Worker host calls on workerd', () => {
     })
     const response = await worker.fetch(request, env)
     expect(response.status).toBe(200)
-    await expect(response.arrayBuffer()).rejects.toThrow(/FixedLengthStream/u)
+    await expect(response.arrayBuffer()).rejects.toThrow(/declared length/u)
   })
 
   it('pipes a binary upload between generated chunks without reading it into Wasm', async () => {
@@ -2934,12 +3002,12 @@ describe('Worker host calls on workerd', () => {
     expect(await response.text()).toBe('firstsecond')
   })
 
-  it.each([10, 12])(
+  it.each([0, 10, 12])(
     'rejects an 11-byte response when the declared length is %i',
     async (length) => {
       const response = await worker.fetch(new Request(`https://app/chunks?length=${length}`), env)
       expect(response.status).toBe(200)
-      await expect(response.text()).rejects.toThrow(/FixedLengthStream/u)
+      await expect(response.text()).rejects.toThrow(/declared length/u)
     },
   )
 

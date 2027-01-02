@@ -195,6 +195,19 @@ pub fn BodyStream.decompress(stream: BodyStream, format: CompressionFormat) -> B
 pub type BodyLength = u64 where self <= 9_007_199_254_740_991u64
 
 @derive(std.Json, Copy)
+struct FixedLengthArgs {
+    id: u32
+    length: u64
+}
+
+pub fn BodyStream.with_length(stream: BodyStream, length: BodyLength) -> BodyStream needs { Host } fails { CallError }
+    ensures { output => output.id != 0u32 && output.id != stream.id } {
+    let args = FixedLengthArgs { id: stream.id, length }
+    let result = call_json<BodyStream>("stream.withLength", std.json.encode(args), [])?
+    transformed_stream(stream, result)?
+}
+
+@derive(std.Json, Copy)
 struct GeneratedBodyArgs {
     length: u64
 }

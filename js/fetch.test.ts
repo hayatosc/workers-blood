@@ -1050,7 +1050,7 @@ describe('invocation resources', () => {
     expect(input.locked).toBe(false)
   })
 
-  it.each(['take', 'stream.tee', 'stream.compress'])(
+  it.each(['take', 'stream.tee', 'stream.compress', 'stream.withLength'])(
     'transfers the unread prefix and following chunks with %s',
     async (action) => {
       const streams = new Streams()
@@ -1068,6 +1068,10 @@ describe('invocation resources', () => {
         new Uint8Array(await new Response(streams.take(stream)).arrayBuffer())
       async function transfer() {
         if (action === 'take') return [await collect(id)]
+        if (action === 'stream.withLength') {
+          await streams.run(action, id, expected.byteLength)
+          return [await collect(2)]
+        }
         if (action === 'stream.tee') {
           await streams.run(action, id)
           return Promise.all([collect(2), collect(3)])
@@ -1589,6 +1593,67 @@ describe('invocation resources', () => {
       const cancel = vi.fn<() => void>()
       const { id } = streams.add(new ReadableStream<Uint8Array>({ cancel }))
       await expect(streams.run(op, id, 'zip')).rejects.toThrow('Invalid compression format')
+      expect(cancel).toHaveBeenCalledOnce()
+      expect(() => streams.take(id)).toThrow('Unknown stream')
+      expect(() => streams.take(2)).toThrow('Unknown stream')
+    },
+  )
+
+  it('checks the total byte count across empty chunks and split writes', async () => {
+    const payload = Uint8Array.of(0, 1, 2, 3, 4, 5)
+    const cases = Array.from({ length: 27 }, (_, layout) => {
+      const sizes = [layout % 3, Math.floor(layout / 3) % 3, Math.floor(layout / 9)]
+      const total = sizes.reduce((a, b) => a + b)
+      return [total - 1, total, total + 1]
+        .filter((length) => length >= 0)
+        .map((length) => ({ sizes, total, length }))
+    }).flat()
+    const sources = await Promise.all(
+      cases.map(async ({ sizes, total, length }) => {
+        const streams = new Streams()
+        const source = new ReadableStream<Uint8Array>({
+          start(controller) {
+            let offset = 0
+            for (const n of sizes) {
+              controller.enqueue(payload.slice(offset, offset + n))
+              offset += n
+            }
+            controller.close()
+          },
+        })
+        const { signal } = new AbortController()
+        const { id } = streams.add(source, signal)
+        expect(await streams.run('stream.withLength', id, length)).toEqual(json({ id: 2 }))
+        expect(() => streams.take(id)).toThrow('Unknown stream')
+        expect(streams.signal(2)).toBe(signal)
+        const result = await new Response(streams.take(2)).arrayBuffer().then(
+          (buffer) => new Uint8Array(buffer),
+          (error: unknown) => error,
+        )
+        const expected =
+          length === total
+            ? payload.slice(0, total)
+            : new TypeError(
+                length < total
+                  ? 'Body exceeds declared length'
+                  : 'Body ended before declared length',
+              )
+        expect(result).toEqual(expected)
+        return source
+      }),
+    )
+    await vi.waitFor(() => expect(sources.filter((source) => source.locked)).toEqual([]))
+  })
+
+  it.each([undefined, null, -1, 0.5, '7', Number.NaN, 2 ** 53])(
+    'releases invalid fixed stream length %s without creating another handle',
+    async (size) => {
+      const streams = new Streams()
+      const cancel = vi.fn<() => void>()
+      const { id } = streams.add(new ReadableStream<Uint8Array>({ cancel }))
+      await expect(streams.run('stream.withLength', id, size)).rejects.toThrow(
+        'Invalid body length',
+      )
       expect(cancel).toHaveBeenCalledOnce()
       expect(() => streams.take(id)).toThrow('Unknown stream')
       expect(() => streams.take(2)).toThrow('Unknown stream')

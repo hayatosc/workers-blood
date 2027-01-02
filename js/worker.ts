@@ -407,13 +407,13 @@ function createImports(
         }
         if (!invocation.websocket || background) throw new Error('Missing WebSocket connection')
         return invocation.websocket.run(op, args, body)
-      case 'stream':
-        return invocation.streams.run(
-          op,
-          args.id,
-          op === 'stream.readInto' ? capacity : op === 'stream.part' ? args.size : args.format,
-          args.timeout_ms,
-        )
+      case 'stream': {
+        let option = args.format
+        if (op === 'stream.readInto') option = capacity
+        if (op === 'stream.part') option = args.size
+        if (op === 'stream.withLength') option = args.length
+        return invocation.streams.run(op, args.id, option, args.timeout_ms)
+      }
       case 'pages': {
         if (!invocation.request || !isPagesContext(ctx))
           throw new MissingBinding('Missing Pages context')

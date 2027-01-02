@@ -1860,6 +1860,16 @@ fn expected_body_length(n: u64) -> Option<str> {
     .Some("{\"length\":$n}")
 }
 
+test "fixed stream lengths preserve the source handle and full safe byte count" (seed: u64) {
+    verify.property(seed: seed ^ 319u64, trials: 128) { mut t =>
+        let id = t.uint_span(1u64, 4294967295u64).to_u32()
+        let n = draw_body_length(mut t)
+        let .Some(length) = BodyLength.check(n) else { return n >= (1u64 << 53u64) }
+        let args = FixedLengthArgs { id, length }
+        std.json.encode(args) == "{\"id\":$id,\"length\":$n}"
+    }
+}
+
 test "generated bodies distinguish an unknown length from every safe byte count" (seed: u64) {
     assert generated_body_args(.None) == "{}"
     verify.compare<u64, Option<str>>(
