@@ -9,14 +9,34 @@ import {
   QUEUE_DISP_RETRY,
   QUEUE_DISP_RETRY_DEFAULT,
   applyQueueDispositions,
-  decodeQueueBatchForTest,
   decodeQueueResults,
   encodeQueueBatch,
   prepareQueueBatch,
   type QueueBatchLike,
   runQueueCall,
 } from './queue.ts'
-import { decodeRequest, encodeRequest, encodeResponse, decodeResponse } from './abi.ts'
+import { WireReader, decodeRequest, encodeRequest, encodeResponse, decodeResponse } from './abi.ts'
+
+function decodeQueueBatchForTest(bytes: Uint8Array) {
+  const r = new WireReader(bytes, 'WKQ1')
+  const magic = r.readU32()
+  if (magic !== QUEUE_ABI_MAGIC) throw new Error(`WKQ1 bad magic: 0x${magic.toString(16)}`)
+  const kind = r.readU8()
+  if (kind !== QUEUE_ABI_KIND_BATCH) throw new Error(`WKQ1 bad kind: ${kind}`)
+  const queue = r.readStr()
+  const count = r.readU32()
+  const messages = []
+  for (let i = 0; i < count; i++) {
+    const id = r.readStr()
+    const timestampMs = Number(r.readU64())
+    const attempts = r.readU32()
+    const body = r.readBytes()
+    messages.push({ id, timestampMs, attempts, body })
+  }
+  if (r.pos !== bytes.byteLength)
+    throw new Error(`WKQ1 trailing bytes: ${bytes.byteLength - r.pos}`)
+  return { queue, messages }
+}
 
 describe('WKQ1 queue wire protocol', () => {
   it('stays in sync with constants in pkg/workers/src/queue_abi.blood', () => {
@@ -472,7 +492,9 @@ describe('runQueueCall', () => {
         .fn<() => Promise<unknown>>()
         .mockResolvedValueOnce({ metadata: { metrics: snapshot } })
         .mockResolvedValueOnce(undefined)
-        .mockResolvedValueOnce({ metadata: { metrics: { ...snapshot, backlogBytes: -1 } } })
+        .mockResolvedValueOnce({
+          metadata: { metrics: { ...snapshot, oldestMessageTimestamp: new Date(NaN) } },
+        })
         .mockRejectedValueOnce(new Error('queue full'))
       const metrics = vi.fn<() => Promise<unknown>>()
       const ctx = new Invocation({ JOBS: { send, sendBatch: send, metrics } })
@@ -507,10 +529,8 @@ describe('runQueueCall', () => {
     expect(await runQueueCall('queue.batchMetrics', {}, empty, ctx)).toEqual(
       json({ backlog_count: 0, backlog_bytes: 0, oldest_message_timestamp_ms: null }),
     )
-    ctx.queue.batch.metadata = { metrics: { ...snapshot, backlogCount: -1 } }
-    await expect(runQueueCall('queue.batchMetrics', {}, empty, ctx)).rejects.toThrow(
-      'Invalid queue metric',
-    )
+    ctx.queue.batch.metadata = { metrics: { ...snapshot, backlogCount: Infinity } }
+    expect(await runQueueCall('queue.batchMetrics', {}, empty, ctx)).toEqual(json(null))
     await expect(runQueueCall('queue.metrics', { binding: 'missing' }, empty, ctx)).rejects.toThrow(
       MissingBinding,
     )

@@ -4693,31 +4693,18 @@ function sendRequests(items, body, ctx) {
     throw new Error("trailing queue message bytes");
   return requests;
 }
-function isMetric(value) {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
-function queueMetrics(value) {
-  if (!isRecord(value))
-    return null;
-  const { backlogCount, backlogBytes, oldestMessageTimestamp: timestamp } = value;
-  const oldest = timestamp instanceof Date ? timestamp.getTime() : timestamp;
-  if (!isMetric(backlogCount) || !isMetric(backlogBytes))
-    return null;
-  if (oldest !== undefined && oldest !== null && !isMetric(oldest))
-    return null;
-  return {
-    backlog_count: backlogCount,
-    backlog_bytes: backlogBytes,
-    oldest_message_timestamp_ms: oldest === 0 && backlogCount === 0 ? null : oldest ?? null
-  };
-}
 function encodeMetrics(value) {
   if (!isRecord(value))
-    throw new TypeError("Missing queue metrics");
-  const metrics = queueMetrics(value);
-  if (!metrics)
-    throw new TypeError("Invalid queue metric");
-  return json(metrics);
+    return json(null);
+  const { backlogCount, backlogBytes, oldestMessageTimestamp: timestamp } = value;
+  const oldest = timestamp instanceof Date ? timestamp.getTime() : timestamp;
+  if (![backlogCount, backlogBytes, oldest ?? 0].every(Number.isFinite))
+    return json(null);
+  return json({
+    backlog_count: backlogCount,
+    backlog_bytes: backlogBytes,
+    oldest_message_timestamp_ms: oldest ?? null
+  });
 }
 async function runQueueCall(op, args, body, ctx) {
   if (op === "queue.metrics") {
@@ -4751,7 +4738,7 @@ async function runQueueCall(op, args, body, ctx) {
     }
     if (op === "queue.sendWithMetrics" || op === "queue.sendBatchWithMetrics") {
       const metadata = isRecord(result) ? result.metadata : undefined;
-      return json(isRecord(metadata) ? queueMetrics(metadata.metrics) : null);
+      return encodeMetrics(isRecord(metadata) ? metadata.metrics : null);
     }
     return json(true);
   }

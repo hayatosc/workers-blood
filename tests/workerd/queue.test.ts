@@ -527,6 +527,40 @@ describe('typed queue calls through JSPI', () => {
     }
   })
 
+  it.each(['/enqueue', '/enqueue/batch'])(
+    'validates only the receipt after a successful %s',
+    async (path) => {
+      const send = vi.fn<() => Promise<unknown>>()
+      const metrics = vi.fn<() => Promise<never>>()
+      const bindings = { JOBS: { send, sendBatch: send, metrics } }
+      const submit = async (backlogCount: number, oldestMessageTimestamp: Date | number) => {
+        send.mockResolvedValueOnce({
+          metadata: { metrics: { backlogCount, backlogBytes: 0, oldestMessageTimestamp } },
+        })
+        const req = new Request('https://app' + path, { method: 'POST', body: 'tea' })
+        const response = await worker.fetch(req, bindings)
+        expect(response.status).toBe(200)
+        const receipt: unknown = await response.json()
+        return receipt
+      }
+      expect(await submit(0, new Date(0))).toEqual({
+        backlog_count: 0,
+        backlog_bytes: 0,
+        oldest_message_timestamp_ms: null,
+      })
+      expect(await submit(1, 0)).toEqual({
+        backlog_count: 1,
+        backlog_bytes: 0,
+        oldest_message_timestamp_ms: 0,
+      })
+      expect(await submit(-1, 0)).toBeNull()
+      expect(await submit(2 ** 53, 0)).toBeNull()
+      expect(await submit(1, new Date(NaN))).toBeNull()
+      expect(send).toHaveBeenCalledTimes(5)
+      expect(metrics).not.toHaveBeenCalled()
+    },
+  )
+
   it('returns the single-send metrics and delivers a single job to KV', async () => {
     const req = new Request('https://app/enqueue', { method: 'POST', body: 'single job' })
     const response = await worker.fetch(req, env)

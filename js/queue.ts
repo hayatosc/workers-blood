@@ -40,16 +40,6 @@ export interface QueueBatchLike {
 export type QueueDisposition =
   { kind: 'ack' } | { kind: 'retry'; delaySeconds: number } | { kind: 'retryDefault' }
 
-export interface DecodedQueueBatchForTest {
-  queue: string
-  messages: Array<{
-    id: string
-    timestampMs: number
-    attempts: number
-    body: Uint8Array
-  }>
-}
-
 const encoder = new TextEncoder()
 
 function messageBytes(body: unknown): Uint8Array | undefined {
@@ -177,27 +167,6 @@ export function applyQueueDispositions(
   }
 }
 
-export function decodeQueueBatchForTest(bytes: Uint8Array): DecodedQueueBatchForTest {
-  const r = new WireReader(bytes, 'WKQ1')
-  const magic = r.readU32()
-  if (magic !== QUEUE_ABI_MAGIC) throw new Error(`WKQ1 bad magic: 0x${magic.toString(16)}`)
-  const kind = r.readU8()
-  if (kind !== QUEUE_ABI_KIND_BATCH) throw new Error(`WKQ1 bad kind: ${kind}`)
-  const queue = r.readStr()
-  const count = r.readU32()
-  const messages: DecodedQueueBatchForTest['messages'] = []
-  for (let i = 0; i < count; i++) {
-    const id = r.readStr()
-    const timestampMs = Number(r.readU64())
-    const attempts = r.readU32()
-    const body = r.readBytes()
-    messages.push({ id, timestampMs, attempts, body })
-  }
-  if (r.pos !== bytes.byteLength)
-    throw new Error(`WKQ1 trailing bytes: ${bytes.byteLength - r.pos}`)
-  return { queue, messages }
-}
-
 function delayOptions(seconds: unknown): { delaySeconds?: number } {
   if (seconds === null || seconds === undefined) return {}
   if (typeof seconds !== 'number') throw new TypeError('invalid queue delay')
@@ -247,28 +216,16 @@ function sendRequests(items: unknown, body: Uint8Array, ctx: Invocation) {
   return requests
 }
 
-function isMetric(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
-}
-
-function queueMetrics(value: unknown) {
-  if (!isRecord(value)) return null
+function encodeMetrics(value: unknown): Uint8Array {
+  if (!isRecord(value)) return json(null)
   const { backlogCount, backlogBytes, oldestMessageTimestamp: timestamp } = value
   const oldest = timestamp instanceof Date ? timestamp.getTime() : timestamp
-  if (!isMetric(backlogCount) || !isMetric(backlogBytes)) return null
-  if (oldest !== undefined && oldest !== null && !isMetric(oldest)) return null
-  return {
+  if (![backlogCount, backlogBytes, oldest ?? 0].every(Number.isFinite)) return json(null)
+  return json({
     backlog_count: backlogCount,
     backlog_bytes: backlogBytes,
-    oldest_message_timestamp_ms: oldest === 0 && backlogCount === 0 ? null : (oldest ?? null),
-  }
-}
-
-function encodeMetrics(value: unknown): Uint8Array {
-  if (!isRecord(value)) throw new TypeError('Missing queue metrics')
-  const metrics = queueMetrics(value)
-  if (!metrics) throw new TypeError('Invalid queue metric')
-  return json(metrics)
+    oldest_message_timestamp_ms: oldest ?? null,
+  })
 }
 
 export async function runQueueCall(
@@ -304,7 +261,7 @@ export async function runQueueCall(
     }
     if (op === 'queue.sendWithMetrics' || op === 'queue.sendBatchWithMetrics') {
       const metadata = isRecord(result) ? result.metadata : undefined
-      return json(isRecord(metadata) ? queueMetrics(metadata.metrics) : null)
+      return encodeMetrics(isRecord(metadata) ? metadata.metrics : null)
     }
     return json(true)
   }

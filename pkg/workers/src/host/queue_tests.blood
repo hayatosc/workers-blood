@@ -238,6 +238,37 @@ test "portable byte batches match typed producer payloads and delay options" (se
     }
 }
 
+fn queue_metric_number(mut t: std.Tape) -> u64 {
+    match t.pick(6) {
+        0 => 0u64,
+        1 => 9_007_199_254_740_991u64,
+        2 => 9_007_199_254_740_992u64,
+        3 => t.pick_any(),
+        _ => t.uint_span(1u64, 2_000_000_000_000u64),
+    }
+}
+
+test "queue metrics preserve exact counters and distinguish the epoch from an empty queue" (seed: u64) {
+    verify.property(seed: seed ^ 8361u64, trials: 128) { mut t =>
+        let count = queue_metric_number(mut t)
+        let bytes = queue_metric_number(mut t)
+        let oldest = if t.bool() { queue_metric_number(mut t) } else { 0u64 }
+        let metrics = QueueMetrics {
+            backlog_count: count, backlog_bytes: bytes,
+            oldest_message_timestamp_ms: if oldest != 0u64 || t.bool() { .Some(oldest) } else { .None },
+        }
+        let frame = std.json.encode(metrics)
+        let result = try decode_queue_metrics(frame)
+        let limit = 1u64 << 53u64
+        if count >= limit || bytes >= limit || oldest >= limit { return result is .Err(.BadWire) }
+        if count == 0u64 && oldest == 0u64 { metrics.oldest_message_timestamp_ms = .None }
+        result == .Ok(metrics)
+    }
+    for invalid in ["null", "{}", r#"{"backlog_count":-1,"backlog_bytes":0}"#, r#"{"backlog_count":1,"backlog_bytes":0.1}"#] {
+        assert (try decode_queue_metrics(invalid)) is .Err(.BadWire)
+    }
+}
+
 test "queue sends with and without metrics share the same single and batch framing" (seed: u64) {
     verify.property(seed: seed ^ 806u64, trials: 128) { mut t =>
         let bytes = t.bytes(128)
