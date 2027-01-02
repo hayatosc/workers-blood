@@ -210,6 +210,24 @@ fn tag_reference(form: FormData) -> FormLookup {
     FormLookup { first, all }
 }
 
+@derive(std.Json)
+struct FormStreamArgs {
+    id: u32
+    content_type: str
+    limit: u64
+}
+
+test "streamed form arguments keep the content type and cap the byte limit at the JS integer boundary" (seed: u64) {
+    verify.property(seed: seed ^ 418u64, trials: 96) { mut t =>
+        let id = t.draw<u32>()
+        let content_type = t.utf8(96)
+        let limit = t.draw<u64>()
+        let raw = form_stream_args(BodyStream { id }, content_type, limit)
+        let wire = FormStreamArgs { id, content_type, limit: std.num.min(limit, 9_007_199_254_740_991u64) }
+        raw == std.json.encode(wire)
+    }
+}
+
 test "multipart fetch preserves ordered field data without assigning a second request body" (seed: u64) {
     verify.property(seed: seed ^ 795u64, trials: 128) { mut t =>
         let form = draw_form(mut t)

@@ -676,22 +676,22 @@ cache,cf}){if(redirect!=="error"&&redirect!=="follow"&&redirect!=="manual")throw
 void 0&&cache!=="no-store"&&cache!=="no-cache")throw TypeError("Invalid fetch cache mode");if(cf!==void 0&&(!isRecord(cf)||
 !Object.keys(cf).every((key)=>isCfField(key,cf[key]))))throw TypeError("Invalid fetch properties");return{redirect:redirect===
 "error"?"manual":redirect,...cache!==void 0&&{cache},...cf!==void 0&&{cf}}}function fetchTarget(ctx,id){let target=id===
-0?globalThis:ctx.value(id);if(!isFetcher(target))throw TypeError("Missing fetch method");return target}async function parseFormData(contentType,
-body){if(typeof contentType!=="string")throw TypeError("Invalid form content type");return new Response(body,{headers:{"\
-Content-Type":contentType}}).formData().catch(()=>null)}function formEntries(ctx,form){return{entries:Array.from(form,([name,
+0?globalThis:ctx.value(id);if(!isFetcher(target))throw TypeError("Missing fetch method");return target}async function parseFormData(ctx,
+contentType,body){if(typeof contentType!=="string")throw TypeError("Invalid form content type");let form=await new Response(body,
+{headers:{"Content-Type":contentType}}).formData().catch(()=>null);if(!form)return null;return{entries:Array.from(form,([name,
 value])=>({name,value:typeof value==="string"?{kind:"text",value}:{kind:"file",filename:value.name,mime_type:value.type,
 size:value.size,body:ctx.streams.add(value.stream())}}))}}function formLineBreaks(value){return value.replace(/\r\n|\r|\n/g,
 `\r
 `)}function formParameter(value){return value.replaceAll("\r","%0D").replaceAll(`
-`,"%0A").replaceAll('"',"%22")}function multipartBody(parts,files){let pos=0,reader,stopped=!1;async function stop(reason){
-stopped=!0;let current=reader,pending=Array.from(files.values(),cancelUnused);if(files.clear(),current)pending.push(current.
-cancel(reason).catch(()=>{return})),current.releaseLock();await Promise.all(pending)}return new ReadableStream({async pull(controller){
-try{let part=parts[pos];if(typeof part==="string"){if(pos++,controller.enqueue(encoder.encode(part)),pos===parts.length)
-controller.close();return}if(!reader){let file=files.get(part.id);if(!file)throw TypeError("Missing form stream");reader=
-file.getReader(),files.delete(part.id)}for await(let chunk of readerChunks(reader)){if(stopped)return;if(!chunk.byteLength)
-continue;if(chunk.byteLength>part.size)throw TypeError("Oversized form file");part.size-=chunk.byteLength,controller.enqueue(chunk);
-return}if(stopped)return;if(reader.releaseLock(),reader=void 0,part.size!==0)throw TypeError("Short form file");pos++,controller.
-enqueue(encoder.encode(`\r
+`,"%0A").replaceAll('"',"%22")}function cancelFormReader(reader,reason){let done=reader.cancel(reason).catch(()=>{return});
+return reader.releaseLock(),done}function multipartBody(parts,files){let pos=0,reader,stopped=!1;async function stop(reason){
+stopped=!0;let pending=Array.from(files.values(),cancelUnused);if(files.clear(),reader)pending.push(cancelFormReader(reader,
+reason));await Promise.all(pending)}return new ReadableStream({async pull(controller){try{let part=parts[pos];if(typeof part===
+"string"){if(pos++,controller.enqueue(encoder.encode(part)),pos===parts.length)controller.close();return}if(!reader){let file=files.
+get(part.id);if(!file)throw TypeError("Missing form stream");reader=file.getReader(),files.delete(part.id)}for await(let chunk of readerChunks(reader)){
+if(stopped)return;if(!chunk.byteLength)continue;if(chunk.byteLength>part.size)throw TypeError("Oversized form file");part.
+size-=chunk.byteLength,controller.enqueue(chunk);return}if(stopped)return;if(reader.releaseLock(),reader=void 0,part.size!==
+0)throw TypeError("Short form file");pos++,controller.enqueue(encoder.encode(`\r
 `))}catch(error){if(stopped)return;controller.error(error),await stop(error)}},cancel:stop},{highWaterMark:0})}function encodeForm(ctx,
 form){if(!isRecord(form)||!Array.isArray(form.entries))throw TypeError("Invalid form entries");let boundary="----workers\
 -blood-"+crypto.randomUUID(),parts=[],ids=new Set,signals=[];for(let entry of form.entries){if(!isRecord(entry)||typeof entry.
@@ -713,57 +713,56 @@ Content-Type: ${type}\r
 length?AbortSignal.any(signals):void 0,contentType:`multipart/form-data; boundary=${boundary}`}}async function readFormStream(ctx,
 args){let{id,limit,content_type}=args;if(typeof id!=="number"||!isUnsigned(limit)||typeof content_type!=="string")throw TypeError("\
 Invalid form stream");let reader=ctx.streams.take(id).getReader(),size=0,failure;try{let bounded=new ReadableStream({async pull(controller){
-try{let chunk=await reader.read();if(chunk.done){controller.close();return}if(size+=chunk.value.byteLength,size>limit)controller.
-error(RangeError("Form too large"));else controller.enqueue(chunk.value)}catch(cause){failure={cause},controller.error(cause)}}},
-{highWaterMark:0}),form=await parseFormData(content_type,bounded);if(failure)throw failure.cause;if(size>limit)return json({kind:"\
-tooLarge",size});return json(form&&{kind:"parsed",form:formEntries(ctx,form)})}finally{reader.cancel().catch(()=>{return}),
-reader.releaseLock()}}function requestSignal(ctx){if(!ctx.request?.signal)throw new MissingBinding("Missing incoming req\
-uest signal");return ctx.request.signal}function fetchCancellation(ctx,args){let timeout=timeoutMs(args.timeout_ms,"fetc\
-h"),cancel=args.cancel_on_disconnect;if(cancel!==void 0&&typeof cancel!=="boolean")throw TypeError("Invalid disconnect o\
-ption");let client=cancel?requestSignal(ctx):void 0;client?.throwIfAborted();let signal=args.signal===void 0?void 0:abortSignal(ctx,
-args.signal),stops=[client,signal].filter((stop)=>stop!==void 0);return signal?.throwIfAborted(),{timeout,client:stops.length>
-1?AbortSignal.any(stops):stops[0]}}async function withFetchSignal({timeout,client},producer,send){if(!timeout&&!client)return send(producer);
-let controller=timeout?new AbortController:void 0,signals=[client,producer,controller?.signal].filter((s)=>s!==void 0),signal=signals.
-length===1?signals[0]:AbortSignal.any(signals);signal.throwIfAborted();let aborted=Promise.withResolvers(),stop=()=>aborted.
-reject(signal.reason);signal.addEventListener("abort",stop,{once:!0});let timer=controller?setTimeout(()=>controller.abort(new DOMException("\
-Fetch timed out","TimeoutError")),timeout):void 0;try{return await Promise.race([send(signal),aborted.promise])}finally{
-clearTimeout(timer),signal.removeEventListener("abort",stop)}}async function runHonoCall(op,args,body,ctx){let state=ctx.
-hono;if(!state)throw Error("Missing Hono context");let{context}=state;if(op==="hono.params")return json(context.req.param());
-if(op==="hono.next"){let{next}=state;if(!next||ctx.requestStream||ctx.upgrade||ctx.writer||ctx.responseBody)throw Error("\
-Invalid middleware delegation");if(state.next=void 0,await next(),!context.finalized)throw Error("Hono context not final\
-ized");return state.delegated=!0,encodeResponse(context.res,0)}let{name}=args;if(typeof name!=="string")throw TypeError("\
-Invalid Hono key");if(op==="hono.get")return encodePlainJson(context.get(name)??null);if(op==="hono.set")context.set(name,
-decodePlainJson(body));else if(op==="hono.header"){let{value,append}=args;if(value!==null&&typeof value!=="string"||typeof append!==
-"boolean")throw TypeError("Invalid Hono header");context.header(name,value??void 0,{append})}else throw Error("Invalid H\
-ono operation");return new Uint8Array}function requestMetadata(request){let cf=request&&"cf"in request?request.cf:void 0;
-if(cf===void 0||cf===null)return json(null);if(!isRecord(cf))throw TypeError("Invalid incoming properties");return json({colo:cf.
-colo,country:cf.country,is_eu_country:cf.isEUCountry==="1"?!0:cf.isEUCountry,continent:cf.continent,region:cf.region,region_code:cf.
-regionCode,city:cf.city,postal_code:cf.postalCode,metro_code:cf.metroCode,latitude:cf.latitude,longitude:cf.longitude,timezone:cf.
-timezone,asn:cf.asn,as_organization:cf.asOrganization,http_protocol:cf.httpProtocol,request_priority:cf.requestPriority,
-client_accept_encoding:cf.clientAcceptEncoding,client_tcp_rtt_ms:cf.clientTcpRtt,client_quic_rtt_ms:cf.clientQuicRtt,delivery_rate_bytes_per_sec:isRecord(cf.
-edgeL4)?cf.edgeL4.deliveryRate:void 0})}async function runFetchCall(op,args,body,ctx){switch(op){case"binding.secret":{let secret=binding(ctx.
-env,args.name);if(!hasMethod(secret,"get"))throw TypeError("Invalid Secrets Store binding");let value=await secret.get();
-if(typeof value!=="string"||!value.isWellFormed())throw TypeError("Invalid Secrets Store result");return encoder.encode(value)}case"\
-binding.limit":{let limiter=binding(ctx.env,args.binding),{key,delta}=args;if(!isRateLimiter(limiter))throw TypeError("I\
-nvalid rate limiter");if(typeof key!=="string"||typeof delta!=="number"||!Number.isInteger(delta)||delta<1||delta>4294967295)
-throw TypeError("Invalid rate limit arguments");let result=await limiter.limit({key,delta});if(!isRecord(result)||typeof result.
-success!=="boolean")throw TypeError("Invalid rate limit result");return json(result.success)}case"binding.dispatch":{let namespace=binding(ctx.
-env,args.binding);if(!hasMethod(namespace,"get"))throw TypeError("Invalid dispatch namespace");if(typeof args.script!=="\
-string")throw TypeError("Invalid script name");let target=namespace.get(args.script,{},dispatchOptions(args.options));if(!isFetcher(target))
-throw TypeError("Invalid dispatched Worker");return json(ctx.save(target))}case"binding.get":return json(ctx.save(binding(ctx.
-env,args.name)));case"binding.json":return encodePlainJson(binding(ctx.env,args.name));case"value.field":case"value.get":{
-let value=member(ctx.value(args.id),args.key);return op==="value.field"?encodePlainJson(value):json(ctx.save(value))}case"\
-value.json":return encodePlainJson(ctx.value(args.id));case"value.parse":return json(ctx.save(decodePlainJson(body)));case"\
-value.global":case"value.call":case"value.construct":case"value.bytes":case"value.stream":return runValueCall(op,args,body,
-ctx);case"request.metadata":return requestMetadata(ctx.request);case"request.cf":{let req=ctx.request;if(!req||!("cf"in req)||
-!req.cf)throw Error("Missing incoming properties");return json(req.cf)}case"request.formData":{let form=await parseFormData(args.
-content_type,bodyBytes(body));return json(form&&formEntries(ctx,form))}case"request.formStream":return readFormStream(ctx,
-args);case"request.aborted":return json(requestSignal(ctx).aborted);case"request.body":{if(ctx.hono?.delegated)throw Error("\
-Request already delegated");let stream=ctx.request?.body;if(!stream)return json(null);if(ctx.request?.bodyUsed||ctx.requestStream)
-throw Error("Body already consumed");return ctx.requestStream=ctx.streams.add(stream),json(ctx.requestStream)}case"fetch\
-.discard":return await(await globalThis.fetch(decodeRequest(body))).body?.cancel(),json(!0);case"fetch.send":case"fetch.\
-stream":{let target=fetchTarget(ctx,args.target),init=fetchRequestInit(args),encoding=args.encode_response_body;if(encoding!==
-void 0&&encoding!=="automatic"&&encoding!=="manual")throw TypeError("Invalid response body encoding");let cancellation=fetchCancellation(ctx,
+try{let{done,value}=await reader.read();if(done)controller.close();else if(size+=value.byteLength,size>limit)controller.
+error(RangeError("Form too large"));else controller.enqueue(value)}catch(cause){failure={cause},controller.error(cause)}}},
+{highWaterMark:0}),form=await parseFormData(ctx,content_type,bounded);if(failure)throw failure.cause;if(size>limit)return json({kind:"\
+tooLarge",size});return json(form&&{kind:"parsed",form})}finally{cancelFormReader(reader)}}function requestSignal(ctx){if(!ctx.
+request?.signal)throw new MissingBinding("Missing incoming request signal");return ctx.request.signal}function fetchCancellation(ctx,
+args){let timeout=timeoutMs(args.timeout_ms,"fetch"),cancel=args.cancel_on_disconnect;if(cancel!==void 0&&typeof cancel!==
+"boolean")throw TypeError("Invalid disconnect option");let client=cancel?requestSignal(ctx):void 0;client?.throwIfAborted();
+let signal=args.signal===void 0?void 0:abortSignal(ctx,args.signal),stops=[client,signal].filter((stop)=>stop!==void 0);
+return signal?.throwIfAborted(),{timeout,client:stops.length>1?AbortSignal.any(stops):stops[0]}}async function withFetchSignal({timeout,
+client},producer,send){if(!timeout&&!client)return send(producer);let controller=timeout?new AbortController:void 0,signals=[client,
+producer,controller?.signal].filter((s)=>s!==void 0),signal=signals.length===1?signals[0]:AbortSignal.any(signals);signal.
+throwIfAborted();let aborted=Promise.withResolvers(),stop=()=>aborted.reject(signal.reason);signal.addEventListener("abo\
+rt",stop,{once:!0});let timer=controller?setTimeout(()=>controller.abort(new DOMException("Fetch timed out","TimeoutErro\
+r")),timeout):void 0;try{return await Promise.race([send(signal),aborted.promise])}finally{clearTimeout(timer),signal.removeEventListener("\
+abort",stop)}}async function runHonoCall(op,args,body,ctx){let state=ctx.hono;if(!state)throw Error("Missing Hono contex\
+t");let{context}=state;if(op==="hono.params")return json(context.req.param());if(op==="hono.next"){let{next}=state;if(!next||
+ctx.requestStream||ctx.upgrade||ctx.writer||ctx.responseBody)throw Error("Invalid middleware delegation");if(state.next=
+void 0,await next(),!context.finalized)throw Error("Hono context not finalized");return state.delegated=!0,encodeResponse(context.
+res,0)}let{name}=args;if(typeof name!=="string")throw TypeError("Invalid Hono key");if(op==="hono.get")return encodePlainJson(context.
+get(name)??null);if(op==="hono.set")context.set(name,decodePlainJson(body));else if(op==="hono.header"){let{value,append}=args;
+if(value!==null&&typeof value!=="string"||typeof append!=="boolean")throw TypeError("Invalid Hono header");context.header(name,
+value??void 0,{append})}else throw Error("Invalid Hono operation");return new Uint8Array}function requestMetadata(request){
+let cf=request&&"cf"in request?request.cf:void 0;if(cf===void 0||cf===null)return json(null);if(!isRecord(cf))throw TypeError("\
+Invalid incoming properties");return json({colo:cf.colo,country:cf.country,is_eu_country:cf.isEUCountry==="1"?!0:cf.isEUCountry,
+continent:cf.continent,region:cf.region,region_code:cf.regionCode,city:cf.city,postal_code:cf.postalCode,metro_code:cf.metroCode,
+latitude:cf.latitude,longitude:cf.longitude,timezone:cf.timezone,asn:cf.asn,as_organization:cf.asOrganization,http_protocol:cf.
+httpProtocol,request_priority:cf.requestPriority,client_accept_encoding:cf.clientAcceptEncoding,client_tcp_rtt_ms:cf.clientTcpRtt,
+client_quic_rtt_ms:cf.clientQuicRtt,delivery_rate_bytes_per_sec:isRecord(cf.edgeL4)?cf.edgeL4.deliveryRate:void 0})}async function runFetchCall(op,
+args,body,ctx){switch(op){case"binding.secret":{let secret=binding(ctx.env,args.name);if(!hasMethod(secret,"get"))throw TypeError("\
+Invalid Secrets Store binding");let value=await secret.get();if(typeof value!=="string"||!value.isWellFormed())throw TypeError("\
+Invalid Secrets Store result");return encoder.encode(value)}case"binding.limit":{let limiter=binding(ctx.env,args.binding),
+{key,delta}=args;if(!isRateLimiter(limiter))throw TypeError("Invalid rate limiter");if(typeof key!=="string"||typeof delta!==
+"number"||!Number.isInteger(delta)||delta<1||delta>4294967295)throw TypeError("Invalid rate limit arguments");let result=await limiter.
+limit({key,delta});if(!isRecord(result)||typeof result.success!=="boolean")throw TypeError("Invalid rate limit result");
+return json(result.success)}case"binding.dispatch":{let namespace=binding(ctx.env,args.binding);if(!hasMethod(namespace,
+"get"))throw TypeError("Invalid dispatch namespace");if(typeof args.script!=="string")throw TypeError("Invalid script na\
+me");let target=namespace.get(args.script,{},dispatchOptions(args.options));if(!isFetcher(target))throw TypeError("Inval\
+id dispatched Worker");return json(ctx.save(target))}case"binding.get":return json(ctx.save(binding(ctx.env,args.name)));case"\
+binding.json":return encodePlainJson(binding(ctx.env,args.name));case"value.field":case"value.get":{let value=member(ctx.
+value(args.id),args.key);return op==="value.field"?encodePlainJson(value):json(ctx.save(value))}case"value.json":return encodePlainJson(ctx.
+value(args.id));case"value.parse":return json(ctx.save(decodePlainJson(body)));case"value.global":case"value.call":case"\
+value.construct":case"value.bytes":case"value.stream":return runValueCall(op,args,body,ctx);case"request.metadata":return requestMetadata(ctx.
+request);case"request.cf":{let req=ctx.request;if(!req||!("cf"in req)||!req.cf)throw Error("Missing incoming properties");
+return json(req.cf)}case"request.formData":return json(await parseFormData(ctx,args.content_type,bodyBytes(body)));case"\
+request.formStream":return readFormStream(ctx,args);case"request.aborted":return json(requestSignal(ctx).aborted);case"r\
+equest.body":{if(ctx.hono?.delegated)throw Error("Request already delegated");let stream=ctx.request?.body;if(!stream)return json(null);
+if(ctx.request?.bodyUsed||ctx.requestStream)throw Error("Body already consumed");return ctx.requestStream=ctx.streams.add(stream),
+json(ctx.requestStream)}case"fetch.discard":return await(await globalThis.fetch(decodeRequest(body))).body?.cancel(),json(!0);case"\
+fetch.send":case"fetch.stream":{let target=fetchTarget(ctx,args.target),init=fetchRequestInit(args),encoding=args.encode_response_body;
+if(encoding!==void 0&&encoding!=="automatic"&&encoding!=="manual")throw TypeError("Invalid response body encoding");let cancellation=fetchCancellation(ctx,
 args),req=decodeRequest(body,"strict"),input,producer,{stream,form}=args,hasStream=stream!==void 0&&stream!==0;if(hasStream||
 form!==void 0){if(req.method==="GET"||req.method==="HEAD")throw TypeError(`${req.method} cannot have a body`);if(req.body||
 hasStream&&form!==void 0)throw Error("Duplicate request body");if(form!==void 0){let encoded=encodeForm(ctx,form);input=

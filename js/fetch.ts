@@ -101,13 +101,11 @@ export function fetchTarget(ctx: Invocation, id: unknown) {
   return target
 }
 
-async function parseFormData(contentType: unknown, body: BodyInit) {
+async function parseFormData(ctx: Invocation, contentType: unknown, body: BodyInit) {
   if (typeof contentType !== 'string') throw new TypeError('Invalid form content type')
   const response = new Response(body, { headers: { 'Content-Type': contentType } })
-  return response.formData().catch(() => null)
-}
-
-function formEntries(ctx: Invocation, form: FormData) {
+  const form = await response.formData().catch(() => null)
+  if (!form) return null
   const entries = Array.from(form, ([name, value]) => ({
     name,
     value:
@@ -134,19 +132,21 @@ function formParameter(value: string) {
   return value.replaceAll('\r', '%0D').replaceAll('\n', '%0A').replaceAll('"', '%22')
 }
 
+function cancelFormReader(reader: ReadableStreamDefaultReader<Uint8Array>, reason?: unknown) {
+  const done = reader.cancel(reason).catch(() => undefined)
+  reader.releaseLock()
+  return done
+}
+
 function multipartBody(parts: FormPart[], files: Map<number, ReadableStream<Uint8Array>>) {
   let pos = 0
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
   let stopped = false
   async function stop(reason: unknown) {
     stopped = true
-    const current = reader
     const pending = Array.from(files.values(), cancelUnused)
     files.clear()
-    if (current) {
-      pending.push(current.cancel(reason).catch(() => undefined))
-      current.releaseLock()
-    }
+    if (reader) pending.push(cancelFormReader(reader, reason))
     await Promise.all(pending)
   }
   return new ReadableStream<Uint8Array>(
@@ -252,14 +252,13 @@ async function readFormStream(ctx: Invocation, args: Record<string, unknown>) {
       {
         async pull(controller) {
           try {
-            const chunk = await reader.read()
-            if (chunk.done) {
-              controller.close()
-              return
+            const { done, value } = await reader.read()
+            if (done) controller.close()
+            else {
+              size += value.byteLength
+              if (size > limit) controller.error(new RangeError('Form too large'))
+              else controller.enqueue(value)
             }
-            size += chunk.value.byteLength
-            if (size > limit) controller.error(new RangeError('Form too large'))
-            else controller.enqueue(chunk.value)
           } catch (cause) {
             failure = { cause }
             controller.error(cause)
@@ -268,13 +267,12 @@ async function readFormStream(ctx: Invocation, args: Record<string, unknown>) {
       },
       { highWaterMark: 0 },
     )
-    const form = await parseFormData(content_type, bounded)
+    const form = await parseFormData(ctx, content_type, bounded)
     if (failure) throw failure.cause
     if (size > limit) return json({ kind: 'tooLarge', size })
-    return json(form && { kind: 'parsed', form: formEntries(ctx, form) })
+    return json(form && { kind: 'parsed', form })
   } finally {
-    void reader.cancel().catch(() => undefined)
-    reader.releaseLock()
+    void cancelFormReader(reader)
   }
 }
 
@@ -450,10 +448,8 @@ export async function runFetchCall(
       if (!req || !('cf' in req) || !req.cf) throw new Error('Missing incoming properties')
       return json(req.cf)
     }
-    case 'request.formData': {
-      const form = await parseFormData(args.content_type, bodyBytes(body))
-      return json(form && formEntries(ctx, form))
-    }
+    case 'request.formData':
+      return json(await parseFormData(ctx, args.content_type, bodyBytes(body)))
     case 'request.formStream':
       return readFormStream(ctx, args)
     case 'request.aborted':

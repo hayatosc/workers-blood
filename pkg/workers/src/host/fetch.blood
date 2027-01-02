@@ -37,11 +37,6 @@ pub fn FormData.get_all(form: FormData, name: str) -> Vec<FormValue>
     values
 }
 
-@derive(std.Json)
-struct FormArgs {
-    content_type: str
-}
-
 fn checked_form(move form: FormData, limit: u64, source: u32 = 0u32) -> FormData fails { CallError } {
     let previous = source
     let remaining = limit
@@ -56,17 +51,22 @@ fn checked_form(move form: FormData, limit: u64, source: u32 = 0u32) -> FormData
 }
 
 pub fn form_data(req: workers.Request) -> FormData needs { Host } fails { CallError, InvalidFormData } {
-    let .Some(content_type) = req.header("content-type") else { fail InvalidFormData {} }
-    let args = std.json.encode(FormArgs { content_type })
+    let .Some(types) = req.headers.get_all_view("content-type") else { fail InvalidFormData {} }
+    if types.is_empty() { fail InvalidFormData {} }
+    let args = string_arg("content_type", types[0])
     let .Some(form) = call_json_bytes<Option<FormData>>("request.formData", args, req.body.view_of())? else { fail InvalidFormData {} }
     checked_form(move form, req.body.len())?
 }
 
-@derive(std.Json)
-struct FormStreamArgs {
-    id: u32
-    content_type: str
-    limit: u64
+@budget(max_heap_allocs: 1)
+fn form_stream_args(stream: BodyStream, content_type: str, limit: u64) -> str {
+    let writer = std.json.Writer.with_capacity(60u64 + std.json.str_encoded_len(content_type))
+    writer.begin_object()
+    writer.field("id", stream.id)
+    writer.field_str("content_type", content_type)
+    writer.field_u64("limit", std.num.min(limit, 9_007_199_254_740_991u64))
+    writer.end_object()
+    writer.finish()
 }
 
 @derive(std.Json)
@@ -88,8 +88,8 @@ fn streamed_form(move reply: Option<FormStreamReply>, stream: BodyStream, limit:
 }
 
 pub fn BodyStream.form_data(stream: BodyStream, content_type: str, limit: u64) -> FormData needs { Host } fails { CallError, BodyTooLarge, InvalidFormData } {
-    let args = FormStreamArgs { id: stream.id, content_type: content_type.clone(), limit: std.num.min(limit, 9007199254740991u64) }
-    let reply = call_json<Option<FormStreamReply>>("request.formStream", std.json.encode(args), [])?
+    let args = form_stream_args(stream, content_type, limit)
+    let reply = call_json<Option<FormStreamReply>>("request.formStream", args, [])?
     streamed_form(move reply, stream, limit)?
 }
 
