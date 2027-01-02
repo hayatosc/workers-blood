@@ -15,9 +15,7 @@ import {
 
 function searchInstance(ctx: Invocation, args: Record<string, unknown>) {
   const source = binding(ctx.env, args.binding)
-  if (args.instance === undefined) return source
-  if (typeof args.instance !== 'string') throw new TypeError('Invalid AI Search namespace')
-  return bindingMethod(source, 'get')(args.instance)
+  return args.instance === undefined ? source : searchById(source, args.instance)
 }
 
 function aiRecord(value: unknown) {
@@ -256,6 +254,8 @@ export async function runAiCall(
   body: Uint8Array,
   ctx: Invocation,
 ): Promise<Uint8Array> {
+  if (op === 'ai.info' || op === 'ai.stats')
+    return encodePlainJson(await bindingMethod(searchInstance(ctx, args), op.slice('ai.'.length))())
   if (op === 'ai.upload' || op === 'ai.uploadAndPoll') return uploadSearchItem(op, args, body, ctx)
   if (
     op === 'ai.jobs' ||
@@ -279,11 +279,11 @@ export async function runAiCall(
     return runSearch(op, args, body, ctx)
   if (op === 'ai.toMarkdown' || op === 'ai.toMarkdownBatch' || op === 'ai.markdownFormats')
     return convertDocument(op, args, body, ctx)
-  if (op === 'ai.models' || op === 'ai.websearch') {
+  if (op === 'ai.list' || op === 'ai.models' || op === 'ai.websearch') {
     const ai = binding(ctx.env, args.binding)
     const result = await bindingMethod(ai, op.slice('ai.'.length))(aiRecord(decodePlainJson(body)))
     if (op === 'ai.websearch') return aiResult(op, result, ctx)
-    if (!Array.isArray(result)) throw new TypeError('Invalid AI model list')
+    if (op === 'ai.models' && !Array.isArray(result)) throw new TypeError('Invalid AI model list')
     return encodePlainJson(result)
   }
   if (op !== 'ai.run' && op !== 'ai.stream' && op !== 'ai.binary' && op !== 'ai.raw') {

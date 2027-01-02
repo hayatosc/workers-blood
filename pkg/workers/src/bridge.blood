@@ -8,9 +8,9 @@ pub fn bridge_js() -> str {
     r#"const __wb = (module => {
 var{defineProperty:pt,getOwnPropertyNames:ri,getOwnPropertyDescriptor:oi}=Object,ii=Object.prototype.hasOwnProperty;function si(e){
 return this[e]}
-var ai=(e)=>{var t=(bn??=new WeakMap).get(e),n;if(t)return t;if(t=pt({},"__esModule",{value:!0}),e&&typeof e==="object"||
+var ai=(e)=>{var t=(gn??=new WeakMap).get(e),n;if(t)return t;if(t=pt({},"__esModule",{value:!0}),e&&typeof e==="object"||
 typeof e==="function"){for(var r of ri(e))if(!ii.call(t,r))pt(t,r,{get:si.bind(e,r),enumerable:!(n=oi(e,r))||n.enumerable})}
-return bn.set(e,t),t},bn;
+return gn.set(e,t),t},gn;
 var ui=(e,t)=>{for(var n in t)pt(e,n,{get:t[n],enumerable:!0,configurable:!0})};
 var Ea={};ui(Ea,{DurableObjectClass:()=>ga,WorkerEntrypointClass:()=>ka,WorkflowEntrypointClass:()=>va,createDurableObjectAlarm:()=>ba,
 createDurableObjectFetch:()=>Go,createDurableObjectWebSocket:()=>Qo,createHonoMiddleware:()=>ya,createPagesFunction:()=>wa,
@@ -47,28 +47,28 @@ catch(()=>{return});throw s}finally{t.removeEventListener("abort",o),r.releaseLo
 this.view.setUint32(n,i,!0)}writeHeaders(e){let t=this.pos;this.writeU32(0);let n=0;e.forEach((r,o)=>{this.writeStr(o),this.
 writeStr(r),n++}),this.view.setUint32(t,n,!0)}writeNamedHeaders(e,t){let n=this.pos;this.writeU32(0);let r=0;for(let o of new Set(t.
 map((i)=>i.toLowerCase()))){let i=e.get(o);if(i===null)continue;this.writeStr(o),this.writeStr(i),r++}this.view.setUint32(n,
-r,!0)}}function gn(e){let t=e.readU32(),n=new Headers;for(let r=0;r<t;r++){let o=e.readStr(),i=e.readStr();n.append(o,i)}
-return n}async function kn(e,t=!1,n){let r=new URL(e.url),o=new yt;if(o.writeU32(826428247),o.writeU8(1),o.writeStr(e.method.
+r,!0)}}function kn(e){let t=e.readU32(),n=new Headers;for(let r=0;r<t;r++){let o=e.readStr(),i=e.readStr();n.append(o,i)}
+return n}async function vn(e,t=!1,n){let r=new URL(e.url),o=new yt;if(o.writeU32(826428247),o.writeU8(1),o.writeStr(e.method.
 toUpperCase()),o.writeStr(e.url),o.writeStr(r.pathname),o.writeStr(r.search),n)o.writeNamedHeaders(e.headers,n);else o.writeHeaders(e.
-headers);if(!t&&e.body)return o.finishWithBytes(new Uint8Array(await e.arrayBuffer()));return o.writeU32(0),o.finish()}function vn(e){
+headers);if(!t&&e.body)return o.finishWithBytes(new Uint8Array(await e.arrayBuffer()));return o.writeU32(0),o.finish()}function En(e){
 let t=new ae(e),n=t.readU32();if(n!==826428247)throw Error(`ABI bad magic: 0x${n.toString(16)}`);let r=t.readU8();if(r!==
 2&&r!==3&&r!==4)throw Error(`ABI bad kind: ${r}`);let o=t.readU16();if(o<100||o>599)throw Error(`ABI invalid HTTP status\
-: ${o}`);let i=r===2?void 0:t.readStr(),s=gn(t),a=t.readView();if(t.pos!==e.byteLength)throw Error(`ABI trailing bytes: ${e.
+: ${o}`);let i=r===2?void 0:t.readStr(),s=kn(t),a=t.readView();if(t.pos!==e.byteLength)throw Error(`ABI trailing bytes: ${e.
 byteLength-t.pos}`);let u=o===204||o===205||o===304,c={status:o,statusText:i,headers:s,...r===4&&{encodeBody:"manual"}};
-return{body:u?null:a,init:c}}function _e(e,t,n=!1){let{body:r,init:o}=vn(e);if(n){if(t)t.cancel().catch(()=>{return});return new Response(null,
+return{body:u?null:a,init:c}}function _e(e,t,n=!1){let{body:r,init:o}=En(e);if(n){if(t)t.cancel().catch(()=>{return});return new Response(null,
 o)}if(t&&r?.length!==0)throw Error("Unexpected response stream");return new Response(t??(r&&ie(r)),o)}function ht(e){if(typeof e!==
 "number"||!Number.isSafeInteger(e)||e<0)throw TypeError("Invalid body length");let t=e,n={expectedLength:e,transform(r,o){
 if(r.byteLength>t)throw TypeError("Body exceeds declared length");t-=r.byteLength,o.enqueue(r)},flush(){if(t!==0)throw TypeError("\
 Body ended before declared length")}};return new TransformStream(n)}function mt(e){return e===void 0?new TransformStream:
-ht(e)}function Ge(e,t){let n,r=()=>{if(n||!e)return n;let s=e.getWriter();if(n=s,t)s.closed.catch(()=>{if(n===s)t()});return s},
+ht(e)}function Xe(e,t){let n,r=()=>{if(n||!e)return n;let s=e.getWriter();if(n=s,t)s.closed.catch(()=>{if(n===s)t()});return s},
 o=()=>{n?.releaseLock(),n=void 0},i;if(t)r();return{releaseLock:o,write(s){return r()?.write(s)},async writeStream(s){if(!e){
 s.cancel().catch(()=>{return});return}o();try{let a=new AbortController,{signal:u}=a,c=s.pipeTo(e,{preventClose:!0,preventAbort:!0,
 signal:u});i={stop:a,ended:c.catch(()=>{return})},await c}finally{if(i=void 0,t)r()}},close(){return r()?.close()},async abort(s){
-i?.stop.abort(s),await i?.ended,await r()?.abort(s)}}}function En(e,t=!1){let{body:n,init:r}=vn(e);if(t)return{response:new Response(null,
-r),writer:Ge()};if(n?.length!==0)throw Error("Unexpected response stream");let o=r.headers.get("content-length"),i=o&&/^\+?\d+$/u.
-test(o)?Number(o):void 0,s=mt(i);return{response:new Response(s.readable,r),writer:Ge(s.writable)}}function te(e,t="lega\
+i?.stop.abort(s),await i?.ended,await r()?.abort(s)}}}function In(e,t=!1){let{body:n,init:r}=En(e);if(t)return{response:new Response(null,
+r),writer:Xe()};if(n?.length!==0)throw Error("Unexpected response stream");let o=r.headers.get("content-length"),i=o&&/^\+?\d+$/u.
+test(o)?Number(o):void 0,s=mt(i);return{response:new Response(s.readable,r),writer:Xe(s.writable)}}function te(e,t="lega\
 cy"){let n=new ae(e),r=n.readU32();if(r!==826428247)throw Error(`ABI bad magic: 0x${r.toString(16)}`);let o=n.readU8();if(o!==
-1)throw Error(`ABI bad kind: ${o}`);let i=n.readStr(),s=n.readStr();n.readStr(),n.readStr();let a=gn(n),u=n.readView();if(n.
+1)throw Error(`ABI bad kind: ${o}`);let i=n.readStr(),s=n.readStr();n.readStr(),n.readStr();let a=kn(n),u=n.readView();if(n.
 pos!==e.byteLength)throw Error(`ABI trailing bytes: ${e.byteLength-n.pos}`);return new Request(s,{method:i,headers:a,body:!(t===
 "legacy"&&(i==="GET"||i==="HEAD"))&&u.byteLength?ie(u):void 0})}async function ue(e,t,n=e.statusText,r="automatic",o){let i=new yt;
 i.writeU32(826428247);let s=r==="manual";if(i.writeU8(s?4:n?3:2),i.writeU16(e.status),s||n)i.writeStr(n);if(i.writeHeaders(e.
@@ -100,12 +100,12 @@ apply(n,e,r)}class A extends Error{}function Ue(e,t){return typeof t==="string"&
 t){let n=Ue(e,t);if(n===void 0)throw new A("Binding not found");return n}function Ae(e,t){let n=Ue(e.env,t);if(n!==void 0)
 return n;if(typeof t==="string"&&e.exports&&!(t in Object.prototype)){let r=e.exports[t];if(r!==void 0)return r}throw new A("\
 Binding not found")}async function R(e){if(e&&!e.locked)await e.cancel().catch(()=>{return})}function ce(e,t){if(e===void 0)
-return;if(!T(e,2147483647))throw TypeError(`Invalid ${t} timeout`);return e}function In(e,t,n){return e.pending=t.byteLength>
-n?t.subarray(n):void 0,e.pending?t.subarray(0,n):t}function An(e,t,n){n??=new Uint8Array(new ArrayBuffer(0,{maxByteLength:t}));
+return;if(!T(e,2147483647))throw TypeError(`Invalid ${t} timeout`);return e}function An(e,t,n){return e.pending=t.byteLength>
+n?t.subarray(n):void 0,e.pending?t.subarray(0,n):t}function Tn(e,t,n){n??=new Uint8Array(new ArrayBuffer(0,{maxByteLength:t}));
 let r=n.byteLength;return n.buffer.resize(r+e.byteLength),n.set(e,r),n}function Ne(e,t=!1,n){let r=!1,o=n;return new ReadableStream({async pull(i){
 try{if(o){i.enqueue(o),o=void 0;return}let s=await e.read();if(r)return;if(s.done)e.releaseLock(),i.close();else i.enqueue(s.
 value)}catch(s){if(r)return;throw e.releaseLock(),s}},cancel(i){r=!0;try{let s=e.cancel(i);if(!t)return s;s.catch(()=>{return});
-return}finally{e.releaseLock()}}},{highWaterMark:0})}class Tn{sources=new Map;transferred;nextId=1;dispose(e,t){if(t&&this.
+return}finally{e.releaseLock()}}},{highWaterMark:0})}class Sn{sources=new Map;transferred;nextId=1;dispose(e,t){if(t&&this.
 transferred){for(let n of t)if(this.transferred.has(n))return}for(let n of this.sources.values()){if(n.ended)continue;if(n.
 reading&&n.reader&&n.stream!==e){n.reader.cancel().catch(()=>{return});continue}if(n.reader?.releaseLock(),n.stream!==e)
 R(n.stream)}this.sources.clear()}add(e,t){if(e.locked)throw TypeError("Stream already locked");let n=this.nextId++;return this.
@@ -118,9 +118,9 @@ signal)(this.transferred??=new WeakSet).add(t.signal);return n}takeForTransform(
 t){if(this.sources.delete(e),t.ended)return new ReadableStream({start:(n)=>n.close()});return t.reader?Ne(t.reader,!1,t.
 pending):t.stream}async read(e,t,n,r,o=!1){if(t.ended)return new Uint8Array;if(t.reading)throw Error("Stream read in pro\
 gress");let i=t.reader??=t.stream.getReader();t.reading=!0;let s,a;try{let u;if(t.pending){if(!o||t.pending.byteLength>=
-n)return In(t,t.pending,n);u=An(t.pending,n),t.pending=void 0}if(r)s=setTimeout(()=>{a=new DOMException("Stream read tim\
+n)return An(t,t.pending,n);u=Tn(t.pending,n),t.pending=void 0}if(r)s=setTimeout(()=>{a=new DOMException("Stream read tim\
 ed out","TimeoutError"),i.cancel(a).catch(()=>{return})},r);for await(let c of Ce(i)){if(a)throw a;if(!c.byteLength)continue;
-let d=In(t,c,n-(u?.byteLength??0));if(!o||d.byteLength===n)return d;if(u=An(d,n,u),u.byteLength===n)return u}if(a)throw a;
+let d=An(t,c,n-(u?.byteLength??0));if(!o||d.byteLength===n)return d;if(u=Tn(d,n,u),u.byteLength===n)return u}if(a)throw a;
 return i.releaseLock(),t.reader=void 0,t.ended=!0,u??new Uint8Array}catch(u){throw this.sources.delete(e),i.releaseLock(),
 a??u}finally{if(s!==void 0)clearTimeout(s);t.reading=!1}}async collect(e,t){if(typeof e!=="number")throw TypeError("Inva\
 lid stream id");let n=this.get(e),r=await this.read(e,n,t+1,void 0,!0);if(!this.sources.has(e))throw Error("Unknown stre\
@@ -136,30 +136,30 @@ reader||o.ended));case"stream.discard":case"stream.cancel":if(this.sources.delet
 "stream read"));case"stream.part":{if(!O(n))throw TypeError("Invalid part size");let i=await this.read(t,o,n,ce(r,"strea\
 m read"),!0);if(!this.sources.has(t))throw Error("Unknown stream");if(!i.byteLength)return l(null);let s=this.add(new Blob([ie(i)]).
 stream());return l({body:s,size:i.byteLength})}case"stream.readInto":if(!z(n))throw TypeError("Invalid read capacity");return this.
-read(t,o,n,ce(r,"stream read"));default:throw Error("Unknown stream operation")}}}function Xe(e){return f(e)&&typeof e.traceId===
+read(t,o,n,ce(r,"stream read"));default:throw Error("Unknown stream operation")}}}function Ye(e){return f(e)&&typeof e.traceId===
 "string"&&/^(?!0{32})[0-9a-f]{32}$/u.test(e.traceId)&&typeof e.spanId==="string"&&/^(?!0{16})[0-9a-f]{16}$/u.test(e.spanId)&&
-typeof e.traceFlags==="number"&&Number.isInteger(e.traceFlags)&&e.traceFlags>=0&&e.traceFlags<=255}function Sn(e){let t=e?.
-getActiveSpan()?.spanContext();if(!Xe(t))return;let{traceId:n,spanId:r,traceFlags:o}=t;return l({traceId:n,spanId:r,traceFlags:o})}
-function Ye(e,t){if(!f(t))return;for(let[n,r]of Object.entries(t))if(typeof r==="boolean"||typeof r==="string"||typeof r===
+typeof e.traceFlags==="number"&&Number.isInteger(e.traceFlags)&&e.traceFlags>=0&&e.traceFlags<=255}function Rn(e){let t=e?.
+getActiveSpan()?.spanContext();if(!Ye(t))return;let{traceId:n,spanId:r,traceFlags:o}=t;return l({traceId:n,spanId:r,traceFlags:o})}
+function Ze(e,t){if(!f(t))return;for(let[n,r]of Object.entries(t))if(typeof r==="boolean"||typeof r==="string"||typeof r===
 "number"&&Number.isFinite(r))e.setAttribute(n,r)}class gt{open=new Map;tracing;constructor(e){this.tracing=e}lookup(e,t){
 let n=this.open.get(t);return n?.spanContext().traceId===e?n:void 0}emit(e,t,n){let r=!1;try{let o=this.lookup(e,t);if(o&&
 this.tracing.withActiveSpan){this.tracing.withActiveSpan(o,()=>{r=!0,n()});return}}catch{if(r)return}n()}begin(e,t){if(!f(e)||
-typeof e.name!=="string")return-1;let{name:n,target:r,parent:o,fields:i}=e;if(o!==null&&!Xe(o))return-1;let{tracing:s}=this,
+typeof e.name!=="string")return-1;let{name:n,target:r,parent:o,fields:i}=e;if(o!==null&&!Ye(o))return-1;let{tracing:s}=this,
 a=o&&s.withActiveSpan?this.lookup(o.traceId,o.spanId):void 0,c=(a??s.getActiveSpan())?.spanContext(),d=a&&s.withActiveSpan?
-s.withActiveSpan(a,()=>s.startSpan(n)):s.startSpan(n),y=!1;try{if(!d.isTraced)return 0;let m=d.spanContext();if(!Xe(m)||
+s.withActiveSpan(a,()=>s.startSpan(n)):s.startSpan(n),y=!1;try{if(!d.isTraced)return 0;let m=d.spanContext();if(!Ye(m)||
 this.open.has(m.spanId))return-1;if(o&&(o.spanId!==c?.spanId||o.traceId!==c.traceId))d.addLink?.({context:o});if(typeof r===
-"string"&&r)d.setAttribute("blood.target",r);Ye(d,i);let b=t(l({context:m,parent_id:Xe(c)?c.spanId:null,started_ms:Math.
+"string"&&r)d.setAttribute("blood.target",r);Ze(d,i);let b=t(l({context:m,parent_id:Ye(c)?c.spanId:null,started_ms:Math.
 floor(performance.now())}));if(b>0)this.open.set(m.spanId,d),y=!0;return b}finally{if(!y)d.end()}}end(e){if(!f(e)||typeof e.
-span_id!=="string")return;let t=this.open.get(e.span_id);if(!t)return;this.open.delete(e.span_id);try{Ye(t,e.fields);let n=e.
+span_id!=="string")return;let t=this.open.get(e.span_id);if(!t)return;this.open.delete(e.span_id);try{Ze(t,e.fields);let n=e.
 status;if(n==="ok"||n==="error")t.setStatus({code:n})}finally{t.end()}}dispose(){if(this.open.size===0)return;for(let e of[...this.
 open.values()].toReversed())try{e.end()}catch{continue}this.open.clear()}}class q{env;streamHandles;values;className;exports;noRetry;sockets;websocket;upgrade;queue;email;durable;workflow;transactions;cursors;analyticsWrites=0;request;hono;requestStream;rpcInput;responseBody;publish;writer;passThrough=!1;activeConsumers=0;producers;constructor(e,
-t){this.env=e,this.className=t}get streams(){return this.streamHandles??=new Tn}async runEntry(e,t){if(t)(this.producers??=
+t){this.env=e,this.className=t}get streams(){return this.streamHandles??=new Sn}async runEntry(e,t){if(t)(this.producers??=
 new Set).add(t);else this.activeConsumers++;try{return await e()}finally{if(t)this.releaseProducer(t);else this.activeConsumers--,
 this.disposeIfIdle()}}releaseProducer(e){this.producers?.delete(e),this.disposeIfIdle()}disposeIfIdle(){if(this.activeConsumers!==
 0)return;if(!this.producers?.size){for(let e of this.cursors??[])e.close();this.cursors=void 0,this.transactions?.dispose()}
 this.streamHandles?.dispose(this.passThrough?this.request?.body:void 0,this.producers)}save(e){return{id:(this.values??=
 []).push(e)}}value(e){if(!O(e)||!this.values||e>this.values.length)throw Error("Unknown value");return this.values[e-1]}}
-function re(e){return N(e,"RPC")}function G(e){return P(e,"RPC")}function Rn({id:e,head:t},n){if(!t)return n.take(e);let r=e?
+function re(e){return N(e,"RPC")}function G(e){return P(e,"RPC")}function _n({id:e,head:t},n){if(!t)return n.take(e);let r=e?
 n.take(e):void 0;try{return _e(t,r)}catch(o){throw R(r),o}}var di=new Set(["prototype","then","dup","id","name","fetch",
 "connect","alarm","webSocketMessage","webSocketClose","webSocketError"]);function li(e,t){if(e==="service.rpcStream"||e===
 "durable.rpcStream")return{kind:"stream",streams:t};if(e==="service.rpcResponse"||e==="durable.rpcResponse")return{kind:"\
@@ -177,28 +177,28 @@ Response){if(n?.kind==="response")return await n.streams.encodeResponse(i);throw
 ponse")}if(B(i)){if(n?.kind==="stream")return l(n.streams.add(i));throw R(i),TypeError("Unexpected RPC stream")}if(n)throw TypeError(`\
 Expected RPC ${n.kind}`);return G(i??null)}finally{if(ne(i))i[Symbol.dispose]()}}}function kt(e,t,n){let r=n?n.exports:e.
 env;if(!f(r))throw TypeError("Missing service exports");let o=x(r,t);if(n&&n.props.length){if(typeof o!=="function")throw TypeError("\
-Invalid service factory");let i=re(n.props);o=Reflect.apply(o,r,[{props:i}])}return l(e.save(new oe(o,"Service")))}function _n(e,
+Invalid service factory");let i=re(n.props);o=Reflect.apply(o,r,[{props:i}])}return l(e.save(new oe(o,"Service")))}function Un(e,
 t,n){return new oe(Ae(e,t.binding),"Service").rpc(t.method,n)}
-var Un=Error("rolled back");class Et{open=[];last=0;storage;constructor(e){this.storage=e}async begin(e){let{storage:t}=this;
+var xn=Error("rolled back");class Et{open=[];last=0;storage;constructor(e){this.storage=e}async begin(e){let{storage:t}=this;
 if(!t.transaction)throw TypeError("No Durable Object transaction API");let n=Promise.withResolvers(),r=Promise.withResolvers(),
 o=t.transaction(()=>(n.resolve(),r.promise));o.catch(()=>{return});let i={id:++this.last,savepoint:e,end:r,done:o};this.
 open.push(i);try{await Promise.race([n.promise,o])}catch(s){let a=this.open.indexOf(i);if(a>=0)this.open.splice(a,1);throw s}
-return i.id}commit(e){return xn(this.close(e),({end:t,done:n})=>(t.resolve(),n))}rollback(e){return xn(this.close(e),vt)}dispose(){
+return i.id}commit(e){return Dn(this.close(e),({end:t,done:n})=>(t.resolve(),n))}rollback(e){return Dn(this.close(e),vt)}dispose(){
 for(let e of this.open.splice(0).toReversed())vt(e).catch(()=>{return})}close({id:e,savepoint:t}){let n=this.open.findLastIndex((r)=>t===
 void 0?r.id===e:r.savepoint===t);if(n<0)throw TypeError("No such open transaction");return this.open.splice(n).toReversed()}}
-function xn(e,t){let n=async(r,o)=>{throw await vt(r).catch(()=>{return}),o};return e.reduce((r,o)=>r.then(()=>t(o),(i)=>n(o,
-i)),Promise.resolve())}async function vt({end:e,done:t}){e.reject(Un);try{await t}catch(n){if(n!==Un)throw n}}
-function Dn(e){return Z(e)&&"idFromName"in e&&typeof e.idFromName==="function"&&"get"in e&&typeof e.get==="function"}function fi(e,
-t){let n=Ae(e,t.binding);if(!Dn(n))throw TypeError("Invalid Durable Object namespace");let r=t.jurisdiction;if(r===void 0||
+function Dn(e,t){let n=async(r,o)=>{throw await vt(r).catch(()=>{return}),o};return e.reduce((r,o)=>r.then(()=>t(o),(i)=>n(o,
+i)),Promise.resolve())}async function vt({end:e,done:t}){e.reject(xn);try{await t}catch(n){if(n!==xn)throw n}}
+function Wn(e){return Z(e)&&"idFromName"in e&&typeof e.idFromName==="function"&&"get"in e&&typeof e.get==="function"}function fi(e,
+t){let n=Ae(e,t.binding);if(!Wn(n))throw TypeError("Invalid Durable Object namespace");let r=t.jurisdiction;if(r===void 0||
 r===null)return n;if(r!=="eu"&&r!=="us"&&r!=="fedramp")throw TypeError("Invalid Durable Object jurisdiction");let o=n.jurisdiction(r);
-if(!Dn(o))throw TypeError("Invalid Durable Object namespace");return o}function wi(e){if(e===void 0)return;if(!f(e))throw TypeError("\
+if(!Wn(o))throw TypeError("Invalid Durable Object namespace");return o}function wi(e){if(e===void 0)return;if(!f(e))throw TypeError("\
 Invalid Durable Object options");let{locationHint:t,retry:n}=e;if(t!==void 0&&typeof t!=="string")throw TypeError("Inval\
 id location hint");if(n===void 0)return;if(!f(n)||!se(n.maxRetries)||!se(n.timeoutMs))throw TypeError("Invalid Durable O\
 bject retry")}class qe{#e;#t;constructor(e,t){this.#e=e,this.#t=t}get(e){return wi(e),new Tt(e?this.#e.get(this.#t,e):this.#e.
 get(this.#t))}}class Tt extends oe{constructor(e){super(e,"Durable Object")}}function pi(e){return f(e)&&typeof e.toString===
-"function"}function Ln(e){return typeof e==="string"&&/^[0-9a-fA-F]{64}$/.test(e)}function Wn(e){if(!pi(e))throw TypeError("\
-Invalid Durable Object ID");let t=e.toString();if(!Ln(t))throw TypeError("Invalid Durable Object ID");return t}var yi=2147483647;
-function On(e){if(e===void 0)return l(null);if(typeof e.isRetry!=="boolean"||!ye(e.retryCount))throw TypeError("Invalid \
+"function"}function On(e){return typeof e==="string"&&/^[0-9a-fA-F]{64}$/.test(e)}function Pn(e){if(!pi(e))throw TypeError("\
+Invalid Durable Object ID");let t=e.toString();if(!On(t))throw TypeError("Invalid Durable Object ID");return t}var yi=2147483647;
+function Cn(e){if(e===void 0)return l(null);if(typeof e.isRetry!=="boolean"||!ye(e.retryCount))throw TypeError("Invalid \
 Durable Object alarm metadata");return l({retry_count:e.retryCount,is_retry:e.isRetry,scheduled_time_ms:e.scheduledTime===
 void 0?null:At(e.scheduledTime)})}var hi=Number(0x7fffffffffffffffn/1000000n);function At(e){if(typeof e!=="number"||!Number.
 isInteger(e)||e<1||e>hi)throw TypeError("Invalid Durable Object alarm time");return e}async function mi(e,t,n,r){if(n.length)
@@ -206,7 +206,7 @@ throw TypeError("Unexpected Durable Object alarm payload");switch(e){case"durabl
 No Durable Object alarm storage");let o=await r.getAlarm();return l(o===null?null:At(o))}case"durable.alarm.set":if(!r?.
 setAlarm)throw new A("No Durable Object alarm storage");return await r.setAlarm(At(t.time_ms)),l(!0);case"durable.alarm.\
 delete":if(!r?.deleteAlarm)throw new A("No Durable Object alarm storage");return await r.deleteAlarm(),l(!0);default:throw Error("\
-Unknown Durable Object alarm operation")}}function Ze(e){if(e===void 0||e instanceof Uint8Array)return e;if(e instanceof
+Unknown Durable Object alarm operation")}}function et(e){if(e===void 0||e instanceof Uint8Array)return e;if(e instanceof
 ArrayBuffer)return new Uint8Array(e);throw TypeError("Expected a binary Durable Object value")}function bi(e){if(typeof e!==
 "number"||!Number.isSafeInteger(e)||e<0)throw TypeError("Invalid Durable Object value length");return e}function gi(e,t,
 n,r){if(!e.list)throw new A("No Durable Object key listing");let{prefix:o,start:i,startAfter:s,end:a,reverse:u,limit:c}=t;
@@ -214,10 +214,10 @@ if(n.length||typeof o!=="string"||typeof u!=="boolean"||typeof c!=="number"||!Nu
 typeof i!=="string"||s!==void 0&&typeof s!=="string"||a!==void 0&&typeof a!=="string"||i!==void 0&&s!==void 0)throw TypeError("\
 Invalid Durable Object key range");let d=[],y=r?new H:void 0,m=0,b=e.list({prefix:o,reverse:u,limit:c,...i!==void 0&&{start:i},
 ...s!==void 0&&{startAfter:s},...a!==void 0&&{end:a}});for(let k of b){if(!Array.isArray(k)||k.length!==2||typeof k[0]!==
-"string"||m>=c)throw TypeError("Invalid Durable Object key page");if(y){let E=Ze(k[1]);if(E===void 0)throw TypeError("Mi\
+"string"||m>=c)throw TypeError("Invalid Durable Object key page");if(y){let E=et(k[1]);if(E===void 0)throw TypeError("Mi\
 ssing Durable Object entry value");y.writeStr(k[0]),y.writeBytes(E)}else d.push(k[0]);m++}if(!y)return l(d);return y.writeU32(m),
 y.finish()}function ki(e,t,n){if(n.length||!j(t))throw TypeError("Invalid Durable Object read batch");let r=new Map,o=new H;
-for(let i of t){if(!r.has(i))r.set(i,Ze(e.get(i)));let s=r.get(i);if(o.writeU8(s===void 0?0:1),s!==void 0)o.writeBytes(s)}
+for(let i of t){if(!r.has(i))r.set(i,et(e.get(i)));let s=r.get(i);if(o.writeU8(s===void 0?0:1),s!==void 0)o.writeBytes(s)}
 return o.finish()}function vi(e,t){if(e===void 0||t===void 0)return e===t;if(e.length!==t.length)return!1;for(let n=0;n<
 e.length;n++)if(e[n]!==t[n])return!1;return!0}function It(e,t,n,r){if(!Array.isArray(t))throw TypeError("Invalid Durable\
  Object batch");let o=r==="exchange"?new Map:void 0,i=[],s=0;function a(c){if(c===null)return;let d=s;if(s+=bi(c),s>n.length)
@@ -225,7 +225,7 @@ throw TypeError("Truncated Durable Object storage payload");return n.subarray(d,
 "string"||o?.has(c.key))throw TypeError("Invalid or duplicate Durable Object key");let{key:d}=c,y=o&&a(c.expected_len);o?.
 set(d,y);let m=a(o?c.replacement_len:c.value_len);if(!o||y!==void 0||m!==void 0)i.push({key:d,value:m})}if(s!==n.length)
 throw TypeError("Unexpected Durable Object storage payload");let{kv:u}=e;if(!u||!e.transactionSync)throw new A("No Durab\
-le Object transaction support");return l(e.transactionSync(()=>{if(o){for(let[d,y]of o)if(!vi(Ze(u.get(d)),y))return!1}let c=0;
+le Object transaction support");return l(e.transactionSync(()=>{if(o){for(let[d,y]of o)if(!vi(et(u.get(d)),y))return!1}let c=0;
 for(let{key:d,value:y}of i)if(y!==void 0)u.put(d,new Uint8Array(y));else if(u.delete(d))c++;return o?!0:c}))}function Ei(e,
 t,n,r){if(e==="durable.storage.databaseSize"){if(n.length)throw TypeError("Unexpected database size payload");let s=r?.sql?.
 databaseSize;if(s===void 0)throw new A("No SQLite database size API");if(!Number.isSafeInteger(s)||s<0)throw TypeError("\
@@ -234,16 +234,16 @@ le.storage.listKeys"||e==="durable.storage.listEntries")return gi(r.kv,t,n,e==="
 rable.storage.writeMany")return It(r,t.writes,n,"write");if(e==="durable.storage.exchangeMany")return It(r,t.changes,n,"\
 exchange");if(e==="durable.storage.getMany")return ki(r.kv,t.keys,n);let{key:o}=t;if(typeof o!=="string")throw TypeError("\
 Invalid Durable Object storage key");let{kv:i}=r;switch(e){case"durable.storage.get":{if(n.length)throw TypeError("Unexp\
-ected Durable Object read payload");let s=Ze(i.get(o));if(s===void 0)return Uint8Array.of(0);let a=new Uint8Array(s.length+
+ected Durable Object read payload");let s=et(i.get(o));if(s===void 0)return Uint8Array.of(0);let a=new Uint8Array(s.length+
 1);return a.set(s),a[s.length]=1,a}case"durable.storage.put":return i.put(o,new Uint8Array(n)),l(!0);case"durable.storag\
 e.delete":if(n.length)throw TypeError("Unexpected Durable Object delete payload");return l(i.delete(o));case"durable.sto\
 rage.exchange":return It(r,[t],n,"exchange");default:throw Error("Unknown Durable Object storage operation")}}var Ii=6048e5;
-function Pn(e){if(typeof e!=="number"||!Number.isInteger(e)||e<0||e>Ii)throw TypeError("Invalid WebSocket event timeout");
+function Ln(e){if(typeof e!=="number"||!Number.isInteger(e)||e<0||e>Ii)throw TypeError("Invalid WebSocket event timeout");
 return e}async function Ai(e,t,n){let r=n.durable?.storage;if(!r)throw new A("No active Durable Object");let{id:o,savepoint:i}=t;
 if(o!==void 0&&!O(o)||i!==void 0&&!O(i))throw TypeError("Invalid Durable Object transaction");let s=n.transactions??=new Et(r);
 switch(e){case"durable.transaction.begin":return l(await s.begin(i));case"durable.transaction.commit":return await s.commit({id:o,
 savepoint:i}),new Uint8Array;case"durable.transaction.rollback":return await s.rollback({id:o,savepoint:i}),new Uint8Array;default:
-throw Error("Unknown Durable Object transaction operation")}}async function Cn(e,t,n,r){if(e.startsWith("durable.alarm."))
+throw Error("Unknown Durable Object transaction operation")}}async function Mn(e,t,n,r){if(e.startsWith("durable.alarm."))
 return mi(e,t,n,r.durable?.storage);if(e==="durable.storage.sync"){if(n.length)throw TypeError("Unexpected storage sync \
 payload");let a=r.durable?.storage;if(!a?.sync)throw new A("No Durable Object storage sync API");return await a.sync(),new Uint8Array}
 if(e==="durable.storage.deleteAll"){if(n.length)throw TypeError("Unexpected Durable Object deleteAll payload");let a=r.durable?.
@@ -257,38 +257,38 @@ getBookmarkForTime(c)}if(typeof u!=="string"||!u.trim()||!u.isWellFormed())throw
 ark");return l(u)}if(e==="durable.websocketTimeout.get"||e==="durable.websocketTimeout.set"){let a=r.durable;if(n.length)
 throw TypeError("Unexpected WebSocket timeout payload");if(e==="durable.websocketTimeout.get"){if(!a?.getHibernatableWebSocketEventTimeout)
 throw new A("No WebSocket event timeout API");let c=a.getHibernatableWebSocketEventTimeout();if(c===0)throw TypeError("I\
-nvalid WebSocket event timeout");return l(c===null?null:Pn(c))}if(!a?.setHibernatableWebSocketEventTimeout)throw new A("\
-No WebSocket event timeout API");let u=Pn(t.timeout_ms);if(u===0)a.setHibernatableWebSocketEventTimeout();else a.setHibernatableWebSocketEventTimeout(u);
+nvalid WebSocket event timeout");return l(c===null?null:Ln(c))}if(!a?.setHibernatableWebSocketEventTimeout)throw new A("\
+No WebSocket event timeout API");let u=Ln(t.timeout_ms);if(u===0)a.setHibernatableWebSocketEventTimeout();else a.setHibernatableWebSocketEventTimeout(u);
 return new Uint8Array}if(e.startsWith("durable.autoResponse.")){let a=r.durable;if(n.length)throw TypeError("Unexpected \
 WebSocket auto-response payload");if(e==="durable.autoResponse.get"){if(!a?.getWebSocketAutoResponse)throw new A("No Web\
 Socket auto-response API");let u=a.getWebSocketAutoResponse();return l(u===null?null:{request:u.request,response:u.response})}
 if(!a?.setWebSocketAutoResponse)throw new A("No WebSocket auto-response API");if(e==="durable.autoResponse.clear")a.setWebSocketAutoResponse();else if(e===
 "durable.autoResponse.set"&&typeof t.request==="string"&&typeof t.response==="string")a.setWebSocketAutoResponse(new WebSocketRequestResponsePair(t.
 request,t.response));else throw TypeError("Invalid WebSocket auto-response");return new Uint8Array}if(e==="durable.id"){
-if(!r.durable)throw Error("No active Durable Object");return l(Wn(r.durable.id))}if(e==="durable.rpc"||e==="durable.rpcS\
+if(!r.durable)throw Error("No active Durable Object");return l(Pn(r.durable.id))}if(e==="durable.rpc"||e==="durable.rpcS\
 tream"||e==="durable.rpcResponse"){let a=r.value(t.id);if(!(a instanceof Tt))throw TypeError("Invalid Durable Object stu\
 b");return a.call(t,n,r.streams,e)}if(e==="durable.stub"){let a=r.value(t.id);if(!(a instanceof qe))throw TypeError("Inv\
 alid Durable Object ID handle");return l(r.save(a.get(t.options)))}let o=fi(r,t),i;switch(e){case"durable.get":if(typeof t.
 name!=="string")throw TypeError("Invalid Durable Object name");return l(r.save(new qe(o,o.idFromName(t.name)).get(t.options)));case"\
 durable.call":{if(typeof t.object!=="string")throw TypeError("Invalid Durable Object name");return new qe(o,o.idFromName(t.
 object)).get(void 0).rpc(t.method,n)}case"durable.idFromName":if(typeof t.value!=="string")throw TypeError("Invalid Dura\
-ble Object name");i=o.idFromName(t.value);break;case"durable.idFromString":if(!Ln(t.value))throw TypeError("Invalid Dura\
+ble Object name");i=o.idFromName(t.value);break;case"durable.idFromString":if(!On(t.value))throw TypeError("Invalid Dura\
 ble Object ID");i=o.idFromString(t.value);break;case"durable.newUniqueId":i=o.newUniqueId();break;default:throw Error("U\
-nknown Durable Object operation")}let s=Wn(i);return l({...r.save(new qe(o,i)),text:s})}
+nknown Durable Object operation")}let s=Pn(i);return l({...r.save(new qe(o,i)),text:s})}
 var Ti=2e3;function je(e,t){try{return t in e?Reflect.get(e,t):void 0}catch{return}}function St(e){if(typeof e!=="object"||
 e===null)return St(Error(String(e)));let t=je(e,"name"),n=je(e,"message"),r=je(e,"status");return l({name:typeof t==="st\
 ring"&&t?t.slice(0,100).toWellFormed():"Error",message:typeof n==="string"?n.slice(0,Ti).toWellFormed():"",status:typeof r===
 "number"&&Number.isInteger(r)&&r>=100&&r<=599?r:null,retryable:je(e,"retryable")===!0&&je(e,"overloaded")!==!0})}function Rt(e){
 let t=JSON.parse(W(e));if(!f(t)||typeof t.message!=="string")throw TypeError("Invalid failure");let n=Error(t.message);if(typeof t.
 name==="string")n.name=t.name;return Object.assign(n,{...typeof t.status==="number"&&{status:t.status},...t.retryable===
-!0&&{retryable:!0}})}function Mn(e,t){let n=e.headers.get("cf-ray")??crypto.randomUUID();return console.error(`ray: ${n}`,
+!0&&{retryable:!0}})}function Nn(e,t){let n=e.headers.get("cf-ray")??crypto.randomUUID();return console.error(`ray: ${n}`,
 t),new Response(e.method==="HEAD"?null:`Internal Server Error
 ray: ${n}
 `,{status:500,headers:{"content-type":"text/plain; charset=utf-8"}})}
 function He(e){return typeof e==="string"&&!e.includes("\r")&&!e.includes(`
-`)&&!e.includes("\x00")}function Te(e){return He(e)&&e.trim().length>0}function Nn(e){if(typeof e!=="string")return!1;let t=e.
+`)&&!e.includes("\x00")}function Te(e){return He(e)&&e.trim().length>0}function Bn(e){if(typeof e!=="string")return!1;let t=e.
 indexOf("@");if(t<1||t===e.length-1||t!==e.lastIndexOf("@")||/[,;<>]/u.test(e))return!1;for(let n=0;n<e.length;n++){let r=e.
-charCodeAt(n);if(r<=32||r===127)return!1}return!0}function Fe(e){if(!f(e)||!Nn(e.email))throw TypeError("Invalid email a\
+charCodeAt(n);if(r<=32||r===127)return!1}return!0}function Fe(e){if(!f(e)||!Bn(e.email))throw TypeError("Invalid email a\
 ddress");let{email:t,name:n}=e;if(n===void 0)return t;if(!Te(n))throw TypeError("Invalid email display name");return{email:t,
 name:n}}function Si(e){if(!f(e))throw TypeError("Invalid email body");let{format:t,text:n,html:r}=e;switch(t){case"text":
 if(typeof n==="string"&&n&&r===void 0)return{text:n};break;case"html":if(typeof r==="string"&&r&&n===void 0)return{html:r};
@@ -301,19 +301,19 @@ strict"})}catch{throw TypeError("Invalid email attachment data")}}function Ui(e)
  attachment");let{filename:t,mime_type:n,base64:r,content_id:o}=e;if(!Te(t)||!Te(n)||typeof r!=="string")throw TypeError("\
 Invalid email attachment");if(o!==void 0&&!Te(o))throw TypeError("Invalid attachment content ID");let i=_i(r);if(o===void 0)
 return{filename:t,type:n,content:i,disposition:"attachment"};return{filename:t,type:n,content:i,disposition:"inline",contentId:o}}
-function Bn(e){if(!f(e))throw TypeError("Invalid email content");let{subject:t,sender:n,reply_to:r,attachments:o=[]}=e;if(!Te(t))
+function qn(e){if(!f(e))throw TypeError("Invalid email content");let{subject:t,sender:n,reply_to:r,attachments:o=[]}=e;if(!Te(t))
 throw TypeError("Invalid email subject");if(!Array.isArray(o))throw TypeError("Invalid email attachments");let i=Ri(e.headers);
 return{from:Fe(n),subject:t,...Si(e.body),...i&&{headers:i},...o.length&&{attachments:o.map(Ui)},...r!==void 0&&{replyTo:Fe(r)}}}
 function xi(e){let t=N(e);if(!f(t))throw TypeError("Invalid outgoing email");let{to:n,cc:r,bcc:o}=t;if(!Array.isArray(n)||
 !Array.isArray(r)||!Array.isArray(o))throw TypeError("Invalid email recipients");if(!n.length&&!r.length&&!o.length)throw TypeError("\
-Invalid email recipient count");return{...Bn(t.content),...n.length&&{to:n.map(Fe)},...r.length&&{cc:r.map(Fe)},...o.length&&
-{bcc:o.map(Fe)}}}async function qn(e,t,n){let r=xi(n),o=I(x(e.env,t),"send"),i;try{i=await o(r)}catch(s){if(f(s)&&typeof s.
+Invalid email recipient count");return{...qn(t.content),...n.length&&{to:n.map(Fe)},...r.length&&{cc:r.map(Fe)},...o.length&&
+{bcc:o.map(Fe)}}}async function jn(e,t,n){let r=xi(n),o=I(x(e.env,t),"send"),i;try{i=await o(r)}catch(s){if(f(s)&&typeof s.
 code==="string"&&/^E_[A-Z0-9_]+$/u.test(s.code))return l({code:s.code});throw s}if(!f(i)||!Te(i.messageId))throw TypeError("\
 Invalid email receipt");return l({message_id:i.messageId})}function Di(e){if(e===void 0)return;if(!f(e))throw TypeError("\
 Invalid forwarding headers");let t=new Headers;for(let[n,r]of Object.entries(e)){if(!/^[Xx]-.+/u.test(n)||!He(r)||t.has(n))
 throw TypeError("Invalid forwarding header");t.set(n,r)}return t}function Wi(e,t){if("destination"in t&&"destinations"in
 t)throw TypeError("Ambiguous email destinations");let n="destinations"in t?t.destinations:[t.destination];if(!Array.isArray(n)||
-!n.length)throw TypeError("Missing email destinations");let r=new Set;for(let i of n){if(!Nn(i)||r.has(i))throw TypeError("\
+!n.length)throw TypeError("Missing email destinations");let r=new Set;for(let i of n){if(!Bn(i)||r.has(i))throw TypeError("\
 Invalid email destination");r.add(i)}let o=Di(t.headers);return async()=>{let i=Array.from(r,async(u)=>o?e.forward(u,new Headers(o)):
 e.forward(u)),a=(await Promise.allSettled(i)).find((u)=>u.status==="rejected");if(a)throw a.reason}}class _t{envelope;message;canForward;opened=!1;action;constructor(e){
 let{from:t,to:n,rawSize:r,canBeForwarded:o}=e;if(!He(t)||!He(n)||!n.trim()||!T(r)||o!==void 0&&typeof o!=="boolean")throw TypeError("\
@@ -325,40 +325,39 @@ lid email stream");let o=n.streams.add(r);return this.opened=!0,l(o)}case"email.
 email.reject":{let{reason:r}=t;if(!He(r)||!r.trim())throw TypeError("Invalid rejection reason");this.action=()=>this.message.
 setReject(r);break}case"email.forward":{if(!this.canForward)throw Error("Email cannot be forwarded");this.action=Wi(this.
 message,t);break}case"email.reply":{if(typeof this.message.reply!=="function")throw Error("Email reply unavailable");if("\
-to"in t||"cc"in t||"bcc"in t)throw TypeError("A reply cannot override recipients");let r=Bn(t);this.action=this.message.
+to"in t||"cc"in t||"bcc"in t)throw TypeError("A reply cannot override recipients");let r=qn(t);this.action=this.message.
 reply.bind(this.message,r);break}default:throw TypeError("Unknown email operation")}return l(!0)}async finish(){let e=this.
 action;if(e==="finished")throw Error("Email already handled");if(!e)throw Error("Missing email disposition");this.action=
 "finished",await e()}}
-function Fn(e,t){let n=x(e.env,t.binding);if(t.instance===void 0)return n;if(typeof t.instance!=="string")throw TypeError("\
-Invalid AI Search namespace");return I(n,"get")(t.instance)}function me(e){if(!f(e))throw TypeError("Invalid AI options");
-return e}async function Pi(e,t,n,r){let o=me(N(n)),i=Fn(r,t);if(e==="ai.search")return P(await I(i,"search")(o));let s=e===
-"ai.searchStream",a=await I(i,"chatCompletions")({...o,stream:s});if(B(a))return Kn(a,s,r);if(s)throw TypeError("Expecte\
-d AI Search stream");return P(a)}function Ut(e,t,n){let r=Fn(e,t);if(!f(r))throw TypeError("Invalid AI Search instance");
-return r[n]}function et(e,t){if(typeof t!=="string")throw TypeError("Invalid AI Search ID");return I(e,"get")(t)}async function Li(e,
-t,n,r){let o=N(n),i=Ut(r,t,"items");if(e==="ai.items")return P(await I(i,"list")(me(o)));if(e==="ai.deleteItem"){if(typeof o!==
-"string")throw TypeError("Invalid AI Search item");return await I(i,"delete")(o),new Uint8Array}if(e==="ai.itemLogs"||e===
-"ai.itemChunks"){let{id:m,limit:b,cursor:k,offset:E}=me(o),v=e==="ai.itemLogs";if(typeof b!=="number"||k!==void 0&&(!v||
-typeof k!=="string")||E!==void 0&&(v||typeof E!=="number"))throw TypeError("Invalid AI Search item page");let L=I(et(i,m),
-v?"logs":"chunks"),ve={limit:b,...k!==void 0&&{cursor:k},...E!==void 0&&{offset:E}};return P(await L(ve))}let s=et(i,o);
-if(e!=="ai.download")return P(await I(s,e==="ai.syncItem"?"sync":"info")());let a=await I(s,"download")();if(!f(a))throw TypeError("\
-Invalid AI Search document");let{body:u,filename:c,contentType:d,size:y}=a;if(!B(u))throw TypeError("Invalid AI Search d\
-ocument stream");if(typeof c!=="string"||typeof d!=="string"||!T(y))throw R(u),TypeError("Invalid AI Search document met\
-adata");return l({filename:c,mime_type:d,size:y,body:r.streams.add(u)})}async function Oi(e,t,n,r){let o=Ut(r,t,"jobs"),
-i=N(n);if(e==="ai.createJob"){let a=I(o,"create");if(i===null)return P(await a());if(typeof i!=="string")throw TypeError("\
+function Ut(e,t){let n=x(e.env,t.binding);return t.instance===void 0?n:Ke(n,t.instance)}function me(e){if(!f(e))throw TypeError("\
+Invalid AI options");return e}async function Pi(e,t,n,r){let o=me(N(n)),i=Ut(r,t);if(e==="ai.search")return P(await I(i,
+"search")(o));let s=e==="ai.searchStream",a=await I(i,"chatCompletions")({...o,stream:s});if(B(a))return Kn(a,s,r);if(s)
+throw TypeError("Expected AI Search stream");return P(a)}function xt(e,t,n){let r=Ut(e,t);if(!f(r))throw TypeError("Inva\
+lid AI Search instance");return r[n]}function Ke(e,t){if(typeof t!=="string")throw TypeError("Invalid AI Search ID");return I(e,
+"get")(t)}async function Li(e,t,n,r){let o=N(n),i=xt(r,t,"items");if(e==="ai.items")return P(await I(i,"list")(me(o)));if(e===
+"ai.deleteItem"){if(typeof o!=="string")throw TypeError("Invalid AI Search item");return await I(i,"delete")(o),new Uint8Array}
+if(e==="ai.itemLogs"||e==="ai.itemChunks"){let{id:m,limit:b,cursor:k,offset:E}=me(o),v=e==="ai.itemLogs";if(typeof b!=="\
+number"||k!==void 0&&(!v||typeof k!=="string")||E!==void 0&&(v||typeof E!=="number"))throw TypeError("Invalid AI Search \
+item page");let L=I(Ke(i,m),v?"logs":"chunks"),ve={limit:b,...k!==void 0&&{cursor:k},...E!==void 0&&{offset:E}};return P(await L(ve))}
+let s=Ke(i,o);if(e!=="ai.download")return P(await I(s,e==="ai.syncItem"?"sync":"info")());let a=await I(s,"download")();
+if(!f(a))throw TypeError("Invalid AI Search document");let{body:u,filename:c,contentType:d,size:y}=a;if(!B(u))throw TypeError("\
+Invalid AI Search document stream");if(typeof c!=="string"||typeof d!=="string"||!T(y))throw R(u),TypeError("Invalid AI \
+Search document metadata");return l({filename:c,mime_type:d,size:y,body:r.streams.add(u)})}async function Oi(e,t,n,r){let o=xt(r,
+t,"jobs"),i=N(n);if(e==="ai.createJob"){let a=I(o,"create");if(i===null)return P(await a());if(typeof i!=="string")throw TypeError("\
 Invalid AI Search job description");return P(await a({description:i}))}if(e==="ai.jobs"||e==="ai.jobLogs"){let{id:a,page:u,
 per_page:c}=me(i);if(!Number.isSafeInteger(u)||!Number.isSafeInteger(c)||e==="ai.jobs"&&a!==void 0)throw TypeError("Inva\
-lid AI Search job pagination");let d=e==="ai.jobs"?I(o,"list"):I(et(o,a),"logs");return P(await d({page:u,per_page:c}))}
-let s=et(o,i);return P(await I(s,e==="ai.cancelJob"?"cancel":"info")())}async function Ci(e,t,n,r){let{name:o,mime_type:i,
+lid AI Search job pagination");let d=e==="ai.jobs"?I(o,"list"):I(Ke(o,a),"logs");return P(await d({page:u,per_page:c}))}
+let s=Ke(o,i);return P(await I(s,e==="ai.cancelJob"?"cancel":"info")())}async function Ci(e,t,n,r){let{name:o,mime_type:i,
 stream:s}=t;if(s!==void 0&&!O(s))throw TypeError("Invalid AI Search stream");let a=s===void 0?void 0:r.streams.take(s);try{
 if(typeof o!=="string"||i!==void 0&&typeof i!=="string"||a&&(i!==void 0||n.length))throw TypeError("Invalid AI Search up\
-load");let u=t.options===void 0?void 0:me(t.options),c=Ut(r,t,"items"),d=I(c,e==="ai.upload"?"upload":"uploadAndPoll"),y=a??
+load");let u=t.options===void 0?void 0:me(t.options),c=xt(r,t,"items"),d=I(c,e==="ai.upload"?"upload":"uploadAndPoll"),y=a??
 (i===void 0?W(n):new Blob([ie(n)],{type:i}));return P(u?await d(o,y,u):await d(o,y))}finally{R(a)}}function Kn(e,t,n){if(t&&
 !e.locked)return l(n.streams.add(e));throw R(e),TypeError("Unexpected AI stream")}function zn(e,t){let{gateway:n,conversionOptions:r,
 queueRequest:o,tags:i}=e===void 0?{}:me(e);if(n!==void 0&&(!f(n)||typeof n.id!=="string"))throw TypeError("Invalid AI ga\
 teway");let s=t==="ai.toMarkdown"||t==="ai.toMarkdownBatch";if(i!==void 0&&(s||!j(i)))throw TypeError("Invalid AI tags");
 if(r!==void 0){if(!s)throw TypeError("Unexpected AI conversion options");me(r)}if(o!==void 0&&(t!=="ai.run"||o!==!0))throw TypeError("\
 Invalid AI batch option");if(!o&&!n&&!i&&!r&&t!=="ai.raw")return;return{...n!==void 0&&{gateway:n},...o&&{queueRequest:o},
-...i!==void 0&&{tags:i},...r!==void 0&&{conversionOptions:r},...t==="ai.raw"&&{returnRawResponse:!0}}}function jn(e,t){if(!f(e)||
+...i!==void 0&&{tags:i},...r!==void 0&&{conversionOptions:r},...t==="ai.raw"&&{returnRawResponse:!0}}}function Hn(e,t){if(!f(e)||
 e.name!==t||typeof e.id!=="string")throw TypeError("Invalid conversion result");let{id:n,format:r,tokens:o,data:i,error:s}=e,
 a=e.mimeType??e.mimetype;if(typeof a!=="string")throw TypeError("Invalid conversion media type");if(r==="error"&&typeof s===
 "string"&&o===void 0&&i===void 0)return{id:n,name:t,mime_type:a,format:r,error:s};if((r==="markdown"||r==="text")&&typeof i===
@@ -369,19 +368,20 @@ tch");let n=0,r=Array.from(e,(o)=>{if(!f(o))throw TypeError("Invalid conversion 
 n))throw TypeError("Invalid document size");let s=t.subarray(n,n+i);return n+=i,Jn(o.name,o.mime_type,s)});if(n!==t.length)
 throw TypeError("Trailing document bytes");return r}async function Ni(e,t,n,r){let o=I(x(r.env,t.binding),"toMarkdown");
 if(e==="ai.markdownFormats")return P(await I(o(),"supported")());let i=zn(t.options,e),s=e==="ai.toMarkdownBatch"?Mi(t.documents,
-n):Jn(t.name,t.mime_type,n),a=de(i?await o(s,i):await o(s));if(!Array.isArray(s))return l(jn(a,s.name));if(!Array.isArray(a)||
-s.length!==a.length)throw TypeError("Invalid conversion result count");return l(a.map((u,c)=>jn(u,s[c].name)))}async function $n(e,
-t,n,r){if(e==="ai.upload"||e==="ai.uploadAndPoll")return Ci(e,t,n,r);if(e==="ai.jobs"||e==="ai.createJob"||e==="ai.jobIn\
-fo"||e==="ai.cancelJob"||e==="ai.jobLogs")return Oi(e,t,n,r);if(e==="ai.items"||e==="ai.itemInfo"||e==="ai.syncItem"||e===
-"ai.download"||e==="ai.itemLogs"||e==="ai.itemChunks"||e==="ai.deleteItem")return Li(e,t,n,r);if(e==="ai.search"||e==="a\
-i.searchChat"||e==="ai.searchStream")return Pi(e,t,n,r);if(e==="ai.toMarkdown"||e==="ai.toMarkdownBatch"||e==="ai.markdo\
-wnFormats")return Ni(e,t,n,r);if(e==="ai.models"||e==="ai.websearch"){let c=x(r.env,t.binding),d=await I(c,e.slice(3))(me(N(n)));
-if(e==="ai.websearch")return Hn(e,d,r);if(!Array.isArray(d))throw TypeError("Invalid AI model list");return P(d)}if(e!==
-"ai.run"&&e!=="ai.stream"&&e!=="ai.binary"&&e!=="ai.raw")throw TypeError(`Unknown AI operation: ${e}`);let o=I(x(r.env,t.
-binding),"run"),{model:i}=t;if(typeof i!=="string")throw TypeError("Invalid AI model");let s=N(n);if(!f(s))throw TypeError("\
-Invalid AI input");if(s.stream!==void 0&&(typeof s.stream!=="boolean"||e!=="ai.raw"&&s.stream!==(e==="ai.stream")))throw TypeError("\
-Invalid AI stream flag");if(e==="ai.stream")s.stream=!0;let a=zn(t.options,e),u=a?await o(i,s,a):await o(i,s);return Hn(e,
-u,r)}function Hn(e,t,n){if(B(t))return Kn(t,e==="ai.stream"||e==="ai.binary",n);if(t instanceof ArrayBuffer||ArrayBuffer.
+n):Jn(t.name,t.mime_type,n),a=de(i?await o(s,i):await o(s));if(!Array.isArray(s))return l(Hn(a,s.name));if(!Array.isArray(a)||
+s.length!==a.length)throw TypeError("Invalid conversion result count");return l(a.map((u,c)=>Hn(u,s[c].name)))}async function $n(e,
+t,n,r){if(e==="ai.info"||e==="ai.stats")return P(await I(Ut(r,t),e.slice(3))());if(e==="ai.upload"||e==="ai.uploadAndPol\
+l")return Ci(e,t,n,r);if(e==="ai.jobs"||e==="ai.createJob"||e==="ai.jobInfo"||e==="ai.cancelJob"||e==="ai.jobLogs")return Oi(e,
+t,n,r);if(e==="ai.items"||e==="ai.itemInfo"||e==="ai.syncItem"||e==="ai.download"||e==="ai.itemLogs"||e==="ai.itemChunks"||
+e==="ai.deleteItem")return Li(e,t,n,r);if(e==="ai.search"||e==="ai.searchChat"||e==="ai.searchStream")return Pi(e,t,n,r);
+if(e==="ai.toMarkdown"||e==="ai.toMarkdownBatch"||e==="ai.markdownFormats")return Ni(e,t,n,r);if(e==="ai.list"||e==="ai.\
+models"||e==="ai.websearch"){let c=x(r.env,t.binding),d=await I(c,e.slice(3))(me(N(n)));if(e==="ai.websearch")return Fn(e,
+d,r);if(e==="ai.models"&&!Array.isArray(d))throw TypeError("Invalid AI model list");return P(d)}if(e!=="ai.run"&&e!=="ai\
+.stream"&&e!=="ai.binary"&&e!=="ai.raw")throw TypeError(`Unknown AI operation: ${e}`);let o=I(x(r.env,t.binding),"run"),
+{model:i}=t;if(typeof i!=="string")throw TypeError("Invalid AI model");let s=N(n);if(!f(s))throw TypeError("Invalid AI i\
+nput");if(s.stream!==void 0&&(typeof s.stream!=="boolean"||e!=="ai.raw"&&s.stream!==(e==="ai.stream")))throw TypeError("\
+Invalid AI stream flag");if(e==="ai.stream")s.stream=!0;let a=zn(t.options,e),u=a?await o(i,s,a):await o(i,s);return Fn(e,
+u,r)}function Fn(e,t,n){if(B(t))return Kn(t,e==="ai.stream"||e==="ai.binary",n);if(t instanceof ArrayBuffer||ArrayBuffer.
 isView(t)){if(e!=="ai.binary")throw TypeError("Unexpected AI bytes");let r=t instanceof ArrayBuffer?new Uint8Array(t):new Uint8Array(t.
 buffer,t.byteOffset,t.byteLength),o=new ReadableStream({start(i){i.enqueue(r),i.close()}});return l(n.streams.add(o))}if(t instanceof
 Response){if(e==="ai.raw"||e==="ai.websearch")return n.streams.encodeResponse(t);throw R(t.body),TypeError("Invalid AI r\
@@ -391,19 +391,19 @@ Invalid image format");let{format:t,fileSize:n,width:r,height:o}=e;if(t==="image
 !O(o))throw TypeError("Invalid image metadata");return{format:t,file_size:n,width:r,height:o}}function Xn(e,t,n){if(!f(e))
 throw TypeError("Invalid image options");for(let[r,o]of Object.entries(e)){if(t.includes(r)&&typeof o==="number")continue;
 if(n.includes(r)&&(typeof o==="string"||r==="repeat"&&o===!0))continue;throw TypeError("Invalid image option")}return e}
-function xt(e){let t=Xn(e,["width","height","rotate","blur","sharpen","background"],["fit","gravity","flip"]),n=t.background;
+function Dt(e){let t=Xn(e,["width","height","rotate","blur","sharpen","background"],["fit","gravity","flip"]),n=t.background;
 if(n===void 0)return t;if(!ye(n))throw TypeError("Invalid image background");let r=`rgba(${n>>>24},${n>>>16&255},${n>>>8&
 255},${(n&255)/255})`;return{...t,background:r}}function qi(e){return Xn(e,["left","right","top","bottom","opacity"],["r\
-epeat","composite"])}function Dt({stream:e,text:t},n,r,o){if(n){if(e!==void 0||!f(t)||typeof t.content!=="string"||!f(t.
+epeat","composite"])}function Wt({stream:e,text:t},n,r,o){if(n){if(e!==void 0||!f(t)||typeof t.content!=="string"||!f(t.
 options)||!f(t.options.font)||typeof t.options.font.url!=="string")throw TypeError("Invalid image text");return{content:t.
 content,options:t.options}}if(t!==void 0||!O(e))throw TypeError("Invalid image stream");let i=r.streams.take(e);return o.
 push(i),i}function Yn(e,t){if(t===void 0)return[e];if(t!=="base64")throw TypeError("Invalid image encoding");return[e,{encoding:t}]}
 function Vn(e,t,n){if(B(t)){if(typeof e.input!=="function")throw TypeError("Invalid Images input");return e.input(...Yn(t,
 n))}if(typeof e.text!=="function")throw TypeError("Invalid Images text binding");return e.text(t.content,t.options)}function ji(e,
-t,n,r){if(!Array.isArray(e))throw TypeError("Invalid image operations");return e.map((o)=>{if(!t)return{step:xt(o)};if(!f(o))
-throw TypeError("Invalid image operation");if(o.op==="transform")return{step:xt(o.step)};if(o.op!=="draw"&&o.op!=="drawT\
-ext"||!Array.isArray(o.transforms))throw TypeError("Invalid image overlay");return{source:Dt(o,o.op==="drawText",n,r),transforms:o.
-transforms.map(xt),options:qi(o.options)}})}function Hi(e){let{format:t,quality:n,anim:r}=e;if(typeof t!=="string"||n!==
+t,n,r){if(!Array.isArray(e))throw TypeError("Invalid image operations");return e.map((o)=>{if(!t)return{step:Dt(o)};if(!f(o))
+throw TypeError("Invalid image operation");if(o.op==="transform")return{step:Dt(o.step)};if(o.op!=="draw"&&o.op!=="drawT\
+ext"||!Array.isArray(o.transforms))throw TypeError("Invalid image overlay");return{source:Wt(o,o.op==="drawText",n,r),transforms:o.
+transforms.map(Dt),options:qi(o.options)}})}function Hi(e){let{format:t,quality:n,anim:r}=e;if(typeof t!=="string"||n!==
 void 0&&typeof n!=="number"||r!==void 0&&typeof r!=="boolean")throw TypeError("Invalid image output");return{format:t,...n!==
 void 0&&{quality:n},...r!==void 0&&{anim:r}}}async function Fi(e,t,n,r,o){let i=Hi(n),s=Vn(e,t,n.encoding);for(let d of o)
 if(d.step)s=s.transform(d.step);else{let y=Vn(e,d.source);for(let m of d.transforms)y=y.transform(m);s=s.draw(y,d.options)}
@@ -411,7 +411,7 @@ let a=await s.output(i),u=a.contentType(),c=a.image();if(!(c instanceof Readable
 id image output stream");if(!Gn(u))throw R(c),TypeError("Invalid image content type");return{content_type:u,body:r.streams.
 add(c)}}function tt(e,t){let n=x(t.env,e.binding);if(!f(n))throw TypeError("Invalid Images binding");return n}async function Ki(e,
 t,n,r,o){let{id:i,options:s}=t;if(e==="images.upload"||e==="images.list"||e==="images.update"){if(!f(s))throw TypeError("\
-Invalid image options");if(e==="images.upload"){let u=o?.length?new Uint8Array(o).buffer:Dt(t,!1,n,r);return I(tt(t,n).hosted,
+Invalid image options");if(e==="images.upload"){let u=o?.length?new Uint8Array(o).buffer:Wt(t,!1,n,r);return I(tt(t,n).hosted,
 "upload")(u,s)}if(e==="images.list")return I(tt(t,n).hosted,"list")(s)}else if(e!=="images.details"&&e!=="images.bytes"&&
 e!=="images.delete")throw TypeError(`Unknown Images operation: ${e}`);if(typeof i!=="string")throw TypeError("Invalid im\
 age ID");let a=I(tt(t,n).hosted,"image")(i);return le(a,async(u)=>{if(e==="images.details")return I(u,"details")();if(e===
@@ -419,7 +419,7 @@ age ID");let a=I(tt(t,n).hosted,"image")(i);return le(a,async(u)=>{if(e==="image
 null)return null;if(!B(c))throw TypeError("Invalid hosted image bytes");return n.streams.add(c)})}async function Zn(e,t,
 n,r){if(r?.length&&(e!=="images.upload"||t.stream!==void 0||t.text!==void 0))throw TypeError("Unexpected image bytes");let o=[];
 try{if(e!=="images.info"&&e!=="images.transform"&&e!=="images.compose"&&e!=="images.text"){let c=bt(await Ki(e,t,n,o,r));
-return l({result:c,error:null})}let i=Dt(t,e==="images.text",n,o),s=e==="images.info"?void 0:ji(t.transforms,e==="images\
+return l({result:c,error:null})}let i=Wt(t,e==="images.text",n,o),s=e==="images.info"?void 0:ji(t.transforms,e==="images\
 .compose",n,o),a=tt(t,n);if(s){let c=await Fi(a,i,t,n,s);return l({result:c,error:null})}if(!B(i))throw TypeError("Inval\
 id Images binding");let u=Bi(await I(a,"info")(...Yn(i,t.encoding)));return l({result:u,error:null})}catch(i){for(let s of o)
 R(s);if(i instanceof DOMException)throw i;if(f(i)&&O(i.code))return l({result:null,error:{code:i.code}});throw i}}async function er(e,
@@ -459,36 +459,36 @@ statusCode))throw o;let{name:i,code:s,statusCode:a,message:u}=o;return l({result
 message:u}})}}
 var Qi=new Map([["setText","setInnerContent"],["prependText","prepend"],["appendText","append"],["beforeText","before"],
 ["afterText","after"],["replaceText","replace"]]),Gi=new Map([["setHtml","setInnerContent"],["prependHtml","prepend"],["\
-appendHtml","append"],["beforeHtml","before"],["afterHtml","after"],["replaceHtml","replace"]]);function Wt(e){if(typeof e!==
+appendHtml","append"],["beforeHtml","before"],["afterHtml","after"],["replaceHtml","replace"]]);function Pt(e){if(typeof e!==
 "string"||!e||/[\p{Cc}\p{Noncharacter_Code_Point} "'/>=]/u.test(e))throw TypeError("Invalid HTML attribute name");return e}
 function nr(e){if(!f(e)||typeof e.op!=="string")throw TypeError("Invalid HTML action");let t=Object.keys(e).length,n=Qi.
 get(e.op);if(n){let o=e.text;if(t!==2||typeof o!=="string")throw TypeError("Invalid HTML text");return(i)=>i[n](o,{html:!1})}
 let r=Gi.get(e.op);if(r){let o=e.html;if(t!==2||typeof o!=="string")throw TypeError("Invalid HTML markup");return(i)=>i[r](o,
-{html:!0})}if(e.op==="setAttribute"&&t===3&&typeof e.value==="string"){let o=Wt(e.name),i=e.value;return(s)=>s.setAttribute(o,
-i)}if(e.op==="removeAttribute"&&t===2){let o=Wt(e.name);return(i)=>i.removeAttribute(o)}if(e.op==="remove"&&t===1)return(o)=>o.
+{html:!0})}if(e.op==="setAttribute"&&t===3&&typeof e.value==="string"){let o=Pt(e.name),i=e.value;return(s)=>s.setAttribute(o,
+i)}if(e.op==="removeAttribute"&&t===2){let o=Pt(e.name);return(i)=>i.removeAttribute(o)}if(e.op==="remove"&&t===1)return(o)=>o.
 remove();if(e.op==="unwrap"&&t===1)return(o)=>o.removeAndKeepContent();throw TypeError("Invalid HTML action")}function rr(e){
-if(!O(e))throw TypeError("Invalid HTML stream");return e}function Pt(e,t){let n=new Response(e,{headers:{"Content-Type":"\
+if(!O(e))throw TypeError("Invalid HTML stream");return e}function Lt(e,t){let n=new Response(e,{headers:{"Content-Type":"\
 text/html; charset=utf-8"}}),r=t.transform(n).body;if(!r)throw TypeError("Missing HTML transform output");return r}function Xi(e){
 let t=new Map;for(let[n,r]of e.entries()){if(!f(r)||Object.keys(r).length!==2)throw TypeError("Invalid HTML attribute qu\
-ery");let{selector:o}=r;if(typeof o!=="string"||!o.trim())throw TypeError("Invalid HTML selector");let i=Wt(r.name),s=t.
+ery");let{selector:o}=r;if(typeof o!=="string"||!o.trim())throw TypeError("Invalid HTML selector");let i=Pt(r.name),s=t.
 get(o);if(!s)s=new Map,t.set(o,s);let a=s.get(i);if(a)a.push(n);else s.set(i,[n])}return t}async function or(e,t,n){let r=e.
-streams.take(rr(t)).getReader(),o=Ne(r);try{let i=new HTMLRewriter;n(i,()=>void r.cancel().catch(()=>{return})),await Pt(o,
+streams.take(rr(t)).getReader(),o=Ne(r);try{let i=new HTMLRewriter;n(i,()=>void r.cancel().catch(()=>{return})),await Lt(o,
 i).pipeTo(new WritableStream)}catch(i){throw R(o),i}}async function ir(e,t){let{selector:n,limit:r}=e,o=!1,i=!1,s=0,a,u="";
 if(await or(t,e.id,(c,d)=>{if(typeof n!=="string"||!n.trim())throw TypeError("Invalid HTML selector");if(!T(r))throw TypeError("\
 Invalid HTML text limit");let y=new Uint8Array(Math.max(4,Math.min(r,4096))),m=()=>{if(i)return;i=!0,d()};c.on(n,{element(b){
 if(o)return;o=!0;try{b.onEndTag(m)}catch(k){if(!(k instanceof TypeError)||!k.message.endsWith("No end tag."))throw k;m()}},
 text(b){if(!o||i||!b.text)return;let k=r-s,E=b.text.length>k?k+1:Ie(b.text,y);if(E>k){a=r+1,m();return}u+=b.text,s+=E}})}),
-a!==void 0)return l({kind:"tooLarge",size:a});return l(o?{kind:"found",text:u}:null)}async function Lt(e,t,n){let r=[];return await or(t,
+a!==void 0)return l({kind:"tooLarge",size:a});return l(o?{kind:"found",text:u}:null)}async function Ot(e,t,n){let r=[];return await or(t,
 e.id,(o,i)=>{let s=n?JSON.parse(W(n)):[{selector:e.selector,name:e.name}];if(!Array.isArray(s))throw TypeError("Invalid \
 HTML attribute queries");if(!s.length){i();return}r=Array.from(s,()=>null);let a=s.length;for(let[u,c]of Xi(s))o.on(u,{element(d){
 for(let[y,m]of c){let b=d.getAttribute(y);if(b===null)continue;for(let k of m)r[k]=b;if(c.delete(y),a-=m.length,!a)i()}}})}),
 l(n?r:r[0])}function sr(e,t,n){let r=rr(e),o=n.streams.signal(r),i=n.streams.takeForTransform(r);try{let s=JSON.parse(W(t));
 if(!Array.isArray(s))throw TypeError("Invalid HTML rules");if(!s.length)return l(n.streams.add(i,o));let a=new HTMLRewriter;
 for(let c of s){if(!f(c)||Object.keys(c).length!==2||typeof c.selector!=="string"||!c.selector.trim())throw TypeError("I\
-nvalid HTML rule");a.on(c.selector,{element:nr(c.action)})}let u=Pt(i,a);return l(n.streams.add(u,o))}catch(s){throw R(i),
-s}}class Ke{arrival=Promise.withResolvers();sent;current;writer;constructor(e,t,n){this.writer=n;try{if(!Array.isArray(t)||
+nvalid HTML rule");a.on(c.selector,{element:nr(c.action)})}let u=Lt(i,a);return l(n.streams.add(u,o))}catch(s){throw R(i),
+s}}class ze{arrival=Promise.withResolvers();sent;current;writer;constructor(e,t,n){this.writer=n;try{if(!Array.isArray(t)||
 !t.length)throw TypeError("Missing HTML selector");let r=new HTMLRewriter;for(let[o,i]of t.entries()){if(typeof i!=="str\
-ing"||!i.trim())throw TypeError("Invalid HTML selector");r.on(i,{element:(s)=>this.visit(o,s)})}this.sent=n.writeStream(Pt(e,
+ing"||!i.trim())throw TypeError("Invalid HTML selector");r.on(i,{element:(s)=>this.visit(o,s)})}this.sent=n.writeStream(Lt(e,
 r)).then(()=>{return})}catch(r){throw R(e),r}this.sent.catch(()=>{return})}async visit(e,t){let n=Promise.withResolvers(),
 r=Array.from(t.attributes,([i,s])=>({name:i,value:s})),o=l({selector:e,tag:t.tagName,attributes:r});this.arrival.resolve({info:o,
 settle:n.resolve});for(let i of await n.promise)i(t)}async next(e){let{current:t}=this;if(t)try{let n=JSON.parse(W(e));if(!Array.
@@ -504,16 +504,16 @@ roller":return l(n.save(new AbortController));case"abort.abort":{let r=n.value(t
 throw TypeError("Invalid abort controller");return r.abort(typeof t.reason==="string"?new DOMException(t.reason,"AbortEr\
 ror"):void 0),new Uint8Array}case"abort.aborted":return l(nt(n,t.id).aborted);default:throw Error("Unknown abort operati\
 on")}}
-function ze(e){return typeof e==="function"}function Ot({__instance_signal:e,memory:t}){if(!(e instanceof WebAssembly.Global))
+function Je(e){return typeof e==="function"}function Ct({__instance_signal:e,memory:t}){if(!(e instanceof WebAssembly.Global))
 return;if(!(t instanceof WebAssembly.Memory))return;return new Uint32Array(t.buffer,Number(e.value),1)}var Yi=16,Zi=33554432;
 class xe{static pools=new WeakMap;idle=[];module;names;constructor(e){this.module=e,this.names=WebAssembly.Module.imports(e).
 filter((t)=>t.module==="env"&&t.kind==="function").map((t)=>t.name)}static of(e){let t=xe.pools.get(e);if(!t)xe.pools.set(e,
-t=new xe(e));return t}async run(e,t){let n=this.idle.pop()??await this.create(e);try{n.current=e,Ot(n.exports)?.fill(0);
+t=new xe(e));return t}async run(e,t){let n=this.idle.pop()??await this.create(e);try{n.current=e,Ct(n.exports)?.fill(0);
 let r=await t(n.exports);return this.keep(n),r}finally{n.current=void 0}}keep(e){let{memory:t}=e.exports;if(!(t instanceof
 WebAssembly.Memory)||this.idle.length>=Yi)return;if(t.buffer.byteLength<=Zi)this.idle.push(e)}async create(e){let t={current:void 0},
 n=()=>{if(!t.current)throw Error("No event is running");return t.current},r={};for(let i of this.names)if(Object.hasOwn(e.
 suspending,i)){let s=(...a)=>n().suspending[i](...a);r[i]=new WebAssembly.Suspending(s)}else if(Object.hasOwn(e.direct,i))
-r[i]=(...s)=>n().direct[i](...s);let{exports:o}=await WebAssembly.instantiate(this.module,{env:r});if(t.current=e,ze(o.__wasm_call_ctors))
+r[i]=(...s)=>n().direct[i](...s);let{exports:o}=await WebAssembly.instantiate(this.module,{env:r});if(t.current=e,Je(o.__wasm_call_ctors))
 o.__wasm_call_ctors();return Object.assign(t,{exports:o})}}
 function rt(e,t){if(!Z(e)||typeof t!=="string")throw TypeError("Missing value property");let n=Object.getPrototypeOf(e);
 if(!(n===null||n===Object.prototype?Object.hasOwn(e,t):t in e))throw TypeError("Missing value property");return Reflect.
@@ -539,10 +539,10 @@ return e==="cacheEverything"||e==="webp"||e==="scrapeShield"||e==="apps";if(type
 "originRangeRequests"||e==="grpcWeb"||e==="polish"||e==="resolveOverride";if(e==="image")return f(t);if(e==="vary")return f(t)&&
 f(t.default)&&(t.headers===void 0||f(t.headers));if(e==="cacheTtl")return se(t);if(e==="cacheTags")return j(t);return e===
 "cacheTtlByStatus"&&f(t)&&Object.values(t).every((n)=>typeof n==="number"&&Number.isInteger(n)&&n>=-2147483648&&n<=2147483647)}
-function Ct({redirect:e,cache:t,cf:n}){if(e!=="error"&&e!=="follow"&&e!=="manual")throw TypeError("Invalid redirect");if(t!==
+function Mt({redirect:e,cache:t,cf:n}){if(e!=="error"&&e!=="follow"&&e!=="manual")throw TypeError("Invalid redirect");if(t!==
 void 0&&t!=="no-store"&&t!=="no-cache")throw TypeError("Invalid fetch cache mode");if(n!==void 0&&(!f(n)||!Object.keys(n).
 every((r)=>rs(r,n[r]))))throw TypeError("Invalid fetch properties");return{redirect:e==="error"?"manual":e,...t!==void 0&&
-{cache:t},...n!==void 0&&{cf:n}}}function Mt(e,t){let n=t===0?globalThis:e.value(t);if(!Be(n))throw TypeError("Missing f\
+{cache:t},...n!==void 0&&{cf:n}}}function Nt(e,t){let n=t===0?globalThis:e.value(t);if(!Be(n))throw TypeError("Missing f\
 etch method");return n}async function fr(e,t,n){if(typeof t!=="string")throw TypeError("Invalid form content type");let o=await new Response(n,
 {headers:{"Content-Type":t}}).formData().catch(()=>null);if(!o)return null;return{entries:Array.from(o,([s,a])=>({name:s,
 value:typeof a==="string"?{kind:"text",value:a}:{kind:"file",filename:a.name,mime_type:a.type,size:a.size,body:e.streams.
@@ -575,10 +575,10 @@ contentType:`multipart/form-data; boundary=${n}`}}async function ss(e,t){let{id:
 let u=new ReadableStream({async pull(d){try{let{done:y,value:m}=await i.read();if(y)d.close();else if(s+=m.byteLength,s>
 r)d.error(RangeError("Form too large"));else d.enqueue(m)}catch(y){a={cause:y},d.error(y)}}},{highWaterMark:0}),c=await fr(e,
 o,u);if(a)throw a.cause;if(s>r)return l({kind:"tooLarge",size:s});return l(c&&{kind:"parsed",form:c})}finally{wr(i)}}function pr(e){
-if(!e.request?.signal)throw new A("Missing incoming request signal");return e.request.signal}function Nt(e,t){let n=ce(t.
+if(!e.request?.signal)throw new A("Missing incoming request signal");return e.request.signal}function Bt(e,t){let n=ce(t.
 timeout_ms,"fetch"),r=t.cancel_on_disconnect;if(r!==void 0&&typeof r!=="boolean")throw TypeError("Invalid disconnect opt\
 ion");let o=r?pr(e):void 0;o?.throwIfAborted();let i=t.signal===void 0?void 0:nt(e,t.signal),s=[o,i].filter((a)=>a!==void 0);
-return i?.throwIfAborted(),{timeout:n,client:s.length>1?AbortSignal.any(s):s[0]}}async function Bt({timeout:e,client:t},
+return i?.throwIfAborted(),{timeout:n,client:s.length>1?AbortSignal.any(s):s[0]}}async function qt({timeout:e,client:t},
 n,r){if(!e&&!t)return r(n);let o=e?new AbortController:void 0,i=[t,n,o?.signal].filter((d)=>d!==void 0),s=i.length===1?i[0]:
 AbortSignal.any(i);s.throwIfAborted();let a=Promise.withResolvers(),u=()=>a.reject(s.reason);s.addEventListener("abort",
 u,{once:!0});let c=o?setTimeout(()=>o.abort(new DOMException("Fetch timed out","TimeoutError")),e):void 0;try{return await Promise.
@@ -611,23 +611,23 @@ quest.formData":return l(await fr(r,t.content_type,ie(n)));case"request.formStre
 return l(pr(r).aborted);case"request.body":{if(r.hono?.delegated)throw Error("Request already delegated");let o=r.request?.
 body;if(!o)return l(null);if(r.request?.bodyUsed||r.requestStream)throw Error("Body already consumed");return r.requestStream=
 r.streams.add(o),l(r.requestStream)}case"fetch.discard":{let o=await globalThis.fetch(te(n,"strict"));return await R(o.body),
-l(!0)}case"fetch.send":case"fetch.stream":{let o=Mt(r,t.target),i=Ct(t),s=t.encode_response_body;if(s!==void 0&&s!=="aut\
-omatic"&&s!=="manual")throw TypeError("Invalid response body encoding");let a=Nt(r,t),u=te(n,"strict"),c,d,{stream:y,form:m}=t,
+l(!0)}case"fetch.send":case"fetch.stream":{let o=Nt(r,t.target),i=Mt(t),s=t.encode_response_body;if(s!==void 0&&s!=="aut\
+omatic"&&s!=="manual")throw TypeError("Invalid response body encoding");let a=Bt(r,t),u=te(n,"strict"),c,d,{stream:y,form:m}=t,
 b=y!==void 0&&y!==0;if(b||m!==void 0){if(u.method==="GET"||u.method==="HEAD")throw TypeError(`${u.method} cannot have a \
 body`);if(u.body||b&&m!==void 0)throw Error("Duplicate request body");if(m!==void 0){let E=is(r,m);c=E.input,d=E.signal;
 let v=new Headers(u.headers);v.set("content-type",E.contentType),v.delete("content-length"),i.headers=v}else{if(!z(y))throw TypeError("\
-Invalid fetch stream");d=r.streams.signal(y),c=r.streams.take(y)}i.body=c,i.duplex="half"}let k;try{return await Bt(a,d,
+Invalid fetch stream");d=r.streams.signal(y),c=r.streams.take(y)}i.body=c,i.duplex="half"}let k;try{return await qt(a,d,
 async(E)=>{let v=new Request(u,{...i,signal:E});if(c)c=v.body??c;if(k=s==="manual"?await o.fetch(v,{encodeResponseBody:s}):
 await o.fetch(v),E?.aborted)R(k.body),E.throwIfAborted();if(t.redirect==="error"&&[301,302,303,307,308].includes(k.status))
 throw Error("Unexpected redirect");if(e==="fetch.stream")return r.streams.encodeResponse(k,s);return ue(k,void 0,k.statusText,
 s,a.timeout||a.client?E:void 0)})}catch(E){throw R(k?k.body:c),E}}default:throw Error("Unknown host operation")}}
-var gr=26214400;function De(e){return f(e)&&["get","put","list","delete"].every((t)=>typeof e[t]==="function")}function Je(e,
+var gr=26214400;function De(e){return f(e)&&["get","put","list","delete"].every((t)=>typeof e[t]==="function")}function $e(e,
 t){if(t===void 0)return{type:e};if(typeof t!=="number"||!t)throw TypeError("Invalid KV cacheTtl");return{type:e,cacheTtl:t}}
 function ot(e){if(typeof e!=="string")throw TypeError("Invalid KV key");return e}function kr(e){if(e!==null&&typeof e!==
-"string")throw TypeError("Invalid KV text");return e}function qt(e){if(e===null||e===void 0)return;if(typeof e!=="string")
+"string")throw TypeError("Invalid KV text");return e}function jt(e){if(e===null||e===void 0)return;if(typeof e!=="string")
 throw TypeError("Invalid KV cache status");return e}function vr(e){if(!f(e)||e.value!==null&&typeof e.value!=="string"||
 e.metadata===void 0||e.value===null&&e.metadata!==null)throw TypeError("Invalid KV metadata result");return{value:e.value,
-tag:{metadata:de(e.metadata),cache_status:qt(e.cacheStatus),...e.value===null&&{missing:!0}}}}function us(e){return e===
+tag:{metadata:de(e.metadata),cache_status:jt(e.cacheStatus),...e.value===null&&{missing:!0}}}}function us(e){return e===
 null?{value:null,tag:{metadata:null,missing:!0}}:vr(e)}function mr(e,t){if(e===null)return new Uint8Array;let n=Ie(e),r=t===
 void 0?void 0:l(t),o=new Uint8Array(n+(r?.length??0)+4);if(M.encodeInto(e,o),r)o.set(r,n);return new DataView(o.buffer).
 setUint32(o.length-4,n,!0),o}function br(e,t,n){let r=new Uint8Array(16384),o=[],i=[],s=0,a=4+e.length;for(let d of e){let y=t.
@@ -641,18 +641,18 @@ options");if(e==="kv.list"||e==="kv.list_metadata"){let{prefix:u,cursor:c,limit:
 c!==void 0&&typeof c!=="string"||d!==void 0&&typeof d!=="number")throw TypeError("Invalid KV list options");let y=await o.
 list(i);if(!f(y)||!Array.isArray(y.keys)||typeof y.list_complete!=="boolean"||y.cursor!==void 0&&typeof y.cursor!=="stri\
 ng")throw TypeError("Invalid KV list result");return l({keys:y.keys.map((m)=>cs(m,e==="kv.list_metadata")),list_complete:y.
-list_complete,cursor:y.cursor,cache_status:qt(y.cacheStatus)})}if(e==="kv.stream_metadata"){if(typeof o.getWithMetadata!==
-"function")throw TypeError("Invalid KV namespace");let u=await o.getWithMetadata(ot(t.key),Je("stream",s));if(!f(u))throw TypeError("\
+list_complete,cursor:y.cursor,cache_status:jt(y.cacheStatus)})}if(e==="kv.stream_metadata"){if(typeof o.getWithMetadata!==
+"function")throw TypeError("Invalid KV namespace");let u=await o.getWithMetadata(ot(t.key),$e("stream",s));if(!f(u))throw TypeError("\
 Invalid KV metadata result");let{value:c,metadata:d}=u;if(c===null&&d===null)return new Uint8Array;if(!B(c))throw TypeError("\
-Invalid KV stream");try{let y=l({metadata:de(d),cache_status:qt(u.cacheStatus)}),m=new H(4+y.length);return m.writeU32(r.
+Invalid KV stream");try{let y=l({metadata:de(d),cache_status:jt(u.cacheStatus)}),m=new H(4+y.length);return m.writeU32(r.
 streams.add(c).id),m.appendBytes(y),m.finish()}catch(y){throw R(c),y}}if(e==="kv.metadata"||e==="kv.bulk_metadata"||e===
-"kv.bulk_text"){let u=Je("text",s);if(e==="kv.metadata"){if(typeof o.getWithMetadata!=="function")throw TypeError("Inval\
+"kv.bulk_text"){let u=$e("text",s);if(e==="kv.metadata"){if(typeof o.getWithMetadata!=="function")throw TypeError("Inval\
 id KV namespace");let{value:y,tag:m}=vr(await o.getWithMetadata(ot(t.key),u));if(y===null&&m.cache_status===void 0)return new Uint8Array;
 return mr(y??"",m)}let{keys:c}=t;if(!j(c))throw TypeError("Invalid KV bulk keys");if(!c.length)return br(c,new Map,e==="\
 kv.bulk_metadata");let d=e==="kv.bulk_text"?await o.get(c,u):await o.getWithMetadata?.(c,u);if(!(d instanceof Map))throw TypeError("\
 Invalid KV bulk result");return br(c,d,e==="kv.bulk_metadata")}let a=ot(t.key);switch(e){case"kv.text":case"kv.get":{if(e===
-"kv.text"){let c=await o.get(a,Je("text",s));return mr(kr(c))}let u=await o.get(a,Je("stream",s));if(u===null)return l(null);
-if(!B(u))throw TypeError("Invalid KV stream");return l(r.streams.add(u))}case"kv.value":{let u=await o.get(a,Je("arrayBu\
+"kv.text"){let c=await o.get(a,$e("text",s));return mr(kr(c))}let u=await o.get(a,$e("stream",s));if(u===null)return l(null);
+if(!B(u))throw TypeError("Invalid KV stream");return l(r.streams.add(u))}case"kv.value":{let u=await o.get(a,$e("arrayBu\
 ffer",s));if(u===null||u===void 0)return Uint8Array.of(0);let c=new Uint8Array(u.byteLength+1);return c.set(new Uint8Array(u)),
 c[u.byteLength]=1,c}case"kv.put":{let{expiration:u,expirationTtl:c,metadata:d}=i;if(u!==void 0&&typeof u!=="number"||c!==
 void 0&&typeof c!=="number")throw TypeError("Invalid KV expiration");let y=t.stream===void 0?new Uint8Array(n):await r.streams.
@@ -665,7 +665,7 @@ n,r,o){if(e==="cache.put"||e==="cache.defer"){let{request_len:c,stream:d}=t;if(d
 d cache stream");let y=d&&e==="cache.defer"?r.streams.signal(d):void 0,m=d?r.streams.take(d):void 0,b=null;try{if(!z(c)||
 c>=n.length)throw TypeError("Invalid cache request length");let k=te(n.subarray(0,c),"strict"),E=_e(n.subarray(c),m);if(m)
 m=E.body??m;let v=await Ir(t.name);if(e==="cache.defer"){let L=m?E.clone():E;if(m){if(b=E.body,m=L.body??void 0,!b||!m)throw TypeError("\
-Missing cloned cache stream")}if(o?.(async()=>{try{await v.put(k,L)}catch(Qe){throw R(L.body),Qe}})!==0)throw Error("Cac\
+Missing cloned cache stream")}if(o?.(async()=>{try{await v.put(k,L)}catch(Ge){throw R(L.body),Ge}})!==0)throw Error("Cac\
 he write registration failed");return l(b?r.streams.add(b,y):null)}return await v.put(k,E),l(!0)}catch(k){throw R(m),R(b),
 k}}if(e!=="cache.match"&&e!=="cache.stream"&&e!=="cache.delete")throw Error("Unknown cache operation");let{ignore_method:i=!1}=t;
 if(typeof i!=="boolean")throw TypeError("Invalid cache ignoreMethod");let s=te(n,"strict"),a=await Ir(t.name);if(e==="ca\
@@ -678,14 +678,14 @@ Array.isArray(i.errors)?i.errors:[]).map((c)=>f(c)?c.message:void 0).filter((c)=
 function _r(e){let t=e.schedule;return{instance_id:e.instanceId,workflow_name:e.workflowName,timestamp_ms:e.timestamp.getTime(),
 schedule:t?{cron:t.cron,scheduled_time_ms:t.scheduledTime}:null,payload:e.payload??null}}function We(e){if(typeof e!=="s\
 tring")throw TypeError("Invalid workflow instance ID or event type");return e}function Sr(e){if(typeof e!=="string")throw TypeError("\
-Invalid Workflow step name");return e}function Ft(e){if(!f(e))return!1;let{id:t,retention:n,locationHint:r}=e;if(t!==void 0&&
+Invalid Workflow step name");return e}function Kt(e){if(!f(e))return!1;let{id:t,retention:n,locationHint:r}=e;if(t!==void 0&&
 typeof t!=="string")return!1;if(r!==void 0&&typeof r!=="string")return!1;if(n===void 0)return!0;if(!f(n))return!1;return Object.
 entries(n).every(([o,i])=>(o==="successRetention"||o==="errorRetention")&&typeof i==="number")}function ds(e){if(Array.isArray(e)){
-if(!e.every(Ft))throw TypeError("Invalid workflow batch");return{count:e.length,request:{instances:e},instances:e}}if(!Ft(e)||
+if(!e.every(Kt))throw TypeError("Invalid workflow batch");return{count:e.length,request:{instances:e},instances:e}}if(!Kt(e)||
 e.id!==void 0||e.instances!==void 0)throw TypeError("Invalid workflow batch");let{count:t}=e;if(typeof t!=="number"||!Number.
-isInteger(t))throw TypeError("Invalid workflow batch size");return{count:t,request:e,instances:void 0}}function jt(e,t){
+isInteger(t))throw TypeError("Invalid workflow batch size");return{count:t,request:e,instances:void 0}}function Ht(e,t){
 if(!f(e)||!D(e,"status"))throw TypeError("Invalid workflow instance");let n=We(e.id);if(t!==void 0&&n!==t)throw TypeError("\
-Unexpected workflow instance ID");return{id:n,instance:e}}function Ht(e,{id:t,instance:n}){return{id:t,handle:e.save(n).
+Unexpected workflow instance ID");return{id:n,instance:e}}function Ft(e,{id:t,instance:n}){return{id:t,handle:e.save(n).
 id}}function ls(e,t){if(!f(e)||!ye(e.index)||e.index>=t||!ye(e.code)||typeof e.message!=="string")throw TypeError("Inval\
 id workflow batch error");return{index:e.index,...e.id!==void 0&&{id:We(e.id)},code:e.code,message:e.message}}function Rr(e){
 if(!f(e))return!1;let{retries:t,timeout:n,sensitive:r}=e;if(n!==void 0&&!Number.isSafeInteger(n))return!1;if(r!==void 0&&
@@ -700,7 +700,7 @@ timestamp_ms:i,payload:o.payload})}function ps(e){return typeof Reflect.get(e,"n
 typeof t.done!=="boolean")throw TypeError("Invalid Workflow subscription result");if(t.done)return e.done=!0,l(null);let n=t.
 value;if(!f(n)||n.instanceId!==e.instanceId||typeof n.type!=="string"||typeof n.eventId!=="number"||!Number.isSafeInteger(n.
 eventId)||n.eventId<=e.cursor||!T(n.timestamp))throw TypeError("Invalid Workflow subscription event");let{params:r,output:o,
-...i}=n,s=G({...i,...r!==void 0&&{params:r},...o!==void 0&&{output:o}});return e.cursor=n.eventId,s}class Kt{nextId=1;active=new Map;async open(e,
+...i}=n,s=G({...i,...r!==void 0&&{params:r},...o!==void 0&&{output:o}});return e.cursor=n.eventId,s}class zt{nextId=1;active=new Map;async open(e,
 t){if(!D(e,"subscribe"))throw new A("No Workflow subscription API");let n=We(e.id),r=re(t);if(!f(r))throw TypeError("Inv\
 alid Workflow subscription");let{cursor:o,filter:i}=r;if(o!==void 0&&!T(o))throw TypeError("Invalid Workflow cursor");if(i!==
 void 0&&!j(i))throw TypeError("Invalid Workflow event filter");let s=await e.subscribe({...o!==void 0&&{cursor:o},...i!==
@@ -723,14 +723,14 @@ config");return G(await s.step.do(a,m??{},y,{rollbackConfig:b,async rollback({ct
 error:{name:v.name,message:v.message},output:L===void 0?null:{value:L}},E)}}))}let k=m?await s.step.do(a,m,y):await s.step.
 do(a,y);return G(k)}if(e==="workflow.deleteBatch"){let{ids:s}=t;if(!j(s))throw TypeError("Invalid workflow IDs");return G(await I(Ae(r,
 t.binding),"deleteBatch")(s))}if(e==="workflow.create"||e==="workflow.createBatch"||e==="workflow.get"){let s=Ae(r,t.binding);
-if(e==="workflow.get"){let v=We(W(n));return l(Ht(r,jt(await I(s,"get")(v),v)))}let a=re(n);if(e==="workflow.create"){if(!Ft(a))
-throw TypeError("Invalid workflow options");let v=await I(s,"create")(a);return l(Ht(r,jt(v,a.id)))}let{count:u,request:c,
+if(e==="workflow.get"){let v=We(W(n));return l(Ft(r,Ht(await I(s,"get")(v),v)))}let a=re(n);if(e==="workflow.create"){if(!Kt(a))
+throw TypeError("Invalid workflow options");let v=await I(s,"create")(a);return l(Ft(r,Ht(v,a.id)))}let{count:u,request:c,
 instances:d}=ds(a),y=await I(s,"createBatch")(c);if(!f(y)||!Array.isArray(y.created)||!Array.isArray(y.errors)||y.created.
 length+y.errors.length!==u)throw TypeError("Invalid workflow batch result");let m=y.errors.map((v)=>ls(v,u)),b=new Set;for(let v of m){
 if(b.has(v.index))throw TypeError("Duplicate workflow batch error index");b.add(v.index);let L=d?.[v.index].id;if(L!==void 0&&
 v.id!==void 0&&L!==v.id)throw TypeError("Unexpected workflow batch error ID")}let k=d?.filter((v,L)=>!b.has(L)),E=y.created.
-map((v,L)=>jt(v,k?.[L].id));if(new Set(E.map((v)=>v.id)).size!==E.length)throw TypeError("Duplicate created workflow ID");
-return l({created:E.map((v)=>Ht(r,v)),errors:m})}let o=r.value(t.handle);if(!f(o))throw TypeError("Invalid workflow inst\
+map((v,L)=>Ht(v,k?.[L].id));if(new Set(E.map((v)=>v.id)).size!==E.length)throw TypeError("Duplicate created workflow ID");
+return l({created:E.map((v)=>Ft(r,v)),errors:m})}let o=r.value(t.handle);if(!f(o))throw TypeError("Invalid workflow inst\
 ance");let i=I(o,"status");switch(e){case"workflow.status":{let s=await i();if(!f(s)||typeof s.status!=="string")throw TypeError("\
 Invalid workflow status");let{status:a,output:u,error:c,rollback:d}=s;return G({status:a,...u!==void 0&&{output:u},...c!==
 void 0&&{error:c},...d!==void 0&&{rollback:d}})}case"workflow.sendEvent":{let s=re(n);await I(o,"sendEvent")({type:We(t.
@@ -749,13 +749,13 @@ ectorize operation")}}
 function Wr(e){let{address:t,secure_transport:n="off",allow_half_open:r=!1}=e;if(typeof t!=="string"||!t||typeof r!=="bo\
 olean"||n!=="off"&&n!=="on"&&n!=="starttls")throw TypeError("Invalid TCP socket options");return[t,{secureTransport:n,allowHalfOpen:r}]}
 function hs(e){return f(e)&&typeof e.connect==="function"}function Pr(){return new DOMException("Socket deadline exceede\
-d","TimeoutError")}class zt{deadline=0;closed=!1;timer;pending=new Set;setDeadline(e){if(this.deadline=e,clearTimeout(this.
+d","TimeoutError")}class Jt{deadline=0;closed=!1;timer;pending=new Set;setDeadline(e){if(this.deadline=e,clearTimeout(this.
 timer),!e||!this.pending.size)return;let t=e-Date.now();if(t<=0)this.interrupt(Pr());else this.timer=setTimeout(()=>this.
 setDeadline(e),Math.min(t,2147483647))}interrupt(e){clearTimeout(this.timer);for(let t of this.pending)t(e);this.pending.
 clear()}close(){this.closed=!0,this.interrupt(Error("Socket side closed"))}async run(e){if(this.closed)throw Error("Sock\
 et side closed");if(this.deadline&&this.deadline<=Date.now())throw Pr();let{promise:t,reject:n,resolve:r}=Promise.withResolvers();
 if(this.pending.add(n),this.pending.size===1)this.setDeadline(this.deadline);try{return e().then(r,n),await t}finally{if(this.
-pending.delete(n),!this.pending.size)clearTimeout(this.timer)}}}class Lr{socket;inbound;input=new zt;output=new zt;reader;writer;buffered=!1;reading;readQueue=Promise.
+pending.delete(n),!this.pending.size)clearTimeout(this.timer)}}}class Lr{socket;inbound;input=new Jt;output=new Jt;reader;writer;buffered=!1;reading;readQueue=Promise.
 resolve();constructor(e,t){this.socket=e,this.inbound=t,this.reader=e.readable.getReader();try{this.writer=e.writable.getWriter()}catch(n){
 throw this.reader.releaseLock(),n}}async chunk(){let{value:e,done:t}=await this.reader.read();if(t)return new Uint8Array;
 if(this.inbound==="udp"){let n=new Uint8Array(e.length+1);return n.set(e),n[e.length]=1,n}return e.length?e:this.chunk()}readAhead(e){
@@ -801,20 +801,20 @@ throw TypeError("Invalid socket deadline");if(e!=="socket.set_write_deadline")u.
 eadline")c.setDeadline(i);break;case"socket.close_read":await s.closeRead();break;case"socket.close_write":await s.closeWrite();
 break;case"socket.close":this.connections.delete(o),await s.close();break;default:throw Error("Unknown socket operation")}
 return l(!0)}}
-var ms=826559319,Jt=0,bs=1;
-var st=3,at=4,$t=5,$e=6,Gt=7,Le=0,gs=1,ks=2,vs=3,Es=4,Or=5,Se=6,ut=7,Is=8,Cr=9;function Mr(e){return f(e)&&typeof e.prepare===
+var ms=826559319,$t=0,bs=1;
+var st=3,at=4,Vt=5,Ve=6,Xt=7,Le=0,gs=1,ks=2,vs=3,Es=4,Or=5,Se=6,ut=7,Is=8,Cr=9;function Mr(e){return f(e)&&typeof e.prepare===
 "function"&&typeof e.getBookmark==="function"}async function Fr(e,t,n,r,o){if(e==="d1.durable")return Rs(r.durable?.storage,
 n,o);if(e==="d1.cursor")return _s(r,n,o);if(e==="d1.cursorRows"||e==="d1.cursorClose"){let s=r.value(t.id);if(!(s instanceof
-Yt))throw TypeError("Invalid SQL cursor");if(e==="d1.cursorClose")return r.cursors?.delete(s),s.close(),new Uint8Array;return s.
+Zt))throw TypeError("Invalid SQL cursor");if(e==="d1.cursorClose")return r.cursors?.delete(s),s.close(),new Uint8Array;return s.
 next(t.count,o)}if(e==="d1.withSession"){let s=x(r.env,t.binding);if(!D(s,"withSession"))throw new A("Missing D1 session\
  binding");if(typeof t.constraint!=="string")throw TypeError("Invalid D1 session constraint");let a=s.withSession(t.constraint);
 if(!Mr(a))throw TypeError("Invalid D1 session");return l(r.save(a))}let i=r.value(t.id);if(!Mr(i))throw TypeError("Inval\
-id D1 session handle");switch(e){case"d1.getBookmark":return l(i.getBookmark());case"d1.run":return Zt(i,n,o);default:throw Error("\
+id D1 session handle");switch(e){case"d1.getBookmark":return l(i.getBookmark());case"d1.run":return en(i,n,o);default:throw Error("\
 Unknown D1 operation")}}class be extends H{writeRows(e,t,n=!0){if(n)$r(this,e);let r=this.pos;if(n)this.writeU32(0);let o=0;
 for(let i of t){if(!n)continue;if(!Array.isArray(i)||!e.length||i.length!==e.length)throw TypeError("Invalid D1 row");for(let s of i)
-Jr(this,s);o++}if(n)this.view.setUint32(r,o,!0)}insertStats(e,t){let n=new be(128);Qt(n,t),this.insertBytes(e,n.finish())}writeDurableStatement(e,
-t,n){let r=t===$e||t===Gt,o=r||t===at||t===$t,i=o||t===Jt,s=t!==Jt&&t!==at;if(o)this.writeU8(1);let a=this.pos;if(i)this.
-writeI64(0);if(o)this.writeU8(0);let u=this.pos;if(r||t===$t)this.writeU8(1);let c=e.exec(n.sql,...Qr(n.params)),d,y;try{
+Jr(this,s);o++}if(n)this.view.setUint32(r,o,!0)}insertStats(e,t){let n=new be(128);Gt(n,t),this.insertBytes(e,n.finish())}writeDurableStatement(e,
+t,n){let r=t===Ve||t===Xt,o=r||t===at||t===Vt,i=o||t===$t,s=t!==$t&&t!==at;if(o)this.writeU8(1);let a=this.pos;if(i)this.
+writeI64(0);if(o)this.writeU8(0);let u=this.pos;if(r||t===Vt)this.writeU8(1);let c=e.exec(n.sql,...Qr(n.params)),d,y;try{
 if(this.writeRows(c.columnNames,c.raw(),s),d=c.rowsWritten,r)y=c.rowsRead}finally{c.close()}if(r)this.insertStats(u,{rows_read:y,
 rows_written:d,size_after:e.databaseSize});if(i&&d!==0)this.view.setBigInt64(a,BigInt(Ss(e)),!0)}writeI64(e){if(typeof e===
 "number"&&!Number.isSafeInteger(e))throw RangeError("Unsafe D1 integer");let t=BigInt(e);if(BigInt.asIntN(64,t)!==t)throw RangeError("\
@@ -830,19 +830,19 @@ if(/constraint failed/i.test(t))return vs;if(/syntax error/i.test(t))return Es;i
 return Or;return ut}function Nr(e){let t=e.readStr(),n=e.readU32(),r=[];for(let o=0;o<n;o++){let i=e.readU8();if(i===0)r.
 push(null);else if(i===1){let s=e.readU8();if(s>1)throw Error(`WKD1 invalid bool: ${s}`);r.push(s)}else if(i===2){let s=e.
 readI64();r.push(Number(s))}else if(i===3)r.push(e.readF64());else if(i===4)r.push(e.readStr());else if(i===5)r.push(e.readBytes());else
-throw Error(`WKD1 unknown param tag: ${i}`)}return{sql:t,params:r}}function Xt(e){let t=new Kr(e,"WKD1"),n=t.readU32();if(n!==
-ms)throw Error(`WKD1 bad magic: 0x${n.toString(16)}`);let r=t.readU8(),o;if(r===at||r===$t||r===Gt){let i=t.readU32();if(i===
-0)throw Error("WKD1 empty batch");let s=[];for(let a=0;a<i;a++)s.push(Nr(t));o={kind:r,statements:s}}else{if(r>st&&r!==$e)
+throw Error(`WKD1 unknown param tag: ${i}`)}return{sql:t,params:r}}function Yt(e){let t=new Kr(e,"WKD1"),n=t.readU32();if(n!==
+ms)throw Error(`WKD1 bad magic: 0x${n.toString(16)}`);let r=t.readU8(),o;if(r===at||r===Vt||r===Xt){let i=t.readU32();if(i===
+0)throw Error("WKD1 empty batch");let s=[];for(let a=0;a<i;a++)s.push(Nr(t));o={kind:r,statements:s}}else{if(r>st&&r!==Ve)
 throw Error(`WKD1 unknown kind: ${r}`);o={kind:r,...Nr(t)}}if(t.pos!==e.byteLength)throw Error(`WKD1 trailing bytes: ${e.
 byteLength-t.pos}`);return o}
 function K(e){return new Uint8Array([e&255])}function zr(e){let t=new be(16);return t.writeU8(Le),t.writeI64(e??0),t.finish()}
-function Vt(e,t){for(let n of[t?.changes,t?.last_row_id])if(typeof n==="number"&&Number.isSafeInteger(n))e.writeU8(1),e.
+function Qt(e,t){for(let n of[t?.changes,t?.last_row_id])if(typeof n==="number"&&Number.isSafeInteger(n))e.writeU8(1),e.
 writeI64(n);else e.writeU8(0)}function it(e){return T(e)?e:void 0}function Br(e){return typeof e==="number"&&Number.isFinite(e)&&
-e>=0?e:void 0}function Qt(e,t){e.writeStr(JSON.stringify({rows_read:it(t?.rows_read),rows_written:it(t?.rows_written),size_after:it(t?.
+e>=0?e:void 0}function Gt(e,t){e.writeStr(JSON.stringify({rows_read:it(t?.rows_read),rows_written:it(t?.rows_written),size_after:it(t?.
 size_after),total_attempts:it(t?.total_attempts)||void 0,changed_db:typeof t?.changed_db==="boolean"?t.changed_db:void 0,
 duration_ms:Br(t?.duration),sql_duration_ms:Br(t?.timings?.sql_duration_ms),served_by:typeof t?.served_by==="string"?t.served_by:
 void 0,served_by_region:typeof t?.served_by_region==="string"?t.served_by_region:void 0,served_by_primary:typeof t?.served_by_primary===
-"boolean"?t.served_by_primary:void 0}))}function Ts(e){let t=new be(19);return t.writeU8(Le),Vt(t,e),t.finish()}function Jr(e,
+"boolean"?t.served_by_primary:void 0}))}function Ts(e){let t=new be(19);return t.writeU8(Le),Qt(t,e),t.finish()}function Jr(e,
 t){if(t===null)e.writeU8(0);else if(typeof t==="boolean")e.writeU8(1),e.writeU8(t?1:0);else if(typeof t==="bigint")e.writeU8(2),
 e.writeI64(t);else if(typeof t==="number"){if(!Number.isFinite(t))throw TypeError("Non-finite D1 column");if(Number.isSafeInteger(t))
 e.writeU8(2),e.writeI64(t);else e.writeU8(3),e.writeF64(t)}else if(typeof t==="string")e.writeU8(4),e.writeStr(t);else if(t instanceof
@@ -858,21 +858,21 @@ h column");Jr(e,o[i])}}}function jr(e,t){if(!f(e))return ut;if(e.error||(t||("su
 error);return}function Hr(e,{sql:t,params:n}){let r=e.prepare(t);return n.length>0?r.bind(...n):r}function Ss(e){let t=e.
 exec("SELECT changes()");try{let[n]=t.raw(),r=n?.[0];if(!T(r))throw TypeError("Invalid SQLite change count");return r}finally{
 t.close()}}function Rs(e,t,n){if(!e?.sql||!e.transactionSync)throw new A("No active SQLite-backed Durable Object");let{sql:r}=e,
-o;try{o=Xt(t)}catch{return K(Se)}if(o.kind===st)return K(Se);try{return e.transactionSync(()=>{let i=new be;if(i.writeU8(Le),
+o;try{o=Yt(t)}catch{return K(Se)}if(o.kind===st)return K(Se);try{return e.transactionSync(()=>{let i=new be;if(i.writeU8(Le),
 "statements"in o){i.writeU32(o.statements.length);for(let s of o.statements)i.writeDurableStatement(r,o.kind,s)}else i.writeDurableStatement(r,
-o.kind,o);return i.finish()})}catch(i){return n?.(i),K(Re(i))}}class Yt{cursor;rows;failure;constructor(e){this.cursor=e,
+o.kind,o);return i.finish()})}catch(i){return n?.(i),K(Re(i))}}class Zt{cursor;rows;failure;constructor(e){this.cursor=e,
 this.rows=e.raw()[Symbol.iterator]()}next(e,t){if(!O(e))throw TypeError("Invalid SQL page size");if(this.failure)return this.
 failure;try{let n=[];while(n.length<e){let r=this.rows.next();if(r.done)break;n.push(r.value)}return Vr(this.cursor.columnNames,
 n)}catch(n){return t?.(n),this.cursor.close(),this.failure=K(Re(n))}}close(){this.cursor.close()}}function _s(e,t,n){let r=e.
-durable?.storage?.sql;if(!r)throw new A("No active SQLite-backed Durable Object");let o;try{o=Xt(t)}catch{return K(Se)}if("\
-statements"in o||o.kind!==bs)return K(Se);try{let i=r.exec(o.sql,...Qr(o.params));try{let s=new Yt(i);return(e.cursors??=
+durable?.storage?.sql;if(!r)throw new A("No active SQLite-backed Durable Object");let o;try{o=Yt(t)}catch{return K(Se)}if("\
+statements"in o||o.kind!==bs)return K(Se);try{let i=r.exec(o.sql,...Qr(o.params));try{let s=new Zt(i);return(e.cursors??=
 new Set).add(s),zr(e.save(s).id)}catch(s){throw i.close(),s}}catch(i){return n?.(i),K(Re(i))}}function Qr(e){return e.map((t)=>t instanceof
-Uint8Array?t.buffer:t)}async function Zt(e,t,n){let r;try{r=Xt(t)}catch{return K(Se)}try{if("statements"in r){if(typeof e.
+Uint8Array?t.buffer:t)}async function en(e,t,n){let r;try{r=Yt(t)}catch{return K(Se)}try{if("statements"in r){if(typeof e.
 batch!=="function")return K(Se);let u=r.statements.map((y)=>Hr(e,y)),c=await e.batch(u);if(!Array.isArray(c)||c.length!==
 u.length)return K(ut);let d=new be;d.writeU8(Le),d.writeU32(c.length);for(let y of c){let m=jr(y,!0);if(m!==void 0)return n?.(y.
-error),K(m);if(Vt(d,y.meta),r.kind===Gt)Qt(d,y.meta);if(r.kind!==at)qr(d,y.results)}return d.finish()}let o=Hr(e,r);if(r.
-kind===Jt||r.kind===st||r.kind===$e){let u=await o.run(),c=jr(u,r.kind===$e);if(c!==void 0)return n?.(u.error),K(c);if(r.
-kind===$e){let d=new be;return d.writeU8(Le),Vt(d,u.meta),Qt(d,u.meta),qr(d,u.results),d.finish()}return r.kind===st?Ts(u.
+error),K(m);if(Qt(d,y.meta),r.kind===Xt)Gt(d,y.meta);if(r.kind!==at)qr(d,y.results)}return d.finish()}let o=Hr(e,r);if(r.
+kind===$t||r.kind===st||r.kind===Ve){let u=await o.run(),c=jr(u,r.kind===Ve);if(c!==void 0)return n?.(u.error),K(c);if(r.
+kind===Ve){let d=new be;return d.writeU8(Le),Qt(d,u.meta),Gt(d,u.meta),qr(d,u.results),d.finish()}return r.kind===st?Ts(u.
 meta):zr(u.meta?.changes)}let i=await o.raw({columnNames:!0});if(!Array.isArray(i))return K(ut);let s=i.values(),a=s.next();
 return Vr(a.done?[]:a.value,s)}catch(o){return n?.(o),K(Re(o))}}
 var Gr=827411287,Us=1,xs=2,Ds=0,Ws=1,Ps=2;function Xr(e){if(e instanceof Uint8Array)return e;if(e instanceof Uint8ClampedArray)
@@ -883,52 +883,52 @@ function Ls(e,t){let n=new Map,r=new H;r.writeU32(Gr),r.writeU8(Us),r.writeStr(e
 length);for(let i of o){let{id:s,timestamp:a,attempts:u=1}=i;if(typeof s!=="string"||!s||n.has(s))throw TypeError("Inval\
 id queue message ID");n.set(s,i);let c=a instanceof Date?a.getTime():a??0;if(!T(c))throw TypeError("Invalid queue timest\
 amp");if(!O(u))throw TypeError("Invalid queue attempts");if(r.writeStr(s),r.writeU64(c),r.writeU32(u),t)r.writeU32(0);else{
-let{body:d}=i;if(typeof d==="string")r.writeStr(d);else r.writeBytes(Yr(d))}}return{bytes:r.finish(),byId:n}}function nn(e){
+let{body:d}=i;if(typeof d==="string")r.writeStr(d);else r.writeBytes(Yr(d))}}return{bytes:r.finish(),byId:n}}function rn(e){
 let t=new ae(e,"WKQ1"),n=t.readU32();if(n!==Gr)throw Error(`WKQ1 bad magic: 0x${n.toString(16)}`);let r=t.readU8();if(r!==
 xs)throw Error(`WKQ1 bad kind: ${r}`);let o=t.readU32(),i=[];for(let s=0;s<o;s++){let a=t.readU8(),u=Number(t.readU64());
 if(a===Ds){if(u!==0)throw Error("invalid queue delay on acknowledgement");i.push({kind:"ack"})}else if(a===Ws)i.push({kind:"\
 retry",delaySeconds:u});else if(a===Ps){if(u!==0)throw Error("invalid queue delay on default retry");i.push({kind:"retry\
 Default"})}else throw Error(`WKQ1 bad disposition tag: ${a}`)}if(t.pos!==e.byteLength)throw Error(`WKQ1 trailing bytes: ${e.
-byteLength-t.pos}`);return i}function rn(e,t){if(t.length!==e.messages.length)throw Error(`queue disposition count misma\
+byteLength-t.pos}`);return i}function on(e,t){if(t.length!==e.messages.length)throw Error(`queue disposition count misma\
 tch: got ${t.length}, expected ${e.messages.length}`);for(let n=0;n<e.messages.length;n++){let r=e.messages[n],o=t[n];if(o.
-kind==="ack")r.ack();else if(o.kind==="retryDefault")r.retry();else r.retry({delaySeconds:o.delaySeconds})}}function tn(e){
+kind==="ack")r.ack();else if(o.kind==="retryDefault")r.retry();else r.retry({delaySeconds:o.delaySeconds})}}function nn(e){
 if(e===null||e===void 0)return{};if(typeof e!=="number")throw TypeError("invalid queue delay");return{delaySeconds:e}}function Os(e,
 t,n){switch(e){case"text":return W(t);case"bytes":return new Uint8Array(t);case"json":return N(t);case"v8":{let r=JSON.parse(W(t));
 if(!f(r))throw Error("invalid queue V8 reference");return n.value(r.id)}default:throw Error("invalid queue content type")}}
 function Cs(e,t,n){if(!Array.isArray(e))throw Error("invalid queue batch");let r=0,o=e.map((i)=>{if(!f(i))throw Error("i\
 nvalid queue message");let s=i.size;if(!T(s,t.length-r))throw Error("invalid queue message size");let a=i.content_type,u=Os(a,
-t.subarray(r,r+s),n);return r+=s,{body:u,contentType:a,...tn(i.delay_sec)}});if(r!==t.length)throw Error("trailing queue\
- message bytes");return o}function en(e){if(!f(e))return l(null);let{backlogCount:t,backlogBytes:n,oldestMessageTimestamp:r}=e,
+t.subarray(r,r+s),n);return r+=s,{body:u,contentType:a,...nn(i.delay_sec)}});if(r!==t.length)throw Error("trailing queue\
+ message bytes");return o}function tn(e){if(!f(e))return l(null);let{backlogCount:t,backlogBytes:n,oldestMessageTimestamp:r}=e,
 o=r instanceof Date?r.getTime():r;if(![t,n,o??0].every(Number.isFinite))return l(null);return l({backlog_count:t,backlog_bytes:n,
 oldest_message_timestamp_ms:o??null})}async function eo(e,t,n,r){if(e==="queue.metrics"){let b=x(r.env,t.binding);if(!D(b,
-"metrics"))throw TypeError("Queue metrics unavailable");return en(await b.metrics())}let o=e==="queue.send"||e==="queue.\
+"metrics"))throw TypeError("Queue metrics unavailable");return tn(await b.metrics())}let o=e==="queue.send"||e==="queue.\
 sendWithMetrics";if(e==="queue.open"||o||(e==="queue.sendBatch"||e==="queue.sendBatchWithMetrics")){let b=x(r.env,t.binding);
 if(!f(b))throw Error("invalid queue binding");if(e==="queue.open"){if(!D(b,"send")||!D(b,"sendBatch"))throw Error("inval\
 id queue binding");return l(!0)}let k=Cs(t.messages,n,r),E;if(o){if(!D(b,"send")||k.length!==1)throw Error("invalid queu\
 e send");let{body:v,...L}=k[0];E=await b.send(v,L)}else{if(!D(b,"sendBatch"))throw Error("invalid queue sendBatch");E=await b.
-sendBatch(k,tn(t.delay_sec))}if(e==="queue.sendWithMetrics"||e==="queue.sendBatchWithMetrics"){let v=f(E)?E.metadata:void 0;
-return en(f(v)?v.metrics:null)}return l(!0)}let s=r.queue;if(!s)throw Error("no active queue batch");let{batch:a,byId:u,
-disposed:c}=s;if(e==="queue.batchMetrics")return en(a.metadata?.metrics);if(e==="queue.ackAll"||e==="queue.retryAll"){if(s.
+sendBatch(k,nn(t.delay_sec))}if(e==="queue.sendWithMetrics"||e==="queue.sendBatchWithMetrics"){let v=f(E)?E.metadata:void 0;
+return tn(f(v)?v.metrics:null)}return l(!0)}let s=r.queue;if(!s)throw Error("no active queue batch");let{batch:a,byId:u,
+disposed:c}=s;if(e==="queue.batchMetrics")return tn(a.metadata?.metrics);if(e==="queue.ackAll"||e==="queue.retryAll"){if(s.
 handled)throw Error("queue batch already handled");s.handled=!0;try{if(e==="queue.ackAll"){if(!a.ackAll)throw Error("mis\
-sing queue ackAll");a.ackAll()}else{if(!a.retryAll)throw Error("missing queue retryAll");let b=tn(t.delay_sec);a.retryAll(b.
+sing queue ackAll");a.ackAll()}else{if(!a.retryAll)throw Error("missing queue retryAll");let b=nn(t.delay_sec);a.retryAll(b.
 delaySeconds===void 0?void 0:b)}}catch(b){throw s.handled=!1,b}return l(!0)}let{id:d}=t;if(typeof d!=="string")throw TypeError("\
 Invalid queue message ID");let y=u.get(d);if(!y)throw Error("unknown queue message");if(e==="queue.dispose"||e==="queue.\
 implicit"){if(s.handled||c.has(d))throw Error("Message already handled");if(c.add(d),e==="queue.implicit")return new Uint8Array;
-try{rn({messages:[y]},nn(n))}catch(b){throw c.delete(d),b}return new Uint8Array}let m=y.body;switch(e){case"queue.body":
+try{on({messages:[y]},rn(n))}catch(b){throw c.delete(d),b}return new Uint8Array}let m=y.body;switch(e){case"queue.body":
 return Yr(m);case"queue.stringBody":if(typeof m!=="string")throw Error("queue body is not a string");return l(m);case"qu\
 eue.bytesBody":{let b=Xr(m);if(!b)throw Error("queue body is not bytes");return b}case"queue.jsonBody":return P(m);case"\
 queue.v8Body":return l(r.save(m));default:throw Error(`unknown queue operation: ${e}`)}}
-class on{running=new Map;last=0;call;waitUntil;available;constructor(e,t,n){this.call=e,this.waitUntil=t,this.available=
+class sn{running=new Map;last=0;call;waitUntil;available;constructor(e,t,n){this.call=e,this.waitUntil=t,this.available=
 n}start(e,t,n){if(!this.available(e,t))return 0;let r=Promise.withResolvers(),o=r.promise.then(()=>this.call(e,t,n));o.catch(()=>{
 return});let i=!1;queueMicrotask(()=>{if(!i)r.resolve()});let s=++this.last;return this.running.set(s,{result:o,drop:()=>void(i=
 !0)}),s}take(e){let t=this.running.get(e);return this.running.delete(e),t}finish(e){let t=this.take(e);if(!t)return Promise.
 reject(e?Error("Unknown call"):new A("Missing binding"));return t.result}defer(e){let t=this.take(e);if(!t)return e?-1:-2;
 let n=this.waitUntil(()=>t.result);if(n!==0)t.drop();return n}}
 var io=827476823;
-var so=1,ao=2,uo=3,co=4,lo=5,fo=6,dt=7,wo=8,po=9,yo=10,Ms=0,Ns=1,Bs=2,to=0,no=1,qs=2,js=3,Hs=4,Fs=5,Ks=6,sn=10,zs=11,ge=12;
+var so=1,ao=2,uo=3,co=4,lo=5,fo=6,dt=7,wo=8,po=9,yo=10,Ms=0,Ns=1,Bs=2,to=0,no=1,qs=2,js=3,Hs=4,Fs=5,Ks=6,an=10,zs=11,ge=12;
 class ho extends H{async writeKeys(e,t){let n=this.pos;this.writeU32(0);let r=new Set,o=0,i=async(s)=>{if(!e.list)throw Error("\
 bucket.list unavailable");let a=await e.list({...t&&{prefix:t},...s&&{cursor:s}});if(!Array.isArray(a.objects)||typeof a.
-truncated!=="boolean")throw TypeError("Invalid R2 list response");for(let c of a.objects)this.writeStr(cn(c.key));if(o+=
+truncated!=="boolean")throw TypeError("Invalid R2 list response");for(let c of a.objects)this.writeStr(dn(c.key));if(o+=
 a.objects.length,!a.truncated)return;let u=a.cursor;if(typeof u!=="string"||!u||r.has(u))throw TypeError("Missing or rep\
 eated R2 list cursor");return r.add(u),i(u)};await i(),this.view.setUint32(n,o,!0)}}class mo extends ae{readOptStr(){let e=this.
 readU8();if(e===0)return null;if(e!==1)throw Error("Invalid WKR1 optional string tag");return this.readStr()}readCondition(){
@@ -936,7 +936,7 @@ let e=this.readU8();if(e===Ms)return{kind:"none"};if(e===Ns)return{kind:"etagMat
 etagDoesNotMatch",etag:this.readStr()};throw Error(`WKR1 unknown condition tag: ${e}`)}}function ro(e){return e.kind==="\
 none"?void 0:{[e.kind]:e.etag}}function ct(e,t){let n=fe(t?js:qs);n.writeStr(e.key),n.writeU64(e.size),n.writeStr(e.etag);
 let r=e.httpMetadata?.contentType??void 0;if(n.writeU8(r===void 0?0:1),r!==void 0)n.writeStr(r);return t?n.finishWithBytes(t):
-n.finish()}function an(e,t){if(!e.resumeMultipartUpload)throw Error("bucket.resumeMultipartUpload unavailable");return e.
+n.finish()}function un(e,t){if(!e.resumeMultipartUpload)throw Error("bucket.resumeMultipartUpload unavailable");return e.
 resumeMultipartUpload(t.key,t.uploadId)}function fe(e){let t=new ho;return t.writeU32(io),t.writeU8(e),t}function X(e,t){
 let n=fe(e),r=typeof t==="string"?t:t instanceof Error?t.message:t===null||t===void 0?"":JSON.stringify(t);return n.writeStr(r),
 n.finish()}function Js(e){let t=new mo(e,"WKR1"),n=t.readU32();if(n!==io)throw Error(`WKR1 bad magic: 0x${n.toString(16)}`);
@@ -950,18 +950,18 @@ for(let s=0;s<o;s++)i.push({partNumber:e.readU16(),etag:e.readStr()});return{op:
 key:e.readStr(),uploadId:e.readStr()};default:throw Error(`WKR1 unknown op: ${t}`)}}async function bo(e,t,n,r){let o;try{
 o=Js(t)}catch(i){return X(ge,i instanceof Error?i.message:String(i))}try{switch(o.op){case so:{if(!e.get)return X(ge,"bu\
 cket.get unavailable");let i=ro(o.onlyIf),s=await e.get(o.key,i?{onlyIf:i}:void 0);if(!s)return fe(no).finish();if(typeof s.
-arrayBuffer!=="function")return X(sn,"etag condition not satisfied");return ct(s,new Uint8Array(await s.arrayBuffer()))}case ao:{
+arrayBuffer!=="function")return X(an,"etag condition not satisfied");return ct(s,new Uint8Array(await s.arrayBuffer()))}case ao:{
 if(!e.head)return X(ge,"bucket.head unavailable");let i=await e.head(o.key);if(!i)return fe(no).finish();return ct(i)}case uo:{
 if(!e.put)return X(ge,"bucket.put unavailable");let i={},s=ro(o.onlyIf);if(s)i.onlyIf=s;if(o.contentType)i.httpMetadata=
-{contentType:o.contentType};let a=await e.put(o.key,o.body,Object.keys(i).length>0?i:void 0);if(!a)return X(sn,"etag con\
+{contentType:o.contentType};let a=await e.put(o.key,o.body,Object.keys(i).length>0?i:void 0);if(!a)return X(an,"etag con\
 dition not satisfied");return ct(a)}case co:{if(!e.delete)return X(ge,"bucket.delete unavailable");return await e.delete(o.
 key),fe(to).finish()}case lo:{let i=fe(Hs);return await i.writeKeys(e,o.prefix),i.finish()}case fo:{if(!e.createMultipartUpload)
 return X(ge,"bucket.createMultipartUpload unavailable");let i=o.contentType?{httpMetadata:{contentType:o.contentType}}:void 0,
 s=await e.createMultipartUpload(o.key,i),a=fe(Fs);return a.writeStr(s.uploadId),a.finish()}case dt:case yo:{let i=o.op===
-dt?o.body:n?.take(o.stream);if(!i)throw Error("Missing R2 upload stream");try{let a=await an(e,o).uploadPart(o.partNumber,
+dt?o.body:n?.take(o.stream);if(!i)throw Error("Missing R2 upload stream");try{let a=await un(e,o).uploadPart(o.partNumber,
 i),u=fe(Ks);return u.writeU16(a.partNumber),u.writeStr(a.etag),u.finish()}catch(s){if(i instanceof ReadableStream)R(i);throw s}}case wo:
-return ct(await an(e,o).complete(o.parts));case po:return await an(e,o).abort(),fe(to).finish();default:return X(ge,"uns\
-upported R2 op")}}catch(i){let s=i instanceof Error?i.message:String(i);if(/precondition/i.test(s))return X(sn,s);if("up\
+return ct(await un(e,o).complete(o.parts));case po:return await un(e,o).abort(),fe(to).finish();default:return X(ge,"uns\
+upported R2 op")}}catch(i){let s=i instanceof Error?i.message:String(i);if(/precondition/i.test(s))return X(an,s);if("up\
 loadId"in o&&(f(i)&&(i.code===10024||i.code==="NoSuchUpload")||/no\s*such\s*upload|upload.*(?:not found|does not exist)|\b10024\b/i.
 test(s)))return X(zs,o.uploadId);return r?.(i),X(ge,s)}}function Vs(e){return f(e)&&e.body instanceof ReadableStream}function ke(e){
 if(e===null||e===void 0)return null;if(typeof e!=="string")throw TypeError("Invalid R2 string");return e}function go(e){
@@ -973,16 +973,16 @@ if(!(e instanceof Date)||!Number.isFinite(e.getTime()))throw TypeError("Invalid 
 void 0)continue;if(typeof o!=="string"||o.length%2||!/^[0-9a-f]+$/iu.test(o))throw TypeError("Invalid R2 checksums");n[r]=
 o}return n}function Gs(e){let t=e??{};if(!f(t))throw TypeError("Invalid R2 HTTP metadata");return{content_type:ke(t.contentType),
 content_language:ke(t.contentLanguage),content_disposition:ke(t.contentDisposition),content_encoding:ke(t.contentEncoding),
-cache_control:ke(t.cacheControl),cache_expiry_ms:t.cacheExpiry===void 0||t.cacheExpiry===null?null:vo(t.cacheExpiry)}}function Ve(e,
+cache_control:ke(t.cacheControl),cache_expiry_ms:t.cacheExpiry===void 0||t.cacheExpiry===null?null:vo(t.cacheExpiry)}}function Qe(e,
 t){if(!f(e)||typeof e.key!=="string"||typeof e.version!=="string"||typeof e.etag!=="string"||typeof e.httpEtag!=="string"||
 !T(e.size))throw TypeError("Invalid R2 object");return{key:e.key,version:e.version,size:e.size,etag:e.etag,http_etag:e.httpEtag,
 uploaded_ms:vo(e.uploaded),http_metadata:!t||t.includes("httpMetadata")?Gs(e.httpMetadata):void 0,custom_metadata:!t||t.
 includes("customMetadata")?ko(e.customMetadata):void 0,checksums:Qs(e.checksums),storage_class:e.storageClass===""?void 0:
-go(e.storageClass)}}function un(e){if(!T(e))throw TypeError("Invalid R2 date");return new Date(e)}function Io(e){if(!f(e))
+go(e.storageClass)}}function cn(e){if(!T(e))throw TypeError("Invalid R2 date");return new Date(e)}function Io(e){if(!f(e))
 throw TypeError("Invalid R2 condition");if("if-match"in e||"if-none-match"in e){let o=new Headers;for(let i of["if-match",
 "if-none-match"]){let s=ke(e[i]);if(s!==null)o.set(i,s)}return o}let{uploadedBefore:t,uploadedAfter:n,...r}=e;if(r.secondsGranularity!==
 void 0&&typeof r.secondsGranularity!=="boolean")throw TypeError("Invalid R2 timestamp precision");if(ke(r.etagMatches),ke(r.
-etagDoesNotMatch),t!==void 0)r.uploadedBefore=un(t);if(n!==void 0)r.uploadedAfter=un(n);return r}function Xs(e){if(typeof e===
+etagDoesNotMatch),t!==void 0)r.uploadedBefore=cn(t);if(n!==void 0)r.uploadedAfter=cn(n);return r}function Xs(e){if(typeof e===
 "string")return new Headers({range:e});if(!f(e))return null;let t=Object.entries(e);if(!t.length||t.some(([n,r])=>!["off\
 set","length","suffix"].includes(n)||!T(r)))return null;return e}function Ys(e,t){let n=/^bytes=(\d+)-(\d*)$/i.exec(e.get("\
 range")??"");if(!n)return!1;let r=Number(n[1]);return r>=t&&(!n[2]||r<=Number(n[2]))}function Zs(e,t){if(e===void 0||e===
@@ -991,30 +991,30 @@ return{offset:e.offset,length:e.length}}function Ao(e,t){if(!f(e))throw TypeErro
 customMetadata:r,storageClass:o,...i}=e,s=Object.keys(i);if(s.length>1||s.some((y)=>t!=="put"||!Eo.includes(y)||typeof i[y]!==
 "string"))throw TypeError("Invalid R2 checksum");let a=go(o),u={customMetadata:ko(r),...a&&{storageClass:a},...i};if(n===
 void 0)return u;if(!f(n))throw TypeError("Invalid R2 HTTP metadata");let{cacheExpiry:c,...d}=n;if(!j(Object.values(d)))throw TypeError("\
-Invalid R2 HTTP metadata");return{...u,httpMetadata:c===void 0?d:{...d,cacheExpiry:un(c)}}}function ea(e){if(!f(e))throw TypeError("\
+Invalid R2 HTTP metadata");return{...u,httpMetadata:c===void 0?d:{...d,cacheExpiry:cn(c)}}}function ea(e){if(!f(e))throw TypeError("\
 Invalid R2 list options");let{include:t}=e;if(!Array.isArray(t)||!t.every((n)=>n==="httpMetadata"||n==="customMetadata"))
 throw TypeError("Invalid R2 list include");for(let[n,r]of Object.entries(e)){if(n==="include"||n==="limit"&&typeof r==="\
 number")continue;if(["prefix","delimiter","cursor","startAfter"].includes(n)&&typeof r==="string")continue;throw TypeError("\
-Invalid R2 list options")}}function cn(e){if(typeof e!=="string")throw TypeError("Invalid R2 key");return e}async function oo(e,
-t,n,r){let o=!1;try{let i=x(e.env,t.binding);if(!f(i)||!D(i,"put"))throw TypeError("Invalid R2 bucket");let s=cn(t.key),
+Invalid R2 list options")}}function dn(e){if(typeof e!=="string")throw TypeError("Invalid R2 key");return e}async function oo(e,
+t,n,r){let o=!1;try{let i=x(e.env,t.binding);if(!f(i)||!D(i,"put"))throw TypeError("Invalid R2 bucket");let s=dn(t.key),
 a=Ao(t.options,"put"),u=r?Io(t.onlyIf):void 0,c=n instanceof Uint8Array?new Uint8Array(n):n,d=await i.put(s,c,u?{...a,onlyIf:u}:
-a);if(u&&d===null)return l(null);let y=l(Ve(d));return o=!0,y}finally{if(!o&&n instanceof ReadableStream)R(n)}}async function To(e,
+a);if(u&&d===null)return l(null);let y=l(Qe(d));return o=!0,y}finally{if(!o&&n instanceof ReadableStream)R(n)}}async function To(e,
 t,n,r){if(e==="r2.putStream"||e==="r2.putStreamIf"){if(!z(t.stream)||n.byteLength!==0)throw TypeError("Invalid R2 upload\
  stream");return oo(r,t,r.streams.take(t.stream),e==="r2.putStreamIf")}if(e==="r2.put"||e==="r2.putIf")return oo(r,t,n,e===
 "r2.putIf");let o=x(r.env,t.binding);if(!f(o))throw TypeError("Invalid R2 bucket");if(e==="r2.open"){if(!D(o,"head"))throw TypeError("\
 Invalid R2 bucket");return l(!0)}if(e==="r2.list"){if(!D(o,"list"))throw TypeError("Invalid R2 bucket");let{options:s}=t;
 ea(s);let a=await o.list(s);if(!f(a)||!Array.isArray(a.objects))throw TypeError("Invalid R2 list result");return l({objects:a.
-objects.map((u)=>Ve(u,s.include)),truncated:a.truncated,cursor:a.cursor??null,delimited_prefixes:a.delimitedPrefixes})}if(e===
+objects.map((u)=>Qe(u,s.include)),truncated:a.truncated,cursor:a.cursor??null,delimited_prefixes:a.delimitedPrefixes})}if(e===
 "r2.deleteMany"){let{keys:s}=t;if(!j(s))throw TypeError("Invalid R2 delete batch");if(!D(o,"delete"))throw TypeError("In\
-valid R2 bucket");if(s.length)await o.delete(s);return l(!0)}let i=cn(t.key);switch(e){case"r2.createMultipart":{if(!D(o,
+valid R2 bucket");if(s.length)await o.delete(s);return l(!0)}let i=dn(t.key);switch(e){case"r2.createMultipart":{if(!D(o,
 "createMultipartUpload"))throw TypeError("Invalid R2 bucket");let s=await o.createMultipartUpload(i,Ao(t.options,"multip\
 art"));if(!f(s)||typeof s.uploadId!=="string"||!s.uploadId)throw TypeError("Invalid R2 upload ID");return l(s.uploadId)}case"\
-r2.head":{if(!D(o,"head"))throw TypeError("Invalid R2 bucket");let s=await o.head(i);return l(s===null?null:Ve(s))}case"\
+r2.head":{if(!D(o,"head"))throw TypeError("Invalid R2 bucket");let s=await o.head(i);return l(s===null?null:Qe(s))}case"\
 r2.get":{if(!D(o,"get"))throw TypeError("Invalid R2 bucket");let s=t.options;if(s!==void 0&&!f(s))throw TypeError("Inval\
 id R2 get options");let a=s?.onlyIf===void 0?void 0:Io(s.onlyIf),u=s?.range===void 0?void 0:Xs(s.range);if(u===null)return l("\
 invalid_range");let c;try{c=s===void 0?await o.get(i):await o.get(i,{...a&&{onlyIf:a},...u&&{range:u}})}catch(y){if(u&&y instanceof
 Error&&y.message.endsWith("(10039)"))return l("invalid_range");throw y}if(c===null)return l(null);if(a&&f(c)&&c.body===void 0)
-return l({metadata:Ve(c),body:null,range:null});if(!Vs(c)||c.body.locked)throw TypeError("Invalid R2 body");let d;try{let y=Ve(c),
+return l({metadata:Qe(c),body:null,range:null});if(!Vs(c)||c.body.locked)throw TypeError("Invalid R2 body");let d;try{let y=Qe(c),
 m=Zs(c.range,y.size);if(u instanceof Headers&&Ys(u,y.size))return l("invalid_range");return d=r.streams.add(c.body),l({metadata:y,
 body:d,...s&&{range:m}})}finally{if(!d)R(c.body)}}case"r2.delete":if(!D(o,"delete"))throw TypeError("Invalid R2 bucket");
 return await o.delete(i),l(!0);default:throw TypeError(`Unknown R2 operation: ${e}`)}}
@@ -1038,7 +1038,7 @@ ecords");if(r.length){let o=x(e.env,t);if(!D(o,"send"))throw TypeError("Invalid 
 var ra=new TextDecoder;function oa(e){if(!e||typeof e.__blood_last_trap_ptr!=="function"||!e.memory)return null;let t;try{
 t=e.__blood_last_trap_ptr()>>>0}catch{return null}let n=e.memory.buffer;if(!t||t+16>n.byteLength)return null;let r=new DataView(n,
 t,16),o=r.getUint32(0,!0),i=r.getUint32(4,!0),s=r.getUint32(8,!0),a=r.getUint32(12,!0),u="";if(a>0&&s+a<=n.byteLength)u=
-ra.decode(new Uint8Array(n,s,a));return{kind:o,exprId:i,fnWord:s,fnLen:a,fn:u}}function dn(e,t){let n=oa(e);if(!n||!n.kind&&
+ra.decode(new Uint8Array(n,s,a));return{kind:o,exprId:i,fnWord:s,fnLen:a,fn:u}}function ln(e,t){let n=oa(e);if(!n||!n.kind&&
 !n.exprId&&!n.fnWord&&!n.fnLen)return t instanceof Error?t:new Error(String(t));let r=n.fn?` in ${n.fn}`:n.fnWord?` (fn \
 #${n.fnWord})`:"";return new Error(`Blood Wasm trap kind=${n.kind} expr=${n.exprId}${r}`)}
 var ia=33554432,sa=128;function Uo(e,t){let n=new Uint8Array(1+t.length);return n[0]=e,n.set(t,1),n}function xo(e){return typeof e===
@@ -1047,16 +1047,16 @@ if(e.length>t)return;if(e.length<=4096){let o=M.encode("\x00"+e);return o.length
 let r=new Uint8Array(n+1);return M.encodeInto(e,r.subarray(1)),r}if(e instanceof ArrayBuffer&&e.byteLength<=t)return Uo(1,
 new Uint8Array(e));return}function Wo(e){let t=Do(e,Number.POSITIVE_INFINITY);if(!t)throw TypeError("Invalid WebSocket m\
 essage");return t}function Po(e,t,n){if(t>=sa)return;return Do(e,ia-n)}function lt(e,t,n,r){if(e.readyState===WebSocket.
-CLOSING&&t!==1006)if(xo(t))e.close(t,n);else e.close();return Uo(2,l({code:t,reason:n,was_clean:r}))}function ln(e,t){if(!e?.
+CLOSING&&t!==1006)if(xo(t))e.close(t,n);else e.close();return Uo(2,l({code:t,reason:n,was_clean:r}))}function fn(e,t){if(!e?.
 getWebSockets)throw new A("No active Durable Object");if(t!==void 0&&typeof t!=="string")throw TypeError("Invalid WebSoc\
-ket tag");return t===void 0?e.getWebSockets():e.getWebSockets(t)}function Lo(e,t){let n=0;for(let r of ln(e,t))if(r.readyState===
-WebSocket.OPEN)n++;return n}function Oo(e,t){let n=e.durable,r=ln(n,t).filter((i)=>i.readyState===WebSocket.OPEN);if(!n?.
+ket tag");return t===void 0?e.getWebSockets():e.getWebSockets(t)}function Lo(e,t){let n=0;for(let r of fn(e,t))if(r.readyState===
+WebSocket.OPEN)n++;return n}function Oo(e,t){let n=e.durable,r=fn(n,t).filter((i)=>i.readyState===WebSocket.OPEN);if(!n?.
 getTags)throw new A("No active Durable Object");let o=n.getTags.bind(n);return l(r.map((i)=>({id:e.save(new Oe(i,n)).id,
-tags:o(i),current:e.websocket?.holds(i)??!1})))}function Co(e,t,n,r){let o=ln(e,t),i={sent:0,skipped:0,failed:0};for(let s of o){
+tags:o(i),current:e.websocket?.holds(i)??!1})))}function Co(e,t,n,r){let o=fn(e,t),i={sent:0,skipped:0,failed:0};for(let s of o){
 if(r?.holds(s))continue;if(s.readyState!==WebSocket.OPEN){i.skipped++;continue}try{s.send(n),i.sent++}catch{i.failed++}}
 return l(i)}function Mo(e,t,n,r){if(!e?.acceptWebSocket)throw new A("No active Durable Object");if(!j(r))throw TypeError("\
 Invalid WebSocket tags");let{0:o,1:i}=new WebSocketPair;return i.serializeAttachment(n),e.acceptWebSocket(i,r),No(o,t)}function No(e,
-t){return new Response(null,{status:101,headers:t,webSocket:e})}class fn{socket;listeners=new AbortController;events=[];pendingBytes=0;ended=!1;waiting;constructor(e){
+t){return new Response(null,{status:101,headers:t,webSocket:e})}class wn{socket;listeners=new AbortController;events=[];pendingBytes=0;ended=!1;waiting;constructor(e){
 this.socket=e}accept(){let e=this.socket,t={signal:this.listeners.signal};e.binaryType="arraybuffer",e.addEventListener("\
 message",(n)=>{let r=n.data;if(typeof r!=="string"&&!(r instanceof ArrayBuffer)){this.fail(1003);return}let o=Po(r,this.
 events.length,this.pendingBytes);if(!o){this.fail(1013);return}this.push(o)},t),e.addEventListener("close",({code:n,reason:r,
@@ -1070,14 +1070,14 @@ setTimeout(()=>{if(this.waiting!==r)return;this.waiting=void 0,r.reject(new DOME
 TimeoutError"))},t):void 0;try{return await r.promise}finally{if(o!==void 0)clearTimeout(o)}}send(e){if(this.ended||this.
 socket.readyState!==WebSocket.OPEN)throw Error("WebSocket closed");this.socket.send(e)}close(e=1e3,t=""){if(this.listeners.
 abort(),this.ended=!0,this.waiting?.reject(Error("WebSocket closed")),this.waiting=void 0,this.events.length=0,this.socket.
-readyState===WebSocket.OPEN)this.socket.close(e,t)}}function Bo(e,t,n,r){let o=e instanceof fn?"websocket.client.":"webs\
+readyState===WebSocket.OPEN)this.socket.close(e,t)}}function Bo(e,t,n,r){let o=e instanceof wn?"websocket.client.":"webs\
 ocket.",i=t.startsWith(o)?t.slice(o.length):"";if(i==="text")e.send(W(r));else if(i==="binary")e.send(new Uint8Array(r));else if(i===
 "close"){if(!xo(n)||r.length>123)throw TypeError("Invalid WebSocket close");return e.close(n,W(r)),"closed"}else throw Error("\
-Unknown WebSocket operation");return"sent"}class wn{clients;next=1;async open(e,t,n){let r=Mt(n,e.target),o=Ct(e),i=te(t,
+Unknown WebSocket operation");return"sent"}class pn{clients;next=1;async open(e,t,n){let r=Nt(n,e.target),o=Mt(e),i=te(t,
 "strict");if(i.method!=="GET"||i.body)throw TypeError("Invalid WebSocket request");return i.headers.set("upgrade","webso\
-cket"),Bt(Nt(n,e),void 0,async(s)=>{let a=await r.fetch(new Request(i,{...o,signal:s}));if(!(a instanceof Response))throw TypeError("\
+cket"),qt(Bt(n,e),void 0,async(s)=>{let a=await r.fetch(new Request(i,{...o,signal:s}));if(!(a instanceof Response))throw TypeError("\
 Invalid WebSocket response");let u=a.webSocket;if(!u||a.status!==101)throw R(a.body),Error("WebSocket upgrade rejected");
-let c=new fn(u);try{c.accept(),s?.throwIfAborted();let d=a.headers.get("sec-websocket-protocol");if(d!==null)pn(i,d);let y=this.
+let c=new wn(u);try{c.accept(),s?.throwIfAborted();let d=a.headers.get("sec-websocket-protocol");if(d!==null)yn(i,d);let y=this.
 next++;return this.clients??=new Map,this.clients.set(y,c),l({id:y,protocol:d})}catch(d){throw c.close(),d}})}async run(e,
 t,n,r){if(e==="websocket.client.open")return this.open(t,n,r);let o=t.id;if(typeof o!=="number")throw TypeError("Invalid\
  WebSocket handle");let i=this.clients?.get(o);if(!i)throw Error("Unknown WebSocket");if(e==="websocket.client.receive")
@@ -1103,13 +1103,13 @@ this.socket.readyState!==WebSocket.OPEN)throw Error("WebSocket closed");if(Bo(th
 !0;return new Uint8Array}}function qo(e){return e.method==="GET"&&e.headers.get("upgrade")?.toLowerCase()==="websocket"}
 async function jo(e,t){if(!(e instanceof oe))throw TypeError("Invalid WebSocket target");if(!qo(t))return new Response("\
 Expected WebSocket upgrade",{status:400});let n=await e.fetch(t);if(!(n instanceof Response))throw TypeError("Invalid We\
-bSocket response");return n}function pn(e,t){if(!qo(e))throw TypeError("Expected WebSocket upgrade");let n=new Headers;if(t!==
+bSocket response");return n}function yn(e,t){if(!qo(e))throw TypeError("Expected WebSocket upgrade");let n=new Headers;if(t!==
 null&&t!==void 0){if(typeof t!=="string"||!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(t)||!e.headers.get("sec-websocket-protoc\
 ol")?.split(",").some((r)=>r.trim()===t))throw TypeError("Unrequested WebSocket protocol");n.set("sec-websocket-protocol",
 t)}return n}function Ho(e,t,n){let{0:r,1:o}=new WebSocketPair,i=No(r,e);return new Oe(o,t).accept(n),i}
 function aa(e){return e!==void 0&&"functionPath"in e&&typeof e.functionPath==="string"&&"params"in e&&f(e.params)&&"next"in
 e&&typeof e.next==="function"}function ua(e){if(!(e.memory instanceof WebAssembly.Memory))throw Error("wasm module does \
-not export memory");if(!ze(e.blood_alloc))throw Error("wasm module does not export blood_alloc");if(!ze(e.blood_free))throw Error("\
+not export memory");if(!Je(e.blood_alloc))throw Error("wasm module does not export blood_alloc");if(!Je(e.blood_free))throw Error("\
 wasm module does not export blood_free")}function Fo(e){return f(e)&&typeof e.prepare==="function"}function ca(e){return f(e)&&
 typeof e.get==="function"}function Ko(e){switch(e.level){case"trace":case"debug":return console.debug(e);case"info":return console.
 info(e);case"warn":return console.warn(e);case"error":return console.error(e);default:throw TypeError("Invalid log level")}}
@@ -1121,24 +1121,24 @@ p,h);return c=S<-2?h:void 0,S},k=(w)=>(d=St(w),-1),E=(w)=>{if(w instanceof A)ret
 "TimeoutError")return-3;return k(w)};function v(w,p,h){let S=Ue(u,n.text(w,p));return h(S)?S:void 0}function L(w,p,h){return async(S,
 _,g,U,C,V)=>{let pe=v(S,_,w);if(!pe)return-2;let ee=await p(pe,n.bytes(g,U));return ee===void 0?-1:h(C,V,ee)}}let ve=async(w,
 p,h,S)=>{let _=w.indexOf(".");switch(_<0?w:w.slice(0,_)){case"refused":throw Rt(h);case"abort":return ar(w,p,t);case"cpu":{
-let g=n.exports&&Ot(n.exports);if(!g)throw new A("The Wasm module exports no __instance_signal");return l(g[0]!==0)}case"\
+let g=n.exports&&Ct(n.exports);if(!g)throw new A("The Wasm module exports no __instance_signal");return l(g[0]!==0)}case"\
 edgeCache":return Tr(w,r?.cache,h);case"response":if(t.upgrade)throw Error("Already upgraded");if(t.hono?.delegated)throw Error("\
 Response already delegated");if(o)throw Error("Not a foreground fetch");break;case"hono":if(o)throw Error("Not a foregro\
 und middleware");return yr(w,p,h,t);case"cache":return Ar(w,p,h,t,ft);case"d1":return Fr(w,p,h,t,k);case"queue":return eo(w,
-p,h,t);case"email":if(w==="email.send")return qn(t,p.name,h);if(o||!t.email)throw Error("No active email delivery");return t.
+p,h,t);case"email":if(w==="email.send")return jn(t,p.name,h);if(o||!t.email)throw Error("No active email delivery");return t.
 email.run(w,p,t);case"ai":return $n(w,p,h,t);case"images":return Zn(w,p,t,h);case"video":return tr(w,p,t);case"kv":return Er(w,
-p,h,t);case"r2":return To(w,p,h,t);case"durable":return Cn(w,p,h,t);case"analytics":return Ro(w,p,t,h);case"pipeline":if(w===
+p,h,t);case"r2":return To(w,p,h,t);case"durable":return Mn(w,p,h,t);case"analytics":return Ro(w,p,t,h);case"pipeline":if(w===
 "pipeline.send")return _o(t,p.name,h);throw TypeError("Unknown Pipeline operation");case"workflow":if(w.startsWith("work\
-flow.subscription."))return(n.subscriptions??=new Kt).run(w,p,h,t);return Ur(w,p,h,t);case"vectorize":return Dr(w,p,h,t);case"\
+flow.subscription."))return(n.subscriptions??=new zt).run(w,p,h,t);return Ur(w,p,h,t);case"vectorize":return Dr(w,p,h,t);case"\
 socket":return(t.sockets??=new Pe).run(w,p,w==="socket.write"?h.slice():h,S);case"env":if(w!=="env.vars")throw TypeError("\
 Unknown environment operation");return l(Object.fromEntries(Object.entries(u).filter(([,g])=>typeof g==="string")));case"\
 hyperdrive":return(t.sockets??=new Pe).hyperdrive(w,p,u);case"websocket":if(w.startsWith("websocket.client."))return(n.websockets??=
-new wn).run(w,p,h,t);if(w==="websocket.countOpen"){if(h.length)throw TypeError("Unexpected WebSocket count payload");return l(Lo(t.
+new pn).run(w,p,h,t);if(w==="websocket.countOpen"){if(h.length)throw TypeError("Unexpected WebSocket count payload");return l(Lo(t.
 durable,p.tag))}if(w==="websocket.broadcastText"||w==="websocket.broadcastBinary")return Co(t.durable,p.tag,w==="websock\
 et.broadcastText"?W(h):h.slice(),p.others===!0?t.websocket:void 0);if(w==="websocket.peers")return Oo(t,p.tag);if(w==="w\
 ebsocket.upgrade"||w==="websocket.hibernate"||w==="websocket.forward"){if(o||!t.request||t.writer||t.responseBody||t.upgrade)
 throw Error("Invalid WebSocket upgrade");if(w==="websocket.forward")return t.upgrade={response:await jo(t.value(p.id),t.
-request)},new Uint8Array;if(!we(Y(e),"wb_handle_websocket"))throw Error("Missing WebSocket handler");let g=pn(t.request,
+request)},new Uint8Array;if(!we(Y(e),"wb_handle_websocket"))throw Error("Missing WebSocket handler");let g=yn(t.request,
 p.protocol),U=h.slice();return t.upgrade=w==="websocket.hibernate"?{response:Mo(t.durable,g,U,p.tags)}:{headers:g,initial:U},
 new Uint8Array}if(p.id!==void 0){let g=t.value(p.id);if(!(g instanceof Oe))throw TypeError("Invalid WebSocket peer");return g.
 run(w,p,h)}if(!t.websocket||o)throw Error("Missing WebSocket connection");return t.websocket.run(w,p,h);case"stream":{let g=p.
@@ -1147,21 +1147,21 @@ run(w,p.id,g,p.timeout_ms)}case"pages":{if(!t.request||!aa(r))throw new A("Missi
 return l({function_path:r.functionPath,params:r.params});if(w==="pages.data"){let{data:g}=r,{name:U}=p;if(typeof U!=="st\
 ring")throw TypeError("Invalid Pages field");return P(Q(g)&&Object.hasOwn(g,U)?g[U]??null:null)}if(w==="pages.next"&&!o)
 return l(t.save({fetch:r.next.bind(r)}));throw Error("Invalid Pages operation")}}switch(w){case"media.transform":return er(p,
-t);case"html.text":return ir(p,t);case"html.attribute":return Lt(p,t);case"html.attributes":return Lt(p,t,h);case"html.v\
+t);case"html.text":return ir(p,t);case"html.attribute":return Ot(p,t);case"html.attributes":return Ot(p,t,h);case"html.v\
 isit":{let{writer:g}=t;if(!g||typeof p.id!=="number")throw Error("Invalid HTML visit");let U=JSON.parse(W(h)),C=t.streams.
-takeForTransform(p.id);return l(t.save(new Ke(C,U,g)))}case"html.next":{let g=t.value(p.id);if(!(g instanceof Ke))throw TypeError("\
-Invalid HTML visit");return g.next(h.slice())}case"html.stop":{let g=t.value(p.id);if(!(g instanceof Ke))throw TypeError("\
+takeForTransform(p.id);return l(t.save(new ze(C,U,g)))}case"html.next":{let g=t.value(p.id);if(!(g instanceof ze))throw TypeError("\
+Invalid HTML visit");return g.next(h.slice())}case"html.stop":{let g=t.value(p.id);if(!(g instanceof ze))throw TypeError("\
 Invalid HTML visit");return await g.stop(TypeError("The page broke off")),new Uint8Array}case"html.rewrite":return sr(p.
 id,h,t);case"scheduled.noRetry":if(!t.noRetry)throw Error("Missing scheduled controller");t.noRetry();break;case"context\
 .props":return G(r?.props??null);case"rpc.client":{let g=t.value(p.id);if(!(g instanceof oe))throw TypeError("Invalid RP\
 C stub");return l(t.save(g.requestClient(p.method)))}case"rpc.body":{let g=t.rpcInput;if(g===void 0)return l(null);if(g===
 null)throw Error("RPC stream already consumed");return t.rpcInput=null,l(g)}case"service.open":return kt(t,p.name);case"\
-service.call":return _n(t,p,h.slice());case"service.loopback":return kt(t,p.name,{exports:r?.exports,props:h});case"serv\
+service.call":return Un(t,p,h.slice());case"service.loopback":return kt(t,p.name,{exports:r?.exports,props:h});case"serv\
 ice.connect":case"service.rpcResponse":case"service.rpcStream":case"service.rpc":{let g=t.value(p.id);if(!(g instanceof oe)||
 g.kind!=="Service")throw TypeError("Invalid service stub");if(w==="service.connect")return(t.sockets??=new Pe).connectService(g,
 p);return g.call(p,h,t.streams,w)}case"context.pass":if(o||!r?.passThroughOnException||!t.request)throw Error("Missing f\
 etch context");r.passThroughOnException(),t.passThrough=!0;break;case"body.generate":{if(!we(Y(e),"wb_handle_body"))throw Error("\
-Missing body producer");let g=h.slice(),U=mt(p.length),C=new AbortController,V=Ge(U.writable,()=>t.releaseProducer(C.signal));
+Missing body producer");let g=h.slice(),U=mt(p.length),C=new AbortController,V=Xe(U.writable,()=>t.releaseProducer(C.signal));
 return(async()=>{try{await J(e,t,r,"wb_handle_body",g,{writer:V,signal:C.signal}),await V.close()}catch(ee){C.abort(ee),
 await V.abort(ee)}finally{V.releaseLock()}})(),l(t.streams.add(U.readable,C.signal))}case"body.write":if(!i)throw Error("\
 Not a body producer");if(h.length)await i.writer.write(h.slice());break;case"body.writeStream":if(!i||typeof p.id!=="num\
@@ -1169,21 +1169,21 @@ ber"||t.streams.signal(p.id)===i.signal)throw Error("Invalid body stream write")
 id));break;case"context.task":{if(!we(Y(e),"wb_handle_task"))throw Error("Missing task handler");let g=h.slice();if(ft(()=>J(e,
 t,r,"wb_handle_task",g))!==0)throw Error("Failed to register task");break}case"response.body":if(!t.request||t.responseBody||
 typeof p.id!=="number")throw Error("Invalid response stream");t.responseBody=t.streams.take(p.id);break;case"response.st\
-art":{if(!t.publish||t.writer)throw Error("Invalid stream start");let{response:g,writer:U}=En(h,t.request?.method==="HEA\
+art":{if(!t.publish||t.writer)throw Error("Invalid stream start");let{response:g,writer:U}=In(h,t.request?.method==="HEA\
 D");t.writer=U,t.publish(g);break}case"response.write":if(!t.writer)throw Error("Missing stream writer");await t.writer.
 write(h.slice());break;case"response.writeStream":if(!t.writer||typeof p.id!=="number")throw Error("Invalid stream write");
-await t.writer.writeStream(t.streams.takeForTransform(p.id));break;default:return hr(w,p,h,t)}return new Uint8Array},Qe=(w)=>async(p,
+await t.writer.writeStream(t.streams.takeForTransform(p.id));break;default:return hr(w,p,h,t)}return new Uint8Array},Ge=(w)=>async(p,
 h,S,_)=>{let g=n.bytes(p,h);try{let U=await globalThis.fetch(te(g)),C=await ue(U,void 0,w?U.statusText:"");return b(S,_,
 C)}catch(U){return k(U)}},ft=(w)=>{if(typeof r?.waitUntil!=="function")return-1;let p=Promise.withResolvers();try{r.waitUntil(p.
-promise)}catch{return p.resolve(void 0),-1}return p.resolve(Promise.resolve().then(w)),0},wt=new on((w,p,h)=>ve(w,p,h,0),
+promise)}catch{return p.resolve(void 0),-1}return p.resolve(Promise.resolve().then(w)),0},wt=new sn((w,p,h)=>ve(w,p,h,0),
 ft,(w,{binding:p})=>!w.startsWith("kv.")||Ue(u,p)!==void 0),ei=(w,p,h,S,_,g,U)=>{let C=v(w,p,De);if(!C)return;let V=n.text(h,
 S),pe=n.bytes(_,g).slice(),ee=Number(U),ni=ee>0?{expirationTtl:ee}:void 0;return()=>C.put(V,pe,ni)},ti=(w,p,h,S)=>{let _=v(w,
 p,De);if(!_)return;let g=n.text(h,S);return()=>_.delete(g)};return{direct:{wb_take_result(w,p){let h=c;return c=void 0,h?
 m(w,p,h):-1},wb_take_failure(w,p){if(!d)return-1;let h=m(w,p,d);if(h>=0)d=void 0;return h},wb_fail_event(w,p){throw Error(n.
 text(w,p))},wb_now_ns(){let w=performance.now(),p=BigInt(Math.floor(w))*1000000n+BigInt(Math.floor(w%1*1e6));if(p>y)y=p;
 return y},wb_wall_ns(){return BigInt(Date.now())*1000000n},wb_zone_offset(w){return-60*new Date(Number(w)).getTimezoneOffset()},
-wb_span_context(w,p){try{let h=Sn(r?.tracing);return h?m(w,p,h):0}catch{return-1}},wb_span_annotate(w,p,h,S){try{let _=r?.
-tracing?.getActiveSpan();if(!_?.isTraced)return;if(p)_.updateName?.(n.text(w,p));Ye(_,JSON.parse(n.text(h,S)))}catch{return}},
+wb_span_context(w,p){try{let h=Rn(r?.tracing);return h?m(w,p,h):0}catch{return-1}},wb_span_annotate(w,p,h,S){try{let _=r?.
+tracing?.getActiveSpan();if(!_?.isTraced)return;if(p)_.updateName?.(n.text(w,p));Ze(_,JSON.parse(n.text(h,S)))}catch{return}},
 wb_span_begin(w,p,h,S){try{if(!r?.tracing)return 0;let _=JSON.parse(n.text(w,p));return(n.spans??=new gt(r.tracing)).begin(_,
 (U)=>m(h,S,U))}catch{return-1}},wb_span_end(w,p){try{n.spans?.end(JSON.parse(n.text(w,p)))}catch{return}},wb_console(w,p){
 let h=JSON.parse(n.text(w,p));if(!f(h)||typeof h.message!=="string")throw TypeError("Invalid log record");if(!n.spans||typeof h.
@@ -1203,8 +1203,8 @@ wb_sleep_ms:(w)=>new Promise((p)=>setTimeout(p,w)),wb_kv_get:L(De,async(w,p)=>{l
 if(h===null||h===void 0)return;return h instanceof Uint8Array?h:new Uint8Array(h)},m),wb_kv_put:(...w)=>zo(ei(...w)),wb_kv_delete:(...w)=>zo(ti(...w)),
 wb_kv_list:L(De,async(w,p)=>{let h=W(p),S=await w.list(h?{prefix:h}:void 0);return M.encode((S?.keys??[]).map((_)=>_.name).
 join(`
-`))},m),wb_d1_run:L(Fo,(w,p)=>Zt(w,p,k),b),async wb_d1_exec_script(w,p,h,S){let _=n.text(h,S),g=v(w,p,Fo);if(!g||typeof g.
-exec!=="function")return-2;try{return await g.exec(_),0}catch(U){return k(U),-10-Re(U)}},wb_fetch:Qe(!1),wb_fetch_status:Qe(!0),
+`))},m),wb_d1_run:L(Fo,(w,p)=>en(w,p,k),b),async wb_d1_exec_script(w,p,h,S){let _=n.text(h,S),g=v(w,p,Fo);if(!g||typeof g.
+exec!=="function")return-2;try{return await g.exec(_),0}catch(U){return k(U),-10-Re(U)}},wb_fetch:Ge(!1),wb_fetch_status:Ge(!0),
 async wb_queue_send(w,p,h,S,_){let g=v(w,p,f);if(!D(g,"send"))return-2;let U=Number(_);try{let C=n.bytes(h,S).slice();return await g.
 send(C,{contentType:"bytes",...U>0&&{delaySeconds:U}}),0}catch(C){return k(C)}},wb_r2_call:L(ca,(w,p)=>bo(w,p,t.streams,
 k),b)}}}function la(e){let t=e.slice(10);if(t==="stream")return"fetch";return t==="queue_v8"?"queue":t}function J(e,t,n,
@@ -1212,41 +1212,41 @@ r,o,i){let s=null,a,u=null;if(f(n?.exports))t.exports??=n.exports;let c=new $o(l
 r==="wb_handle_rpc"||r==="wb_handle_object"||r==="wb_handle_workflow"||r==="wb_handle_workflow_step"||r==="wb_handle_wor\
 kflow_rollback"||i!==void 0,i,(m)=>{if(s!==null||a!==void 0)throw Error("Multiple responses");if(m instanceof Uint8Array)
 s=m;else{if(r!=="wb_handle_rpc")throw Error("Not an RPC handler");a=m}},(m)=>{u=m}),y=async(m)=>{ua(m),c.exports=m;let b=Math.
-max(1,o.byteLength),k=0,E;try{let v=m[r]??m.wb_main;if(!ze(v))throw Error(`wasm module does not export ${r}`);if(k=m.blood_alloc(b,
+max(1,o.byteLength),k=0,E;try{let v=m[r]??m.wb_main;if(!Je(v))throw Error(`wasm module does not export ${r}`);if(k=m.blood_alloc(b,
 16)>>>0,!k)throw Error("wasm allocation failed");if(c.bytes(k,o.byteLength).set(o),await WebAssembly.promising(v)(k,o.byteLength),
-v===m.wb_main&&!c.taken)throw Error(`wb_main has no handler for this ${c.event} event`)}catch(v){E=dn(m,v)}finally{if(c.
-spans?.dispose(),c.websockets?.dispose(),c.subscriptions?.dispose(),k)try{m.blood_free(k,b)}catch(v){E??=dn(m,v)}c.exports=
+v===m.wb_main&&!c.taken)throw Error(`wb_main has no handler for this ${c.event} event`)}catch(v){E=ln(m,v)}finally{if(c.
+spans?.dispose(),c.websockets?.dispose(),c.subscriptions?.dispose(),k)try{m.blood_free(k,b)}catch(v){E??=ln(m,v)}c.exports=
 void 0}if(E)throw E};return t.runEntry(async()=>{if(await xe.of(e).run(d,y),a)return{capturedResponse:s,capturedQueueResult:u,
-rpcResult:Rn(a,t.streams)};return{capturedResponse:s,capturedQueueResult:u}},i?.signal)}function fa(e,t,n){if("response"in
+rpcResult:_n(a,t.streams)};return{capturedResponse:s,capturedQueueResult:u}},i?.signal)}function fa(e,t,n){if("response"in
 n)return n.response;return Ho(n.headers,n.initial,async(r,o)=>{let i=new q(t);i.websocket=r,await J(e,i,void 0,"wb_handl\
 e_websocket",o)})}function wa(e,t){let n=Zo(e,t);return(r)=>{let{env:o,request:i}=r;if(!f(o))throw TypeError("Invalid Pa\
 ges environment");return n.fetch(i,o,r)}}function pa(e){try{return e.executionCtx}catch(t){if(t instanceof Error&&t.message===
 "This context has no ExecutionContext")return;throw t}}function ya(e,{requestHeaders:t}={}){return Y(e,"wb_handle_hono"),
 async(n,r)=>{let o=n.env??{};if(!f(o))throw TypeError("Invalid Hono environment");let i=new q(o);i.hono={context:n,next:r,
-delegated:!1};let s=await hn(e,n.req.raw,i,pa(n),"wb_handle_hono",t);return i.hono.delegated?void 0:s}}async function hn(e,
-t,n,r,o,i){let s;try{s=await kn(t,o==="wb_handle_stream"||o==="wb_handle_hono",i)}catch(d){return console.warn("Unreadab\
+delegated:!1};let s=await mn(e,n.req.raw,i,pa(n),"wb_handle_hono",t);return i.hono.delegated?void 0:s}}async function mn(e,
+t,n,r,o,i){let s;try{s=await vn(t,o==="wb_handle_stream"||o==="wb_handle_hono",i)}catch(d){return console.warn("Unreadab\
 le request",d),new Response(t.method==="HEAD"?null:"Bad Request",{status:400})}n.request=t;let a=Promise.withResolvers();
 n.publish=a.resolve;let u=J(e,n,r,o,s);async function c(){try{let{capturedResponse:d}=await u;if(n.hono?.delegated){if(d||
 n.upgrade||n.writer||n.responseBody)throw Error("Conflicting middleware response");a.resolve(n.hono.context.res)}else if(n.
 upgrade){if(d)throw Error("Conflicting upgrade response");a.resolve(fa(e,n.env,n.upgrade))}else if(n.writer)await n.writer.
 close();else if(d)a.resolve(_e(d,n.responseBody,t.method==="HEAD"));else throw Error("worker returned no response")}catch(d){
 if(n.responseBody)n.responseBody.cancel(d).catch(()=>{return});if(n.writer)await n.writer.abort(d).catch(()=>{return});else if(n.
-passThrough||n.hono)a.reject(d);else a.resolve(Mn(t,d))}}return c(),a.promise}async function mn(e,t,n,r,o){let{capturedResponse:i}=await J(e,
-t,n,r,G(o));if(!i)throw Error(`Missing ${r} result`);return re(i)}function yn(e,t,n){return(r,o,i,s)=>{let{name:a,count:u}=o.
-step;return mn(e,new q(i,n),s,t,{name:a,count:u,attempt:o.attempt,input:r})}}function ha(e){return Y(e,"wb_handle_workfl\
-ow_step"),yn(e,"wb_handle_workflow_step")}function Vo(e,t){let n=Y(e,"wb_handle_workflow"),r=we(n,"wb_handle_workflow_st\
-ep")?yn(e,"wb_handle_workflow_step",t):void 0,o=we(n,"wb_handle_workflow_rollback")?yn(e,"wb_handle_workflow_rollback",t):
+passThrough||n.hono)a.reject(d);else a.resolve(Nn(t,d))}}return c(),a.promise}async function bn(e,t,n,r,o){let{capturedResponse:i}=await J(e,
+t,n,r,G(o));if(!i)throw Error(`Missing ${r} result`);return re(i)}function hn(e,t,n){return(r,o,i,s)=>{let{name:a,count:u}=o.
+step;return bn(e,new q(i,n),s,t,{name:a,count:u,attempt:o.attempt,input:r})}}function ha(e){return Y(e,"wb_handle_workfl\
+ow_step"),hn(e,"wb_handle_workflow_step")}function Vo(e,t){let n=Y(e,"wb_handle_workflow"),r=we(n,"wb_handle_workflow_st\
+ep")?hn(e,"wb_handle_workflow_step",t):void 0,o=we(n,"wb_handle_workflow_rollback")?hn(e,"wb_handle_workflow_rollback",t):
 void 0;return async(i,s,a,u)=>{let c=new q(a,t);return c.workflow={step:s,execute:r&&((d,y)=>r(d,y,a,u)),rollback:o&&((d,
-y)=>o(d,y,a,u))},mn(e,c,u,"wb_handle_workflow",_r(i))}}function ma(e){return Y(e,"wb_handle_rpc"),async(t,n,r,o)=>{let i=new q(n);
+y)=>o(d,y,a,u))},bn(e,c,u,"wb_handle_workflow",_r(i))}}function ma(e){return Y(e,"wb_handle_rpc"),async(t,n,r,o)=>{let i=new q(n);
 if("storage"in r&&"id"in r)i.durable=r;if(o!==void 0){if(!B(o))throw TypeError("Invalid RPC stream");i.rpcInput=i.streams.
 add(o)}let s;try{s=G(t)}catch(c){throw i.streams.dispose(),c}let{capturedResponse:a,rpcResult:u}=await J(e,i,r,"wb_handl\
 e_rpc",s);if(u)return u;if(!a)throw Error("Missing wb_handle_rpc result");return re(a)}}function Qo(e,t){Y(e,"wb_handle_\
 websocket");let n=async(r,o,i,s)=>{let a=new q(i,t);a.durable=s,a.websocket=new Oe(r,s),await J(e,a,s,"wb_handle_websock\
 et",o)};return{message(r,o,i,s){return n(r,Wo(o),i,s)},close(r,o,i,s,a,u){return n(r,lt(r,o,i,s),a,u)},error(r,o,i){return n(r,
-Uint8Array.of(3),o,i)}}}function ba(e){return Y(e,"wb_handle_alarm"),async(t,n,r)=>{let o=On(t),i=new q(n);i.durable=r,await J(e,
+Uint8Array.of(3),o,i)}}}function ba(e){return Y(e,"wb_handle_alarm"),async(t,n,r)=>{let o=Cn(t),i=new q(n);i.durable=r,await J(e,
 i,r,"wb_handle_alarm",o)}}function Go(e,t,{requestHeaders:n}={}){return Y(e,"wb_handle_durable"),(r,o,i)=>{let s=new q(o,
-t);return s.durable=i,hn(e,r,s,i,"wb_handle_durable",n)}}async function Xo(e,{ctx:t,env:n},r,o,i){let s=new q(n,r);if("s\
-torage"in t&&"id"in t)s.durable=t;return mn(e,s,t,"wb_handle_object",{class:r,op:o,args:i})}function Yo(e,t,{name:n,ops:r}){
+t);return s.durable=i,mn(e,r,s,i,"wb_handle_durable",n)}}async function Xo(e,{ctx:t,env:n},r,o,i){let s=new q(n,r);if("s\
+torage"in t&&"id"in t)s.durable=t;return bn(e,s,t,"wb_handle_object",{class:r,op:o,args:i})}function Yo(e,t,{name:n,ops:r}){
 for(let o of r){if(o==="init")continue;Object.defineProperty(t.prototype,o,{value(...i){return Xo(e,this,n,o,o==="alarm"?
 []:i)}})}}function ga(e,t,n){let r=Y(e),o=we(r,"wb_handle_durable")?Go(e,n.name,n):void 0,i=we(r,"wb_handle_websocket")?
 Qo(e,n.name):void 0;class s extends t{constructor(a,u){if(super(a,u),!n.ops.includes("init"))return;if(!a.blockConcurrencyWhile)
@@ -1266,11 +1266,11 @@ envelope),await c.finish()},async tail(i,s,a){for(let{eventTimestamp:u,cpuTime:c
 Invalid tail event timestamp");for(let y of[c,d])if(!se(y))throw TypeError("Invalid tail execution time")}await J(e,new q(s),
 a,"wb_handle_tail",l(i))},async scheduled(i,s,a){if(!T(i.scheduledTime)||typeof i.cron!=="string")throw TypeError("Inval\
 id scheduled event");let u=new q(s);u.noRetry=i.noRetry?.bind(i),await J(e,u,a,"wb_handle_scheduled",l({cron:i.cron,scheduled_time_ms:i.
-scheduledTime}))},fetch(i,s,a){return hn(e,i,new q(s),a,r?"wb_handle_stream":"wb_handle_fetch",t.requestHeaders)},async queue(i,
+scheduledTime}))},fetch(i,s,a){return mn(e,i,new q(s),a,r?"wb_handle_stream":"wb_handle_fetch",t.requestHeaders)},async queue(i,
 s,a){let{bytes:u,delivery:c}=Zr(i,o),d=new q(s);d.queue=c;let{capturedQueueResult:y}=await J(e,d,a,o?"wb_handle_queue_v8":
 "wb_handle_queue",u);if(!y){if(c.handled)return;if(!c.disposed.size)throw Error("worker returned no queue dispositions");
 if(c.disposed.size!==c.byId.size)throw Error("Incomplete queue dispositions");return}if(c.handled||c.disposed.size)throw Error("\
-Conflicting queue dispositions");let m=nn(y);rn(i,m)}}}
+Conflicting queue dispositions");let m=rn(y);on(i,m)}}}
 
 return module.exports
 })({})

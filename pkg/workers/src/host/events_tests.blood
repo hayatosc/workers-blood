@@ -2600,6 +2600,90 @@ struct TailTrigger {
     response: Option<TailReply>
 }
 
+test "Tail event projections borrow typed payloads from mixed batches" {
+    let items = decode_tail<std.json.Value>(r#"[
+        {"event":{"request":{"method":"GET","url":"https://example.test/茶"},"response":{"status":201}},"outcome":"ok","logs":[],"exceptions":[]},
+        {"event":{"cron":"* * * * *","scheduledTime":1700000000123},"outcome":"ok","logs":[],"exceptions":[]},
+        {"event":{"scheduledTime":"2026-01-02T03:04:05.123Z"},"outcome":"ok","logs":[],"exceptions":[]},
+        {"event":{"queue":"incoming","batchSize":2},"outcome":"ok","logs":[],"exceptions":[]},
+        {"event":{"rpcMethod":"add"},"outcome":"ok","logs":[],"exceptions":[]},
+        {"event":{"mailFrom":"a@example.test","rcptTo":"b@example.test","rawSize":1234},"outcome":"ok","logs":[],"exceptions":[]},
+        {"event":{"consumedEvents":[{},{}]},"outcome":"ok","logs":[],"exceptions":[]},
+        {"event":{"reason":"inactive"},"outcome":"ok","logs":[],"exceptions":[]},
+        {"event":{"getWebSocketEvent":{"webSocketEventType":"message"}},"outcome":"ok","logs":[],"exceptions":[]},
+        {"event":{"getWebSocketEvent":{"webSocketEventType":"close","wasClean":true,"code":1000}},"outcome":"ok","logs":[],"exceptions":[]},
+        {"event":{"getWebSocketEvent":{"webSocketEventType":"error"}},"outcome":"ok","logs":[],"exceptions":[]},
+        {"event":{},"outcome":"ok","logs":[],"exceptions":[]},
+        {"event":null,"outcome":"unknown","logs":[],"exceptions":[]}
+    ]"#)?
+    let before = std.perf.heap_allocs()
+    for i in 0u64..items.len() {
+        let matches = match items[i].trigger()? {
+            .Some(.Fetch { method, url, status: .Some(code) }) =>
+                i == 0 && method == "GET" && url == "https://example.test/茶" && code == 201,
+            .Some(.Scheduled { cron, scheduled_time_ms }) => i == 1 && cron == "* * * * *" && scheduled_time_ms == 1700000000123,
+            .Some(.Alarm { scheduled_time }) => i == 2 && scheduled_time.ns == 1767323045123000000i64,
+            .Some(.Queue { name, batch_size }) => i == 3 && name == "incoming" && batch_size == 2,
+            .Some(.JsRpc { method }) => i == 4 && method == "add",
+            .Some(.Email { mail_from, rcpt_to, raw_size }) =>
+                i == 5 && mail_from == "a@example.test" && rcpt_to == "b@example.test" && raw_size == 1234,
+            .Some(.Tail { consumed_events }) => i == 6 && consumed_events == 2,
+            .Some(.OnHibernate { reason }) => i == 7 && reason == "inactive",
+            .Some(.WebSocketMessage) => i == 8,
+            .Some(.WebSocketClose { code, was_clean }) => i == 9 && code == 1000 && was_clean,
+            .Some(.WebSocketError) => i == 10,
+            .Some(.Unknown) => i == 11,
+            .None => i == 12,
+            _ => false,
+        }
+        assert matches
+    }
+    assert std.perf.heap_allocs() == before
+}
+
+test "Tail event projections allow missing fetch replies and distinguish unknown triggers from corrupt events" {
+    let raw = std.json.decode<std.json.Value>(r#"{"request":{"method":"GET","url":"https://example.test/ws"}}"#)?
+    assert tail_event(raw)? is .Fetch { status: .None, .. }
+    let unknown = std.json.decode<std.json.Value>(r#"{"future":true}"#)?
+    assert tail_event(unknown)? is .Unknown
+    let future = std.json.decode<std.json.Value>(r#"{"getWebSocketEvent":{"webSocketEventType":"future"}}"#)?
+    assert tail_event(future)? is .Unknown
+    for input in [
+        "[]", r#"{"request":{"method":false}}"#, r#"{"scheduledTime":"invalid"}"#,
+        r#"{"request":{"method":"GET","url":"/"},"response":{"status":99}}"#,
+        r#"{"request":{"method":"GET","url":"/"},"response":{"status":600}}"#,
+        r#"{"cron":"* * * * *","scheduledTime":9007199254740992}"#,
+        r#"{"queue":"files","batchSize":-1}"#, r#"{"consumedEvents":{}}"#,
+        r#"{"getWebSocketEvent":{"webSocketEventType":"close","code":65536,"wasClean":true}}"#,
+        r#"{"getWebSocketEvent":{"webSocketEventType":"close","code":1000,"wasClean":0}}"#,
+    ] {
+        let event = std.json.decode<std.json.Value>(input)?
+        assert (try tail_event(event)) is .Err(.BadWire)
+    }
+}
+
+test "Tail event projections preserve queue names and reject narrowing batch sizes" (seed: u64) {
+    verify.property(seed: seed ^ 997u64, trials: 128) { mut t =>
+        let name = t.utf8(256)
+        let size = match t.pick(4) {
+            0 => t.draw<u32>().to_u64(),
+            1 => t.uint_span(4_294_967_294u64, 4_294_967_297u64),
+            _ => t.draw<u64>(),
+        }
+        let writer = std.json.Writer.with_capacity(32u64 + std.json.str_encoded_len(name))
+        writer.begin_object()
+        writer.field_u64("batchSize", size)
+        writer.field_str("queue", name)
+        writer.end_object()
+        let .Ok(event) = (try std.json.decode<std.json.Value>(writer.finish())) else { return false }
+        match (try tail_event(event)) {
+            .Ok(.Queue { name: actual, batch_size }) => actual == name && batch_size.to_u64() == size,
+            .Err(.BadWire) => size > std.u32.MAX.to_u64(),
+            _ => false,
+        }
+    }
+}
+
 test "Tail decodes a typed projection and preserves mixed console arguments" {
     let bytes = r#"[
         {"scriptName":"dispatcher","eventTimestamp":1700000000123,"event":{"request":{"url":"https://example/"},"response":{"status":503}},"outcome":"ok","logs":[{"timestamp":17,"level":"warn","message":["hello",null,{"n":2}]}],"exceptions":[]},

@@ -210,10 +210,14 @@ fn search_settings(move options: AiSearchOptions) -> SearchSettings fails { Call
     } }
 }
 
-fn search_args(index: AiSearch, settings: SearchSettings) -> str fails { CallError } {
+fn search_index_args(index: AiSearch) -> str fails { CallError } {
     if index.instance is .Some(name) && is_js_blank(name) { fail .Invalid }
-    if index.instance.is_some() && settings.instance_ids.is_some() { fail .Invalid }
     std.json.encode(index)
+}
+
+fn search_args(index: AiSearch, settings: SearchSettings) -> str fails { CallError } {
+    if index.instance.is_some() && settings.instance_ids.is_some() { fail .Invalid }
+    search_index_args(index)?
 }
 
 @budget(max_heap_allocs: 0)
@@ -333,6 +337,7 @@ pub fn AiSearch.chat_stream(index: AiSearch, move messages: Vec<SearchMessage>, 
 }
 
 pub type AiPage = u32 where self >= 1u32
+pub type SearchItemLimit = u8 where self >= 1u8 && self <= 100u8
 
 @derive(std.Json, Copy, Eq, Show)
 @std.Json(rename_all: "snake_case")
@@ -425,6 +430,202 @@ pub struct SearchPageInfo {
     pub per_page: u8
 }
 
+@derive(std.Json, Copy, Eq, Show)
+pub struct SearchIndexMethod {
+    @std.Json(omit_empty)
+    pub vector: Option<bool> = .None
+    @std.Json(omit_empty)
+    pub keyword: Option<bool> = .None
+}
+
+@derive(std.Json)
+pub struct SearchIndexingOptions {
+    @std.Json(omit_empty)
+    pub keyword_tokenizer: Option<str> = .None
+    @std.Json(omit_empty)
+    pub use_ocr: Option<bool> = .None
+}
+
+@derive(std.Json)
+pub struct SearchBoost {
+    pub field: str
+    @std.Json(omit_empty)
+    pub direction: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct SearchRetrievalOptions {
+    @std.Json(omit_empty)
+    pub keyword_match_mode: Option<KeywordMatch> = .None
+    @std.Json(omit_empty)
+    pub boost_by: Option<Vec<SearchBoost>> = .None
+}
+
+@derive(std.Json)
+pub struct SearchMetadataField {
+    pub field_name: str
+    pub data_type: str
+}
+
+@derive(std.Json)
+pub struct SearchInstanceInfo {
+    pub id: str
+    @std.Json(rename: "type", omit_empty)
+    pub source_type: Option<str> = .None
+    @std.Json(omit_empty)
+    pub source: Option<str> = .None
+    @std.Json(omit_empty)
+    pub r#namespace: Option<str> = .None
+    @std.Json(omit_empty)
+    pub status: Option<str> = .None
+    @std.Json(omit_empty)
+    pub paused: Option<bool> = .None
+    @std.Json(omit_empty)
+    pub created_at: Option<str> = .None
+    @std.Json(omit_empty)
+    pub modified_at: Option<str> = .None
+    @std.Json(omit_empty)
+    pub last_activity: Option<str> = .None
+    @std.Json(omit_empty)
+    pub index_method: Option<SearchIndexMethod> = .None
+    @std.Json(omit_empty)
+    pub fusion_method: Option<SearchFusion> = .None
+    @std.Json(omit_empty)
+    pub embedding_model: Option<str> = .None
+    @std.Json(omit_empty)
+    pub ai_search_model: Option<str> = .None
+    @std.Json(omit_empty)
+    pub reranking: Option<bool> = .None
+    @std.Json(omit_empty)
+    pub reranking_model: Option<str> = .None
+    @std.Json(omit_empty)
+    pub rewrite_query: Option<bool> = .None
+    @std.Json(omit_empty)
+    pub rewrite_model: Option<str> = .None
+    @std.Json(omit_empty)
+    pub sync_interval: Option<u32> = .None
+    @std.Json(omit_empty)
+    pub indexing_options: Option<SearchIndexingOptions> = .None
+    @std.Json(omit_empty)
+    pub retrieval_options: Option<SearchRetrievalOptions> = .None
+    @std.Json(omit_empty)
+    pub chunk_size: Option<u32> = .None
+    @std.Json(omit_empty)
+    pub chunk_overlap: Option<u32> = .None
+    @std.Json(omit_empty)
+    pub max_num_results: Option<u32> = .None
+    @std.Json(omit_empty)
+    pub score_threshold: Option<f64> = .None
+    @std.Json(omit_empty)
+    pub cache: Option<bool> = .None
+    @std.Json(omit_empty)
+    pub cache_threshold: Option<str> = .None
+    @std.Json(omit_empty)
+    pub cache_ttl: Option<u32> = .None
+    @std.Json(omit_empty)
+    pub custom_metadata: Option<Vec<SearchMetadataField>> = .None
+}
+
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct SearchVectorStats {
+    pub vectors_count: u64
+    pub dimensions: u32
+}
+
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct SearchR2Stats {
+    pub payload_size_bytes: u64
+    pub metadata_size_bytes: u64
+    pub object_count: u64
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct SearchEngineStats {
+    @std.Json(omit_empty)
+    pub vectorize: Option<SearchVectorStats> = .None
+    @std.Json(omit_empty)
+    pub r2: Option<SearchR2Stats> = .None
+}
+
+@derive(std.Json)
+pub struct SearchStats {
+    @std.Json(omit_empty)
+    pub queued: Option<u64> = .None
+    @std.Json(omit_empty)
+    pub running: Option<u64> = .None
+    @std.Json(omit_empty)
+    pub completed: Option<u64> = .None
+    @std.Json(omit_empty)
+    pub error: Option<u64> = .None
+    @std.Json(omit_empty)
+    pub skipped: Option<u64> = .None
+    @std.Json(omit_empty)
+    pub outdated: Option<u64> = .None
+    @std.Json(omit_empty)
+    pub last_activity: Option<str> = .None
+    @std.Json(omit_empty)
+    pub engine: Option<SearchEngineStats> = .None
+    @std.Json(omit_empty)
+    pub file_embed_errors: Option<Map<str, std.json.Value>> = .None
+}
+
+@derive(std.Json)
+pub struct SearchInstances {
+    pub result: Vec<SearchInstanceInfo>
+    @std.Json(omit_empty)
+    pub result_info: Option<SearchPageInfo> = .None
+}
+
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub enum SearchInstanceOrder { Asc, Desc }
+
+@derive(std.Json)
+struct SearchInstanceQuery {
+    page: u32
+    per_page: u8
+    @std.Json(omit_empty)
+    search: Option<str>
+    order_by_direction: SearchInstanceOrder
+}
+
+@budget(max_heap_allocs: 0)
+fn validate_search_page(count: u64, info: Option<SearchPageInfo>, page: Option<u32>, per_page: Option<u8>, maximum: SearchItemLimit) fails { CallError }
+    ensures { _ => count <= maximum.to_u64() } {
+    if count > maximum.to_u64() { fail .BadWire }
+    if per_page is .Some(size) && count > size.to_u64() { fail .BadWire }
+    if info is .Some(meta) {
+        if meta.page == 0u32 || meta.per_page == 0u8 || meta.per_page > maximum ||
+            count > meta.per_page.to_u64() || count != meta.count.to_u64() || count > meta.total_count { fail .BadWire }
+        if page is .Some(expected) && meta.page != expected { fail .BadWire }
+        if per_page is .Some(expected) && meta.per_page != expected { fail .BadWire }
+    }
+}
+
+pub fn AiSearch.instances(index: AiSearch, page: AiPage = 1u32, per_page: SearchItemLimit = 20u8, move search: Option<str> = .None, order_by_direction: SearchInstanceOrder = .Desc) -> SearchInstances needs { Host } fails { CallError } {
+    if index.instance.is_some() { fail .Invalid }
+    let query = SearchInstanceQuery { page, per_page, search: move search, order_by_direction }
+    let data = call_json<SearchInstances>("ai.list", std.json.encode(index), encode_host_json(query))?
+    validate_search_page(data.result.len(), data.result_info, .Some(query.page), .Some(query.per_page), 100u8)?
+    for instance in data.result {
+        if is_js_blank(instance.id) { fail .BadWire }
+    }
+    data
+}
+
+pub fn AiSearch.info(index: AiSearch) -> SearchInstanceInfo needs { Host } fails { CallError } {
+    let info = call_json<SearchInstanceInfo>("ai.info", search_index_args(index)?, [])?
+    if is_js_blank(info.id) { fail .BadWire }
+    if index.instance is .Some(name) && info.id != name { fail .BadWire }
+    info
+}
+
+pub fn AiSearch.stats(index: AiSearch) -> SearchStats needs { Host } fails { CallError } {
+    call_json<SearchStats>("ai.stats", search_index_args(index)?, [])?
+}
+
 @derive(std.Json)
 pub struct SearchItems<T> {
     pub result: Vec<SearchDocument<T>>
@@ -440,18 +641,10 @@ pub struct SearchDownload {
     pub body: BodyStream
 }
 
-@budget(max_heap_allocs: 0)
-fn validate_item_page(info: SearchPageInfo, count: u64) fails { CallError } {
-    if AiPage.check(info.page).is_none() || SearchLimit.check(info.per_page).is_none() ||
-        info.count.to_u64() != count || count > info.per_page.to_u64() || count > info.total_count {
-        fail .BadWire
-    }
-}
-
 pub fn AiSearch.items<T: std.Json>(index: AiSearch, move query: SearchItemQuery = SearchItemQuery {}) -> SearchItems<T> needs { Host } fails { CallError } {
     let options = search_item_filters(move query)?
     let page = call_json<SearchItems<T>>("ai.items", std.json.encode(index), encode_host_json(options))?
-    if page.result_info is .Some(info) { validate_item_page(info, page.result.len())? }
+    validate_search_page(page.result.len(), page.result_info, options.page, options.per_page, 50u8)?
     page
 }
 
@@ -469,8 +662,6 @@ pub fn AiSearch.item_info<T: std.Json>(index: AiSearch, id: str) -> SearchDocume
 pub fn AiSearch.sync_item<T: std.Json>(index: AiSearch, id: str) -> SearchDocument<T> needs { Host } fails { CallError } {
     search_document_by_id<T>(index, "ai.syncItem", id)?
 }
-
-pub type SearchItemLimit = u8 where self >= 1u8 && self <= 100u8
 
 @derive(std.Json)
 struct SearchItemWindow {

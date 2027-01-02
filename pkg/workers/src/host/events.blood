@@ -286,6 +286,111 @@ pub struct TailItem<E> {
     pub diagnostics_channel_events: Vec<TailDiagnostic> = []
 }
 
+@derive(Copy)
+pub enum TailEvent {
+    Fetch { method: view str, url: view str, status: Option<workers.StatusCode> }
+    Scheduled { cron: view str, scheduled_time_ms: u64 }
+    Alarm { scheduled_time: std.time.Timestamp }
+    Queue { name: view str, batch_size: u32 }
+    Email { mail_from: view str, rcpt_to: view str, raw_size: u32 }
+    Tail { consumed_events: u64 }
+    JsRpc { method: view str }
+    OnHibernate { reason: view str }
+    WebSocketMessage
+    WebSocketClose { code: u16, was_clean: bool }
+    WebSocketError
+    Unknown
+}
+
+@budget(max_heap_allocs: 0)
+fn tail_text(fields: std.json.Value, key: str) -> view str from { fields } fails { CallError } {
+    let .Some(value) = fields.get_view(key) else { fail .BadWire }
+    value.as_str_view() ?? fail .BadWire
+}
+
+@budget(max_heap_allocs: 0)
+fn tail_number(fields: std.json.Value, key: str, max: u64) -> u64 fails { CallError }
+    ensures { n => n <= max } {
+    let .Some(value) = fields.get_view(key) else { fail .BadWire }
+    let n = value.as_u64() ?? fail .BadWire
+    if n > max { fail .BadWire }
+    n
+}
+
+@budget(max_heap_allocs: 0)
+fn tail_status(data: std.json.Value) -> Option<workers.StatusCode> fails { CallError } {
+    let .Some(response) = data.get_view("response") else { return .None }
+    if response is .Null { return .None }
+    let code = tail_number(response, "status", std.u16.MAX.to_u64())?
+    let .Some(status) = workers.StatusCode.check(code.to_u16()) else { fail .BadWire }
+    .Some(status)
+}
+
+@budget(max_heap_allocs: 0)
+fn tail_event(data: std.json.Value) -> TailEvent from { data } fails { CallError } {
+    if !(data is .Object { .. }) { fail .BadWire }
+    if data.get_view("request") is .Some(request) {
+        return .Fetch {
+            method: tail_text(request, "method")?,
+            url: tail_text(request, "url")?,
+            status: tail_status(data)?,
+        }
+    }
+    if data.get_view("cron").is_some() {
+        return .Scheduled {
+            cron: tail_text(data, "cron")?,
+            scheduled_time_ms: tail_number(data, "scheduledTime", 9_007_199_254_740_991u64)?,
+        }
+    }
+    if data.get_view("scheduledTime").is_some() {
+        let value = tail_text(data, "scheduledTime")?
+        let time = std.time.parse_rfc3339(value) catch { _ => fail .BadWire }
+        return .Alarm { scheduled_time: time }
+    }
+    if data.get_view("queue").is_some() {
+        return .Queue {
+            name: tail_text(data, "queue")?,
+            batch_size: tail_number(data, "batchSize", std.u32.MAX.to_u64())?.to_u32(),
+        }
+    }
+    if data.get_view("rpcMethod").is_some() {
+        return .JsRpc { method: tail_text(data, "rpcMethod")? }
+    }
+    if data.get_view("mailFrom").is_some() {
+        return .Email {
+            mail_from: tail_text(data, "mailFrom")?,
+            rcpt_to: tail_text(data, "rcptTo")?,
+            raw_size: tail_number(data, "rawSize", std.u32.MAX.to_u64())?.to_u32(),
+        }
+    }
+    if data.get_view("consumedEvents") is .Some(events) {
+        let .List { items } = events else { fail .BadWire }
+        return .Tail { consumed_events: items.len() }
+    }
+    if data.get_view("getWebSocketEvent") is .Some(socket) {
+        let kind = tail_text(socket, "webSocketEventType")?
+        if kind == "message" { return .WebSocketMessage }
+        if kind == "error" { return .WebSocketError }
+        if kind == "close" {
+            let .Some(flag) = socket.get_view("wasClean") else { fail .BadWire }
+            let was_clean = flag.as_bool() ?? fail .BadWire
+            let code = tail_number(socket, "code", std.u16.MAX.to_u64())?
+            return .WebSocketClose { code: code.to_u16(), was_clean }
+        }
+        return .Unknown
+    }
+    if data.get_view("reason").is_some() {
+        return .OnHibernate { reason: tail_text(data, "reason")? }
+    }
+    .Unknown
+}
+
+@budget(max_heap_allocs: 0)
+pub fn TailItem.trigger(item: TailItem<std.json.Value>) -> Option<TailEvent> from { item } fails { CallError } {
+    let .Some(data) = item.event.view_of() else { return .None }
+    .Some(tail_event(data)?)
+}
+
 pub fn decode_tail<E: std.Json>(bytes: [u8]) -> Vec<TailItem<E>> fails { CallError } {
     let items = decode_task<Vec<TailItem<E>>>(bytes)?
     for item in items {
