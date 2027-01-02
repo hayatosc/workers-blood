@@ -462,6 +462,14 @@ describe('Images binding', () => {
     expect(info).toHaveBeenCalledTimes(1)
   })
 
+  it('releases invalid encoded input without calling Images', async () => {
+    const info = vi.fn<Inspect>()
+    const { call, cancel } = upload({ info })
+    await expect(call('images.info', { encoding: 'hex' })).rejects.toThrow('Invalid image encoding')
+    expect(info).not.toHaveBeenCalled()
+    expect(cancel).toHaveBeenCalledTimes(1)
+  })
+
   it('retains the service code and cancels unconsumed input on failure', async () => {
     const info = vi.fn<Inspect>().mockRejectedValue({ code: 9412, message: 'invalid image' })
     const { call, cancel } = upload({ info })

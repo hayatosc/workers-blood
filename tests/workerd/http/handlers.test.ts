@@ -1633,6 +1633,19 @@ describe('Images through Blood on workerd', () => {
     expect(await svg.json()).toEqual({ format: 'image/svg+xml' })
   })
 
+  it.each(['/images/info', '/images/resize?width=8', '/images/watermark'])(
+    'handles base64 streams like binary input at %s',
+    async (route) => {
+      if (route === '/images/watermark') await env.KV.put('logo', gif)
+      const url = route + (route.includes('?') ? '&' : '?') + 'base64'
+      const binary = await call(route, { method: 'POST', body: gif })
+      const encoded = await call(url, { method: 'POST', body: btoa(String.fromCharCode(...gif)) })
+      expect(binary.status).toBe(200)
+      expect(encoded.status).toBe(200)
+      expect(await encoded.bytes()).toEqual(await binary.bytes())
+    },
+  )
+
   it('rejects non-POST, absent bodies and invalid files separately', async () => {
     expect((await call('/images/info')).status).toBe(405)
     expect((await call('/images/info', { method: 'POST' })).status).toBe(400)

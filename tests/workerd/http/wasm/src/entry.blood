@@ -1199,6 +1199,7 @@ fn image_response(req: workers.Request) -> workers.host.StreamingResponse needs 
         return images.text(label, [], output)?
     }
     let .Some(body) = input else { return buffered(workers.Response.bad_request("missing image")) }
+    let encoding: Option<workers.host.ImageEncoding> = if req.query_param("base64").is_some() { .Some(.Base64) } else { .None }
     if req.path == "/images/frame" {
         let step = workers.host.ImageTransform {
             width: .Some(2u32), height: .Some(2u32), fit: .Some(.Cover),
@@ -1233,14 +1234,14 @@ fn image_response(req: workers.Request) -> workers.host.StreamingResponse needs 
             }),
             .Transform(.{ rotate: .Some(workers.host.ImageRotation(90u16)) }),
         ]
-        return images.compose(body, steps, workers.host.ImageOutput { format: .Png })?
+        return images.compose(body, steps, workers.host.ImageOutput { format: .Png }, encoding)?
     }
     if width.is_some() {
         let step = workers.host.ImageTransform { width, fit: .Some(.Contain) }
         let output = workers.host.ImageOutput { format: .Webp, quality: .Some(80u8), anim: .Some(false) }
-        return images.transform(body, [step], output)?
+        return images.transform(body, [step], output, encoding)?
     }
-    buffered(workers.Response.json(workers.status_ok(), images.info(body)?))
+    buffered(workers.Response.json(workers.status_ok(), images.info(body, encoding)?))
 }
 
 @derive(std.Json)
