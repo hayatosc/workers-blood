@@ -57,9 +57,31 @@ pub fn context_props<T: std.Json>() -> Option<T> needs { Host } fails { CallErro
     call_json<Option<T>>("context.props", "{}", [])?
 }
 
-fn rpc_result<A: std.Json, R: std.Json>(bytes: [u8], handler: A -> Result<R, str> from { handler }) -> Result<str, str> {
+@derive(Eq, Show)
+enum RpcPayload {
+    Json { encoded: str },
+    Stream { body: BodyStream },
+}
+
+pub linear struct RpcReply {
+    priv payload: RpcPayload
+}
+
+pub fn RpcReply.json<T: std.Json>(value: T) -> RpcReply {
+    RpcReply { payload: .Json { encoded: std.json.encode(value) } }
+}
+
+pub fn RpcReply.stream(body: BodyStream) -> RpcReply {
+    RpcReply { payload: .Stream { body } }
+}
+
+fn invoke_rpc<A: std.Json, R: ?Discard>(bytes: [u8], handler: A -> Result<R, str> from { handler }) -> Result<R, str> {
     let .Ok(input) = (try decode_host_json<A>(bytes)) else { return .Err("invalid RPC input") }
-    match move handler(input) {
+    handler(input)
+}
+
+fn rpc_result<A: std.Json, R: std.Json>(bytes: [u8], handler: A -> Result<R, str> from { handler }) -> Result<str, str> {
+    match move invoke_rpc<A, R>(bytes, handler) {
         .Ok(value) => .Ok(std.json.encode(value)),
         .Err(message) => .Err(message),
     }
@@ -68,6 +90,24 @@ fn rpc_result<A: std.Json, R: std.Json>(bytes: [u8], handler: A -> Result<R, str
 pub fn dispatch_rpc<A: std.Json, R: std.Json>(bytes: [u8], handler: A -> Result<R, str> from { handler }) needs { Host } {
     match rpc_result<A, R>(bytes, handler) {
         .Ok(output) => Host.write_response(output),
+        .Err(message) => fail_event(message),
+    }
+}
+
+@budget(max_heap_allocs: 0)
+fn rpc_payload(move reply: RpcReply) -> RpcPayload fails { CallError } {
+    let RpcReply { payload } = reply
+    if payload is .Stream { body } { let _ = checked_rpc_stream(body)? }
+    move payload
+}
+
+pub fn dispatch_rpc_reply<A: std.Json>(bytes: [u8], handler: A -> Result<RpcReply, str> from { handler }) needs { Host } {
+    match move invoke_rpc<A, RpcReply>(bytes, handler) {
+        .Ok(reply) => match move (try rpc_payload(move reply)) {
+            .Ok(.Json { encoded }) => Host.write_response(encoded),
+            .Ok(.Stream { body }) => Host.write_rpc_stream(body.id),
+            .Err(_) => fail_event("invalid RPC stream"),
+        },
         .Err(message) => fail_event(message),
     }
 }

@@ -160,6 +160,34 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
     await expect(greet({ name: 'B' }, {}, ctx)).resolves.toBe('Hello, B!')
   })
 
+  it('returns live RPC bodies from Blood alongside ordinary JSON replies', async () => {
+    const { loaded, wasmMod } = await loadBridge('http')
+    const greet = loaded.createRpcHandler(wasmMod)
+    const ctx = { props: { prefix: 'Hello' } }
+    const [body, text] = await Promise.all([
+      greet({ name: '緑茶', stream: true }, {}, ctx),
+      greet({ name: 'Blood' }, {}, ctx),
+    ])
+    expect(text).toBe('Hello, Blood!')
+    if (!(body instanceof ReadableStream)) throw new Error('Expected an RPC stream')
+    expect(await new Response(body).text()).toBe('Hello, 緑茶!')
+  })
+
+  it('lets a caller cancel a generated RPC stream without disturbing another reply', async () => {
+    const { loaded, wasmMod } = await loadBridge('http')
+    const greet = loaded.createRpcHandler(wasmMod)
+    const ctx = { props: { prefix: 'Hello' } }
+    const name = '茶'.repeat(65536)
+    const [first, second] = await Promise.all([
+      greet({ name, stream: true }, {}, ctx),
+      greet({ name, stream: true }, {}, ctx),
+    ])
+    if (!(first instanceof ReadableStream) || !(second instanceof ReadableStream))
+      throw new Error('Expected two RPC streams')
+    await first.cancel('finished')
+    expect(await new Response(second).text()).toBe(`Hello, ${name}!`)
+  })
+
   it('requires an explicit Workflow step export', async () => {
     const { loaded, wasmMod } = await loadBridge()
     expect(() => loaded.createWorkflow(wasmMod)).toThrow('Missing wb_handle_workflow export')

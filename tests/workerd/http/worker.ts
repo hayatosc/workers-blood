@@ -31,7 +31,9 @@ const rpc = createRpcHandler(mod)
 
 export class Greeter extends WorkerEntrypoint<WorkerEnv> {
   async download(name: string) {
-    return new Blob([await this.greet(name)]).stream()
+    const body = await rpc({ name, stream: true }, this.env, this.ctx)
+    if (!(body instanceof ReadableStream)) throw new TypeError('Expected a greeting stream')
+    return body
   }
 
   async greet(name: string): Promise<string> {

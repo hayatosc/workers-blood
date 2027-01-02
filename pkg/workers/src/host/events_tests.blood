@@ -279,6 +279,61 @@ test "RPC streams retain every nonzero stream ID independently of the stub handl
     }
 }
 
+@derive(Copy, Eq, Show, std.Json)
+struct RpcDownload {
+    live: bool
+    id: u32
+}
+
+fn draw_rpc_download(mut t: std.Tape) -> RpcDownload {
+    let id = if t.pick(4) == 0 { 0u32 } else { t.uint_span(1, 4294967295).to_u32() }
+    RpcDownload { live: t.pick(2) == 0, id }
+}
+
+fn rpc_download(input: RpcDownload) -> Result<RpcReply, str> {
+    let body = BodyStream { id: input.id }
+    if input.live { return .Ok(RpcReply.stream(body)) }
+    .Ok(RpcReply.json<BodyStream>(body))
+}
+
+fn rpc_download_payload(input: RpcDownload) -> Result<RpcPayload, CallError> {
+    let wire = std.json.encode(input)
+    match move invoke_rpc<RpcDownload, RpcReply>(wire, rpc_download) {
+        .Ok(reply) => try rpc_payload(move reply),
+        .Err(_) => .Err(.Failed),
+    }
+}
+
+fn expected_rpc_payload(input: RpcDownload) -> Result<RpcPayload, CallError> {
+    if !input.live { return .Ok(.Json { encoded: std.json.encode(JsValue { id: input.id }) }) }
+    if input.id == 0 { return .Err(.BadWire) }
+    .Ok(.Stream { body: BodyStream { id: input.id } })
+}
+
+test "RPC dispatch distinguishes JSON objects from live stream IDs" (seed: u64) {
+    verify.compare<RpcDownload, Result<RpcPayload, CallError>>(
+        .{ name: "rpc_reply", seed, trials: 128 },
+        draw_rpc_download, rpc_download_payload, expected_rpc_payload,
+    )
+}
+
+test "RPC dispatch detects leaked handles, reinterpreted JSON and zero stream IDs" {
+    for name in ["encode_id", "treat_json_as_handle", "allow_zero"] {
+        let verdict = verify.check_compare<RpcDownload, Result<RpcPayload, CallError>>(
+            .{ name: name.clone(), seed: 593u64, trials: 80 }, draw_rpc_download,
+            { input =>
+                if name == "allow_zero" && input.live && input.id == 0 {
+                    return .Ok(.Stream { body: BodyStream { id: 0 } })
+                }
+                if name == "encode_id" { return rpc_download_payload(.{ live: false, id: input.id }) }
+                if name == "treat_json_as_handle" { return rpc_download_payload(.{ live: true, id: input.id }) }
+                rpc_download_payload(input)
+            }, expected_rpc_payload,
+        )
+        verify.breaks(name, verdict, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
 test "RPC dispatch preserves typed output order and keeps handler errors out of JSON" (seed: u64) {
     verify.property(seed: seed ^ 711u64, trials: 160) { mut t =>
         let prefix = t.utf8(48)

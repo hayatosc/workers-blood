@@ -301,7 +301,7 @@ function createImports(
   background: boolean,
   producer: BodyProducer | undefined,
   getExports: () => BloodWasmExports | null,
-  onResponse: (bytes: Uint8Array) => void,
+  onResponse: (response: Uint8Array | number) => void,
   onQueueResult: (bytes: Uint8Array) => void,
 ): WebAssembly.JspiImports {
   const { env } = invocation
@@ -646,6 +646,10 @@ function createImports(
         onResponse(readBytes(exports, ptr, len).slice())
       },
 
+      wb_write_rpc_stream(id: number) {
+        onResponse(id >>> 0)
+      },
+
       wb_write_queue_result(ptr: number, len: number) {
         const exports = requireExports(getExports)
         onQueueResult(readBytes(exports, ptr, len).slice())
@@ -878,9 +882,14 @@ function runWithBytes(
   exportName: string,
   inputBytes: Uint8Array,
   producer?: BodyProducer,
-): Promise<{ capturedResponse: Uint8Array | null; capturedQueueResult: Uint8Array | null }> {
+): Promise<{
+  capturedResponse: Uint8Array | null
+  capturedQueueResult: Uint8Array | null
+  rpcStream?: ReadableStream<Uint8Array>
+}> {
   let instanceExports: BloodWasmExports | null = null
   let capturedResponse: Uint8Array | null = null
+  let rpcStreamId: number | undefined
   let capturedQueueResult: Uint8Array | null = null
   const clients: EntryClients = {}
   const imports = createImports(
@@ -895,9 +904,13 @@ function runWithBytes(
       producer !== undefined,
     producer,
     () => instanceExports,
-    (bytes) => {
-      if (capturedResponse !== null) throw new Error('Multiple responses')
-      capturedResponse = bytes
+    (response) => {
+      if (capturedResponse !== null || rpcStreamId !== undefined)
+        throw new Error('Multiple responses')
+      if (typeof response === 'number') {
+        if (exportName !== 'wb_handle_rpc') throw new Error('Not an RPC handler')
+        rpcStreamId = response
+      } else capturedResponse = response
     },
     (bytes) => {
       capturedQueueResult = bytes
@@ -941,6 +954,12 @@ function runWithBytes(
     }
 
     if (failure) throw failure
+    if (rpcStreamId !== undefined)
+      return {
+        capturedResponse,
+        capturedQueueResult,
+        rpcStream: invocation.streams.take(rpcStreamId),
+      }
     return { capturedResponse, capturedQueueResult }
   }, producer?.signal)
 }
@@ -1037,7 +1056,7 @@ async function runJsonEntry(
   wasmModule: WebAssembly.Module,
   invocation: Invocation,
   ctx: ExecutionContextLike | undefined,
-  name: 'wb_handle_rpc' | 'wb_handle_workflow' | 'wb_handle_workflow_step',
+  name: 'wb_handle_workflow' | 'wb_handle_workflow_step',
   input: unknown,
 ): Promise<JsonValue> {
   const { capturedResponse } = await runWithBytes(
@@ -1101,7 +1120,16 @@ export function createRpcHandler(wasmModule: WebAssembly.Module) {
   ): Promise<unknown> => {
     const invocation = new Invocation(env)
     if ('storage' in ctx && 'id' in ctx) invocation.durable = ctx
-    return runJsonEntry(wasmModule, invocation, ctx, 'wb_handle_rpc', input)
+    const { capturedResponse, rpcStream } = await runWithBytes(
+      wasmModule,
+      invocation,
+      ctx,
+      'wb_handle_rpc',
+      encodeRpcJson(input),
+    )
+    if (rpcStream) return rpcStream
+    if (!capturedResponse) throw new Error('Missing wb_handle_rpc result')
+    return decodeRpcJson(capturedResponse)
   }
 }
 

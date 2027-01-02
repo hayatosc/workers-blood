@@ -203,15 +203,24 @@ struct GreeterProps {
     prefix: str
 }
 
-fn greet(input: http_fixture.GreetingInput) -> Result<str, str> needs { workers.host.Host } {
+@derive(std.Json)
+struct GreetingCall {
+    name: str
+    stream: Option<bool> = .None
+}
+
+fn greet(input: GreetingCall) -> Result<workers.host.RpcReply, str> needs { workers.host.Host } {
     let .Ok(.Some(props)) = (try workers.host.context_props<GreeterProps>()) else { return .Err("Missing prefix") }
-    .Ok("${props.prefix}, ${input.name}!")
+    let message = "${props.prefix}, ${input.name}!"
+    if input.stream != .Some(true) { return .Ok(workers.host.RpcReply.json<str>(message)) }
+    let body = workers.host.BodyStream.generate<str>(message) catch { e => return .Err("stream error: $e") }
+    .Ok(workers.host.RpcReply.stream(body))
 }
 
 @export("wb_handle_rpc")
 pub fn wb_handle_rpc(bytes: [u8]) {
     provide { workers.host.Host } {
-        workers.host.dispatch_rpc<http_fixture.GreetingInput, str>(bytes, greet)
+        workers.host.dispatch_rpc_reply<GreetingCall>(bytes, greet)
     }
 }
 
@@ -671,6 +680,10 @@ struct Upload {
 }
 
 fn generate(bytes: [u8]) needs { workers.host.Host } fails { workers.host.CallError } {
+    if (try workers.host.decode_task<str>(bytes)) is .Ok(message) {
+        workers.host.write_body_slice(message)?
+        return
+    }
     let job = workers.host.decode_task<Upload>(bytes)?
     if job.empty { return }
     workers.host.write_body_slice("begin:")?
