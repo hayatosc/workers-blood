@@ -50,6 +50,12 @@ function isCfField(key: string, value: unknown) {
       key === 'polish' ||
       key === 'resolveOverride'
     )
+  if (key === 'vary')
+    return (
+      isRecord(value) &&
+      isRecord(value.default) &&
+      (value.headers === undefined || isRecord(value.headers))
+    )
   if (key === 'cacheTtl') return optionalU32(value)
   if (key === 'cacheTags')
     return Array.isArray(value) && value.every((tag) => typeof tag === 'string')

@@ -347,6 +347,11 @@ fn asset_policy() -> workers.host.FetchCfProperties fails { workers.host.CallErr
     let cf = workers.host.FetchCfProperties.new()
     cf.cache_everything = .Some(true)
     cf.cache_ttl = .Some(60u32)
+    let vary = workers.host.FetchVary { fallback: .{ action: .Bypass } }
+    vary.headers.insert("accept", .{ action: .Normalize, media_types: .Some(["text/css", "text/plain"]) })
+    vary.headers.insert("accept-language", .{ action: .Normalize, languages: .Some(["ja", "en"]) })
+    vary.headers.insert("x-theme", .{ action: .Passthrough })
+    cf.vary = .Some(vary)
     cf.origin_range_requests = .Some(.On)
     cf.polish = .Some(.Lossless)
     cf.webp = .Some(true)

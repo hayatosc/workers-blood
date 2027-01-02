@@ -2923,6 +2923,14 @@ describe('Worker host calls on workerd', () => {
       cacheTags: ['assets', 'css'],
       cacheTtl: 60,
       cacheTtlByStatus: { '200-299': 3600, 404: 0, '500-599': -1 },
+      vary: {
+        default: { action: 'bypass' },
+        headers: {
+          accept: { action: 'normalize', media_types: ['text/css', 'text/plain'] },
+          'accept-language': { action: 'normalize', languages: ['ja', 'en'] },
+          'x-theme': { action: 'passthrough' },
+        },
+      },
       originRangeRequests: 'on',
       polish: 'lossless',
       webp: true,

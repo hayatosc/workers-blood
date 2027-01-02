@@ -1996,6 +1996,52 @@ test "fetch cache options omit defaults and preserve explicit zeroes" {
     assert std.json.encode(cf) == r#"{"cacheEverything":false,"cacheTtl":0,"cacheTtlByStatus":{"500-599":-1}}"#
 }
 
+test "fetch vary validates header names and the fallback before dispatch" {
+    for name in ["", "Accept", "two words", "cf-test", "cf_foo", "café", "connection", "content-length", "cache-control", "host", "range", "origin", "x-forwarded-for", "transfer-encoding"] {
+        assert !valid_vary_name(name)
+    }
+    for name in ["accept", "accept-language", "x-foo_3", "cfdemo"] { assert valid_vary_name(name) }
+    assert valid_vary_name(std.text.repeat("a", 128u64))
+    assert !valid_vary_name(std.text.repeat("a", 129u64))
+    let vary = FetchVary { fallback: .{ action: .Bypass } }
+    assert std.json.encode(vary) == r#"{"default":{"action":"bypass"}}"#
+    for i in 0u64..50u64 { vary.headers.insert("x-$i", .{ action: .Passthrough }) }
+    validate_vary(vary)?
+    vary.headers.insert("x-50", .{ action: .Normalize })
+    assert (try validate_vary(vary)) == .Err(.Failed)
+    for raw in [
+        r#"{"vary":{"default":{"action":"bypass","languages":["en"]}}}"#,
+        r#"{"vary":{"default":{"action":"normalize"},"headers":{"accept":{"action":"normalize","languages":["en"]}}}}"#,
+        r#"{"vary":{"default":{"action":"normalize"},"headers":{"accept-language":{"action":"normalize","media_types":["text/html"]}}}}"#,
+        r#"{"vary":{"default":{"action":"bypass"},"headers":{"accept":{"action":"normalize","media_types":[""]}}}}"#,
+    ] {
+        let cf = std.json.decode<FetchCfProperties>(raw)?
+        assert (try fetch_args(FetchClient.global(.Manual), .None, .Some(cf))) == .Err(.Failed)
+    }
+}
+
+test "fetch vary normalization bounds media types and languages independently" (seed: u64) {
+    verify.property(seed: seed ^ 983u64, trials: 128) { mut t =>
+        let media = t.bool()
+        let count = t.uint_span(1, 21)
+        let width = if media { t.uint_span(253, 256) } else { t.uint_span(62, 65) }
+        let suffix = match t.pick(7) { 0 => "\n", 1 => "\t", 2 => "雪", _ => "~" }
+        let values: Vec<str> = []
+        for i in 1..count { values.push("item-$i") }
+        let last = std.text.repeat("x", width - 1u64)
+        last.push(suffix)
+        values.push(last)
+        let vary = FetchVary { fallback: .{ action: .Bypass } }
+        if media {
+            vary.headers.insert("accept", .{ action: .Normalize, media_types: .Some(values) })
+        } else {
+            vary.headers.insert("accept-language", .{ action: .Normalize, languages: .Some(values) })
+        }
+        let bounded = if media { count <= 10 && width <= 255 } else { count <= 20 && width <= 64 }
+        (try validate_vary(vary)).is_ok() == (bounded && suffix == "~")
+    }
+}
+
 test "fetch properties preserve explicit off and reject unknown platform modes" {
     let cf = FetchCfProperties.new()
     cf.origin_range_requests = .Some(.Off)

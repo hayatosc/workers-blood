@@ -25,6 +25,74 @@ pub enum FetchOriginRangeRequests { On, Off }
 @std.Json(rename_all: "kebab-case")
 pub enum FetchPolish { Lossy, Lossless, Off }
 
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "kebab-case")
+pub enum FetchVaryAction { Normalize, Passthrough, Bypass }
+
+@derive(std.Json)
+pub struct FetchVaryRule {
+    pub action: FetchVaryAction
+    @std.Json(omit_empty)
+    pub media_types: Option<Vec<str>> = .None
+    @std.Json(omit_empty)
+    pub languages: Option<Vec<str>> = .None
+}
+
+@derive(std.Json)
+pub struct FetchVary {
+    @std.Json(rename: "default")
+    pub fallback: FetchVaryRule
+    @std.Json(omit_empty)
+    pub headers: Map<str, FetchVaryRule> = Map.new<str, FetchVaryRule>()
+}
+
+@budget(max_heap_allocs: 0)
+fn valid_vary_name(name: str) -> bool
+    ensures { valid => !valid || (name.len() > 0 && name.len() <= 128) } {
+    if name.is_empty() || name.len() > 128 || name.starts_with("cf-") || name.starts_with("cf_") { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !std.text.is_ascii_lower(c) && !std.text.is_ascii_digit(c) && c != '-' && c != '_' { return false }
+    }
+    match name {
+        "connection" | "content-length" | "cache-control" | "host" | "range" | "origin" | "x-forwarded-for" => false,
+        "keep-alive" | "proxy-authenticate" | "proxy-authorization" | "te" | "trailer" | "transfer-encoding" | "upgrade" => false,
+        _ => true,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+fn valid_vary_values(values: [str], count: u64, width: u64) -> bool
+    ensures { valid => !valid || values.len() <= count } {
+    if values.len() > count { return false }
+    for value in values {
+        if value.is_empty() || value.len() > width { return false }
+        for i in 0..value.len() {
+            let c = value.byte(i)
+            if c < 32 || c > 126 { return false }
+        }
+    }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+fn validate_vary(vary: FetchVary) fails { CallError } {
+    if vary.headers.len() > 50 || vary.fallback.media_types.is_some() || vary.fallback.languages.is_some() { fail .Failed }
+    let names = vary.headers.keys_view()
+    let rules = vary.headers.values_view()
+    for i in 0..names.len() {
+        let name: view str = names[i]
+        let rule: view FetchVaryRule = rules[i]
+        if !valid_vary_name(name) { fail .Failed }
+        if rule.media_types is .Some(types) {
+            if name != "accept" || !valid_vary_values(types.view_of(), 10u64, 255u64) { fail .Failed }
+        }
+        if rule.languages is .Some(languages) {
+            if name != "accept-language" || !valid_vary_values(languages.view_of(), 20u64, 64u64) { fail .Failed }
+        }
+    }
+}
+
 @derive(Copy, Eq)
 pub enum FetchCacheStatus {
     Code(workers.StatusCode)
@@ -44,6 +112,8 @@ pub struct FetchCfProperties {
     pub cache_ttl: Option<u32> = .None
     @std.Json(omit_empty)
     priv cache_ttl_by_status: Map<str, i32> = Map.new<str, i32>()
+    @std.Json(omit_empty)
+    pub vary: Option<FetchVary> = .None
     @std.Json(omit_empty)
     pub origin_range_requests: Option<FetchOriginRangeRequests> = .None
     @std.Json(omit_empty)
@@ -180,6 +250,7 @@ struct FetchArgs {
 
 fn fetch_args(client: FetchClient, stream: Option<BodyStream>, move cf: Option<FetchCfProperties> = .None, move form: Option<FormData> = .None) -> str fails { CallError } {
     if cf is .Some(options) {
+        if options.vary is .Some(vary) { validate_vary(vary)? }
         for key in options.cache_ttl_by_status.keys_view() { validate_status_key(key)? }
     }
     let redirect = match client.redirect {
