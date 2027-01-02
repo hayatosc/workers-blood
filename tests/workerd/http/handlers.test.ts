@@ -2955,6 +2955,7 @@ describe('Worker host calls on workerd', () => {
         height: 180,
         fit: 'pad',
         background: 'rgba(20,40,60,0.4980392156862745)',
+        dpr: 1.5,
         format: 'webp',
         quality: 85,
         anim: false,

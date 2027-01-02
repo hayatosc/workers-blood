@@ -273,8 +273,11 @@ pub enum FetchImageMetadata {
     @std.Json(rename: "none") Strip,
 }
 
+pub type ImageDpr = f64 where self > 0.0 && self <= 2.0
+
 @derive(Copy)
 pub struct FetchImageOutput {
+    pub dpr: Option<ImageDpr> = .None
     pub format: Option<FetchImageFormat> = .None
     pub quality: Option<ImageQuality> = .None
     pub anim: Option<bool> = .None
@@ -285,6 +288,8 @@ pub struct FetchImageOutput {
 struct FetchImage {
     @std.Json(flatten)
     step: ImageStep<str>
+    @std.Json(omit_empty)
+    dpr: Option<f64>
     @std.Json(omit_empty)
     format: Option<FetchImageFormat>
     @std.Json(omit_empty)
@@ -306,6 +311,7 @@ pub fn FetchCfProperties.set_image(mut cf: FetchCfProperties, transform: ImageTr
     }
     cf.image = .Some(FetchImage {
         step: transform_fields(transform, move background),
+        dpr: match output.dpr { .Some(n) => .Some(n), .None => .None },
         format: output.format,
         quality: match output.quality { .Some(n) => .Some(n), .None => .None },
         anim: output.anim,
@@ -321,6 +327,7 @@ fn validate_fetch_image(image: FetchImage) fails { CallError } {
     if image.step.blur is .Some(n) && ImageBlur.check(n).is_none() { fail .Failed }
     if image.step.sharpen is .Some(n) && ImageSharpen.check(n).is_none() { fail .Failed }
     if image.step.background is .Some(color) && is_js_blank(color) { fail .Failed }
+    if image.dpr is .Some(n) && ImageDpr.check(n).is_none() { fail .Failed }
     if image.quality is .Some(n) && ImageQuality.check(n).is_none() { fail .Failed }
 }
 

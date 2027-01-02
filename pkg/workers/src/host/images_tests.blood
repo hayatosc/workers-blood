@@ -455,6 +455,23 @@ test "fetch image transforms keep the original format unless explicitly set" {
     assert std.json.encode(decoded) == raw
 }
 
+test "fetch image pixel ratios preserve fractional scaling without changing CSS dimensions" (seed: u64) {
+    assert ImageDpr.check(std.f64.NAN).is_none()
+    verify.property(seed: seed ^ 2183u64, trials: 96) { mut t =>
+        let quarters = t.pick(18).to_i64() - 4i64
+        let dpr = quarters.to_f64() / 4.0
+        let raw = "{\"image\":{\"width\":320,\"dpr\":$dpr}}"
+        let .Ok(decoded) = (try std.json.decode<FetchCfProperties>(raw)) else { return false }
+        let valid = quarters >= 1i64 && quarters <= 8i64
+        let result = try fetch_args(FetchClient.global(.Manual), .None, .Some(decoded))
+        if result.is_ok() != valid { return false }
+        let .Some(ratio) = ImageDpr.check(dpr) else { return !valid }
+        let cf = FetchCfProperties.new()
+        cf.set_image(.{ width: .Some(320u32) }, .{ dpr: .Some(ratio) })
+        valid && std.json.encode(cf) == raw
+    }
+}
+
 test "fetch image options retain the numeric bounds of typed transformations after JSON decoding" (seed: u64) {
     for invalid in [r#"{"width":0}"#, r#"{"height":0}"#, r#"{"rotate":45}"#, r#"{"blur":251}"#, r#"{"sharpen":10.01}"#, r#"{"background":" "}"#] {
         let options = std.json.decode<FetchCfProperties>("{\"image\":$invalid}")?
