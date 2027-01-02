@@ -800,7 +800,7 @@ describe('R2Bucket host calls', () => {
         truncated: false,
         delimitedPrefixes: [],
       })
-      expect(await call('r2.list', {})).toEqual(
+      expect(await call('r2.list', { include: ['httpMetadata', 'customMetadata'] })).toEqual(
         json({ objects: [expected], truncated: false, cursor: null, delimited_prefixes: [] }),
       )
     },
@@ -834,54 +834,51 @@ describe('R2Bucket host calls', () => {
     { include: 'http', fields: ['httpMetadata'] },
     { include: 'custom', fields: ['customMetadata'] },
     { include: 'none', fields: [] },
-  ])(
-    'requests and serializes only the $include metadata selection',
-    async ({ include, fields }) => {
-      const { bucket, call } = fixture()
-      const stored = {
-        ...object,
-        get httpMetadata() {
-          if (!fields.includes('httpMetadata')) throw new Error('unexpected HTTP metadata access')
-          return httpMetadata
-        },
-        get customMetadata() {
-          if (!fields.includes('customMetadata'))
-            throw new Error('unexpected custom metadata access')
-          return customMetadata
-        },
-      }
-      bucket.list.mockResolvedValueOnce({
-        objects: [stored],
-        truncated: false,
-        delimitedPrefixes: [],
-      })
-      const compact = {
-        ...metadata,
-        http_metadata: fields.includes('httpMetadata') ? metadata.http_metadata : undefined,
-        custom_metadata: fields.includes('customMetadata') ? metadata.custom_metadata : undefined,
-      }
-      expect(await call('r2.list', { include })).toEqual(
-        json({ objects: [compact], truncated: false, cursor: null, delimited_prefixes: [] }),
-      )
-      expect(bucket.list).toHaveBeenCalledExactlyOnceWith({ include: fields })
-    },
-  )
+  ])('requests and serializes only the $include metadata selection', async ({ fields }) => {
+    const { bucket, call } = fixture()
+    const stored = {
+      ...object,
+      get httpMetadata() {
+        if (!fields.includes('httpMetadata')) throw new Error('unexpected HTTP metadata access')
+        return httpMetadata
+      },
+      get customMetadata() {
+        if (!fields.includes('customMetadata')) throw new Error('unexpected custom metadata access')
+        return customMetadata
+      },
+    }
+    bucket.list.mockResolvedValueOnce({
+      objects: [stored],
+      truncated: false,
+      delimitedPrefixes: [],
+    })
+    const compact = {
+      ...metadata,
+      http_metadata: fields.includes('httpMetadata') ? metadata.http_metadata : undefined,
+      custom_metadata: fields.includes('customMetadata') ? metadata.custom_metadata : undefined,
+    }
+    expect(await call('r2.list', { include: fields })).toEqual(
+      json({ objects: [compact], truncated: false, cursor: null, delimited_prefixes: [] }),
+    )
+    expect(bucket.list).toHaveBeenCalledExactlyOnceWith({ include: fields })
+  })
 
-  it.each([null, 1, 'unknown', ['httpMetadata']])(
-    'rejects invalid list selections %# before R2',
-    async (include) => {
-      const { bucket, call } = fixture()
-      await expect(call('r2.list', { include })).rejects.toThrow('Invalid R2 list include')
-      expect(bucket.list).not.toHaveBeenCalled()
-    },
-  )
+  it.each(
+    [undefined, null, 1, 'unknown', ['unknown'], ['httpMetadata', false]].map((invalid) => ({
+      invalid,
+    })),
+  )('rejects invalid list selections %# before R2', async ({ invalid }) => {
+    const { bucket, call } = fixture()
+    await expect(call('r2.list', { include: invalid })).rejects.toThrow('Invalid R2 list include')
+    expect(bucket.list).not.toHaveBeenCalled()
+  })
 
   it.each(['notes/%2F +茶', 'é'.repeat(512)])(
     'passes a literal exclusive start key with the opaque cursor %#',
     async (key) => {
       const { bucket, call } = fixture()
       bucket.list.mockResolvedValueOnce({ objects: [], truncated: false, delimitedPrefixes: [] })
-      await call('r2.list', { start_after: key, cursor: 'a+/=', include: 'none' })
+      await call('r2.list', { startAfter: key, cursor: 'a+/=', include: [] })
       expect(bucket.list).toHaveBeenCalledExactlyOnceWith({
         startAfter: key,
         cursor: 'a+/=',
@@ -890,15 +887,21 @@ describe('R2Bucket host calls', () => {
     },
   )
 
-  it.each([1])('rejects a non-string exclusive start key %#', async (start_after) => {
+  it.each([1])('rejects a non-string exclusive start key %#', async (startAfter) => {
     const { bucket, call } = fixture()
-    await expect(call('r2.list', { start_after })).rejects.toThrow(TypeError)
+    await expect(call('r2.list', { startAfter, include: [] })).rejects.toThrow(TypeError)
     expect(bucket.list).not.toHaveBeenCalled()
   })
 
   it('requests metadata in listings and preserves prefixes and opaque cursors', async () => {
     const { bucket, call } = fixture()
-    const options = { prefix: 'notes/', delimiter: '/', cursor: 'abc+=', limit: 2 }
+    const options = {
+      prefix: 'notes/',
+      delimiter: '/',
+      cursor: 'abc+=',
+      limit: 2,
+      include: ['httpMetadata', 'customMetadata'],
+    }
     bucket.list.mockResolvedValueOnce({
       objects: [object],
       truncated: true,
@@ -913,12 +916,9 @@ describe('R2Bucket host calls', () => {
         delimited_prefixes: ['notes/sub/'],
       }),
     )
-    expect(bucket.list).toHaveBeenCalledWith({
-      ...options,
-      include: ['httpMetadata', 'customMetadata'],
-    })
+    expect(bucket.list).toHaveBeenCalledWith(options)
     bucket.list.mockResolvedValueOnce({ objects: [], truncated: false, delimitedPrefixes: [] })
-    expect(await call('r2.list', {})).toEqual(
+    expect(await call('r2.list', { include: ['httpMetadata', 'customMetadata'] })).toEqual(
       json({ objects: [], truncated: false, cursor: null, delimited_prefixes: [] }),
     )
   })
@@ -933,14 +933,14 @@ describe('R2Bucket host calls', () => {
         delimitedPrefixes: [],
         cursor,
       })
-      await expect(call('r2.list', { cursor: 'abc+/=' })).rejects.toThrow(/cursor/u)
+      await expect(call('r2.list', { cursor: 'abc+/=', include: [] })).rejects.toThrow(/cursor/u)
     },
   )
 
   it.each([1, 1000])('forwards the R2 list boundary %s', async (limit) => {
     const { bucket, call } = fixture()
     bucket.list.mockResolvedValueOnce({ objects: [], truncated: false, delimitedPrefixes: [] })
-    await call('r2.list', { limit })
+    await call('r2.list', { limit, include: [] })
     expect(bucket.list).toHaveBeenCalledWith(expect.objectContaining({ limit }))
   })
 
@@ -952,7 +952,7 @@ describe('R2Bucket host calls', () => {
       delimitedPrefixes: [],
       cursor: 'def+/=',
     })
-    expect(await call('r2.list', { cursor: 'abc+/=' })).toEqual(
+    expect(await call('r2.list', { cursor: 'abc+/=', include: [] })).toEqual(
       json({ objects: [], truncated: true, cursor: 'def+/=', delimited_prefixes: [] }),
     )
   })

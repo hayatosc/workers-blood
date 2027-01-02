@@ -656,39 +656,21 @@ function writeOptions(options: unknown, mode: 'put' | 'multipart') {
   }
 }
 
-function listIncludes(value: unknown) {
-  switch (value) {
-    case undefined:
-    case 'all':
-      return ['httpMetadata', 'customMetadata']
-    case 'http':
-      return ['httpMetadata']
-    case 'custom':
-      return ['customMetadata']
-    case 'none':
-      return []
-    default:
-      throw new TypeError('Invalid R2 list include')
-  }
-}
-
-function listOptions(options: unknown) {
+function checkListOptions(
+  options: unknown,
+): asserts options is { include: string[]; cursor?: string } {
   if (!isRecord(options)) throw new TypeError('Invalid R2 list options')
-  const prefix = optionalString(options.prefix)
-  const delimiter = optionalString(options.delimiter)
-  const cursor = optionalString(options.cursor)
-  const startAfter = optionalString(options.start_after)
-  const { limit } = options
-  if (limit !== null && limit !== undefined && typeof limit !== 'number') {
-    throw new TypeError('Invalid R2 list limit')
-  }
-  return {
-    include: listIncludes(options.include),
-    ...(prefix && { prefix }),
-    ...(delimiter && { delimiter }),
-    ...(cursor && { cursor }),
-    ...(startAfter !== null && { startAfter: objectKey(startAfter) }),
-    ...(limit && { limit }),
+  const { include } = options
+  if (
+    !Array.isArray(include) ||
+    !include.every((field) => field === 'httpMetadata' || field === 'customMetadata')
+  )
+    throw new TypeError('Invalid R2 list include')
+  for (const [key, value] of Object.entries(options)) {
+    if (key === 'include' || (key === 'limit' && typeof value === 'number')) continue
+    if (['prefix', 'delimiter', 'cursor', 'startAfter'].includes(key) && typeof value === 'string')
+      continue
+    throw new TypeError('Invalid R2 list options')
   }
 }
 
@@ -743,7 +725,8 @@ export async function runR2Call(
   }
   if (op === 'r2.list') {
     if (!isBucketMethod(bucket.list)) throw new TypeError('Invalid R2 bucket')
-    const options = listOptions(args.options)
+    const { options } = args
+    checkListOptions(options)
     const page = await bucket.list(options)
     if (
       !isRecord(page) ||

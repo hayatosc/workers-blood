@@ -75,6 +75,32 @@ test "R2 page checks detect lost history and stopping after an empty page" {
     }
 }
 
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true, rename_all: "camelCase")
+struct R2ListFields {
+    prefix: Option<str> = .None
+    delimiter: Option<str> = .None
+    cursor: Option<str> = .None
+    start_after: Option<str> = .None
+    limit: Option<u32> = .None
+    include: Vec<str>
+}
+
+@derive(std.Json)
+struct R2ListArgs {
+    binding: str
+    options: R2ListFields
+}
+
+fn selected_metadata(selection: R2ListInclude) -> Vec<str> {
+    match selection {
+        .All => ["httpMetadata", "customMetadata"],
+        .Http => ["httpMetadata"],
+        .Custom => ["customMetadata"],
+        .None => [],
+    }
+}
+
 test "R2 listing limits survive JSON exactly in the supported range" (seed: u64) {
     verify.property(seed: seed ^ 608u64, trials: 100) { mut t =>
         let n = match t.pick(5) {
@@ -85,12 +111,15 @@ test "R2 listing limits survive JSON exactly in the supported range" (seed: u64)
             _ => t.uint_span(0, 2000).to_u32(),
         }
         let include: R2ListInclude = match t.pick(4) { 0 => .None, 1 => .Http, 2 => .Custom, _ => .All }
-        let options = R2ListOptions { limit: .Some(n), cursor: .Some(t.utf8(48)), include }
+        let options = R2ListOptions { limit: .Some(n), cursor: .Some("c-${t.utf8(48)}"), prefix: .Some("p-${t.utf8(48)}"), delimiter: .Some("/"), include }
         let result = try r2_list_args("B", options)
         if n == 0u32 || n > 1000u32 { return result is .Err(.Failed) }
         let .Ok(args) = result else { return false }
-        let .Ok(decoded) = (try std.json.decode<R2ListArgs>(std.json.encode(args))) else { return false }
-        decoded.options == options && decoded.binding == "B"
+        let .Ok(decoded) = (try std.json.decode<R2ListArgs>(args)) else { return false }
+        let fields = decoded.options
+        decoded.binding == "B" && fields.limit == options.limit && fields.prefix == options.prefix &&
+            fields.delimiter == options.delimiter && fields.cursor == options.cursor &&
+            fields.include == selected_metadata(options.include) && fields.start_after.is_none()
     }
 }
 
@@ -108,16 +137,24 @@ test "R2 listing boundaries use decoded key bytes independently of opaque cursor
         let result = try r2_list_args("R2", opts)
         if (try workers.R2Key.parse(marker)).is_err() { return result is .Err(.Failed) }
         let .Ok(args) = result else { return false }
-        let .Ok(decoded) = (try std.json.decode<R2ListArgs>(std.json.encode(args))) else { return false }
-        decoded.options == opts
+        let .Ok(decoded) = (try std.json.decode<R2ListArgs>(args)) else { return false }
+        decoded.options.start_after == opts.start_after && decoded.options.cursor == opts.cursor &&
+            decoded.options.include.is_empty()
     }
 }
 
 test "R2 listings allow compact objects and default to including both metadata sets" {
     assert std.json.decode<R2ListOptions>("{}")?.include == .All
+    let defaults = r2_list_args("R2", R2ListOptions {})?
+    assert defaults == r#"{"binding":"R2","options":{"include":["httpMetadata","customMetadata"]}}"#
+    let empty = R2ListOptions { prefix: .Some(""), delimiter: .Some(""), cursor: .Some("") }
+    assert r2_list_args("R2", empty)? == defaults
     for (include, name) in [(R2ListInclude.All, "all"), (.Custom, "custom"), (.Http, "http"), (.None, "none")] {
-        let args = r2_list_args("BUCKET", R2ListOptions { include })?
-        assert std.json.encode(args).contains("\"include\":\"$name\"")
+        let options = R2ListOptions { include }
+        assert std.json.encode(options).contains("\"include\":\"$name\"")
+        let args = r2_list_args("BUCKET", options)?
+        let request = std.json.decode<R2ListArgs>(args)?
+        assert request.options.include == selected_metadata(include)
     }
     let meta = std.json.decode<R2Metadata>(r#"{"key":"k","version":"v","size":1,"etag":"a","http_etag":"\"a\"","uploaded_ms":0}"#)?
     assert meta.http_metadata == R2HttpMetadata {}

@@ -198,12 +198,6 @@ struct R2PutArgs {
     stream: Option<u32> = .None
 }
 
-@derive(std.Json)
-struct R2ListArgs {
-    binding: str
-    options: R2ListOptions
-}
-
 pub fn R2Bucket.open(binding: str) -> R2Bucket needs { Host } fails { CallError } {
     let bucket = R2Bucket { binding: binding.clone() }
     call_ack("r2.open", std.json.encode(bucket))?
@@ -334,17 +328,30 @@ pub fn R2Bucket.delete_many(bucket: R2Bucket, keys: [workers.R2Key]) needs { Hos
     call_ack("r2.deleteMany", std.json.encode(args))?
 }
 
-fn r2_list_args(binding: str, options: R2ListOptions) -> R2ListArgs fails { CallError } {
+@budget(max_heap_allocs: 1)
+fn r2_list_args(binding: str, options: R2ListOptions) -> str fails { CallError } {
     if options.start_after is .Some(key) && (key.is_empty() || key.len() > workers.R2_KEY_MAX_BYTES) { fail .Failed }
-    if options.limit is .Some(n) {
-        if R2ListLimit.check(n).is_none() { fail .Failed }
+    if options.limit is .Some(n) && R2ListLimit.check(n).is_none() { fail .Failed }
+    let writer = std.json.Writer.with_capacity(64u64 + std.json.str_encoded_len(binding) + host_json_size(options))
+    writer.begin_object()
+    writer.field("binding", binding)
+    writer.field_object("options") { mut fields =>
+        if options.prefix is .Some(p) && !p.is_empty() { fields.field("prefix", p) }
+        if options.delimiter is .Some(d) && !d.is_empty() { fields.field("delimiter", d) }
+        if options.cursor is .Some(c) && !c.is_empty() { fields.field("cursor", c) }
+        fields.field_opt("startAfter", options.start_after)
+        fields.field_opt("limit", options.limit)
+        fields.field_array("include") { mut include =>
+            if options.include == .All || options.include == .Http { include.str("httpMetadata") }
+            if options.include == .All || options.include == .Custom { include.str("customMetadata") }
+        }
     }
-    R2ListArgs { binding: binding.clone(), options: options.clone() }
+    writer.end_object()
+    writer.finish()
 }
 
 pub fn R2Bucket.list(bucket: R2Bucket, options: R2ListOptions = R2ListOptions {}) -> R2Objects needs { Host } fails { CallError } {
-    let args = r2_list_args(bucket.binding, options)?
-    call_json<R2Objects>("r2.list", std.json.encode(args), [])?
+    call_json<R2Objects>("r2.list", r2_list_args(bucket.binding, options)?, [])?
 }
 
 pub struct R2Pages {
