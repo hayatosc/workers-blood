@@ -334,6 +334,35 @@ describe('AI Search documents', () => {
   })
 })
 
+describe('AI Search indexing jobs', () => {
+  const args = { binding: 'SEARCH' }
+
+  it.each([
+    ['ai.jobs', { page: 1, per_page: '50' }],
+    ['ai.jobs', { page: 1.2, per_page: 50 }],
+    ['ai.jobLogs', { id: 1, page: 1, per_page: 0 }],
+    ['ai.jobInfo', null],
+    ['ai.cancelJob', {}],
+    ['ai.createJob', []],
+  ] as const)('rejects invalid %s input before calling the jobs binding', async (op, input) => {
+    const invoke = vi.fn<() => void>()
+    const ctx = new Invocation({ SEARCH: { jobs: { get: invoke, list: invoke, create: invoke } } })
+    await expect(runAiCall(op, args, json(input), ctx)).rejects.toThrow(TypeError)
+    expect(invoke).not.toHaveBeenCalled()
+  })
+
+  it('preserves zero page size and the full range of Unicode job descriptions', async () => {
+    const create = vi.fn<() => Promise<unknown>>().mockResolvedValue({ id: 'job' })
+    const list = vi.fn<() => Promise<unknown>>().mockResolvedValue({ result: [] })
+    const ctx = new Invocation({ SEARCH: { jobs: { create, list } } })
+    const description = '🪴'.repeat(255)
+    await runAiCall('ai.createJob', args, json(description), ctx)
+    await runAiCall('ai.jobs', args, json({ page: 10000, per_page: 0 }), ctx)
+    expect(create).toHaveBeenCalledExactlyOnceWith({ description })
+    expect(list).toHaveBeenCalledExactlyOnceWith({ page: 10000, per_page: 0 })
+  })
+})
+
 describe('Workers AI model catalog', () => {
   const args = { binding: 'MODEL' }
   function catalog() {

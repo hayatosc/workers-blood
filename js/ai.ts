@@ -211,9 +211,10 @@ async function runSearchItems(
   }
   if (!hasMethod(items, 'get')) throw new TypeError('Invalid AI Search item')
   const item = items.get(input)
-  if (op === 'ai.itemInfo') {
-    if (!hasMethod(item, 'info')) throw new TypeError('Invalid AI Search item')
-    return encodePlainJson(await item.info())
+  if (op === 'ai.itemInfo' || op === 'ai.syncItem') {
+    const method = op === 'ai.syncItem' ? 'sync' : 'info'
+    if (!hasMethod(item, method)) throw new TypeError('Invalid AI Search item')
+    return encodePlainJson(await item[method]())
   }
   if (!hasMethod(item, 'download')) throw new TypeError('Invalid AI Search download')
   const result = await item.download()
@@ -231,6 +232,46 @@ async function runSearchItems(
     throw new TypeError('Invalid AI Search document metadata')
   }
   return json({ filename, mime_type: contentType, size, body: ctx.streams.add(stream) })
+}
+
+async function runSearchJobs(
+  op: string,
+  args: Record<string, unknown>,
+  body: Uint8Array,
+  ctx: Invocation,
+) {
+  const index = searchInstance(ctx, args)
+  if (!isRecord(index)) throw new TypeError('Invalid AI Search instance')
+  const jobs = index.jobs
+  const input = decodePlainJson(body)
+  if (op === 'ai.createJob') {
+    if (!hasMethod(jobs, 'create')) throw new TypeError('Invalid AI Search jobs binding')
+    if (input === null) return encodePlainJson(await jobs.create())
+    if (typeof input !== 'string') throw new TypeError('Invalid AI Search job description')
+    return encodePlainJson(await jobs.create({ description: input }))
+  }
+  if (op === 'ai.jobs' || op === 'ai.jobLogs') {
+    if (!isRecord(input) || Array.isArray(input)) throw new TypeError('Invalid AI Search job query')
+    const { id, page, per_page } = input
+    if (!Number.isSafeInteger(page) || !Number.isSafeInteger(per_page))
+      throw new TypeError('Invalid AI Search job pagination')
+    if (op === 'ai.jobs') {
+      if (id !== undefined || !hasMethod(jobs, 'list'))
+        throw new TypeError('Invalid AI Search job list')
+      return encodePlainJson(await jobs.list({ page, per_page }))
+    }
+    if (!hasMethod(jobs, 'get') || typeof id !== 'string')
+      throw new TypeError('Invalid AI Search job ID')
+    const job = jobs.get(id)
+    if (!hasMethod(job, 'logs')) throw new TypeError('Invalid AI Search job logs')
+    return encodePlainJson(await job.logs({ page, per_page }))
+  }
+  if (!hasMethod(jobs, 'get') || typeof input !== 'string')
+    throw new TypeError('Invalid AI Search job ID')
+  const job = jobs.get(input)
+  const method = op === 'ai.cancelJob' ? 'cancel' : 'info'
+  if (!hasMethod(job, method)) throw new TypeError('Invalid AI Search job binding')
+  return encodePlainJson(await job[method]())
 }
 
 function uploadOptions(metadata: unknown, poll: unknown) {
@@ -471,8 +512,17 @@ export async function runAiCall(
 ): Promise<Uint8Array> {
   if (op === 'ai.upload') return uploadSearchItem(args, body, ctx)
   if (
+    op === 'ai.jobs' ||
+    op === 'ai.createJob' ||
+    op === 'ai.jobInfo' ||
+    op === 'ai.cancelJob' ||
+    op === 'ai.jobLogs'
+  )
+    return runSearchJobs(op, args, body, ctx)
+  if (
     op === 'ai.items' ||
     op === 'ai.itemInfo' ||
+    op === 'ai.syncItem' ||
     op === 'ai.download' ||
     op === 'ai.itemLogs' ||
     op === 'ai.itemChunks' ||

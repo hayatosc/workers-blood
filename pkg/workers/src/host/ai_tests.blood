@@ -54,6 +54,52 @@ test "AI Search item filters leave absent pagination alone and encode every inde
     assert (try search_item_filters(SearchItemQuery { metadata_filter: .Some(move bad) })) is .Err(.Failed)
 }
 
+test "AI Search job descriptions count Unicode scalars across the 255 character limit" (seed: u64) {
+    verify.property(seed: seed ^ 927u64, trials: 64) { mut t =>
+        let n = t.uint_span(250, 260)
+        let text = ""
+        for _ in 0..n {
+            text.push(match t.pick(4) { 0 => "a", 1 => "é", 2 => "茶", _ => "🍵" })
+        }
+        (try validate_job_description(.Some(text))).is_ok() == (n <= 255u64)
+    }
+}
+
+test "AI Search job list and log limits round-trip the full page width" (seed: u64) {
+    verify.property(seed: seed ^ 925u64, trials: 128) { mut t =>
+        let page = t.pick(10003).to_u16()
+        let n = t.pick(503).to_u16()
+        if SearchJobPage.check(page).is_some() != (page > 0u16 && page <= 10000u16) { return false }
+        if SearchJobLimit.check(n).is_some() != (n <= 50u16) { return false }
+        if SearchJobLogLimit.check(n).is_some() != (n <= 500u16) { return false }
+        let id: Option<str> = if t.bool() { .Some("job-${t.utf8(34)}") } else { .None }
+        let input = SearchJobQuery { id: id.clone(), page, per_page: n }
+        let bytes = encode_host_json(input)
+        let .Ok(decoded) = (try decode_host_json<SearchJobQuery>(bytes.view_of())) else { return false }
+        decoded.page == page && decoded.per_page == n && decoded.id == id
+    }
+}
+
+test "AI Search job and log counts match the requested page" (seed: u64) {
+    verify.property(seed: seed ^ 926u64, trials: 128) { mut t =>
+        let page = t.uint_span(1, 10000).to_u16()
+        let n = t.pick(502)
+        let limit = t.pick(501)
+        let query = SearchJobQuery { page, per_page: limit.to_u16(), id: .Some("job") }
+        let total = t.pick(1000)
+        let info = SearchJobPageInfo {
+            count: if t.bool() { n.to_u32() } else { t.pick(502).to_u32() },
+            page: if t.bool() { page } else { 0u16 },
+            per_page: if t.bool() { query.per_page } else { t.pick(501).to_u16() },
+            total_count: total,
+        }
+        if (try validate_job_page(query, n, .None)).is_ok() != (n <= limit) { return false }
+        let valid = n <= std.num.min(limit, total) && info.page == page &&
+            info.count.to_u64() == n && info.per_page.to_u64() == limit
+        (try validate_job_page(query, n, .Some(info))).is_ok() == valid
+    }
+}
+
 test "AI Search logs preserve opaque cursors and reject truncated pages without progress" (seed: u64) {
     verify.property(seed: seed ^ 923u64, trials: 128) { mut t =>
         let .Some(limit) = SearchItemLimit.check(t.uint_span(1, 100).to_u8()) else { return false }

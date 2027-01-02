@@ -10,6 +10,77 @@ describe('AI Search on workerd with a local binding', () => {
   }
   const chunk = { id: 'found', type: 'text', score: 0.9, item }
 
+  it('reindexes a specific item and checks the returned identity', async () => {
+    const queued = { id: 'old', key: item.key, status: 'queued', metadata: item.metadata }
+    const sync = vi
+      .fn<() => Promise<unknown>>()
+      .mockResolvedValueOnce(queued)
+      .mockResolvedValueOnce({ ...queued, id: 'another' })
+    const get = vi.fn<(id: string) => unknown>().mockReturnValue({ sync })
+    const reindex = () =>
+      worker.fetch(new Request('https://app/ai/items?sync=old', { method: 'POST' }), {
+        TEST_SEARCH: { items: { get } },
+      })
+    expect(await (await reindex()).json()).toEqual(queued)
+    expect(get).toHaveBeenCalledExactlyOnceWith('old')
+    expect(sync).toHaveBeenCalledExactlyOnceWith()
+    expect(await (await reindex()).text()).toContain('BadWire')
+  })
+
+  it('starts an indexing job with an optional description limited by Unicode characters', async () => {
+    const description = '🍵'.repeat(255)
+    const job = { id: 'now', source: 'user' }
+    const create = vi
+      .fn<() => Promise<unknown>>()
+      .mockResolvedValueOnce(job)
+      .mockResolvedValueOnce({ ...job, description })
+    const start = (body?: string) =>
+      worker.fetch(new Request('https://app/ai/jobs', { method: 'POST', body }), {
+        TEST_SEARCH: { jobs: { create } },
+      })
+    expect(await (await start()).json()).toEqual(job)
+    expect(await (await start(description)).json()).toEqual({ ...job, description })
+    expect((await start(description + 'a')).status).toBe(500)
+    expect(create.mock.calls).toEqual([[], [{ description }]])
+  })
+
+  it('lists, inspects and cancels a job on a named search instance', async () => {
+    const job = { id: 'scheduled', source: 'schedule', started_at: '2026-12-08T11:10:12Z' }
+    const cancelled = { ...job, ended_at: '2026-12-08T12:00:00Z', end_reason: 'cancelled' }
+    const list = vi.fn<() => Promise<unknown>>().mockResolvedValue({ result: [job] })
+    const info = vi.fn<() => Promise<unknown>>().mockResolvedValue(job)
+    const logsPage = {
+      result: [{ id: 73, message: 'indexed 茶', message_type: 0, created_at: 1796729422.125 }],
+      result_info: { page: 2, per_page: 500, count: 1, total_count: 501 },
+    }
+    const logs = vi
+      .fn<() => Promise<unknown>>()
+      .mockResolvedValueOnce(logsPage)
+      .mockResolvedValueOnce({ ...logsPage, result: [] })
+    const cancel = vi
+      .fn<() => Promise<unknown>>()
+      .mockResolvedValueOnce(cancelled)
+      .mockResolvedValueOnce({ ...cancelled, id: 'different' })
+    const get = vi.fn<(id: string) => unknown>().mockReturnValue({ info, logs, cancel })
+    const instance = vi.fn<(name: string) => unknown>().mockReturnValue({ jobs: { list, get } })
+    const request = (suffix = '', method = 'GET') =>
+      worker.fetch(new Request('https://app/ai/jobs?instance=docs' + suffix, { method }), {
+        TEST_SEARCH: { get: instance },
+      })
+    const id = '&id=scheduled'
+    expect(await (await request()).json()).toEqual({ result: [job] })
+    expect(instance).toHaveBeenCalledExactlyOnceWith('docs')
+    expect(list).toHaveBeenCalledExactlyOnceWith({ page: 1, per_page: 20 })
+    expect(await (await request(id)).json()).toEqual(job)
+    expect(get).toHaveBeenCalledExactlyOnceWith('scheduled')
+    expect(await (await request(id + '&logs=1')).json()).toEqual(logsPage)
+    expect(logs).toHaveBeenCalledExactlyOnceWith({ page: 2, per_page: 500 })
+    expect(await (await request(id + '&logs=1')).text()).toContain('BadWire')
+    expect(await (await request(id, 'DELETE')).json()).toEqual(cancelled)
+    expect(cancel).toHaveBeenCalledExactlyOnceWith()
+    expect(await (await request(id, 'DELETE')).text()).toContain('BadWire')
+  })
+
   it('paginates document processing logs with the exact cursor from a named instance', async () => {
     const cursor = 'next=茶+/&'
     const record = {
