@@ -2,11 +2,62 @@
 
 [![CI](https://github.com/hayatosc/workers-blood/actions/workflows/ci.yml/badge.svg)](https://github.com/hayatosc/workers-blood/actions/workflows/ci.yml)
 
-Build Cloudflare Workers in [Blood](https://github.com/anomalyco/blood). The SDK ships a zero-dependency JavaScript Promise Integration (JSPI) bridge that lets Wasm handlers call asynchronous Workers APIs.
+Build [Cloudflare Workers](https://workers.cloudflare.com/) in [Blood](https://github.com/anomalyco/blood).
 
-Blood tracks which bindings a handler needs and makes you finish resources such as response tokens and queue deliveries exactly once. You can test handlers with in-memory services before running the compiled Worker on `workerd`.
+Cloudflare Workers handlers wire together environment bindings, storage, queues, and streaming responses. `workers-blood` maps those platform primitives onto Blood's typed effects, linear types, and refinement types, backed by a zero-dependency JavaScript Promise Integration (JSPI) bridge so Wasm handlers call asynchronous Workers APIs directly without `async`/`await` coloring.
 
 The SDK is experimental. Commit `package.lock` to pin the SDK revision.
+
+## Why Blood on Workers
+
+### Bindings and failures in the signature
+
+Every Workers binding is a Blood service declared in `needs { ... }`, and recoverable failures are declared in `fails { ... }`. A function cannot read KV, query D1, or touch environment variables unless its signature says so, and callers must handle every declared failure.
+
+```blood
+fn handle_kv_item(req: workers.Request, raw_key: str) -> workers.Response needs { workers.Kv } fails { workers.KvError }
+```
+
+The SDK also distinguishes transport and binding errors (`CallError.MissingBinding`, `.Timeout`, `.BadWire`, `.Failed`) from an ordinary absent value (`Option.None`), so a missing binding never silently turns into a cache miss. See [`examples/hello-kv/main.blood`](examples/hello-kv/main.blood).
+
+### Deterministic native tests without `workerd`
+
+Because handlers depend only on abstract services, the same code runs against JSPI host layers in Wasm and in-memory layers in native `blood test` — no mock frameworks, no JavaScript runtime, and no `workerd` startup during unit tests.
+
+```blood
+provide { std.sys.Clock.Test, workers.Env.Memory(entries), workers.Kv.Memory } {
+    let put = hello_kv.handle(kv_request(.Put, "/kv/foo", "?ttl=60", "bar"))
+    assert put.status == 201u16
+
+    std.sys.Clock.Test.advance(std.time.seconds(60))
+    let expired = hello_kv.handle(kv_request(.Get, "/kv/foo", "", ""))
+    assert expired.status == 404u16
+}
+```
+
+Virtual time via `std.sys.Clock.Test` makes TTL expiry deterministic, and Blood's built-in `verify.property` runs directly against Workers handlers. Portable SQL handlers written against `sql.Db` can likewise run on `sql.sqlite.Memory` locally before targeting D1. See [`tests/integration/src/hello_kv_tests.blood`](tests/integration/src/hello_kv_tests.blood) and [`examples/d1-todos/main.blood`](examples/d1-todos/main.blood).
+
+### Linear types for Workers resources
+
+Forgotten `ack()` calls, double-acknowledged queue deliveries, or unclosed multipart uploads fail at compile time rather than leaking at runtime. `workers-blood` models `QueueMessage<T>`, `R2Multipart`, `ResponseToken`, `ResponseWriter`, `IncomingEmail`, `WebSocketClient`, and `WorkflowSubscription` as linear values that must be consumed exactly once:
+
+```blood
+pub fn handle_queue(_queue: str, move msg: workers.QueueMessage<Vec<u8>>) -> workers.QueueDisposition needs { workers.Kv } {
+    let .Ok(key) = (try workers.KvKey.parse("q:${msg.id}")) else { return msg.retry(10) }
+    match (try workers.Kv.put("KV", key, msg.body, .None)) {
+        .Ok(_) => msg.ack(),
+        .Err(_) => msg.retry(10),
+    }
+}
+```
+
+See [`examples/queue-fetch/main.blood`](examples/queue-fetch/main.blood) and [`examples/r2-objects/main.blood`](examples/r2-objects/main.blood).
+
+### Platform invariants in types and a zero-capability core
+
+- **Validated and refined types**: Workers constraints such as `KvKey`, `R2Key`, `KvTtl` (minimum 60s), `QueueDelay`, and `StatusCode` are checked at the boundary and carried in types; HTTP headers use `std.SecureMap`.
+- **Direct async via JSPI**: The embedded zero-dependency JSPI bridge suspends and resumes Wasm execution across JavaScript Promises, letting handlers call async Workers APIs as ordinary synchronous calls.
+- **Zero-capability core**: The core `workers` package runs with `caps: []` and zero external runtime dependencies.
 
 ## Start a new project
 
@@ -25,6 +76,8 @@ The [template](_templates/cloudflare/worker-blood) builds your Worker and starts
 
 ## A Worker in Blood
 
+Keep handlers portable by declaring only the services they need, then wire host layers at the Wasm boundary:
+
 ```blood
 namespace my_worker
 
@@ -41,7 +94,7 @@ pub fn wb_handle_fetch(bytes: [u8]) {
 }
 ```
 
-`handle` reads the `GREETING` binding through `workers.Env`. The Wasm entry supplies `workers.host.EnvHost`. Native tests can supply `workers.Env.Memory(entries)`. See the [hello-kv handler](examples/hello-kv/main.blood) and its [Wasm entry](examples/hello-kv/wasm/entry.blood).
+`handle` reads `GREETING` through `workers.Env`. The Wasm entry supplies `workers.host.EnvHost`, while native tests supply `workers.Env.Memory(entries)`. See the [hello-kv handler](examples/hello-kv/main.blood) and its [Wasm entry](examples/hello-kv/wasm/entry.blood).
 
 ## Install the SDK
 
