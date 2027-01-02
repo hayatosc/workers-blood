@@ -511,10 +511,10 @@ fn consume_chunks(
 }
 
 pub fn BodyStream.read_chunks(
-    stream: BodyStream,
+    stream: BodyStream, read_timeout_ms: FetchTimeout = 0u32,
     on_chunk: |[u8]| -> bool from { on_chunk } fails E,
 ) -> bool needs { Host } fails { CallError, E } {
-    let (buf, size) = handle_args(stream.id)
+    let (buf, size) = handle_args(stream.id, read_timeout_ms)
     let args = buf[0..size]
     consume_chunks(
         { mut out => read_stream_into(args, mut out) },
@@ -705,9 +705,9 @@ fn collect_body(limit: u64, exchange: |CollectOp, mut [u8]| -> i32 from { exchan
     }
 }
 
-pub fn BodyStream.collect(stream: BodyStream, limit: u64) -> Vec<u8> needs { Host } fails { CallError, BodyTooLarge }
+pub fn BodyStream.collect(stream: BodyStream, limit: u64, read_timeout_ms: FetchTimeout = 0u32) -> Vec<u8> needs { Host } fails { CallError, BodyTooLarge }
     ensures { data => data.len() <= limit } {
-    let (data, len) = handle_args(stream.id)
+    let (data, len) = handle_args(stream.id, read_timeout_ms)
     let args = data[0..len]
     collect_body(limit) { op, mut out =>
         match op {
@@ -718,14 +718,14 @@ pub fn BodyStream.collect(stream: BodyStream, limit: u64) -> Vec<u8> needs { Hos
     }?
 }
 
-pub fn BodyStream.text(stream: BodyStream, limit: u64) -> str needs { Host } fails { CallError, BodyTooLarge, std.Malformed }
+pub fn BodyStream.text(stream: BodyStream, limit: u64, read_timeout_ms: FetchTimeout = 0u32) -> str needs { Host } fails { CallError, BodyTooLarge, std.Malformed }
     ensures { text => text.len() <= limit } {
-    let bytes = stream.collect(limit)?
+    let bytes = stream.collect(limit, read_timeout_ms)?
     Vec.into_str(move bytes)?
 }
 
-pub fn BodyStream.json<T: std.Json>(stream: BodyStream, limit: u64) -> T needs { Host } fails { CallError, BodyTooLarge, std.Malformed, std.json.Bad } {
-    std.json.decode<T>(stream.text(limit)?)?
+pub fn BodyStream.json<T: std.Json>(stream: BodyStream, limit: u64, read_timeout_ms: FetchTimeout = 0u32) -> T needs { Host } fails { CallError, BodyTooLarge, std.Malformed, std.json.Bad } {
+    std.json.decode<T>(stream.text(limit, read_timeout_ms)?)?
 }
 
 @derive(Copy, Eq, Show)
@@ -758,11 +758,11 @@ fn feed_json_values<T: std.Json + std.Storable>(
 }
 
 pub fn BodyStream.read_json_values<T: std.Json + std.Storable>(
-    stream: BodyStream, max_value_bytes: u64,
+    stream: BodyStream, max_value_bytes: u64, read_timeout_ms: FetchTimeout = 0u32,
     on_value: (move T) -> bool from { on_value }
 ) -> bool needs { Host } fails { CallError, JsonFrameError, std.json.Bad } {
     let framer = std.json.Framer.with_options(.{ max_value_bytes: .Some(max_value_bytes) })
-    let complete = stream.read_chunks() { chunk => feed_json_values<T>(mut framer, chunk, on_value)? }?
+    let complete = stream.read_chunks(read_timeout_ms) { chunk => feed_json_values<T>(mut framer, chunk, on_value)? }?
     if !complete { return false }
     feed_json_values<T>(mut framer, [], on_value)?
 }

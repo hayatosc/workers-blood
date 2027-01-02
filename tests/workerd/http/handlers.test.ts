@@ -109,6 +109,45 @@ it.each([
   expect(cancel).toHaveBeenCalledOnce()
 })
 
+it.each([
+  {
+    format: 'NDJSON',
+    prefix: '{"name":"first","sequence":1}\n{"name":',
+    read: readEventLog,
+    status: 408,
+  },
+  { format: 'SSE', prefix: 'data: first\n\ndata: sec', read: readEvents, status: 408 },
+  {
+    format: 'JSON',
+    prefix: '["item"]',
+    status: 408,
+    read: (body: ReadableStream<Uint8Array>) =>
+      worker.fetch(new Request('https://app/revisions', { method: 'POST', body }), {}),
+  },
+  {
+    format: 'upstream body',
+    prefix: 'tea!',
+    status: 504,
+    read: (body: ReadableStream<Uint8Array>) =>
+      worker.fetch(new Request('https://app/stream?preview=stream'), {
+        SERVICE: { fetch: () => new Response(body) },
+      }),
+  },
+])('cancels a stalled $format stream after a partial read', async ({ prefix, read, status }) => {
+  const cancel = vi.fn<(reason: unknown) => void>()
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(prefix))
+    },
+    cancel,
+  })
+  const response = await read(body)
+  expect(response.status).toBe(status)
+  expect(await response.text()).toContain('timed out')
+  expect(cancel).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: 'TimeoutError' }))
+  expect(body.locked).toBe(false)
+})
+
 it('retains UTF-8 sequences and stream offsets across the reusable buffer boundary', async () => {
   const jsonPrefix = ' '.repeat(8182) + '{"name":"茶","sequence":1}\n'
   const response = await readEventLog(jsonPrefix + '{"name":false,"sequence":2}')

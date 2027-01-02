@@ -462,9 +462,12 @@ fn feed_sse(
     }
 }
 
-pub fn read_sse(stream: workers.host.BodyStream, on_event: http.SseEvent -> bool from { on_event }) -> bool needs { workers.host.Host } fails { workers.host.CallError, http.BadReply } {
+pub fn read_sse(
+    stream: workers.host.BodyStream, read_timeout_ms: workers.host.FetchTimeout = 0u32,
+    on_event: http.SseEvent -> bool from { on_event }
+) -> bool needs { workers.host.Host } fails { workers.host.CallError, http.BadReply } {
     let parser = http.SseParser.new()
-    stream.read_chunks() { bytes => feed_sse(mut parser, bytes, on_event)? }?
+    stream.read_chunks(read_timeout_ms) { bytes => feed_sse(mut parser, bytes, on_event)? }?
 }
 
 priv const H2_RETAINED_OUTPUT_LIMIT: u64 = 65_536u64
