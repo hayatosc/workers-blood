@@ -26,7 +26,15 @@ import {
   MissingBinding,
   spanFields,
 } from './invocation.ts'
-import { RpcStub, decodeRpcJson, encodeRpcJson, openService, type JsonValue } from './rpc.ts'
+import {
+  RpcStub,
+  decodeRpcJson,
+  decodeRpcReply,
+  encodeRpcJson,
+  openService,
+  type JsonValue,
+  type RpcReply,
+} from './rpc.ts'
 import {
   encodeDurableAlarm,
   runDurableCall,
@@ -351,7 +359,7 @@ function createImports(
   background: boolean,
   producer: BodyProducer | undefined,
   getExports: () => BloodWasmExports | null,
-  onResponse: (response: Uint8Array | number) => void,
+  onResponse: (response: Uint8Array | RpcReply) => void,
   onQueueResult: (bytes: Uint8Array) => void,
 ): WebAssembly.JspiImports {
   const { env } = invocation
@@ -729,7 +737,12 @@ function createImports(
       },
 
       wb_write_rpc_stream(id: number) {
-        onResponse(id >>> 0)
+        onResponse({ id: id >>> 0 })
+      },
+
+      wb_write_rpc_response(ptr: number, len: number, id: number) {
+        const exports = requireExports(getExports)
+        onResponse({ id: id >>> 0, head: readBytes(exports, ptr, len).slice() })
       },
 
       wb_write_queue_result(ptr: number, len: number) {
@@ -965,11 +978,11 @@ function runWithBytes(
 ): Promise<{
   capturedResponse: Uint8Array | null
   capturedQueueResult: Uint8Array | null
-  rpcStream?: ReadableStream<Uint8Array>
+  rpcResult?: ReadableStream<Uint8Array> | Response
 }> {
   let instanceExports: BloodWasmExports | null = null
   let capturedResponse: Uint8Array | null = null
-  let rpcStreamId: number | undefined
+  let rpcReply: RpcReply | undefined
   let capturedQueueResult: Uint8Array | null = null
   const clients: EntryClients = {}
   const imports = createImports(
@@ -985,12 +998,12 @@ function runWithBytes(
     producer,
     () => instanceExports,
     (response) => {
-      if (capturedResponse !== null || rpcStreamId !== undefined)
-        throw new Error('Multiple responses')
-      if (typeof response === 'number') {
+      if (capturedResponse !== null || rpcReply !== undefined) throw new Error('Multiple responses')
+      if (response instanceof Uint8Array) capturedResponse = response
+      else {
         if (exportName !== 'wb_handle_rpc') throw new Error('Not an RPC handler')
-        rpcStreamId = response
-      } else capturedResponse = response
+        rpcReply = response
+      }
     },
     (bytes) => {
       capturedQueueResult = bytes
@@ -1035,11 +1048,11 @@ function runWithBytes(
     }
 
     if (failure) throw failure
-    if (rpcStreamId !== undefined)
+    if (rpcReply)
       return {
         capturedResponse,
         capturedQueueResult,
-        rpcStream: invocation.streams.take(rpcStreamId),
+        rpcResult: decodeRpcReply(rpcReply, invocation.streams),
       }
     return { capturedResponse, capturedQueueResult }
   }, producer?.signal)
@@ -1213,14 +1226,14 @@ export function createRpcHandler(wasmModule: WebAssembly.Module) {
       invocation.streams.dispose()
       throw error
     }
-    const { capturedResponse, rpcStream } = await runWithBytes(
+    const { capturedResponse, rpcResult } = await runWithBytes(
       wasmModule,
       invocation,
       ctx,
       'wb_handle_rpc',
       payload,
     )
-    if (rpcStream) return rpcStream
+    if (rpcResult) return rpcResult
     if (!capturedResponse) throw new Error('Missing wb_handle_rpc result')
     return decodeRpcJson(capturedResponse)
   }

@@ -1,9 +1,26 @@
 import { describe, expect, it, vi } from 'vitest'
 import { Invocation, MissingBinding, json } from './invocation.ts'
-import { openService, RpcStub } from './rpc.ts'
+import { decodeRpcReply, openService, RpcStub } from './rpc.ts'
+import { encodeResponse } from './abi.ts'
 import { runDurableCall } from './durable.ts'
 
 describe('service bindings', () => {
+  it('releases the transferred stream if the RPC response cannot be constructed', async () => {
+    const ctx = new Invocation({})
+    const cancel = vi.fn<() => void>()
+    const invalid = [
+      [new Uint8Array(), 'truncated at offset 0'],
+      [await encodeResponse(new Response('duplicate')), 'Unexpected response stream'],
+      [await encodeResponse(new Response(null, { status: 204 })), 'Unexpected response stream'],
+    ] as const
+    for (const [head, reason] of invalid) {
+      const { id } = ctx.streams.add(new ReadableStream<Uint8Array>({ cancel }))
+      expect(() => decodeRpcReply({ id, head }, ctx.streams)).toThrow(reason)
+      expect(() => ctx.streams.take(id)).toThrow('Unknown stream')
+    }
+    expect(cancel).toHaveBeenCalledTimes(invalid.length)
+  })
+
   it('isolates handles, keeps the receiver and distinguishes services from object stubs', async () => {
     const service = {
       fetch: globalThis.fetch,

@@ -207,11 +207,19 @@ struct GreeterProps {
 struct GreetingCall {
     name: str
     stream: Option<bool> = .None
+    response: Option<bool> = .None
 }
 
 fn greet(input: GreetingCall) -> Result<workers.host.RpcReply, str> needs { workers.host.Host } {
     let .Ok(.Some(props)) = (try workers.host.context_props<GreeterProps>()) else { return .Err("Missing prefix") }
     let message = "${props.prefix}, ${input.name}!"
+    if input.response == .Some(true) {
+        let body = workers.host.rpc_body() catch { e => return .Err("input error: $e") }
+        let head = if body.is_some() { workers.Response.bytes(201u16, "application/octet-stream", []) } else { workers.Response.text(201u16, message) }
+        head.status_text = "Rendered"
+        head.headers.set("x-rendered-by", "greeter")
+        return .Ok(workers.host.RpcReply.response(.{ head, body }))
+    }
     if input.stream != .Some(true) { return .Ok(workers.host.RpcReply.json<str>(message)) }
     let source = workers.host.rpc_body() catch { e => return .Err("input error: $e") }
     if source is .Some(body) { return .Ok(workers.host.RpcReply.stream(body)) }

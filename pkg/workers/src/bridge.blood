@@ -958,6 +958,17 @@ function decodeRpcJson(bytes) {
 function encodeRpcJson(value) {
   return encodePlainJson(value, "RPC");
 }
+function decodeRpcReply({ id, head }, streams) {
+  if (!head)
+    return streams.take(id);
+  const body = id ? streams.take(id) : undefined;
+  try {
+    return decodeResponse(head, body);
+  } catch (error) {
+    cancelUnused(body);
+    throw error;
+  }
+}
 var reserved = new Set([
   "prototype",
   "then",
@@ -7053,7 +7064,11 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
         onResponse(readBytes(exports, ptr, len).slice());
       },
       wb_write_rpc_stream(id) {
-        onResponse(id >>> 0);
+        onResponse({ id: id >>> 0 });
+      },
+      wb_write_rpc_response(ptr, len, id) {
+        const exports = requireExports(getExports);
+        onResponse({ id: id >>> 0, head: readBytes(exports, ptr, len).slice() });
       },
       wb_write_queue_result(ptr, len) {
         const exports = requireExports(getExports);
@@ -7206,18 +7221,19 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
 function runWithBytes(wasmModule, invocation, ctx, exportName, inputBytes, producer) {
   let instanceExports = null;
   let capturedResponse = null;
-  let rpcStreamId;
+  let rpcReply;
   let capturedQueueResult = null;
   const clients = {};
   const imports = createImports(wasmModule, invocation, clients, ctx, exportName === "wb_handle_task" || exportName === "wb_handle_rpc" || exportName === "wb_handle_workflow" || exportName === "wb_handle_workflow_step" || producer !== undefined, producer, () => instanceExports, (response) => {
-    if (capturedResponse !== null || rpcStreamId !== undefined)
+    if (capturedResponse !== null || rpcReply !== undefined)
       throw new Error("Multiple responses");
-    if (typeof response === "number") {
+    if (response instanceof Uint8Array)
+      capturedResponse = response;
+    else {
       if (exportName !== "wb_handle_rpc")
         throw new Error("Not an RPC handler");
-      rpcStreamId = response;
-    } else
-      capturedResponse = response;
+      rpcReply = response;
+    }
   }, (bytes) => {
     capturedQueueResult = bytes;
   });
@@ -7255,11 +7271,11 @@ function runWithBytes(wasmModule, invocation, ctx, exportName, inputBytes, produ
     }
     if (failure)
       throw failure;
-    if (rpcStreamId !== undefined)
+    if (rpcReply)
       return {
         capturedResponse,
         capturedQueueResult,
-        rpcStream: invocation.streams.take(rpcStreamId)
+        rpcResult: decodeRpcReply(rpcReply, invocation.streams)
       };
     return { capturedResponse, capturedQueueResult };
   }, producer?.signal);
@@ -7381,9 +7397,9 @@ function createRpcHandler(wasmModule) {
       invocation.streams.dispose();
       throw error;
     }
-    const { capturedResponse, rpcStream } = await runWithBytes(wasmModule, invocation, ctx, "wb_handle_rpc", payload);
-    if (rpcStream)
-      return rpcStream;
+    const { capturedResponse, rpcResult } = await runWithBytes(wasmModule, invocation, ctx, "wb_handle_rpc", payload);
+    if (rpcResult)
+      return rpcResult;
     if (!capturedResponse)
       throw new Error("Missing wb_handle_rpc result");
     return decodeRpcJson(capturedResponse);

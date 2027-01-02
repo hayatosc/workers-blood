@@ -42,11 +42,9 @@ const rpc = createRpcHandler(mod)
 
 export class Greeter extends WorkerEntrypoint<WorkerEnv> {
   async render(name: string, input?: ReadableStream<Uint8Array>) {
-    return new Response(await this.download(name, input), {
-      status: 201,
-      statusText: 'Rendered',
-      headers: { 'x-rendered-by': 'greeter' },
-    })
+    const response = await rpc({ name, response: true }, this.env, this.ctx, input)
+    if (!(response instanceof Response)) throw new TypeError('Expected a greeting response')
+    return response
   }
 
   async download(name: string, input?: ReadableStream<Uint8Array>) {

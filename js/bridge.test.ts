@@ -370,6 +370,27 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
     expect(await new Response(body).text()).toBe('Hello, 緑茶!')
   })
 
+  it('returns buffered and streamed RPC responses from the embedded Blood bridge', async () => {
+    const { loaded, wasmMod } = await loadBridge('http')
+    const greet = loaded.createRpcHandler(wasmMod)
+    const ctx = { props: { prefix: 'Hello' } }
+    const cancel = vi.fn<(reason: unknown) => void>()
+    const input = new ReadableStream<Uint8Array>({ cancel })
+    const args = { name: '緑茶', response: true }
+    const [buffered, streamed] = await Promise.all([
+      greet(args, {}, ctx),
+      greet(args, {}, ctx, input),
+    ])
+    if (!(buffered instanceof Response) || !(streamed instanceof Response))
+      throw new Error('Expected RPC responses')
+    expect(buffered.status).toBe(201)
+    expect(buffered.statusText).toBe('Rendered')
+    expect(await buffered.text()).toBe('Hello, 緑茶!')
+    expect(streamed.headers.get('content-type')).toBe('application/octet-stream')
+    await streamed.body?.cancel('stop')
+    expect(cancel).toHaveBeenCalledExactlyOnceWith('stop')
+  })
+
   it('lets a caller cancel a generated RPC stream without disturbing another reply', async () => {
     const { loaded, wasmMod } = await loadBridge('http')
     const greet = loaded.createRpcHandler(wasmMod)

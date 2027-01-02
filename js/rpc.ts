@@ -1,4 +1,5 @@
 import type { Socket, connect as cloudflareConnect } from 'cloudflare:sockets'
+import { decodeResponse } from './abi.ts'
 import {
   binding,
   cancelUnused,
@@ -21,6 +22,22 @@ export function decodeRpcJson(bytes: Uint8Array): JsonValue {
 
 export function encodeRpcJson(value: unknown): Uint8Array {
   return encodePlainJson(value, 'RPC')
+}
+
+export interface RpcReply {
+  id: number
+  head?: Uint8Array
+}
+
+export function decodeRpcReply({ id, head }: RpcReply, streams: Streams) {
+  if (!head) return streams.take(id)
+  const body = id ? streams.take(id) : undefined
+  try {
+    return decodeResponse(head, body)
+  } catch (error) {
+    void cancelUnused(body)
+    throw error
+  }
 }
 
 const reserved = new Set([

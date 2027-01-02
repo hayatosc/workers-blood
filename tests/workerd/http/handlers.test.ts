@@ -2365,6 +2365,14 @@ describe('Worker host calls on workerd', () => {
     expect(empty.body).toBeNull()
   })
 
+  it('forwards a buffered HTTP response from a Blood RPC method', async () => {
+    const response = await call('/rpc-stream?response')
+    expect(response.status).toBe(201)
+    expect(response.statusText).toBe('Rendered')
+    expect(response.headers.get('x-rendered-by')).toBe('greeter')
+    expect(await response.text()).toBe('Welcome, 緑茶!')
+  })
+
   it.each([
     ['/rpc-stream', 200, new Response(null).statusText, null],
     ['/rpc-stream?response', 201, 'Rendered', 'greeter'],
