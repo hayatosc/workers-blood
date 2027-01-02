@@ -318,6 +318,8 @@ pub struct BrowserText {
 @derive(std.Json, Eq, Show)
 pub struct BrowserIssue {
     pub code: Option<u32> = .None
+    @std.Json(omit_empty)
+    pub code_name: Option<str> = .None
     pub message: str
 }
 
@@ -328,11 +330,34 @@ pub struct BrowserRunError {
 }
 
 @derive(std.Json)
+struct BrowserWireIssue {
+    code: Option<std.json.Value> = .None
+    message: str
+}
+
+fn browser_error(status: workers.StatusCode, move issues: Vec<BrowserWireIssue>) -> BrowserRunError
+    ensures { err => err.status == status } {
+    let errors = Vec.with_capacity<BrowserIssue>(issues.len())
+    for issue in move issues {
+        let item = BrowserIssue { message: issue.message }
+        match move issue.code {
+            .Some(.Str { value }) => item.code_name = .Some(value),
+            .Some(raw) => {
+                if raw.as_u64() is .Some(n) && n <= std.u32.MAX.to_u64() { item.code = .Some(n.to_u32()) }
+            }
+            .None => (),
+        }
+        errors.push(move item)
+    }
+    BrowserRunError { status, errors }
+}
+
+@derive(std.Json)
 struct BrowserTextReply {
     success: bool
     result: Option<str> = .None
     meta: Option<BrowserPageInfo> = .None
-    errors: Vec<BrowserIssue> = []
+    errors: Vec<BrowserWireIssue> = []
 }
 
 fn browser_text_result(response: workers.Response) -> BrowserText fails { CallError, BrowserRunError }
@@ -342,7 +367,7 @@ fn browser_text_result(response: workers.Response) -> BrowserText fails { CallEr
         fail CallError.BadWire
     } }
     if !response.is_ok() || !reply.success {
-        fail BrowserRunError { status: response.status, errors: move reply.errors }
+        fail browser_error(response.status, move reply.errors)
     }
     let .Some(text) = move reply.result else { fail CallError.BadWire }
     if !reply.errors.is_empty() || text.len() > response.body.len() { fail CallError.BadWire }

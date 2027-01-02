@@ -333,3 +333,20 @@ test "Browser Run rejects inconsistent success replies and keeps binding failure
     }
     assert false
 }
+
+test "Browser Run preserves numeric and named error codes in response order" {
+    let body = r#"{"success":false,"errors":[{"code":"too_small","message":"Missing html"},{"code":2012,"message":"Failed"},{"message":"Unavailable"}]}"#
+    let _ = browser_text_result(workers.Response.text(400u16, body)) catch {
+        BrowserRunError { status, errors } => {
+            assert status == 400u16
+            assert errors == [
+                BrowserIssue { code_name: .Some("too_small"), message: "Missing html" },
+                BrowserIssue { code: .Some(2012u32), message: "Failed" },
+                BrowserIssue { message: "Unavailable" },
+            ]
+            return
+        },
+        _ => { assert false; return },
+    }
+    assert false
+}

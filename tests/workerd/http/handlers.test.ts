@@ -702,6 +702,14 @@ describe('Browser Run on workerd', () => {
     )
     expect(invalid.status).toBe(422)
     expect(await invalid.json()).toEqual(errors)
+    const issue = { code: 'too_small', message: 'Missing html', path: ['html'] }
+    const rejected = await readText('content', () =>
+      Promise.resolve(Response.json({ success: false, errors: [issue] }, { status: 400 })),
+    )
+    expect(rejected.status).toBe(400)
+    expect(await rejected.json()).toEqual([
+      { code: null, code_name: 'too_small', message: 'Missing html' },
+    ])
     const offline = await readText('content', () =>
       Promise.resolve(new Response('offline', { status: 503 })),
     )
