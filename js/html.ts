@@ -30,6 +30,11 @@ const textOps = new Map<string, TextOp>([
   ['replaceText', 'replace'],
 ])
 
+function htmlSelector(value: unknown) {
+  if (typeof value !== 'string' || !value.trim()) throw new TypeError('Invalid HTML selector')
+  return value
+}
+
 function attribute(name: unknown) {
   if (typeof name !== 'string' || !name || /[\p{Cc}\p{Noncharacter_Code_Point} "'/>=]/u.test(name))
     throw new TypeError('Invalid HTML attribute name')
@@ -74,24 +79,12 @@ function transform(source: ReadableStream<Uint8Array>, rewriter: HTMLRewriter) {
 }
 
 function attributeQueries(queries: unknown[]) {
-  const groups = new Map<string, Map<string, number[]>>()
-  for (const [index, query] of queries.entries()) {
+  const columns = queries.map((query, index) => {
     if (!isRecord(query) || Object.keys(query).length !== 2)
       throw new TypeError('Invalid HTML attribute query')
-    const { selector } = query
-    if (typeof selector !== 'string' || !selector.trim())
-      throw new TypeError('Invalid HTML selector')
-    const name = attribute(query.name)
-    let names = groups.get(selector)
-    if (!names) {
-      names = new Map()
-      groups.set(selector, names)
-    }
-    const indexes = names.get(name)
-    if (indexes) indexes.push(index)
-    else names.set(name, [index])
-  }
-  return groups
+    return { selector: htmlSelector(query.selector), name: attribute(query.name), index }
+  })
+  return Map.groupBy(columns, (col) => col.selector)
 }
 
 async function inspectHtml(
@@ -112,15 +105,14 @@ async function inspectHtml(
 }
 
 export async function htmlText(args: Record<string, unknown>, ctx: Invocation) {
-  const { selector, limit } = args
+  const { limit } = args
   let matched = false
   let done = false
   let size = 0
   let overflow: number | undefined
   let text = ''
   await inspectHtml(ctx, args.id, (rewriter, stop) => {
-    if (typeof selector !== 'string' || !selector.trim())
-      throw new TypeError('Invalid HTML selector')
+    const selector = htmlSelector(args.selector)
     if (!isUnsigned(limit)) throw new TypeError('Invalid HTML text limit')
     const scratch = new Uint8Array(Math.max(4, Math.min(limit, 4096)))
     const finish = () => {
@@ -165,9 +157,20 @@ export async function htmlAttribute(
 ) {
   let values: (string | null)[] = []
   await inspectHtml(ctx, args.id, (rewriter, stop) => {
-    const queries: unknown = body
-      ? JSON.parse(decodeWireText(body))
-      : [{ selector: args.selector, name: args.name }]
+    if (body === undefined) {
+      const { limit = 1 } = args
+      if (!positiveU32(limit)) throw new TypeError('Invalid HTML match limit')
+      const name = attribute(args.name)
+      rewriter.on(htmlSelector(args.selector), {
+        element(element) {
+          if (values.length === limit) return
+          const value = element.getAttribute(name)
+          if (value !== null && values.push(value) === limit) stop()
+        },
+      })
+      return
+    }
+    const queries: unknown = JSON.parse(decodeWireText(body))
     if (!Array.isArray(queries)) throw new TypeError('Invalid HTML attribute queries')
     if (!queries.length) {
       stop()
@@ -175,13 +178,14 @@ export async function htmlAttribute(
     }
     values = Array.from(queries, () => null)
     let remaining = queries.length
-    for (const [selector, names] of attributeQueries(queries)) {
+    for (const [selector, columns] of attributeQueries(queries)) {
+      const names = Map.groupBy(columns, (col) => col.name)
       rewriter.on(selector, {
         element(element) {
           for (const [name, indexes] of names) {
             const value = element.getAttribute(name)
             if (value === null) continue
-            for (const index of indexes) values[index] = value
+            for (const { index } of indexes) values[index] = value
             names.delete(name)
             remaining -= indexes.length
             if (!remaining) stop()
@@ -190,7 +194,7 @@ export async function htmlAttribute(
       })
     }
   })
-  return json(body ? values : values[0])
+  return json(body || args.limit !== undefined ? values : (values[0] ?? null))
 }
 
 export function rewriteHtml(stream: unknown, body: Uint8Array, ctx: Invocation): Uint8Array {
@@ -203,14 +207,9 @@ export function rewriteHtml(stream: unknown, body: Uint8Array, ctx: Invocation):
     if (!rules.length) return json(ctx.streams.add(source, signal))
     const rewriter = new HTMLRewriter()
     for (const rule of rules) {
-      if (
-        !isRecord(rule) ||
-        Object.keys(rule).length !== 2 ||
-        typeof rule.selector !== 'string' ||
-        !rule.selector.trim()
-      )
+      if (!isRecord(rule) || Object.keys(rule).length !== 2)
         throw new TypeError('Invalid HTML rule')
-      rewriter.on(rule.selector, { element: handler(rule.action) })
+      rewriter.on(htmlSelector(rule.selector), { element: handler(rule.action) })
     }
     const output = transform(source, rewriter)
     return json(ctx.streams.add(output, signal))

@@ -124,6 +124,38 @@ test "HTML attribute batches detect count, ordering and empty value faults" {
     }
 }
 
+test "HTML attribute lookups preserve selectors and omit unused fields" (seed: u64) {
+    verify.property(seed: seed ^ 418u64, trials: 96) { mut t =>
+        let selector = t.utf8(128)
+        let name = t.utf8(96)
+        let encoded = std.json.encode(selector)
+        let attr = std.json.encode(name)
+        let text = html_query_args(5u32, selector, .None, .Some(0u64))
+        let first = html_query_args(5u32, selector, .Some(name), .None)
+        let all = html_query_args(5u32, selector, .Some(name), .Some(4294967295u64))
+        text == "{\"id\":5,\"selector\":$encoded,\"limit\":0}" &&
+            first == "{\"id\":5,\"selector\":$encoded,\"name\":$attr}" &&
+            all == "{\"id\":5,\"selector\":$encoded,\"name\":$attr,\"limit\":4294967295}"
+    }
+}
+
+test "HTML attribute matches preserve every value up to the requested count" (seed: u64) {
+    assert HtmlMatchLimit.check(0u32).is_none()
+    assert (try html_matches("[null]", 1u32)) == .Err(.BadWire)
+    verify.property(seed: seed ^ 419u64, trials: 96) { mut t =>
+        let .Some(limit) = HtmlMatchLimit.check(t.uint_span(1, 12).to_u32()) else { return false }
+        let reply: Vec<str> = []
+        let n = t.pick(15)
+        for _ in 0..n {
+            reply.push(match t.pick(3) { 0 => "", 1 => "🍵", _ => t.utf8(64) })
+        }
+        let bytes = encode_host_json(reply)
+        let result = try html_matches(bytes.view_of(), limit)
+        if n > limit.to_u64() { return result == .Err(.BadWire) }
+        result == .Ok(reply)
+    }
+}
+
 test "HTML attribute queries validate every selector, name and value" {
     let queries: Vec<HtmlAttributeQuery> = [
         HtmlAttributeQuery { selector: "link[rel='alternate']", name: "href" },

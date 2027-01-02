@@ -747,6 +747,19 @@ describe('HTMLRewriter streams on workerd', () => {
     expect(await response.json()).toBe(expected)
   })
 
+  it.each([
+    ['<a>no href</a><div href="ignored">', []],
+    ['<a href="/茶"><a href="">', ['/茶', '']],
+    ['<a href=""><a href="one"><a><a href="one"><a href="two">', ['', 'one', 'one']],
+  ])(
+    'collects up to three links in document order through Blood for %s',
+    async (body, expected) => {
+      const response = await call('/links', { method: 'POST', body })
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual(expected)
+    },
+  )
+
   it('keeps the first value of each requested attribute in query order through Blood', async () => {
     const body = [
       '<img alt=""><img src="/tea.png" alt="other">',
@@ -758,24 +771,32 @@ describe('HTMLRewriter streams on workerd', () => {
     expect(await response.json()).toEqual(['茶 &amp; 水', '/tea.png', null, '', '/tea.png'])
   })
 
-  it('stops after the last requested attribute even when the page stays open', async () => {
-    const cancel = vi.fn<() => void>()
-    const body = new ReadableStream<Uint8Array>({
-      start(controller) {
-        const bytes = new TextEncoder().encode(
-          '<link rel="canonical" href="/"><img src="/fruit"><meta property="og:title" content="果物"><img alt="🍎">',
-        )
-        for (const byte of bytes) controller.enqueue(Uint8Array.of(byte))
-      },
-      cancel,
-    })
-    const response = await worker.fetch(
-      new Request('https://app/preview', { method: 'POST', body }),
-      {},
-    )
-    expect(await response.json()).toEqual(['果物', '/fruit', '/', '🍎', '/fruit'])
-    expect(cancel).toHaveBeenCalledOnce()
-  })
+  it.each([
+    ['/links', '<a href="/"><a><a href="/果物"><a href="🍎">', ['/', '/果物', '🍎']],
+    [
+      '/preview',
+      '<link rel="canonical" href="/"><img src="/fruit"><meta property="og:title" content="果物"><img alt="🍎">',
+      ['果物', '/fruit', '/', '🍎', '/fruit'],
+    ],
+  ])(
+    'stops after the last requested attribute even when the page stays open for %s',
+    async (path, page, expected) => {
+      const cancel = vi.fn<() => void>()
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          const bytes = new TextEncoder().encode(page)
+          for (const byte of bytes) controller.enqueue(Uint8Array.of(byte))
+        },
+        cancel,
+      })
+      const response = await worker.fetch(
+        new Request('https://app' + path, { method: 'POST', body }),
+        {},
+      )
+      expect(await response.json()).toEqual(expected)
+      expect(cancel).toHaveBeenCalledOnce()
+    },
+  )
 
   it.each([
     null,
@@ -850,6 +871,9 @@ describe('HTMLRewriter streams on workerd', () => {
   it.each([
     { selector: '[', name: 'href' },
     { selector: 'a', name: 'data key' },
+    { selector: 'a', name: 'href', limit: 0 },
+    { selector: 'a', name: 'href', limit: 1.5 },
+    { selector: 'a', name: 'href', limit: 2 ** 32 },
   ])('releases the input when an attribute query is invalid %#', async (query) => {
     const ctx = new Invocation({})
     const cancel = vi.fn<() => void>()

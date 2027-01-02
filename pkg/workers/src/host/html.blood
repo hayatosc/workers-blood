@@ -45,11 +45,19 @@ fn valid_html_rule(rule: HtmlRule) -> bool {
     }
 }
 
-@derive(std.Json)
-struct HtmlTextArgs {
-    id: u32
-    selector: str
-    limit: u64
+pub type HtmlMatchLimit = u32 where self > 0u32
+
+@budget(max_heap_allocs: 1)
+fn html_query_args(id: u32, selector: str, name: Option<view str>, limit: Option<u64>) -> str {
+    let extra = match name { .Some(attr) => std.json.str_encoded_len(attr), .None => 0u64 }
+    let writer = std.json.Writer.with_capacity(74u64 + std.json.str_encoded_len(selector) + extra)
+    writer.begin_object()
+    writer.field_u64("id", id.to_u64())
+    writer.field_str("selector", selector)
+    if name is .Some(attr) { writer.field_str("name", attr) }
+    writer.field_opt("limit", limit)
+    writer.end_object()
+    writer.finish()
 }
 
 @derive(std.Json)
@@ -81,25 +89,35 @@ pub fn BodyStream.html_text(stream: BodyStream, selector: str, limit: u64) -> Op
         stream.discard() ?? ()
         fail CallError.Failed
     }
-    let args = HtmlTextArgs { id: stream.id, selector: selector.clone(), limit: std.num.min(limit, 9_007_199_254_740_991u64) }
-    let reply = call_json<Option<HtmlTextReply>>("html.text", std.json.encode(args), [])?
+    let args = html_query_args(stream.id, selector, .None, .Some(std.num.min(limit, 9_007_199_254_740_991u64)))
+    let reply = call_json<Option<HtmlTextReply>>("html.text", args, [])?
     checked_html_text(move reply, limit)?
 }
 
-@derive(std.Json)
-struct HtmlAttribute {
-    id: u32
-    selector: str
-    name: str
-}
-
-pub fn BodyStream.html_attribute(stream: BodyStream, selector: str, name: str) -> Option<str> needs { Host } fails { CallError } {
+fn html_attribute_args(stream: BodyStream, selector: str, name: str, limit: Option<u64>) -> str needs { Host } fails { CallError } {
     if is_js_blank(selector) || !valid_html_attribute(name) {
         stream.discard() ?? ()
         fail .Failed
     }
-    let args = HtmlAttribute { id: stream.id, selector: selector.clone(), name: name.clone() }
-    call_json<Option<str>>("html.attribute", std.json.encode(args), [])?
+    html_query_args(stream.id, selector, .Some(name), limit)
+}
+
+pub fn BodyStream.html_attribute(stream: BodyStream, selector: str, name: str) -> Option<str> needs { Host } fails { CallError } {
+    let args = html_attribute_args(stream, selector, name, .None)?
+    call_json<Option<str>>("html.attribute", args, [])?
+}
+
+fn html_matches(bytes: [u8], limit: HtmlMatchLimit) -> Vec<str> fails { CallError }
+    ensures { values => values.len() <= limit.to_u64() } {
+    let values = decode_host_json<Vec<str>>(bytes)?
+    if values.len() > limit.to_u64() { fail .BadWire }
+    values
+}
+
+pub fn BodyStream.html_attribute_values(stream: BodyStream, selector: str, name: str, limit: HtmlMatchLimit) -> Vec<str> needs { Host } fails { CallError }
+    ensures { values => values.len() <= limit.to_u64() } {
+    let args = html_attribute_args(stream, selector, name, .Some(limit.to_u64()))?
+    call_decoded<Vec<str>>("html.attribute", args, []) { bytes => html_matches(bytes, limit)? }?
 }
 
 @derive(std.Json, Eq, Show)
