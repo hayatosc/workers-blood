@@ -124,12 +124,12 @@ fn read_http_body(mut r: std.bytes.Reader) -> Vec<u8> fails { AbiError } {
     body.to_vec()
 }
 
-fn request_wire_size(req: Request) -> u64 {
+fn request_wire_size(req: Request, body: [u8]) -> u64 {
     let fields = req.method.wire_name().len() + req.url.len() + req.path.len() + req.query.len()
-    5u64 + 4u64 * 4u64 + fields + headers_wire_size(req.headers) + 4u64 + req.body.len()
+    5u64 + 4u64 * 4u64 + fields + headers_wire_size(req.headers) + 4u64 + body.len()
 }
 
-fn write_request(mut buf: std.bytes.Bytes, req: Request) {
+fn write_request(mut buf: std.bytes.Bytes, req: Request, body: [u8]) {
     buf.push_u32_le(ABI_MAGIC)
     buf.push_byte(ABI_KIND_REQUEST)
     write_str(mut buf, req.method.wire_name())
@@ -137,20 +137,26 @@ fn write_request(mut buf: std.bytes.Bytes, req: Request) {
     write_str(mut buf, req.path)
     write_str(mut buf, req.query)
     write_headers(mut buf, req.headers)
-    write_bytes(mut buf, req.body.view_of())
+    write_bytes(mut buf, body)
 }
 
 @budget(max_heap_allocs: 1)
-pub fn encode_request(req: Request) -> Vec<u8> {
-    let buf = std.bytes.Bytes.with_capacity(request_wire_size(req))
-    write_request(mut buf, req)
+fn encode_request_slice(req: Request, body: [u8]) -> Vec<u8> {
+    let buf = std.bytes.Bytes.with_capacity(request_wire_size(req, body))
+    write_request(mut buf, req, body)
     std.bytes.Bytes.into_vec(move buf)
 }
 
 @budget(max_heap_allocs: 1)
+pub fn encode_request(req: Request) -> Vec<u8> {
+    encode_request_slice(req, req.body.view_of())
+}
+
+@budget(max_heap_allocs: 1)
 pub fn encode_cache_put(req: Request, resp: Response) -> (u64, Vec<u8>) {
-    let buf = std.bytes.Bytes.with_capacity(request_wire_size(req) + response_wire_size(resp))
-    write_request(mut buf, req)
+    let body = req.body.view_of()
+    let buf = std.bytes.Bytes.with_capacity(request_wire_size(req, body) + response_wire_size(resp))
+    write_request(mut buf, req, body)
     let split = buf.len()
     write_response(mut buf, resp)
     (split, std.bytes.Bytes.into_vec(move buf))

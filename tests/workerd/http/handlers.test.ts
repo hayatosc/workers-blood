@@ -205,6 +205,15 @@ const streamClient = (mode: string, fetch: (request: Request) => Response | Prom
   worker.fetch(new Request(`https://app/api-stream?mode=${mode}`), { SERVICE: { fetch } })
 
 describe('StreamCall', () => {
+  it('sends binary bytes across the Wasm boundary without decoding them as text', async () => {
+    const send = vi.fn<(request: Request) => Response>(() => new Response(null, { status: 204 }))
+    const response = await streamClient('binary', send)
+    expect(response.status).toBe(204)
+    const bytes = await send.mock.calls[0][0].bytes()
+    expect(bytes).toHaveLength(1_048_577)
+    expect(bytes.every((byte) => byte === 255)).toBe(true)
+  })
+
   it('sends a typed body and drains an exact-size reply through bounded reads', async () => {
     const bytes = Uint8Array.from({ length: 65537 }, (_, i) => i % 251)
     const send = vi.fn<(request: Request) => Response>(() => new Response(bytes, { status: 201 }))

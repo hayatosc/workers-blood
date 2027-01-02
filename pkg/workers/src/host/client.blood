@@ -209,14 +209,22 @@ fn decode_streaming_response(bytes: Vec<u8>) -> StreamingResponse fails { CallEr
     StreamingResponse { head, body }
 }
 
-pub fn FetchClient.stream(client: FetchClient, req: workers.Request, body: Option<BodyStream> = .None, move cf: Option<FetchCfProperties> = .None) -> StreamingResponse needs { Host } fails { CallError } {
-    let bytes = call("fetch.stream", fetch_args(client, body, move cf), workers.encode_request(req))?
+fn stream_request(args: str, head: workers.Request, body: [u8]) -> StreamingResponse needs { Host } fails { CallError } {
+    let bytes = call("fetch.stream", args, workers.encode_request_slice(head, body))?
     decode_streaming_response(bytes)?
+}
+
+pub fn FetchClient.stream(client: FetchClient, req: workers.Request, body: Option<BodyStream> = .None, move cf: Option<FetchCfProperties> = .None) -> StreamingResponse needs { Host } fails { CallError } {
+    stream_request(fetch_args(client, body, move cf), req, req.body.view_of())?
+}
+
+pub fn FetchClient.stream_slice(client: FetchClient, head: workers.Request, body: [u8], move cf: Option<FetchCfProperties> = .None) -> StreamingResponse needs { Host } fails { CallError } {
+    if !head.body.is_empty() || ((head.method == .Get || head.method == .Head) && !body.is_empty()) { fail .Failed }
+    stream_request(fetch_args(client, .None, move cf), head, body)?
 }
 
 pub fn FetchClient.send_form(client: FetchClient, req: workers.Request, move form: FormData, move cf: Option<FetchCfProperties> = .None) -> StreamingResponse needs { Host } fails { CallError } {
     if req.method == .Get || req.method == .Head || !req.body.is_empty() { fail .Failed }
     let args = fetch_args(client, .None, move cf, .Some(move form))
-    let bytes = call("fetch.stream", args, workers.encode_request(req))?
-    decode_streaming_response(bytes)?
+    stream_request(args, req, req.body.view_of())?
 }

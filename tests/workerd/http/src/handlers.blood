@@ -36,8 +36,10 @@ fn upstream(mode: str) -> workers.Response needs { http.Call, std.sys.Clock } fa
         total_ms: if mode == "total" || mode == "expired" { 40u64 } else { 0u64 },
     }
     let limit = if mode == "limit" { 16u64 } else { 65537u64 }
-    let req = http.ClientRequest.post("https://internal/data").with_text_body("茶")
-        .with_timeout(timeout).with_max_response_bytes(limit)
+    let post = http.ClientRequest.post("https://internal/data").with_timeout(timeout).with_max_response_bytes(limit)
+    let req = if mode == "binary" {
+        post.with_bytes_body(Vec.filled<u8>(1_048_577u64, 0xffu8))
+    } else { post.with_text_body("茶") }
     if mode == "prefix" || mode == "expired" {
         let (_, _, body) = http.OpenedResponse.into_parts(http.Call.open(req)?)
         defer http.Call.close_body_quiet(move body)

@@ -156,7 +156,7 @@ fn request_error(req: http.ClientRequest, move kind: http.RequestError) -> http.
     http.ClientError.Request { method: req.method, url: req.url.clone(), kind }
 }
 
-fn fetch_request(req: http.ClientRequest) -> workers.Request fails { http.ClientError } {
+fn fetch_request_head(req: http.ClientRequest) -> workers.Request fails { http.ClientError } {
     let method = workers.Method.parse(http.method_name(req.method))
     let out = workers.Request.new(method, req.url) catch {
         _ => fail request_error(req, .InvalidUrl { detail: "invalid Workers fetch URL" }),
@@ -178,12 +178,22 @@ fn fetch_request(req: http.ClientRequest) -> workers.Request fails { http.Client
     if !out.headers.has("content-type") && req.body.default_content_type() is .Some(value) {
         out.headers.set("content-type", value)
     }
-    out.body = match req.body {
-        .Empty => [],
-        .Bytes { data } => data.clone(),
-        .Text { data } | .Json { data } => std.bytes.of_str(data),
-    }
     out
+}
+
+@budget(max_heap_allocs: 0)
+fn fetch_request_body(body: http.ClientBody) -> [u8] from { body }
+    ensures { bytes => bytes.len() == body.len() } {
+    match body {
+        .Empty => b"",
+        .Bytes { data } => data.view_of(),
+        .Text { data } | .Json { data } => { let bytes: [u8] = data; bytes },
+    }
+}
+
+fn fetch_request(req: http.ClientRequest) -> workers.Request fails { http.ClientError } {
+    let head = fetch_request_head(req)?
+    head.with_body(fetch_request_body(req.body).to_vec())
 }
 
 fn client_headers(req: http.ClientRequest, resp: workers.Response) -> http.ClientHeaders fails { http.ClientError } {
@@ -352,7 +362,7 @@ pub layer StreamCall(client: workers.host.FetchClient): http.Call needs { worker
     defer close_stream_bodies(move store)
 
     fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
-        let request = fetch_request(req)?
+        let request = fetch_request_head(req)?
         let headers_ms = first_limit(req.timeout.headers_ms, client.timeout_ms.to_u64())
         let .Some(limit) = call_timeout(.Header, headers_ms, req.timeout.total_ms, 0u64) else {
             fail request_error(req, .Timeout { phase: .Total })
@@ -360,7 +370,7 @@ pub layer StreamCall(client: workers.host.FetchClient): http.Call needs { worker
         let fetcher = client
         fetcher.timeout_ms = limit.delay
         let start_ns = std.sys.Clock.now()
-        let response = fetcher.stream(request) catch {
+        let response = fetcher.stream_slice(request, fetch_request_body(req.body)) catch {
             workers.host.CallError.Timeout => fail request_error(req, .Timeout { phase: limit.phase }),
             e => fail request_error(req, .Transport { detail: "fetch failed: $e" }),
         }

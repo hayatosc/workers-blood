@@ -516,6 +516,24 @@ test "FetchCall preserves repeated fields and positions for overlapping response
     }
 }
 
+test "StreamCall borrows the exact payload of every HTTP client body" (seed: u64) {
+    verify.property(seed: seed ^ 387u64, trials: 96) { mut t =>
+        let body: http.ClientBody = match t.pick(4u64) {
+            0 => .Empty,
+            1 => .Bytes { data: t.bytes(256) },
+            2 => .Text { data: t.utf8(160) },
+            _ => .Json { data: std.json.encode(t.utf8(160)) },
+        }
+        let bytes = fetch_request_body(body).to_vec()
+        if bytes.len() != body.len() { return false }
+        match body {
+            .Empty => bytes.is_empty(),
+            .Bytes { data } => bytes == data,
+            .Text { data } | .Json { data } => bytes == std.bytes.of_str(data),
+        }
+    }
+}
+
 test "FetchCall maps HTTP methods, payloads, repeated fields and explicit content types" {
     let url = "https://example.com/items?sort=old"
     let post = http.ClientRequest.post(url).with_json_body("{\"label\":\"茶\"}")
