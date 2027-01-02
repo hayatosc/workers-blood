@@ -18,13 +18,29 @@ test "CacheHost requires a distinct client stream only for streamed writes" (see
     }
 }
 
-test "CacheHost encodes the namespace, method option and put boundary for JS" {
-    let put = std.json.encode(CacheArgs { name: .None, request_len: 123 })
-    assert put.contains("\"name\":null")
-    assert put.contains("\"request_len\":123")
-    let query = std.json.encode(CacheArgs { name: .Some("assets"), ignore_method: true })
-    assert query.contains("\"name\":\"assets\"")
-    assert query.contains("\"ignore_method\":true")
+test "CacheHost encodes only the options needed for a query or write" {
+    assert cache_args(.None, .Query(.{})) == r#"{"name":null}"#
+    assert cache_args(.Some("assets"), .Query(.{ ignore_method: true })) == r#"{"name":"assets","ignore_method":true}"#
+    assert cache_args(.None, .Put { request_len: 123u64, stream: 0u32 }) == r#"{"name":null,"request_len":123}"#
+    assert cache_args(.Some("茶"), .Put { request_len: 123u64, stream: 7u32 }) == r#"{"name":"茶","request_len":123,"stream":7}"#
+}
+
+test "CacheHost lookup keys retain the request and conditions without its payload" (seed: u64) {
+    verify.property(seed: seed ^ 3719u64, trials: 96) { mut t =>
+        let .Ok(req) = (try workers.testing.request(mut t, "https://shop.example/tea?page=3")) else { return false }
+        req.headers.set("Range", "bytes=0-4")
+        req.headers.set("If-None-Match", "\"tea\"")
+        let name: Option<str> = if t.bool() { .Some(t.utf8(96)) } else { .None }
+        let opts = workers.CacheQueryOptions { ignore_method: t.bool() }
+        let (args, key) = cache_query(name, req, opts)
+        let expected = if opts.ignore_method {
+            "{\"name\":${std.json.encode(name)},\"ignore_method\":true}"
+        } else {
+            "{\"name\":${std.json.encode(name)}}"
+        }
+        req.body = []
+        args == expected && key == workers.encode_request(req)
+    }
 }
 
 test "CacheHost distinguishes a cached 404 from a miss and a malformed response" {
