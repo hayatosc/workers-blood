@@ -1,4 +1,5 @@
 dist/
+/tests/workerd/app/build/
 node_modules/
 .wrangler/
 .cloudflare/

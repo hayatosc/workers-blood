@@ -159,3 +159,25 @@ pub layer Queue.Memory(state: std.sync.Shared<std.sync.Mutex<MemQueueLog>>): Que
         }
     }
 }
+
+/// What a test reads back from `Queue.Recorded`.
+pub service QueueLog {
+    fn sent() -> Vec<SentQueueMessage>
+}
+
+/// `Queue.Memory` with a log of its own, read through `QueueLog.sent()`.
+pub layer Queue.Recorded: Queue, QueueBatch, QueueLog {
+    let state: std.sync.Shared<std.sync.Mutex<MemQueueLog>> = std.sync.Shared.new_mutex<MemQueueLog>(MemQueueLog.new())
+
+    fn send(binding: str, body: Vec<u8>, delay: Option<QueueDelay>) fails { QueueError } {
+        provide { Queue.Memory(state) } { Queue.send(binding, body, delay)? }
+    }
+
+    fn send_bytes(binding: str, items: [QueueBatchItem], delay: Option<QueueDelay>) fails { QueueError } {
+        provide { Queue.Memory(state) } { QueueBatch.send_bytes(binding, items, delay)? }
+    }
+
+    fn sent() -> Vec<SentQueueMessage> {
+        std.sync.Shared.with_mutex(state) { log => log.messages() }
+    }
+}

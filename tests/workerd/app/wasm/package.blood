@@ -1,0 +1,14 @@
+Package {
+    name: "app_fixture.wasm"
+    src: "src"
+    entry: "app_fixture.wasm.wb_main"
+    caps: [.Clock]
+    deps: [
+        Dep { name: "app_fixture", caps: [] }
+        Dep { name: "workers", allow_ffi: true, caps: [] }
+    ]
+    ffi: Ffi {
+        symbols: ["wb_*"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}

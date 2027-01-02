@@ -1,0 +1,45 @@
+/// `workers.Calls` in a Worker: each started call is a JavaScript promise.
+namespace workers.host
+
+fn start_host_call(call: workers.PendingCall) -> u32 needs { Host } {
+    match call {
+        .Host { op, args, body } => Host.start(op, args, body.view_of()),
+        .Object { binding, object, method, args } => Host.start("durable.call", object_method_args(binding, object, method), args),
+        .Fetch { request } => Host.start("fetch.send", r#"{"target":0,"redirect":"follow"}"#, workers.encode_request(request).view_of()),
+        .KvGet { binding, key } => Host.start("kv.value", kv_key_args(binding, key), []),
+        .KvDelete { binding, key } => Host.start("kv.delete", kv_key_args(binding, key), []),
+        .KvPut { binding, key, value, ttl } => {
+            let writer = binding_key_writer(binding, key.raw, 48u64)
+            writer.field_object("options") { mut fields =>
+                if ttl is .Some(seconds) { fields.field_u64("expirationTtl", seconds) }
+            }
+            writer.end_object()
+            Host.start("kv.put", writer.finish(), value.view_of())
+        }
+        .QueueSend { binding, body, delay } => {
+            // JavaScript refuses the empty arguments, so an oversized message fails at `finish`.
+            let args = (try queue_single_args(binding, "bytes", body.len(), delay)).ok() ?? "{}"
+            Host.start("queue.send", args, body.view_of())
+        }
+    }
+}
+
+fn kv_key_args(binding: str, key: workers.KvKey) -> str {
+    let writer = binding_key_writer(binding, key.raw)
+    writer.end_object()
+    writer.finish()
+}
+
+pub layer CallsHost: workers.Calls needs { Host } {
+    fn start(call: workers.PendingCall) -> u32 { start_host_call(call) }
+
+    fn finish(id: u32) -> Vec<u8> fails { workers.Failure } {
+        let buf = Vec.filled<u8>(4096, 0u8)
+        let rc = Host.finish(id, mut buf.items.slice_mut(0, buf.len()))
+        receive_result(rc, move buf) catch { e => fail e.failure() }
+    }
+
+    fn defer(id: u32) fails { workers.Failure } {
+        if Host.defer(id) != 0 { fail workers.Failure.new("TypeError", "this event has no waitUntil") }
+    }
+}

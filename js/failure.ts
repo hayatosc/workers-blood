@@ -1,4 +1,5 @@
-import { json } from './invocation.ts'
+import { isRecord, json } from './invocation.ts'
+import { decodeWireText } from './abi.ts'
 
 const MAX_MESSAGE_LENGTH = 2000
 
@@ -26,6 +27,19 @@ export function encodeFailure(error: unknown): Uint8Array {
         : null,
     // An overloaded Durable Object asks callers not to come straight back.
     retryable: field(error, 'retryable') === true && field(error, 'overloaded') !== true,
+  })
+}
+
+/** The `Error` a Blood handler failed with, carrying the same fields back to its caller. */
+export function decodeFailure(bytes: Uint8Array): Error {
+  const failure: unknown = JSON.parse(decodeWireText(bytes))
+  if (!isRecord(failure) || typeof failure.message !== 'string')
+    throw new TypeError('Invalid failure')
+  const error = new Error(failure.message)
+  if (typeof failure.name === 'string') error.name = failure.name
+  return Object.assign(error, {
+    ...(typeof failure.status === 'number' && { status: failure.status }),
+    ...(failure.retryable === true && { retryable: true }),
   })
 }
 

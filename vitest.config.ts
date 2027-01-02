@@ -53,6 +53,20 @@ export default defineConfig({
           include: ['tests/workerd/http/*.test.ts'],
         },
       },
+      {
+        plugins: [
+          cloudflareTest({
+            remoteBindings: false,
+            config: './tests/workerd/app/cloudflare.config.ts',
+            miniflare: {
+              workflows: {
+                TEST_CHECKOUT: { name: 'workers-blood-app-checkout', className: 'Checkout' },
+              },
+            },
+          }),
+        ],
+        test: { name: 'app', globalSetup, include: ['tests/workerd/app/*.test.ts'] },
+      },
       ...examples.flatMap((app) => {
         const project = (name: string, ...include: string[]) => ({
           plugins: [

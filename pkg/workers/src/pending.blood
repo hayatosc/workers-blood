@@ -1,0 +1,192 @@
+/// Calls that run at the same time. Starting one returns a linear `Pending<T>`, which the compiler
+/// makes you settle: `wait` for its result, or leave it `in_background` after the response.
+///
+/// ```blood
+/// let user = workers.start_kv_get("USERS", id)
+/// let prices = workers.start_fetch(request)
+/// let (profile, response) = workers.join(move user, move prices)?
+/// ```
+///
+/// `workers.host.CallsHost` runs them in a Worker. `workers.Calls.Memory` runs each one at once on
+/// the surrounding `Kv`, `Queue` and `Fetcher` layers, so tests need nothing else.
+namespace workers
+
+pub enum PendingCall {
+    Fetch { request: Request }
+    KvGet { binding: str, key: KvKey }
+    KvPut { binding: str, key: KvKey, value: Vec<u8>, ttl: Option<KvTtl> }
+    KvDelete { binding: str, key: KvKey }
+    QueueSend { binding: str, body: Vec<u8>, delay: Option<QueueDelay> }
+    /// A method of a Durable Object, with a JSON array of arguments.
+    Object { binding: str, object: str, method: str, args: str }
+    /// An operation of `js/worker.ts` by name. Only `workers.host.CallsHost` runs this and `Object`.
+    Host { op: str, args: str, body: Vec<u8> }
+}
+
+pub service Calls {
+    fn start(call: PendingCall) -> u32
+    /// The encoded result of a started call, once.
+    fn finish(id: u32) -> Vec<u8> fails { Failure }
+    /// Keeps the event alive until the call ends, and ignores its result.
+    fn defer(id: u32) fails { Failure }
+}
+
+pub linear struct Pending<T> {
+    priv id: u32
+    priv decode: fn(move Vec<u8>) -> Result<T, Failure>
+}
+
+pub fn start<T>(call: PendingCall, decode: fn(move Vec<u8>) -> Result<T, Failure>) -> Pending<T> needs { Calls } {
+    Pending { id: Calls.start(call), decode }
+}
+
+fn decode_unit(move _bytes: Vec<u8>) -> Result<(), Failure> { .Ok(()) }
+
+fn decode_value(move bytes: Vec<u8>) -> Result<Option<Vec<u8>>, Failure> {
+    match try bytes.pop() {
+        .Ok(0) if bytes.is_empty() => .Ok(.None),
+        .Ok(1) => .Ok(.Some(move bytes)),
+        _ => .Err(Failure.bad_wire()),
+    }
+}
+
+fn decode_fetched(move bytes: Vec<u8>) -> Result<Response, Failure> {
+    let .Ok(response) = (try decode_response(bytes.view_of())) else { return .Err(Failure.bad_wire()) }
+    .Ok(response)
+}
+
+/// The result of a call that answers with JSON.
+pub fn decode_pending_json<T: std.Json>(move bytes: Vec<u8>) -> Result<T, Failure> {
+    let .Ok(value) = (try std.json.decode_bytes<T>(bytes.view_of())) else { return .Err(Failure.bad_wire()) }
+    .Ok(value)
+}
+
+pub fn start_fetch(request: Request) -> Pending<Response> needs { Calls } {
+    start<Response>(.Fetch { request: request.clone() }, decode_fetched)
+}
+
+pub fn start_kv_get(binding: str, key: KvKey) -> Pending<Option<Vec<u8>>> needs { Calls } {
+    start<Option<Vec<u8>>>(.KvGet { binding: binding.clone(), key: key.clone() }, decode_value)
+}
+
+pub fn start_kv_put(binding: str, key: KvKey, move value: Vec<u8>, ttl: Option<KvTtl> = .None) -> Pending<()> needs { Calls } {
+    start<()>(.KvPut { binding: binding.clone(), key: key.clone(), value, ttl }, decode_unit)
+}
+
+pub fn start_kv_delete(binding: str, key: KvKey) -> Pending<()> needs { Calls } {
+    start<()>(.KvDelete { binding: binding.clone(), key: key.clone() }, decode_unit)
+}
+
+pub fn start_queue_send(binding: str, move body: Vec<u8>, delay: Option<QueueDelay> = .None) -> Pending<()> needs { Calls } {
+    start<()>(.QueueSend { binding: binding.clone(), body, delay }, decode_unit)
+}
+
+/// Calls `method` of a Durable Object without waiting for it, so several objects work at once.
+pub fn start_object_call<T: std.Json>(binding: str, object: str, method: str, args: ObjectArgs) -> Pending<T> needs { Calls } {
+    start<T>(.Object { binding: binding.clone(), object: object.clone(), method: method.clone(), args: args.json() }, decode_pending_json<T>)
+}
+
+/// Takes the result, waiting for it if the call is still running.
+pub fn Pending.wait<T>(move call: Pending<T>) -> T needs { Calls } fails { Failure } {
+    let Pending { id, decode } = move call
+    let bytes = Calls.finish(id)?
+    decode(move bytes)?
+}
+
+/// Lets the call end after the response. Its result and its failure are dropped; a failed
+/// background call shows in the Worker's log.
+pub fn Pending.in_background<T>(move call: Pending<T>) needs { Calls } fails { Failure } {
+    let Pending { id, decode: _ } = move call
+    Calls.defer(id)?
+}
+
+/// Both results. Both calls are settled even when one fails; the first failure wins.
+pub fn join<A, B>(move a: Pending<A>, move b: Pending<B>) -> (A, B) needs { Calls } fails { Failure } {
+    let first: Result<A, Failure> = try Pending.wait<A>(move a)
+    let second: Result<B, Failure> = try Pending.wait<B>(move b)
+    (first?, second?)
+}
+
+/// Every result in order. Every call is settled even when one fails; the first failure wins.
+pub fn wait_all<T>(move calls: Vec<Pending<T>>) -> Vec<T> needs { Calls } fails { Failure } {
+    let results = Vec.with_capacity<T>(calls.len())
+    let failure: Option<Failure> = .None
+    for call in move calls {
+        match try Pending.wait<T>(move call) {
+            .Ok(value) => if failure.is_none() { results.push(value) },
+            .Err(error) => if failure.is_none() { failure = .Some(error) },
+        }
+    }
+    if failure is .Some(error) { fail error }
+    results
+}
+
+/// What a test reads back from `Calls.Memory`.
+pub service CallLog {
+    /// Calls left `in_background`, in order.
+    fn deferred() -> Vec<PendingCall>
+}
+
+struct MemCall {
+    call: PendingCall
+    result: Option<Result<Vec<u8>, Failure>>
+}
+
+struct MemCalls {
+    calls: Vec<MemCall>
+    deferred: Vec<PendingCall>
+}
+
+fn stored_value(value: Option<Vec<u8>>) -> Vec<u8> {
+    let .Some(bytes) = value else { return [0u8] }
+    let out = bytes.clone()
+    out.push(1u8)
+    out
+}
+
+fn run_in_memory(call: PendingCall) -> Vec<u8> needs { Kv, Queue, Fetcher } fails { Failure } {
+    try {
+        match call {
+            .Fetch { request } => encode_response(Fetcher.fetch(request)?),
+            .KvGet { binding, key } => stored_value(Kv.get(binding, key)?),
+            .KvPut { binding, key, value, ttl } => { Kv.put(binding, key, value, ttl)?; [] }
+            .KvDelete { binding, key } => { Kv.delete(binding, key)?; [] }
+            .QueueSend { binding, body, delay } => { Queue.send(binding, body, delay)?; [] }
+            .Host { op: name, .. } | .Object { method: name, .. } => fail Failure.new("TypeError", "`$name` runs only in a Worker"),
+        }
+    } catch {
+        Failure { name, message, status, retryable } => fail Failure { name, message, status, retryable },
+        KvError.Host { failure, .. } | QueueError.Host { failure, .. } | FetchError.Host { failure, .. } => fail failure,
+        FetchError.NetworkError { message } => fail Failure { name: "TypeError", message, retryable: true },
+        _ => fail Failure.new("TypeError", "the call was refused"),
+    }
+}
+
+pub layer Calls.Memory: Calls, CallLog needs { Kv, Queue, Fetcher } {
+    let state: std.sync.Shared<std.sync.Mutex<MemCalls>> = std.sync.Shared.new_mutex<MemCalls>(MemCalls { calls: [], deferred: [] })
+
+    fn start(call: PendingCall) -> u32 {
+        let result: Result<Vec<u8>, Failure> = try run_in_memory(call)
+        std.sync.Shared.with_mutex(state) { mut s =>
+            s.calls.push(MemCall { call: call.clone(), result: .Some(move result) })
+            s.calls.len().to_u32()
+        }
+    }
+
+    fn finish(id: u32) -> Vec<u8> fails { Failure } {
+        let taken = std.sync.Shared.with_mutex(state) { mut s => std.mem.take(mut s.calls[id.to_u64() - 1u64].result) }
+        let .Some(result) = taken else { fail Failure.new("TypeError", "the call was already settled") }
+        result?
+    }
+
+    fn defer(id: u32) fails { Failure } {
+        std.sync.Shared.with_mutex(state) { mut s =>
+            let call = s.calls[id.to_u64() - 1u64].call.clone()
+            s.deferred.push(call)
+        }
+    }
+
+    fn deferred() -> Vec<PendingCall> {
+        std.sync.Shared.with_mutex(state) { s => s.deferred.clone() }
+    }
+}

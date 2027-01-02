@@ -1,0 +1,50 @@
+/// Everything a Worker asks for, in one name: `provide { workers.host.Live } { .. }`.
+namespace workers.host
+
+pub shareable extern service RandomHost {
+    fn fill(mut out: [u8]) = "wb_random"
+}
+
+/// Random bytes from `crypto.getRandomValues`, so `std` ids, draws and tokens work in a Worker.
+pub layer Random: std.sys.Random needs { RandomHost } {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        let out = Vec.filled<u8>(n, 0u8)
+        RandomHost.fill(mut out.items.slice_mut(0, n))
+        out
+    }
+}
+
+/// `std.sys.Env` over the Worker's text bindings. A Worker has no arguments and no host name.
+pub layer SystemEnv: std.sys.Env needs { Host } {
+    fn var(name: str) -> Option<str> { read_env_host(name) }
+
+    fn var_bytes(name: str) -> Option<std.bytes.Bytes> {
+        let .Some(value) = read_env_host(name) else { return .None }
+        .Some(std.text.into_bytes(value))
+    }
+
+    fn vars_bytes() -> Vec<std.sys.EnvEntryBytes> {
+        let .Ok(vars) = (try call_json<Map<str, str>>("env.vars", "{}", [])) else { return [] }
+        let out: Vec<std.sys.EnvEntryBytes> = []
+        for (name, value) in vars.entries() {
+            out.push(.{ key: std.text.into_bytes(name.clone()), value: std.text.into_bytes(value.clone()) })
+        }
+        out
+    }
+
+    fn arg(_i: u64) -> Option<str> { .None }
+
+    fn arg_bytes(_i: u64) -> Option<std.bytes.Bytes> { .None }
+
+    fn hostname() -> str fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOTSUP, "") }
+}
+
+/// Every binding service and the parts of `std.sys` a Worker can answer. `DurableStorage` and
+/// `DurableAlarm` fail outside a Durable Object. Add `Console(level)` for `std.Log`.
+pub layer Live = {
+    Host, ConsoleHost, ClockHost, RandomHost,
+    Clock, Random, SystemEnv,
+    EnvHost, KvHost, R2Host, QueueHost, CacheHost, FetcherHost, ExecutionContextHost, CallsHost, RpcHost,
+    DurableStorageHost, DurableAlarmHost,
+    AnalyticsEngine.Live, EmailSender.Live, RateLimiter.Live, WorkflowSteps.Live,
+}

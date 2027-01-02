@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { mkdirSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type { TestProject } from 'vitest/node'
 
@@ -21,6 +22,12 @@ function buildFixture(target: string) {
   if (target === 'workerd') return build('workerd_test.wb_handle_fetch', 'tests/workerd/app.wasm')
   if (target === 'http-host')
     return build('http_fixture.wasm.wb_handle_stream', 'tests/workerd/http/app.wasm')
+  if (target === 'app') {
+    mkdirSync('tests/workerd/app/build', { recursive: true })
+    const wasm = build('app_fixture.wasm.wb_main', 'tests/workerd/app/build/app.wasm')
+    execFileSync('blood', ['run', 'app_fixture.entrypoint.main'], { stdio: 'inherit' })
+    return wasm
+  }
   const dir = resolve('examples', target)
   execFileSync('bun', ['run', 'build'], { cwd: dir, stdio: 'inherit' })
   return resolve(dir, 'dist/app.wasm')

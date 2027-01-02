@@ -168,6 +168,9 @@ declare module 'cloudflare:workers' {
   }
   export interface TestEnv {
     TEST_GREETINGS: { create(options: { id: string }): Promise<{ id: string }> }
+    TEST_CHECKOUT: {
+      create(options: { id: string; params?: unknown }): Promise<{ id: string }>
+    }
     KV: KvNamespaceTest
     INBOX: KvNamespaceTest
     DB: D1Test
@@ -196,6 +199,7 @@ declare module 'cloudflare:workers' {
   export const exports: {
     Greeter(options: { props: { prefix?: string } }): { greet(name: string): Promise<string> }
     GreetingWorkflow: unknown
+    Counter: { getByName(name: string): DurableObjectStub & { add(by: unknown): Promise<number> } }
     TodoObject: { getByName(name: string): DurableObjectStub }
     JobObject: {
       idFromName(name: string): { toString(): string }
@@ -226,6 +230,8 @@ declare module 'cloudflare:test' {
       fn: (modifier: WorkflowInstanceModifier) => Promise<void>,
     ): Promise<WorkflowInstanceIntrospector>
     waitForStatus(status: 'complete' | 'errored'): Promise<void>
+    waitForStepResult(step: { name: string }): Promise<unknown>
+    getOutput(): Promise<unknown>
   }
   export function introspectWorkflowInstance(
     workflow: TestEnv['TEST_GREETINGS'],

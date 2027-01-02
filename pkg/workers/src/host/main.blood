@@ -1,0 +1,113 @@
+/// One Wasm entry for every event, in place of one export per event:
+///
+/// ```blood
+/// @export("wb_main")
+/// pub fn wb_main(event: [u8]) {
+///     provide { workers.host.Live } {
+///         workers.host.on_fetch(event, my_worker.handle)
+///         workers.host.on_scheduled(event, my_worker.tick)
+///     }
+/// }
+/// ```
+///
+/// Each `on_*` runs its handler only for its own event. An event that none of them takes fails.
+namespace workers.host
+
+/// Whether this event is a `kind` for `class`; taking it marks it handled.
+fn takes(kind: str, class: str = "") -> bool needs { Host } {
+    Host.event_is(kind, class) == 1
+}
+
+pub const DEFAULT_MAX_BODY_BYTES: u64 = 16_777_216u64
+
+fn buffered_request(bytes: [u8], max_body: u64) -> workers.Request needs { Host } fails { workers.Response } {
+    let req = workers.decode_request(bytes) catch { e => fail workers.Response.bad_request("invalid request envelope: $e") }
+    let body = request_body() catch { _ => fail workers.Response.internal_error("request body unavailable") }
+    if body is .Some(stream) {
+        req.body = stream.collect(max_body) catch {
+            BodyTooLarge { .. } => fail workers.Response.text(413u16, "request body too large"),
+            CallError.Timeout => fail workers.Response.text(408u16, "request body timed out"),
+            CallError.Failed | CallError.BadWire | CallError.Invalid | CallError.MissingBinding => fail workers.Response.bad_request("request body could not be read"),
+        }
+    }
+    req
+}
+
+/// A fetch answered from a whole request to a whole response. A body above `max_body` gets a 413;
+/// use `on_stream` for larger ones.
+pub fn on_fetch(event: [u8], handler: workers.Request -> workers.Response from { handler }, max_body: u64 = DEFAULT_MAX_BODY_BYTES) needs { Host } {
+    if !takes("fetch") { return }
+    let req = buffered_request(event, max_body) catch { refused => {
+        finish_fetch(begin_fetch(), refused)
+        return
+    } }
+    finish_fetch(begin_fetch(), handler(req))
+}
+
+/// A fetch whose bodies stay streams. `handler` answers through the token.
+pub fn on_stream(event: [u8], handler: (workers.Request, move ResponseToken) -> () from { handler }) needs { Host } {
+    if takes("fetch") { dispatch_stream(event, handler) }
+}
+
+pub fn on_scheduled(event: [u8], handler: ScheduledEvent -> () from { handler }) needs { Host } {
+    if takes("scheduled") { dispatch_scheduled(event, handler) }
+}
+
+pub fn on_queue(event: [u8], handler: (str, move workers.QueueMessage<Vec<u8>>) -> workers.QueueDisposition from { handler }) needs { Host } {
+    if takes("queue") { dispatch_queue(event, handler) }
+}
+
+pub fn on_email(event: [u8], handler: (move IncomingEmail) -> EmailDisposition from { handler }) needs { Host } {
+    if takes("email") { dispatch_email(event, handler) }
+}
+
+pub fn on_tail<E: std.Json>(event: [u8], handler: Vec<TailItem<E>> -> () from { handler }) needs { Host } {
+    if takes("tail") { dispatch_tail<E>(event, handler) }
+}
+
+pub fn on_connect(event: [u8], handler: IncomingSocket -> () from { handler }) needs { Host } {
+    if takes("connect") { dispatch_connect(event, handler) }
+}
+
+/// Work registered with `wait_until`, as the bytes it was registered with.
+pub fn on_task(event: [u8], handler: [u8] -> () from { handler }) needs { Host } {
+    if takes("task") { handler(event) }
+}
+
+/// A body registered with `BodyStream.generate`, as the JSON it was registered with.
+pub fn on_body(event: [u8], handler: [u8] -> () from { handler }) needs { Host } {
+    if takes("body") { handler(event) }
+}
+
+/// Calls to `@derive(workers.DurableObject)` and `@derive(workers.Entrypoint)` classes.
+pub fn on_object(event: [u8], handler: |mut workers.ObjectCall| -> Result<(), workers.Failure> from { handler }) needs { Host } {
+    if takes("object") { dispatch_object(event, handler) }
+}
+
+/// A fetch that reaches the Durable Object class `class`.
+pub fn on_object_fetch(event: [u8], class: str, handler: (workers.Request, move ResponseToken) -> () from { handler }) needs { Host } {
+    if takes("durable", class) { dispatch_stream(event, handler) }
+}
+
+/// A hibernating WebSocket event of the Durable Object class `class`.
+pub fn on_websocket(event: [u8], class: str, handler: WebSocketEvent -> () from { handler }) needs { Host } {
+    if takes("websocket", class) { dispatch_websocket(event, handler) }
+}
+
+/// A run of the `@derive(workers.Workflow)` class `class`. Its steps arrive at `on_steps`.
+pub fn on_workflow<I: std.Json, O: std.Json>(event: [u8], class: str, handler: WorkflowEvent<I> -> Result<O, workers.Failure> from { handler }) needs { Host } {
+    if !takes("workflow", class) { return }
+    let input = decode_workflow<I>(event) catch { e => {
+        fail_event("invalid workflow event: $e")
+        return
+    } }
+    match handler(input) {
+        .Ok(output) => Host.write_response(std.json.encode(output)),
+        .Err(failure) => fail_with(failure),
+    }
+}
+
+/// One step of the `@derive(workers.Workflow)` class `class`.
+pub fn on_steps(event: [u8], class: str, handler: |mut workers.ObjectCall| -> Result<(), workers.Failure> from { handler }) needs { Host } {
+    if takes("workflow_step", class) { dispatch_steps(event, handler) }
+}

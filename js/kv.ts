@@ -16,7 +16,7 @@ const encoder = new TextEncoder()
 interface KvNamespace {
   get(
     key: string,
-    options: { type: 'arrayBuffer' },
+    options: { type: 'arrayBuffer'; cacheTtl?: number },
   ): Promise<ArrayBuffer | Uint8Array | null | undefined>
   getWithMetadata?(
     key: string | string[],
@@ -47,7 +47,7 @@ export function isKvNamespace(value: unknown): value is KvNamespace {
   )
 }
 
-function readOptions<T extends 'stream' | 'text'>(type: T, cacheTtl: unknown) {
+function readOptions<T extends 'stream' | 'text' | 'arrayBuffer'>(type: T, cacheTtl: unknown) {
   if (cacheTtl === undefined) return { type }
   if (typeof cacheTtl !== 'number' || !cacheTtl) throw new TypeError('Invalid KV cacheTtl')
   return { type, cacheTtl }
@@ -238,6 +238,14 @@ export async function runKvCall(
       if (value === null) return json(null)
       if (!isBodyStream(value)) throw new TypeError('Invalid KV stream')
       return json(ctx.streams.add(value))
+    }
+    case 'kv.value': {
+      const value = await ns.get(key, readOptions('arrayBuffer', cacheTtl))
+      if (value === null || value === undefined) return Uint8Array.of(0)
+      const tagged = new Uint8Array(value.byteLength + 1)
+      tagged.set(new Uint8Array(value))
+      tagged[value.byteLength] = 1
+      return tagged
     }
     case 'kv.put': {
       const { expiration, expirationTtl, metadata } = options

@@ -1,0 +1,108 @@
+import {
+  evictDurableObject,
+  introspectWorkflowInstance,
+  reset,
+  runDurableObjectAlarm,
+} from 'cloudflare:test'
+import { env, exports } from 'cloudflare:workers'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+afterEach(reset)
+
+const get = (path: string) => exports.default.fetch(`https://app${path}`)
+const addText = async () => exports.Counter.getByName('js').add('seven')
+const post = (size: number) =>
+  exports.default.fetch('https://app/length', { method: 'POST', body: new Uint8Array(size) })
+const json = async (path: string): Promise<unknown> => (await get(path)).json()
+
+describe('a derived Durable Object class', () => {
+  it('keeps one state per object name and runs init once per start', async () => {
+    expect(await json('/counter?name=a')).toBe(1)
+    expect(await json('/counter?name=a')).toBe(2)
+    expect(await json('/counter?name=b')).toBe(1)
+    expect(await json('/counter?name=a&op=starts')).toBe(1)
+    await evictDurableObject(exports.Counter.getByName('a'))
+    expect(await json('/counter?name=a')).toBe(3)
+    expect(await json('/counter?name=a&op=starts')).toBe(2)
+  })
+
+  it('carries a failure back with its name, message and status', async () => {
+    const response = await get('/counter?op=refuse')
+    expect(response.status).toBe(422)
+    expect(await response.json()).toMatchObject({ name: 'RangeError', message: 'not today' })
+  })
+
+  it('runs the alarm operation only from the runtime', async () => {
+    expect(await json('/counter?name=alarm&op=expire')).toBe(0)
+    expect(await runDurableObjectAlarm(exports.Counter.getByName('alarm'))).toBe(true)
+    expect(await json('/counter?name=alarm&op=read')).toBe(1000)
+    const refused = await get('/counter?name=alarm&op=alarm')
+    expect(refused.status).toBe(500)
+    expect(await refused.json()).toMatchObject({ name: 'TypeError' })
+  })
+
+  it('answers a caller written in JavaScript', async () => {
+    expect(await exports.Counter.getByName('js').add(7)).toBe(7)
+    await expect(addText()).rejects.toThrow('argument 1 of `add`')
+  })
+})
+
+describe('a derived entrypoint', () => {
+  it('passes typed arguments and returns unit as no value', async () => {
+    expect(await json('/price')).toBe(1200)
+    expect(await json('/price?forget=tea')).toBe(1200)
+    expect((await get('/price?forget=')).status).toBe(500)
+  })
+})
+
+describe('a derived Workflow', () => {
+  it('runs each operation as a named step', async () => {
+    const id = crypto.randomUUID()
+    await using flow = await introspectWorkflowInstance(env.TEST_CHECKOUT, id)
+    await env.TEST_CHECKOUT.create({ id, params: { item: 'tea', count: 2, cents: 900 } })
+    expect(await flow.waitForStepResult({ name: 'reserve' })).toBe('tea x2')
+    await flow.waitForStatus('complete')
+    expect(await flow.getOutput()).toBe(900)
+  })
+})
+
+describe('wb_main', () => {
+  it('buffers a request body and refuses one above the limit', async () => {
+    expect(await (await post(70_000)).json()).toBe(70_000)
+    expect((await post(16_777_217)).status).toBe(413)
+  })
+
+  it('answers std.sys.Random and std.sys.Env', async () => {
+    expect(await json('/system')).toEqual([
+      false,
+      'hello',
+      expect.arrayContaining(['GREETING']) as unknown,
+    ])
+  })
+})
+
+describe('started calls', () => {
+  it('overlap, settle together and leave a write in the background', async () => {
+    let active = 0
+    let most = 0
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      most = Math.max(most, ++active)
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      active--
+      return new Response(new URL(new Request(input).url).pathname)
+    })
+    try {
+      const path = `/page?a=${encodeURIComponent('https://one.example/abc')}&b=${encodeURIComponent('https://two.example/')}`
+      expect(await json(path)).toEqual([[4, 1], false])
+      expect(most).toBe(2)
+      await vi.waitFor(async () => expect(await env.KV.get('seen')).toBe('\u0001'))
+      expect(await json(path)).toEqual([[4, 1], true])
+      fetch.mockRejectedValueOnce(Object.assign(new Error('reset'), { retryable: true }))
+      const failed = await get(path)
+      expect(failed.status).toBe(500)
+      expect(await failed.json()).toMatchObject({ message: 'reset', retryable: true })
+    } finally {
+      fetch.mockRestore()
+    }
+  })
+})

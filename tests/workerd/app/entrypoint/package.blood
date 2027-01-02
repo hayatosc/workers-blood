@@ -1,0 +1,10 @@
+Package {
+    name: "app_fixture.entrypoint"
+    src: "src"
+    entry: "app_fixture.entrypoint.main"
+    caps: [.Fs]
+    deps: [
+        Dep { name: "app_fixture", caps: [] }
+        Dep { name: "workers", allow_ffi: true, caps: [] }
+    ]
+}

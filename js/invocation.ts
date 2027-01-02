@@ -170,6 +170,17 @@ export function binding(env: Record<string, unknown>, name: unknown): unknown {
   return value
 }
 
+/** A class binding, or this Worker's own export of that name, which needs no binding. */
+export function classBinding(ctx: Pick<Invocation, 'env' | 'exports'>, name: unknown): unknown {
+  const bound = lookupBinding(ctx.env, name)
+  if (bound !== undefined) return bound
+  if (typeof name === 'string' && ctx.exports && !(name in Object.prototype)) {
+    const own = ctx.exports[name]
+    if (own !== undefined) return own
+  }
+  throw new MissingBinding('Binding not found')
+}
+
 export async function cancelUnused(stream: ReadableStream<Uint8Array> | null | undefined) {
   if (stream && !stream.locked) await stream.cancel().catch(() => undefined)
 }
@@ -598,6 +609,10 @@ export class Invocation {
   readonly env: Record<string, unknown>
   readonly streams = new Streams()
   readonly values = new Map<number, unknown>()
+  /** The derived class this event arrived at. */
+  readonly className?: string
+  /** `ctx.exports`: this Worker's own classes. */
+  exports?: Record<string, unknown>
   noRetry?: () => void
   sockets?: Sockets
   websocket?: WebSocketConnection
@@ -619,8 +634,9 @@ export class Invocation {
   private activeConsumers = 0
   private producers?: Set<AbortSignal>
 
-  constructor(env: Record<string, unknown>) {
+  constructor(env: Record<string, unknown>, className?: string) {
     this.env = env
+    this.className = className
   }
 
   async runEntry<T>(run: () => Promise<T>, producer?: AbortSignal): Promise<T> {

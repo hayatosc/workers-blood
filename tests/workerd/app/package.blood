@@ -1,0 +1,10 @@
+/// A Worker made of derived classes and one `wb_main`, tested through its generated module.
+Package {
+    name: "app_fixture"
+    src: "src"
+    caps: []
+    test_caps: [.Clock, .Stdio]
+    deps: [
+        Dep { name: "workers", allow_ffi: true, caps: [] }
+    ]
+}

@@ -1,30 +1,22 @@
-/// JSPI host layer implementing `workers.ExecutionContext` by delegating to native `ctx.waitUntil`.
+/// JSPI host layer implementing `workers.ExecutionContext` with calls left in the background.
 namespace workers.host
 
-fn check_registration(code: i32, binding: str) fails { workers.CtxError }
-    ensures { _ => code == 0 } {
-    if code == -2 { fail .BindingNotFound { binding: binding.clone() } }
-    if code != 0 { fail .RegistrationFailed }
+fn background_call(task: workers.BackgroundTask) -> workers.PendingCall {
+    match task {
+        .Fetch { request } => .Host { op: "fetch.discard", args: "{}", body: workers.encode_request(request) },
+        .KvPut { binding, key, value, ttl } => .KvPut { binding: binding.clone(), key: key.clone(), value: value.clone(), ttl },
+        .KvDelete { binding, key } => .KvDelete { binding: binding.clone(), key: key.clone() },
+    }
 }
 
 pub layer ExecutionContextHost: workers.ExecutionContext needs { Host } {
     fn wait_until(task: workers.BackgroundTask) fails { workers.CtxError } {
         workers.validate_background_task(task)?
-        match task {
-            .Fetch { request } => {
-                let encoded = workers.encode_request(request)
-                check_registration(Host.ctx_wait_until_fetch(encoded.view_of()), "")?
-            }
-            .KvPut { binding, key, value, ttl } => {
-                let ttl_sec: u64 = match ttl {
-                    .Some(t) => t,
-                    .None => 0u64,
-                }
-                check_registration(Host.ctx_wait_until_kv_put(binding, key.raw, value.view_of(), ttl_sec), binding)?
-            }
-            .KvDelete { binding, key } => {
-                check_registration(Host.ctx_wait_until_kv_delete(binding, key.raw), binding)?
-            }
+        let id = start_host_call(background_call(task))
+        if id == 0u32 {
+            let (.KvPut { binding, .. } | .KvDelete { binding, .. }) = task else { fail .RegistrationFailed }
+            fail .BindingNotFound { binding: binding.clone() }
         }
+        if Host.defer(id) != 0 { fail .RegistrationFailed }
     }
 }

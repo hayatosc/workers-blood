@@ -1,0 +1,11 @@
+namespace workers
+
+/// The services of `workers.host.Live` in memory, sharing one clock that only a test moves:
+/// `provide { workers.Memory, workers.Env.Memory(vars) } { .. }`. Sent messages are in
+/// `QueueLog.sent()` and background calls in `CallLog.deferred()`. `Fetcher` refuses every
+/// request; provide `Fetcher.Memory(routes)` inside to answer some.
+pub layer Memory = {
+    std.sys.Clock.Test, std.sys.Random.Fixed,
+    Kv.Memory, R2.Memory, Cache.TimedMemory, Queue.Recorded, Fetcher.Offline,
+    DurableStorage.Memory, DurableAlarm.Memory, Calls.Memory,
+}

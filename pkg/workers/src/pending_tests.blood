@@ -1,0 +1,41 @@
+namespace workers
+
+fn two_values(a: KvKey, b: KvKey) -> (Option<Vec<u8>>, Option<Vec<u8>>) needs { Calls } fails { Failure } {
+    join(start_kv_get("KV", a), start_kv_get("KV", b))?
+}
+
+test "started calls answer like the services they run on" {
+    provide { Memory } {
+        let (a, b) = (KvKey.parse("a")?, KvKey.parse("b")?)
+        Pending.wait(start_kv_put("KV", a, []))?
+        Kv.put("KV", b, [1u8, 0], .None)?
+        assert two_values(a, b)? == (.Some([]), .Some([1u8, 0]))
+        Pending.wait(start_kv_delete("KV", a))?
+        assert two_values(a, b)? == (.None, .Some([1u8, 0]))
+        Pending.in_background(start_queue_send("JOBS", [7u8]))?
+        let sent = QueueLog.sent()
+        assert sent.len() == 1u64 && sent[0].binding == "JOBS" && sent[0].body == [7u8]
+        let deferred = CallLog.deferred()
+        assert deferred.len() == 1u64 && deferred[0] is .QueueSend { .. }
+    }
+}
+
+test "waiting for several calls settles each of them and reports the first failure" {
+    let routes: Map<str, Response> = Map.new()
+    routes.insert("https://one.example/", Response.ok_text("one"))
+    provide { Memory } {
+        provide { Fetcher.Memory(routes), Calls.Memory } {
+            let urls = ["https://one.example/", "not a url", "also not one"]
+            let calls: Vec<Pending<Response>> = []
+            for url in urls { calls.push(start_fetch(Request { method: .Get, url: url.clone(), path: "/", query: "", headers: Headers.new(), body: [] })) }
+            assert (try wait_all(move calls)).is_err()
+            let good: Vec<Pending<Response>> = [start_fetch(Request.new(.Get, urls[0])?)]
+            let answers = wait_all(move good)?
+            assert answers.len() == 1u64 && answers[0].body == std.bytes.of_str("one")
+        }
+        let offline = try Pending.wait(start_fetch(Request.new(.Get, "https://one.example/")?))
+        assert offline is .Err(failure) && failure.retryable
+        let (none, some) = (decode_value([]), decode_value([2u8]))
+        assert none == .Err(Failure.bad_wire()) && some == .Err(Failure.bad_wire())
+    }
+}

@@ -1,0 +1,96 @@
+namespace app_fixture
+
+/// One counter per object name.
+@workers.binding("Counter")
+@derive(workers.DurableObject)
+pub service Counter {
+    fn init() fails { workers.Failure }
+    fn add(by: i64) -> i64 fails { workers.Failure }
+    fn starts() -> i64 fails { workers.Failure }
+    fn refuse(reason: str) fails { workers.Failure }
+    fn expire_soon() fails { workers.Failure }
+    fn alarm() fails { workers.Failure }
+}
+
+@workers.binding("PRICES")
+@derive(workers.Entrypoint)
+pub service Prices {
+    fn quote(item: str, count: u32) -> u64 fails { workers.Failure }
+    fn forget(item: str) fails { workers.Failure }
+}
+
+@derive(workers.Workflow)
+pub service Checkout {
+    fn reserve(item: str, count: u32) -> str fails { workers.Failure }
+    fn charge(reservation: str, cents: u64) -> u64 fails { workers.Failure }
+}
+
+pub fn classes() -> Vec<workers.JsClass> {
+    [Counter.js_class(), Prices.js_class(), Checkout.js_class()]
+}
+
+fn storage_failure(error: workers.DurableStorageError) -> workers.Failure {
+    match error {
+        .Host { failure, .. } => failure.clone(),
+        .Unavailable | .BadWire => workers.Failure.new("Error", "storage is unavailable"),
+    }
+}
+
+fn read_number(key: str) -> i64 needs { workers.DurableStorage } fails { workers.Failure } {
+    let stored = workers.DurableStorage.get(key) catch { e => fail storage_failure(e) }
+    let .Some(bytes) = stored else { return 0i64 }
+    std.num.parse_i64(std.text.from_utf8(bytes)?) catch { _ => fail workers.Failure.new("Error", "`$key` is not a number") }
+}
+
+fn add_number(key: str, by: i64) -> i64 needs { workers.DurableStorage } fails { workers.Failure } {
+    let next = read_number(key)? + by
+    workers.DurableStorage.put(key, std.bytes.of_str("$next")) catch { e => fail storage_failure(e) }
+    next
+}
+
+pub layer Counter.Live: Counter needs { workers.DurableStorage, workers.DurableAlarm } {
+    fn init() fails { workers.Failure } { let _ = add_number("starts", 1i64)? }
+
+    fn add(by: i64) -> i64 fails { workers.Failure } { add_number("total", by)? }
+
+    fn starts() -> i64 fails { workers.Failure } { read_number("starts")? }
+
+    fn refuse(reason: str) fails { workers.Failure } {
+        fail workers.Failure { name: "RangeError", message: reason.clone(), status: .Some(422u16) }
+    }
+
+    fn expire_soon() fails { workers.Failure } {
+        workers.DurableAlarm.set(4_000_000_000_000u64) catch { e => fail storage_failure(e) }
+    }
+
+    fn alarm() fails { workers.Failure } { let _ = add_number("total", 1000i64)? }
+}
+
+pub layer Prices.Live: Prices {
+    fn quote(item: str, count: u32) -> u64 fails { workers.Failure } { item.len() * 100u64 * count.to_u64() }
+
+    fn forget(item: str) fails { workers.Failure } {
+        if item.is_empty() { fail workers.Failure.new("TypeError", "no item") }
+    }
+}
+
+pub layer Checkout.Live: Checkout {
+    fn reserve(item: str, count: u32) -> str fails { workers.Failure } { "$item x$count" }
+
+    fn charge(reservation: str, cents: u64) -> u64 fails { workers.Failure } {
+        if cents == 0u64 { fail workers.Failure.new("RangeError", "nothing to charge for $reservation") }
+        cents
+    }
+}
+
+@derive(std.Json)
+pub struct Order {
+    pub item: str
+    pub count: u32
+    pub cents: u64
+}
+
+pub fn checkout(event: workers.host.WorkflowEvent<Order>) -> u64 needs { Checkout } fails { workers.Failure } {
+    let reservation = Checkout.reserve(event.payload.item, event.payload.count)?
+    Checkout.charge(reservation, event.payload.cents)?
+}

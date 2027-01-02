@@ -2,7 +2,7 @@ import { isU32, optionalU32, WireWriter } from './abi.ts'
 import { RpcStub } from './rpc.ts'
 import {
   isStringArray,
-  binding,
+  classBinding,
   isBindingTarget,
   isRecord,
   json,
@@ -34,7 +34,7 @@ function isNamespace(value: unknown): value is Namespace {
 }
 
 function scopedNamespace(ctx: Invocation, args: Record<string, unknown>): Namespace {
-  const ns = binding(ctx.env, args.binding)
+  const ns = classBinding(ctx, args.binding)
   if (!isNamespace(ns)) throw new TypeError('Invalid Durable Object namespace')
   const scope = args.jurisdiction
   if (scope === undefined || scope === null) return ns
@@ -501,6 +501,11 @@ export async function runDurableCall(
     case 'durable.get':
       if (typeof args.name !== 'string') throw new TypeError('Invalid Durable Object name')
       return json(ctx.save(new DurableId(ns, ns.idFromName(args.name)).get(args.options)))
+    case 'durable.call': {
+      if (typeof args.object !== 'string') throw new TypeError('Invalid Durable Object name')
+      const stub = new DurableId(ns, ns.idFromName(args.object)).get(undefined)
+      return stub.rpc(args.method, body)
+    }
     case 'durable.idFromName':
       if (typeof args.value !== 'string') throw new TypeError('Invalid Durable Object name')
       id = ns.idFromName(args.value)

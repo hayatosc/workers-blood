@@ -460,6 +460,11 @@ export async function runFetchCall(
       ctx.requestStream = ctx.streams.add(stream)
       return json(ctx.requestStream)
     }
+    case 'fetch.discard': {
+      const response = await globalThis.fetch(decodeRequest(body))
+      await response.body?.cancel()
+      return json(true)
+    }
     case 'fetch.send':
     case 'fetch.stream': {
       const target = fetchTarget(ctx, args.target)

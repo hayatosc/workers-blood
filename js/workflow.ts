@@ -1,7 +1,7 @@
 import { isUnsigned, decodeWireText, isU32 } from './abi.ts'
 import {
   isStringArray,
-  binding,
+  classBinding,
   bindingMethod,
   hasMethod,
   isDisposable,
@@ -360,10 +360,10 @@ export async function runWorkflowCall(
   if (op === 'workflow.deleteBatch') {
     const { ids } = args
     if (!isStringArray(ids)) throw new TypeError('Invalid workflow IDs')
-    return encodeRpcJson(await bindingMethod(binding(ctx.env, args.binding), 'deleteBatch')(ids))
+    return encodeRpcJson(await bindingMethod(classBinding(ctx, args.binding), 'deleteBatch')(ids))
   }
   if (op === 'workflow.create' || op === 'workflow.createBatch' || op === 'workflow.get') {
-    const workflow = binding(ctx.env, args.binding)
+    const workflow = classBinding(ctx, args.binding)
     if (op === 'workflow.get') {
       const id = workflowName(decodeWireText(body))
       return json(saveInstance(ctx, checkedInstance(await bindingMethod(workflow, 'get')(id), id)))

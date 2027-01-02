@@ -1,0 +1,22 @@
+namespace app_fixture.wasm
+
+@export("wb_main")
+pub fn wb_main(event: [u8]) {
+    provide { workers.host.Live } {
+        workers.host.on_fetch(event, app_fixture.handle)
+        workers.host.on_scheduled(event) { tick => app_fixture.tick(tick.cron) }
+        workers.host.on_queue(event) { _queue, move message => app_fixture.consume(move message) }
+        workers.host.on_object(event) { mut call =>
+            provide { app_fixture.Counter.Live, app_fixture.Prices.Live } { try {
+                app_fixture.Counter.dispatch(mut call)?
+                app_fixture.Prices.dispatch(mut call)?
+            } }
+        }
+        workers.host.on_workflow<app_fixture.Order, u64>(event, "Checkout") { run =>
+            provide { app_fixture.Checkout.Steps } { try app_fixture.checkout(run) }
+        }
+        workers.host.on_steps(event, "Checkout") { mut call =>
+            provide { app_fixture.Checkout.Live } { try app_fixture.Checkout.dispatch(mut call) }
+        }
+    }
+}
