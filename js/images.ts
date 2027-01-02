@@ -1,5 +1,6 @@
 import {
   binding,
+  bindingMethod,
   cancelUnused,
   hasMethod,
   isBindingTarget,
@@ -216,56 +217,20 @@ export async function runImagesCall(
   }
 }
 
-function mediaTransform({ width, height, fit }: Record<string, unknown>) {
-  if (
-    (width !== undefined && typeof width !== 'number') ||
-    (height !== undefined && typeof height !== 'number') ||
-    (fit !== undefined && typeof fit !== 'string')
-  )
-    throw new TypeError('Invalid media dimensions or fit')
-  if (width === undefined && height === undefined && fit === undefined) return undefined
-  return {
-    ...(width !== undefined && { width }),
-    ...(height !== undefined && { height }),
-    ...(fit !== undefined && { fit }),
-  }
-}
-
-function mediaOutput(output: unknown, start: unknown) {
-  if (!isRecord(output) || typeof start !== 'number') throw new TypeError('Invalid media output')
-  const { mode, duration, audio, format, count } = output
-  const time = `${start}s`
-  const fields = Object.keys(output).length
-  if (mode === 'frame' && fields === 2 && (format === 'jpg' || format === 'png'))
-    return { mode, time, format }
-  if (duration !== null && typeof duration !== 'number')
-    throw new TypeError('Invalid media duration')
-  const range = { time, ...(duration !== null && { duration: `${duration}s` }) }
-  if (mode === 'video' && fields === 3 && typeof audio === 'boolean')
-    return { mode, ...range, audio }
-  if (mode === 'spritesheet' && fields === 3 && positiveU32(count))
-    return { mode, ...range, imageCount: count }
-  if (mode === 'audio' && fields === 2) return { mode, ...range, format: 'm4a' }
-  throw new TypeError('Invalid media output')
-}
-
 export async function transformMedia(args: Record<string, unknown>, ctx: Invocation) {
-  if (!positiveU32(args.stream)) throw new TypeError('Invalid media stream')
-  const source = ctx.streams.take(args.stream)
+  const { stream, transform, output } = args
+  if (!positiveU32(stream)) throw new TypeError('Invalid media stream')
+  const source = ctx.streams.take(stream)
   try {
+    if (transform !== undefined && (!isRecord(transform) || Array.isArray(transform)))
+      throw new TypeError('Invalid media transform')
+    if (!isRecord(output) || typeof output.mode !== 'string' || typeof output.time !== 'string')
+      throw new TypeError('Invalid media output')
     const media = binding(ctx.env, args.binding)
-    if (!hasMethod(media, 'input')) throw new TypeError('Invalid Media binding')
-    const resize = mediaTransform(args)
-    const output = mediaOutput(args.output, args.time_sec)
-    let pipeline = media.input(source)
-    if (resize) {
-      if (!hasMethod(pipeline, 'transform')) throw new TypeError('Invalid Media transformer')
-      pipeline = pipeline.transform(resize)
-    }
-    if (!hasMethod(pipeline, 'output')) throw new TypeError('Invalid Media generator')
-    const result = pipeline.output(output)
-    if (!hasMethod(result, 'response')) throw new TypeError('Invalid Media result')
-    const response = await result.response()
+    let pipeline = bindingMethod(media, 'input')(source)
+    if (transform !== undefined) pipeline = bindingMethod(pipeline, 'transform')(transform)
+    const result = bindingMethod(pipeline, 'output')(output)
+    const response = await bindingMethod(result, 'response')()
     if (!(response instanceof Response)) throw new TypeError('Invalid Media response')
     return await ctx.streams.encodeResponse(response)
   } catch (error) {

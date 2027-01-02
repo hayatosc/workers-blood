@@ -308,49 +308,83 @@ pub struct MediaError {
     pub message: str
 }
 
-@derive(std.Json, Copy, Eq, Show)
+@derive(std.Json, Eq, Show)
 @std.Json(tag: "mode", rename_all: "camelCase")
 enum MediaRequest {
-    Video { duration: Option<u8>, audio: bool }
-    Frame { format: MediaFrameFormat }
-    Spritesheet { duration: Option<u8>, count: u32 }
-    Audio { duration: Option<u8> }
+    Video {
+        time: str
+        @std.Json(omit_empty)
+        duration: Option<str>
+        audio: bool
+    }
+    Frame { time: str, format: MediaFrameFormat }
+    Spritesheet {
+        time: str
+        @std.Json(omit_empty)
+        duration: Option<str>
+        @std.Json(rename: "imageCount")
+        image_count: u32
+    }
+    Audio {
+        time: str
+        @std.Json(omit_empty)
+        duration: Option<str>
+        format: str
+    }
 }
 
-@derive(std.Json)
-struct MediaArgs {
-    binding: str
-    stream: u32
-    time_sec: u16
+@derive(std.Json, Copy, Eq)
+struct MediaResize {
     @std.Json(omit_empty)
     width: Option<u16>
     @std.Json(omit_empty)
     height: Option<u16>
     @std.Json(omit_empty)
     fit: Option<MediaFit>
+}
+
+@derive(std.Json)
+struct MediaArgs {
+    binding: str
+    stream: u32
+    @std.Json(omit_empty)
+    transform: Option<MediaResize>
     output: MediaRequest
 }
 
-fn media_seconds(duration: Option<MediaDuration>) -> Option<u8> {
-    match duration { .Some(n) => .Some(n), .None => .None }
+@budget(max_heap_allocs: 0)
+fn media_seconds(duration: Option<MediaDuration>) -> Option<str> {
+    match duration {
+        .Some(n) => { let seconds: u8 = n; .Some("${seconds}s") },
+        .None => .None,
+    }
 }
 
 @budget(max_heap_allocs: 0)
-fn media_request(output: MediaOutput) -> MediaRequest {
+fn media_request(output: MediaOutput, start: MediaStart) -> MediaRequest {
+    let at: u16 = start
+    let time = "${at}s"
     match output {
-        .Video { duration_sec, audio } => .Video { duration: media_seconds(duration_sec), audio },
-        .Frame(format) => .Frame { format },
-        .Spritesheet { duration_sec, image_count } => .Spritesheet { duration: media_seconds(duration_sec), count: image_count },
-        .Audio { duration_sec } => .Audio { duration: media_seconds(duration_sec) },
+        .Video { duration_sec, audio } => .Video { time, duration: media_seconds(duration_sec), audio },
+        .Frame(format) => .Frame { time, format },
+        .Spritesheet { duration_sec, image_count } => .Spritesheet { time, duration: media_seconds(duration_sec), image_count },
+        .Audio { duration_sec } => .Audio { time, duration: media_seconds(duration_sec), format: "m4a" },
     }
 }
 
 fn media_args(media: Media, source: BodyStream, output: MediaOutput, transform: MediaTransform) -> MediaArgs {
+    let resize: Option<MediaResize> = if transform.width.is_none() && transform.height.is_none() && transform.fit.is_none() {
+        .None
+    } else {
+        .Some(MediaResize {
+            width: match transform.width { .Some(w) => .Some(w), .None => .None },
+            height: match transform.height { .Some(h) => .Some(h), .None => .None },
+            fit: transform.fit,
+        })
+    }
     MediaArgs {
-        binding: media.binding.clone(), stream: source.id, time_sec: transform.time_sec,
-        width: match transform.width { .Some(w) => .Some(w), .None => .None },
-        height: match transform.height { .Some(h) => .Some(h), .None => .None },
-        fit: transform.fit, output: media_request(output),
+        binding: media.binding.clone(), stream: source.id,
+        transform: resize, output: media_request(output, transform.time_sec),
     }
 }
 

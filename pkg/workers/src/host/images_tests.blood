@@ -319,26 +319,35 @@ test "Media settings preserve explicit audio choices, dimensions and optional du
         }
         let raw = t.uint_span(0, 60).to_u8()
         let duration_sec = MediaDuration.check(raw)
-        let seconds: Option<u8> = if raw == 0u8 { .None } else { .Some(raw) }
+        let seconds: Option<str> = if raw == 0u8 { .None } else { .Some("${raw}s") }
+        let at = "${start}s"
         let audio = t.bool()
         let count = t.uint_span(1, 4294967295).to_u32()
         let .Some(image_count) = MediaFrameCount.check(count) else { return false }
         let format = formats[t.pick(formats.len())]
         let modes: Vec<(MediaOutput, MediaRequest)> = [
-            (.Video { duration_sec, audio }, .Video { duration: seconds, audio }),
-            (.Audio { duration_sec }, .Audio { duration: seconds }),
-            (.Frame(format), .Frame { format }),
-            (.Spritesheet { duration_sec, image_count }, .Spritesheet { duration: seconds, count }),
+            (.Video { duration_sec, audio }, .Video { time: at.clone(), duration: seconds.clone(), audio }),
+            (.Audio { duration_sec }, .Audio { time: at.clone(), duration: seconds.clone(), format: "m4a" }),
+            (.Frame(format), .Frame { time: at.clone(), format }),
+            (.Spritesheet { duration_sec, image_count }, .Spritesheet { time: at, duration: seconds, image_count: count }),
         ]
         for (output, expected) in modes {
             let args = media_args(Media { binding: "VIDEO" }, BodyStream { id: 7u32 }, output, size)
             let .Ok(saved) = (try std.json.decode<MediaArgs>(std.json.encode(args))) else { return false }
-            if saved.binding != "VIDEO" || saved.stream != 7u32 || saved.time_sec != start ||
-                saved.width != .Some(w) || saved.height != .Some(h) || saved.fit != .Some(fit) ||
+            let resize = MediaResize { width: .Some(w), height: .Some(h), fit: .Some(fit) }
+            if saved.binding != "VIDEO" || saved.stream != 7u32 || saved.transform != .Some(resize) ||
                 saved.output != expected { return false }
         }
         true
     }
+}
+
+test "Media options omit absent transforms and durations and keep false audio" {
+    let video = MediaOutput.Video { duration_sec: .None, audio: false }
+    let args = media_args(Media { binding: "MEDIA" }, BodyStream { id: 2u32 }, video, MediaTransform {})
+    assert std.json.encode(args) == r#"{"binding":"MEDIA","stream":2,"output":{"mode":"video","time":"0s","audio":false}}"#
+    let frames = MediaOutput.Spritesheet { duration_sec: .Some(60u8), image_count: 8u32 }
+    assert std.json.encode(media_request(frames, 600u16)) == r#"{"mode":"spritesheet","time":"600s","duration":"60s","imageCount":8}"#
 }
 
 test "Media results keep service errors distinct from stale body handles and invalid replies" {

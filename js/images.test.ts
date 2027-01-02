@@ -232,11 +232,8 @@ describe('Media binding', () => {
   const args = {
     stream: 1,
     binding: 'MEDIA',
-    time_sec: 600,
-    width: 10,
-    height: 2000,
-    fit: 'scale-down',
-    output: { mode: 'frame', format: 'png' },
+    transform: { width: 10, height: 2000, fit: 'scale-down' },
+    output: { mode: 'frame', format: 'png', time: '600s' },
   }
 
   it('passes the original stream once and returns a fresh unread response handle', async () => {
@@ -287,6 +284,17 @@ describe('Media binding', () => {
       expect(await transformMedia(args, ctx)).toEqual(json(error))
       expect(cancel).toHaveBeenCalledOnce()
       expect(() => ctx.streams.take(1)).toThrow('Unknown stream')
+    },
+  )
+
+  it.each([{ transform: [] }, { output: null }, { output: { mode: 'frame' } }])(
+    'releases the source before calling the binding on malformed media options %j',
+    async (invalid) => {
+      const input = vi.fn<() => unknown>()
+      const { ctx, cancel } = media({ input })
+      await expect(transformMedia({ ...args, ...invalid }, ctx)).rejects.toThrow(TypeError)
+      expect(input).not.toHaveBeenCalled()
+      expect(cancel).toHaveBeenCalledOnce()
     },
   )
 
