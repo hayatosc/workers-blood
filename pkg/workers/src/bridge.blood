@@ -1291,118 +1291,123 @@ unction"}function checkBloodExports(exports){if(!(exports.memory instanceof WebA
  does not export memory");if(!isWasmFunction(exports.blood_alloc))throw Error("wasm module does not export blood_alloc");
 if(!isWasmFunction(exports.blood_free))throw Error("wasm module does not export blood_free")}function isD1Database(value){
 return isRecord(value)&&typeof value.prepare==="function"}function isR2Bucket(value){return isRecord(value)&&typeof value.
-get==="function"}var asyncImports=new WeakMap;function linkImports(module,env,handlers){let names=asyncImports.get(module);
-if(!names)names=WebAssembly.Module.imports(module).filter((item)=>item.module==="env"&&item.kind==="function"&&Object.hasOwn(handlers,
-item.name)).map((item)=>item.name),asyncImports.set(module,names);for(let name of names)env[name]=new WebAssembly.Suspending(handlers[name]);
-return{env}}function writeConsole(record){switch(record.level){case"trace":case"debug":return console.debug(record);case"\
-info":return console.info(record);case"warn":return console.warn(record);case"error":return console.error(record);default:
-throw TypeError("Invalid log level")}}class WasmEntry{exports;spans;websockets;subscriptions;bytes(ptr,len){if(!this.exports)
-throw Error("wasm exports accessed before instantiation");return new Uint8Array(this.exports.memory.buffer,ptr>>>0,len>>>
-0)}text(ptr,len){return decodeWireText(this.bytes(ptr,len))}}async function runKvWrite(write){if(!write)return-2;return await write(),
-0}function createImports(wasmModule,invocation,entry,ctx,background,producer,onResponse,onQueueResult){let{env}=invocation,
-pending,lastTimeNs=0n;function copyResult(outPtr,outLen,data){if(data.byteLength>outLen>>>0)return-(data.byteLength+3);return entry.
-bytes(outPtr,data.byteLength).set(data),data.byteLength}let sendResult=(outPtr,outLen,data)=>{let rc=copyResult(outPtr,outLen,
-data);return pending=rc<-2?data:void 0,rc};function readBinding(ptr,len,check){let value=lookupBinding(env,entry.text(ptr,
-len));return check(value)?value:void 0}function bindingImport(check,read,reply){return async(nsPtr,nsLen,ptr,len,outPtr,
-outLen)=>{let target=readBinding(nsPtr,nsLen,check);if(!target)return-2;let result=await read(target,entry.bytes(ptr,len));
-return result===void 0?-1:reply(outPtr,outLen,result)}}let call=async(op,args,wasmBody,capacity)=>{let dot=op.indexOf(".");
-switch(dot<0?op:op.slice(0,dot)){case"response":if(invocation.upgrade)throw Error("Already upgraded");if(invocation.hono?.
-delegated)throw Error("Response already delegated");if(background)throw Error("Not a foreground fetch");break;case"hono":
-if(background)throw Error("Not a foreground middleware");return runHonoCall(op,args,wasmBody,invocation);case"cache":return runCacheCall(op,
-args,wasmBody,invocation,defer);case"d1":return runD1Call(op,args,wasmBody,invocation);case"queue":return runQueueCall(op,
-args,wasmBody,invocation);case"email":if(op==="email.send")return sendEmail(invocation,args.name,wasmBody);if(background||
-!invocation.email)throw Error("No active email delivery");return invocation.email.run(op,args,invocation);case"ai":return runAiCall(op,
-args,wasmBody,invocation);case"images":return runImagesCall(op,args,invocation,wasmBody);case"video":return runVideoCall(op,
-args,invocation);case"kv":return runKvCall(op,args,wasmBody,invocation);case"r2":return runR2Call(op,args,wasmBody,invocation);case"\
-durable":return runDurableCall(op,args,wasmBody,invocation);case"analytics":return runAnalyticsCall(op,args,invocation,wasmBody);case"\
-pipeline":if(op==="pipeline.send")return sendPipeline(invocation,args.name,wasmBody);throw TypeError("Unknown Pipeline o\
-peration");case"workflow":if(op.startsWith("workflow.subscription."))return(entry.subscriptions??=new WorkflowSubscriptions).
-run(op,args,wasmBody,invocation);return runWorkflowCall(op,args,wasmBody,invocation);case"vectorize":return runVectorizeCall(op,
-args,wasmBody,invocation);case"socket":return(invocation.sockets??=new Sockets).run(op,args,op==="socket.write"?wasmBody.
-slice():wasmBody,capacity);case"hyperdrive":return(invocation.sockets??=new Sockets).hyperdrive(op,args,env);case"websoc\
-ket":if(op.startsWith("websocket.client."))return(entry.websockets??=new WebSocketClients).run(op,args,wasmBody,invocation);
-if(op==="websocket.countOpen"){if(wasmBody.length)throw TypeError("Unexpected WebSocket count payload");return json(countOpenWebSockets(invocation.
-durable,args.tag))}if(op==="websocket.broadcastText"||op==="websocket.broadcastBinary")return broadcastWebSockets(invocation.
-durable,args.tag,op==="websocket.broadcastText"?decodeWireText(wasmBody):wasmBody.slice());if(op==="websocket.upgrade"||
-op==="websocket.hibernate"||op==="websocket.forward"){if(background||!invocation.request||invocation.writer||invocation.
-responseBody||invocation.upgrade)throw Error("Invalid WebSocket upgrade");if(op==="websocket.forward")return invocation.
-upgrade={response:await forwardWebSocket(invocation.value(args.id),invocation.request)},new Uint8Array;if(!isWasmFunction(entry.
-exports?.wb_handle_websocket))throw Error("Missing WebSocket handler");let headers=websocketHeaders(invocation.request,args.
-protocol),body=wasmBody.slice();return invocation.upgrade=op==="websocket.hibernate"?{response:hibernatingWebSocket(invocation.
-durable,headers,body,args.tags)}:{headers,initial:body},new Uint8Array}if(!invocation.websocket||background)throw Error("\
-Missing WebSocket connection");return invocation.websocket.run(op,args,wasmBody);case"stream":{let option=args.format;if(op===
-"stream.readInto")option=capacity;if(op==="stream.part")option=args.size;if(op==="stream.withLength")option=args.length;
-return invocation.streams.run(op,args.id,option,args.timeout_ms)}case"pages":{if(!invocation.request||!isPagesContext(ctx))
-throw new MissingBinding("Missing Pages context");if(op==="pages.route")return json({function_path:ctx.functionPath,params:ctx.
-params});if(op==="pages.data"){let{data}=ctx,{name}=args;if(typeof name!=="string")throw TypeError("Invalid Pages field");
-return encodePlainJson(isObject(data)&&Object.hasOwn(data,name)?data[name]??null:null)}if(op==="pages.next"&&!background)
-return json(invocation.save({fetch:ctx.next.bind(ctx)}));throw Error("Invalid Pages operation")}}switch(op){case"media.t\
-ransform":return transformMedia(args,invocation);case"html.text":return htmlText(args,invocation);case"html.attribute":return htmlAttribute(args,
-invocation);case"html.attributes":return htmlAttribute(args,invocation,wasmBody);case"html.rewrite":return rewriteHtml(args.
-id,wasmBody,invocation);case"scheduled.noRetry":if(!invocation.noRetry)throw Error("Missing scheduled controller");invocation.
-noRetry();break;case"context.props":return encodeRpcJson(ctx?.props??null);case"rpc.client":{let stub=invocation.value(args.
-id);if(!(stub instanceof RpcStub))throw TypeError("Invalid RPC stub");return json(invocation.save(stub.requestClient(args.
-method)))}case"rpc.body":{let input=invocation.rpcInput;if(input===void 0)return json(null);if(input===null)throw Error("\
-RPC stream already consumed");return invocation.rpcInput=null,json(input)}case"service.open":return openService(invocation,
-args.name);case"service.loopback":return openService(invocation,args.name,{exports:ctx?.exports,props:wasmBody});case"se\
-rvice.connect":case"service.rpcResponse":case"service.rpcStream":case"service.rpc":{let service=invocation.value(args.id);
-if(!(service instanceof RpcStub)||service.kind!=="Service")throw TypeError("Invalid service stub");if(op==="service.conn\
-ect")return(invocation.sockets??=new Sockets).connectService(service,args);return service.call(args,wasmBody,invocation.
-streams,op)}case"context.pass":if(background||!ctx?.passThroughOnException||!invocation.request)throw Error("Missing fet\
-ch context");ctx.passThroughOnException(),invocation.passThrough=!0;break;case"body.generate":{if(!isWasmFunction(entry.
-exports?.wb_handle_body))throw Error("Missing body producer");let body=wasmBody.slice(),stream=generatedBodyStream(args.
-length),failure=new AbortController,writer=streamWriter(stream.writable,()=>invocation.releaseProducer(failure.signal));
-return(async()=>{try{await runWithBytes(wasmModule,invocation,ctx,"wb_handle_body",body,{writer,signal:failure.signal}),
-await writer.close()}catch(error){failure.abort(error),await writer.abort(error)}finally{writer.releaseLock()}})(),json(invocation.
-streams.add(stream.readable,failure.signal))}case"body.write":if(!producer)throw Error("Not a body producer");if(wasmBody.
-length)await producer.writer.write(wasmBody.slice());break;case"body.writeStream":if(!producer||typeof args.id!=="number"||
-invocation.streams.signal(args.id)===producer.signal)throw Error("Invalid body stream write");await producer.writer.writeStream(invocation.
-streams.takeForTransform(args.id));break;case"context.task":{if(!isWasmFunction(entry.exports?.wb_handle_task))throw Error("\
-Missing task handler");let body=wasmBody.slice();if(defer(()=>runWithBytes(wasmModule,invocation,ctx,"wb_handle_task",body))!==
-0)throw Error("Failed to register task");break}case"response.body":if(!invocation.request||invocation.responseBody||typeof args.
-id!=="number")throw Error("Invalid response stream");invocation.responseBody=invocation.streams.take(args.id);break;case"\
-response.start":{if(!invocation.publish||invocation.writer)throw Error("Invalid stream start");let{response,writer}=startResponse(wasmBody,
-invocation.request?.method==="HEAD");invocation.writer=writer,invocation.publish(response);break}case"response.write":if(!invocation.
-writer)throw Error("Missing stream writer");await invocation.writer.write(wasmBody.slice());break;case"response.writeStr\
-eam":if(!invocation.writer||typeof args.id!=="number")throw Error("Invalid stream write");await invocation.writer.writeStream(invocation.
-streams.takeForTransform(args.id));break;default:return runFetchCall(op,args,wasmBody,invocation)}return new Uint8Array},
-fetchImport=(withStatus)=>async(reqPtr,reqLen,outPtr,outLen)=>{let reqBytes=entry.bytes(reqPtr,reqLen);try{let resp=await globalThis.
-fetch(decodeRequest(reqBytes)),out=await encodeResponse(resp,void 0,withStatus?resp.statusText:"");return sendResult(outPtr,
-outLen,out)}catch{return-1}},defer=(start)=>{if(typeof ctx?.waitUntil!=="function")return-1;let task=Promise.withResolvers();
-try{ctx.waitUntil(task.promise)}catch{return task.resolve(void 0),-1}return task.resolve(Promise.resolve().then(start)),
-0};function deferKvWrite(write){return write?defer(write):-2}let kvPut=(nsPtr,nsLen,keyPtr,keyLen,valPtr,valLen,ttlSec)=>{
-let ns=readBinding(nsPtr,nsLen,isKvNamespace);if(!ns)return;let key=entry.text(keyPtr,keyLen),value=entry.bytes(valPtr,valLen).
-slice(),ttl=Number(ttlSec),opts=ttl>0?{expirationTtl:ttl}:void 0;return()=>ns.put(key,value,opts)},kvDelete=(nsPtr,nsLen,
-keyPtr,keyLen)=>{let ns=readBinding(nsPtr,nsLen,isKvNamespace);if(!ns)return;let key=entry.text(keyPtr,keyLen);return()=>ns.
-delete(key)};return linkImports(wasmModule,{wb_take_result(outPtr,outLen){let data=pending;return pending=void 0,data?copyResult(outPtr,
-outLen,data):-1},wb_fail_event(ptr,len){throw Error(entry.text(ptr,len))},wb_now_ns(){let ms=performance.now(),ns=BigInt(Math.
-floor(ms))*1000000n+BigInt(Math.floor(ms%1*1e6));if(ns>lastTimeNs)lastTimeNs=ns;return lastTimeNs},wb_wall_ns(){return BigInt(Date.
-now())*1000000n},wb_zone_offset(ms){return-60*new Date(Number(ms)).getTimezoneOffset()},wb_span_context(outPtr,outLen){try{
-let data=encodeActiveSpanContext(ctx?.tracing);return data?copyResult(outPtr,outLen,data):0}catch{return-1}},wb_span_annotate(namePtr,
-nameLen,fieldsPtr,fieldsLen){try{let span=ctx?.tracing?.getActiveSpan();if(!span?.isTraced)return;if(nameLen)span.updateName?.(entry.
-text(namePtr,nameLen));spanFields(span,JSON.parse(entry.text(fieldsPtr,fieldsLen)))}catch{return}},wb_span_begin(ptr,len,
-outPtr,outLen){try{if(!ctx?.tracing)return 0;let record=JSON.parse(entry.text(ptr,len));return(entry.spans??=new TraceSpans(ctx.
-tracing)).begin(record,(bytes)=>copyResult(outPtr,outLen,bytes))}catch{return-1}},wb_span_end(ptr,len){try{entry.spans?.
-end(JSON.parse(entry.text(ptr,len)))}catch{return}},wb_console(ptr,len){let record=JSON.parse(entry.text(ptr,len));if(!isRecord(record)||
-typeof record.message!=="string")throw TypeError("Invalid log record");if(!entry.spans||typeof record.span_id!=="string")
-return writeConsole(record);return entry.spans.emit(record.trace_id,record.span_id,()=>writeConsole(record))},wb_write_response(ptr,
-len){onResponse(entry.bytes(ptr,len).slice())},wb_write_response_parts(ptr,len,bodyPtr,bodyLen){let head=entry.bytes(ptr,
-len),body=entry.bytes(bodyPtr,bodyLen),output=new Uint8Array(head.byteLength+body.byteLength);output.set(head),output.set(body,
-head.byteLength),onResponse(output)},wb_write_rpc_stream(id){onResponse({id:id>>>0})},wb_write_rpc_response(ptr,len,id){
-onResponse({id:id>>>0,head:entry.bytes(ptr,len).slice()})},wb_write_queue_result(ptr,len){onQueueResult(entry.bytes(ptr,
-len).slice())},wb_env_get(keyPtr,keyLen,outPtr,outLen){let key=entry.text(keyPtr,keyLen),val=env?lookupBinding(env,key):
-void 0;if(typeof val!=="string")return-1;if(val.length*3<=outLen>>>0)return pending=void 0,encoder.encodeInto(val,entry.
-bytes(outPtr,outLen)).written;return sendResult(outPtr,outLen,encoder.encode(val))},wb_ctx_wait_until_fetch(reqPtr,reqLen){
-let reqBytes=entry.bytes(reqPtr,reqLen);try{let req=decodeRequest(reqBytes);return defer(async()=>{await(await globalThis.
-fetch(req)).body?.cancel()})}catch{return-1}},wb_ctx_wait_until_kv_put:(...args)=>deferKvWrite(kvPut(...args)),wb_ctx_wait_until_kv_delete:(...args)=>deferKvWrite(kvDelete(...args))},
-{async wb_call(opPtr,opLen,argsPtr,argsLen,bodyPtr,bodyLen,outPtr,outLen){try{let op=entry.text(opPtr,opLen),args=JSON.parse(entry.
-text(argsPtr,argsLen));if(!isRecord(args))return-1;let result=await call(op,args,entry.bytes(bodyPtr,bodyLen),outLen>>>0);
-return sendResult(outPtr,outLen,result)}catch(error){if(error instanceof MissingBinding)return-2;if(error instanceof DOMException&&
-error.name==="TimeoutError")return-3;return-1}},wb_sleep_ms:(ms)=>new Promise((resolve)=>setTimeout(resolve,ms)),wb_kv_get:bindingImport(isKvNamespace,
-async(ns,key)=>{let value=await ns.get(decodeWireText(key),{type:"arrayBuffer"});if(value===null||value===void 0)return;
-return value instanceof Uint8Array?value:new Uint8Array(value)},copyResult),wb_kv_put:(...args)=>runKvWrite(kvPut(...args)),
-wb_kv_delete:(...args)=>runKvWrite(kvDelete(...args)),wb_kv_list:bindingImport(isKvNamespace,async(ns,bytes)=>{let prefix=decodeWireText(bytes),
-result=await ns.list(prefix?{prefix}:void 0);return encoder.encode((result?.keys??[]).map((key)=>key.name).join(`
+get==="function"}var modules=new WeakMap;function workerModule(wasmModule,required){let info=modules.get(wasmModule);if(!info){
+if(typeof WebAssembly.Suspending!=="function"||typeof WebAssembly.promising!=="function")throw Error("JSPI (WebAssembly.\
+Suspending / WebAssembly.promising) is required. Use Cloudflare Workers (workerd) or Node.js 24+.");let names=new Set;for(let{kind,
+name}of WebAssembly.Module.exports(wasmModule))if(kind==="function")names.add(name);info={names},modules.set(wasmModule,
+info)}if(required&&!info.names.has(required))throw Error(`Missing ${required} export`);return info}function linkImports(wasmModule,
+env,handlers){let info=workerModule(wasmModule);info.imports??=WebAssembly.Module.imports(wasmModule).filter(({module,kind,
+name})=>module==="env"&&kind==="function"&&Object.hasOwn(handlers,name)).map(({name})=>name);for(let name of info.imports)
+env[name]=new WebAssembly.Suspending(handlers[name]);return{env}}function writeConsole(record){switch(record.level){case"\
+trace":case"debug":return console.debug(record);case"info":return console.info(record);case"warn":return console.warn(record);case"\
+error":return console.error(record);default:throw TypeError("Invalid log level")}}class WasmEntry{exports;spans;websockets;subscriptions;bytes(ptr,
+len){if(!this.exports)throw Error("wasm exports accessed before instantiation");return new Uint8Array(this.exports.memory.
+buffer,ptr>>>0,len>>>0)}text(ptr,len){return decodeWireText(this.bytes(ptr,len))}}async function runKvWrite(write){if(!write)
+return-2;return await write(),0}function createImports(wasmModule,invocation,entry,ctx,background,producer,onResponse,onQueueResult){
+let{env}=invocation,pending,lastTimeNs=0n;function copyResult(outPtr,outLen,data){if(data.byteLength>outLen>>>0)return-(data.
+byteLength+3);return entry.bytes(outPtr,data.byteLength).set(data),data.byteLength}let sendResult=(outPtr,outLen,data)=>{
+let rc=copyResult(outPtr,outLen,data);return pending=rc<-2?data:void 0,rc};function readBinding(ptr,len,check){let value=lookupBinding(env,
+entry.text(ptr,len));return check(value)?value:void 0}function bindingImport(check,read,reply){return async(nsPtr,nsLen,
+ptr,len,outPtr,outLen)=>{let target=readBinding(nsPtr,nsLen,check);if(!target)return-2;let result=await read(target,entry.
+bytes(ptr,len));return result===void 0?-1:reply(outPtr,outLen,result)}}let call=async(op,args,wasmBody,capacity)=>{let dot=op.
+indexOf(".");switch(dot<0?op:op.slice(0,dot)){case"response":if(invocation.upgrade)throw Error("Already upgraded");if(invocation.
+hono?.delegated)throw Error("Response already delegated");if(background)throw Error("Not a foreground fetch");break;case"\
+hono":if(background)throw Error("Not a foreground middleware");return runHonoCall(op,args,wasmBody,invocation);case"cach\
+e":return runCacheCall(op,args,wasmBody,invocation,defer);case"d1":return runD1Call(op,args,wasmBody,invocation);case"qu\
+eue":return runQueueCall(op,args,wasmBody,invocation);case"email":if(op==="email.send")return sendEmail(invocation,args.
+name,wasmBody);if(background||!invocation.email)throw Error("No active email delivery");return invocation.email.run(op,args,
+invocation);case"ai":return runAiCall(op,args,wasmBody,invocation);case"images":return runImagesCall(op,args,invocation,
+wasmBody);case"video":return runVideoCall(op,args,invocation);case"kv":return runKvCall(op,args,wasmBody,invocation);case"\
+r2":return runR2Call(op,args,wasmBody,invocation);case"durable":return runDurableCall(op,args,wasmBody,invocation);case"\
+analytics":return runAnalyticsCall(op,args,invocation,wasmBody);case"pipeline":if(op==="pipeline.send")return sendPipeline(invocation,
+args.name,wasmBody);throw TypeError("Unknown Pipeline operation");case"workflow":if(op.startsWith("workflow.subscription\
+."))return(entry.subscriptions??=new WorkflowSubscriptions).run(op,args,wasmBody,invocation);return runWorkflowCall(op,args,
+wasmBody,invocation);case"vectorize":return runVectorizeCall(op,args,wasmBody,invocation);case"socket":return(invocation.
+sockets??=new Sockets).run(op,args,op==="socket.write"?wasmBody.slice():wasmBody,capacity);case"hyperdrive":return(invocation.
+sockets??=new Sockets).hyperdrive(op,args,env);case"websocket":if(op.startsWith("websocket.client."))return(entry.websockets??=
+new WebSocketClients).run(op,args,wasmBody,invocation);if(op==="websocket.countOpen"){if(wasmBody.length)throw TypeError("\
+Unexpected WebSocket count payload");return json(countOpenWebSockets(invocation.durable,args.tag))}if(op==="websocket.br\
+oadcastText"||op==="websocket.broadcastBinary")return broadcastWebSockets(invocation.durable,args.tag,op==="websocket.br\
+oadcastText"?decodeWireText(wasmBody):wasmBody.slice());if(op==="websocket.upgrade"||op==="websocket.hibernate"||op==="w\
+ebsocket.forward"){if(background||!invocation.request||invocation.writer||invocation.responseBody||invocation.upgrade)throw Error("\
+Invalid WebSocket upgrade");if(op==="websocket.forward")return invocation.upgrade={response:await forwardWebSocket(invocation.
+value(args.id),invocation.request)},new Uint8Array;if(!isWasmFunction(entry.exports?.wb_handle_websocket))throw Error("M\
+issing WebSocket handler");let headers=websocketHeaders(invocation.request,args.protocol),body=wasmBody.slice();return invocation.
+upgrade=op==="websocket.hibernate"?{response:hibernatingWebSocket(invocation.durable,headers,body,args.tags)}:{headers,initial:body},
+new Uint8Array}if(!invocation.websocket||background)throw Error("Missing WebSocket connection");return invocation.websocket.
+run(op,args,wasmBody);case"stream":{let option=args.format;if(op==="stream.readInto")option=capacity;if(op==="stream.par\
+t")option=args.size;if(op==="stream.withLength")option=args.length;return invocation.streams.run(op,args.id,option,args.
+timeout_ms)}case"pages":{if(!invocation.request||!isPagesContext(ctx))throw new MissingBinding("Missing Pages context");
+if(op==="pages.route")return json({function_path:ctx.functionPath,params:ctx.params});if(op==="pages.data"){let{data}=ctx,
+{name}=args;if(typeof name!=="string")throw TypeError("Invalid Pages field");return encodePlainJson(isObject(data)&&Object.
+hasOwn(data,name)?data[name]??null:null)}if(op==="pages.next"&&!background)return json(invocation.save({fetch:ctx.next.bind(ctx)}));
+throw Error("Invalid Pages operation")}}switch(op){case"media.transform":return transformMedia(args,invocation);case"htm\
+l.text":return htmlText(args,invocation);case"html.attribute":return htmlAttribute(args,invocation);case"html.attributes":
+return htmlAttribute(args,invocation,wasmBody);case"html.rewrite":return rewriteHtml(args.id,wasmBody,invocation);case"s\
+cheduled.noRetry":if(!invocation.noRetry)throw Error("Missing scheduled controller");invocation.noRetry();break;case"con\
+text.props":return encodeRpcJson(ctx?.props??null);case"rpc.client":{let stub=invocation.value(args.id);if(!(stub instanceof
+RpcStub))throw TypeError("Invalid RPC stub");return json(invocation.save(stub.requestClient(args.method)))}case"rpc.body":{
+let input=invocation.rpcInput;if(input===void 0)return json(null);if(input===null)throw Error("RPC stream already consum\
+ed");return invocation.rpcInput=null,json(input)}case"service.open":return openService(invocation,args.name);case"servic\
+e.loopback":return openService(invocation,args.name,{exports:ctx?.exports,props:wasmBody});case"service.connect":case"se\
+rvice.rpcResponse":case"service.rpcStream":case"service.rpc":{let service=invocation.value(args.id);if(!(service instanceof
+RpcStub)||service.kind!=="Service")throw TypeError("Invalid service stub");if(op==="service.connect")return(invocation.sockets??=
+new Sockets).connectService(service,args);return service.call(args,wasmBody,invocation.streams,op)}case"context.pass":if(background||
+!ctx?.passThroughOnException||!invocation.request)throw Error("Missing fetch context");ctx.passThroughOnException(),invocation.
+passThrough=!0;break;case"body.generate":{if(!isWasmFunction(entry.exports?.wb_handle_body))throw Error("Missing body pr\
+oducer");let body=wasmBody.slice(),stream=generatedBodyStream(args.length),failure=new AbortController,writer=streamWriter(stream.
+writable,()=>invocation.releaseProducer(failure.signal));return(async()=>{try{await runWithBytes(wasmModule,invocation,ctx,
+"wb_handle_body",body,{writer,signal:failure.signal}),await writer.close()}catch(error){failure.abort(error),await writer.
+abort(error)}finally{writer.releaseLock()}})(),json(invocation.streams.add(stream.readable,failure.signal))}case"body.wr\
+ite":if(!producer)throw Error("Not a body producer");if(wasmBody.length)await producer.writer.write(wasmBody.slice());break;case"\
+body.writeStream":if(!producer||typeof args.id!=="number"||invocation.streams.signal(args.id)===producer.signal)throw Error("\
+Invalid body stream write");await producer.writer.writeStream(invocation.streams.takeForTransform(args.id));break;case"c\
+ontext.task":{if(!isWasmFunction(entry.exports?.wb_handle_task))throw Error("Missing task handler");let body=wasmBody.slice();
+if(defer(()=>runWithBytes(wasmModule,invocation,ctx,"wb_handle_task",body))!==0)throw Error("Failed to register task");break}case"\
+response.body":if(!invocation.request||invocation.responseBody||typeof args.id!=="number")throw Error("Invalid response \
+stream");invocation.responseBody=invocation.streams.take(args.id);break;case"response.start":{if(!invocation.publish||invocation.
+writer)throw Error("Invalid stream start");let{response,writer}=startResponse(wasmBody,invocation.request?.method==="HEA\
+D");invocation.writer=writer,invocation.publish(response);break}case"response.write":if(!invocation.writer)throw Error("\
+Missing stream writer");await invocation.writer.write(wasmBody.slice());break;case"response.writeStream":if(!invocation.
+writer||typeof args.id!=="number")throw Error("Invalid stream write");await invocation.writer.writeStream(invocation.streams.
+takeForTransform(args.id));break;default:return runFetchCall(op,args,wasmBody,invocation)}return new Uint8Array},fetchImport=(withStatus)=>async(reqPtr,
+reqLen,outPtr,outLen)=>{let reqBytes=entry.bytes(reqPtr,reqLen);try{let resp=await globalThis.fetch(decodeRequest(reqBytes)),
+out=await encodeResponse(resp,void 0,withStatus?resp.statusText:"");return sendResult(outPtr,outLen,out)}catch{return-1}},
+defer=(start)=>{if(typeof ctx?.waitUntil!=="function")return-1;let task=Promise.withResolvers();try{ctx.waitUntil(task.promise)}catch{
+return task.resolve(void 0),-1}return task.resolve(Promise.resolve().then(start)),0};function deferKvWrite(write){return write?
+defer(write):-2}let kvPut=(nsPtr,nsLen,keyPtr,keyLen,valPtr,valLen,ttlSec)=>{let ns=readBinding(nsPtr,nsLen,isKvNamespace);
+if(!ns)return;let key=entry.text(keyPtr,keyLen),value=entry.bytes(valPtr,valLen).slice(),ttl=Number(ttlSec),opts=ttl>0?{expirationTtl:ttl}:
+void 0;return()=>ns.put(key,value,opts)},kvDelete=(nsPtr,nsLen,keyPtr,keyLen)=>{let ns=readBinding(nsPtr,nsLen,isKvNamespace);
+if(!ns)return;let key=entry.text(keyPtr,keyLen);return()=>ns.delete(key)};return linkImports(wasmModule,{wb_take_result(outPtr,
+outLen){let data=pending;return pending=void 0,data?copyResult(outPtr,outLen,data):-1},wb_fail_event(ptr,len){throw Error(entry.
+text(ptr,len))},wb_now_ns(){let ms=performance.now(),ns=BigInt(Math.floor(ms))*1000000n+BigInt(Math.floor(ms%1*1e6));if(ns>
+lastTimeNs)lastTimeNs=ns;return lastTimeNs},wb_wall_ns(){return BigInt(Date.now())*1000000n},wb_zone_offset(ms){return-60*
+new Date(Number(ms)).getTimezoneOffset()},wb_span_context(outPtr,outLen){try{let data=encodeActiveSpanContext(ctx?.tracing);
+return data?copyResult(outPtr,outLen,data):0}catch{return-1}},wb_span_annotate(namePtr,nameLen,fieldsPtr,fieldsLen){try{
+let span=ctx?.tracing?.getActiveSpan();if(!span?.isTraced)return;if(nameLen)span.updateName?.(entry.text(namePtr,nameLen));
+spanFields(span,JSON.parse(entry.text(fieldsPtr,fieldsLen)))}catch{return}},wb_span_begin(ptr,len,outPtr,outLen){try{if(!ctx?.
+tracing)return 0;let record=JSON.parse(entry.text(ptr,len));return(entry.spans??=new TraceSpans(ctx.tracing)).begin(record,
+(bytes)=>copyResult(outPtr,outLen,bytes))}catch{return-1}},wb_span_end(ptr,len){try{entry.spans?.end(JSON.parse(entry.text(ptr,
+len)))}catch{return}},wb_console(ptr,len){let record=JSON.parse(entry.text(ptr,len));if(!isRecord(record)||typeof record.
+message!=="string")throw TypeError("Invalid log record");if(!entry.spans||typeof record.span_id!=="string")return writeConsole(record);
+return entry.spans.emit(record.trace_id,record.span_id,()=>writeConsole(record))},wb_write_response(ptr,len){onResponse(entry.
+bytes(ptr,len).slice())},wb_write_response_parts(ptr,len,bodyPtr,bodyLen){let head=entry.bytes(ptr,len),body=entry.bytes(bodyPtr,
+bodyLen),output=new Uint8Array(head.byteLength+body.byteLength);output.set(head),output.set(body,head.byteLength),onResponse(output)},
+wb_write_rpc_stream(id){onResponse({id:id>>>0})},wb_write_rpc_response(ptr,len,id){onResponse({id:id>>>0,head:entry.bytes(ptr,
+len).slice()})},wb_write_queue_result(ptr,len){onQueueResult(entry.bytes(ptr,len).slice())},wb_env_get(keyPtr,keyLen,outPtr,
+outLen){let key=entry.text(keyPtr,keyLen),val=env?lookupBinding(env,key):void 0;if(typeof val!=="string")return-1;if(val.
+length*3<=outLen>>>0)return pending=void 0,encoder.encodeInto(val,entry.bytes(outPtr,outLen)).written;return sendResult(outPtr,
+outLen,encoder.encode(val))},wb_ctx_wait_until_fetch(reqPtr,reqLen){let reqBytes=entry.bytes(reqPtr,reqLen);try{let req=decodeRequest(reqBytes);
+return defer(async()=>{await(await globalThis.fetch(req)).body?.cancel()})}catch{return-1}},wb_ctx_wait_until_kv_put:(...args)=>deferKvWrite(kvPut(...args)),
+wb_ctx_wait_until_kv_delete:(...args)=>deferKvWrite(kvDelete(...args))},{async wb_call(opPtr,opLen,argsPtr,argsLen,bodyPtr,
+bodyLen,outPtr,outLen){try{let op=entry.text(opPtr,opLen),args=JSON.parse(entry.text(argsPtr,argsLen));if(!isRecord(args))
+return-1;let result=await call(op,args,entry.bytes(bodyPtr,bodyLen),outLen>>>0);return sendResult(outPtr,outLen,result)}catch(error){
+if(error instanceof MissingBinding)return-2;if(error instanceof DOMException&&error.name==="TimeoutError")return-3;return-1}},
+wb_sleep_ms:(ms)=>new Promise((resolve)=>setTimeout(resolve,ms)),wb_kv_get:bindingImport(isKvNamespace,async(ns,key)=>{let value=await ns.
+get(decodeWireText(key),{type:"arrayBuffer"});if(value===null||value===void 0)return;return value instanceof Uint8Array?
+value:new Uint8Array(value)},copyResult),wb_kv_put:(...args)=>runKvWrite(kvPut(...args)),wb_kv_delete:(...args)=>runKvWrite(kvDelete(...args)),
+wb_kv_list:bindingImport(isKvNamespace,async(ns,bytes)=>{let prefix=decodeWireText(bytes),result=await ns.list(prefix?{prefix}:
+void 0);return encoder.encode((result?.keys??[]).map((key)=>key.name).join(`
 `))},copyResult),wb_d1_run:bindingImport(isD1Database,runD1,sendResult),async wb_d1_exec_script(nsPtr,nsLen,scriptPtr,scriptLen){
 let script=entry.text(scriptPtr,scriptLen),db=readBinding(nsPtr,nsLen,isD1Database);if(!db||typeof db.exec!=="function")
 return-2;try{return await db.exec(script),0}catch(err){return-10-classifyD1Error(err)}},wb_fetch:fetchImport(!1),wb_fetch_status:fetchImport(!0),
@@ -1428,60 +1433,53 @@ bytes)=>{let event=new Invocation(env);event.websocket=socket,await runWithBytes
 ocket",bytes)})}function createPagesFunction(wasmModule){let worker=createWorker(wasmModule);return(context)=>{let{env,request}=context;
 if(!isRecord(env))throw TypeError("Invalid Pages environment");return worker.fetch(request,env,context)}}function honoExecutionContext(context){
 try{return context.executionCtx}catch(error){if(error instanceof Error&&error.message==="This context has no ExecutionCo\
-ntext")return;throw error}}function createHonoMiddleware(wasmModule){if(!workerExports(wasmModule).has("wb_handle_hono"))
-throw Error("Missing wb_handle_hono export");return async(context,next)=>{let env=context.env??{};if(!isRecord(env))throw TypeError("\
-Invalid Hono environment");let invocation=new Invocation(env);invocation.hono={context,next,delegated:!1};let response=await dispatchFetch(wasmModule,
-context.req.raw,invocation,honoExecutionContext(context),"wb_handle_hono");return invocation.hono.delegated?void 0:response}}
-async function dispatchFetch(wasmModule,request,invocation,ctx,entry){let reqBytes;try{reqBytes=await encodeRequest(request,
-entry==="wb_handle_stream"||entry==="wb_handle_hono")}catch(err){let msg=err instanceof Error?err.message:String(err);return new Response(request.
-method==="HEAD"?null:`failed to encode request: ${msg}`,{status:400})}invocation.request=request;let result=Promise.withResolvers();
-invocation.publish=result.resolve;let run=runWithBytes(wasmModule,invocation,ctx,entry,reqBytes);async function finish(){
-try{let{capturedResponse}=await run;if(invocation.hono?.delegated){if(capturedResponse||invocation.upgrade||invocation.writer||
-invocation.responseBody)throw Error("Conflicting middleware response");result.resolve(invocation.hono.context.res)}else if(invocation.
-upgrade){if(capturedResponse)throw Error("Conflicting upgrade response");result.resolve(websocketResponse(wasmModule,invocation.
-env,invocation.upgrade))}else if(invocation.writer)await invocation.writer.close();else if(capturedResponse)result.resolve(decodeResponse(capturedResponse,
-invocation.responseBody,request.method==="HEAD"));else throw Error("worker returned no response")}catch(err){if(invocation.
-responseBody)invocation.responseBody.cancel(err).catch(()=>{return});if(invocation.writer)await invocation.writer.abort(err).
-catch(()=>{return});else if(invocation.passThrough||invocation.hono)result.reject(err);else console.error(err),result.resolve(new Response(request.
+ntext")return;throw error}}function createHonoMiddleware(wasmModule){return workerModule(wasmModule,"wb_handle_hono"),async(context,
+next)=>{let env=context.env??{};if(!isRecord(env))throw TypeError("Invalid Hono environment");let invocation=new Invocation(env);
+invocation.hono={context,next,delegated:!1};let response=await dispatchFetch(wasmModule,context.req.raw,invocation,honoExecutionContext(context),
+"wb_handle_hono");return invocation.hono.delegated?void 0:response}}async function dispatchFetch(wasmModule,request,invocation,
+ctx,entry){let reqBytes;try{reqBytes=await encodeRequest(request,entry==="wb_handle_stream"||entry==="wb_handle_hono")}catch(err){
+let msg=err instanceof Error?err.message:String(err);return new Response(request.method==="HEAD"?null:`failed to encode \
+request: ${msg}`,{status:400})}invocation.request=request;let result=Promise.withResolvers();invocation.publish=result.resolve;
+let run=runWithBytes(wasmModule,invocation,ctx,entry,reqBytes);async function finish(){try{let{capturedResponse}=await run;
+if(invocation.hono?.delegated){if(capturedResponse||invocation.upgrade||invocation.writer||invocation.responseBody)throw Error("\
+Conflicting middleware response");result.resolve(invocation.hono.context.res)}else if(invocation.upgrade){if(capturedResponse)
+throw Error("Conflicting upgrade response");result.resolve(websocketResponse(wasmModule,invocation.env,invocation.upgrade))}else if(invocation.
+writer)await invocation.writer.close();else if(capturedResponse)result.resolve(decodeResponse(capturedResponse,invocation.
+responseBody,request.method==="HEAD"));else throw Error("worker returned no response")}catch(err){if(invocation.responseBody)
+invocation.responseBody.cancel(err).catch(()=>{return});if(invocation.writer)await invocation.writer.abort(err).catch(()=>{
+return});else if(invocation.passThrough||invocation.hono)result.reject(err);else console.error(err),result.resolve(new Response(request.
 method==="HEAD"?null:err instanceof Error?err.message:String(err),{status:500}))}}return finish(),result.promise}async function runJsonEntry(wasmModule,
 invocation,ctx,name,input){let{capturedResponse}=await runWithBytes(wasmModule,invocation,ctx,name,encodeRpcJson(input));
 if(!capturedResponse)throw Error(`Missing ${name} result`);return decodeRpcJson(capturedResponse)}function workflowStepEntry(wasmModule,
 entry){return(input,context,env,ctx)=>{let{name,count}=context.step;return runJsonEntry(wasmModule,new Invocation(env),ctx,
-entry,{name,count,attempt:context.attempt,input})}}function createWorkflowStep(wasmModule){if(!workerExports(wasmModule).
-has("wb_handle_workflow_step"))throw Error("Missing wb_handle_workflow_step export");return workflowStepEntry(wasmModule,
-"wb_handle_workflow_step")}function createWorkflow(wasmModule){let names=workerExports(wasmModule);if(!names.has("wb_han\
-dle_workflow"))throw Error("Missing wb_handle_workflow export");let entry=(name)=>names.has(name)?workflowStepEntry(wasmModule,
-name):void 0,execute=entry("wb_handle_workflow_step"),rollback=entry("wb_handle_workflow_rollback");return async(event,step,
-env,ctx)=>{let invocation=new Invocation(env);return invocation.workflow={step,execute:execute&&((input,context)=>execute(input,
-context,env,ctx)),rollback:rollback&&((input,context)=>rollback(input,context,env,ctx))},runJsonEntry(wasmModule,invocation,
-ctx,"wb_handle_workflow",workflowEvent(event))}}function createRpcHandler(wasmModule){if(!workerExports(wasmModule).has("\
-wb_handle_rpc"))throw Error("Missing wb_handle_rpc export");return async(input,env,ctx,body)=>{let invocation=new Invocation(env);
+entry,{name,count,attempt:context.attempt,input})}}function createWorkflowStep(wasmModule){return workerModule(wasmModule,
+"wb_handle_workflow_step"),workflowStepEntry(wasmModule,"wb_handle_workflow_step")}function createWorkflow(wasmModule){let{names}=workerModule(wasmModule,
+"wb_handle_workflow"),entry=(name)=>names.has(name)?workflowStepEntry(wasmModule,name):void 0,execute=entry("wb_handle_w\
+orkflow_step"),rollback=entry("wb_handle_workflow_rollback");return async(event,step,env,ctx)=>{let invocation=new Invocation(env);
+return invocation.workflow={step,execute:execute&&((input,context)=>execute(input,context,env,ctx)),rollback:rollback&&((input,
+context)=>rollback(input,context,env,ctx))},runJsonEntry(wasmModule,invocation,ctx,"wb_handle_workflow",workflowEvent(event))}}
+function createRpcHandler(wasmModule){return workerModule(wasmModule,"wb_handle_rpc"),async(input,env,ctx,body)=>{let invocation=new Invocation(env);
 if("storage"in ctx&&"id"in ctx)invocation.durable=ctx;if(body!==void 0){if(!isBodyStream(body))throw TypeError("Invalid \
 RPC stream");invocation.rpcInput=invocation.streams.add(body)}let payload;try{payload=encodeRpcJson(input)}catch(error){
 throw invocation.streams.dispose(),error}let{capturedResponse,rpcResult}=await runWithBytes(wasmModule,invocation,ctx,"w\
 b_handle_rpc",payload);if(rpcResult)return rpcResult;if(!capturedResponse)throw Error("Missing wb_handle_rpc result");return decodeRpcJson(capturedResponse)}}
-function createDurableObjectWebSocket(wasmModule){if(!workerExports(wasmModule).has("wb_handle_websocket"))throw Error("\
-Missing wb_handle_websocket export");let dispatch=async(socket,bytes,env,state)=>{let invocation=new Invocation(env);invocation.
-durable=state,invocation.websocket=new WebSocketConnection(socket,state),await runWithBytes(wasmModule,invocation,state,
-"wb_handle_websocket",bytes)};return{message(socket,data,env,state){return dispatch(socket,webSocketMessageFrame(data),env,
-state)},close(socket,code,reason,wasClean,env,state){return dispatch(socket,webSocketCloseFrame(socket,code,reason,wasClean),
-env,state)},error(socket,env,state){return dispatch(socket,Uint8Array.of(3),env,state)}}}function createDurableObjectAlarm(wasmModule){
-if(!workerExports(wasmModule).has("wb_handle_alarm"))throw Error("Missing wb_handle_alarm export");return async(info,env,
-state)=>{let bytes=encodeDurableAlarm(info),invocation=new Invocation(env);invocation.durable=state,await runWithBytes(wasmModule,
-invocation,state,"wb_handle_alarm",bytes)}}function createDurableObjectFetch(wasmModule){if(!workerExports(wasmModule).has("\
-wb_handle_durable"))throw Error("Missing wb_handle_durable export");return(request,env,state)=>{let invocation=new Invocation(env);
-return invocation.durable=state,dispatchFetch(wasmModule,request,invocation,state,"wb_handle_durable")}}function workerExports(wasmModule){
-if(typeof WebAssembly.Suspending!=="function"||typeof WebAssembly.promising!=="function")throw Error("JSPI (WebAssembly.\
-Suspending / WebAssembly.promising) is required. Use Cloudflare Workers (workerd) or Node.js 24+.");return new Set(WebAssembly.
-Module.exports(wasmModule).filter((item)=>item.kind==="function").map(({name})=>name))}function createWorker(wasmModule){
-let names=workerExports(wasmModule),streaming=names.has("wb_handle_stream"),byReference=names.has("wb_handle_queue_v8");
-return{...names.has("wb_handle_connect")&&{async connect(socket,env,ctx){let invocation=new Invocation(env);invocation.sockets=
-new Sockets,await invocation.sockets.accept(socket,(bytes)=>runWithBytes(wasmModule,invocation,ctx,"wb_handle_connect",bytes))}},
-async email(message,env,ctx){let invocation=new Invocation(env),email=new EmailDelivery(message);invocation.email=email,
-await runWithBytes(wasmModule,invocation,ctx,"wb_handle_email",email.envelope),await email.finish()},async tail(events,env,
-ctx){for(let{eventTimestamp,cpuTime,wallTime}of events){if(eventTimestamp!==null&&!isUnsigned(eventTimestamp))throw TypeError("\
-Invalid tail event timestamp");for(let time of[cpuTime,wallTime])if(!optionalU32(time))throw TypeError("Invalid tail exe\
-cution time")}await runWithBytes(wasmModule,new Invocation(env),ctx,"wb_handle_tail",json(events))},async scheduled(event,
+function createDurableObjectWebSocket(wasmModule){workerModule(wasmModule,"wb_handle_websocket");let dispatch=async(socket,
+bytes,env,state)=>{let invocation=new Invocation(env);invocation.durable=state,invocation.websocket=new WebSocketConnection(socket,
+state),await runWithBytes(wasmModule,invocation,state,"wb_handle_websocket",bytes)};return{message(socket,data,env,state){
+return dispatch(socket,webSocketMessageFrame(data),env,state)},close(socket,code,reason,wasClean,env,state){return dispatch(socket,
+webSocketCloseFrame(socket,code,reason,wasClean),env,state)},error(socket,env,state){return dispatch(socket,Uint8Array.of(3),
+env,state)}}}function createDurableObjectAlarm(wasmModule){return workerModule(wasmModule,"wb_handle_alarm"),async(info,
+env,state)=>{let bytes=encodeDurableAlarm(info),invocation=new Invocation(env);invocation.durable=state,await runWithBytes(wasmModule,
+invocation,state,"wb_handle_alarm",bytes)}}function createDurableObjectFetch(wasmModule){return workerModule(wasmModule,
+"wb_handle_durable"),(request,env,state)=>{let invocation=new Invocation(env);return invocation.durable=state,dispatchFetch(wasmModule,
+request,invocation,state,"wb_handle_durable")}}function createWorker(wasmModule){let{names}=workerModule(wasmModule),streaming=names.
+has("wb_handle_stream"),byReference=names.has("wb_handle_queue_v8");return{...names.has("wb_handle_connect")&&{async connect(socket,
+env,ctx){let invocation=new Invocation(env);invocation.sockets=new Sockets,await invocation.sockets.accept(socket,(bytes)=>runWithBytes(wasmModule,
+invocation,ctx,"wb_handle_connect",bytes))}},async email(message,env,ctx){let invocation=new Invocation(env),email=new EmailDelivery(message);
+invocation.email=email,await runWithBytes(wasmModule,invocation,ctx,"wb_handle_email",email.envelope),await email.finish()},
+async tail(events,env,ctx){for(let{eventTimestamp,cpuTime,wallTime}of events){if(eventTimestamp!==null&&!isUnsigned(eventTimestamp))
+throw TypeError("Invalid tail event timestamp");for(let time of[cpuTime,wallTime])if(!optionalU32(time))throw TypeError("\
+Invalid tail execution time")}await runWithBytes(wasmModule,new Invocation(env),ctx,"wb_handle_tail",json(events))},async scheduled(event,
 env,ctx){if(!isUnsigned(event.scheduledTime)||typeof event.cron!=="string")throw TypeError("Invalid scheduled event");let invocation=new Invocation(env);
 invocation.noRetry=event.noRetry?.bind(event),await runWithBytes(wasmModule,invocation,ctx,"wb_handle_scheduled",json({cron:event.
 cron,scheduled_time_ms:event.scheduledTime}))},fetch(request,env,ctx){return dispatchFetch(wasmModule,request,new Invocation(env),

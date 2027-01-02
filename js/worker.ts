@@ -219,24 +219,44 @@ function isR2Bucket(value: unknown): value is R2BucketLike {
   return isRecord(value) && typeof value.get === 'function'
 }
 
-const asyncImports = new WeakMap<WebAssembly.Module, string[]>()
+const modules = new WeakMap<WebAssembly.Module, { names: Set<string>; imports?: string[] }>()
+
+function workerModule(wasmModule: WebAssembly.Module, required?: string) {
+  let info = modules.get(wasmModule)
+  if (!info) {
+    if (
+      typeof WebAssembly.Suspending !== 'function' ||
+      typeof WebAssembly.promising !== 'function'
+    ) {
+      throw new Error(
+        'JSPI (WebAssembly.Suspending / WebAssembly.promising) is required. Use Cloudflare Workers (workerd) or Node.js 24+.',
+      )
+    }
+
+    const names = new Set<string>()
+    for (const { kind, name } of WebAssembly.Module.exports(wasmModule)) {
+      if (kind === 'function') names.add(name)
+    }
+    info = { names }
+    modules.set(wasmModule, info)
+  }
+  if (required && !info.names.has(required)) throw new Error(`Missing ${required} export`)
+  return info
+}
 
 function linkImports(
-  module: WebAssembly.Module,
+  wasmModule: WebAssembly.Module,
   env: Record<string, WebAssembly.JspiImportValue>,
   handlers: Record<string, (...args: never[]) => Promise<unknown>>,
 ): WebAssembly.JspiImports {
-  let names = asyncImports.get(module)
-  if (!names) {
-    names = WebAssembly.Module.imports(module)
-      .filter(
-        (item) =>
-          item.module === 'env' && item.kind === 'function' && Object.hasOwn(handlers, item.name),
-      )
-      .map((item) => item.name)
-    asyncImports.set(module, names)
-  }
-  for (const name of names) env[name] = new WebAssembly.Suspending(handlers[name])
+  const info = workerModule(wasmModule)
+  info.imports ??= WebAssembly.Module.imports(wasmModule)
+    .filter(
+      ({ module, kind, name }) =>
+        module === 'env' && kind === 'function' && Object.hasOwn(handlers, name),
+    )
+    .map(({ name }) => name)
+  for (const name of info.imports) env[name] = new WebAssembly.Suspending(handlers[name])
   return { env }
 }
 
@@ -952,8 +972,7 @@ function honoExecutionContext(context: HonoContextLike) {
 }
 
 export function createHonoMiddleware(wasmModule: WebAssembly.Module) {
-  if (!workerExports(wasmModule).has('wb_handle_hono'))
-    throw new Error('Missing wb_handle_hono export')
+  workerModule(wasmModule, 'wb_handle_hono')
   return async (context: HonoContextLike, next: () => Promise<void>): Promise<Response | void> => {
     const env = context.env ?? {}
     if (!isRecord(env)) throw new TypeError('Invalid Hono environment')
@@ -1083,14 +1102,12 @@ function workflowStepEntry(wasmModule: WebAssembly.Module, entry: WorkflowStepEx
 }
 
 export function createWorkflowStep(wasmModule: WebAssembly.Module) {
-  if (!workerExports(wasmModule).has('wb_handle_workflow_step'))
-    throw new Error('Missing wb_handle_workflow_step export')
+  workerModule(wasmModule, 'wb_handle_workflow_step')
   return workflowStepEntry(wasmModule, 'wb_handle_workflow_step')
 }
 
 export function createWorkflow(wasmModule: WebAssembly.Module) {
-  const names = workerExports(wasmModule)
-  if (!names.has('wb_handle_workflow')) throw new Error('Missing wb_handle_workflow export')
+  const { names } = workerModule(wasmModule, 'wb_handle_workflow')
   const entry = (name: WorkflowStepExport) =>
     names.has(name) ? workflowStepEntry(wasmModule, name) : undefined
   const execute = entry('wb_handle_workflow_step')
@@ -1112,8 +1129,7 @@ export function createWorkflow(wasmModule: WebAssembly.Module) {
 }
 
 export function createRpcHandler(wasmModule: WebAssembly.Module) {
-  if (!workerExports(wasmModule).has('wb_handle_rpc'))
-    throw new Error('Missing wb_handle_rpc export')
+  workerModule(wasmModule, 'wb_handle_rpc')
   return async (
     input: unknown,
     env: WorkerEnv,
@@ -1147,8 +1163,7 @@ export function createRpcHandler(wasmModule: WebAssembly.Module) {
 }
 
 export function createDurableObjectWebSocket(wasmModule: WebAssembly.Module) {
-  if (!workerExports(wasmModule).has('wb_handle_websocket'))
-    throw new Error('Missing wb_handle_websocket export')
+  workerModule(wasmModule, 'wb_handle_websocket')
   const dispatch = async (
     socket: WebSocket,
     bytes: Uint8Array,
@@ -1186,8 +1201,7 @@ export function createDurableObjectWebSocket(wasmModule: WebAssembly.Module) {
 }
 
 export function createDurableObjectAlarm(wasmModule: WebAssembly.Module) {
-  if (!workerExports(wasmModule).has('wb_handle_alarm'))
-    throw new Error('Missing wb_handle_alarm export')
+  workerModule(wasmModule, 'wb_handle_alarm')
   return async (
     info: DurableAlarmInfoLike | undefined,
     env: WorkerEnv,
@@ -1201,8 +1215,7 @@ export function createDurableObjectAlarm(wasmModule: WebAssembly.Module) {
 }
 
 export function createDurableObjectFetch(wasmModule: WebAssembly.Module) {
-  if (!workerExports(wasmModule).has('wb_handle_durable'))
-    throw new Error('Missing wb_handle_durable export')
+  workerModule(wasmModule, 'wb_handle_durable')
   return (request: Request, env: WorkerEnv, state: DurableObjectStateLike): Promise<Response> => {
     const invocation = new Invocation(env)
     invocation.durable = state
@@ -1210,22 +1223,8 @@ export function createDurableObjectFetch(wasmModule: WebAssembly.Module) {
   }
 }
 
-function workerExports(wasmModule: WebAssembly.Module) {
-  if (typeof WebAssembly.Suspending !== 'function' || typeof WebAssembly.promising !== 'function') {
-    throw new Error(
-      'JSPI (WebAssembly.Suspending / WebAssembly.promising) is required. Use Cloudflare Workers (workerd) or Node.js 24+.',
-    )
-  }
-
-  return new Set(
-    WebAssembly.Module.exports(wasmModule)
-      .filter((item) => item.kind === 'function')
-      .map(({ name }) => name),
-  )
-}
-
 export function createWorker(wasmModule: WebAssembly.Module): EmailWorkerHandler {
-  const names = workerExports(wasmModule)
+  const { names } = workerModule(wasmModule)
   const streaming = names.has('wb_handle_stream')
   const byReference = names.has('wb_handle_queue_v8')
   return {
