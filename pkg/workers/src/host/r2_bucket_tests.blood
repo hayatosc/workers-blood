@@ -163,10 +163,41 @@ test "R2 listings allow compact objects and default to including both metadata s
     assert (try std.json.decode<R2ListOptions>(r#"{"include":"unknown"}"#)).is_err()
 }
 
+@derive(std.Json)
+struct R2DeleteArgs {
+    binding: str
+    keys: Vec<str>
+}
+
+@derive(std.Json)
+struct R2ReadArgs {
+    binding: str
+    key: str
+    options: Option<R2GetOptions>
+}
+
+test "R2 binding arguments keep escaped bucket names and keys across reads and batch deletes" (seed: u64) {
+    verify.property(seed: seed ^ 6234u64, trials: 128) { mut t =>
+        let bucket = R2Bucket { binding: t.utf8(96) }
+        let name = "x/${t.utf8(512)}"
+        let .Ok(key) = (try workers.R2Key.parse(name)) else { return false }
+        let options = R2GetOptions { range: .Some(R2Range.from_offset(t.uint_span(0, 10000))) }
+        let .Ok(plain) = (try std.json.decode<R2ReadArgs>(r2_key_args(bucket, key))) else { return false }
+        let .Ok(ranged) = (try r2_get_args(bucket, key, options)) else { return false }
+        let .Ok(read) = (try std.json.decode<R2ReadArgs>(ranged)) else { return false }
+        let keys: Vec<workers.R2Key> = [key.clone(), key.clone()]
+        let .Ok(batch) = (try r2_delete_args(bucket.binding, keys.view_of())) else { return false }
+        let .Ok(deleted) = (try std.json.decode<R2DeleteArgs>(batch)) else { return false }
+        plain.binding == bucket.binding && plain.key == name && plain.options.is_none()
+            && read.binding == bucket.binding && read.key == name && read.options == .Some(options)
+            && deleted.binding == bucket.binding && deleted.keys == [name.clone(), name.clone()]
+    }
+}
+
 test "R2Bucket.delete_many preserves validated keys and enforces the 1000-key boundary" {
     let keys: Vec<workers.R2Key> = []
     for i in 0..1000 { keys.push(workers.R2Key.parse("objects/$i")?) }
-    let args = r2_delete_args("BUCKET", keys.view_of())?
+    let args = std.json.decode<R2DeleteArgs>(r2_delete_args("BUCKET", keys.view_of())?)?
     assert args.keys.len() == 1000u64
     assert args.keys[0] == "objects/0" && args.keys[999] == "objects/999"
     keys.push(workers.R2Key.parse("objects/0")?)

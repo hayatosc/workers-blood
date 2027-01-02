@@ -143,6 +143,19 @@ fn host_json_size<T: std.Json>(input: T) -> u64 {
     size
 }
 
+fn binding_writer(binding: str, spare: u64) -> std.json.Writer {
+    let writer = std.json.Writer.with_capacity(16u64 + std.json.str_encoded_len(binding) + spare)
+    writer.begin_object()
+    writer.field_str("binding", binding)
+    writer
+}
+
+fn binding_key_writer(binding: str, key: str, spare: u64 = 0u64) -> std.json.Writer {
+    let writer = binding_writer(binding, 8u64 + std.json.str_encoded_len(key) + spare)
+    writer.field_str("key", key)
+    writer
+}
+
 fn encode_host_json<T: std.Json>(value: T) -> Vec<u8> {
     std.bytes.Bytes.into_vec(std.text.into_bytes(std.json.encode(value)))
 }

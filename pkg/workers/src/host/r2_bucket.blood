@@ -174,20 +174,17 @@ pub struct R2Bucket {
     priv binding: str
 }
 
-@derive(std.Json)
-struct R2KeyArgs {
-    binding: str
-    key: str
-}
-
 pub fn R2Bucket.open(binding: str) -> R2Bucket needs { Host } fails { CallError } {
     let bucket = R2Bucket { binding: binding.clone() }
     call_ack("r2.open", std.json.encode(bucket))?
     bucket
 }
 
+@budget(max_heap_allocs: 1)
 fn r2_key_args(bucket: R2Bucket, key: workers.R2Key) -> str {
-    std.json.encode(R2KeyArgs { binding: bucket.binding.clone(), key: key.as_str() })
+    let writer = binding_key_writer(bucket.binding, key.raw)
+    writer.end_object()
+    writer.finish()
 }
 
 pub fn R2Bucket.head(bucket: R2Bucket, key: workers.R2Key) -> Option<R2Metadata> needs { Host } fails { CallError } {
@@ -240,13 +237,9 @@ fn write_r2_metadata(mut writer: std.json.Writer, http: R2HttpMetadata, custom: 
 }
 
 fn r2_write_args(bucket: R2Bucket, key: workers.R2Key, options_size: u64, only_if: Option<R2Conditional>, stream: Option<u32>, emit: |mut std.json.Writer| -> () from { emit }) -> str {
-    let name = key.as_str()
-    let size = 72u64 + std.json.str_encoded_len(bucket.binding) + std.json.str_encoded_len(name) + options_size
+    let size = 48u64 + options_size
     if only_if is .Some(condition) { size += host_json_size(condition) }
-    let writer = std.json.Writer.with_capacity(size)
-    writer.begin_object()
-    writer.field("binding", bucket.binding)
-    writer.field("key", name)
+    let writer = binding_key_writer(bucket.binding, key.raw, size)
     writer.field_object("options") { mut fields => emit(mut fields) }
     writer.field_opt("only_if", only_if)
     writer.field_opt("stream", stream)
@@ -254,7 +247,7 @@ fn r2_write_args(bucket: R2Bucket, key: workers.R2Key, options_size: u64, only_i
     writer.finish()
 }
 
-@budget(max_heap_allocs: 2)
+@budget(max_heap_allocs: 1)
 fn R2Bucket.put_args(bucket: R2Bucket, key: workers.R2Key, options: R2BucketPutOptions, only_if: Option<R2Conditional> = .None, stream: Option<u32> = .None) -> str fails { CallError } {
     if !options.valid_checksum() { fail .Failed }
     if options.http_metadata.cache_expiry_ms is .Some(ms) && !valid_r2_date(ms) { fail .Failed }
@@ -275,7 +268,7 @@ fn R2Bucket.put_args(bucket: R2Bucket, key: workers.R2Key, options: R2BucketPutO
     }
 }
 
-@budget(max_heap_allocs: 2)
+@budget(max_heap_allocs: 1)
 fn R2Bucket.multipart_args(bucket: R2Bucket, key: workers.R2Key, options: R2MultipartOptions) -> str fails { CallError } {
     if options.http_metadata.cache_expiry_ms is .Some(ms) && !valid_r2_date(ms) { fail .Failed }
     let size = r2_metadata_size(options.http_metadata, options.custom_metadata, options.storage_class)
@@ -362,32 +355,30 @@ pub struct R2TooManyKeys {
     pub count: u64
 }
 
-@derive(std.Json)
-struct R2DeleteArgs {
-    binding: str
-    keys: Vec<str>
-}
-
-fn r2_delete_args(binding: str, keys: [workers.R2Key]) -> R2DeleteArgs fails { R2TooManyKeys } {
+@budget(max_heap_allocs: 1)
+fn r2_delete_args(binding: str, keys: [workers.R2Key]) -> str fails { R2TooManyKeys } {
     if keys.len() > R2_DELETE_MAX_KEYS { fail R2TooManyKeys { count: keys.len() } }
-    let names: Vec<str> = []
-    for key in keys { names.push(key.as_str()) }
-    R2DeleteArgs { binding: binding.clone(), keys: names }
+    let size = 10u64
+    for key in keys { size += 1u64 + std.json.str_encoded_len(key.raw) }
+    let writer = binding_writer(binding, size)
+    writer.field_array("keys") { mut names =>
+        for key in keys { names.str(key.raw) }
+    }
+    writer.end_object()
+    writer.finish()
 }
 
 pub fn R2Bucket.delete_many(bucket: R2Bucket, keys: [workers.R2Key]) needs { Host } fails { CallError, R2TooManyKeys } {
     if keys.len() == 0u64 { return }
     let args = r2_delete_args(bucket.binding, keys)?
-    call_ack("r2.deleteMany", std.json.encode(args))?
+    call_ack("r2.deleteMany", args)?
 }
 
 @budget(max_heap_allocs: 1)
 fn r2_list_args(binding: str, options: R2ListOptions) -> str fails { CallError } {
     if options.start_after is .Some(key) && (key.is_empty() || key.len() > workers.R2_KEY_MAX_BYTES) { fail .Failed }
     if options.limit is .Some(n) && R2ListLimit.check(n).is_none() { fail .Failed }
-    let writer = std.json.Writer.with_capacity(64u64 + std.json.str_encoded_len(binding) + host_json_size(options))
-    writer.begin_object()
-    writer.field("binding", binding)
+    let writer = binding_writer(binding, 48u64 + host_json_size(options))
     writer.field_object("options") { mut fields =>
         r2_string_field(mut fields, "prefix", options.prefix)
         r2_string_field(mut fields, "delimiter", options.delimiter)
@@ -572,11 +563,13 @@ pub enum R2GetResult {
 @derive(Copy)
 pub struct R2InvalidRange {}
 
-@derive(std.Json)
-struct R2GetArgs {
-    binding: str
-    key: str
-    options: R2GetOptions
+@budget(max_heap_allocs: 1)
+fn r2_get_args(bucket: R2Bucket, key: workers.R2Key, options: R2GetOptions) -> str fails { CallError } {
+    if options.only_if is .Some(condition) && !condition.valid() { fail .Failed }
+    let writer = binding_key_writer(bucket.binding, key.raw, 12u64 + host_json_size(options))
+    writer.field("options", options)
+    writer.end_object()
+    writer.finish()
 }
 
 @derive(std.Json)
@@ -605,9 +598,8 @@ fn decode_r2_get(bytes: Vec<u8>) -> R2GetResult fails { CallError, R2InvalidRang
 }
 
 pub fn R2Bucket.get_with_options(bucket: R2Bucket, key: workers.R2Key, options: R2GetOptions) -> R2GetResult needs { Host } fails { CallError, R2InvalidRange } {
-    if options.only_if is .Some(condition) && !condition.valid() { fail .Failed }
-    let args = R2GetArgs { binding: bucket.binding.clone(), key: key.as_str(), options: options.clone() }
-    decode_r2_get(call("r2.get", std.json.encode(args), [])?)?
+    let args = r2_get_args(bucket, key, options)?
+    decode_r2_get(call("r2.get", args, [])?)?
 }
 
 struct R2ReadConditions {

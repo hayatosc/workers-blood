@@ -8,19 +8,6 @@ pub struct KvTooManyKeys {
     pub count: u64
 }
 
-fn kv_writer(binding: str, spare: u64) -> std.json.Writer {
-    let writer = std.json.Writer.with_capacity(16u64 + std.json.str_encoded_len(binding) + spare)
-    writer.begin_object()
-    writer.field_str("binding", binding)
-    writer
-}
-
-fn kv_key_writer(binding: str, key: workers.KvKey, spare: u64) -> std.json.Writer {
-    let writer = kv_writer(binding, 8u64 + std.json.str_encoded_len(key.raw) + spare)
-    writer.field_str("key", key.raw)
-    writer
-}
-
 fn kv_host_error(binding: str, error: CallError) -> workers.KvError {
     match error {
         .MissingBinding => .BindingNotFound { binding: binding.clone() },
@@ -76,7 +63,7 @@ fn kv_read_args(mut writer: std.json.Writer, ttl: workers.KvCacheTtl) {
 @budget(max_heap_allocs: 1)
 fn kv_get_args(binding: str, key: workers.KvKey, opts: workers.KvGetOptions) -> str fails { workers.KvError } {
     let ttl = opts.checked_cache_ttl()?
-    let writer = kv_key_writer(binding, key, if ttl == 0u64 { 0u64 } else { 30u64 })
+    let writer = binding_key_writer(binding, key.raw, if ttl == 0u64 { 0u64 } else { 30u64 })
     kv_read_args(mut writer, ttl)
     writer.finish()
 }
@@ -140,7 +127,7 @@ fn kv_get_bytes(binding: str, key: workers.KvKey, opts: workers.KvGetOptions) ->
 fn kv_put_args(binding: str, key: workers.KvKey, opts: workers.KvPutOptions, stream: Option<BodyStream>, extra: u64, metadata: |mut std.json.Writer| -> () from { metadata }) -> KvWrite fails { workers.KvError } {
     let expiration = opts.checked_expiration()?
     let size = if stream.is_some() { 74u64 } else { 52u64 }
-    let writer = kv_key_writer(binding, key, size + extra)
+    let writer = binding_key_writer(binding, key.raw, size + extra)
     if stream is .Some(reader) { writer.field_u64("stream", reader.id.to_u64()) }
     writer.field_object("options") { mut fields =>
         if expiration != 0u64 { fields.field_u64("expiration", expiration) }
@@ -172,7 +159,7 @@ pub fn kv_put_reader(binding: str, key: workers.KvKey, stream: BodyStream, opts:
 @budget(max_heap_allocs: 1)
 fn kv_list_args(binding: str, opts: workers.KvListOptions) -> str {
     let size = 54u64 + std.json.str_encoded_len(opts.prefix) + std.json.str_encoded_len(opts.cursor)
-    let writer = kv_writer(binding, size)
+    let writer = binding_writer(binding, size)
     writer.field_object("options") { mut fields =>
         if !opts.prefix.is_empty() { fields.field_str("prefix", opts.prefix) }
         if !opts.cursor.is_empty() { fields.field_str("cursor", opts.cursor) }
@@ -227,7 +214,7 @@ fn kv_bulk_args(binding: str, keys: Vec<workers.KvKey>, opts: workers.KvGetOptio
     let ttl = opts.checked_bulk_cache_ttl(keys.len())?
     let size = 42u64
     for key in keys { size += 1u64 + std.json.str_encoded_len(key.raw) }
-    let writer = kv_writer(binding, size)
+    let writer = binding_writer(binding, size)
     writer.field_array("keys") { mut array =>
         for key in keys { array.str(key.raw) }
     }
@@ -279,7 +266,7 @@ pub layer KvHost: workers.Kv, workers.KvNamespace, workers.KvBulk needs { Host }
     }
 
     fn check_binding(binding: str) fails { workers.KvError } {
-        let writer = kv_writer(binding, 0u64)
+        let writer = binding_writer(binding, 0u64)
         writer.end_object()
         kv_ack(binding, "kv.check", writer.finish())?
     }
