@@ -417,19 +417,18 @@ function createImports(
         return (invocation.sockets ??= new Sockets()).run(op, args, wasmBody.slice())
       case 'hyperdrive':
         return (invocation.sockets ??= new Sockets()).hyperdrive(op, args, env)
-      case 'websocket': {
-        const body = wasmBody.slice()
+      case 'websocket':
         if (op.startsWith('websocket.client.'))
-          return (clients.websockets ??= new WebSocketClients()).run(op, args, body, invocation)
+          return (clients.websockets ??= new WebSocketClients()).run(op, args, wasmBody, invocation)
         if (op === 'websocket.countOpen') {
-          if (body.length) throw new TypeError('Unexpected WebSocket count payload')
+          if (wasmBody.length) throw new TypeError('Unexpected WebSocket count payload')
           return json(countOpenWebSockets(invocation.durable, args.tag))
         }
         if (op === 'websocket.broadcastText' || op === 'websocket.broadcastBinary')
           return broadcastWebSockets(
             invocation.durable,
             args.tag,
-            op === 'websocket.broadcastText' ? decodeWireText(body) : body,
+            op === 'websocket.broadcastText' ? decodeWireText(wasmBody) : wasmBody.slice(),
           )
         if (
           op === 'websocket.upgrade' ||
@@ -453,6 +452,7 @@ function createImports(
           if (!isEntryFn(requireExports(getExports).rawExports.wb_handle_websocket))
             throw new Error('Missing WebSocket handler')
           const headers = websocketHeaders(invocation.request, args.protocol)
+          const body = wasmBody.slice()
           invocation.upgrade =
             op === 'websocket.hibernate'
               ? { response: hibernatingWebSocket(invocation.durable, headers, body, args.tags) }
@@ -460,8 +460,7 @@ function createImports(
           return new Uint8Array()
         }
         if (!invocation.websocket || background) throw new Error('Missing WebSocket connection')
-        return invocation.websocket.run(op, args, body)
-      }
+        return invocation.websocket.run(op, args, wasmBody)
       case 'stream': {
         let option = args.format
         if (op === 'stream.readInto') option = capacity

@@ -17,6 +17,7 @@ import {
   generatedBodyStream,
   startResponse,
   streamWriter,
+  utf8ByteLength,
 } from './abi.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -79,6 +80,17 @@ describe('shared binary fields', () => {
   const unsigned = [0x7f, 0x34, 0x12, 4, 3, 2, 1, 8, 7, 6, 5, 4, 3, 2, 0xf1]
   const snow = Uint8Array.of(3, 0, 0, 0, 0xe9, 0x9b, 0xaa)
   const fields = Uint8Array.of(...unsigned, ...snow, 2, 0, 0, 0, 0, 255)
+
+  it('counts UTF-8 bytes across buffer boundaries just like TextEncoder', () => {
+    const text = '\uFEFF\uD800🍵\uDC00\0漢éa'.repeat(4097)
+    const expected = new TextEncoder().encode(text).length
+    for (const size of [4, 5, 15, 128, 16384]) {
+      expect(utf8ByteLength(text, new Uint8Array(size))).toBe(expected)
+    }
+    expect(utf8ByteLength(text)).toBe(expected)
+    expect(utf8ByteLength('')).toBe(0)
+    expect(() => utf8ByteLength('🍵', new Uint8Array(3))).toThrow(RangeError)
+  })
 
   it.each([
     ['writeU8', 255],

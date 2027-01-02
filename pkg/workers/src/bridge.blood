@@ -13,6 +13,18 @@ var ABI_KIND_RESPONSE_TEXT = 3;
 var ABI_KIND_RESPONSE_MANUAL = 4;
 var encoder = new TextEncoder;
 var decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+function utf8ByteLength(value, scratch = new Uint8Array(Math.min(16 * 1024, value.length * 3))) {
+  let size = 0;
+  let offset = 0;
+  while (offset < value.length) {
+    const { read, written } = encoder.encodeInto(value.slice(offset), scratch);
+    if (!read)
+      throw new RangeError("UTF-8 scratch buffer too small");
+    size += written;
+    offset += read;
+  }
+  return size;
+}
 function decodeWireText(bytes) {
   return decoder.decode(bytes);
 }
@@ -3349,20 +3361,10 @@ function metadataResult(entry) {
 function bulkMetadataResult(entry) {
   return entry === null ? { value: null, tag: { metadata: null, missing: true } } : metadataResult(entry);
 }
-function textSize(value, scratch = new Uint8Array(Math.min(16 * 1024, value.length * 3))) {
-  let size = 0;
-  let offset = 0;
-  while (offset < value.length) {
-    const { read, written } = encoder4.encodeInto(value.slice(offset), scratch);
-    size += written;
-    offset += read;
-  }
-  return size;
-}
 function singleResult(value, metadata) {
   if (value === null)
     return new Uint8Array;
-  const size = textSize(value);
+  const size = utf8ByteLength(value);
   const tag = metadata === undefined ? undefined : json(metadata);
   const bytes = new Uint8Array(size + (tag?.length ?? 0) + 4);
   encoder4.encodeInto(value, bytes);
@@ -3382,7 +3384,7 @@ function bulkResult(keys, entries, includeMetadata) {
     const row = includeMetadata ? bulkMetadataResult(entry) : undefined;
     const value = row ? row.value : textResult(entry);
     if (value !== null) {
-      size += textSize(value, scratch);
+      size += utf8ByteLength(value, scratch);
       if (size > KV_BULK_MAX_BYTES) {
         const error = new WireWriter(4);
         error.writeU32(size);
@@ -6168,12 +6170,35 @@ function frame(tag, body) {
 function validCloseCode(code) {
   return typeof code === "number" && Number.isInteger(code) && code >= 1000 && code < 5000 && ![1004, 1005, 1006, 1015].includes(code);
 }
-function webSocketMessageFrame(data) {
-  if (typeof data === "string")
-    return frame(0, encoder9.encode(data));
-  if (data instanceof ArrayBuffer)
+function messageFrame(data, remaining) {
+  if (typeof data === "string") {
+    if (data.length > remaining)
+      return;
+    if (data.length <= 4096) {
+      const bytes = encoder9.encode("\x00" + data);
+      return bytes.length - 1 <= remaining ? bytes : undefined;
+    }
+    const size = utf8ByteLength(data);
+    if (size > remaining)
+      return;
+    const bytes = new Uint8Array(size + 1);
+    encoder9.encodeInto(data, bytes.subarray(1));
+    return bytes;
+  }
+  if (data instanceof ArrayBuffer && data.byteLength <= remaining)
     return frame(1, new Uint8Array(data));
-  throw new TypeError("Invalid WebSocket message");
+  return;
+}
+function webSocketMessageFrame(data) {
+  const bytes = messageFrame(data, Number.POSITIVE_INFINITY);
+  if (!bytes)
+    throw new TypeError("Invalid WebSocket message");
+  return bytes;
+}
+function pendingMessage(data, count, used) {
+  if (count >= WEBSOCKET_MAX_PENDING_MESSAGES)
+    return;
+  return messageFrame(data, WEBSOCKET_MAX_PENDING_BYTES - used);
 }
 function webSocketCloseFrame(socket, code, reason, wasClean) {
   if (socket.readyState === WebSocket.CLOSING && code !== 1006) {
@@ -6254,12 +6279,12 @@ class ClientConnection {
         this.fail(1003);
         return;
       }
-      const bytes = typeof data === "string" ? encoder9.encode(data) : new Uint8Array(data);
-      if (this.events.length >= WEBSOCKET_MAX_PENDING_MESSAGES || this.pendingBytes + bytes.length > WEBSOCKET_MAX_PENDING_BYTES) {
+      const bytes = pendingMessage(data, this.events.length, this.pendingBytes);
+      if (!bytes) {
         this.fail(1013);
         return;
       }
-      this.push(frame(typeof data === "string" ? 0 : 1, bytes));
+      this.push(bytes);
     }, options);
     socket.addEventListener("close", ({ code, reason, wasClean }) => {
       this.finish(webSocketCloseFrame(socket, code, reason, wasClean));
@@ -6384,7 +6409,7 @@ class WebSocketClients {
         connection.send(decodeWireText(body));
         break;
       case "websocket.client.binary":
-        connection.send(body);
+        connection.send(new Uint8Array(body));
         break;
       case "websocket.client.close":
         if (!validCloseCode(args.code) || body.length > 123)
@@ -6433,14 +6458,14 @@ class WebSocketConnection {
         this.stop(1003, "Unsupported message");
         return;
       }
-      const bytes = typeof data === "string" ? encoder9.encode(data) : new Uint8Array(data);
-      if (this.pendingCount >= WEBSOCKET_MAX_PENDING_MESSAGES || this.pendingBytes + bytes.length > WEBSOCKET_MAX_PENDING_BYTES) {
+      const bytes = pendingMessage(data, this.pendingCount, this.pendingBytes);
+      if (!bytes) {
         this.stop(1013, "Message backlog exceeded");
         return;
       }
       this.pendingCount++;
-      this.pendingBytes += bytes.length;
-      this.enqueue(dispatch, frame(typeof data === "string" ? 0 : 1, bytes));
+      this.pendingBytes += bytes.length - 1;
+      this.enqueue(dispatch, bytes);
     });
     socket.addEventListener("close", ({ code, reason, wasClean }) => {
       this.enqueue(dispatch, webSocketCloseFrame(socket, code, reason, wasClean));
@@ -6497,10 +6522,11 @@ class WebSocketConnection {
       return json(ms);
     }
     if (op === "websocket.setState") {
+      const state = new Uint8Array(body);
       if (this.state instanceof Uint8Array)
-        this.state = body;
+        this.state = state;
       else
-        this.socket.serializeAttachment(body);
+        this.socket.serializeAttachment(state);
       return new Uint8Array;
     }
     if (this.stopped || this.socket.readyState !== WebSocket.OPEN)
@@ -6510,7 +6536,7 @@ class WebSocketConnection {
         this.socket.send(decodeWireText(body));
         break;
       case "websocket.binary":
-        this.socket.send(body);
+        this.socket.send(new Uint8Array(body));
         break;
       case "websocket.close": {
         const { code } = args;
@@ -6723,17 +6749,16 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
         return (invocation.sockets ??= new Sockets).run(op, args, wasmBody.slice());
       case "hyperdrive":
         return (invocation.sockets ??= new Sockets).hyperdrive(op, args, env);
-      case "websocket": {
-        const body = wasmBody.slice();
+      case "websocket":
         if (op.startsWith("websocket.client."))
-          return (clients.websockets ??= new WebSocketClients).run(op, args, body, invocation);
+          return (clients.websockets ??= new WebSocketClients).run(op, args, wasmBody, invocation);
         if (op === "websocket.countOpen") {
-          if (body.length)
+          if (wasmBody.length)
             throw new TypeError("Unexpected WebSocket count payload");
           return json(countOpenWebSockets(invocation.durable, args.tag));
         }
         if (op === "websocket.broadcastText" || op === "websocket.broadcastBinary")
-          return broadcastWebSockets(invocation.durable, args.tag, op === "websocket.broadcastText" ? decodeWireText(body) : body);
+          return broadcastWebSockets(invocation.durable, args.tag, op === "websocket.broadcastText" ? decodeWireText(wasmBody) : wasmBody.slice());
         if (op === "websocket.upgrade" || op === "websocket.hibernate" || op === "websocket.forward") {
           if (background || !invocation.request || invocation.writer || invocation.responseBody || invocation.upgrade)
             throw new Error("Invalid WebSocket upgrade");
@@ -6746,13 +6771,13 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
           if (!isEntryFn(requireExports(getExports).rawExports.wb_handle_websocket))
             throw new Error("Missing WebSocket handler");
           const headers = websocketHeaders(invocation.request, args.protocol);
+          const body = wasmBody.slice();
           invocation.upgrade = op === "websocket.hibernate" ? { response: hibernatingWebSocket(invocation.durable, headers, body, args.tags) } : { headers, initial: body };
           return new Uint8Array;
         }
         if (!invocation.websocket || background)
           throw new Error("Missing WebSocket connection");
-        return invocation.websocket.run(op, args, body);
-      }
+        return invocation.websocket.run(op, args, wasmBody);
       case "stream": {
         let option = args.format;
         if (op === "stream.readInto")

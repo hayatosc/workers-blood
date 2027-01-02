@@ -1,4 +1,4 @@
-import { decodeRequest, decodeWireText } from './abi.ts'
+import { decodeRequest, decodeWireText, utf8ByteLength } from './abi.ts'
 import { fetchCancellation, fetchRequestInit, fetchTarget, withFetchSignal } from './fetch.ts'
 import { cancelUnused, json, MissingBinding, type Invocation } from './invocation.ts'
 import { RpcStub } from './rpc.ts'
@@ -35,10 +35,33 @@ function validCloseCode(code: unknown): code is number {
   )
 }
 
+function messageFrame(data: string | ArrayBuffer, remaining: number) {
+  if (typeof data === 'string') {
+    if (data.length > remaining) return undefined
+    if (data.length <= 4096) {
+      const bytes = encoder.encode('\0' + data)
+      return bytes.length - 1 <= remaining ? bytes : undefined
+    }
+    const size = utf8ByteLength(data)
+    if (size > remaining) return undefined
+    const bytes = new Uint8Array(size + 1)
+    encoder.encodeInto(data, bytes.subarray(1))
+    return bytes
+  }
+  if (data instanceof ArrayBuffer && data.byteLength <= remaining)
+    return frame(1, new Uint8Array(data))
+  return undefined
+}
+
 export function webSocketMessageFrame(data: string | ArrayBuffer): Uint8Array {
-  if (typeof data === 'string') return frame(0, encoder.encode(data))
-  if (data instanceof ArrayBuffer) return frame(1, new Uint8Array(data))
-  throw new TypeError('Invalid WebSocket message')
+  const bytes = messageFrame(data, Number.POSITIVE_INFINITY)
+  if (!bytes) throw new TypeError('Invalid WebSocket message')
+  return bytes
+}
+
+function pendingMessage(data: string | ArrayBuffer, count: number, used: number) {
+  if (count >= WEBSOCKET_MAX_PENDING_MESSAGES) return undefined
+  return messageFrame(data, WEBSOCKET_MAX_PENDING_BYTES - used)
 }
 
 export function webSocketCloseFrame(
@@ -135,15 +158,12 @@ class ClientConnection {
           this.fail(1003)
           return
         }
-        const bytes = typeof data === 'string' ? encoder.encode(data) : new Uint8Array(data)
-        if (
-          this.events.length >= WEBSOCKET_MAX_PENDING_MESSAGES ||
-          this.pendingBytes + bytes.length > WEBSOCKET_MAX_PENDING_BYTES
-        ) {
+        const bytes = pendingMessage(data, this.events.length, this.pendingBytes)
+        if (!bytes) {
           this.fail(1013)
           return
         }
-        this.push(frame(typeof data === 'string' ? 0 : 1, bytes))
+        this.push(bytes)
       },
       options,
     )
@@ -265,7 +285,7 @@ export class WebSocketClients {
   async run(
     op: string,
     args: Record<string, unknown>,
-    body: Uint8Array<ArrayBuffer>,
+    body: Uint8Array,
     ctx: Invocation,
   ): Promise<Uint8Array> {
     if (op === 'websocket.client.open') return this.open(args, body, ctx)
@@ -280,7 +300,7 @@ export class WebSocketClients {
         connection.send(decodeWireText(body))
         break
       case 'websocket.client.binary':
-        connection.send(body)
+        connection.send(new Uint8Array(body))
         break
       case 'websocket.client.close':
         if (!validCloseCode(args.code) || body.length > 123)
@@ -330,17 +350,14 @@ export class WebSocketConnection {
         this.stop(1003, 'Unsupported message')
         return
       }
-      const bytes = typeof data === 'string' ? encoder.encode(data) : new Uint8Array(data)
-      if (
-        this.pendingCount >= WEBSOCKET_MAX_PENDING_MESSAGES ||
-        this.pendingBytes + bytes.length > WEBSOCKET_MAX_PENDING_BYTES
-      ) {
+      const bytes = pendingMessage(data, this.pendingCount, this.pendingBytes)
+      if (!bytes) {
         this.stop(1013, 'Message backlog exceeded')
         return
       }
       this.pendingCount++
-      this.pendingBytes += bytes.length
-      this.enqueue(dispatch, frame(typeof data === 'string' ? 0 : 1, bytes))
+      this.pendingBytes += bytes.length - 1
+      this.enqueue(dispatch, bytes)
     })
     socket.addEventListener('close', ({ code, reason, wasClean }) => {
       this.enqueue(dispatch, webSocketCloseFrame(socket, code, reason, wasClean))
@@ -373,7 +390,7 @@ export class WebSocketConnection {
     }
   }
 
-  run(op: string, args: Record<string, unknown>, body: Uint8Array<ArrayBuffer>): Uint8Array {
+  run(op: string, args: Record<string, unknown>, body: Uint8Array): Uint8Array {
     if (op === 'websocket.state') {
       if (this.state instanceof Uint8Array) return this.state
       const data: unknown = this.socket.deserializeAttachment()
@@ -396,8 +413,9 @@ export class WebSocketConnection {
       return json(ms)
     }
     if (op === 'websocket.setState') {
-      if (this.state instanceof Uint8Array) this.state = body
-      else this.socket.serializeAttachment(body)
+      const state = new Uint8Array(body)
+      if (this.state instanceof Uint8Array) this.state = state
+      else this.socket.serializeAttachment(state)
       return new Uint8Array()
     }
     if (this.stopped || this.socket.readyState !== WebSocket.OPEN)
@@ -407,7 +425,7 @@ export class WebSocketConnection {
         this.socket.send(decodeWireText(body))
         break
       case 'websocket.binary':
-        this.socket.send(body)
+        this.socket.send(new Uint8Array(body))
         break
       case 'websocket.close': {
         const { code } = args

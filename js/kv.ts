@@ -1,4 +1,4 @@
-import { WireWriter } from './abi.ts'
+import { utf8ByteLength, WireWriter } from './abi.ts'
 import { binding, cancelUnused, isRecord, json, plainJson, type Invocation } from './invocation.ts'
 
 const KV_BULK_MAX_KEYS = 100
@@ -125,20 +125,9 @@ function bulkMetadataResult(entry: unknown) {
     : metadataResult(entry)
 }
 
-function textSize(value: string, scratch = new Uint8Array(Math.min(16 * 1024, value.length * 3))) {
-  let size = 0
-  let offset = 0
-  while (offset < value.length) {
-    const { read, written } = encoder.encodeInto(value.slice(offset), scratch)
-    size += written
-    offset += read
-  }
-  return size
-}
-
 function singleResult(value: string | null, metadata?: unknown) {
   if (value === null) return new Uint8Array()
-  const size = textSize(value)
+  const size = utf8ByteLength(value)
   const tag = metadata === undefined ? undefined : json(metadata)
   const bytes = new Uint8Array(size + (tag?.length ?? 0) + 4)
   encoder.encodeInto(value, bytes)
@@ -158,7 +147,7 @@ function bulkResult(keys: string[], entries: Map<unknown, unknown>, includeMetad
     const row = includeMetadata ? bulkMetadataResult(entry) : undefined
     const value = row ? row.value : textResult(entry)
     if (value !== null) {
-      size += textSize(value, scratch)
+      size += utf8ByteLength(value, scratch)
       if (size > KV_BULK_MAX_BYTES) {
         const error = new WireWriter(4)
         error.writeU32(size)

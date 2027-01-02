@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { decodeRequest, decodeResponse, encodeRequest, encodeResponse } from './abi.ts'
 import { runFetchCall } from './fetch.ts'
 import { binding, Invocation, json, MissingBinding, Streams } from './invocation.ts'
-import { WebSocketClients } from './websocket.ts'
+import { WebSocketClients, webSocketMessageFrame } from './websocket.ts'
 
 const empty = new Uint8Array()
 
@@ -768,7 +768,9 @@ describe('outbound WebSocket clients', () => {
     const bytes = Uint8Array.of(255, 0, 1)
     const text = new TextEncoder().encode('雪\0')
     await run('text', { id: 1 }, text)
-    await run('binary', { id: 1 }, bytes)
+    const view = Uint8Array.of(1, ...bytes, 2).subarray(1, -1)
+    await run('binary', { id: 1 }, view)
+    view.fill(0)
     expect(peer.send.mock.calls).toEqual([['雪\0'], [bytes]])
     const waiting = receive()
     peer.message('雪\0')
@@ -786,6 +788,25 @@ describe('outbound WebSocket clients', () => {
     await run('close', { id: 1, code: 1000 })
     expect(peer.close).not.toHaveBeenCalled()
     await expect(receive()).rejects.toThrow('Unknown WebSocket')
+  })
+
+  it('frames short and long WebSocket text identically for clients and hibernating objects', async () => {
+    const { clients, open, receive, peer } = websocketClient()
+    const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+    await open()
+    const messages = [4096, 4097, 16384, 65536].map(
+      (length) => '\uFEFF' + '\0'.repeat(length - 4) + '茶🍵',
+    )
+    for (const text of messages) {
+      peer.message(text)
+      const current = webSocketMessageFrame(text)
+      expect(current[0]).toBe(0)
+      expect(current.buffer.byteLength).toBe(1 + new TextEncoder().encode(text).length)
+      expect(decoder.decode(current.subarray(1))).toBe(text)
+    }
+    const frames = await Promise.all(messages.map(() => receive()))
+    expect(frames.map((bytes) => decoder.decode(bytes.subarray(1)))).toEqual(messages)
+    clients.dispose()
   })
 
   it('times out only the current receive and never loses the next message', async () => {

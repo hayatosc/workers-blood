@@ -13,6 +13,21 @@ export const ABI_KIND_RESPONSE_MANUAL = 4
 const encoder = new TextEncoder()
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 
+export function utf8ByteLength(
+  value: string,
+  scratch = new Uint8Array(Math.min(16 * 1024, value.length * 3)),
+) {
+  let size = 0
+  let offset = 0
+  while (offset < value.length) {
+    const { read, written } = encoder.encodeInto(value.slice(offset), scratch)
+    if (!read) throw new RangeError('UTF-8 scratch buffer too small')
+    size += written
+    offset += read
+  }
+  return size
+}
+
 export function decodeWireText(bytes: Uint8Array): string {
   return decoder.decode(bytes)
 }
