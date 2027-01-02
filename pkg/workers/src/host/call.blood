@@ -194,7 +194,7 @@ pub fn BodyStream.decompress(stream: BodyStream, format: CompressionFormat) -> B
 
 pub type BodyLength = u64 where self <= 9_007_199_254_740_991u64
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 struct GeneratedBodyArgs {
     length: u64
 }
