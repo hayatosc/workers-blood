@@ -1,5 +1,6 @@
 import { utf8ByteLength, WireWriter } from './abi.ts'
 import {
+  isStringArray,
   binding,
   cancelUnused,
   isBodyStream,
@@ -214,8 +215,8 @@ export async function runKvCall(
       if (value === null && tag.cache_status === undefined) return new Uint8Array()
       return singleResult(value ?? '', tag)
     }
-    if (!Array.isArray(args.keys)) throw new TypeError('Invalid KV bulk keys')
-    const keys = args.keys.map(kvKey)
+    const { keys } = args
+    if (!isStringArray(keys)) throw new TypeError('Invalid KV bulk keys')
     if (!keys.length) return bulkResult(keys, new Map(), op === 'kv.bulk_metadata')
     const entries: unknown =
       op === 'kv.bulk_text'

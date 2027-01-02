@@ -1,6 +1,7 @@
 import { isU32, optionalU32, WireWriter } from './abi.ts'
 import { RpcStub } from './rpc.ts'
 import {
+  isStringArray,
   binding,
   isBindingTarget,
   isRecord,
@@ -257,8 +258,7 @@ function getMany(
   keys: unknown,
   body: Uint8Array,
 ): Uint8Array {
-  if (body.length || !Array.isArray(keys) || !keys.every((key) => typeof key === 'string'))
-    throw new TypeError('Invalid Durable Object read batch')
+  if (body.length || !isStringArray(keys)) throw new TypeError('Invalid Durable Object read batch')
   const values = new Map<string, Uint8Array | undefined>()
   const out = new WireWriter()
   for (const key of keys) {

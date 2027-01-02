@@ -1,5 +1,6 @@
 import { positiveInteger, isUnsigned, WireReader, WireWriter } from './abi.ts'
 import {
+  isStringArray,
   binding,
   cancelUnused,
   hasMethod,
@@ -240,26 +241,25 @@ function readR2Request(r: R2Reader): R2Request {
   const op = r.readU8()
   switch (op) {
     case R2_OP_GET:
-      return { op, key: objectKey(r.readStr()), onlyIf: r.readCondition() }
+      return { op, key: r.readStr(), onlyIf: r.readCondition() }
     case R2_OP_HEAD:
-      return { op, key: objectKey(r.readStr()) }
+    case R2_OP_DELETE:
+      return { op, key: r.readStr() }
     case R2_OP_PUT:
       return {
         op,
-        key: objectKey(r.readStr()),
+        key: r.readStr(),
         contentType: r.readOptStr(),
         onlyIf: r.readCondition(),
         body: r.readBytes(),
       }
-    case R2_OP_DELETE:
-      return { op, key: objectKey(r.readStr()) }
     case R2_OP_LIST:
       return { op, prefix: r.readStr() }
     case R2_OP_CREATE_MULTIPART:
-      return { op, key: objectKey(r.readStr()), contentType: r.readOptStr() }
+      return { op, key: r.readStr(), contentType: r.readOptStr() }
     case R2_OP_UPLOAD_PART:
     case R2_OP_UPLOAD_PART_STREAM: {
-      const key = objectKey(r.readStr())
+      const key = r.readStr()
       const uploadId = r.readStr()
       const partNumber = r.readU16()
       if (op === R2_OP_UPLOAD_PART) return { op, key, uploadId, partNumber, body: r.readBytes() }
@@ -268,7 +268,7 @@ function readR2Request(r: R2Reader): R2Request {
       return { op, key, uploadId, partNumber, stream }
     }
     case R2_OP_COMPLETE_MULTIPART: {
-      const key = objectKey(r.readStr())
+      const key = r.readStr()
       const uploadId = r.readStr()
       const count = r.readU32()
       const parts: Array<{ partNumber: number; etag: string }> = []
@@ -278,7 +278,7 @@ function readR2Request(r: R2Reader): R2Request {
       return { op, key, uploadId, parts }
     }
     case R2_OP_ABORT_MULTIPART:
-      return { op, key: objectKey(r.readStr()), uploadId: r.readStr() }
+      return { op, key: r.readStr(), uploadId: r.readStr() }
     default:
       throw new Error(`WKR1 unknown op: ${op}`)
   }
@@ -592,8 +592,7 @@ function writeOptions(options: unknown, mode: 'put' | 'multipart') {
   if (httpMetadata === undefined) return fields
   if (!isRecord(httpMetadata)) throw new TypeError('Invalid R2 HTTP metadata')
   const { cacheExpiry, ...headers } = httpMetadata
-  if (!Object.values(headers).every((value) => typeof value === 'string'))
-    throw new TypeError('Invalid R2 HTTP metadata')
+  if (!isStringArray(Object.values(headers))) throw new TypeError('Invalid R2 HTTP metadata')
   return {
     ...fields,
     httpMetadata:
@@ -635,7 +634,8 @@ async function putObject(
     const key = objectKey(args.key)
     const options = writeOptions(args.options, 'put')
     const onlyIf = guarded ? conditional(args.onlyIf) : undefined
-    const head = await bucket.put(key, value, onlyIf ? { ...options, onlyIf } : options)
+    const data = value instanceof Uint8Array ? new Uint8Array(value) : value
+    const head = await bucket.put(key, data, onlyIf ? { ...options, onlyIf } : options)
     if (onlyIf && head === null) return json(null)
     const result = json(objectMetadata(head))
     stored = true
@@ -658,7 +658,7 @@ export async function runR2Call(
     return putObject(ctx, args, ctx.streams.take(args.stream), op === 'r2.putStreamIf')
   }
   if (op === 'r2.put' || op === 'r2.putIf') {
-    return putObject(ctx, args, new Uint8Array(body), op === 'r2.putIf')
+    return putObject(ctx, args, body, op === 'r2.putIf')
   }
   const bucket = binding(ctx.env, args.binding)
   if (!isRecord(bucket)) throw new TypeError('Invalid R2 bucket')
@@ -681,9 +681,9 @@ export async function runR2Call(
     })
   }
   if (op === 'r2.deleteMany') {
-    if (!Array.isArray(args.keys)) throw new TypeError('Invalid R2 delete batch')
+    const { keys } = args
+    if (!isStringArray(keys)) throw new TypeError('Invalid R2 delete batch')
     if (!hasMethod(bucket, 'delete')) throw new TypeError('Invalid R2 bucket')
-    const keys = args.keys.map(objectKey)
     if (keys.length) await bucket.delete(keys)
     return json(true)
   }

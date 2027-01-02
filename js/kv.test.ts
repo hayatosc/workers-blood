@@ -14,7 +14,7 @@ function readBatch(bytes: Uint8Array, count: number) {
 
 function namespace() {
   const kv = {
-    get: vi.fn<() => Promise<unknown>>(),
+    get: vi.fn<(key: string | string[], options: unknown) => Promise<unknown>>(),
     getWithMetadata: vi.fn<() => Promise<unknown>>(),
     put: vi.fn<() => Promise<void>>(),
     delete: vi.fn<() => Promise<void>>(),
@@ -349,12 +349,14 @@ describe('KV namespace calls', () => {
     const { call, kv } = namespace()
     const keys = Array.from({ length: 100 }, () => 'x')
     expect(readBatch(await call('kv.bulk_text', { keys: [] }), 0)).toEqual({ size: 0, values: [] })
+    await expect(call('kv.bulk_text', { keys: ['a', 1] })).rejects.toThrow(TypeError)
     kv.get.mockResolvedValueOnce(new Map([['x', 'ok']]))
     expect(readBatch(await call('kv.bulk_text', { keys }), keys.length)).toEqual({
       size: 200,
       values: keys.map(() => 'ok'),
     })
     expect(kv.get).toHaveBeenCalledExactlyOnceWith(keys, { type: 'text' })
+    expect(kv.get.mock.calls[0][0]).toBe(keys)
   })
 
   it('distinguishes misses, false metadata and empty text in one ordered bulk read', async () => {

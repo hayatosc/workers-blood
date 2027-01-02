@@ -8,6 +8,7 @@ import {
   readerChunks,
 } from './abi.ts'
 import {
+  isStringArray,
   binding,
   cancelUnused,
   decodePlainJson,
@@ -66,8 +67,7 @@ function isCfField(key: string, value: unknown) {
       (value.headers === undefined || isRecord(value.headers))
     )
   if (key === 'cacheTtl') return optionalU32(value)
-  if (key === 'cacheTags')
-    return Array.isArray(value) && value.every((tag) => typeof tag === 'string')
+  if (key === 'cacheTags') return isStringArray(value)
   return (
     key === 'cacheTtlByStatus' &&
     isRecord(value) &&

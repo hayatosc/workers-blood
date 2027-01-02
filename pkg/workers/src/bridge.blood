@@ -474,6 +474,14 @@ function isObject(value) {
 function isRecord(value) {
   return isObject(value) && !Array.isArray(value);
 }
+function isStringArray(value) {
+  if (!Array.isArray(value))
+    return false;
+  for (const item of value)
+    if (typeof item !== "string")
+      return false;
+  return true;
+}
 function isBindingTarget(value) {
   return isObject(value) || typeof value === "function";
 }
@@ -1315,7 +1323,7 @@ function listStorage(kv, args, body, includeValues) {
   return out.finish();
 }
 function getMany(kv, keys, body) {
-  if (body.length || !Array.isArray(keys) || !keys.every((key) => typeof key === "string"))
+  if (body.length || !isStringArray(keys))
     throw new TypeError("Invalid Durable Object read batch");
   const values = new Map;
   const out = new WireWriter;
@@ -2637,7 +2645,7 @@ function isCfField(key, value) {
   if (key === "cacheTtl")
     return optionalU32(value);
   if (key === "cacheTags")
-    return Array.isArray(value) && value.every((tag) => typeof tag === "string");
+    return isStringArray(value);
   return key === "cacheTtlByStatus" && isRecord(value) && Object.values(value).every((ttl) => typeof ttl === "number" && Number.isInteger(ttl) && ttl >= -2147483648 && ttl <= 2147483647);
 }
 function fetchRequestInit({ redirect, cache, cf }) {
@@ -3232,9 +3240,9 @@ async function runKvCall(op, args, body, ctx) {
         return new Uint8Array;
       return singleResult(value ?? "", tag);
     }
-    if (!Array.isArray(args.keys))
+    const { keys } = args;
+    if (!isStringArray(keys))
       throw new TypeError("Invalid KV bulk keys");
-    const keys = args.keys.map(kvKey);
     if (!keys.length)
       return bulkResult(keys, new Map, op === "kv.bulk_metadata");
     const entries = op === "kv.bulk_text" ? await ns.get(keys, textOptions) : await ns.getWithMetadata?.(keys, textOptions);
@@ -3500,7 +3508,7 @@ class WorkflowSubscriptions {
     const { cursor, filter } = options;
     if (cursor !== undefined && !isUnsigned(cursor))
       throw new TypeError("Invalid Workflow cursor");
-    if (filter !== undefined && (!Array.isArray(filter) || !filter.every((kind) => typeof kind === "string")))
+    if (filter !== undefined && !isStringArray(filter))
       throw new TypeError("Invalid Workflow event filter");
     const source = await instance.subscribe({
       ...cursor !== undefined && { cursor },
@@ -3600,7 +3608,7 @@ async function runWorkflowCall(op, args, body, ctx) {
   }
   if (op === "workflow.deleteBatch") {
     const { ids } = args;
-    if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string"))
+    if (!isStringArray(ids))
       throw new TypeError("Invalid workflow IDs");
     return encodeRpcJson(await bindingMethod(binding(ctx.env, args.binding), "deleteBatch")(ids));
   }
@@ -4948,26 +4956,25 @@ function readR2Request(r) {
   const op = r.readU8();
   switch (op) {
     case R2_OP_GET:
-      return { op, key: objectKey(r.readStr()), onlyIf: r.readCondition() };
+      return { op, key: r.readStr(), onlyIf: r.readCondition() };
     case R2_OP_HEAD:
-      return { op, key: objectKey(r.readStr()) };
+    case R2_OP_DELETE:
+      return { op, key: r.readStr() };
     case R2_OP_PUT:
       return {
         op,
-        key: objectKey(r.readStr()),
+        key: r.readStr(),
         contentType: r.readOptStr(),
         onlyIf: r.readCondition(),
         body: r.readBytes()
       };
-    case R2_OP_DELETE:
-      return { op, key: objectKey(r.readStr()) };
     case R2_OP_LIST:
       return { op, prefix: r.readStr() };
     case R2_OP_CREATE_MULTIPART:
-      return { op, key: objectKey(r.readStr()), contentType: r.readOptStr() };
+      return { op, key: r.readStr(), contentType: r.readOptStr() };
     case R2_OP_UPLOAD_PART:
     case R2_OP_UPLOAD_PART_STREAM: {
-      const key = objectKey(r.readStr());
+      const key = r.readStr();
       const uploadId = r.readStr();
       const partNumber = r.readU16();
       if (op === R2_OP_UPLOAD_PART)
@@ -4978,7 +4985,7 @@ function readR2Request(r) {
       return { op, key, uploadId, partNumber, stream };
     }
     case R2_OP_COMPLETE_MULTIPART: {
-      const key = objectKey(r.readStr());
+      const key = r.readStr();
       const uploadId = r.readStr();
       const count = r.readU32();
       const parts = [];
@@ -4988,7 +4995,7 @@ function readR2Request(r) {
       return { op, key, uploadId, parts };
     }
     case R2_OP_ABORT_MULTIPART:
-      return { op, key: objectKey(r.readStr()), uploadId: r.readStr() };
+      return { op, key: r.readStr(), uploadId: r.readStr() };
     default:
       throw new Error(`WKR1 unknown op: ${op}`);
   }
@@ -5270,7 +5277,7 @@ function writeOptions(options, mode) {
   if (!isRecord(httpMetadata))
     throw new TypeError("Invalid R2 HTTP metadata");
   const { cacheExpiry, ...headers } = httpMetadata;
-  if (!Object.values(headers).every((value) => typeof value === "string"))
+  if (!isStringArray(Object.values(headers)))
     throw new TypeError("Invalid R2 HTTP metadata");
   return {
     ...fields,
@@ -5305,7 +5312,8 @@ async function putObject(ctx, args, value, guarded) {
     const key = objectKey(args.key);
     const options = writeOptions(args.options, "put");
     const onlyIf = guarded ? conditional(args.onlyIf) : undefined;
-    const head = await bucket.put(key, value, onlyIf ? { ...options, onlyIf } : options);
+    const data = value instanceof Uint8Array ? new Uint8Array(value) : value;
+    const head = await bucket.put(key, data, onlyIf ? { ...options, onlyIf } : options);
     if (onlyIf && head === null)
       return json(null);
     const result = json(objectMetadata(head));
@@ -5324,7 +5332,7 @@ async function runR2Call(op, args, body, ctx) {
     return putObject(ctx, args, ctx.streams.take(args.stream), op === "r2.putStreamIf");
   }
   if (op === "r2.put" || op === "r2.putIf") {
-    return putObject(ctx, args, new Uint8Array(body), op === "r2.putIf");
+    return putObject(ctx, args, body, op === "r2.putIf");
   }
   const bucket = binding(ctx.env, args.binding);
   if (!isRecord(bucket))
@@ -5350,11 +5358,11 @@ async function runR2Call(op, args, body, ctx) {
     });
   }
   if (op === "r2.deleteMany") {
-    if (!Array.isArray(args.keys))
+    const { keys } = args;
+    if (!isStringArray(keys))
       throw new TypeError("Invalid R2 delete batch");
     if (!hasMethod(bucket, "delete"))
       throw new TypeError("Invalid R2 bucket");
-    const keys = args.keys.map(objectKey);
     if (keys.length)
       await bucket.delete(keys);
     return json(true);
@@ -5623,7 +5631,7 @@ function broadcastWebSockets(state, tag, data) {
 function hibernatingWebSocket(state, headers, initial, tags) {
   if (!state?.acceptWebSocket)
     throw new MissingBinding("No active Durable Object");
-  if (!Array.isArray(tags) || !tags.every((tag) => typeof tag === "string"))
+  if (!isStringArray(tags))
     throw new TypeError("Invalid WebSocket tags");
   const { 0: client, 1: server } = new WebSocketPair;
   server.serializeAttachment(initial);

@@ -1,5 +1,6 @@
 import { isUnsigned, decodeWireText, isU32 } from './abi.ts'
 import {
+  isStringArray,
   binding,
   bindingMethod,
   hasMethod,
@@ -249,10 +250,7 @@ export class WorkflowSubscriptions {
     if (!isRecord(options)) throw new TypeError('Invalid Workflow subscription')
     const { cursor, filter } = options
     if (cursor !== undefined && !isUnsigned(cursor)) throw new TypeError('Invalid Workflow cursor')
-    if (
-      filter !== undefined &&
-      (!Array.isArray(filter) || !filter.every((kind) => typeof kind === 'string'))
-    )
+    if (filter !== undefined && !isStringArray(filter))
       throw new TypeError('Invalid Workflow event filter')
     const source: unknown = await instance.subscribe({
       ...(cursor !== undefined && { cursor }),
@@ -361,8 +359,7 @@ export async function runWorkflowCall(
   }
   if (op === 'workflow.deleteBatch') {
     const { ids } = args
-    if (!Array.isArray(ids) || !ids.every((id: unknown) => typeof id === 'string'))
-      throw new TypeError('Invalid workflow IDs')
+    if (!isStringArray(ids)) throw new TypeError('Invalid workflow IDs')
     return encodeRpcJson(await bindingMethod(binding(ctx.env, args.binding), 'deleteBatch')(ids))
   }
   if (op === 'workflow.create' || op === 'workflow.createBatch' || op === 'workflow.get') {

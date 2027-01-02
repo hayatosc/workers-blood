@@ -1,6 +1,13 @@
 import { isUnsigned, decodeRequest, decodeWireText, utf8ByteLength } from './abi.ts'
 import { fetchCancellation, fetchRequestInit, fetchTarget, withFetchSignal } from './fetch.ts'
-import { cancelUnused, json, MissingBinding, timeoutMs, type Invocation } from './invocation.ts'
+import {
+  isStringArray,
+  cancelUnused,
+  json,
+  MissingBinding,
+  timeoutMs,
+  type Invocation,
+} from './invocation.ts'
 import { RpcStub } from './rpc.ts'
 import type { DurableObjectStateLike } from './worker.ts'
 
@@ -114,8 +121,7 @@ export function hibernatingWebSocket(
   tags: unknown,
 ): Response {
   if (!state?.acceptWebSocket) throw new MissingBinding('No active Durable Object')
-  if (!Array.isArray(tags) || !tags.every((tag: unknown) => typeof tag === 'string'))
-    throw new TypeError('Invalid WebSocket tags')
+  if (!isStringArray(tags)) throw new TypeError('Invalid WebSocket tags')
   const { 0: client, 1: server } = new WebSocketPair()
   server.serializeAttachment(initial)
   state.acceptWebSocket(server, tags)
