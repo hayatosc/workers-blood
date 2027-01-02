@@ -1,3 +1,4 @@
+import { WireWriter } from './abi.ts'
 import { binding, cancelUnused, isRecord, json, plainJson, type Invocation } from './invocation.ts'
 
 const KV_BULK_MAX_KEYS = 100
@@ -93,6 +94,50 @@ function bulkMetadataResult(entry: unknown) {
   return entry === null ? { value: null, metadata: null } : metadataResult(entry)
 }
 
+function textSize(value: string, scratch: Uint8Array) {
+  let size = 0
+  let offset = 0
+  while (offset < value.length) {
+    const { read, written } = encoder.encodeInto(value.slice(offset), scratch)
+    size += written
+    offset += read
+  }
+  return size
+}
+
+function bulkResult(keys: string[], entries: Map<unknown, unknown>, includeMetadata: boolean) {
+  const scratch = new Uint8Array(16 * 1024)
+  const values: (string | null)[] = []
+  const metadata: unknown[] = []
+  let size = 0
+  let overhead = 4 + keys.length
+  for (const key of keys) {
+    const entry = entries.get(key)
+    const tag = includeMetadata ? bulkMetadataResult(entry) : undefined
+    const value = tag ? tag.value : textResult(entry)
+    if (value !== null) {
+      size += textSize(value, scratch)
+      if (size > KV_BULK_MAX_BYTES) {
+        const error = new WireWriter(4)
+        error.writeU32(size)
+        return error.finish()
+      }
+      overhead += 4
+    }
+    values.push(value)
+    if (tag) metadata.push(tag.metadata)
+  }
+  const tags = includeMetadata ? json(metadata) : undefined
+  const result = new WireWriter(overhead + size + (tags?.length ?? 0))
+  result.writeU32(size)
+  for (const value of values) {
+    result.writeU8(value === null ? 0 : 1)
+    if (value !== null) result.writeStr(value)
+  }
+  if (tags) result.appendBytes(tags)
+  return result.finish()
+}
+
 function listKey(key: unknown, includeMetadata: boolean) {
   if (!isRecord(key)) throw new TypeError('Invalid KV list key')
   return {
@@ -168,23 +213,13 @@ export async function runKvCall(
       throw new TypeError('Invalid KV bulk keys')
     }
     const keys = args.keys.map(kvKey)
-    if (!keys.length) return json({ size: 0, values: [] })
+    if (!keys.length) return bulkResult(keys, new Map(), op === 'kv.bulk_metadata')
     const entries: unknown =
       op === 'kv.bulk_text'
         ? await ns.get(keys, options)
         : await ns.getWithMetadata?.(keys, options)
     if (!(entries instanceof Map)) throw new TypeError('Invalid KV bulk result')
-    const values = []
-    let size = 0
-    for (const key of keys) {
-      const entry: unknown = entries.get(key)
-      const result = op === 'kv.bulk_text' ? textResult(entry) : bulkMetadataResult(entry)
-      const value = typeof result === 'string' ? result : result?.value
-      if (value) size += encoder.encode(value).length
-      if (size > KV_BULK_MAX_BYTES) return json({ size, values: [] })
-      values.push(result)
-    }
-    return json({ size, values })
+    return bulkResult(keys, entries, op === 'kv.bulk_metadata')
   }
 
   const key = kvKey(args.key)

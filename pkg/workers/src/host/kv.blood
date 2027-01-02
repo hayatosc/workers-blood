@@ -131,25 +131,47 @@ fn kv_bulk_args(binding: str, keys: Vec<workers.KvKey>, opts: workers.KvGetOptio
     KvBulkArgs { binding: binding.clone(), keys: names, cache_ttl }
 }
 
-@derive(std.Json)
-struct KvBulkReply<T> {
-    size: u64
-    values: Vec<T>
-}
-
-fn kv_bulk_read<T: std.Json>(op: str, binding: str, keys: Vec<workers.KvKey>, opts: workers.KvGetOptions) -> Vec<T> needs { Host } fails { workers.KvError, KvTooManyKeys }
-    ensures { result => result.len() == keys.len() } {
+fn kv_bulk_read(op: str, binding: str, keys: Vec<workers.KvKey>, opts: workers.KvGetOptions) -> Vec<u8> needs { Host } fails { workers.KvError, KvTooManyKeys } {
     let args = kv_bulk_args(binding, keys, opts)?
     if keys.is_empty() { return [] }
-    let reply = kv_call<KvBulkReply<T>>(binding, op, std.json.encode(args), [])?
-    workers.validate_kv_value_len(reply.size)?
-    if reply.values.len() != keys.len() { fail .HostFailure { code: -4 } }
-    reply.values
+    call_bytes(op, std.json.encode(args), []) catch { e => fail kv_host_error(binding, e) }
+}
+
+fn read_kv_values(mut r: std.bytes.Reader, count: u64) -> Vec<Option<str>> fails { workers.KvError }
+    ensures { values => values.len() == count } {
+    let invalid = workers.KvError.HostFailure { code: -4 }
+    let .Some(size) = r.u32_le() else { fail invalid }
+    let remaining = size.to_u64()
+    workers.validate_kv_value_len(remaining)?
+    if count > KV_BULK_MAX_KEYS || count > r.remaining() { fail invalid }
+    let out = Vec.with_capacity<Option<str>>(count)
+    for _ in 0..count {
+        let .Some(present) = r.bool() else { fail invalid }
+        if !present { out.push(.None); continue }
+        let .Some(n) = r.u32_le() else { fail invalid }
+        if n.to_u64() > remaining { fail invalid }
+        let .Some(bytes) = r.take(n.to_u64()) else { fail invalid }
+        let value = std.text.from_utf8_slice(bytes) catch { _ => fail invalid }
+        out.push(.Some(value))
+        remaining -= n.to_u64()
+    }
+    if remaining != 0u64 { fail invalid }
+    out
+}
+
+fn decode_kv_text_batch(data: [u8], count: u64) -> Vec<Option<str>> fails { workers.KvError }
+    ensures { values => values.len() == count } {
+    let r = std.bytes.Reader.new(data)
+    let values = read_kv_values(mut r, count)?
+    if !r.is_empty() { fail .HostFailure { code: -4 } }
+    values
 }
 
 pub layer KvHost: workers.Kv, workers.KvNamespace, workers.KvBulk needs { Host } {
     fn get_text(binding: str, keys: Vec<workers.KvKey>, opts: workers.KvGetOptions) -> Vec<Option<str>> fails { workers.KvError, KvTooManyKeys } {
-        kv_bulk_read<Option<str>>("kv.bulk_text", binding, keys, opts)?
+        let data = kv_bulk_read("kv.bulk_text", binding, keys, opts)?
+        if keys.is_empty() { return [] }
+        decode_kv_text_batch(data.view_of(), keys.len())?
     }
 
     fn check_binding(binding: str) fails { workers.KvError } {

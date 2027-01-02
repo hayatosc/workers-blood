@@ -94,8 +94,27 @@ pub fn kv_get_string_with_metadata<T: std.Json>(binding: str, key: workers.KvKey
     kv_call<KvStringWithMetadata<T>>(binding, "kv.metadata", std.json.encode(args), [])?
 }
 
+fn decode_kv_metadata_batch<T: std.Json>(data: [u8], count: u64) -> Vec<KvStringWithMetadata<T>> fails { workers.KvError }
+    ensures { out => out.len() == count } {
+    let r = std.bytes.Reader.new(data)
+    let values = read_kv_values(mut r, count)?
+    let invalid = workers.KvError.HostFailure { code: -4 }
+    let tags = decode_host_json<Vec<Option<T>>>(data[r.pos()..]) catch { _ => fail invalid }
+    if tags.len() != count { fail invalid }
+    tags.reverse()
+    let out = Vec.with_capacity<KvStringWithMetadata<T>>(count)
+    for value in move values {
+        let .Some(metadata) = tags.try_pop() else { fail invalid }
+        if value.is_none() && metadata.is_some() { fail invalid }
+        out.push(KvStringWithMetadata { value, metadata })
+    }
+    out
+}
+
 pub fn kv_get_strings_with_metadata<T: std.Json>(binding: str, keys: Vec<workers.KvKey>, opts: workers.KvGetOptions = workers.KvGetOptions {}) -> Vec<KvStringWithMetadata<T>> needs { Host } fails { workers.KvError, KvTooManyKeys } {
-    kv_bulk_read<KvStringWithMetadata<T>>("kv.bulk_metadata", binding, keys, opts)?
+    let data = kv_bulk_read("kv.bulk_metadata", binding, keys, opts)?
+    if keys.is_empty() { return [] }
+    decode_kv_metadata_batch<T>(data.view_of(), keys.len())?
 }
 
 fn decode_kv_json_entry<V: std.Json, M>(move entry: KvStringWithMetadata<M>) -> Option<KvJsonWithMetadata<V, M>> fails { std.json.Bad } {

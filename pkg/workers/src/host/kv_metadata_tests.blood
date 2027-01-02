@@ -176,6 +176,73 @@ test "typed KV listings preserve optional metadata, expirations and opaque token
     assert (try std.json.decode<KvListWithMetadata<KvTestMetadata>>(bad)).is_err()
 }
 
+test "KV bulk values preserve raw text, misses and aligned metadata" (seed: u64) {
+    verify.property(seed: seed ^ 856u64, trials: 96) { mut t =>
+        let data = std.bytes.Bytes.new()
+        data.push_u32_le(0)
+        let size = 0u32
+        let values: Vec<Option<str>> = []
+        let tags: Vec<Option<str>> = []
+        for _ in 0..t.pick(24) {
+            if t.pick(4) == 0 {
+                data.push_byte(0)
+                values.push(.None)
+                tags.push(.None)
+                continue
+            }
+            let text = if t.bool() { t.utf8(96) } else { "" }
+            data.push_byte(1)
+            data.push_u32_le(text.len().to_u32())
+            data.push_str(text)
+            size += text.len().to_u32()
+            values.push(.Some(text))
+            tags.push(if t.bool() { .Some(t.utf8(16)) } else { .None })
+        }
+        data.put_u32_le(0, size)
+        let count = values.len()
+        let .Ok(actual) = (try decode_kv_text_batch(data.view_of(), count)) else { return false }
+        if actual != values { return false }
+        let cut = t.pick(data.view_of().len())
+        if (try decode_kv_text_batch(data.view_of()[0..cut], count)).is_ok() { return false }
+        data.push_str(std.json.encode(tags))
+        let .Ok(rows) = (try decode_kv_metadata_batch<str>(data.view_of(), count)) else { return false }
+        if rows.len() != count { return false }
+        for i in 0..count {
+            if rows[i].value != values[i] || rows[i].metadata != tags[i] { return false }
+        }
+        data.put_u32_le(0, size + 1u32)
+        (try decode_kv_metadata_batch<str>(data.view_of(), count)).is_err()
+    }
+}
+
+@budget(max_heap_allocs: 2)
+fn single_kv_text_batch(data: [u8]) -> Vec<Option<str>> fails { workers.KvError } {
+    decode_kv_text_batch(data, 1)?
+}
+
+test "KV bulk text decodes directly from the wire and rejects invalid frames" {
+    let text = std.text.repeat("茶", 65536)
+    let data = std.bytes.Bytes.new()
+    data.push_u32_le(text.len().to_u32())
+    data.push_byte(1)
+    data.push_u32_le(text.len().to_u32())
+    data.push_str(text)
+    let values = single_kv_text_batch(data.view_of())?
+    assert values.len() == 1 && values[0] == .Some(text)
+    assert (try decode_kv_text_batch([0u8, 0, 0, 0, 2], 1)).is_err()
+    assert (try decode_kv_text_batch([0u8, 0, 0, 0, 0, 0], 1)).is_err()
+    assert (try decode_kv_text_batch([1u8, 0, 0, 0, 1, 1, 0, 0, 0, 255], 1)).is_err()
+    let invalid = std.bytes.Bytes.new()
+    invalid.push_u32_le(0)
+    invalid.push_byte(0)
+    invalid.push_str("[true]")
+    assert (try decode_kv_metadata_batch<bool>(invalid.view_of(), 1)).is_err()
+    let too_large = std.bytes.Bytes.new()
+    too_large.push_u32_le(workers.KV_VALUE_MAX_BYTES.to_u32() + 1u32)
+    let .Err(err) = (try single_kv_text_batch(too_large.view_of())) else { assert false; return }
+    assert err == .ValueTooLarge { size: workers.KV_VALUE_MAX_BYTES + 1u64 }
+}
+
 test "kv_bulk_args keeps repeated validated keys and cache TTL up to 100 keys" {
     let keys: Vec<workers.KvKey> = []
     let opts = workers.KvGetOptions { cache_ttl: 30u64 }
