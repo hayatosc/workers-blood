@@ -10,7 +10,7 @@ import {
 import type { WebSocketConnection } from './websocket.ts'
 import type { Sockets } from './sockets.ts'
 import type { QueueDelivery } from './queue.ts'
-import type { DurableObjectStateLike } from './worker.ts'
+import type { DurableObjectStateLike, HonoContextLike } from './worker.ts'
 import type { EmailDelivery } from './email.ts'
 import type { WorkflowRun } from './workflow.ts'
 
@@ -541,6 +541,7 @@ export class Invocation {
   workflow?: WorkflowRun
   analyticsWrites = 0
   request?: Request
+  hono?: { context: HonoContextLike; next?: () => Promise<void>; delegated: boolean }
   requestStream?: { id: number }
   rpcInput?: { id: number } | null
   responseBody?: ReadableStream<Uint8Array>

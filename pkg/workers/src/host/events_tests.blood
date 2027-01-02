@@ -504,6 +504,39 @@ struct RouteParams {
     path: Vec<str>
 }
 
+test "Hono middleware reads downstream response heads without taking ownership of a body" (seed: u64) {
+    verify.property(seed: seed ^ 651u64, trials: 128) { mut t =>
+        let .Some(status) = workers.StatusCode.check(t.uint_span(200, 599).to_u16()) else { return false }
+        let id = if t.bool() { 0u32 } else { t.uint_span(1, 4294967295).to_u32() }
+        let tag = "$id-${t.pick(1024)}"
+        let response = workers.Response.text(status, "$id")
+        response.status_text = "reply-$tag"
+        response.headers.set("X-Source", tag)
+        match try hono_response_head(workers.encode_response(response)) {
+            .Ok(head) => id == 0 && head.status == status && head.status_text == response.status_text
+                && head.headers.get("x-source") == .Some(tag),
+            .Err(error) => id != 0 && error == .BadWire,
+        }
+    }
+}
+
+test "Hono header updates preserve append, deletion and empty values after HTTP validation" (seed: u64) {
+    verify.property(seed: seed ^ 652u64, trials: 128) { mut t =>
+        let name = match t.pick(4) { 0 => "", 1 => "Bad Name", _ => "X-Request-${t.pick(1000)}" }
+        let value: Option<str> = match t.pick(4) { 0 => .None, 1 => .Some(""), 2 => .Some("a\nb"), _ => .Some(t.ascii(64)) }
+        let append = t.bool()
+        let headers = workers.Headers.new()
+        let valid = (try headers.try_set(name, value ?? "")).is_ok()
+        match try hono_header_args(name, value, append) {
+            .Ok(args) => {
+                let .Ok(field) = (try std.json.decode<HonoHeader>(std.json.encode(args))) else { return false }
+                valid && field.name == std.text.ascii_lower_str(name) && field.append == append && field.value == value
+            }
+            .Err(_) => !valid,
+        }
+    }
+}
+
 test "request metadata keeps absent geography separate from zero transport metrics" (seed: u64) {
     verify.property(seed: seed ^ 650u64, trials: 128) { mut t =>
         let country: Option<str> = match t.pick(3) { 0 => .None, 1 => .Some("T1"), _ => .Some("JP") }

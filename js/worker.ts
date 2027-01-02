@@ -45,7 +45,7 @@ import { EmailDelivery, sendEmail, type EmailMessageLike } from './email.ts'
 import { runAiCall } from './ai.ts'
 import { runImagesCall, runVideoCall, transformMedia } from './images.ts'
 import { htmlAttribute, htmlText, rewriteHtml } from './html.ts'
-import { runFetchCall } from './fetch.ts'
+import { runFetchCall, runHonoCall } from './fetch.ts'
 import { runKvCall } from './kv.ts'
 import { runCacheCall } from './cache.ts'
 import {
@@ -93,6 +93,17 @@ export interface ExecutionContextLike {
   readonly exports?: unknown
   waitUntil?(promise: Promise<unknown>): void
   passThroughOnException?(): void
+}
+
+export interface HonoContextLike {
+  readonly req: { readonly raw: Request; param(): Record<string, string | undefined> }
+  readonly env?: object
+  readonly executionCtx?: ExecutionContextLike
+  readonly res: Response
+  readonly finalized: boolean
+  get(name: string): unknown
+  set(name: string, value: unknown): void
+  header(name: string, value?: string, options?: { append?: boolean }): void
 }
 
 export interface PagesContextLike extends ExecutionContextLike {
@@ -377,10 +388,15 @@ function createImports(
     capacity: number,
   ): Promise<Uint8Array> => {
     if (invocation.upgrade && op.startsWith('response.')) throw new Error('Already upgraded')
+    if (invocation.hono?.delegated && op.startsWith('response.'))
+      throw new Error('Response already delegated')
     if (background && (op.startsWith('response.') || op === 'context.pass'))
       throw new Error('Not a foreground fetch')
     const group = op.split('.', 1)[0]
     switch (group) {
+      case 'hono':
+        if (background) throw new Error('Not a foreground middleware')
+        return runHonoCall(op, args, wasmBody, invocation)
       case 'fetch':
         return runFetchCall(op, args, wasmBody, invocation)
       case 'cache':
@@ -1085,16 +1101,48 @@ export function createPagesFunction(wasmModule: WebAssembly.Module) {
   }
 }
 
+function honoExecutionContext(context: HonoContextLike) {
+  try {
+    return context.executionCtx
+  } catch (error) {
+    if (error instanceof Error && error.message === 'This context has no ExecutionContext')
+      return undefined
+    throw error
+  }
+}
+
+export function createHonoMiddleware(wasmModule: WebAssembly.Module) {
+  if (!workerExports(wasmModule).has('wb_handle_hono'))
+    throw new Error('Missing wb_handle_hono export')
+  return async (context: HonoContextLike, next: () => Promise<void>): Promise<Response | void> => {
+    const env = context.env ?? {}
+    if (!isRecord(env)) throw new TypeError('Invalid Hono environment')
+    const invocation = new Invocation(env)
+    invocation.hono = { context, next, delegated: false }
+    const response = await dispatchFetch(
+      wasmModule,
+      context.req.raw,
+      invocation,
+      honoExecutionContext(context),
+      'wb_handle_hono',
+    )
+    return invocation.hono.delegated ? undefined : response
+  }
+}
+
 async function dispatchFetch(
   wasmModule: WebAssembly.Module,
   request: Request,
   invocation: Invocation,
   ctx: ExecutionContextLike | undefined,
-  entry: 'wb_handle_fetch' | 'wb_handle_stream' | 'wb_handle_durable',
+  entry: 'wb_handle_fetch' | 'wb_handle_stream' | 'wb_handle_durable' | 'wb_handle_hono',
 ): Promise<Response> {
   let reqBytes: Uint8Array
   try {
-    reqBytes = await encodeRequest(request, entry === 'wb_handle_stream')
+    reqBytes = await encodeRequest(
+      request,
+      entry === 'wb_handle_stream' || entry === 'wb_handle_hono',
+    )
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
     return new Response(request.method === 'HEAD' ? null : `failed to encode request: ${msg}`, {
@@ -1108,7 +1156,11 @@ async function dispatchFetch(
   async function finish(): Promise<void> {
     try {
       const { capturedResponse } = await run
-      if (invocation.upgrade) {
+      if (invocation.hono?.delegated) {
+        if (capturedResponse || invocation.upgrade || invocation.writer || invocation.responseBody)
+          throw new Error('Conflicting middleware response')
+        result.resolve(invocation.hono.context.res)
+      } else if (invocation.upgrade) {
         if (capturedResponse) throw new Error('Conflicting upgrade response')
         result.resolve(websocketResponse(wasmModule, invocation.env, invocation.upgrade))
       } else if (invocation.writer) await invocation.writer.close()
@@ -1120,7 +1172,7 @@ async function dispatchFetch(
     } catch (err) {
       if (invocation.responseBody) void invocation.responseBody.cancel(err).catch(() => undefined)
       if (invocation.writer) await invocation.writer.abort(err).catch(() => undefined)
-      else if (invocation.passThrough) result.reject(err)
+      else if (invocation.passThrough || invocation.hono) result.reject(err)
       else {
         console.error(err)
         result.resolve(

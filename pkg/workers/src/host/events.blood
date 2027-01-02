@@ -508,6 +508,54 @@ pub fn pages_data<T: std.Json>(name: str) -> Option<T> needs { Host } fails { Ca
     call_json<Option<T>>("pages.data", std.json.encode(BindingName { name: name.clone() }), [])?
 }
 
+pub fn hono_params<P: std.Json>() -> P needs { Host } fails { CallError } {
+    call_json<P>("hono.params", "{}", [])?
+}
+
+pub fn hono_get<T: std.Json>(name: str) -> Option<T> needs { Host } fails { CallError } {
+    call_json<Option<T>>("hono.get", binding_name(name), [])?
+}
+
+pub fn hono_set<T: std.Json>(name: str, value: T) needs { Host } fails { CallError } {
+    call_empty("hono.set", binding_name(name), std.json.encode(value))?
+}
+
+@derive(std.Json)
+struct HonoHeader {
+    name: str
+    value: Option<str>
+    append: bool
+}
+
+fn hono_header_args(name: str, value: Option<str>, append: bool) -> HonoHeader fails { workers.HeaderError } {
+    let header = workers.HeaderName.parse(name)?
+    if value is .Some(text) { workers.HeaderValue.validate(text)? }
+    HonoHeader { name: header.as_str(), value: value.clone(), append }
+}
+
+pub fn hono_header(name: str, value: Option<str>, append: bool = false) needs { Host } fails { CallError, workers.HeaderError } {
+    let field = hono_header_args(name, value, append)?
+    call_empty("hono.header", std.json.encode(field))?
+}
+
+pub struct HonoResponseHead {
+    pub status: workers.StatusCode
+    pub status_text: str
+    pub headers: workers.Headers
+}
+
+fn hono_response_head(bytes: Vec<u8>) -> HonoResponseHead fails { CallError } {
+    let response = decode_streaming_response(bytes)?
+    if response.body.is_some() { fail .BadWire }
+    let workers.Response { status, status_text, headers, .. } = move response.head
+    HonoResponseHead { status, status_text, headers }
+}
+
+pub fn hono_next(move token: ResponseToken) -> HonoResponseHead needs { Host } fails { CallError } {
+    let ResponseToken { _sealed: _ } = token
+    hono_response_head(call("hono.next", "{}", [])?)?
+}
+
 pub fn incoming_properties<T: std.Json>() -> T needs { Host } fails { CallError } {
     call_json<T>("request.cf", "{}", [])?
 }

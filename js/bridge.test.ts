@@ -10,6 +10,7 @@ import { TraceSpans, type TracingLike } from './invocation.ts'
 import type {
   createDurableObjectAlarm,
   createDurableObjectFetch,
+  createHonoMiddleware,
   createPagesFunction,
   createRpcHandler,
   createWorkflow,
@@ -22,6 +23,7 @@ interface BridgeModule {
   createWorker: typeof createWorker
   createDurableObjectFetch: typeof createDurableObjectFetch
   createDurableObjectAlarm: typeof createDurableObjectAlarm
+  createHonoMiddleware: typeof createHonoMiddleware
   createPagesFunction: typeof createPagesFunction
   createRpcHandler: typeof createRpcHandler
   createWorkflow: typeof createWorkflow
@@ -38,6 +40,8 @@ function isBridgeModule(value: unknown): value is BridgeModule {
     typeof value.createDurableObjectAlarm === 'function' &&
     'createDurableObjectFetch' in value &&
     typeof value.createDurableObjectFetch === 'function' &&
+    'createHonoMiddleware' in value &&
+    typeof value.createHonoMiddleware === 'function' &&
     'createPagesFunction' in value &&
     typeof value.createPagesFunction === 'function' &&
     'createRpcHandler' in value &&
@@ -340,6 +344,64 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
     expect(loaded.createWorker(wasmMod)).not.toHaveProperty('connect')
     const http = await loadBridge('http')
     expect(http.loaded.createWorker(http.wasmMod)).toHaveProperty('connect', expect.any(Function))
+  })
+
+  it('requires a dedicated Hono middleware export', async () => {
+    const { loaded, wasmMod } = await loadBridge()
+    expect(() => loaded.createHonoMiddleware(wasmMod)).toThrow('Missing wb_handle_hono export')
+  })
+
+  it('runs Blood before and after Hono next without reading either body', async () => {
+    const { loaded, wasmMod } = await loadBridge('http')
+    const middleware = loaded.createHonoMiddleware(wasmMod)
+    const variables = new Map<string, unknown>([['prefix', 'item']])
+    const raw = new Request('https://app/items/tea', { method: 'POST', body: 'upload' })
+    const context = {
+      req: { raw, param: () => ({ item: '緑茶' }) },
+      get: (name: string) => variables.get(name),
+      set: (name: string, value: unknown) => variables.set(name, value),
+      finalized: false,
+      res: new Response(),
+      header(name: string, value?: string, options?: { append?: boolean }) {
+        if (value === undefined) this.res.headers.delete(name)
+        else if (options?.append) this.res.headers.append(name, value)
+        else this.res.headers.set(name, value)
+      },
+    }
+    const started = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const next = vi.fn<() => Promise<void>>(async () => {
+      started.resolve()
+      await resume.promise
+      context.res = new Response(raw.body, {
+        status: 202,
+        headers: { 'x-source': 'store', 'x-chain': 'route' },
+      })
+      context.finalized = true
+    })
+    const pending = middleware(context, next)
+    await started.promise
+    expect(variables.get('label')).toBe('item:緑茶')
+    expect(raw.bodyUsed).toBe(false)
+    expect(context.res.headers.has('x-result')).toBe(false)
+    resume.resolve()
+    expect(await pending).toBeUndefined()
+    expect(next).toHaveBeenCalledOnce()
+    expect(context.res.bodyUsed).toBe(false)
+    expect(context.res.headers.get('x-result')).toBe('store:202')
+    expect(context.res.headers.has('x-source')).toBe(false)
+    expect(context.res.headers.get('x-chain')).toBe('route, blood')
+    expect(await context.res.text()).toBe('upload')
+
+    const local = {
+      ...context,
+      finalized: false,
+      env: { GREETING: 'welcome' },
+      req: { ...context.req, raw: new Request('https://app/local') },
+    }
+    const response = await middleware(local, next)
+    expect(await response?.text()).toBe('welcome')
+    expect(next).toHaveBeenCalledOnce()
   })
 
   it('requires an explicit RPC export before accepting calls', async () => {

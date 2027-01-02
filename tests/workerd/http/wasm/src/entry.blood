@@ -1254,6 +1254,50 @@ pub fn wb_handle_websocket(bytes: [u8]) {
     }
 }
 
+@derive(std.Json)
+struct ItemParams {
+    item: str
+}
+
+fn prepare_item() needs { workers.host.Host } fails { workers.host.CallError } {
+    let params = workers.host.hono_params<ItemParams>()?
+    let prefix = workers.host.hono_get<str>("prefix")? ?? "item"
+    workers.host.hono_set("label", "$prefix:${params.item}")?
+}
+
+fn item_middleware(req: workers.Request, move token: workers.host.ResponseToken) needs { workers.Env, workers.host.Host } {
+    if req.path == "/local" {
+        let message = workers.Env.get("GREETING") ?? "local"
+        workers.host.finish_fetch(move token, workers.Response.ok_text(message))
+        return
+    }
+    if (try prepare_item()).is_err() {
+        workers.host.finish_fetch(move token, workers.Response.bad_request("missing item"))
+        return
+    }
+    let head = workers.host.hono_next(move token) catch { e => {
+        workers.host.fail_event("next failed: $e")
+        return
+    } }
+    let source = head.headers.get("x-source") ?? "route"
+    let status: u16 = head.status
+    try {
+        workers.host.hono_header("x-result", .Some("$source:$status"))?
+        workers.host.hono_header("x-source", .None)?
+        workers.host.hono_header("x-chain", .Some("blood"), true)?
+    } catch {
+        workers.HeaderError.EmptyName | workers.HeaderError.NameTooLong { .. } | workers.HeaderError.InvalidNameByte { .. } | workers.HeaderError.InvalidValueByte { .. } => workers.host.fail_event("invalid response header"),
+        e => workers.host.fail_event("header update failed: $e"),
+    }
+}
+
+@export("wb_handle_hono")
+pub fn wb_handle_hono(req_bytes: [u8]) {
+    provide { workers.host.Host, workers.host.EnvHost } {
+        workers.host.dispatch_stream(req_bytes, item_middleware)
+    }
+}
+
 @export("wb_handle_stream")
 pub fn wb_handle_stream(req_bytes: [u8]) {
     provide { workers.host.Host, workers.host.ConsoleHost, workers.host.ClockHost, workers.host.Clock, workers.host.EnvHost, workers.host.CacheHost } {

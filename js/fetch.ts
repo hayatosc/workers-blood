@@ -352,6 +352,39 @@ export async function withFetchSignal(
   }
 }
 
+export async function runHonoCall(
+  op: string,
+  args: Record<string, unknown>,
+  body: Uint8Array,
+  ctx: Invocation,
+) {
+  const state = ctx.hono
+  if (!state) throw new Error('Missing Hono context')
+  const { context } = state
+  if (op === 'hono.params') return json(context.req.param())
+  if (op === 'hono.next') {
+    const { next } = state
+    if (!next || ctx.requestStream || ctx.upgrade || ctx.writer || ctx.responseBody)
+      throw new Error('Invalid middleware delegation')
+    state.next = undefined
+    await next()
+    if (!context.finalized) throw new Error('Hono context not finalized')
+    state.delegated = true
+    return encodeResponse(context.res, 0)
+  }
+  const { name } = args
+  if (typeof name !== 'string') throw new TypeError('Invalid Hono key')
+  if (op === 'hono.get') return encodePlainJson(context.get(name) ?? null)
+  if (op === 'hono.set') context.set(name, decodePlainJson(body))
+  else if (op === 'hono.header') {
+    const { value, append } = args
+    if ((value !== null && typeof value !== 'string') || typeof append !== 'boolean')
+      throw new TypeError('Invalid Hono header')
+    context.header(name, value ?? undefined, { append })
+  } else throw new Error('Invalid Hono operation')
+  return new Uint8Array()
+}
+
 function requestMetadata(request?: Request) {
   const cf: unknown = request && 'cf' in request ? request.cf : undefined
   if (cf === undefined || cf === null) return json(null)
@@ -453,6 +486,7 @@ export async function runFetchCall(
     case 'request.aborted':
       return json(requestSignal(ctx).aborted)
     case 'request.body': {
+      if (ctx.hono?.delegated) throw new Error('Request already delegated')
       const stream = ctx.request?.body
       if (!stream) return json(null)
       if (ctx.request?.bodyUsed || ctx.requestStream) throw new Error('Body already consumed')

@@ -8,7 +8,7 @@ import {
 } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { decodeRequest, decodeResponse, encodeRequest, encodeResponse } from './abi.ts'
-import { runFetchCall } from './fetch.ts'
+import { runFetchCall, runHonoCall } from './fetch.ts'
 import { binding, Invocation, json, MissingBinding, Streams } from './invocation.ts'
 import { WebSocketClients, webSocketMessageFrame } from './websocket.ts'
 
@@ -360,6 +360,43 @@ describe('fetch timeouts', () => {
     expect(fetch).not.toHaveBeenCalled()
     expect(ctx.streams.take(stream)).toBe(source)
     expect(vi.getTimerCount()).toBe(0)
+  })
+})
+
+function middlewareFixture() {
+  const ctx = new Invocation({})
+  const raw = new Request('https://app/', { method: 'POST', body: 'upload' })
+  ctx.request = raw
+  const next = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+  const context = {
+    req: { raw, param: () => ({}) },
+    res: new Response('route'),
+    finalized: true,
+    get: vi.fn<() => unknown>(),
+    set: vi.fn<() => void>(),
+    header: vi.fn<() => void>(),
+  }
+  ctx.hono = { context, next, delegated: false }
+  const pass = () => runHonoCall('hono.next', {}, empty, ctx)
+  const input = () => runFetchCall('request.body', {}, empty, ctx)
+  return { pass, input, next, ctx }
+}
+
+describe('middleware delegation', () => {
+  it('allows the next handler to claim the upload only once', async () => {
+    const { pass, input, next } = middlewareFixture()
+    await pass()
+    await expect(pass()).rejects.toThrow('Invalid middleware delegation')
+    await expect(input()).rejects.toThrow('Request already delegated')
+    expect(next).toHaveBeenCalledOnce()
+  })
+
+  it('keeps a claimed request body with the current handler', async () => {
+    const { pass, input, next, ctx } = middlewareFixture()
+    expect(await input()).toEqual(json({ id: 1 }))
+    await expect(pass()).rejects.toThrow('Invalid middleware delegation')
+    expect(next).not.toHaveBeenCalled()
+    expect(await new Response(ctx.streams.take(1)).text()).toBe('upload')
   })
 })
 
