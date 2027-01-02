@@ -257,7 +257,9 @@ describe('Durable Object handles', () => {
     expect(jurisdiction).toHaveBeenCalledWith('eu')
     expect(ns.idFromName).toHaveBeenCalledWith('orders')
     expect(ns.get).not.toHaveBeenCalled()
-    expect(await call('stub', { id: 1, location_hint: 'weur' })).toEqual(json({ id: 2 }))
+    expect(await call('stub', { id: 1, options: { locationHint: 'weur' } })).toEqual(
+      json({ id: 2 }),
+    )
     expect(ns.get).toHaveBeenCalledExactlyOnceWith(id, { locationHint: 'weur' })
     expect(ns.get.mock.calls[0][0]).toBe(id)
     const args = { id: 2, method: 'add' }
@@ -273,13 +275,12 @@ describe('Durable Object handles', () => {
   it('keeps stub retry overrides independent of placement and platform defaults', async () => {
     const { call, id, ns } = fixture()
     await call('idFromName', { value: 'cart' })
-    await call('stub', { id: 1, location_hint: null })
-    await call('stub', { id: 1, retry: { max_retries: 0 } })
-    await call('get', { name: 'cart', retry: { timeout_ms: 500 } })
+    await call('stub', { id: 1 })
+    await call('stub', { id: 1, options: { retry: { maxRetries: 0 } } })
+    await call('get', { name: 'cart', options: { retry: { timeoutMs: 500 } } })
     await call('get', {
       name: 'cart',
-      location_hint: 'apac-ne',
-      retry: { max_retries: 10, timeout_ms: 60_000 },
+      options: { locationHint: 'apac-ne', retry: { maxRetries: 10, timeoutMs: 60_000 } },
     })
     expect(ns.get.mock.calls).toEqual([
       [id],
@@ -295,12 +296,12 @@ describe('Durable Object handles', () => {
       null,
       [],
       false,
-      ...[-1, 11, 0.5, '1', null].map((max_retries) => ({ max_retries })),
-      ...[499, 60_001, 501.5, '500', null].map((timeout_ms) => ({ timeout_ms })),
+      ...[-1, 11, 0.5, '1', null].map((maxRetries) => ({ maxRetries })),
+      ...[499, 60_001, 501.5, '500', null].map((timeoutMs) => ({ timeoutMs })),
     ]
     await Promise.all(
       invalid.map((retry) =>
-        expect(call('get', { name: 'cart', retry })).rejects.toThrow(
+        expect(call('get', { name: 'cart', options: { retry } })).rejects.toThrow(
           'Invalid Durable Object retry',
         ),
       ),
@@ -321,7 +322,9 @@ describe('Durable Object handles', () => {
     expect(await call('newUniqueId', { jurisdiction: 'us' })).toEqual(json({ id: 2, text }))
     ns.newUniqueId.mockReturnValueOnce({ toString: () => 'invalid' })
     await expect(call('newUniqueId', {})).rejects.toThrow('Invalid Durable Object ID')
-    await expect(call('stub', { id: 2, location_hint: 'unknown' })).rejects.toThrow('location hint')
+    await expect(call('stub', { id: 2, options: { locationHint: 'unknown' } })).rejects.toThrow(
+      'location hint',
+    )
     await expect(call('newUniqueId', { jurisdiction: 'unknown' })).rejects.toThrow('jurisdiction')
     expect(ns.get).not.toHaveBeenCalled()
   })
@@ -439,17 +442,11 @@ describe('SQLite-backed Durable Object storage', () => {
 
   it('iterates a bounded key range without serializing the values', async () => {
     const { call, values, list, trace } = storageFixture()
-    const opts = { prefix: 'a/', start_after: 'a/0', end: 'b', limit: 2, reverse: true }
+    const opts = { prefix: 'a/', startAfter: 'a/0', end: 'b', limit: 2, reverse: true }
     values.set('a/🍵', 1n)
     values.set('a/茶', new Uint8Array(65536))
     expect(await call('listKeys', opts)).toEqual(json([...values.keys()]))
-    expect(list).toHaveBeenCalledExactlyOnceWith({
-      prefix: 'a/',
-      startAfter: 'a/0',
-      end: 'b',
-      limit: 2,
-      reverse: true,
-    })
+    expect(list).toHaveBeenCalledExactlyOnceWith(opts)
     expect(trace).toEqual([])
     const from = { prefix: '', start: '', end: '', limit: 1, reverse: false }
     list.mockReturnValueOnce([])
@@ -489,9 +486,9 @@ describe('SQLite-backed Durable Object storage', () => {
     const opts = { prefix: '', limit: 1, reverse: false }
     await Promise.all(
       [
-        { start: '', start_after: '' },
+        { start: '', startAfter: '' },
         { start: 1 },
-        { start_after: {} },
+        { startAfter: {} },
         { end: null },
         { prefix: null },
         { reverse: 0 },

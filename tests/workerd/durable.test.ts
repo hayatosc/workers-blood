@@ -165,10 +165,10 @@ describe('Durable Object storage and RPC', () => {
         expect(await list({ limit: 2 ** 31 - 1 })).toEqual(json(keys))
         expect(() => [...state.storage.kv.list({ limit: 2 ** 31 })]).toThrow(TypeError)
         expect(await list({ start: 'a', end: 'a/' })).toEqual(json(['a', 'a\0b']))
-        expect(await list({ start_after: 'a', end: 'a/' })).toEqual(json(['a\0b']))
-        expect(
-          await list({ prefix: 'a/', start_after: 'a/0', end: 'a/🍵', reverse: true }),
-        ).toEqual(json(['a/\uE000', 'a/茶']))
+        expect(await list({ startAfter: 'a', end: 'a/' })).toEqual(json(['a\0b']))
+        expect(await list({ prefix: 'a/', startAfter: 'a/0', end: 'a/🍵', reverse: true })).toEqual(
+          json(['a/\uE000', 'a/茶']),
+        )
         expect(await list({ prefix: 'a/', limit: 2, reverse: true })).toEqual(
           json(['a/🍵', 'a/\uE000']),
         )

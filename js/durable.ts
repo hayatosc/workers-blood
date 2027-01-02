@@ -51,32 +51,26 @@ const hints = new Set([
   'me',
 ])
 
-function stubOptions(args: Record<string, unknown>): DurableStubOptions | undefined {
-  const { location_hint: hint, retry } = args
-  const hasHint = hint !== undefined && hint !== null
-  if (!hasHint && retry === undefined) return undefined
-  const options: DurableStubOptions = {}
-  if (hasHint) {
-    if (typeof hint !== 'string' || !hints.has(hint)) throw new TypeError('Invalid location hint')
-    options.locationHint = hint
-  }
-  if (retry !== undefined) {
-    if (!isRecord(retry) || Array.isArray(retry))
-      throw new TypeError('Invalid Durable Object retry')
-    const { max_retries: count, timeout_ms: ms } = retry
-    options.retry = {}
-    if (count !== undefined) {
-      if (typeof count !== 'number' || !Number.isInteger(count) || count < 0 || count > 10)
-        throw new TypeError('Invalid Durable Object retry count')
-      options.retry.maxRetries = count
-    }
-    if (ms !== undefined) {
-      if (typeof ms !== 'number' || !Number.isInteger(ms) || ms < 500 || ms > 60_000)
-        throw new TypeError('Invalid Durable Object retry timeout')
-      options.retry.timeoutMs = ms
-    }
-  }
-  return options
+function checkStubOptions(options: unknown): asserts options is DurableStubOptions | undefined {
+  if (options === undefined) return
+  if (!isRecord(options) || Array.isArray(options))
+    throw new TypeError('Invalid Durable Object options')
+  const { locationHint, retry } = options
+  if (locationHint !== undefined && (typeof locationHint !== 'string' || !hints.has(locationHint)))
+    throw new TypeError('Invalid location hint')
+  if (retry === undefined) return
+  if (!isRecord(retry) || Array.isArray(retry)) throw new TypeError('Invalid Durable Object retry')
+  const { maxRetries: count, timeoutMs: ms } = retry
+  if (
+    count !== undefined &&
+    (typeof count !== 'number' || !Number.isInteger(count) || count < 0 || count > 10)
+  )
+    throw new TypeError('Invalid Durable Object retry count')
+  if (
+    ms !== undefined &&
+    (typeof ms !== 'number' || !Number.isInteger(ms) || ms < 500 || ms > 60_000)
+  )
+    throw new TypeError('Invalid Durable Object retry timeout')
 }
 
 class DurableId {
@@ -88,8 +82,8 @@ class DurableId {
     this.#id = id
   }
 
-  get(args: Record<string, unknown>): DurableStub {
-    const options = stubOptions(args)
+  get(options: unknown): DurableStub {
+    checkStubOptions(options)
     return new DurableStub(options ? this.#ns.get(this.#id, options) : this.#ns.get(this.#id))
   }
 }
@@ -232,7 +226,7 @@ function listStorage(
   includeValues: boolean,
 ): Uint8Array {
   if (!kv.list) throw new MissingBinding('No Durable Object key listing')
-  const { prefix, start, start_after: startAfter, end, reverse, limit } = args
+  const { prefix, start, startAfter, end, reverse, limit } = args
   if (
     body.length ||
     typeof prefix !== 'string' ||
@@ -522,14 +516,14 @@ export async function runDurableCall(
   if (op === 'durable.stub') {
     const ref = ctx.value(args.id)
     if (!(ref instanceof DurableId)) throw new TypeError('Invalid Durable Object ID handle')
-    return json(ctx.save(ref.get(args)))
+    return json(ctx.save(ref.get(args.options)))
   }
   const ns = scopedNamespace(ctx, args)
   let id: unknown
   switch (op) {
     case 'durable.get':
       if (typeof args.name !== 'string') throw new TypeError('Invalid Durable Object name')
-      return json(ctx.save(new DurableId(ns, ns.idFromName(args.name)).get(args)))
+      return json(ctx.save(new DurableId(ns, ns.idFromName(args.name)).get(args.options)))
     case 'durable.idFromName':
       if (typeof args.value !== 'string') throw new TypeError('Invalid Durable Object name')
       id = ns.idFromName(args.value)

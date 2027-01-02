@@ -46,16 +46,18 @@ test "Durable Object retry fields preserve disabled retries and independent defa
         }
         let wire = durable_retry(retry)
         let text = std.json.encode(wire)
-        if use_count && use_timeout { return text == "{\"max_retries\":$count,\"timeout_ms\":$ms}" }
-        if use_count { return text == "{\"max_retries\":$count}" }
-        if use_timeout { return text == "{\"timeout_ms\":$ms}" }
+        if use_count && use_timeout { return text == "{\"maxRetries\":$count,\"timeoutMs\":$ms}" }
+        if use_count { return text == "{\"maxRetries\":$count}" }
+        if use_timeout { return text == "{\"timeoutMs\":$ms}" }
         text == "null"
     }
-    let off = durable_retry(DurableRetry { max_retries: .Some(0u32) })
-    let args = DurableName { binding: "JOBS", name: "cart", location_hint: .None, retry: off }
-    assert std.json.encode(args) == r#"{"binding":"JOBS","name":"cart","retry":{"max_retries":0}}"#
-    let defaults = DurableGetArgs { id: 7, location_hint: .None, retry: durable_retry(.{}) }
-    assert std.json.encode(defaults) == r#"{"id":7,"location_hint":null}"#
+    let off = durable_stub_options(.Default, DurableRetry { max_retries: .Some(0u32) })
+    let args = DurableName { binding: "JOBS", name: "cart", options: off }
+    assert std.json.encode(args) == r#"{"binding":"JOBS","name":"cart","options":{"retry":{"maxRetries":0}}}"#
+    let defaults = DurableGetArgs { id: 7, options: durable_stub_options(.Default, .{}) }
+    assert std.json.encode(defaults) == r#"{"id":7}"#
+    let located = DurableGetArgs { id: 8, options: durable_stub_options(.ApacNe, DurableRetry { timeout_ms: .Some(500u32) }) }
+    assert std.json.encode(located) == r#"{"id":8,"options":{"locationHint":"apac-ne","retry":{"timeoutMs":500}}}"#
 }
 
 test "DurableObjectStub retains the same target for RPC and fetch" {
@@ -80,15 +82,47 @@ fn encode_large_exchange(expected: Option<Vec<u8>>, replacement: Option<Vec<u8>>
     encode_exchange("job", expected, replacement)
 }
 
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields: true)
+struct StorageRange {
+    prefix: str
+    start: Option<str> = .None
+    start_after: Option<str> = .None
+    end: Option<str> = .None
+    reverse: bool
+    limit: u32
+}
+
+test "Durable key ranges keep escaped bounds and the direction independent" (seed: u64) {
+    verify.property(seed: seed ^ 847u64, trials: 96) { mut t =>
+        let key = t.utf8(128)
+        let bounds = t.pick(3)
+        let start: workers.DurableListStart = match bounds {
+            0 => .Unbounded, 1 => .At(key.clone()), _ => .After(key.clone()),
+        }
+        let opts = workers.DurableListOptions {
+            limit: 27u32, prefix: t.utf8(128), start, reverse: t.bool(),
+            end: if t.bool() { .Some(t.utf8(128)) } else { .None },
+        }
+        let .Ok(wire) = (try std.json.decode<StorageRange>(durable_list_args(opts))) else { return false }
+        if wire.prefix != opts.prefix || wire.reverse != opts.reverse || wire.end != opts.end || wire.limit != 27u32 { return false }
+        match bounds {
+            0 => wire.start.is_none() && wire.start_after.is_none(),
+            1 => wire.start == .Some(key) && wire.start_after.is_none(),
+            _ => wire.start_after == .Some(key) && wire.start.is_none(),
+        }
+    }
+}
+
 test "DurableStorageHost keeps inclusive and exclusive empty bounds distinct from no bounds" {
     let opts = workers.DurableListOptions { limit: 12u32 }
-    assert std.json.encode(durable_list_args(opts)) == r#"{"prefix":"","reverse":false,"limit":12}"#
+    assert durable_list_args(opts) == r#"{"prefix":"","reverse":false,"limit":12}"#
     opts.start = .At("")
-    assert std.json.encode(durable_list_args(opts)) == r#"{"prefix":"","start":"","reverse":false,"limit":12}"#
+    assert durable_list_args(opts) == r#"{"prefix":"","start":"","reverse":false,"limit":12}"#
     opts.start = .After("")
     opts.end = .Some("茶")
     opts.reverse = true
-    assert std.json.encode(durable_list_args(opts)) == r#"{"prefix":"","start_after":"","end":"茶","reverse":true,"limit":12}"#
+    assert durable_list_args(opts) == r#"{"prefix":"","startAfter":"","end":"茶","reverse":true,"limit":12}"#
 }
 
 test "DurableStorageHost distinguishes missing and empty values without copying binary results" {
@@ -248,5 +282,19 @@ test "Durable Object alarms reject unsafe times and malformed retry fields" {
         "null true",
     ] {
         assert (try decode_alarm(invalid)) == .Err(.BadWire)
+    }
+}
+
+@derive(std.Json)
+struct StorageKeys {
+    keys: Vec<str>
+}
+
+test "Durable multi-reads preserve the order of escaped and repeated keys" (seed: u64) {
+    verify.property(seed: seed ^ 846u64, trials: 96) { mut t =>
+        let keys = t.vec<str>(32u64) { mut tape => if tape.bool() { "same" } else { tape.utf8(128u64) } }
+        let wire = storage_keys_args(keys.view_of())
+        let .Ok(decoded) = (try std.json.decode<StorageKeys>(wire)) else { return false }
+        decoded.keys == keys
     }
 }

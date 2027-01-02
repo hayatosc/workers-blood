@@ -152,6 +152,7 @@ pub struct DurableRetry {
 }
 
 @derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "camelCase")
 struct DurableRetryWire {
     @std.Json(omit_empty)
     max_retries: Option<u32>
@@ -169,15 +170,31 @@ fn durable_retry(retry: DurableRetry) -> Option<DurableRetryWire> {
 }
 
 @derive(std.Json)
-struct DurableGetArgs {
-    id: u32
+@std.Json(rename_all: "camelCase")
+struct DurableStubOptions {
+    @std.Json(omit_empty)
     location_hint: Option<str>
     @std.Json(omit_empty)
     retry: Option<DurableRetryWire>
 }
 
+@budget(max_heap_allocs: 0)
+fn durable_stub_options(location: DurableLocation, retry: DurableRetry) -> Option<DurableStubOptions> {
+    let hint = location.hint()
+    let policy = durable_retry(retry)
+    if hint.is_none() && policy.is_none() { return .None }
+    .Some(DurableStubOptions { location_hint: hint, retry: policy })
+}
+
+@derive(std.Json)
+struct DurableGetArgs {
+    id: u32
+    @std.Json(omit_empty)
+    options: Option<DurableStubOptions>
+}
+
 pub fn DurableObjectId.get(id: DurableObjectId, location: DurableLocation = .Default, retry: DurableRetry = DurableRetry {}) -> DurableObjectStub needs { Host } fails { CallError } {
-    let args = DurableGetArgs { id: id.handle, location_hint: location.hint(), retry: durable_retry(retry) }
+    let args = DurableGetArgs { id: id.handle, options: durable_stub_options(location, retry) }
     durable_stub(call_json<JsValue>("durable.stub", std.json.encode(args), [])?)?
 }
 
@@ -186,14 +203,12 @@ struct DurableName {
     binding: str
     name: str
     @std.Json(omit_empty)
-    location_hint: Option<str>
-    @std.Json(omit_empty)
-    retry: Option<DurableRetryWire>
+    options: Option<DurableStubOptions>
 }
 
 pub fn DurableObjectStub.get_by_name(binding: str, name: str, location: DurableLocation = .Default, retry: DurableRetry = DurableRetry {}) -> DurableObjectStub needs { Host } fails { CallError } {
     let args = DurableName {
-        binding: binding.clone(), name: name.clone(), location_hint: location.hint(), retry: durable_retry(retry),
+        binding: binding.clone(), name: name.clone(), options: durable_stub_options(location, retry),
     }
     durable_stub(call_json<JsValue>("durable.get", std.json.encode(args), [])?)?
 }
@@ -228,9 +243,17 @@ struct StorageKey {
     key: str
 }
 
-@derive(std.Json)
-struct StorageKeys {
-    keys: Vec<str>
+@budget(max_heap_allocs: 1)
+fn storage_keys_args(keys: [str]) -> str {
+    let size = 11u64 + keys.len()
+    for key in keys { size += std.json.str_encoded_len(key) }
+    let writer = std.json.Writer.with_capacity(size)
+    writer.begin_object()
+    writer.field_array("keys") { mut list =>
+        for key in keys { list.str(key) }
+    }
+    writer.end_object()
+    writer.finish()
 }
 
 @derive(std.Json)
@@ -390,34 +413,28 @@ pub layer DurableAlarmHost: workers.DurableAlarm needs { Host } {
     }
 }
 
-@derive(std.Json)
-struct DurableListArgs {
-    prefix: str
-    @std.Json(omit_empty)
-    start: Option<str>
-    @std.Json(omit_empty)
-    start_after: Option<str>
-    @std.Json(omit_empty)
-    end: Option<str>
-    reverse: bool
-    limit: u32
-}
-
-fn durable_list_args(opts: workers.DurableListOptions) -> DurableListArgs {
-    let args = DurableListArgs {
-        prefix: opts.prefix.clone(),
-        start: .None,
-        start_after: .None,
-        end: opts.end.clone(),
-        reverse: opts.reverse,
-        limit: opts.limit,
-    }
+@budget(max_heap_allocs: 1)
+fn durable_list_args(opts: workers.DurableListOptions) -> str {
+    let capacity = 80u64 + std.json.str_encoded_len(opts.prefix)
+    if opts.end is .Some(end) { capacity += std.json.str_encoded_len(end) }
     match opts.start {
         .Unbounded => {},
-        .At(first) => { args.start = .Some(first.clone()) },
-        .After(previous) => { args.start_after = .Some(previous.clone()) },
+        .At(key) | .After(key) => { capacity += std.json.str_encoded_len(key) },
     }
-    args
+    let writer = std.json.Writer.with_capacity(capacity)
+    writer.begin_object()
+    writer.field("prefix", opts.prefix)
+    match opts.start {
+        .Unbounded => {},
+        .At(first) => writer.field("start", first),
+        .After(previous) => writer.field("startAfter", previous),
+    }
+    writer.field_opt("end", opts.end)
+    writer.field_bool("reverse", opts.reverse)
+    let limit: u32 = opts.limit
+    writer.field("limit", limit)
+    writer.end_object()
+    writer.finish()
 }
 
 pub layer DurableStorageHost: workers.DurableStorage, workers.DurableBatch, workers.DurableWriteBatch needs { Host } {
@@ -430,21 +447,21 @@ pub layer DurableStorageHost: workers.DurableStorage, workers.DurableBatch, work
     }
 
     fn list_keys(opts: workers.DurableListOptions) -> Vec<str> fails { workers.DurableStorageError } {
-        let args = std.json.encode(durable_list_args(opts))
+        let args = durable_list_args(opts)
         let keys = call_json<Vec<str>>("durable.storage.listKeys", args, []) catch { e => fail durable_storage_error(e) }
         opts.validate_page(keys.view_of())?
         keys
     }
 
     fn list_entries(opts: workers.DurableListOptions) -> Vec<workers.DurableEntry> fails { workers.DurableStorageError } {
-        let args = std.json.encode(durable_list_args(opts))
+        let args = durable_list_args(opts)
         let data = call("durable.storage.listEntries", args, []) catch { e => fail durable_storage_error(e) }
         decode_durable_entries(data.view_of(), opts)?
     }
 
     fn get_many(keys: [str]) -> Vec<Option<Vec<u8>>> fails { workers.DurableStorageError } {
         if keys.is_empty() { return [] }
-        let args = std.json.encode(StorageKeys { keys: keys.to_vec() })
+        let args = storage_keys_args(keys)
         let data = call("durable.storage.getMany", args, []) catch { e => fail durable_storage_error(e) }
         decode_stored_values(data.view_of(), keys.len())?
     }
