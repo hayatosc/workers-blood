@@ -5973,8 +5973,16 @@ function isD1Database(value) {
 function isR2Bucket(value) {
   return isRecord(value) && typeof value.get === "function";
 }
-function suspending(fn) {
-  return new WebAssembly.Suspending(fn);
+var asyncImports = new WeakMap;
+function linkImports(module, env, handlers) {
+  let names = asyncImports.get(module);
+  if (!names) {
+    names = WebAssembly.Module.imports(module).filter((item) => item.module === "env" && item.kind === "function" && Object.hasOwn(handlers, item.name)).map((item) => item.name);
+    asyncImports.set(module, names);
+  }
+  for (const name of names)
+    env[name] = new WebAssembly.Suspending(handlers[name]);
+  return { env };
 }
 var encoder7 = new TextEncoder;
 function readBytes(exports, ptr, len) {
@@ -6035,14 +6043,14 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
     return check(value) ? value : undefined;
   }
   function bindingImport(check, read, reply) {
-    return suspending(async (nsPtr, nsLen, ptr, len, outPtr, outLen) => {
+    return async (nsPtr, nsLen, ptr, len, outPtr, outLen) => {
       const exports = requireExports(getExports);
       const target = readBinding(exports, nsPtr, nsLen, check);
       if (!target)
         return -2;
       const result = await read(target, readBytes(exports, ptr, len));
       return result === undefined ? -1 : reply(outPtr, outLen, result);
-    });
+    };
   }
   const call = async (op, args, wasmBody, capacity) => {
     const dot = op.indexOf(".");
@@ -6280,7 +6288,7 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
     }
     return new Uint8Array;
   };
-  const fetchImport = (withStatus) => suspending(async (reqPtr, reqLen, outPtr, outLen) => {
+  const fetchImport = (withStatus) => async (reqPtr, reqLen, outPtr, outLen) => {
     const exports = requireExports(getExports);
     const reqBytes = readBytes(exports, reqPtr, reqLen);
     try {
@@ -6290,7 +6298,7 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
     } catch {
       return -1;
     }
-  });
+  };
   const defer = (start) => {
     if (typeof ctx?.waitUntil !== "function")
       return -1;
@@ -6326,183 +6334,182 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
     const key = readStr(exports, keyPtr, keyLen);
     return () => ns.delete(key);
   };
-  return {
-    env: {
-      wb_call: suspending(async (opPtr, opLen, argsPtr, argsLen, bodyPtr, bodyLen, outPtr, outLen) => {
-        const exports = requireExports(getExports);
-        try {
-          const op = readStr(exports, opPtr, opLen);
-          const args = JSON.parse(readStr(exports, argsPtr, argsLen));
-          if (!isRecord(args))
-            return -1;
-          const result = await call(op, args, readBytes(exports, bodyPtr, bodyLen), outLen >>> 0);
-          return sendResult(outPtr, outLen, result);
-        } catch (error) {
-          if (error instanceof MissingBinding)
-            return -2;
-          if (error instanceof DOMException && error.name === "TimeoutError")
-            return -3;
-          return -1;
-        }
-      }),
-      wb_take_result(outPtr, outLen) {
-        const data = pending;
-        pending = undefined;
-        return data ? copyResult(outPtr, outLen, data) : -1;
-      },
-      wb_fail_event(ptr, len) {
-        throw new Error(readStr(requireExports(getExports), ptr, len));
-      },
-      wb_now_ns() {
-        const ms = performance.now();
-        const ns = BigInt(Math.floor(ms)) * 1000000n + BigInt(Math.floor(ms % 1 * 1e6));
-        if (ns > lastTimeNs)
-          lastTimeNs = ns;
-        return lastTimeNs;
-      },
-      wb_wall_ns() {
-        return BigInt(Date.now()) * 1000000n;
-      },
-      wb_zone_offset(ms) {
-        return -60 * new Date(Number(ms)).getTimezoneOffset();
-      },
-      wb_sleep_ms: suspending((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
-      wb_span_context(outPtr, outLen) {
-        try {
-          const data = encodeActiveSpanContext(ctx?.tracing);
-          return data ? copyResult(outPtr, outLen, data) : 0;
-        } catch {
-          return -1;
-        }
-      },
-      wb_span_annotate(namePtr, nameLen, fieldsPtr, fieldsLen) {
-        try {
-          const span = ctx?.tracing?.getActiveSpan();
-          if (!span?.isTraced)
-            return;
-          const exports = requireExports(getExports);
-          if (nameLen)
-            span.updateName?.(readStr(exports, namePtr, nameLen));
-          spanFields(span, JSON.parse(readStr(exports, fieldsPtr, fieldsLen)));
-        } catch {
+  return linkImports(wasmModule, {
+    wb_take_result(outPtr, outLen) {
+      const data = pending;
+      pending = undefined;
+      return data ? copyResult(outPtr, outLen, data) : -1;
+    },
+    wb_fail_event(ptr, len) {
+      throw new Error(readStr(requireExports(getExports), ptr, len));
+    },
+    wb_now_ns() {
+      const ms = performance.now();
+      const ns = BigInt(Math.floor(ms)) * 1000000n + BigInt(Math.floor(ms % 1 * 1e6));
+      if (ns > lastTimeNs)
+        lastTimeNs = ns;
+      return lastTimeNs;
+    },
+    wb_wall_ns() {
+      return BigInt(Date.now()) * 1000000n;
+    },
+    wb_zone_offset(ms) {
+      return -60 * new Date(Number(ms)).getTimezoneOffset();
+    },
+    wb_span_context(outPtr, outLen) {
+      try {
+        const data = encodeActiveSpanContext(ctx?.tracing);
+        return data ? copyResult(outPtr, outLen, data) : 0;
+      } catch {
+        return -1;
+      }
+    },
+    wb_span_annotate(namePtr, nameLen, fieldsPtr, fieldsLen) {
+      try {
+        const span = ctx?.tracing?.getActiveSpan();
+        if (!span?.isTraced)
           return;
-        }
-      },
-      wb_span_begin(ptr, len, outPtr, outLen) {
-        try {
-          if (!ctx?.tracing)
-            return 0;
-          const exports = requireExports(getExports);
-          const record = JSON.parse(readStr(exports, ptr, len));
-          const spans = clients.spans ??= new TraceSpans(ctx.tracing);
-          return spans.begin(record, (bytes) => writeOut(exports, outPtr, outLen, bytes));
-        } catch {
+        const exports = requireExports(getExports);
+        if (nameLen)
+          span.updateName?.(readStr(exports, namePtr, nameLen));
+        spanFields(span, JSON.parse(readStr(exports, fieldsPtr, fieldsLen)));
+      } catch {
+        return;
+      }
+    },
+    wb_span_begin(ptr, len, outPtr, outLen) {
+      try {
+        if (!ctx?.tracing)
+          return 0;
+        const exports = requireExports(getExports);
+        const record = JSON.parse(readStr(exports, ptr, len));
+        const spans = clients.spans ??= new TraceSpans(ctx.tracing);
+        return spans.begin(record, (bytes) => writeOut(exports, outPtr, outLen, bytes));
+      } catch {
+        return -1;
+      }
+    },
+    wb_span_end(ptr, len) {
+      try {
+        clients.spans?.end(JSON.parse(readStr(requireExports(getExports), ptr, len)));
+      } catch {
+        return;
+      }
+    },
+    wb_console(ptr, len) {
+      const record = JSON.parse(readStr(requireExports(getExports), ptr, len));
+      if (!isRecord(record) || typeof record.message !== "string")
+        throw new TypeError("Invalid log record");
+      if (!clients.spans || typeof record.span_id !== "string")
+        return writeConsole(record);
+      return clients.spans.emit(record.trace_id, record.span_id, () => writeConsole(record));
+    },
+    wb_write_response(ptr, len) {
+      const exports = requireExports(getExports);
+      onResponse(readBytes(exports, ptr, len).slice());
+    },
+    wb_write_rpc_stream(id) {
+      onResponse({ id: id >>> 0 });
+    },
+    wb_write_rpc_response(ptr, len, id) {
+      const exports = requireExports(getExports);
+      onResponse({ id: id >>> 0, head: readBytes(exports, ptr, len).slice() });
+    },
+    wb_write_queue_result(ptr, len) {
+      const exports = requireExports(getExports);
+      onQueueResult(readBytes(exports, ptr, len).slice());
+    },
+    wb_env_get(keyPtr, keyLen, outPtr, outLen) {
+      const exports = requireExports(getExports);
+      const key = readStr(exports, keyPtr, keyLen);
+      const val = env ? lookupBinding(env, key) : undefined;
+      if (typeof val !== "string")
+        return -1;
+      return sendResult(outPtr, outLen, encoder7.encode(val));
+    },
+    wb_ctx_wait_until_fetch(reqPtr, reqLen) {
+      const exports = requireExports(getExports);
+      const reqBytes = readBytes(exports, reqPtr, reqLen);
+      try {
+        const req = decodeRequest(reqBytes);
+        return defer(async () => {
+          const response = await globalThis.fetch(req);
+          await response.body?.cancel();
+        });
+      } catch {
+        return -1;
+      }
+    },
+    wb_ctx_wait_until_kv_put: (...args) => deferKvWrite(kvPut(...args)),
+    wb_ctx_wait_until_kv_delete: (...args) => deferKvWrite(kvDelete(...args))
+  }, {
+    async wb_call(opPtr, opLen, argsPtr, argsLen, bodyPtr, bodyLen, outPtr, outLen) {
+      const exports = requireExports(getExports);
+      try {
+        const op = readStr(exports, opPtr, opLen);
+        const args = JSON.parse(readStr(exports, argsPtr, argsLen));
+        if (!isRecord(args))
           return -1;
-        }
-      },
-      wb_span_end(ptr, len) {
-        try {
-          clients.spans?.end(JSON.parse(readStr(requireExports(getExports), ptr, len)));
-        } catch {
-          return;
-        }
-      },
-      wb_console(ptr, len) {
-        const record = JSON.parse(readStr(requireExports(getExports), ptr, len));
-        if (!isRecord(record) || typeof record.message !== "string")
-          throw new TypeError("Invalid log record");
-        if (!clients.spans || typeof record.span_id !== "string")
-          return writeConsole(record);
-        return clients.spans.emit(record.trace_id, record.span_id, () => writeConsole(record));
-      },
-      wb_write_response(ptr, len) {
-        const exports = requireExports(getExports);
-        onResponse(readBytes(exports, ptr, len).slice());
-      },
-      wb_write_rpc_stream(id) {
-        onResponse({ id: id >>> 0 });
-      },
-      wb_write_rpc_response(ptr, len, id) {
-        const exports = requireExports(getExports);
-        onResponse({ id: id >>> 0, head: readBytes(exports, ptr, len).slice() });
-      },
-      wb_write_queue_result(ptr, len) {
-        const exports = requireExports(getExports);
-        onQueueResult(readBytes(exports, ptr, len).slice());
-      },
-      wb_env_get(keyPtr, keyLen, outPtr, outLen) {
-        const exports = requireExports(getExports);
-        const key = readStr(exports, keyPtr, keyLen);
-        const val = env ? lookupBinding(env, key) : undefined;
-        if (typeof val !== "string")
-          return -1;
-        return sendResult(outPtr, outLen, encoder7.encode(val));
-      },
-      wb_kv_get: bindingImport(isKvNamespace, async (ns, key) => {
-        const value = await ns.get(decodeWireText(key), { type: "arrayBuffer" });
-        if (value === null || value === undefined)
-          return;
-        return value instanceof Uint8Array ? value : new Uint8Array(value);
-      }, copyResult),
-      wb_kv_put: suspending((...args) => runKvWrite(kvPut(...args))),
-      wb_kv_delete: suspending((...args) => runKvWrite(kvDelete(...args))),
-      wb_kv_list: bindingImport(isKvNamespace, async (ns, bytes) => {
-        const prefix = decodeWireText(bytes);
-        const result = await ns.list(prefix ? { prefix } : undefined);
-        return encoder7.encode((result?.keys ?? []).map((key) => key.name).join(`
+        const result = await call(op, args, readBytes(exports, bodyPtr, bodyLen), outLen >>> 0);
+        return sendResult(outPtr, outLen, result);
+      } catch (error) {
+        if (error instanceof MissingBinding)
+          return -2;
+        if (error instanceof DOMException && error.name === "TimeoutError")
+          return -3;
+        return -1;
+      }
+    },
+    wb_sleep_ms: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    wb_kv_get: bindingImport(isKvNamespace, async (ns, key) => {
+      const value = await ns.get(decodeWireText(key), { type: "arrayBuffer" });
+      if (value === null || value === undefined)
+        return;
+      return value instanceof Uint8Array ? value : new Uint8Array(value);
+    }, copyResult),
+    wb_kv_put: (...args) => runKvWrite(kvPut(...args)),
+    wb_kv_delete: (...args) => runKvWrite(kvDelete(...args)),
+    wb_kv_list: bindingImport(isKvNamespace, async (ns, bytes) => {
+      const prefix = decodeWireText(bytes);
+      const result = await ns.list(prefix ? { prefix } : undefined);
+      return encoder7.encode((result?.keys ?? []).map((key) => key.name).join(`
 `));
-      }, copyResult),
-      wb_d1_run: bindingImport(isD1Database, runD1, sendResult),
-      wb_d1_exec_script: suspending(async (nsPtr, nsLen, scriptPtr, scriptLen) => {
-        const exports = requireExports(getExports);
-        const script = readStr(exports, scriptPtr, scriptLen);
-        const db = readBinding(exports, nsPtr, nsLen, isD1Database);
-        if (!db || typeof db.exec !== "function")
-          return -2;
-        try {
-          await db.exec(script);
-          return 0;
-        } catch (err) {
-          return -10 - classifyD1Error(err);
-        }
-      }),
-      wb_fetch: fetchImport(false),
-      wb_fetch_status: fetchImport(true),
-      wb_ctx_wait_until_fetch(reqPtr, reqLen) {
-        const exports = requireExports(getExports);
-        const reqBytes = readBytes(exports, reqPtr, reqLen);
-        try {
-          const req = decodeRequest(reqBytes);
-          return defer(async () => {
-            const response = await globalThis.fetch(req);
-            await response.body?.cancel();
-          });
-        } catch {
-          return -1;
-        }
-      },
-      wb_ctx_wait_until_kv_put: (...args) => deferKvWrite(kvPut(...args)),
-      wb_ctx_wait_until_kv_delete: (...args) => deferKvWrite(kvDelete(...args)),
-      wb_queue_send: suspending(async (nsPtr, nsLen, bodyPtr, bodyLen, delaySec) => {
-        const exports = requireExports(getExports);
-        const queue = readBinding(exports, nsPtr, nsLen, isRecord);
-        if (!hasMethod(queue, "send"))
-          return -2;
-        const delay = Number(delaySec);
-        try {
-          const body = readBytes(exports, bodyPtr, bodyLen).slice();
-          await queue.send(body, {
-            contentType: "bytes",
-            ...delay > 0 && { delaySeconds: delay }
-          });
-          return 0;
-        } catch {
-          return -1;
-        }
-      }),
-      wb_r2_call: bindingImport(isR2Bucket, (bucket, request) => runR2(bucket, request, invocation.streams), sendResult)
-    }
-  };
+    }, copyResult),
+    wb_d1_run: bindingImport(isD1Database, runD1, sendResult),
+    async wb_d1_exec_script(nsPtr, nsLen, scriptPtr, scriptLen) {
+      const exports = requireExports(getExports);
+      const script = readStr(exports, scriptPtr, scriptLen);
+      const db = readBinding(exports, nsPtr, nsLen, isD1Database);
+      if (!db || typeof db.exec !== "function")
+        return -2;
+      try {
+        await db.exec(script);
+        return 0;
+      } catch (err) {
+        return -10 - classifyD1Error(err);
+      }
+    },
+    wb_fetch: fetchImport(false),
+    wb_fetch_status: fetchImport(true),
+    async wb_queue_send(nsPtr, nsLen, bodyPtr, bodyLen, delaySec) {
+      const exports = requireExports(getExports);
+      const queue = readBinding(exports, nsPtr, nsLen, isRecord);
+      if (!hasMethod(queue, "send"))
+        return -2;
+      const delay = Number(delaySec);
+      try {
+        const body = readBytes(exports, bodyPtr, bodyLen).slice();
+        await queue.send(body, {
+          contentType: "bytes",
+          ...delay > 0 && { delaySeconds: delay }
+        });
+        return 0;
+      } catch {
+        return -1;
+      }
+    },
+    wb_r2_call: bindingImport(isR2Bucket, (bucket, request) => runR2(bucket, request, invocation.streams), sendResult)
+  });
 }
 function runWithBytes(wasmModule, invocation, ctx, exportName, inputBytes, producer) {
   let instanceExports = null;

@@ -665,6 +665,32 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
     await Promise.all(pending)
   })
 
+  it('links only requested JSPI imports and isolates each invocation', async () => {
+    const { loaded, wasmMod } = await loadBridge()
+    const worker = loaded.createWorker(wasmMod)
+    const imports = new Set(WebAssembly.Module.imports(wasmMod).map(({ name }) => name))
+    const instantiate = vi.spyOn(WebAssembly, 'instantiate')
+    try {
+      await Promise.all(
+        ['A', 'B'].map(async (message) => {
+          const res = await worker.fetch(new Request('https://app/'), { GREETING: message })
+          expect(await res.json()).toEqual({ message })
+        }),
+      )
+      const links = instantiate.mock.calls.map(([, args]) =>
+        Object.entries(args?.env ?? {}).filter(([, fn]) => fn instanceof WebAssembly.Suspending),
+      )
+      expect(links).toHaveLength(2)
+      for (const entries of links) {
+        expect(entries.length).toBeGreaterThan(0)
+        for (const [name] of entries) expect(imports.has(name)).toBe(true)
+      }
+      expect(links[0][0][1]).not.toBe(links[1][0][1])
+    } finally {
+      instantiate.mockRestore()
+    }
+  })
+
   it('executes real hello-kv Wasm directly from the embedded ESM source', async () => {
     const { loaded, wasmMod } = await loadBridge()
     const worker = loaded.createWorker(wasmMod)
