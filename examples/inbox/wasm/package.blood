@@ -1,0 +1,13 @@
+Package {
+    name: "inbox.wasm"
+    entry: "inbox.wasm.wb_main"
+    caps: []
+    deps: [
+        Dep { name: "inbox", caps: [] }
+        Dep { name: "workers", allow_ffi: true, caps: [] }
+    ]
+    ffi: Ffi {
+        symbols: ["wb_*"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}

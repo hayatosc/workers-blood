@@ -47,7 +47,7 @@ describe('AI Search on workerd with a local binding', () => {
     })
     expect(await (await request()).text()).toContain('BadWire')
     expect(await (await request()).text()).toContain('BadWire')
-    expect(await (await request('?instance=docs')).text()).toContain('Failed')
+    expect(await (await request('?instance=docs')).text()).toContain('CallError.Invalid')
     expect(list).toHaveBeenCalledTimes(4)
   })
 
@@ -299,7 +299,7 @@ describe('AI Search on workerd with a local binding', () => {
         { TEST_SEARCH: { items: { get: () => ({ download }), upload } } },
       )
       expect(response.status).toBe(500)
-      expect(await response.text()).toContain('Failed')
+      expect(await response.text()).toContain('Invalid')
       expect(upload).not.toHaveBeenCalled()
       expect(cancel).toHaveBeenCalledOnce()
       expect(body.locked).toBe(false)
@@ -737,7 +737,7 @@ describe('Workers AI with a local binding on workerd', () => {
       })
     const rejected = await invoke('🍵'.repeat(1025))
     expect(rejected.status).toBe(500)
-    expect(await rejected.text()).toBe('search failed: CallError.Failed')
+    expect(await rejected.text()).toBe('search failed: CallError.Invalid')
     expect(websearch).not.toHaveBeenCalled()
     const found = await invoke(query)
     expect(found.status).toBe(200)

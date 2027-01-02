@@ -1,0 +1,133 @@
+/// One service per binding, so a binding's name is written once and `needs` says which one is used.
+///
+/// ```blood
+/// @workers.binding("TODOS")
+/// @derive(workers.KvBinding)
+/// pub service Todos {
+///     fn get(key: workers.KvKey) -> Option<Vec<u8>> fails { workers.KvError }
+///     fn put(key: workers.KvKey, value: Vec<u8>, ttl: Option<workers.KvTtl>) fails { workers.KvError }
+/// }
+/// ```
+///
+/// A service lists only the operations it uses. `provide { Todos.Bound }` runs them on `workers.Kv`,
+/// so the same layer works over `workers.host.KvHost` and `workers.Kv.Memory`.
+namespace workers
+
+pub struct BindingAttrs {
+    pub name: str = ""
+}
+
+/// The binding's name in `cloudflare.config.ts`.
+@deriver(workers.refuse_binding, attrs: workers.BindingAttrs)
+pub trait binding {}
+
+@budget(max_steps: 1000)
+pub fn refuse_binding(_s: std.meta.Schema) -> std.meta.DerivePlan {
+    .Refuse { field: "", reason: "@workers.binding names the binding of a service: derive workers.KvBinding, R2Binding, QueueBinding or d1.Binding beside it" }
+}
+
+/// `{T}.Bound` over `workers.Kv`, `workers.KvNamespace` and `workers.KvBulk`.
+@deriver(
+    workers.derive_kv_binding,
+    attr_owner: workers.binding,
+    outputs: ["layer {T}.Bound"],
+    uses: [workers.binding, workers.Kv, workers.KvNamespace, workers.KvBulk],
+)
+pub trait KvBinding {}
+
+/// `{T}.Bound` over `workers.R2`.
+@deriver(
+    workers.derive_r2_binding,
+    attr_owner: workers.binding,
+    outputs: ["layer {T}.Bound"],
+    uses: [workers.binding, workers.R2],
+)
+pub trait R2Binding {}
+
+/// `{T}.Bound` over `workers.Queue` and `workers.QueueBatch`.
+@deriver(
+    workers.derive_queue_binding,
+    attr_owner: workers.binding,
+    outputs: ["layer {T}.Bound"],
+    uses: [workers.binding, workers.Queue, workers.QueueBatch],
+)
+pub trait QueueBinding {}
+
+fn refused(reason: str) -> std.meta.Refused {
+    std.meta.Refused { field: "", reason: reason.clone() }
+}
+
+fn binding_name(s: std.meta.Schema, attrs: Vec<std.meta.Attr>) -> str fails { std.meta.Refused } {
+    let owner = std.meta.declared_use(s, "workers.binding")?
+    for attr in attrs {
+        if attr.by.id != owner.id { continue }
+        for arg in attr.args {
+            if arg.value is std.meta.AttrValue.Str { value } && !value.is_empty() { return value.clone() }
+        }
+    }
+    fail refused("write @workers.binding(\"NAME\") with the name in cloudflare.config.ts")
+}
+
+/// Forwards every operation of the service to the backend that declares it, binding name first.
+/// Each backend is `"service: op op"`.
+fn bound_layer(s: std.meta.Schema, backends: Vec<str>) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, s.target)
+    let std.meta.DefShape.Service { ops, attrs, .. } = info.shape else {
+        fail refused("${info.name} is not a service")
+    }
+    let name = binding_name(s, attrs)?
+    let b = std.meta.builder(s)
+    let fns: Vec<std.meta.ImplFn> = []
+    let used: Vec<str> = []
+    for op in ops {
+        let service = ""
+        for backend in backends {
+            let parts = std.text.split(backend, ": ")
+            for known in std.text.split(parts[1], " ") {
+                if known == op.sig.name { service = parts[0].clone() }
+            }
+        }
+        if service.is_empty() {
+            let known = std.text.join(backends, "; ")
+            fail refused("${info.name}.${op.sig.name} is not an operation of this binding; it has $known")
+        }
+        if !used.contains(service) { used.push(service.clone()) }
+        let args: Vec<std.meta.CallArg> = [std.meta.read_arg(std.meta.str_lit(mut b, name))]
+        for i in 0..op.sig.params.len() {
+            args.push(std.meta.read_arg(std.meta.param(mut b, i.to_u32())))
+        }
+        let callee = std.meta.declared_use(s, service)?
+        let call = std.meta.push_expr(mut b, .Call { callee, type_args: [], has_member: true, member: op.sig.name.clone(), args })
+        let body = std.meta.push_expr(mut b, .Propagate { value: call })
+        fns.push(.{ name: op.sig.name.clone(), overflow: .Default, body })
+    }
+    let needs = []
+    for service in used { needs.push(std.meta.named_ty(mut b, std.meta.declared_use(s, service)?)) }
+    std.meta.items(b, [.Layer { name: "${info.name}.Bound", params: [], needs, ops: fns }])
+}
+
+/// The plan `{T}.Bound` forwarding, for a package that adds its own kind of binding.
+pub fn binding_plan(s: std.meta.Schema, backends: Vec<str>) -> std.meta.DerivePlan {
+    try { bound_layer(s, backends)? } catch {
+        std.meta.Refused { field, reason } => .Refuse { field, reason },
+    }
+}
+
+@budget(max_steps: 5000000)
+pub fn derive_kv_binding(s: std.meta.Schema) -> std.meta.DerivePlan {
+    binding_plan(s, [
+        "workers.Kv: get put delete list_prefix",
+        "workers.KvNamespace: check_binding get_with_options put_with_options list",
+        "workers.KvBulk: get_text",
+    ])
+}
+
+@budget(max_steps: 5000000)
+pub fn derive_r2_binding(s: std.meta.Schema) -> std.meta.DerivePlan {
+    binding_plan(s, ["workers.R2: get head put delete list_prefix create_multipart upload_part complete_multipart abort_multipart"])
+}
+
+@budget(max_steps: 5000000)
+pub fn derive_queue_binding(s: std.meta.Schema) -> std.meta.DerivePlan {
+    binding_plan(s, ["workers.Queue: send", "workers.QueueBatch: send_bytes"])
+}

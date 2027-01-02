@@ -1,0 +1,8 @@
+// refused: only a Durable Object has `init`
+namespace refused.workflow_init
+
+@workers.binding("PRICES")
+@derive(workers.Workflow)
+pub service Prices {
+    fn init() fails { workers.Failure }
+}

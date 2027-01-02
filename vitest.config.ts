@@ -4,7 +4,17 @@ import { defineConfig } from 'vitest/config'
 const globalSetup = './tests/workerd/build.ts'
 const bridgeTests = 'js/bridge.test.ts'
 const networkTests = 'js/network.test.ts'
-const examples = ['hello-kv', 'http-api', 'd1-todos', 'queue-fetch', 'r2-objects']
+const examples = [
+  'chat',
+  'checkout',
+  'd1-todos',
+  'hello-kv',
+  'http-api',
+  'inbox',
+  'queue-fetch',
+  'r2-objects',
+  'visits',
+]
 
 export default defineConfig({
   test: {
@@ -16,6 +26,9 @@ export default defineConfig({
           exclude: [bridgeTests, networkTests],
         },
       },
+      { test: { name: 'cli', include: ['cli/**/*.test.ts'] } },
+      { test: { name: 'refusals', include: ['tests/refusals/*.test.ts'] } },
+      { test: { name: 'docs', include: ['tests/docs/*.test.ts'] } },
       { test: { name: 'js-bridge', globalSetup, include: [bridgeTests] } },
       { test: { name: 'js-network', globalSetup, include: [networkTests] } },
       {
@@ -52,6 +65,20 @@ export default defineConfig({
           globalSetup,
           include: ['tests/workerd/http/*.test.ts'],
         },
+      },
+      {
+        plugins: [
+          cloudflareTest({
+            remoteBindings: false,
+            config: './tests/workerd/app/cloudflare.config.ts',
+            miniflare: {
+              workflows: {
+                TEST_CHECKOUT: { name: 'workers-blood-app-checkout', className: 'Checkout' },
+              },
+            },
+          }),
+        ],
+        test: { name: 'app', globalSetup, include: ['tests/workerd/app/*.test.ts'] },
       },
       ...examples.flatMap((app) => {
         const project = (name: string, ...include: string[]) => ({

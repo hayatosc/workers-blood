@@ -249,9 +249,9 @@ fn r2_write_args(bucket: R2Bucket, key: workers.R2Key, options_size: u64, only_i
 
 @budget(max_heap_allocs: 1)
 fn R2Bucket.put_args(bucket: R2Bucket, key: workers.R2Key, options: R2BucketPutOptions, only_if: Option<R2Conditional> = .None, stream: Option<u32> = .None) -> str fails { CallError } {
-    if !options.valid_checksum() { fail .Failed }
-    if options.http_metadata.cache_expiry_ms is .Some(ms) && !valid_r2_date(ms) { fail .Failed }
-    if only_if is .Some(condition) && !condition.valid() { fail .Failed }
+    if !options.valid_checksum() { fail .Invalid }
+    if options.http_metadata.cache_expiry_ms is .Some(ms) && !valid_r2_date(ms) { fail .Invalid }
+    if only_if is .Some(condition) && !condition.valid() { fail .Invalid }
     let size = r2_metadata_size(options.http_metadata, options.custom_metadata, options.storage_class)
     if options.checksum is .Some(digest) { size += 12u64 + digest.hex.len() }
     if options.md5.is_some() { size += 41u64 }
@@ -270,7 +270,7 @@ fn R2Bucket.put_args(bucket: R2Bucket, key: workers.R2Key, options: R2BucketPutO
 
 @budget(max_heap_allocs: 1)
 fn R2Bucket.multipart_args(bucket: R2Bucket, key: workers.R2Key, options: R2MultipartOptions) -> str fails { CallError } {
-    if options.http_metadata.cache_expiry_ms is .Some(ms) && !valid_r2_date(ms) { fail .Failed }
+    if options.http_metadata.cache_expiry_ms is .Some(ms) && !valid_r2_date(ms) { fail .Invalid }
     let size = r2_metadata_size(options.http_metadata, options.custom_metadata, options.storage_class)
     r2_write_args(bucket, key, size, .None, .None) { mut writer =>
         write_r2_metadata(mut writer, options.http_metadata, options.custom_metadata, options.storage_class)
@@ -376,8 +376,8 @@ pub fn R2Bucket.delete_many(bucket: R2Bucket, keys: [workers.R2Key]) needs { Hos
 
 @budget(max_heap_allocs: 1)
 fn r2_list_args(binding: str, options: R2ListOptions) -> str fails { CallError } {
-    if options.start_after is .Some(key) && (key.is_empty() || key.len() > workers.R2_KEY_MAX_BYTES) { fail .Failed }
-    if options.limit is .Some(n) && R2ListLimit.check(n).is_none() { fail .Failed }
+    if options.start_after is .Some(key) && (key.is_empty() || key.len() > workers.R2_KEY_MAX_BYTES) { fail .Invalid }
+    if options.limit is .Some(n) && R2ListLimit.check(n).is_none() { fail .Invalid }
     let writer = binding_writer(binding, 48u64 + host_json_size(options))
     writer.field_object("options") { mut fields =>
         r2_string_field(mut fields, "prefix", options.prefix)
@@ -616,7 +616,7 @@ pub struct R2InvalidRange {}
 
 @budget(max_heap_allocs: 1)
 fn r2_get_args(bucket: R2Bucket, key: workers.R2Key, options: R2GetOptions) -> str fails { CallError, R2InvalidRange } {
-    if options.only_if is .Some(condition) && !condition.valid() { fail .Failed }
+    if options.only_if is .Some(condition) && !condition.valid() { fail .Invalid }
     if options.range is .Some(part) && !part.valid() { fail R2InvalidRange {} }
     let writer = binding_key_writer(bucket.binding, key.raw, 12u64 + host_json_size(options))
     writer.field_object("options") { mut fields =>

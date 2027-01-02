@@ -35,9 +35,14 @@ export function bundleBridgeJs(): string {
   )
   const factories = Object.keys(worker).toSorted()
   const body = raw.replaceAll('\r\n', '\n')
-  const exports = factories.map(
-    (name) => `function ${name}(wasmModule){return __wb.${name}(wasmModule)}`,
-  )
+  const exports = Object.entries(worker)
+    .toSorted(([a], [b]) => (a < b ? -1 : 1))
+    .map(([name, factory]) => {
+      // `rest` holds the optional parameters, which `length` leaves out.
+      const names = Array.from({ length: factory.length }, (_, index) => `arg${index}`)
+      const list = [...names, '...rest'].join(',')
+      return `function ${name}(${list}){return __wb.${name}(${list})}`
+    })
   return `const __wb = (module => {
 ${body}
 return module.exports
@@ -60,17 +65,24 @@ pub fn bridge_js() -> str {
 }
 
 /// Returns a self-contained Cloudflare Workers ESM entrypoint that imports the given Wasm module path
-/// and exports \`default createWorker(mod)\`.
-pub fn worker_js(wasm_import_path: str) -> str {
+/// and exports \`default createWorker(mod)\`. With \`request_headers\`, \`fetch\` passes on only those
+/// headers of a request, and Blood sees no others.
+pub fn worker_js(wasm_import_path: str, request_headers: Option<Vec<str>> = .None) -> str {
     let out = bridge_with_wasm(wasm_import_path)
-    out.push("export default createWorker(__wb_wasm);\\n")
+    out.push("export default createWorker(\${create_args(request_headers)});\\n")
     out
 }
 
-pub fn pages_function_js(wasm_import_path: str) -> str {
+/// The same for a Pages Function.
+pub fn pages_function_js(wasm_import_path: str, request_headers: Option<Vec<str>> = .None) -> str {
     let out = bridge_with_wasm(wasm_import_path)
-    out.push("export const onRequest = createPagesFunction(__wb_wasm);\\n")
+    out.push("export const onRequest = createPagesFunction(\${create_args(request_headers)});\\n")
     out
+}
+
+priv fn create_args(request_headers: Option<Vec<str>>) -> str {
+    let .Some(names) = request_headers else { return "__wb_wasm" }
+    "__wb_wasm, { requestHeaders: \${std.json.encode(names)} }"
 }
 
 priv fn bridge_with_wasm(wasm_import_path: str) -> str {

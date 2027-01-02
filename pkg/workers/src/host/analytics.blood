@@ -73,7 +73,7 @@ fn append_analytics_field(mut body: std.bytes.Bytes, field: Option<Vec<u8>>) -> 
 
 @budget(max_heap_allocs: 2)
 fn analytics_bytes_payload(binding: str, point: BinaryAnalyticsPoint) -> (str, Vec<u8>) fails { CallError } {
-    let .Some(size) = point.size() else { fail .Failed }
+    let .Some(size) = point.size() else { fail .Invalid }
     let body = std.bytes.Bytes.with_capacity(size)
     let writer = binding_writer(binding, 64u64 + 6u64 * point.blobs.len() + host_json_size(point.doubles))
     writer.key("point")
@@ -96,7 +96,7 @@ pub fn write_data_point_bytes(binding: str, point: BinaryAnalyticsPoint) needs {
 
 @budget(max_heap_allocs: 1)
 fn analytics_args(binding: str, point: AnalyticsPoint) -> str fails { CallError } {
-    if !point.valid() { fail .Failed }
+    if !point.valid() { fail .Invalid }
     let writer = binding_writer(binding, 9u64 + host_json_size(point))
     writer.field("point", point)
     writer.end_object()
@@ -155,7 +155,7 @@ fn MemAnalyticsLog.reserve(mut log: MemAnalyticsLog) -> bool {
 
 pub layer AnalyticsEngine.Memory(state: std.sync.Shared<std.sync.Mutex<MemAnalyticsLog>>): AnalyticsEngine, AnalyticsBytes {
     fn write(binding: str, point: AnalyticsPoint) fails { CallError } {
-        if !point.valid() { fail .Failed }
+        if !point.valid() { fail .Invalid }
         let written = std.sync.Shared.with_mutex(state) { mut log =>
             if !log.reserve() { return false }
             log.pending.push(AnalyticsWrite { binding: binding.clone(), point: point.clone() })
@@ -165,7 +165,7 @@ pub layer AnalyticsEngine.Memory(state: std.sync.Shared<std.sync.Mutex<MemAnalyt
     }
 
     fn write_bytes(binding: str, point: BinaryAnalyticsPoint) fails { CallError } {
-        if !point.valid() { fail .Failed }
+        if !point.valid() { fail .Invalid }
         let written = std.sync.Shared.with_mutex(state) { mut log =>
             if !log.reserve() { return false }
             log.binary.push(BinaryAnalyticsWrite { binding: binding.clone(), point: point.clone() })

@@ -123,7 +123,7 @@ pub fn DurableObjectId.from_name(binding: str, name: str, jurisdiction: DurableJ
 }
 
 pub fn DurableObjectId.from_string(binding: str, text: str, jurisdiction: DurableJurisdiction = .Default) -> DurableObjectId needs { Host } fails { CallError } {
-    if !valid_durable_id(text) { fail .Failed }
+    if !valid_durable_id(text) { fail .Invalid }
     durable_id("durable.idFromString", binding, text, jurisdiction)?
 }
 
@@ -253,11 +253,11 @@ fn storage_keys_args(keys: [str]) -> str {
     writer.finish()
 }
 
-fn durable_storage_error(err: CallError) -> workers.DurableStorageError {
-    match err {
+fn durable_storage_error(op: str, error: CallError) -> workers.DurableStorageError needs { Host } {
+    match error {
         .MissingBinding => .Unavailable,
         .BadWire => .BadWire,
-        .Failed | .Timeout => .HostFailure,
+        _ => .Host { op: op.clone(), failure: error.failure() },
     }
 }
 
@@ -420,17 +420,17 @@ struct AlarmArgs {
 }
 
 fn durable_read<T>(op: str, args: str, decode: |[u8]| -> Result<T, workers.DurableStorageError> from {}) -> T needs { Host } fails { workers.DurableStorageError } {
-    let result = call_decoded<Result<T, workers.DurableStorageError>>(op, args, [], decode) catch { err => fail durable_storage_error(err) }
+    let result = call_decoded<Result<T, workers.DurableStorageError>>(op, args, [], decode) catch { err => fail durable_storage_error(op, err) }
     result?
 }
 
 fn durable_write(op: str, args: str, body: Vec<u8>) needs { Host } fails { workers.DurableStorageError } {
-    call_ack(op, args, body.view_of()) catch { e => fail durable_storage_error(e) }
+    call_ack(op, args, body.view_of()) catch { e => fail durable_storage_error(op, e) }
 }
 
 pub layer DurableAlarmHost: workers.DurableAlarm needs { Host } {
     fn get() -> Option<workers.DurableAlarmTime> fails { workers.DurableStorageError } {
-        let raw = call_optional_uint("durable.alarm.get", "{}") catch { e => fail durable_storage_error(e) }
+        let raw = call_optional_uint("durable.alarm.get", "{}") catch { e => fail durable_storage_error("durable.alarm.get", e) }
         let .Some(ms) = raw else { return .None }
         let .Some(time) = workers.DurableAlarmTime.check(ms) else { fail .BadWire }
         .Some(time)
@@ -469,18 +469,39 @@ fn durable_list_args(opts: workers.DurableListOptions) -> str {
     writer.finish()
 }
 
-pub layer DurableStorageHost: workers.DurableStorage, workers.DurableBatch, workers.DurableWriteBatch needs { Host } {
+@derive(std.Json, Copy)
+struct TransactionId { id: u32 }
+
+pub layer DurableStorageHost: workers.DurableStorage, workers.DurableBatch, workers.DurableWriteBatch, workers.DurableTransactions needs { Host } {
+    fn begin() -> u32 fails { workers.DurableStorageError } {
+        let id = call_json<u32>("durable.transaction.begin", "{}", []) catch { e => fail durable_storage_error("durable.transaction.begin", e) }
+        if id == 0u32 { fail .BadWire }
+        id
+    }
+
+    fn commit(id: u32) fails { workers.DurableStorageError } {
+        call_empty("durable.transaction.commit", std.json.encode(TransactionId { id })) catch { e => fail durable_storage_error("durable.transaction.commit", e) }
+    }
+
+    fn rollback(id: u32) fails { workers.DurableStorageError } {
+        call_empty("durable.transaction.rollback", std.json.encode(TransactionId { id })) catch { e => fail durable_storage_error("durable.transaction.rollback", e) }
+    }
+
+    fn delete_all() fails { workers.DurableStorageError } {
+        call_empty("durable.storage.deleteAll", "{}") catch { e => fail durable_storage_error("durable.storage.deleteAll", e) }
+    }
+
     fn apply(writes: [workers.DurableWrite]) -> workers.DurableWriteResult fails { workers.DurableStorageError } {
         if writes.is_empty() { return workers.DurableWriteResult { deleted: 0 } }
         let (args, body, deletes) = encode_storage_writes(writes)
-        let deleted = call_uint("durable.storage.writeMany", args, body.view_of()) catch { e => fail durable_storage_error(e) }
+        let deleted = call_uint("durable.storage.writeMany", args, body.view_of()) catch { e => fail durable_storage_error("durable.storage.writeMany", e) }
         if deleted > deletes { fail .BadWire }
         workers.DurableWriteResult { deleted }
     }
 
     fn list_keys(opts: workers.DurableListOptions) -> Vec<str> fails { workers.DurableStorageError } {
         let args = durable_list_args(opts)
-        let keys = call_json<Vec<str>>("durable.storage.listKeys", args, []) catch { e => fail durable_storage_error(e) }
+        let keys = call_json<Vec<str>>("durable.storage.listKeys", args, []) catch { e => fail durable_storage_error("durable.storage.listKeys", e) }
         opts.validate_page(keys.view_of())?
         keys
     }
@@ -501,7 +522,7 @@ pub layer DurableStorageHost: workers.DurableStorage, workers.DurableBatch, work
 
     fn get(key: str) -> Option<Vec<u8>> fails { workers.DurableStorageError } {
         let args = string_arg("key", key)
-        let data = call("durable.storage.get", args, []) catch { e => fail durable_storage_error(e) }
+        let data = call("durable.storage.get", args, []) catch { e => fail durable_storage_error("durable.storage.get", e) }
         decode_stored_bytes(move data)?
     }
 
@@ -512,21 +533,21 @@ pub layer DurableStorageHost: workers.DurableStorage, workers.DurableBatch, work
 
     fn delete(key: str) -> bool fails { workers.DurableStorageError } {
         let args = string_arg("key", key)
-        call_bool("durable.storage.delete", args) catch { e => fail durable_storage_error(e) }
+        call_bool("durable.storage.delete", args) catch { e => fail durable_storage_error("durable.storage.delete", e) }
     }
 
     fn compare_exchange_many(changes: [workers.DurableChange]) -> bool fails { workers.DurableStorageError, workers.DuplicateDurableKey } {
         workers.DurableChange.validate_batch(changes)?
         if changes.is_empty() { return true }
         let (args, body) = encode_exchange_batch(changes)
-        call_bool("durable.storage.exchangeMany", args, body.view_of()) catch { e => fail durable_storage_error(e) }
+        call_bool("durable.storage.exchangeMany", args, body.view_of()) catch { e => fail durable_storage_error("durable.storage.exchangeMany", e) }
     }
 
     fn compare_exchange(key: str, expected: Option<Vec<u8>>, replacement: Option<Vec<u8>>) -> bool fails { workers.DurableStorageError } {
         let args = exchange_args(key, expected, replacement)
         let joined: Vec<u8> = []
         let body = exchange_body(expected, replacement, mut joined)
-        call_bool("durable.storage.exchange", args, body) catch { e => fail durable_storage_error(e) }
+        call_bool("durable.storage.exchange", args, body) catch { e => fail durable_storage_error("durable.storage.exchange", e) }
     }
 }
 

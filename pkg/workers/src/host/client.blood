@@ -77,18 +77,18 @@ fn valid_vary_values(values: [str], count: u64, width: u64) -> bool
 
 @budget(max_heap_allocs: 0)
 fn validate_vary(vary: FetchVary) fails { CallError } {
-    if vary.headers.len() > 50 || vary.fallback.media_types.is_some() || vary.fallback.languages.is_some() { fail .Failed }
+    if vary.headers.len() > 50 || vary.fallback.media_types.is_some() || vary.fallback.languages.is_some() { fail .Invalid }
     let names = vary.headers.keys_view()
     let rules = vary.headers.values_view()
     for i in 0..names.len() {
         let name: view str = names[i]
         let rule: view FetchVaryRule = rules[i]
-        if !valid_vary_name(name) { fail .Failed }
+        if !valid_vary_name(name) { fail .Invalid }
         if rule.media_types is .Some(types) {
-            if name != "accept" || !valid_vary_values(types.view_of(), 10u64, 255u64) { fail .Failed }
+            if name != "accept" || !valid_vary_values(types.view_of(), 10u64, 255u64) { fail .Invalid }
         }
         if rule.languages is .Some(languages) {
-            if name != "accept-language" || !valid_vary_values(languages.view_of(), 20u64, 64u64) { fail .Failed }
+            if name != "accept-language" || !valid_vary_values(languages.view_of(), 20u64, 64u64) { fail .Invalid }
         }
     }
 }
@@ -143,7 +143,7 @@ pub fn FetchCfProperties.set_status_ttl(mut cf: FetchCfProperties, status: Fetch
     }
     let first: u16 = lower
     let last: u16 = upper
-    if first > last { fail .Failed }
+    if first > last { fail .Invalid }
     let key = if first == last { "$first" } else { "$first-$last" }
     cf.cache_ttl_by_status.insert(key, seconds)
 }
@@ -151,16 +151,16 @@ pub fn FetchCfProperties.set_status_ttl(mut cf: FetchCfProperties, status: Fetch
 @budget(max_heap_allocs: 0)
 fn fetch_status_code(bytes: [u8]) -> workers.StatusCode fails { CallError }
     requires bytes.len() == 3 {
-    let value = std.num.parse_u64_bytes(bytes) catch { _ => fail .Failed }
-    let .Some(code) = workers.StatusCode.check(value.to_u16()) else { fail .Failed }
+    let value = std.num.parse_u64_bytes(bytes) catch { _ => fail .Invalid }
+    let .Some(code) = workers.StatusCode.check(value.to_u16()) else { fail .Invalid }
     code
 }
 
 @budget(max_heap_allocs: 0)
 fn validate_status_key(key: [u8]) fails { CallError } {
-    if key.len() != 3 && (key.len() != 7 || key[3] != '-') { fail .Failed }
+    if key.len() != 3 && (key.len() != 7 || key[3] != '-') { fail .Invalid }
     let first = fetch_status_code(key[0..3])?
-    if key.len() == 7 && first > fetch_status_code(key[4..7])? { fail .Failed }
+    if key.len() == 7 && first > fetch_status_code(key[4..7])? { fail .Invalid }
 }
 
 @derive(Copy)
@@ -170,6 +170,7 @@ pub struct FetchClient {
     pub encode_response_body: workers.BodyEncoding = .Automatic
     pub timeout_ms: FetchTimeout = 0u32
     pub cancel_on_disconnect: bool = false
+    pub signal: Option<AbortSignal> = .None
     pub cache: Option<FetchCacheMode> = .None
 }
 
@@ -206,7 +207,7 @@ pub struct DispatchOptions {
 
 @budget(max_heap_allocs: 1)
 fn dispatch_args(binding: str, script: str, options: DispatchOptions) -> str fails { CallError } {
-    if is_js_blank(script) { fail .Failed }
+    if is_js_blank(script) { fail .Invalid }
     let writer = binding_writer(binding, 24u64 + std.json.str_encoded_len(script) + host_json_size(options))
     writer.field_str("script", script)
     writer.field("options", options)
@@ -243,6 +244,8 @@ struct FetchArgs {
     @std.Json(omit_empty)
     cancel_on_disconnect: Option<bool> = .None
     @std.Json(omit_empty)
+    signal: Option<u32> = .None
+    @std.Json(omit_empty)
     cache: Option<FetchCacheMode> = .None
     @std.Json(omit_empty)
     cf: Option<FetchCfProperties> = .None
@@ -270,7 +273,7 @@ fn fetch_args(client: FetchClient, stream: Option<BodyStream>, move cf: Option<F
     let cancel_on_disconnect: Option<bool> = if client.cancel_on_disconnect { .Some(true) } else { .None }
     std.json.encode(FetchArgs {
         target: client.target, redirect, stream: id, encode_response_body: encoding,
-        timeout_ms, cancel_on_disconnect, cache: client.cache, cf, form,
+        timeout_ms, cancel_on_disconnect, signal: client.signal.map { move signal => signal.id }, cache: client.cache, cf, form,
     })
 }
 
@@ -291,7 +294,8 @@ pub layer BoundFetcher(client: FetchClient): workers.Fetcher needs { Host } {
         workers.validate_fetch_url(req.url)?
         client.fetch(req) catch {
             CallError.BadWire => fail .BadWire { reason: "invalid fetch response" },
-            e => fail .NetworkError { message: "fetch failed: $e" },
+            CallError.Failed => fail .NetworkError { message: CallError.Failed.failure().message },
+            e => fail .Host { op: "fetch", failure: e.failure() },
         }
     }
 }
@@ -340,12 +344,12 @@ pub fn FetchClient.stream(client: FetchClient, req: workers.Request, body: Optio
 }
 
 pub fn FetchClient.stream_slice(client: FetchClient, head: workers.Request, body: [u8], move cf: Option<FetchCfProperties> = .None) -> StreamingResponse needs { Host } fails { CallError } {
-    if !head.body.is_empty() || ((head.method == .Get || head.method == .Head) && !body.is_empty()) { fail .Failed }
+    if !head.body.is_empty() || ((head.method == .Get || head.method == .Head) && !body.is_empty()) { fail .Invalid }
     stream_request(fetch_args(client, .None, move cf)?, head, body)?
 }
 
 pub fn FetchClient.send_form(client: FetchClient, req: workers.Request, move form: FormData, move cf: Option<FetchCfProperties> = .None) -> StreamingResponse needs { Host } fails { CallError } {
-    if req.method == .Get || req.method == .Head || !req.body.is_empty() { fail .Failed }
+    if req.method == .Get || req.method == .Head || !req.body.is_empty() { fail .Invalid }
     let args = fetch_args(client, .None, move cf, .Some(move form))?
     stream_request(args, req, req.body.view_of())?
 }

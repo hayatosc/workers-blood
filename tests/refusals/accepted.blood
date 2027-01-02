@@ -1,0 +1,35 @@
+// accepted: what the other files get wrong, written right
+namespace refused.accepted
+
+@workers.binding("SESSIONS")
+@derive(workers.KvBinding)
+pub service Sessions {
+    fn get(key: workers.KvKey) -> Option<Vec<u8>> fails { workers.KvError }
+    fn delete(key: workers.KvKey) fails { workers.KvError }
+}
+
+@workers.binding("COUNTER")
+@derive(workers.DurableObject)
+pub service Counter {
+    fn add(by: i64) -> i64 fails { workers.Failure }
+}
+
+fn sign_out(key: workers.KvKey) -> bool needs { Sessions, Counter, workers.Calls } fails { workers.KvError, workers.Failure } {
+    let known = Sessions.get(key)?.is_some()
+    Sessions.delete(key)?
+    workers.Pending.in_background(workers.start_kv_delete("SESSIONS", key))?
+    known && Counter.add(1i64)? > 0i64
+}
+
+fn read(move body: workers.host.Body, query: sql.Query) -> u64
+    needs { workers.host.Host, workers.d1.DurablePages } fails { workers.host.CallError, workers.host.BodyTooLarge, sql.Error } {
+    let bytes = workers.host.Body.bytes(move body, 10u64)?
+    let cursor = workers.d1.DurableCursor.open(query)?
+    let page = try cursor.next()
+    workers.d1.DurableCursor.close(move cursor)
+    bytes.len() + page?.items.len()
+}
+
+fn settle(move message: workers.QueueMessage<str>) -> workers.QueueDisposition {
+    if message.body.is_empty() { message.retry_default() } else { message.ack() }
+}

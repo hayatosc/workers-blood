@@ -299,7 +299,7 @@ fn form_size_verdict(size: u64, limit: u64) -> bool {
     let _ = streamed_form(.Some(.TooLarge { size }), source, limit) catch {
         BodyTooLarge { size: actual } => return actual == size && size > limit,
         CallError.BadWire => return size <= limit,
-        InvalidFormData {} | CallError.Failed | CallError.Timeout | CallError.MissingBinding => return false,
+        InvalidFormData {} | CallError.Failed | CallError.Invalid | CallError.Timeout | CallError.MissingBinding => return false,
     }
     false
 }
@@ -597,8 +597,8 @@ test "Pages routes distinguish one dynamic segment from an ordered catch-all" (s
 
 test "dispatch keeps outbound arguments separate and refuses global fetch handles" {
     let empty = DispatchOptions {}
-    assert (try dispatch_args("POOL", " \t", empty)) == .Err(.Failed)
-    assert (try dispatch_args("POOL", " 　", empty)) == .Err(.Failed)
+    assert (try dispatch_args("POOL", " \t", empty)) == .Err(.Invalid)
+    assert (try dispatch_args("POOL", " 　", empty)) == .Err(.Invalid)
     assert dispatch_args("POOL", "shop", empty)? == r#"{"binding":"POOL","script":"shop","options":{}}"#
     let outbound = Map.new<str, std.json.Value>()
     outbound.insert("account", std.json.decode<std.json.Value>(r#"{"key":"雪","enabled":false}"#)?)
@@ -2049,7 +2049,7 @@ test "fetch vary validates header names and the fallback before dispatch" {
     for i in 0u64..50u64 { vary.headers.insert("x-$i", .{ action: .Passthrough }) }
     validate_vary(vary)?
     vary.headers.insert("x-50", .{ action: .Normalize })
-    assert (try validate_vary(vary)) == .Err(.Failed)
+    assert (try validate_vary(vary)) == .Err(.Invalid)
     for raw in [
         r#"{"vary":{"default":{"action":"bypass","languages":["en"]}}}"#,
         r#"{"vary":{"default":{"action":"normalize"},"headers":{"accept":{"action":"normalize","languages":["en"]}}}}"#,
@@ -2057,7 +2057,7 @@ test "fetch vary validates header names and the fallback before dispatch" {
         r#"{"vary":{"default":{"action":"bypass"},"headers":{"accept":{"action":"normalize","media_types":[""]}}}}"#,
     ] {
         let cf = std.json.decode<FetchCfProperties>(raw)?
-        assert (try fetch_args(FetchClient.global(.Manual), .None, .Some(cf))) == .Err(.Failed)
+        assert (try fetch_args(FetchClient.global(.Manual), .None, .Some(cf))) == .Err(.Invalid)
     }
 }
 
@@ -2119,7 +2119,7 @@ fn cache_ttl_wire(c: CacheTtlCase) -> Option<str> {
     let cf = FetchCfProperties.new()
     if c.first == c.last && (try cf.set_status_ttl(.Code(first), 10i32)).is_err() { return .None }
     if (try cf.set_status_ttl(.Range(first, last), c.seconds)) is .Err(err) {
-        assert err == .Failed && std.json.encode(cf) == "{}"
+        assert err == .Invalid && std.json.encode(cf) == "{}"
         return .None
     }
     .Some(std.json.encode(cf))

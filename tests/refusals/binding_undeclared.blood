@@ -1,0 +1,10 @@
+// refused: refused.binding_undeclared.Sessions
+namespace refused.binding_undeclared
+
+@workers.binding("SESSIONS")
+@derive(workers.KvBinding)
+pub service Sessions {
+    fn get(key: workers.KvKey) -> Option<Vec<u8>> fails { workers.KvError }
+}
+
+fn show(key: workers.KvKey) -> bool fails { workers.KvError } { Sessions.get(key)?.is_some() }

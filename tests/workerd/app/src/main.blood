@@ -1,0 +1,84 @@
+namespace app_fixture
+
+fn answer(failure: workers.Failure) -> workers.Response {
+    workers.Response.json(if failure.status == .Some(422u16) { 422u16 } else { 500u16 }, failure)
+}
+
+fn counter(req: workers.Request) -> workers.Response needs { workers.Rpc } fails { workers.Failure } {
+    let name = req.query_param("name") ?? "main"
+    provide { Counter.Remote(name) } {
+        let op = req.query_param("op") ?? "add"
+        if op == "refuse" { Counter.refuse("not today")? }
+        if op == "alarm" { Counter.alarm()? }
+        if op == "expire" { Counter.expire_soon()? }
+        let total = if op == "starts" { Counter.starts()? } else { Counter.add(if op == "add" { 1i64 } else { 0i64 })? }
+        workers.Response.json(200u16, total)
+    }
+}
+
+fn price(req: workers.Request) -> workers.Response needs { workers.Rpc } fails { workers.Failure } {
+    provide { Prices.Remote } {
+        if req.query_param("forget") is .Some(item) { Prices.forget(item)? }
+        workers.Response.json(200u16, Prices.quote("茶\n", 3u32)?)
+    }
+}
+
+fn fetch_of(req: workers.Request, name: str) -> workers.Request fails { workers.Failure } {
+    let url = (try req.query_param_decoded(name)).ok()
+    let .Some(.Some(target)) = url else { fail workers.Failure.new("TypeError", "no url $name") }
+    workers.Request.new(.Get, target) catch { _ => fail workers.Failure.new("TypeError", "invalid url $name") }
+}
+
+/// Two slow fetches and a KV write that overlap.
+fn page(req: workers.Request) -> workers.Response needs { workers.Calls } fails { workers.Failure } {
+    let key = workers.KvKey.parse("seen") catch { _ => fail workers.Failure.new("TypeError", "key") }
+    let requests = [fetch_of(req, "a")?, fetch_of(req, "b")?]
+    let calls: Vec<workers.Pending<workers.Response>> = []
+    for request in requests { calls.push(workers.start_fetch(request)) }
+    let old = workers.start_kv_get("KV", key)
+    let results = try workers.wait_all(move calls)
+    let before = workers.Pending.wait(move old)?
+    let responses = results?
+    workers.Pending.in_background(workers.start_kv_put("KV", key, [1u8]))?
+    let sizes: Vec<u64> = []
+    for response in responses { sizes.push(response.body.len()) }
+    workers.Response.json(200u16, (sizes, before.is_some()))
+}
+
+fn system() -> workers.Response needs { std.sys.Random, std.sys.Env } fails { std.os.Errno } {
+    let first = std.sys.Random.bytes(70_000u64)?
+    let second = std.sys.Random.bytes(16u64)?
+    let blank = first.slice(69_984u64, 70_000u64) == Vec.filled<u8>(16u64, 0u8)
+    let names: Vec<str> = []
+    for entry in std.sys.Env.vars_bytes() { names.push(std.text.from_utf8_lossy(entry.key.view_of())) }
+    workers.Response.json(200u16, (blank || second == first.slice(0u64, 16u64), std.sys.Env.var("GREETING"), names))
+}
+
+pub fn handle(req: workers.Request) -> workers.Response needs { workers.Rpc, workers.Calls, std.sys.Random, std.sys.Env } {
+    try {
+        match req.path {
+            "/counter" => counter(req)?,
+            "/price" => price(req)?,
+            "/page" => page(req)?,
+            "/system" => system()?,
+            "/length" => workers.Response.json(200u16, req.body.len()),
+            _ => workers.Response.not_found("no route"),
+        }
+    } catch {
+        workers.Failure { name, message, status, retryable } => answer(workers.Failure { name, message, status, retryable }),
+        std.os.Errno { .. } => workers.Response.internal_error("no random bytes"),
+    }
+}
+
+pub fn tick(cron: str) needs { workers.Kv } {
+    let .Ok(key) = (try workers.KvKey.parse("tick")) else { return }
+    workers.Kv.put("KV", key, std.bytes.of_str(cron), .None) ?? ()
+}
+
+pub fn consume(move message: workers.QueueMessage<Vec<u8>>) -> workers.QueueDisposition needs { workers.Kv } {
+    let .Ok(key) = (try workers.KvKey.parse("consumed")) else { return message.retry(0u64) }
+    match try workers.Kv.put("KV", key, message.body, .None) {
+        .Ok(_) => message.ack(),
+        .Err(_) => message.retry(0u64),
+    }
+}

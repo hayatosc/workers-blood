@@ -1,0 +1,7 @@
+// refused: linear_not_consumed
+namespace refused.cursor_left_open
+
+fn first(query: sql.Query) -> sql.Rows needs { workers.d1.DurablePages } fails { sql.Error } {
+    let cursor = workers.d1.DurableCursor.open(query)?
+    cursor.next()?
+}

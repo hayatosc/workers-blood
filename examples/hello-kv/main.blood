@@ -1,5 +1,16 @@
 namespace hello_kv
 
+/// The `KV` binding in cloudflare.config.ts, with the operations this Worker uses.
+@workers.binding("KV")
+@derive(workers.KvBinding)
+pub service Pages {
+    fn get(key: workers.KvKey) -> Option<Vec<u8>> fails { workers.KvError }
+    fn put(key: workers.KvKey, value: Vec<u8>, ttl: Option<workers.KvTtl>) fails { workers.KvError }
+    fn delete(key: workers.KvKey) fails { workers.KvError }
+    fn list_prefix(prefix: str) -> Vec<str> fails { workers.KvError }
+    fn get_text(keys: Vec<workers.KvKey>, opts: workers.KvGetOptions) -> Vec<Option<str>> fails { workers.KvError, workers.host.KvTooManyKeys }
+}
+
 @derive(std.Json)
 pub struct WelcomeResponse {
     pub message: str
@@ -36,24 +47,24 @@ fn kv_error_response(error: workers.KvError) -> workers.Response {
         .ValueTooLarge { .. } => workers.Response.text(413u16, "KV value exceeds 25 MiB"),
         .MalformedUtf8 => workers.Response.bad_request("not a text value"),
         .BindingNotFound { .. } => workers.Response.internal_error("KV binding not found"),
-        .HostFailure { .. } => workers.Response.internal_error("KV operation failed"),
+        .Host { failure, .. } => workers.Response.from_failure(failure),
     }
 }
 
-fn handle_kv_item(req: workers.Request, raw_key: str) -> workers.Response needs { workers.Kv } fails { workers.KvError } {
+fn handle_kv_item(req: workers.Request, raw_key: str) -> workers.Response needs { Pages } fails { workers.KvError } {
     let key = workers.KvKey.from_path(raw_key)?
     match req.method {
-        .Get => match workers.Kv.get("KV", key)? {
+        .Get => match Pages.get(key)? {
             .Some(bytes) => workers.Response.bytes(workers.status_ok(), "application/octet-stream", bytes),
             .None => workers.Response.not_found("key not found"),
         },
         .Put => {
             let ttl = parse_ttl_param(req)?
-            workers.Kv.put("KV", key, req.body, ttl)?
+            Pages.put(key, req.body, ttl)?
             workers.Response.json(workers.status_created(), StoredResponse { key: key.as_str(), status: "stored" })
         }
         .Delete => {
-            workers.Kv.delete("KV", key)?
+            Pages.delete(key)?
             workers.Response.no_content()
         }
         _ => workers.Response.method_not_allowed(),
@@ -64,16 +75,16 @@ fn greeting() -> str needs { workers.Env } {
     workers.Env.get("GREETING") ?? "Hello from workers-blood!"
 }
 
-fn read_keys(req: workers.Request) -> workers.Response needs { workers.Kv, workers.KvBulk } fails { workers.KvError, workers.host.KvTooManyKeys, std.Malformed } {
+fn read_keys(req: workers.Request) -> workers.Response needs { Pages } fails { workers.KvError, workers.host.KvTooManyKeys, std.Malformed } {
     let names = req.query_params_decoded("key")?
     if names.is_empty() {
         let prefix = req.query_param_decoded("prefix")? ?? ""
-        let keys = workers.Kv.list_prefix("KV", prefix)?
+        let keys = Pages.list_prefix(prefix)?
         return workers.Response.json(workers.status_ok(), KeyListResponse { keys })
     }
     let keys = Vec.with_capacity<workers.KvKey>(names.len())
     for name in names { keys.push(workers.KvKey.parse(name)?) }
-    let values = workers.KvBulk.get_text("KV", keys, workers.KvGetOptions {})?
+    let values = Pages.get_text(keys, workers.KvGetOptions {})?
     workers.Response.json(workers.status_ok(), values)
 }
 
@@ -86,7 +97,7 @@ pub fn download(path: str) -> workers.host.StreamingResponse needs { workers.hos
     workers.host.StreamingResponse { head, body: .Some(body) }
 }
 
-pub fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers.Kv, workers.KvBulk } {
+pub fn handle(req: workers.Request) -> workers.Response needs { workers.Env, Pages } {
     if req.path == "/" {
         if !(req.method is .Get) { return workers.Response.method_not_allowed() }
         return workers.Response.json(workers.status_ok(), WelcomeResponse { message: greeting() })

@@ -1,0 +1,31 @@
+/// Reads mail for a support address: Workers AI writes one line on each message, KV keeps it, and
+/// the message goes on to the team.
+namespace inbox
+
+/// One line on what a message asks for.
+pub service Summary {
+    fn of(text: str) -> str fails { workers.Failure }
+}
+
+@derive(std.Json)
+struct ModelInput { prompt: str }
+
+@derive(std.Json)
+struct ModelOutput { response: str }
+
+pub layer Summary.Model(model: str): Summary needs { workers.host.Host } {
+    fn of(text: str) -> str fails { workers.Failure } {
+        let prompt = "Say in one short sentence what this email asks for.\n\n$text"
+        let answer = workers.host.Ai { binding: "AI" }.run<ModelInput, ModelOutput>(model, ModelInput { prompt }) catch {
+            e => fail e.failure()
+        }
+        std.text.trim(answer.response)
+    }
+}
+
+/// Files one message under its sender and subject.
+pub fn file(sender: str, subject: str, text: str) needs { Summary, workers.Kv } fails { workers.Failure } {
+    let key = workers.KvKey.parse("mail:$sender:$subject") catch { _ => fail workers.Failure.new("Error", "the mail key is too long") }
+    let summary = Summary.of(text)?
+    workers.Kv.put("INBOX", key, std.bytes.of_str(summary), .None) catch { e => fail e.failure() }
+}

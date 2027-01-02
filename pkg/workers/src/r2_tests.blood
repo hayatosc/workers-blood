@@ -202,10 +202,10 @@ test "automatic multipart uploads abort bad receipts and preserve the first fail
                 if number == 1u16 { return .Ok(.Some(R2UploadedPart { part_number: number, etag: "first" })) }
                 if fault == "order" { return .Ok(.Some(R2UploadedPart { part_number: 1u16, etag: "again" })) }
                 if fault == "etag" { return .Ok(.Some(R2UploadedPart { part_number: number, etag: "" })) }
-                .Err(.HostFailure { code: -9 })
+                .Err(.Host { op: "r2", failure: Failure.new("Error", fault) })
             }
             assert calls == 2u16
-            if fault == "read" || fault == "abort" { assert result == .Err(.HostFailure { code: -9 }) }
+            if fault == "read" || fault == "abort" { assert result == .Err(.Host { op: "r2", failure: Failure.new("Error", fault) }) }
             else { assert result is .Err(.BadWire { .. }) }
             assert R2.head("b", key)? == .Some(original.clone())
             assert (try R2.abort_multipart("b", key, id)) == .Err(.UploadNotFound { upload_id: id })

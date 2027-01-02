@@ -1,8 +1,9 @@
-import { isU32, optionalU32, WireWriter } from './abi.ts'
+import { isU32, optionalU32, positiveU32, WireWriter } from './abi.ts'
 import { RpcStub } from './rpc.ts'
+import { Transactions } from './transaction.ts'
 import {
   isStringArray,
-  binding,
+  classBinding,
   isBindingTarget,
   isRecord,
   json,
@@ -34,7 +35,7 @@ function isNamespace(value: unknown): value is Namespace {
 }
 
 function scopedNamespace(ctx: Invocation, args: Record<string, unknown>): Namespace {
-  const ns = binding(ctx.env, args.binding)
+  const ns = classBinding(ctx, args.binding)
   if (!isNamespace(ns)) throw new TypeError('Invalid Durable Object namespace')
   const scope = args.jurisdiction
   if (scope === undefined || scope === null) return ns
@@ -132,6 +133,8 @@ export interface DurableStorageLike {
     delete(key: string): boolean
   }
   transactionSync?<T>(callback: () => T): T
+  transaction?<T>(callback: () => Promise<T>): Promise<T>
+  deleteAll?(): Promise<void>
 }
 
 export interface DurableAlarmInfoLike {
@@ -385,6 +388,30 @@ function eventTimeout(value: unknown): number {
   return value
 }
 
+async function runTransactionCall(op: string, args: Record<string, unknown>, ctx: Invocation) {
+  const storage = ctx.durable?.storage
+  if (!storage) throw new MissingBinding('No active Durable Object')
+  const { id, savepoint } = args
+  if (
+    (id !== undefined && !positiveU32(id)) ||
+    (savepoint !== undefined && !positiveU32(savepoint))
+  )
+    throw new TypeError('Invalid Durable Object transaction')
+  const transactions = (ctx.transactions ??= new Transactions(storage))
+  switch (op) {
+    case 'durable.transaction.begin':
+      return json(await transactions.begin(savepoint))
+    case 'durable.transaction.commit':
+      await transactions.commit({ id, savepoint })
+      return new Uint8Array()
+    case 'durable.transaction.rollback':
+      await transactions.rollback({ id, savepoint })
+      return new Uint8Array()
+    default:
+      throw new Error('Unknown Durable Object transaction operation')
+  }
+}
+
 export async function runDurableCall(
   op: string,
   args: Record<string, unknown>,
@@ -399,6 +426,14 @@ export async function runDurableCall(
     await storage.sync()
     return new Uint8Array()
   }
+  if (op === 'durable.storage.deleteAll') {
+    if (body.length) throw new TypeError('Unexpected Durable Object deleteAll payload')
+    const storage = ctx.durable?.storage
+    if (!storage?.deleteAll) throw new MissingBinding('No Durable Object storage delete API')
+    await storage.deleteAll()
+    return new Uint8Array()
+  }
+  if (op.startsWith('durable.transaction.')) return runTransactionCall(op, args, ctx)
   if (op.startsWith('durable.storage.')) return runStorageCall(op, args, body, ctx.durable?.storage)
   if (op === 'durable.bookmark.current' || op === 'durable.bookmark.forTime') {
     if (body.length) throw new TypeError('Unexpected bookmark payload')
@@ -475,6 +510,11 @@ export async function runDurableCall(
     case 'durable.get':
       if (typeof args.name !== 'string') throw new TypeError('Invalid Durable Object name')
       return json(ctx.save(new DurableId(ns, ns.idFromName(args.name)).get(args.options)))
+    case 'durable.call': {
+      if (typeof args.object !== 'string') throw new TypeError('Invalid Durable Object name')
+      const stub = new DurableId(ns, ns.idFromName(args.object)).get(undefined)
+      return stub.rpc(args.method, body)
+    }
     case 'durable.idFromName':
       if (typeof args.value !== 'string') throw new TypeError('Invalid Durable Object name')
       id = ns.idFromName(args.value)

@@ -1,0 +1,85 @@
+namespace workers
+
+fn page_request(method: Method, headers: [(str, str)]) -> Request fails { FetchError } {
+    let req = Request.new(method, "https://api.example.com/items")?
+    for (name, value) in headers { req.headers.append(name, value) }
+    req
+}
+
+test "a cookie is closed by default and sends only the attributes it has" {
+    let cookie = Cookie.new("sid", "abc.123")?
+    assert cookie.header()? == "sid=abc.123; Path=/; HttpOnly; Secure; SameSite=Lax"
+    cookie.domain = .Some("example.com")
+    cookie.max_age = .Some(60u64)
+    cookie.same_site = .None
+    cookie.partitioned = true
+    cookie.http_only = false
+    assert cookie.header()? == "sid=abc.123; Path=/; Domain=example.com; Max-Age=60; Secure; SameSite=None; Partitioned"
+    assert Cookie.expired("sid")?.header()? == "sid=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax"
+    let two = Response.ok_text("").with_cookie(Cookie.new("a", "1")?)?.with_cookie(Cookie.new("b", "2")?)?
+    assert two.headers.get_all("set-cookie").len() == 2u64
+}
+
+test "a cookie refuses text that would change its meaning" {
+    for name in ["", "a b", "a=b", "a;b", "茶"] { assert (try Cookie.new(name, "1")) == .Err(.InvalidName) }
+    for value in ["a b", "a;b", "a,b", "\"a\"", "a\\b", "茶", "a\n"] { assert (try Cookie.new("a", value)) == .Err(.InvalidValue) }
+    let cookie = Cookie.new("a", "1")?
+    for path in ["", "x", "/;Domain=evil", "/a b", "/茶"] {
+        cookie.path = path.clone()
+        assert (try cookie.header()) == .Err(.InvalidAttribute)
+    }
+    cookie.path = "/"
+    for domain in ["", "a;b", "exa mple.com", "münchen.example", "example.com:8080", "exa/mple.com"] {
+        cookie.domain = .Some(domain.clone())
+        assert (try cookie.header()) == .Err(.InvalidAttribute)
+    }
+    let plain = Cookie.new("a", "1")?
+    plain.secure = false
+    assert (try plain.header()).is_ok()
+    plain.same_site = .None
+    assert (try plain.header()) == .Err(.Insecure)
+    let host = Cookie.new("__host-a", "1")?
+    assert (try host.header()).is_ok()
+    host.path = "/app"
+    assert (try host.header()) == .Err(.Insecure)
+}
+
+test "a request reads the first cookie of a name across fields" {
+    let req = page_request(.Get, [("cookie", "a=1; sid=x=y ;b=\"q\""), ("cookie", "sid=late; c=")])?
+    assert req.cookie("sid") == .Some("x=y") && req.cookie("b") == .Some("q") && req.cookie("c") == .Some("")
+    assert req.cookie("id").is_none() && req.cookie("A").is_none()
+}
+
+test "escaped text cannot open a tag or close an attribute" {
+    assert escape_html("<a href=\"x\">'茶' & 茶</a>") == "&lt;a href=&quot;x&quot;&gt;&#39;茶&#39; &amp; 茶&lt;/a&gt;"
+    assert escape_html("") == "" && escape_html("plain") == "plain"
+    assert Response.html(200u16, "<p>").headers.get("content-type") == .Some("text/html; charset=utf-8")
+}
+
+test "CORS answers a preflight without the handler and names only an allowed origin" {
+    let cors = Cors { origins: .Only(["https://app.example.com"]), methods: [.Get, .Put], headers: ["x-token"], expose: ["etag"], credentials: true, max_age: .Some(600u32) }
+    let asked = page_request(.Options, [("origin", "https://app.example.com"), ("access-control-request-method", "PUT")])?
+    let answer = cors.handle(asked) { _req => Response.internal_error("reached") }
+    assert answer.status == 204u16 && answer.headers.get("access-control-allow-methods") == .Some("GET, PUT")
+    assert answer.headers.get("access-control-allow-origin") == .Some("https://app.example.com")
+    assert answer.headers.get("access-control-allow-headers") == .Some("x-token")
+    assert answer.headers.get("access-control-max-age") == .Some("600")
+    let other = page_request(.Options, [("origin", "https://app.example.com.evil"), ("access-control-request-method", "PUT")])?
+    let refused = cors.handle(other) { _req => Response.internal_error("reached") }
+    assert refused.status == 204u16 && !refused.headers.has("access-control-allow-origin") && refused.headers.get("vary") == .Some("Origin")
+    let read = cors.handle(page_request(.Get, [("origin", "https://app.example.com")])?) { _req => Response.ok_text("x") }
+    assert read.headers.get("access-control-allow-credentials") == .Some("true") && read.headers.get("access-control-expose-headers") == .Some("etag")
+    let own = cors.handle(page_request(.Options, [])?) { _req => Response.ok_text("x") }
+    assert own.status == 200u16 && !own.headers.has("access-control-allow-origin")
+}
+
+test "CORS for any origin never combines with credentials" {
+    let req = page_request(.Get, [("origin", "https://a.example")])?
+    let open = Cors { origins: .Any }.handle(req) { _req => Response.ok_text("x") }
+    assert open.headers.get("access-control-allow-origin") == .Some("*") && !open.headers.has("vary")
+    // A cache may hand this one to a page later.
+    let own = Cors { origins: .Any }.handle(page_request(.Get, [])?) { _req => Response.ok_text("x") }
+    assert own.headers.get("access-control-allow-origin") == .Some("*")
+    let refused = Cors { origins: .Any, credentials: true }.handle(req) { _req => Response.ok_text("x") }
+    assert !refused.headers.has("access-control-allow-origin") && !refused.headers.has("access-control-allow-credentials")
+}

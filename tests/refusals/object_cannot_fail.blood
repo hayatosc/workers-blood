@@ -1,0 +1,8 @@
+// refused: write `fails { workers.Failure }`
+namespace refused.object_cannot_fail
+
+@workers.binding("COUNTER")
+@derive(workers.DurableObject)
+pub service Counter {
+    fn add(by: i64) -> i64
+}

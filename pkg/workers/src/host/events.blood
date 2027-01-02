@@ -705,8 +705,8 @@ pub fn request_metadata() -> Option<RequestMetadata> needs { Host } fails { Call
 }
 
 @budget(max_heap_allocs: 0)
-pub fn request_body() -> Option<BodyStream> needs { Host } fails { CallError } {
-    call_optional_stream("request.body", "{}")?
+pub fn request_body() -> Option<Body> needs { Host } fails { CallError } {
+    arrived(call_optional_stream("request.body", "{}")?)
 }
 
 pub fn request_aborted() -> bool needs { Host } fails { CallError } {

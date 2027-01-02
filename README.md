@@ -4,7 +4,7 @@
 
 Build Cloudflare Workers in [Blood](https://github.com/anomalyco/blood). The SDK ships a zero-dependency JavaScript Promise Integration (JSPI) bridge that lets Wasm handlers call asynchronous Workers APIs.
 
-Blood tracks which bindings a handler needs and makes you finish resources such as response tokens and queue deliveries exactly once. You can test handlers with in-memory services before running the compiled Worker on `workerd`.
+Blood tracks which bindings a handler needs and makes you finish resources such as request bodies and queue deliveries exactly once. You can test handlers with in-memory services before running the compiled Worker on `workerd`.
 
 The SDK is experimental. Commit `package.lock` to pin the SDK revision.
 
@@ -28,20 +28,41 @@ The [template](_templates/cloudflare/worker-blood) builds your Worker and starts
 ```blood
 namespace my_worker
 
-pub fn handle(_req: workers.Request) -> workers.Response needs { workers.Env } {
-    let greeting = workers.Env.get("GREETING") ?? "Hello from Blood on Cloudflare Workers!"
-    workers.Response.ok_text(greeting)
+@workers.binding("NOTES")
+@derive(workers.KvBinding)
+pub service Notes {
+    fn get(key: workers.KvKey) -> Option<Vec<u8>> fails { workers.KvError }
 }
 
-@export("wb_handle_fetch")
-pub fn wb_handle_fetch(bytes: [u8]) {
-    provide { workers.host.Host, workers.host.EnvHost } {
-        workers.host.dispatch_fetch(bytes, handle)
+pub fn handle(req: workers.Request) -> workers.Response needs { Notes } {
+    try {
+        match Notes.get(workers.KvKey.from_path(req.path[1..])?)? {
+            .Some(note) => workers.Response.bytes(200u16, "text/plain", note),
+            .None => workers.Response.not_found("no such note"),
+        }
+    } catch {
+        workers.KvError.Host { failure, .. } => workers.Response.from_failure(failure),
+        _ => workers.Response.bad_request("invalid note name"),
+    }
+}
+
+@export("wb_main")
+pub fn wb_main(event: [u8]) {
+    provide { workers.host.Live, Notes.Bound } {
+        workers.host.on_fetch(event, handle)
+    }
+}
+
+test "an unknown note is not found" {
+    provide { workers.Memory, Notes.Bound } {
+        assert handle(workers.Request.new(.Get, "https://example.com/tea")?).status == 404u16
     }
 }
 ```
 
-`handle` reads the `GREETING` binding through `workers.Env`. The Wasm entry supplies `workers.host.EnvHost`. Native tests can supply `workers.Env.Memory(entries)`. See the [hello-kv handler](examples/hello-kv/main.blood) and its [Wasm entry](examples/hello-kv/wasm/entry.blood).
+`handle` can read the `NOTES` namespace and nothing else, since `Notes` is all it `needs`. `wb_main` connects it to the Workers runtime, and the test to memory. Other events get a line of their own in `wb_main`, such as `workers.host.on_scheduled`.
+
+Durable Objects, RPC entrypoints and Workflows are services too. The [examples](#examples) show each, and [Coming from JavaScript](docs/from-javascript.md) maps the APIs you know.
 
 ## Install the SDK
 
@@ -60,20 +81,20 @@ blood pkg add github:hayatosc/workers-blood --branch main --path pkg/http --name
 
 For missing transitive capabilities, repeat the command with `--dry-run` and add the printed grants to your manifest.
 
-Build the [Wasm entry](_templates/cloudflare/worker-blood/package.blood) as a `wasm32-unknown-unknown` cdylib. From a [native build package](_templates/cloudflare/worker-blood/entrypoint/main.blood) with filesystem access, write `workers.worker_js("./app.wasm")` to `worker.mjs` next to `app.wasm`. Set `entrypoint` in `cloudflare.config.ts` to that JavaScript file.
+[Deploying](docs/deploying.md) explains the Wasm entry, the JavaScript module and the CLI that builds both. The [changelog](CHANGELOG.md) lists breaking changes and how to move.
 
 ## Feature coverage
 
 | Area | Workers APIs |
 | --- | --- |
-| HTTP | Buffered and streaming requests and responses, forms, compression, HTMLRewriter, Hono middleware, Cache API and outbound fetch |
+| HTTP | Buffered and streaming requests and responses, forms, cookies, CORS, compression, HTMLRewriter, Hono middleware, Cache API and outbound fetch |
 | Storage | KV, R2, D1, Durable Objects, Hyperdrive and Secrets Store |
 | Services and events | Queues, Workflows, service bindings, RPC, dispatch namespaces, rate limiting, scheduled events, Email Workers and Pages Functions |
 | Networking | WebSockets, TCP sockets and inbound TCP and UDP handlers |
 | AI and media | Workers AI, AI Search, Vectorize, Images, Media Transformations and Stream |
 | Analytics | Analytics Engine, Analytics SQL, Basin Pipelines and Tail Workers |
 
-See the [SDK guide](skills/workers-blood/SKILL.md) for package selection, entrypoints and resource lifetimes.
+See the [SDK guide](skills/workers-blood/SKILL.md) for package selection, entrypoints and resource lifetimes, and [Limits](docs/limits.md) for memory, CPU time and what is missing.
 
 ## Examples
 
@@ -84,6 +105,11 @@ See the [SDK guide](skills/workers-blood/SKILL.md) for package selection, entryp
 | [d1-todos](examples/d1-todos) | Manage todos with D1, atomic batches and session bookmarks |
 | [queue-fetch](examples/queue-fetch) | Enqueue jobs, check the backlog and store deliveries in KV |
 | [r2-objects](examples/r2-objects) | Upload files in parts and stream conditional or ranged downloads |
+| [visits](examples/visits) | Count in a Durable Object and file the count with a cron trigger |
+| [chat](examples/chat) | Chat rooms on WebSockets that hibernate |
+| [checkout](examples/checkout) | Carry an order through a Workflow, priced over RPC |
+| [inbox](examples/inbox) | Summarize incoming email with Workers AI and forward it |
+| [postgres](examples/postgres) | Keep notes in Postgres through Hyperdrive with Blood's own `pg` client |
 
 ### Run an example locally
 
@@ -97,5 +123,9 @@ bun run test examples/hello-kv/worker.test.ts
 ```
 
 The `hello-kv` test runs locally on `workerd` with a simulated KV namespace. You can run it without a Cloudflare account.
+
+## License
+
+[MIT](LICENSE)
 
 Inspired by [syumai/workers-go](https://github.com/syumai/workers-go).

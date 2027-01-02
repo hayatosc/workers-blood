@@ -79,7 +79,7 @@ test "AnalyticsEngine.Memory records snapshots and shares the invocation budget 
         index: .Some("tea"), blobs: [.Some("杯"), .None, .Some("")], doubles: [1.5, -2.0],
     }
     provide { AnalyticsEngine.Memory(state) } {
-        assert (try AnalyticsEngine.write("A", invalid)) == .Err(.Failed)
+        assert (try AnalyticsEngine.write("A", invalid)) == .Err(.Invalid)
         AnalyticsEngine.write("A", point)?
         point.index = .None
         point.doubles[0] = 12.0
@@ -214,8 +214,10 @@ impl verify.Sut<u64, DatasetAction> for DatasetSut {
 }
 
 fn analytics_write_matches(left: u64, action: DatasetAction, sut: DatasetSut) -> bool {
-    if left == 0u64 || action == .Invalid || action == .Oversized {
-        return sut.result == .Err(.Failed) && sut.records.is_empty() && sut.binary.is_empty()
+    let invalid = action == .Invalid || action == .Oversized
+    if left == 0u64 || invalid {
+        let expected: CallError = if invalid { .Invalid } else { .Failed }
+        return sut.result == .Err(expected) && sut.records.is_empty() && sut.binary.is_empty()
     }
     if action == .Binary {
         return sut.result.is_ok() && sut.records.is_empty() && sut.binary.len() == 1u64
@@ -367,7 +369,7 @@ test "binary analytics checks the combined byte budget independently of the inde
     let (_, data) = analytics_bytes_payload("D", point)?
     assert data.len() == 16480u64 && data[96] == 128u8 && data[16479] == 0u8
     point.blobs.push(.Some([0u8]))
-    assert (try analytics_bytes_payload("D", point)) is .Err(.Failed)
+    assert (try analytics_bytes_payload("D", point)) is .Err(.Invalid)
     point.blobs = []
     point.doubles = [std.f64.NEG_INFINITY]
     assert !point.valid()

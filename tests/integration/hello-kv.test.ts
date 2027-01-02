@@ -143,7 +143,7 @@ describe('hello-kv Worker on workerd (Vitest)', () => {
     list.mockResolvedValueOnce(first).mockResolvedValueOnce(last)
     const response = await fetch()
     expect(response.status).toBe(500)
-    expect(await response.text()).toBe('KV operation failed')
+    expect(await response.text()).toBe('Internal Server Error')
     expect(list).toHaveBeenCalledTimes(3)
   })
 
@@ -500,15 +500,20 @@ describe('hello-kv Worker on workerd (Vitest)', () => {
   })
 
   it('maps missing bindings and host failures to errors rather than KV misses', async () => {
+    const reason = { status: 429, retryable: true }
+    const throttled = () =>
+      Promise.reject(Object.assign(new Error('KV GET failed: 429 Too Many Requests'), reason))
     const request = new Request('https://example.com/namespace/key')
     const missing = await namespaceWorker.fetch(request.clone(), {})
     expect(missing.status).toBe(500)
     expect(await missing.text()).toBe('KV binding not found')
     const failed = await namespaceWorker.fetch(request, {
-      KV: { get: unavailable, put: unavailable, delete: unavailable, list: unavailable },
+      KV: { get: throttled, put: throttled, delete: throttled, list: throttled },
     })
     expect(failed.status).toBe(500)
-    expect(await failed.text()).toBe('KV operation failed')
+    expect(await failed.text()).toBe(
+      'kv.get: {"name":"Error","message":"KV GET failed: 429 Too Many Requests","status":429,"retryable":true}',
+    )
   })
 
   it('returns 405 for unsupported methods and 404 for unknown routes', async () => {

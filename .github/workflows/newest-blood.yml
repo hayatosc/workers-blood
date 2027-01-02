@@ -1,0 +1,42 @@
+name: Newest Blood
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install lld (wasm-ld)
+        run: sudo apt-get update && sudo apt-get install -y lld
+
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
+        with:
+          bootstrap: true
+          min_version: 2026.12.0
+
+      - name: Move to the newest Blood release
+        shell: bash
+        run: |
+          mise upgrade github:anomalyco/blood
+          version=$(mise exec -- blood --version | cut -d' ' -f2)
+          sed -i "s/toolchain: \"[^\"]*\"/toolchain: \"$version\"/" workspace.blood
+          grep -F "toolchain: \"$version\"" workspace.blood
+          mise exec -- blood pkg lock
+          mise exec -- blood pkg fetch
+          git diff --stat
+
+      - run: mise exec -- blood check
+      - run: mise exec -- blood lint
+      - run: mise exec -- blood test
+      - run: mise exec -- bun run test

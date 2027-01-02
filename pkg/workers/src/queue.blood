@@ -17,7 +17,7 @@ pub enum QueueError {
     InvalidBatchCount { count: u64 }
     InvalidDelay { delay_sec: u64 }
     BindingNotFound { binding: str }
-    HostFailure { code: i32 }
+    Host { op: str, failure: Failure }
 }
 
 pub fn validate_queue_message_len(size: u64) fails { QueueError } ensures { _ => size <= QUEUE_MESSAGE_MAX_BYTES } {
@@ -157,5 +157,43 @@ pub layer Queue.Memory(state: std.sync.Shared<std.sync.Mutex<MemQueueLog>>): Que
                 log.record(binding, item.body, effective)
             }
         }
+    }
+}
+
+/// What a test reads back from `Queue.Recorded`.
+pub service QueueLog {
+    fn sent() -> Vec<SentQueueMessage>
+}
+
+/// The bodies sent to one binding, in order.
+pub fn QueueLog.bodies(binding: str) -> Vec<Vec<u8>> needs { QueueLog } {
+    let bodies: Vec<Vec<u8>> = []
+    for message in QueueLog.sent() {
+        if message.binding == binding { bodies.push(message.body.clone()) }
+    }
+    bodies
+}
+
+/// The bodies sent to one binding as JSON, in order.
+pub fn QueueLog.sent_json<T: std.Json>(binding: str) -> Vec<T> needs { QueueLog } fails { std.json.Bad } {
+    let values: Vec<T> = []
+    for body in QueueLog.bodies(binding) { values.push(std.json.decode_bytes<T>(body.view_of())?) }
+    values
+}
+
+/// `Queue.Memory` with a log of its own, read through `QueueLog.sent()`.
+pub layer Queue.Recorded: Queue, QueueBatch, QueueLog {
+    let state: std.sync.Shared<std.sync.Mutex<MemQueueLog>> = std.sync.Shared.new_mutex<MemQueueLog>(MemQueueLog.new())
+
+    fn send(binding: str, body: Vec<u8>, delay: Option<QueueDelay>) fails { QueueError } {
+        provide { Queue.Memory(state) } { Queue.send(binding, body, delay)? }
+    }
+
+    fn send_bytes(binding: str, items: [QueueBatchItem], delay: Option<QueueDelay>) fails { QueueError } {
+        provide { Queue.Memory(state) } { QueueBatch.send_bytes(binding, items, delay)? }
+    }
+
+    fn sent() -> Vec<SentQueueMessage> {
+        std.sync.Shared.with_mutex(state) { log => log.messages() }
     }
 }

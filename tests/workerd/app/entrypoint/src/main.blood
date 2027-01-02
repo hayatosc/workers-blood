@@ -1,0 +1,7 @@
+namespace app_fixture.entrypoint
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    let module = workers.module_js("./app.wasm", app_fixture.classes())
+    provide { std.sys.Host } { std.sys.write_text("tests/workerd/app/build/worker.mjs", module)? }
+    0
+}

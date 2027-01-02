@@ -1,0 +1,17 @@
+namespace visits.wasm
+
+@export("wb_main")
+pub fn wb_main(event: [u8]) {
+    provide { workers.host.Live } {
+        // Everyone who visits talks to the one object named "site".
+        workers.host.on_fetch(event) { req => provide { visits.Visits.Remote("site") } { visits.handle(req) } }
+        workers.host.on_scheduled(event) { tick =>
+            provide { visits.Visits.Remote("site") } {
+                visits.close_day(tick.scheduled_time_ms) catch { failure => workers.host.fail_with(failure) }
+            }
+        }
+        workers.host.on_object(event) { mut call =>
+            provide { visits.Visits.Live } { try visits.Visits.dispatch(mut call) }
+        }
+    }
+}

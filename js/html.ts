@@ -2,7 +2,9 @@ import { isUnsigned, decodeWireText, positiveU32, utf8ByteLength } from './abi.t
 import { cancelUnused, isRecord, json, readerStream, type Invocation } from './invocation.ts'
 
 type TextOp = 'setInnerContent' | 'prepend' | 'append' | 'before' | 'after' | 'replace'
-type RewriterElement = Record<TextOp, (text: string, options: { html: false }) => void> & {
+type RewriterElement = Record<TextOp, (text: string, options: { html: boolean }) => void> & {
+  readonly tagName: string
+  readonly attributes: Iterable<[string, string]>
   onEndTag(handler: () => void): void
   getAttribute(name: string): string | null
   setAttribute(name: string, value: string): void
@@ -11,7 +13,7 @@ type RewriterElement = Record<TextOp, (text: string, options: { html: false }) =
   removeAndKeepContent(): void
 }
 
-type Handler = (element: RewriterElement) => void
+type Handler = (element: RewriterElement) => void | Promise<void>
 
 declare class HTMLRewriter {
   on(
@@ -29,6 +31,14 @@ const textOps = new Map<string, TextOp>([
   ['afterText', 'after'],
   ['replaceText', 'replace'],
 ])
+const htmlOps = new Map<string, TextOp>([
+  ['setHtml', 'setInnerContent'],
+  ['prependHtml', 'prepend'],
+  ['appendHtml', 'append'],
+  ['beforeHtml', 'before'],
+  ['afterHtml', 'after'],
+  ['replaceHtml', 'replace'],
+])
 
 function attribute(name: unknown) {
   if (typeof name !== 'string' || !name || /[\p{Cc}\p{Noncharacter_Code_Point} "'/>=]/u.test(name))
@@ -36,7 +46,7 @@ function attribute(name: unknown) {
   return name
 }
 
-function handler(action: unknown): Handler {
+function handler(action: unknown): (element: RewriterElement) => void {
   if (!isRecord(action) || typeof action.op !== 'string') throw new TypeError('Invalid HTML action')
   const fields = Object.keys(action).length
   const op = textOps.get(action.op)
@@ -44,6 +54,12 @@ function handler(action: unknown): Handler {
     const text = action.text
     if (fields !== 2 || typeof text !== 'string') throw new TypeError('Invalid HTML text')
     return (element) => element[op](text, { html: false })
+  }
+  const rawOp = htmlOps.get(action.op)
+  if (rawOp) {
+    const html = action.html
+    if (fields !== 2 || typeof html !== 'string') throw new TypeError('Invalid HTML markup')
+    return (element) => element[rawOp](html, { html: true })
   }
   if (action.op === 'setAttribute' && fields === 3 && typeof action.value === 'string') {
     const name = attribute(action.name)
@@ -217,5 +233,78 @@ export function rewriteHtml(stream: unknown, body: Uint8Array, ctx: Invocation):
   } catch (error) {
     void cancelUnused(source)
     throw error
+  }
+}
+
+interface Visit {
+  readonly info: Uint8Array
+  readonly settle: (actions: readonly ((element: RewriterElement) => void)[]) => void
+}
+
+interface PageWriter {
+  /** Ends when the whole page has gone. */
+  writeStream(output: ReadableStream<Uint8Array>): Promise<void>
+  abort(reason: unknown): Promise<void>
+}
+
+/** Hands each matched element to Blood and holds the parser until Blood has answered. */
+export class HtmlVisits {
+  private arrival = Promise.withResolvers<Visit>()
+  /** Settles once: the whole page has gone, or it broke off. */
+  private readonly sent: Promise<undefined>
+  private current: Visit | undefined
+
+  private readonly writer: PageWriter
+
+  constructor(source: ReadableStream<Uint8Array>, selectors: unknown, writer: PageWriter) {
+    this.writer = writer
+    try {
+      if (!Array.isArray(selectors) || !selectors.length)
+        throw new TypeError('Missing HTML selector')
+      const rewriter = new HTMLRewriter()
+      for (const [index, selector] of selectors.entries()) {
+        if (typeof selector !== 'string' || !selector.trim())
+          throw new TypeError('Invalid HTML selector')
+        rewriter.on(selector, { element: (element) => this.visit(index, element) })
+      }
+      this.sent = writer.writeStream(transform(source, rewriter)).then(() => undefined)
+    } catch (error) {
+      void cancelUnused(source)
+      throw error
+    }
+    this.sent.catch(() => undefined)
+  }
+
+  private async visit(selector: number, element: RewriterElement) {
+    const answer = Promise.withResolvers<readonly ((element: RewriterElement) => void)[]>()
+    const attributes = Array.from(element.attributes, ([name, value]) => ({ name, value }))
+    const info = json({ selector, tag: element.tagName, attributes })
+    this.arrival.resolve({ info, settle: answer.resolve })
+    for (const apply of await answer.promise) apply(element)
+  }
+
+  /** Applies `actions` to the element handed out last, and returns the next one or JSON null. */
+  async next(actions: Uint8Array): Promise<Uint8Array> {
+    const { current } = this
+    if (current) {
+      try {
+        const list: unknown = JSON.parse(decodeWireText(actions))
+        if (!Array.isArray(list)) throw new TypeError('Invalid HTML actions')
+        const apply = list.map(handler)
+        this.arrival = Promise.withResolvers()
+        current.settle(apply)
+      } catch (error) {
+        await this.stop(error)
+        throw error
+      }
+    }
+    this.current = await Promise.race([this.arrival.promise, this.sent])
+    return this.current?.info ?? json(null)
+  }
+
+  /** Breaks the page off, since the element handed out last gets no answer. */
+  async stop(reason: unknown): Promise<void> {
+    await this.writer.abort(reason).catch(() => undefined)
+    this.current?.settle([])
   }
 }

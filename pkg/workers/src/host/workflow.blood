@@ -155,9 +155,9 @@ pub service WorkflowSteps {
 }
 
 fn validate_step_name(name: str) fails { CallError } {
-    if std.text.utf16_count(name, .Some(257u64)) > 256u64 { fail .Failed }
+    if std.text.utf16_count(name, .Some(257u64)) > 256u64 { fail .Invalid }
     for i in 0..name.len() {
-        if name.byte(i) < 32u8 { fail .Failed }
+        if name.byte(i) < 32u8 { fail .Invalid }
     }
 }
 
@@ -168,10 +168,10 @@ pub fn WorkflowSteps.run<I: std.Json, O: std.Json>(name: str, input: I, config: 
 }
 
 fn validate_workflow_name(name: str) fails { CallError } {
-    if name.is_empty() || name.len() > 100u64 { fail .Failed }
+    if name.is_empty() || name.len() > 100u64 { fail .Invalid }
     for i in 0..name.len() {
         let ch = name.byte(i)
-        if !std.text.is_ascii_alnum(ch) && ch != '_' && (ch != '-' || i == 0u64) { fail .Failed }
+        if !std.text.is_ascii_alnum(ch) && ch != '_' && (ch != '-' || i == 0u64) { fail .Invalid }
     }
 }
 
@@ -380,7 +380,7 @@ pub struct WorkflowRetention {
 fn validate_retention(retention: Option<WorkflowRetention>) fails { CallError } {
     if retention is .Some(r) {
         if (r.success_ms ?? 0u64) > WORKFLOW_MAX_RETENTION_MS || (r.error_ms ?? 0u64) > WORKFLOW_MAX_RETENTION_MS {
-            fail .Failed
+            fail .Invalid
         }
     }
 }
@@ -561,7 +561,7 @@ fn workflow_create_body<T: std.Json>(options: WorkflowCreate<T>, count: Option<u
 
 @budget(max_heap_allocs: 1)
 fn workflow_batch_body<T: std.Json>(instances: [WorkflowCreate<T>]) -> str fails { CallError } {
-    if WorkflowBatchSize.check(instances.len()).is_none() { fail .Failed }
+    if WorkflowBatchSize.check(instances.len()).is_none() { fail .Invalid }
     let capacity = 2u64 + instances.len()
     for instance in instances { capacity += workflow_create_size(instance)? }
     let writer = std.json.Writer.with_capacity(capacity)
@@ -609,7 +609,7 @@ pub struct WorkflowBatchDeleteResult {
 
 @budget(max_heap_allocs: 1)
 fn workflow_delete_args(binding: str, ids: [str]) -> str fails { CallError } {
-    if WorkflowBatchSize.check(ids.len()).is_none() { fail .Failed }
+    if WorkflowBatchSize.check(ids.len()).is_none() { fail .Invalid }
     let size = 10u64 + ids.len()
     for id in ids {
         validate_workflow_name(id)?
@@ -728,7 +728,7 @@ pub linear struct WorkflowSubscription {
 }
 
 pub fn WorkflowInstance.subscribe(instance: WorkflowInstance, options: WorkflowSubscriptionOptions = WorkflowSubscriptionOptions {}) -> WorkflowSubscription needs { Host } fails { CallError } {
-    if (options.cursor ?? 0u64) > 9_007_199_254_740_991u64 { fail .Failed }
+    if (options.cursor ?? 0u64) > 9_007_199_254_740_991u64 { fail .Invalid }
     let (args, size) = workflow_handle_args(instance)
     let handle = call_handle("workflow.subscription.open", args[0..size], std.json.encode(options))?
     WorkflowSubscription { handle }

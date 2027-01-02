@@ -1,0 +1,8 @@
+Package {
+    name: "inbox.entrypoint"
+    entry: "inbox.entrypoint.main"
+    caps: [.Fs]
+    deps: [
+        Dep { name: "workers", allow_ffi: true, caps: [] }
+    ]
+}

@@ -9,20 +9,16 @@ struct CacheArgs {
     stream: u32 = 0
 }
 
-fn cache_error(err: CallError) -> workers.CacheError {
-    match err {
-        .BadWire => .BadWire,
-        _ => .HostFailure,
-    }
+fn cache_error(op: str, error: CallError) -> workers.CacheError needs { Host } {
+    if error is .BadWire { return .BadWire }
+    .Host { op: op.clone(), failure: error.failure() }
 }
 
+/// A miss is JSON false; all hits, including HTTP 404s, are WKB1 responses.
 fn receive_cache_match(rc: i32, buf: [u8], take: (mut [u8]) -> i32 from { take }) -> workers.Response fails { workers.CacheError } {
     let miss = "false"
     if rc == miss.len().to_i32() && std.bytes.starts_with(buf, miss) { fail .NotFound }
-    let hit = receive_response(rc, buf, take) catch {
-        CallError.Failed | CallError.MissingBinding | CallError.Timeout => fail .HostFailure,
-        _ => fail .BadWire,
-    }
+    let hit = receive_response(rc, buf, take) catch { _ => fail .BadWire }
     let _ = hit.headers.delete("cache-tag")
     hit
 }
@@ -46,7 +42,7 @@ fn cache_packet(name: Option<str>, req: workers.Request, head: workers.Response,
 
 fn put_cache_response(name: Option<str>, req: workers.Request, head: workers.Response, source: Option<BodyStream>) needs { Host } fails { workers.CacheError } {
     let (args, body) = cache_packet(name, req, head, source)?
-    call_ack("cache.put", args, body.view_of()) catch { e => fail cache_error(e) }
+    call_ack("cache.put", args, body.view_of()) catch { e => fail cache_error("cache.put", e) }
 }
 
 @budget(max_heap_allocs: 0)
@@ -59,7 +55,7 @@ fn validate_cache_transfer(source: Option<BodyStream>, client: Option<BodyStream
 
 pub fn cache_put_and_forward(name: Option<str>, req: workers.Request, move resp: StreamingResponse) -> StreamingResponse needs { Host } fails { workers.CacheError } {
     let (args, body) = cache_packet(name, req, resp.head, resp.body)?
-    let client = call_optional_stream("cache.defer", args, body.view_of()) catch { e => fail cache_error(e) }
+    let client = call_optional_stream("cache.defer", args, body.view_of()) catch { e => fail cache_error("cache.defer", e) }
     validate_cache_transfer(resp.body, client)?
     resp.body = client
     resp
@@ -74,7 +70,7 @@ pub fn cache_match_stream(name: Option<str>, req: workers.Request, opts: workers
     let reply = call_decoded<Option<StreamingResponse>>("cache.stream", std.json.encode(args), workers.encode_request(req)) { bytes =>
         if std.bytes.eq(bytes, "false") { return .None }
         .Some(decode_streaming_response(bytes)?)
-    } catch { e => fail cache_error(e) }
+    } catch { e => fail cache_error("cache.stream", e) }
     let hit = reply ?? fail .NotFound
     let _ = hit.head.headers.delete("cache-tag")
     hit
@@ -89,12 +85,23 @@ pub layer CacheHost: workers.Cache needs { Host } {
         let args = CacheArgs { name: name.clone(), ignore_method: opts.ignore_method }
         let buf: [u8; 4096] = [0u8; 4096]
         let rc = Host.call("cache.match", std.json.encode(args), workers.encode_request(req), mut buf)
+        let _ = result_size(rc, buf.len()) catch { e => fail cache_error("cache.match", e) }
         receive_cache_match(rc, buf) { mut out => Host.take_result(mut out) }?
     }
 
     fn delete(name: Option<str>, req: workers.Request, opts: workers.CacheQueryOptions) fails { workers.CacheError } {
         let args = CacheArgs { name: name.clone(), ignore_method: opts.ignore_method }
-        let removed = call_bool("cache.delete", std.json.encode(args), workers.encode_request(req).view_of()) catch { e => fail cache_error(e) }
+        let removed = call_bool("cache.delete", std.json.encode(args), workers.encode_request(req).view_of()) catch { e => fail cache_error("cache.delete", e) }
         if !removed { fail .NotFound }
+    }
+}
+
+pub layer EdgeCacheHost: workers.EdgeCache needs { Host } {
+    fn purge(what: workers.CachePurge) fails { workers.CacheError } {
+        call_ack("edgeCache.purge", "{}", std.json.encode(what)) catch { e => fail cache_error("edgeCache.purge", e) }
+    }
+
+    fn invalidate(what: workers.CachePurge) fails { workers.CacheError } {
+        call_ack("edgeCache.invalidate", "{}", std.json.encode(what)) catch { e => fail cache_error("edgeCache.invalidate", e) }
     }
 }

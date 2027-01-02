@@ -33,7 +33,7 @@
 //     row_count: u32 LE
 //     rows:      row_count * col_count * (tag: u8, payload)
 
-import { isUnsigned, WireReader, WireWriter } from './abi.ts'
+import { isUnsigned, positiveU32, WireReader, WireWriter } from './abi.ts'
 import type { DurableSqlLike, DurableStorageLike } from './durable.ts'
 import {
   binding,
@@ -129,8 +129,20 @@ export async function runD1Call(
   args: Record<string, unknown>,
   body: Uint8Array,
   invocation: Invocation,
+  report?: (error: unknown) => void,
 ): Promise<Uint8Array> {
-  if (op === 'd1.durable') return runDurableSql(invocation.durable?.storage, body)
+  if (op === 'd1.durable') return runDurableSql(invocation.durable?.storage, body, report)
+  if (op === 'd1.cursor') return openCursor(invocation, body, report)
+  if (op === 'd1.cursorRows' || op === 'd1.cursorClose') {
+    const cursor = invocation.value(args.id)
+    if (!(cursor instanceof DurableCursor)) throw new TypeError('Invalid SQL cursor')
+    if (op === 'd1.cursorClose') {
+      invocation.cursors?.delete(cursor)
+      cursor.close()
+      return new Uint8Array()
+    }
+    return cursor.next(args.count, report)
+  }
   if (op === 'd1.withSession') {
     const db = binding(invocation.env, args.binding)
     if (!hasMethod(db, 'withSession')) throw new MissingBinding('Missing D1 session binding')
@@ -145,7 +157,7 @@ export async function runD1Call(
     case 'd1.getBookmark':
       return json(session.getBookmark())
     case 'd1.run':
-      return runD1(session, body)
+      return runD1(session, body, report)
     default:
       throw new Error('Unknown D1 operation')
   }
@@ -184,10 +196,7 @@ class D1Writer extends WireWriter {
     if (metadata) this.writeU8(0)
     const statsOffset = this.pos
     if (stats || kind === D1_KIND_BATCH_RESULTS) this.writeU8(1)
-    const cursor = db.exec(
-      stmt.sql,
-      ...stmt.params.map((value) => (value instanceof Uint8Array ? value.buffer : value)),
-    )
+    const cursor = db.exec(stmt.sql, ...durableParams(stmt.params))
     let written: number
     let read: number | undefined
     try {
@@ -477,7 +486,11 @@ function directChanges(db: DurableSqlLike): number {
   }
 }
 
-function runDurableSql(storage: DurableStorageLike | undefined, body: Uint8Array): Uint8Array {
+function runDurableSql(
+  storage: DurableStorageLike | undefined,
+  body: Uint8Array,
+  report?: (error: unknown) => void,
+): Uint8Array {
   if (!storage?.sql || !storage.transactionSync)
     throw new MissingBinding('No active SQLite-backed Durable Object')
   const { sql } = storage
@@ -501,11 +514,86 @@ function runDurableSql(storage: DurableStorageLike | undefined, body: Uint8Array
       return w.finish()
     })
   } catch (error) {
+    report?.(error)
     return encodeD1Error(classifyD1Error(error))
   }
 }
 
-export async function runD1(db: D1DatabaseLike, reqBytes: Uint8Array): Promise<Uint8Array> {
+/** A query whose rows cross to Blood a page at a time, so a large result never sits in memory. */
+class DurableCursor {
+  private readonly cursor: ReturnType<DurableSqlLike['exec']>
+  private readonly rows: Iterator<unknown[]>
+  /** Its rows are then over too, which must not read as the end of the result. */
+  private failure: Uint8Array | undefined
+
+  constructor(cursor: ReturnType<DurableSqlLike['exec']>) {
+    this.cursor = cursor
+    this.rows = cursor.raw()[Symbol.iterator]()
+  }
+
+  next(count: unknown, report?: (error: unknown) => void): Uint8Array {
+    if (!positiveU32(count)) throw new TypeError('Invalid SQL page size')
+    if (this.failure) return this.failure
+    try {
+      const page: unknown[][] = []
+      while (page.length < count) {
+        const row = this.rows.next()
+        if (row.done) break
+        page.push(row.value)
+      }
+      return encodeD1RowsOk(this.cursor.columnNames, page)
+    } catch (error) {
+      report?.(error)
+      this.cursor.close()
+      return (this.failure = encodeD1Error(classifyD1Error(error)))
+    }
+  }
+
+  close(): void {
+    this.cursor.close()
+  }
+}
+
+/** Answers as an Exec does, with the handle in place of the change count. */
+function openCursor(
+  invocation: Invocation,
+  body: Uint8Array,
+  report?: (error: unknown) => void,
+): Uint8Array {
+  const sql = invocation.durable?.storage?.sql
+  if (!sql) throw new MissingBinding('No active SQLite-backed Durable Object')
+  let request: DecodedD1Request | D1BatchRequest
+  try {
+    request = decodeD1Frame(body)
+  } catch {
+    return encodeD1Error(D1_ERR_USAGE)
+  }
+  if ('statements' in request || request.kind !== D1_KIND_QUERY) return encodeD1Error(D1_ERR_USAGE)
+  try {
+    const cursor = sql.exec(request.sql, ...durableParams(request.params))
+    try {
+      const rows = new DurableCursor(cursor)
+      ;(invocation.cursors ??= new Set()).add(rows)
+      return encodeD1ExecOk(invocation.save(rows).id)
+    } catch (error) {
+      cursor.close()
+      throw error
+    }
+  } catch (error) {
+    report?.(error)
+    return encodeD1Error(classifyD1Error(error))
+  }
+}
+
+function durableParams(params: unknown[]): unknown[] {
+  return params.map((value) => (value instanceof Uint8Array ? value.buffer : value))
+}
+
+export async function runD1(
+  db: D1DatabaseLike,
+  reqBytes: Uint8Array,
+  report?: (error: unknown) => void,
+): Promise<Uint8Array> {
   let decoded: DecodedD1Request | D1BatchRequest
   try {
     decoded = decodeD1Frame(reqBytes)
@@ -526,7 +614,10 @@ export async function runD1(db: D1DatabaseLike, reqBytes: Uint8Array): Promise<U
       w.writeU32(results.length)
       for (const result of results) {
         const failure = writeFailure(result, true)
-        if (failure !== undefined) return encodeD1Error(failure)
+        if (failure !== undefined) {
+          report?.(result.error)
+          return encodeD1Error(failure)
+        }
         writeExecResult(w, result.meta)
         if (decoded.kind === D1_KIND_BATCH_STATS) writeStats(w, result.meta)
         if (decoded.kind !== D1_KIND_BATCH) writeBatchRows(w, result.results)
@@ -542,7 +633,10 @@ export async function runD1(db: D1DatabaseLike, reqBytes: Uint8Array): Promise<U
     ) {
       const res = await stmt.run()
       const failure = writeFailure(res, decoded.kind === D1_KIND_RUN_STATS)
-      if (failure !== undefined) return encodeD1Error(failure)
+      if (failure !== undefined) {
+        report?.(res.error)
+        return encodeD1Error(failure)
+      }
       if (decoded.kind === D1_KIND_RUN_STATS) {
         const w = new D1Writer()
         w.writeU8(D1_ERR_OK)
@@ -562,6 +656,7 @@ export async function runD1(db: D1DatabaseLike, reqBytes: Uint8Array): Promise<U
     const header = rows.next()
     return encodeD1RowsOk(header.done ? [] : header.value, rows)
   } catch (err) {
+    report?.(err)
     return encodeD1Error(classifyD1Error(err))
   }
 }

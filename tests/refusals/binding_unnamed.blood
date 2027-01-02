@@ -1,0 +1,7 @@
+// refused: workers.binding
+namespace refused.binding_unnamed
+
+@derive(workers.QueueBinding)
+pub service Jobs {
+    fn send(body: Vec<u8>, delay: Option<workers.QueueDelay>) fails { workers.QueueError }
+}

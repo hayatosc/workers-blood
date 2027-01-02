@@ -3,6 +3,14 @@ declare module '*.wasm' {
   export default mod
 }
 
+declare module '*/worker.mjs' {
+  const worker: {
+    scheduled(event: object, env: object, ctx: object): Promise<void>
+    email(message: object, env: object): Promise<void>
+  }
+  export default worker
+}
+
 interface WebSocket {
   accept(): void
   serializeAttachment(value: unknown): void
@@ -126,6 +134,7 @@ declare module 'cloudflare:workers' {
     protected env: Env
   }
   export interface KvNamespaceTest {
+    delete(key: string): Promise<void>
     list(options: { prefix: string }): Promise<{ keys: Array<{ name: string }> }>
     get(key: string, options?: { type: 'text'; cacheTtl?: number }): Promise<string | null>
     get(key: string, type: 'arrayBuffer'): Promise<ArrayBuffer | null>
@@ -168,8 +177,13 @@ declare module 'cloudflare:workers' {
   }
   export interface TestEnv {
     TEST_GREETINGS: { create(options: { id: string }): Promise<{ id: string }> }
+    TEST_CHECKOUT: {
+      create(options: { id: string; params?: unknown }): Promise<{ id: string }>
+    }
     KV: KvNamespaceTest
     INBOX: KvNamespaceTest
+    DAYS: KvNamespaceTest
+    ORDERS: TestEnv['TEST_CHECKOUT']
     DB: D1Test
     JOBS: QueueTest
     NAMES: QueueTest
@@ -209,6 +223,19 @@ declare module 'cloudflare:workers' {
   export const exports: {
     Greeter(options: { props: { prefix?: string } }): { greet(name: string): Promise<string> }
     GreetingWorkflow: unknown
+    Counter: { getByName(name: string): DurableObjectStub & { add(by: unknown): Promise<number> } }
+    Ledger: {
+      getByName(name: string): {
+        move_cents(from: string, into: string, cents: number): Promise<void>
+        balances(): Promise<number[]>
+        rename(from: string, into: string, failAfter: boolean): Promise<void>
+        called(): Promise<string>
+        fill(count: number): Promise<number[]>
+        trap_inside_transaction(): Promise<void>
+        clear(): Promise<void>
+        broken_promises(): Promise<string[]>
+      }
+    }
     TodoObject: { getByName(name: string): DurableObjectStub }
     JobObject: {
       idFromName(name: string): { toString(): string }
@@ -218,6 +245,7 @@ declare module 'cloudflare:workers' {
       ): DurableObjectStub
       getByName(name: string): DurableObjectStub
     }
+    Room: { getByName(name: string): DurableObjectStub }
     Echo: { idFromName(name: string): { toString(): string } }
     default: {
       connect(address: string, options?: { allowHalfOpen: boolean }): Socket
@@ -239,6 +267,8 @@ declare module 'cloudflare:test' {
       fn: (modifier: WorkflowInstanceModifier) => Promise<void>,
     ): Promise<WorkflowInstanceIntrospector>
     waitForStatus(status: 'complete' | 'errored'): Promise<void>
+    waitForStepResult(step: { name: string }): Promise<unknown>
+    getOutput(): Promise<unknown>
   }
   export function introspectWorkflowInstance(
     workflow: TestEnv['TEST_GREETINGS'],

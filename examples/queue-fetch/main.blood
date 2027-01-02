@@ -7,7 +7,7 @@ fn queue_error_response(error: workers.QueueError) -> workers.Response {
         .InvalidBatchCount { count } => workers.Response.bad_request("expected 1 to 100 messages, got $count"),
         .InvalidDelay { delay_sec } => workers.Response.bad_request("invalid delay: $delay_sec seconds (maximum ${workers.QUEUE_MAX_DELAY_SEC})"),
         .BindingNotFound { .. } => workers.Response.internal_error("queue binding not found"),
-        .HostFailure { .. } => workers.Response.internal_error("queue operation failed"),
+        .Host { failure, .. } => workers.Response.from_failure(failure),
     }
 }
 

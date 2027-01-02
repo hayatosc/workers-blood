@@ -38,7 +38,7 @@ pub struct WebSocketAutoResponse {
 pub fn WebSocketAutoResponse.validate(pair: WebSocketAutoResponse) fails { CallError }
     ensures { _ => pair.request.len() <= WEBSOCKET_AUTO_RESPONSE_MAX_BYTES && pair.response.len() <= WEBSOCKET_AUTO_RESPONSE_MAX_BYTES } {
     if pair.request.len() > WEBSOCKET_AUTO_RESPONSE_MAX_BYTES || pair.response.len() > WEBSOCKET_AUTO_RESPONSE_MAX_BYTES {
-        fail .Failed
+        fail .Invalid
     }
 }
 
@@ -90,8 +90,8 @@ struct WebSocketHandshake {
 }
 
 fn websocket_request(req: workers.Request) -> Vec<u8> fails { CallError } {
-    if req.method != .Get || !req.body.is_empty() { fail .Failed }
-    workers.validate_fetch_url(req.url) catch { _ => fail .Failed }
+    if req.method != .Get || !req.body.is_empty() { fail .Invalid }
+    workers.validate_fetch_url(req.url) catch { _ => fail .Invalid }
     workers.encode_request(req)
 }
 
@@ -134,7 +134,7 @@ pub fn WebSocketClient.receive(socket: WebSocketClient, timeout_ms: WebSocketWai
 
 fn close_websocket_client(move socket: WebSocketClient, code: u16, reason: str) needs { Host } fails { CallError } {
     let WebSocketClient { id, protocol: _ } = socket
-    if reason.len() > WEBSOCKET_MAX_CLOSE_REASON_BYTES { fail .Failed }
+    if reason.len() > WEBSOCKET_MAX_CLOSE_REASON_BYTES { fail .Invalid }
     let (args, size) = socket_field_args(id, .CloseCode(code))
     call_empty("websocket.client.close", args[0..size], reason)?
 }
@@ -291,7 +291,7 @@ struct WebSocketCloseArgs {
 }
 
 pub fn websocket_close(code: WebSocketCloseCode, reason: str = "") needs { Host } fails { CallError } {
-    if reason.len() > WEBSOCKET_MAX_CLOSE_REASON_BYTES { fail .Failed }
+    if reason.len() > WEBSOCKET_MAX_CLOSE_REASON_BYTES { fail .Invalid }
     call_empty("websocket.close", std.json.encode(WebSocketCloseArgs { code }), reason)?
 }
 
@@ -410,7 +410,7 @@ pub fn MemWebSocket.new<T: std.Json>(initial: T, tags: Option<Vec<str>> = .None)
     let state = WebSocketState.new(initial)
     let distinct: Option<Vec<str>> = match tags {
         .Some(values) => {
-            if state.bytes.len() > WEBSOCKET_ATTACHMENT_MAX_JSON_BYTES { fail .Failed }
+            if state.bytes.len() > WEBSOCKET_ATTACHMENT_MAX_JSON_BYTES { fail .Invalid }
             .Some(hibernation_tags(values.view_of())?)
         }
         .None => .None,
@@ -446,15 +446,96 @@ pub service WebSocketGroup {
     fn broadcast_bytes(data: Vec<u8>, tag: Option<str>) -> WebSocketBroadcast fails { CallError }
 }
 
+/// One open socket of this object, good until the event ends.
+@derive(std.Json, Eq, Show)
+pub struct WebSocketPeer {
+    priv id: u32
+    pub tags: Vec<str>
+    /// Whether the event being handled arrived on this socket.
+    pub current: bool
+}
+
+/// The sockets of this object one by one, where `WebSocketGroup` only reaches them together.
+pub service WebSocketPeers {
+    fn list(tag: Option<str>) -> Vec<WebSocketPeer> fails { CallError }
+    fn load(peer: WebSocketPeer) -> WebSocketState fails { CallError }
+    fn save(peer: WebSocketPeer, value: WebSocketState) fails { CallError }
+    fn send(peer: WebSocketPeer, output: WebSocketOutput) fails { CallError }
+    /// Sends to everyone but the socket the event arrived on.
+    fn send_to_others(output: WebSocketOutput, tag: Option<str>) -> WebSocketBroadcast fails { CallError }
+}
+
+pub fn WebSocketPeer.state<T: std.Json>(peer: WebSocketPeer) -> T needs { WebSocketPeers } fails { CallError } {
+    WebSocketPeers.load(peer)?.decode<T>()?
+}
+
+pub fn WebSocketPeer.set_state<T: std.Json>(peer: WebSocketPeer, value: T) needs { WebSocketPeers } fails { CallError } {
+    WebSocketPeers.save(peer, WebSocketState.new(value))?
+}
+
+@derive(std.Json, Copy)
+struct WebSocketPeerArgs {
+    id: u32
+    @std.Json(omit_empty)
+    code: Option<u16> = .None
+}
+
+@derive(std.Json)
+struct WebSocketOthersArgs {
+    others: bool
+    @std.Json(omit_empty)
+    tag: Option<str>
+}
+
 fn validate_group_tag(tag: Option<str>) fails { CallError } {
     if tag is .Some(name) {
-        if name.len() > WEBSOCKET_MAX_TAG_BYTES { fail .Failed }
+        if name.len() > WEBSOCKET_MAX_TAG_BYTES { fail .Invalid }
     }
 }
 
 fn group_args(tag: Option<str>) -> str fails { CallError } {
     validate_group_tag(tag)?
     websocket_string_arg("tag", tag)
+}
+
+fn validate_output(output: WebSocketOutput) fails { CallError } {
+    if output is .Close { code, reason } {
+        if WebSocketCloseCode.check(code).is_none() || reason.len() > WEBSOCKET_MAX_CLOSE_REASON_BYTES { fail .Invalid }
+    }
+}
+
+pub layer WebSocketPeers.Live: WebSocketPeers needs { Host } {
+    fn list(tag: Option<str>) -> Vec<WebSocketPeer> fails { CallError } {
+        call_json<Vec<WebSocketPeer>>("websocket.peers", group_args(tag)?, [])?
+    }
+
+    fn load(peer: WebSocketPeer) -> WebSocketState fails { CallError } {
+        WebSocketState { bytes: call("websocket.state", std.json.encode(WebSocketPeerArgs { id: peer.id }), [])? }
+    }
+
+    fn save(peer: WebSocketPeer, value: WebSocketState) fails { CallError } {
+        if value.bytes.len() > WEBSOCKET_ATTACHMENT_MAX_JSON_BYTES { fail .Invalid }
+        call_empty("websocket.setState", std.json.encode(WebSocketPeerArgs { id: peer.id }), value.bytes.view_of())?
+    }
+
+    fn send(peer: WebSocketPeer, output: WebSocketOutput) fails { CallError } {
+        validate_output(output)?
+        match output {
+            .Text(text) => call_empty("websocket.text", std.json.encode(WebSocketPeerArgs { id: peer.id }), text)?,
+            .Binary(data) => call_empty("websocket.binary", std.json.encode(WebSocketPeerArgs { id: peer.id }), data.view_of())?,
+            .Close { code, reason } => call_empty("websocket.close", std.json.encode(WebSocketPeerArgs { id: peer.id, code: .Some(code) }), reason)?,
+        }
+    }
+
+    fn send_to_others(output: WebSocketOutput, tag: Option<str>) -> WebSocketBroadcast fails { CallError } {
+        validate_group_tag(tag)?
+        let args = std.json.encode(WebSocketOthersArgs { others: true, tag: tag.clone() })
+        match output {
+            .Text(text) => call_json_bytes<WebSocketBroadcast>("websocket.broadcastText", args, text)?,
+            .Binary(data) => call_json<WebSocketBroadcast>("websocket.broadcastBinary", args, data)?,
+            .Close { .. } => fail .Invalid,
+        }
+    }
 }
 
 pub layer WebSocketGroup.Live: WebSocketGroup, WebSocketConnections needs { Host } {
@@ -488,12 +569,12 @@ fn count_open_peers(peers: [MemWebSocket], tag: Option<str>) -> u64
     count
 }
 
-fn broadcast_frames(mut sockets: Vec<MemWebSocket>, tag: Option<str>, build: () -> WebSocketOutput) -> WebSocketBroadcast
+fn broadcast_frames(mut sockets: Vec<MemWebSocket>, tag: Option<str>, except: Option<u32>, build: () -> WebSocketOutput) -> WebSocketBroadcast
     ensures { out => out.skipped <= sockets.len() && out.sent <= sockets.len() - out.skipped && out.failed == 0u64 } {
     let sent = 0u64
     let skipped = 0u64
     for i in 0..sockets.len() {
-        if !belongs_to_group(sockets[i], tag) { continue }
+        if !belongs_to_group(sockets[i], tag) || except == .Some(i.to_u32()) { continue }
         if sockets[i].closed {
             skipped = skipped + 1u64
             continue
@@ -502,6 +583,61 @@ fn broadcast_frames(mut sockets: Vec<MemWebSocket>, tag: Option<str>, build: () 
         sent = sent + 1u64
     }
     WebSocketBroadcast { sent, skipped, failed: 0u64 }
+}
+
+/// `current` is the index of the socket whose event is being handled.
+pub layer WebSocketPeers.Memory(sockets: std.sync.Shared<std.sync.Mutex<Vec<MemWebSocket>>>, current: Option<u32>): WebSocketPeers {
+    fn list(tag: Option<str>) -> Vec<WebSocketPeer> fails { CallError } {
+        validate_group_tag(tag)?
+        std.sync.Shared.with_mutex(sockets) { peers =>
+            let open: Vec<WebSocketPeer> = []
+            for i in 0u64..peers.len() {
+                if peers[i].closed || !belongs_to_group(peers[i], tag) { continue }
+                let id = i.to_u32()
+                open.push(WebSocketPeer { id, tags: peers[i].tags.clone() ?? [], current: current == .Some(id) })
+            }
+            open
+        }
+    }
+
+    fn load(peer: WebSocketPeer) -> WebSocketState fails { CallError } {
+        let state: Option<WebSocketState> = std.sync.Shared.with_mutex(sockets) { peers =>
+            let i = peer.id.to_u64()
+            if i < peers.len() { .Some(peers[i].state.clone()) } else { .None }
+        }
+        state ?? fail .Failed
+    }
+
+    fn save(peer: WebSocketPeer, value: WebSocketState) fails { CallError } {
+        if value.bytes.len() > WEBSOCKET_ATTACHMENT_MAX_JSON_BYTES { fail .Invalid }
+        let known = std.sync.Shared.with_mutex(sockets) { mut peers =>
+            let i = peer.id.to_u64()
+            if i >= peers.len() { return false }
+            peers[i].state = value.clone()
+            true
+        }
+        if !known { fail .Failed }
+    }
+
+    fn send(peer: WebSocketPeer, output: WebSocketOutput) fails { CallError } {
+        validate_output(output)?
+        let sent = std.sync.Shared.with_mutex(sockets) { mut peers =>
+            let i = peer.id.to_u64()
+            if i >= peers.len() || peers[i].closed { return false }
+            if output is .Close { .. } { peers[i].closed = true }
+            peers[i].sent.push(output.clone())
+            true
+        }
+        if !sent { fail .Failed }
+    }
+
+    fn send_to_others(output: WebSocketOutput, tag: Option<str>) -> WebSocketBroadcast fails { CallError } {
+        validate_group_tag(tag)?
+        if output is .Close { .. } { fail .Invalid }
+        std.sync.Shared.with_mutex(sockets) { mut peers =>
+            broadcast_frames(mut peers, tag, current) { => output.clone() }
+        }
+    }
 }
 
 pub layer WebSocketGroup.Memory(sockets: std.sync.Shared<std.sync.Mutex<Vec<MemWebSocket>>>): WebSocketGroup, WebSocketConnections {
@@ -513,14 +649,14 @@ pub layer WebSocketGroup.Memory(sockets: std.sync.Shared<std.sync.Mutex<Vec<MemW
     fn broadcast_text(text: str, tag: Option<str>) -> WebSocketBroadcast fails { CallError } {
         validate_group_tag(tag)?
         std.sync.Shared.with_mutex(sockets) { mut peers =>
-            broadcast_frames(mut peers, tag) { => .Text(text.clone()) }
+            broadcast_frames(mut peers, tag, .None) { => .Text(text.clone()) }
         }
     }
 
     fn broadcast_bytes(data: Vec<u8>, tag: Option<str>) -> WebSocketBroadcast fails { CallError } {
         validate_group_tag(tag)?
         std.sync.Shared.with_mutex(sockets) { mut peers =>
-            broadcast_frames(mut peers, tag) { => .Binary(data.clone()) }
+            broadcast_frames(mut peers, tag, .None) { => .Binary(data.clone()) }
         }
     }
 }
@@ -547,7 +683,7 @@ pub layer WebSocket.Memory(socket: std.sync.Shared<std.sync.Mutex<MemWebSocket>>
             s.state = value.clone()
             true
         }
-        if !saved { fail .Failed }
+        if !saved { fail .Invalid }
     }
 
     fn tags() -> Vec<str> fails { CallError } {
@@ -565,7 +701,7 @@ pub layer WebSocket.Memory(socket: std.sync.Shared<std.sync.Mutex<MemWebSocket>>
     }
 
     fn close(code: WebSocketCloseCode, reason: str) fails { CallError } {
-        if reason.len() > WEBSOCKET_MAX_CLOSE_REASON_BYTES { fail .Failed }
+        if reason.len() > WEBSOCKET_MAX_CLOSE_REASON_BYTES { fail .Invalid }
         record_frame(socket) { => .Close { code, reason: reason.clone() } }?
     }
 }

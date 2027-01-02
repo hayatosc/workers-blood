@@ -5,7 +5,7 @@ fn sql_call_error(e: workers.host.CallError) -> sql.Error {
         .MissingBinding => .Connection,
         .Timeout => .Timeout,
         .BadWire => .Decode,
-        .Failed => .Internal,
+        .Failed | .Invalid => .Internal,
     }
 }
 
@@ -290,18 +290,37 @@ fn durable_statement(kind: sql.BatchKind, s: str, params: [sql.Val]) -> sql.Batc
     decode_d1_response(kind, resp.view_of())?
 }
 
-pub layer DurableLive: sql.Db needs { workers.host.Host } {
+pub layer DurableLive: sql.Db, DurablePages needs { workers.host.Host } {
+    fn open(query: sql.Query) -> u32 fails { sql.Error } {
+        let (s, params) = query.build(.Sqlite)?
+        let request = encode_d1_request(.Query, s, params.view_of())?
+        let opened = workers.host.call("d1.cursor", "{}", request) catch { e => fail sql_call_error(e) }
+        let .Exec { changes } = decode_d1_response(.Exec, opened.view_of())? else { fail .Internal }
+        if changes < 1i64 || changes > std.u32.MAX.to_i64() { fail .Internal }
+        changes.to_u32()
+    }
+
+    fn page(id: u32, count: u32) -> sql.Rows fails { sql.Error } {
+        let args = std.json.encode(CursorArgs { id, count: .Some(count) })
+        let page = workers.host.call("d1.cursorRows", args, []) catch { e => fail sql_call_error(e) }
+        let .Rows { rows } = decode_d1_response(.Query, page.view_of())? else { fail .Internal }
+        rows
+    }
+
+    fn close(id: u32) {
+        let _ = (try workers.host.call_empty("d1.cursorClose", std.json.encode(CursorArgs { id }))).ok()
+    }
+
     fn dialect() -> sql.Dialect {
         .Sqlite
     }
 
-    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], _stmt_id: u64) -> sql.BatchOut fails { sql.Error } {
-        if !(tx is .Auto) { fail .Usage }
+    fn run(_tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], _stmt_id: u64) -> sql.BatchOut fails { sql.Error } {
         durable_statement(kind, s, params)?
     }
 
-    fn run_batch(tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } {
-        let req = encode_d1_ops(tx, ops)?
+    fn run_batch(_tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } {
+        let req = encode_d1_ops(.Auto, ops)?
         if req.is_empty() { return [] }
         let resp = durable_sql(req)?
         decode_d1_ops(resp.view_of(), ops)?
@@ -311,15 +330,83 @@ pub layer DurableLive: sql.Db needs { workers.host.Host } {
         let _ = durable_statement(.Exec, s, [])?
     }
 
+    /// SQLite inside an object has one writer and no lock modes, so `mode` makes no difference.
     fn begin(_mode: sql.TxMode) -> u64 fails { sql.Error } {
-        fail .Usage
+        durable_begin(.None)?
     }
 
-    fn commit(_tx_id: u64) fails { sql.Error } {
-        fail .Usage
+    fn commit(tx_id: u64) fails { sql.Error } {
+        durable_end("durable.transaction.commit", DurableTransaction { id: .Some(tx_id) })?
     }
 
-    fn rollback(_tx_id: u64) fails { sql.Error } {
-        fail .Usage
+    fn rollback(tx_id: u64) fails { sql.Error } {
+        durable_end("durable.transaction.rollback", DurableTransaction { id: .Some(tx_id) })?
     }
+
+    /// Objects refuse `SAVEPOINT` in SQL. A nested storage transaction does the same.
+    fn run_savepoint(_tx_id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } {
+        if seq == 0u64 { fail .Usage }
+        let savepoint = DurableTransaction { savepoint: .Some(seq) }
+        match op {
+            .Save => { let _ = durable_begin(.Some(seq))? },
+            .Release => durable_end("durable.transaction.commit", savepoint)?,
+            .Rollback => {
+                durable_end("durable.transaction.rollback", savepoint)?
+                let _ = durable_begin(.Some(seq))?
+            },
+        }
+    }
+}
+
+@derive(std.Json, Copy)
+struct DurableTransaction {
+    @std.Json(omit_empty)
+    id: Option<u64> = .None
+    @std.Json(omit_empty)
+    savepoint: Option<u64> = .None
+}
+
+fn durable_begin(savepoint: Option<u64>) -> u64 needs { workers.host.Host } fails { sql.Error } {
+    let args = std.json.encode(DurableTransaction { savepoint })
+    workers.host.call_json<u64>("durable.transaction.begin", args, []) catch { e => fail sql_call_error(e) }
+}
+
+fn durable_end(op: str, transaction: DurableTransaction) needs { workers.host.Host } fails { sql.Error } {
+    workers.host.call_empty(op, std.json.encode(transaction)) catch { e => fail sql_call_error(e) }
+}
+
+/// Reads a result of the object's own SQLite in pages. `DurableCursor` is the way to call it.
+pub service DurablePages {
+    fn open(query: sql.Query) -> u32 fails { sql.Error }
+    fn page(id: u32, count: u32) -> sql.Rows fails { sql.Error }
+    fn close(id: u32)
+}
+
+/// A query on the object's own SQLite whose rows arrive a page at a time. Writing to the same
+/// tables before it is closed makes the remaining rows undefined, as SQLite has it.
+pub linear struct DurableCursor {
+    priv id: u32
+}
+
+pub type DurablePageSize = u32 where self >= 1u32 && self <= 100_000u32
+
+@derive(std.Json, Copy)
+struct CursorArgs {
+    id: u32
+    @std.Json(omit_empty)
+    count: Option<u32> = .None
+}
+
+pub fn DurableCursor.open(query: sql.Query) -> DurableCursor needs { DurablePages } fails { sql.Error } {
+    DurableCursor { id: DurablePages.open(query)? }
+}
+
+/// The next `count` rows at most. A page with no rows means the query is done.
+pub fn DurableCursor.next(cursor: DurableCursor, count: DurablePageSize = 256u32) -> sql.Rows needs { DurablePages } fails { sql.Error } {
+    DurablePages.page(cursor.id, count)?
+}
+
+pub fn DurableCursor.close(move cursor: DurableCursor) needs { DurablePages } {
+    let DurableCursor { id } = cursor
+    DurablePages.close(id)
 }

@@ -1,0 +1,52 @@
+/// A body that arrived with the event. It can be read once, so it is linear: the compiler refuses
+/// a handler that reads it twice, or forgets it on some path.
+namespace workers.host
+
+pub linear struct Body {
+    priv stream: BodyStream
+}
+
+fn arrived(stream: Option<BodyStream>) -> Option<Body> {
+    let .Some(body) = stream else { return .None }
+    .Some(Body { stream: body })
+}
+
+/// The stream behind the body, to hand to an operation that takes a `BodyStream`. From here on
+/// JavaScript, not the compiler, refuses a second read.
+@budget(max_heap_allocs: 0)
+pub fn Body.into_stream(move body: Body) -> BodyStream {
+    let Body { stream } = move body
+    stream
+}
+
+pub fn Body.bytes(move body: Body, limit: u64) -> Vec<u8> needs { Host } fails { CallError, BodyTooLarge }
+    ensures { data => data.len() <= limit } {
+    Body.into_stream(move body).collect(limit)?
+}
+
+pub fn Body.text(move body: Body, limit: u64) -> str needs { Host } fails { CallError, BodyTooLarge, std.Malformed } {
+    Body.into_stream(move body).text(limit)?
+}
+
+pub fn Body.json<T: std.Json>(move body: Body, limit: u64) -> T needs { Host } fails { CallError, BodyTooLarge, std.Malformed, std.json.Bad } {
+    Body.into_stream(move body).json<T>(limit)?
+}
+
+pub fn Body.form_data(move body: Body, content_type: str, limit: u64) -> FormData needs { Host } fails { CallError, BodyTooLarge, InvalidFormData } {
+    Body.into_stream(move body).form_data(content_type, limit)?
+}
+
+/// Runs `on_chunk` for each piece until the end or until it answers `false`, which cancels the rest.
+pub fn Body.each_chunk(move body: Body, on_chunk: |[u8]| -> bool from { on_chunk } fails E) -> bool needs { Host } fails { CallError, E } {
+    Body.into_stream(move body).read_chunks(on_chunk)?
+}
+
+pub fn Body.tee(move body: Body) -> (Body, Body) needs { Host } fails { CallError } {
+    let (first, second) = Body.into_stream(move body).tee()?
+    (Body { stream: first }, Body { stream: second })
+}
+
+/// Drops the body unread.
+pub fn Body.discard(move body: Body) needs { Host } {
+    Body.into_stream(move body).discard() ?? ()
+}

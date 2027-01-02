@@ -1,0 +1,10 @@
+// refused: type_mismatch
+namespace refused.object_wrong_argument
+
+@workers.binding("COUNTER")
+@derive(workers.DurableObject)
+pub service Counter {
+    fn add(by: i64) -> i64 fails { workers.Failure }
+}
+
+fn bump() -> i64 needs { Counter } fails { workers.Failure } { Counter.add("one")? }

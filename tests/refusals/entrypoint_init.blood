@@ -1,0 +1,8 @@
+// refused: only a Durable Object has `init`
+namespace refused.entrypoint_init
+
+@workers.binding("PRICES")
+@derive(workers.Entrypoint)
+pub service Prices {
+    fn init() fails { workers.Failure }
+}

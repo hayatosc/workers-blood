@@ -1,0 +1,19 @@
+namespace integration
+
+test "the Postgres example keeps its notes in any sql.Db" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.Log.Null } {
+        sql.Db.exec_script("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)")?
+        let saved = postgres_notes.handle(workers.Request.new(.Post, "https://app/notes")?.with_body(std.bytes.of_str("{\"body\":\"茶\"}")))
+        assert saved.status == workers.status_created()
+        assert std.json.decode_bytes<postgres_notes.Note>(saved.body.view_of())? == postgres_notes.Note { id: 1i64, body: "茶" }
+        let blank = postgres_notes.handle(workers.Request.new(.Post, "https://app/notes")?.with_body(std.bytes.of_str("{\"body\":\" \"}")))
+        assert blank.status == workers.status_bad_request()
+        let malformed = postgres_notes.handle(workers.Request.new(.Post, "https://app/notes")?.with_body(std.bytes.of_str("{")))
+        assert malformed.status == workers.status_bad_request()
+        let listed = postgres_notes.handle(workers.Request.new(.Get, "https://app/notes")?)
+        assert std.json.decode_bytes<Vec<postgres_notes.Note>>(listed.body.view_of())?.len() == 1u64
+        sql.Db.exec_script("DROP TABLE notes")?
+        let broken = postgres_notes.handle(workers.Request.new(.Get, "https://app/notes")?)
+        assert broken.status == 500u16 && !std.text.from_utf8(broken.body)?.contains("table")
+    }
+}

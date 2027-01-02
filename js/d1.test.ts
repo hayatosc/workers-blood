@@ -481,6 +481,73 @@ describe('SQLite-backed Durable Objects', () => {
     expect(rows.close).toHaveBeenCalledTimes(2)
   })
 
+  it.each([0, 1, 4, 5])('pages through %i rows two at a time, each of them once', async (count) => {
+    const { ctx, exec } = durableFixture()
+    const values = Array.from({ length: count }, (_, i) => [i])
+    const source = cursor(['id'], values)
+    exec.mockReturnValueOnce(source)
+    await runD1Call('d1.cursor', {}, buildD1Request(D1_KIND_QUERY, 'SELECT id FROM t'), ctx)
+    const next = () => runD1Call('d1.cursorRows', { id: 1, count: 2 }, new Uint8Array(), ctx)
+    const pages = Math.ceil(count / 2)
+    const all = await Promise.all(Array.from({ length: pages + 1 }, next))
+    const expected = Array.from({ length: pages + 1 }, (_, i) => values.slice(i * 2, i * 2 + 2))
+    expect(all).toEqual(expected.map((page) => encodeD1RowsOk(['id'], page)))
+    await runD1Call('d1.cursorClose', { id: 1 }, new Uint8Array(), ctx)
+    expect(source.close).toHaveBeenCalledOnce()
+  })
+
+  it('repeats the failure of a query that broke off, and closes it', async () => {
+    const { ctx, exec } = durableFixture()
+    const source = cursor(['id'], [])
+    source.raw = function* () {
+      yield [1]
+      throw new Error('database is locked')
+    }
+    exec.mockReturnValueOnce(source)
+    await runD1Call('d1.cursor', {}, buildD1Request(D1_KIND_QUERY, 'SELECT id FROM t'), ctx)
+    const next = () => runD1Call('d1.cursorRows', { id: 1, count: 2 }, new Uint8Array(), ctx)
+    const failure = await next()
+    expect(failure[0]).not.toBe(0)
+    expect(await next()).toEqual(failure)
+    expect(source.close).toHaveBeenCalledOnce()
+  })
+
+  it('closes what a trap left open, and nothing twice', async () => {
+    const { ctx, exec } = durableFixture()
+    const [left, closed] = [cursor(['id'], [[1]]), cursor(['id'], [[1]])]
+    exec.mockReturnValueOnce(left).mockReturnValueOnce(closed)
+    const open = () =>
+      runD1Call('d1.cursor', {}, buildD1Request(D1_KIND_QUERY, 'SELECT id FROM t'), ctx)
+    const entry = ctx.runEntry(async () => {
+      await open()
+      await open()
+      await runD1Call('d1.cursorClose', { id: 2 }, new Uint8Array(), ctx)
+      throw new Error('trap')
+    })
+    await expect(entry).rejects.toThrow('trap')
+    expect(left.close).toHaveBeenCalledOnce()
+    expect(closed.close).toHaveBeenCalledOnce()
+  })
+
+  it('opens a cursor only for a query', async () => {
+    const { ctx, exec } = durableFixture()
+    const write = buildD1Request(D1_KIND_EXEC, 'DELETE FROM t')
+    expect(await runD1Call('d1.cursor', {}, write, ctx)).toEqual(Uint8Array.of(D1_ERR_USAGE))
+    expect(exec).not.toHaveBeenCalled()
+  })
+
+  it('closes a cursor whose rows cannot be read', async () => {
+    const { ctx, exec } = durableFixture()
+    const source = cursor(['id'])
+    const raw = vi.fn<() => Iterable<unknown[]>>().mockImplementation(() => {
+      throw new Error('database is locked')
+    })
+    exec.mockReturnValueOnce({ ...source, raw })
+    const query = buildD1Request(D1_KIND_QUERY, 'SELECT id FROM t')
+    expect(await runD1Call('d1.cursor', {}, query, ctx)).toEqual(Uint8Array.of(D1_ERR_BUSY))
+    expect(source.close).toHaveBeenCalledOnce()
+  })
+
   it('closes a failed iterator and rolls back before reading another slot', async () => {
     const { events, exec, run } = durableFixture()
     const first = cursor(['id'])

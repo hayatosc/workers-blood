@@ -6,7 +6,7 @@ pub enum FetchError {
     InvalidUrl { url: str }
     NetworkError { message: str }
     BadWire { reason: str }
-    HostFailure { code: i32 }
+    Host { op: str, failure: Failure }
 }
 
 fn checked_http_url(move parsed: std.url.Url, url: str) -> std.url.Url fails { FetchError }
@@ -55,5 +55,12 @@ pub layer Fetcher.Memory(routes: Map<str, Response>): Fetcher {
                 .None => Response.not_found("stub fetch route not found: $keyed"),
             },
         }
+    }
+}
+
+/// Refuses every request, for tests that should reach no network.
+pub layer Fetcher.Offline: Fetcher {
+    fn fetch(req: Request) -> Response fails { FetchError } {
+        fail .NetworkError { message: "no network in this test: ${req.url}" }
     }
 }

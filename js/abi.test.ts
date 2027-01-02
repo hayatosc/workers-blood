@@ -76,6 +76,20 @@ function readFields(r: WireReader) {
   return [r.readU8(), r.readU16(), r.readU32(), r.readU64(), r.readStr(), r.readBytes()]
 }
 
+describe('declared request headers', () => {
+  it('are the only ones encoded, each of them once', async () => {
+    const headers = { accept: 'text/html', cookie: 'a=1', 'x-other': 'no' }
+    const request = new Request('https://app/', { headers })
+    const decoded = decodeRequest(
+      await encodeRequest(request, true, ['Cookie', 'missing', 'accept', 'cookie']),
+    )
+    expect([...decoded.headers]).toEqual([
+      ['accept', 'text/html'],
+      ['cookie', 'a=1'],
+    ])
+  })
+})
+
 describe('shared binary fields', () => {
   const unsigned = [0x7f, 0x34, 0x12, 4, 3, 2, 1, 8, 7, 6, 5, 4, 3, 2, 0xf1]
   const snow = Uint8Array.of(3, 0, 0, 0, 0xe9, 0x9b, 0xaa)
@@ -446,6 +460,20 @@ describe('WKB1 ABI contract', () => {
     await Promise.all([expect(piping).rejects.toBe(reason), response.body?.cancel(reason)])
     expect(cancel).toHaveBeenCalledExactlyOnceWith(reason)
     expect(source.locked).toBe(false)
+  })
+
+  it('stops a stalled input when the response is given up', async () => {
+    const { response, writer } = startResponse(buildResponseBytes(200, []))
+    const received = response.text()
+    const cancel = vi.fn<() => void>()
+    const piping = writer.writeStream(new ReadableStream<Uint8Array>({ cancel }))
+    const reason = new Error('given up')
+    await Promise.all([
+      expect(piping).rejects.toBe(reason),
+      expect(received).rejects.toBe(reason),
+      writer.abort(reason),
+    ])
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(reason)
   })
 
   it('keeps the response writable after a source fails', async () => {

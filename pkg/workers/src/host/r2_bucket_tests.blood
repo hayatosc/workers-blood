@@ -187,7 +187,7 @@ test "R2 listing limits survive JSON exactly in the supported range" (seed: u64)
         let include: R2ListInclude = match t.pick(4) { 0 => .None, 1 => .Http, 2 => .Custom, _ => .All }
         let options = R2ListOptions { limit: .Some(n), cursor: .Some("c-${t.utf8(48)}"), prefix: .Some("p-${t.utf8(48)}"), delimiter: .Some("/"), include }
         let result = try r2_list_args("B", options)
-        if n == 0u32 || n > 1000u32 { return result is .Err(.Failed) }
+        if n == 0u32 || n > 1000u32 { return result is .Err(.Invalid) }
         let .Ok(args) = result else { return false }
         let .Ok(decoded) = (try std.json.decode<R2ListArgs>(args)) else { return false }
         let fields = decoded.options
@@ -209,7 +209,7 @@ test "R2 listing boundaries use decoded key bytes independently of opaque cursor
         let cursor: Option<str> = if t.bool() { .Some("a+/=") } else { .None }
         let opts = R2ListOptions { start_after: .Some(marker.clone()), cursor, include: .None }
         let result = try r2_list_args("R2", opts)
-        if (try workers.R2Key.parse(marker)).is_err() { return result is .Err(.Failed) }
+        if (try workers.R2Key.parse(marker)).is_err() { return result is .Err(.Invalid) }
         let .Ok(args) = result else { return false }
         let .Ok(decoded) = (try std.json.decode<R2ListArgs>(args)) else { return false }
         decoded.options.start_after == opts.start_after && decoded.options.cursor == opts.cursor &&
@@ -556,7 +556,7 @@ test "R2 checksums preserve the algorithm names and independent stored fields" {
         assert r2_digest_matches(std.json.decode<R2PutArgs>(args)?.options, options)
         let mixed = options.clone()
         mixed.md5 = .Some(std.text.repeat("0", 32))
-        assert (try bucket.put_args(key, mixed)) is .Err(.Failed)
+        assert (try bucket.put_args(key, mixed)) is .Err(.Invalid)
     }
     let checksums = std.json.decode<R2Checksums>(r#"{"md5":"abcd","sha256":"0123"}"#)?
     assert checksums.md5 == .Some("abcd")
@@ -752,7 +752,7 @@ test "R2Conditional checks raw fields, HTTP conditions, precision and binding da
                                 let wire = std.json.decode<R2PutArgs>(args)?
                                 assert valid && sent_condition(wire.only_if) == .Some(condition)
                             },
-                            .Err(err) => assert !valid && err == .Failed,
+                            .Err(err) => assert !valid && err == .Invalid,
                         }
                         count += 1
                     }
@@ -854,7 +854,7 @@ test "conditional R2 writes carry metadata and exact timestamps together" (seed:
         }
         let stream: Option<u32> = if t.bool() { .Some(t.uint_span(1, 4_294_967_295).to_u32()) } else { .None }
         let sent = try bucket.put_args(key, options, .Some(condition.clone()), stream)
-        if !valid { return sent.err() == .Some(.Failed) }
+        if !valid { return sent.err() == .Some(.Invalid) }
         let .Ok(args) = move sent else { return false }
         let .Ok(decoded) = (try std.json.decode<R2PutArgs>(args)) else { return false }
         sent_condition(decoded.only_if) == .Some(condition) && r2_write_matches(decoded.options, options) && decoded.key == metadata.key

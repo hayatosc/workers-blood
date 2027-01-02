@@ -108,11 +108,13 @@ pub layer FetcherHost: workers.Fetcher needs { Host } {
         let encoded = workers.encode_request(req)
         let buf: [u8; 4096] = [0u8; 4096]
         let rc = Host.http_fetch(encoded.view_of(), mut buf)
-        receive_response(rc, buf, { mut out => Host.take_result(mut out) }) catch {
-            CallError.Failed => fail .NetworkError { message: "outbound fetch failed" },
+        let _ = result_size(rc, buf.len()) catch {
+            CallError.Failed => fail .NetworkError { message: CallError.Failed.failure().message },
             CallError.BadWire => fail .BadWire { reason: "invalid fetch response length" },
-            CallError.MissingBinding | CallError.Timeout => fail .HostFailure { code: rc },
-            e => fail .BadWire { reason: "invalid fetch response envelope: $e" },
+            e => fail .Host { op: "fetch", failure: e.failure() },
+        }
+        receive_response(rc, buf, { mut out => Host.take_result(mut out) }) catch {
+            _ => fail .BadWire { reason: "invalid fetch response envelope" },
         }
     }
 }

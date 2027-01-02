@@ -1,0 +1,13 @@
+Package {
+    name: "chat.wasm"
+    entry: "chat.wasm.wb_main"
+    caps: []
+    deps: [
+        Dep { name: "chat", caps: [] }
+        Dep { name: "workers", allow_ffi: true, caps: [] }
+    ]
+    ffi: Ffi {
+        symbols: ["wb_*"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}

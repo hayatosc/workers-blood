@@ -1,17 +1,52 @@
 {
-  "name": "workers-blood",
-  "private": true,
+  "name": "@hayatosc/workers-blood",
+  "version": "0.1.0",
+  "description": "Build Cloudflare Workers in Blood: start, build, run and check a project",
+  "keywords": [
+    "blood",
+    "blood-lang",
+    "cloudflare",
+    "cloudflare-workers",
+    "wasm"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hayatosc/workers-blood.git"
+  },
+  "bin": {
+    "workers-blood": "cli/main.mjs"
+  },
+  "files": [
+    "cli/main.mjs",
+    "_templates",
+    "CHANGELOG.md"
+  ],
   "type": "module",
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
   "scripts": {
-    "build:examples": "bun run --cwd examples/hello-kv build && bun run --cwd examples/http-api build && bun run --cwd examples/d1-todos build && bun run --cwd examples/queue-fetch build && bun run --cwd examples/r2-objects build",
+    "build:cli": "bun build cli/main.ts --target=node --format=esm --packages=external --outfile=cli/main.mjs",
+    "prepack": "bun run build:cli",
+    "build:examples": "for dir in examples/*/; do bun run --cwd \"$dir\" build || exit 1; done",
+    "bench": "bun run bench/bench.ts",
     "gen:bridge": "bun run scripts/gen-bridge.ts",
     "typecheck": "bun check",
     "test": "vitest run",
     "test:watch": "vitest"
   },
+  "dependencies": {
+    "binaryen": "^134.0.0",
+    "esbuild": "^0.28.2"
+  },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.13.2",
     "cf": "^1.4.0",
     "vitest": "^4.1.0"
+  },
+  "engines": {
+    "node": ">=22.19"
   }
 }

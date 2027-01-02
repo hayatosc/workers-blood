@@ -7,7 +7,7 @@ fn r2_err_response(err: workers.R2Error) -> workers.Response {
         workers.R2Error.PreconditionFailed { reason } => workers.Response.text(412u16, reason),
         workers.R2Error.UploadNotFound { upload_id } => workers.Response.not_found("upload not found: $upload_id"),
         workers.R2Error.BindingNotFound { binding } => workers.Response.internal_error("missing binding: $binding"),
-        workers.R2Error.HostFailure { code } => workers.Response.internal_error("r2 host error: $code"),
+        workers.R2Error.Host { failure, .. } => workers.Response.from_failure(failure),
         workers.R2Error.BadWire { reason } => workers.Response.internal_error("r2 wire error: $reason"),
     }
 }
@@ -139,9 +139,10 @@ fn read_request(req: workers.Request) -> workers.Response needs { workers.host.H
     if !put && !is_multipart(req) { return handle(req) }
     let .Some(body) = workers.host.request_body()? else { return handle(req) }
     if is_multipart(req) {
-        return multipart(req) { move upload => try workers.R2Multipart.complete_stream(move upload, body) }
+        let parts = workers.host.Body.into_stream(move body)
+        return multipart(req) { move upload => try workers.R2Multipart.complete_stream(move upload, parts) }
     }
-    let data = body.collect(workers.R2_MIN_PART_BYTES)?
+    let data = workers.host.Body.bytes(move body, workers.R2_MIN_PART_BYTES)?
     handle(req.clone().with_body(move data))
 }
 

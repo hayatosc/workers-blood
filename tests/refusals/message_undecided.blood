@@ -1,0 +1,4 @@
+// refused: linear_not_consumed
+namespace refused.message_undecided
+
+fn peek(move message: workers.QueueMessage<str>) -> u64 { message.body.len() }

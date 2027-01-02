@@ -1,0 +1,47 @@
+/// Counts visits to a site in one Durable Object, and files each day's count in KV at midnight.
+namespace visits
+
+@workers.binding("Visits")
+@derive(workers.DurableObject)
+pub service Visits {
+    /// Counts one visit on `day`, such as "2026-03-01", and returns how many it has.
+    fn hit(day: str) -> i64 fails { workers.Failure }
+    fn count(day: str) -> i64 fails { workers.Failure }
+}
+
+pub fn classes() -> Vec<workers.JsClass> { [Visits.js_class()] }
+
+fn read_count(day: str) -> i64 needs { workers.DurableStorage } fails { workers.Failure } {
+    let stored = workers.DurableStorage.get(day) catch { e => fail e.failure() }
+    let .Some(bytes) = stored else { return 0i64 }
+    std.num.parse_i64(std.text.from_utf8_lossy(bytes.view_of())) catch {
+        _ => fail workers.Failure.new("Error", "the stored count is not a number")
+    }
+}
+
+pub layer Visits.Live: Visits needs { workers.DurableStorage } {
+    fn hit(day: str) -> i64 fails { workers.Failure } {
+        let count = read_count(day)? + 1i64
+        workers.DurableStorage.put(day, std.bytes.of_str("$count")) catch { e => fail e.failure() }
+        count
+    }
+
+    fn count(day: str) -> i64 fails { workers.Failure } { read_count(day)? }
+}
+
+fn day_of(time: std.time.Timestamp) -> str { std.time.format_rfc3339(time)[..10].clone() }
+
+pub fn handle(req: workers.Request) -> workers.Response needs { Visits, std.sys.Clock } {
+    if req.path != "/" { return workers.Response.not_found("not found") }
+    let count = Visits.hit(day_of(std.sys.Clock.wall())) catch { failure => return workers.Response.from_failure(failure) }
+    workers.Response.ok_text("Visit $count today")
+}
+
+/// Files the day before `midnight_ms`. Running it again files the same count, so a repeated or a
+/// retried event does no harm.
+pub fn close_day(midnight_ms: u64) needs { Visits, workers.Kv } fails { workers.Failure } {
+    let day = day_of(std.time.Timestamp { ns: midnight_ms.to_i64() * 1_000_000 - 1 })
+    let key = workers.KvKey.parse("visits:$day") catch { _ => fail workers.Failure.new("Error", "invalid key") }
+    let count = Visits.count(day)?
+    workers.Kv.put("DAYS", key, std.bytes.of_str("$count"), .None) catch { e => fail e.failure() }
+}

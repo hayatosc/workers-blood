@@ -1,0 +1,73 @@
+/// Several D1 databases in one Worker. With a single database, provide `Live` and use `sql.Db`.
+namespace workers.d1
+
+pub service Database {
+    fn exec(binding: str, query: sql.Query) -> ExecResult fails { sql.Error }
+    fn rows(binding: str, query: sql.Query) -> sql.Rows fails { sql.Error }
+    /// Runs every statement in one implicit transaction.
+    fn batch(binding: str, queries: [sql.Query]) -> Vec<ExecResult> fails { sql.Error }
+}
+
+/// `{T}.Bound` over `workers.d1.Database`.
+@deriver(
+    workers.d1.derive_binding,
+    attr_owner: workers.binding,
+    outputs: ["layer {T}.Bound"],
+    uses: [workers.binding, workers.d1.Database],
+)
+pub trait Binding {}
+
+@budget(max_steps: 5000000)
+pub fn derive_binding(s: std.meta.Schema) -> std.meta.DerivePlan {
+    workers.binding_plan(s, ["workers.d1.Database: exec rows batch"])
+}
+
+pub layer Database.Live: Database needs { workers.host.Host } {
+    fn exec(binding: str, query: sql.Query) -> ExecResult fails { sql.Error } {
+        workers.d1.exec(binding, query)?
+    }
+
+    fn rows(binding: str, query: sql.Query) -> sql.Rows fails { sql.Error } {
+        let (s, params) = query.build(.Sqlite)?
+        let resp = call_d1_host(binding, encode_d1_request(.Query, s, params.view_of())?.view_of())?
+        let .Rows { rows } = decode_d1_response(.Query, resp.view_of())? else { fail .Decode }
+        rows
+    }
+
+    fn batch(binding: str, queries: [sql.Query]) -> Vec<ExecResult> fails { sql.Error } {
+        workers.d1.batch(binding, queries)?
+    }
+}
+
+/// Runs every binding on the surrounding `sql.Db`, such as `sql.sqlite.Memory`, for tests.
+pub layer Database.Shared: Database needs { sql.Db } {
+    fn exec(_binding: str, query: sql.Query) -> ExecResult fails { sql.Error } {
+        ExecResult { changes: .Some(query.exec()?), last_insert_id: .None }
+    }
+
+    fn rows(_binding: str, query: sql.Query) -> sql.Rows fails { sql.Error } {
+        let (s, params) = query.build(sql.Db.dialect())?
+        let .Rows { rows } = sql.Db.run(.Auto, .Query, s, params.view_of(), 0u64)? else { fail .Internal }
+        rows
+    }
+
+    fn batch(_binding: str, queries: [sql.Query]) -> Vec<ExecResult> fails { sql.Error } {
+        if queries.is_empty() { return [] }
+        let ops: Vec<sql.BatchOp> = []
+        for query in queries {
+            let (s, params) = query.build(sql.Db.dialect())?
+            ops.push(.{ kind: .Exec, sql: s, params, stmt_id: 0u64 })
+        }
+        let out: Vec<ExecResult> = []
+        for result in sql.Db.run_batch(.Auto, ops.view_of())? {
+            let .Exec { changes } = result else { fail .Internal }
+            out.push(ExecResult { changes: .Some(changes), last_insert_id: .None })
+        }
+        out
+    }
+}
+
+/// Typed rows from `Database.rows`.
+pub fn rows_as<T: sql.Row>(move rows: sql.Rows) -> Vec<T> fails { sql.Error } {
+    decode_statement_rows<T>(.Some(rows))? ?? []
+}

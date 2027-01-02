@@ -155,7 +155,7 @@ fn image_options<T: std.Json>(binding: str, options: T, stream: u32 = 0u32, id: 
 fn checked_image_options(move args: str, has_metadata: bool) -> str fails { CallError } {
     if has_metadata {
         let input = std.json.Pull.new(args)
-        if (try js_json_value(mut input, .Object)) != .Ok(true) || !input.at_end() { fail .Failed }
+        if (try js_json_value(mut input, .Object)) != .Ok(true) || !input.at_end() { fail .Invalid }
     }
     args
 }
@@ -163,15 +163,15 @@ fn checked_image_options(move args: str, has_metadata: bool) -> str fails { Call
 fn image_upload_args(images: Images, source: Option<BodyStream>, options: ImageUploadOptions) -> str fails { CallError } {
     let stream = match source {
         .Some(body) if body.id != 0u32 => body.id,
-        .Some(_) => fail .Failed,
+        .Some(_) => fail .Invalid,
         .None => 0u32,
     }
-    if options.id is .Some(id) && (!valid_hosted_id(id) || options.require_signed_urls == .Some(true)) { fail .Failed }
+    if options.id is .Some(id) && (!valid_hosted_id(id) || options.require_signed_urls == .Some(true)) { fail .Invalid }
     checked_image_options(image_options(images.binding, options, stream), options.metadata.is_some())?
 }
 
 fn image_update_args(image: HostedImageRef, options: ImageUpdateOptions) -> str fails { CallError } {
-    if options.require_signed_urls == .Some(true) && (try std.Uuid.parse(image.id)).is_err() { fail .Failed }
+    if options.require_signed_urls == .Some(true) && (try std.Uuid.parse(image.id)).is_err() { fail .Invalid }
     checked_image_options(image_options(image.binding, options, 0u32, image.id), options.metadata.is_some())?
 }
 
@@ -188,7 +188,7 @@ pub fn Images.upload(images: Images, source: BodyStream, options: ImageUploadOpt
 }
 
 pub fn Images.upload_bytes(images: Images, bytes: [u8], options: ImageUploadOptions = ImageUploadOptions {}) -> HostedImage needs { Host } fails { CallError, ImagesError } {
-    if bytes.is_empty() { fail .Failed }
+    if bytes.is_empty() { fail .Invalid }
     upload_image(images, .None, bytes, options)?
 }
 
@@ -244,37 +244,37 @@ fn image_filter_in(value: std.json.Value) -> bool {
 fn image_conditions(value: std.json.Value) -> u64 fails { CallError }
     ensures { count => count > 0u64 && count <= 5u64 } {
     let .Object { keys, values } = value else {
-        if !image_filter_scalar(value) { fail .Failed }
+        if !image_filter_scalar(value) { fail .Invalid }
         return 1u64
     }
-    if keys.len() == 0 || keys.len() > 5 || keys.len() != values.len() { fail .Failed }
+    if keys.len() == 0 || keys.len() > 5 || keys.len() != values.len() { fail .Invalid }
     for i in 0..keys.len() {
-        for j in 0..i { if keys[j] == keys[i] { fail .Failed } }
+        for j in 0..i { if keys[j] == keys[i] { fail .Invalid } }
         let ok = match keys[i] {
             "eq" => image_filter_scalar(values[i]),
             "in" => image_filter_in(values[i]),
             "gt" | "gte" | "lt" | "lte" => image_filter_number(values[i]),
             _ => false,
         }
-        if !ok { fail .Failed }
+        if !ok { fail .Invalid }
     }
     keys.len()
 }
 
 @budget(max_heap_allocs: 0)
 fn validate_image_filter(filter: ImageListFilter) fails { CallError } {
-    if filter.metadata.is_empty() || filter.metadata.len() > 5 { fail .Failed }
+    if filter.metadata.is_empty() || filter.metadata.len() > 5 { fail .Invalid }
     let conditions = 0u64
     filter.metadata.for_each { key, value =>
-        if !image_filter_path(key) { fail .Failed }
+        if !image_filter_path(key) { fail .Invalid }
         conditions += image_conditions(value)?
-        if conditions > 5u64 { fail .Failed }
+        if conditions > 5u64 { fail .Invalid }
     }
 }
 
 pub fn Images.list(images: Images, options: ImageListOptions = ImageListOptions {}) -> HostedImageList needs { Host } fails { CallError, ImagesError } {
-    if options.limit == .Some(0u32) { fail .Failed }
-    if options.cursor is .Some(cursor) && is_js_blank(cursor) { fail .Failed }
+    if options.limit == .Some(0u32) { fail .Invalid }
+    if options.cursor is .Some(cursor) && is_js_blank(cursor) { fail .Invalid }
     if options.filter is .Some(filter) { validate_image_filter(filter)? }
     let reply = call_json<ImageReply<HostedImageList>>("images.list", image_options(images.binding, options), [])?
     checked_image_page(image_result(move reply)?, options)?
@@ -286,7 +286,7 @@ pub struct HostedImageRef {
 }
 
 pub fn Images.hosted(images: Images, id: str) -> HostedImageRef fails { CallError } {
-    if !valid_hosted_id(id) { fail .Failed }
+    if !valid_hosted_id(id) { fail .Invalid }
     HostedImageRef { binding: images.binding.clone(), id: id.clone() }
 }
 
@@ -462,8 +462,8 @@ struct ImageDrawOptions {
 
 @budget(max_heap_allocs: 0)
 fn validate_image_text(text: ImageText) fails { CallError } {
-    if text.content.len() == 0 || std.text.char_count(text.content) > 1000u64 || is_js_blank(text.font_url) { fail .Failed }
-    if text.color is .Some(color) && is_js_blank(color) { fail .Failed }
+    if text.content.len() == 0 || std.text.char_count(text.content) > 1000u64 || is_js_blank(text.font_url) { fail .Invalid }
+    if text.color is .Some(color) && is_js_blank(color) { fail .Invalid }
 }
 
 fn image_text_size(text: ImageText) -> u64 fails { CallError } {
@@ -601,8 +601,8 @@ pub fn FetchCfProperties.set_image(mut cf: FetchCfProperties, transform: ImageTr
 }
 
 pub fn FetchCfProperties.add_image_overlay(mut cf: FetchCfProperties, move layer: ImageOverlay<str>) fails { CallError } {
-    if layer.transforms.len() > 1u64 { fail .Failed }
-    workers.validate_fetch_url(layer.source) catch { _ => fail .Failed }
+    if layer.transforms.len() > 1u64 { fail .Invalid }
+    workers.validate_fetch_url(layer.source) catch { _ => fail .Invalid }
     let transform = if layer.transforms.is_empty() { ImageTransform {} } else { layer.transforms[0] }
     let options = image_draw_options(layer)
     let overlay = FetchImageDraw { url: layer.source, step: fetch_image_step(transform), options }
@@ -613,12 +613,12 @@ pub fn FetchCfProperties.add_image_overlay(mut cf: FetchCfProperties, move layer
 
 @budget(max_heap_allocs: 0)
 fn validate_image_step(step: ImageStep<str>) fails { CallError } {
-    if step.width is .Some(n) && ImageDimension.check(n).is_none() { fail .Failed }
-    if step.height is .Some(n) && ImageDimension.check(n).is_none() { fail .Failed }
-    if step.rotate is .Some(n) && ImageRotation.check(n).is_none() { fail .Failed }
-    if step.blur is .Some(n) && ImageBlur.check(n).is_none() { fail .Failed }
-    if step.sharpen is .Some(n) && ImageSharpen.check(n).is_none() { fail .Failed }
-    if step.background is .Some(color) && is_js_blank(color) { fail .Failed }
+    if step.width is .Some(n) && ImageDimension.check(n).is_none() { fail .Invalid }
+    if step.height is .Some(n) && ImageDimension.check(n).is_none() { fail .Invalid }
+    if step.rotate is .Some(n) && ImageRotation.check(n).is_none() { fail .Invalid }
+    if step.blur is .Some(n) && ImageBlur.check(n).is_none() { fail .Invalid }
+    if step.sharpen is .Some(n) && ImageSharpen.check(n).is_none() { fail .Invalid }
+    if step.background is .Some(color) && is_js_blank(color) { fail .Invalid }
 }
 
 @budget(max_heap_allocs: 0)
@@ -627,24 +627,24 @@ fn validate_fetch_image_fields(image: FetchImage) fails { CallError } {
     for layer in image.draw {
         validate_image_step(layer.step)?
         let options = layer.options
-        if options.left.is_some() && options.right.is_some() { fail .Failed }
-        if options.top.is_some() && options.bottom.is_some() { fail .Failed }
-        if options.opacity is .Some(n) && ImageOpacity.check(n).is_none() { fail .Failed }
+        if options.left.is_some() && options.right.is_some() { fail .Invalid }
+        if options.top.is_some() && options.bottom.is_some() { fail .Invalid }
+        if options.opacity is .Some(n) && ImageOpacity.check(n).is_none() { fail .Invalid }
         if options.repeat is .Some(repeat) {
             match repeat {
                 .Bool { value } if value => (),
                 .Str { value } if value == "x" || value == "y" => (),
-                _ => fail .Failed,
+                _ => fail .Invalid,
             }
         }
     }
-    if image.dpr is .Some(n) && ImageDpr.check(n).is_none() { fail .Failed }
-    if image.quality is .Some(n) && ImageQuality.check(n).is_none() { fail .Failed }
+    if image.dpr is .Some(n) && ImageDpr.check(n).is_none() { fail .Invalid }
+    if image.quality is .Some(n) && ImageQuality.check(n).is_none() { fail .Invalid }
 }
 
 fn validate_fetch_image(image: FetchImage) fails { CallError } {
     validate_fetch_image_fields(image)?
-    for layer in image.draw { workers.validate_fetch_url(layer.url) catch { _ => fail .Failed } }
+    for layer in image.draw { workers.validate_fetch_url(layer.url) catch { _ => fail .Invalid } }
 }
 
 fn image_draw_options<T>(layer: ImageOverlay<T>) -> ImageDrawOptions {
@@ -1057,7 +1057,7 @@ struct StreamWatermarkUpload {
 
 fn watermark_upload(library: Stream, input: BodyStream, move options: StreamWatermarkOptions) -> StreamWatermarkUpload fails { CallError }
     ensures { args => args.stream == input.id && args.stream > 0u32 } {
-    if input.id == 0u32 { fail .Failed }
+    if input.id == 0u32 { fail .Invalid }
     let StreamWatermarkOptions { name, opacity, padding, scale, position } = options
     StreamWatermarkUpload {
         binding: library.binding.clone(), stream: input.id, name, position,
@@ -1074,7 +1074,7 @@ fn validate_watermark(mark: StreamWatermark) fails { CallError } {
 }
 
 fn watermark_args(library: Stream, id: str) -> str fails { CallError } {
-    if is_js_blank(id) { fail .Failed }
+    if is_js_blank(id) { fail .Invalid }
     std.json.encode(StreamWatermarkRef { binding: library.binding.clone(), id: id.clone() })
 }
 
@@ -1148,7 +1148,7 @@ pub struct StreamVideoRef {
 }
 
 pub fn Stream.video(library: Stream, id: str) -> StreamVideoRef fails { CallError } {
-    if is_js_blank(id) { fail .Failed }
+    if is_js_blank(id) { fail .Invalid }
     StreamVideoRef { binding: library.binding.clone(), id: id.clone() }
 }
 
@@ -1211,7 +1211,7 @@ fn video_patch(move update: StreamVideoUpdate) -> StreamVideoPatch fails { CallE
         .Keep => .None,
         .Clear => .Some(.None),
         .At(time) => {
-            let _ = std.time.parse_rfc3339(time) catch { _ => fail .Failed }
+            let _ = std.time.parse_rfc3339(time) catch { _ => fail .Invalid }
             .Some(.Some(time))
         },
     }
@@ -1245,7 +1245,7 @@ struct StreamClipArgs {
 
 fn clip_args(video: StreamVideoRef, start_time_seconds: u32, end_time_seconds: u32) -> StreamClipArgs fails { CallError }
     ensures { args => args.start_time_seconds == start_time_seconds && args.end_time_seconds == end_time_seconds && args.start_time_seconds < args.end_time_seconds } {
-    if start_time_seconds >= end_time_seconds { fail .Failed }
+    if start_time_seconds >= end_time_seconds { fail .Invalid }
     StreamClipArgs { binding: video.binding.clone(), id: video.id.clone(), start_time_seconds, end_time_seconds }
 }
 
@@ -1259,7 +1259,7 @@ pub fn StreamVideoRef.clip(video: StreamVideoRef, start_time_seconds: u32, end_t
 }
 
 pub fn Stream.videos(library: Stream, move query: StreamVideoQuery = StreamVideoQuery {}) -> Vec<StreamVideo> needs { Host } fails { CallError, StreamError } {
-    if !valid_video_query(query) { fail .Failed }
+    if !valid_video_query(query) { fail .Invalid }
     let limit = query.limit
     let args = VideoListArgs { binding: library.binding.clone(), query }
     let reply = call_json<StreamReply<Vec<StreamVideo>>>("video.list", std.json.encode(args), [])?
@@ -1298,8 +1298,8 @@ struct StreamCaptionArgs {
 }
 
 fn caption_args(video: StreamVideoRef, move language: Option<str>, stream: Option<u32> = .None) -> str fails { CallError } {
-    if language is .Some(tag) && is_js_blank(tag) { fail .Failed }
-    if stream.is_some() && (language.is_none() || stream == .Some(0u32)) { fail .Failed }
+    if language is .Some(tag) && is_js_blank(tag) { fail .Invalid }
+    if stream.is_some() && (language.is_none() || stream == .Some(0u32)) { fail .Invalid }
     std.json.encode(StreamCaptionArgs { binding: video.binding.clone(), id: video.id.clone(), language, stream })
 }
 

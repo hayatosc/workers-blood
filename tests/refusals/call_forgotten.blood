@@ -1,0 +1,6 @@
+// refused: linear_not_consumed
+namespace refused.call_forgotten
+
+fn fire(key: workers.KvKey) needs { workers.Calls } {
+    let pending = workers.start_kv_delete("KV", key)
+}

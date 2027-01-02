@@ -1,0 +1,8 @@
+// refused: only a Durable Object has `alarm`
+namespace refused.workflow_alarm
+
+@workers.binding("PRICES")
+@derive(workers.Workflow)
+pub service Prices {
+    fn alarm() fails { workers.Failure }
+}

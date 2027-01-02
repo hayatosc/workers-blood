@@ -3,6 +3,7 @@ import { decodeResponse } from './abi.ts'
 import {
   binding,
   cancelUnused,
+  classBinding,
   decodePlainJson,
   encodePlainJson,
   isBodyStream,
@@ -174,4 +175,9 @@ export function openService(
     service = Reflect.apply(service, source, [{ props }])
   }
   return json(invocation.save(new RpcStub(service, 'Service')))
+}
+
+/** One call to an entrypoint that Blood keeps no handle to. */
+export function callService(ctx: Invocation, args: Record<string, unknown>, body: Uint8Array) {
+  return new RpcStub(classBinding(ctx, args.binding), 'Service').rpc(args.method, body)
 }

@@ -1,0 +1,22 @@
+namespace postgres_notes.wasm
+
+/// Hyperdrive keeps the pool, so each event opens at most one plain connection to it.
+fn database(binding: str) -> sql.pg.PoolConfig needs { workers.host.Host } fails { workers.Failure } {
+    let drive = workers.host.Hyperdrive { binding: binding.clone() }
+    let url = drive.connection_string() catch { e => fail e.failure() }
+    let config = pg.Config.from_url(url.expose()) catch { e => fail workers.Failure.new("ConfigError", "$e") }
+    config.sslmode = .Disable
+    sql.pg.PoolConfig { pg: config, max_size: 1u64 }
+}
+
+@export("wb_main")
+pub fn wb_main(event: [u8]) {
+    provide { workers.host.Live, workers.host.Console(.Info), std.sys.TlsRoots.Empty, crypto.Unaudited, tls.Disabled } {
+        let config = database("DB") catch { e => return workers.host.fail_event("no database: $e") }
+        try {
+            provide { sql.pg.Open(config) } {
+                workers.host.on_fetch(event, postgres_notes.handle)
+            }
+        } catch { e => workers.host.fail_event("no database: $e") }
+    }
+}

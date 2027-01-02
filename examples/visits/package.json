@@ -1,0 +1,10 @@
+{
+  "name": "workers-blood-visits",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node ../../cli/main.ts build --out dist/app.wasm",
+    "dev": "node ../../cli/main.ts dev --out dist/app.wasm",
+    "deploy": "bun run build && bunx cf deploy"
+  }
+}

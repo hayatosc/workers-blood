@@ -1,0 +1,13 @@
+namespace integration
+
+layer Shouted: inbox.Summary {
+    fn of(text: str) -> str fails { workers.Failure } { text.upper() }
+}
+
+test "the inbox example files a summary under the sender and subject" {
+    provide { std.sys.Clock.Test, workers.Kv.Memory, Shouted } {
+        inbox.file("ada@example.com", "Kettle", "it leaks")?
+        let key = workers.KvKey.parse("mail:ada@example.com:Kettle")?
+        assert workers.kv_get_text("INBOX", key)? == .Some("IT LEAKS")
+    }
+}

@@ -1,0 +1,67 @@
+namespace workers
+
+@binding("COUNTER")
+@derive(DurableObject)
+service TestCounter {
+    fn add(name: str, by: u64) -> u64 fails { Failure }
+    fn reset() fails { Failure }
+    fn alarm() fails { Failure }
+}
+
+layer TestCounter.Live(total: std.sync.Shared<std.sync.Mutex<u64>>): TestCounter {
+    fn add(name: str, by: u64) -> u64 fails { Failure } {
+        if name.is_empty() { fail Failure { name: "RangeError", message: "no name", status: .Some(422u16) } }
+        std.sync.Shared.with_mutex(total) { mut n => n += by; n }
+    }
+    fn reset() fails { Failure } { std.sync.Shared.with_mutex(total) { mut n => n = 0u64 } }
+    fn alarm() fails { Failure } {}
+}
+
+@derive(Workflow)
+service TestSteps {
+    fn charge(order: str) -> u64 fails { Failure }
+}
+
+layer TestSteps.Live: TestSteps {
+    fn charge(order: str) -> u64 fails { Failure } { order.len() }
+}
+
+fn run_call(body: str) -> Result<str, Failure> needs { TestCounter, TestSteps } {
+    try {
+        let call = ObjectCall.decode(body)?
+        TestCounter.dispatch(mut call)?
+        TestSteps.dispatch(mut call)?
+        ObjectCall.into_reply(move call)?
+    }
+}
+
+fn reason(result: Result<str, Failure>) -> str {
+    match result { .Ok(reply) => "ok $reply", .Err(failure) => failure.message.clone() }
+}
+
+test "a call runs the operation it names on the class it names, and nothing else" {
+    let total = std.sync.Shared.new_mutex<u64>(5u64)
+    defer std.sync.Shared.release_mutex(move total)
+    provide { TestCounter.Live(total), TestSteps.Live } {
+        assert run_call(r#"{"class":"TestCounter","op":"add","args":["茶\n\"", 2]}"#) == .Ok("7")
+        assert run_call(r#"{"class":"TestCounter","op":"reset","args":[]}"#) == .Ok("null")
+        assert run_call(r#"{"class":"TestSteps","op":"charge","args":["abc"]}"#) == .Ok("3")
+        assert run_call(r#"{"class":"TestCounter","op":"alarm","args":[]}"#) == .Ok("null")
+        let refused = run_call(r#"{"class":"TestCounter","op":"add","args":["", 2]}"#)
+        assert refused is .Err(failure) && failure.status == .Some(422u16)
+        assert reason(run_call(r#"{"class":"TestSteps","op":"add","args":["a", 2]}"#)).starts_with("no class or operation")
+        assert reason(run_call(r#"{"class":"TestCounter","op":"add","args":["a"]}"#)).starts_with("argument 2 of `add`")
+        assert reason(run_call(r#"{"class":"TestCounter","op":"add","args":["a", -1]}"#)).starts_with("argument 2 of `add`")
+    }
+}
+
+test "a class module exports the handlers and every derived class" {
+    let js = module_js("./app.wasm", [TestCounter.js_class(), TestSteps.js_class()])
+    assert js.ends_with(r#"import { DurableObject, WorkflowEntrypoint } from "cloudflare:workers";
+export class TestCounter extends DurableObjectClass(__wb_wasm, DurableObject, {"name":"TestCounter","ops":["add","reset","alarm"]}) {}
+export class TestSteps extends WorkflowEntrypointClass(__wb_wasm, WorkflowEntrypoint, {"name":"TestSteps","ops":["charge"]}) {}
+"#)
+    let narrow = module_js("./app.wasm", [TestCounter.js_class()], .Some(["accept"]))
+    assert narrow.contains(r#""alarm"],"requestHeaders":["accept"]}"#)
+    assert module_js("./app.wasm", []) == worker_js("./app.wasm")
+}

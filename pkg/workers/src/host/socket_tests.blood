@@ -127,7 +127,7 @@ fn run_reader(plan: ReaderPlan, mode: ReaderMode, view: bool = false) -> Vec<Rea
     let ended = false
     for step in plan.steps {
         let outcome = run_reader_step(mut reader, step, view) { mut pending, capacity =>
-            if ended { return .Err(.Failed) }
+            if ended { return .Err(.Invalid) }
             let start = next
             while next < plan.data.len() {
                 next += 1u64
@@ -283,7 +283,7 @@ impl verify.Sut<ReaderPosition, TimedRead> for ReaderSut {
         let deadline = pulls + step.budget
         let ignore = sut.fault == .IgnoreTimeout
         sut.outcome = run_reader_step(mut sut.reader, step.action, sut.view) { mut buffer, capacity =>
-            if pulls > data.len() || capacity == 0u64 { return .Err(.Failed) }
+            if pulls > data.len() || capacity == 0u64 { return .Err(.Invalid) }
             if !ignore && pulls == deadline { return .Err(.Timeout) }
             if pulls < data.len() { buffer.push(data[pulls]) }
             pulls += 1u64
@@ -506,4 +506,15 @@ test "Socket handles, deadlines and optional addresses use the host JSON shape" 
     assert std.bytes.eq(args[0..len], r#"{"id":7,"deadline":1700000000123}"#)
     assert std.json.decode<Option<str>>("null")?.is_none()
     assert std.json.decode<Option<str>>(r#""[::1]:80""#)? == .Some("[::1]:80")
+}
+
+test "std.sys errors keep a missed deadline and a missing binding apart from a refusal" {
+    for (error, number) in [(CallError.Timeout, std.os.ETIMEDOUT), (.MissingBinding, std.os.ENOTSUP), (.Failed, std.os.ECONNREFUSED)] {
+        assert socket_error(error, std.os.ECONNREFUSED, "db:5432") == std.sys.io_of(number, "db:5432")
+    }
+}
+
+test "is_name refuses what would end a host inside an address" {
+    for host in ["db", "my_db.internal", "xn--n3h.example", "雪.example"] { assert is_name(host) }
+    for host in ["db:5432", "a b", "user@db", "db/x", "[::1]", "db\n", "db\u{7f}"] { assert !is_name(host) }
 }

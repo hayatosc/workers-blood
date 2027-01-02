@@ -1,11 +1,13 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, inject, it, vi } from 'vitest'
+import { addCpuSignal } from '../cli/wasm.ts'
 import {
   bridgeBloodPath,
   bundleBridgeJs,
   extractEmbeddedJs,
   renderBridgeBlood,
 } from '../scripts/gen-bridge.ts'
+import { cpuSignal } from './instance.ts'
 import { isRecord, TraceSpans, type TracingLike } from './invocation.ts'
 import * as workerSource from './worker.ts'
 import type { WorkflowStepLike } from './worker.ts'
@@ -32,6 +34,7 @@ const wasmPaths = {
   hello: wasm['hello-kv'],
   http: wasm['http-host'],
   durable: wasm.workerd,
+  app: wasm.app,
 }
 
 async function loadBridge(handler: keyof typeof wasmPaths = 'hello') {
@@ -333,9 +336,10 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
 
   it('runs Blood before and after Hono next without reading either body', async () => {
     const { loaded, wasmMod } = await loadBridge('http')
-    const middleware = loaded.createHonoMiddleware(wasmMod)
+    const middleware = loaded.createHonoMiddleware(wasmMod, { requestHeaders: ['x-seen'] })
     const variables = new Map<string, unknown>([['prefix', 'item']])
     const raw = new Request('https://app/items/tea', { method: 'POST', body: 'upload' })
+    const read = vi.spyOn(raw.headers, 'get')
     const context = {
       req: { raw, param: () => ({ item: '緑茶' }) },
       get: (name: string) => variables.get(name),
@@ -362,6 +366,7 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
     const pending = middleware(context, next)
     await started.promise
     expect(variables.get('label')).toBe('item:緑茶')
+    expect(read.mock.calls).toEqual([['x-seen']])
     expect(raw.bodyUsed).toBe(false)
     expect(context.res.headers.has('x-result')).toBe(false)
     resume.resolve()
@@ -642,7 +647,7 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
     expect(kv.list).toHaveBeenCalledExactlyOnceWith({ prefix: 'n' })
     expect(kv.put.mock.calls).toEqual([
       ['now', data, { expirationTtl: 60 }],
-      ['later', data, undefined],
+      ['later', data, {}],
     ])
     expect(kv.delete.mock.calls).toEqual([['now'], ['old']])
     const read = (value: ArrayBuffer | null, name: string) =>
@@ -657,6 +662,59 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
     expect(await read(new ArrayBuffer(0), 'n'.repeat(64))).toEqual([0, 0, 64, 0, 0, 0])
     expect(await read(new ArrayBuffer(65), 'n'.repeat(65))).toEqual([0, -68, -68, 0, 0, 0])
     await Promise.all(pending)
+  })
+
+  it('keeps an instance for the next event, and drops one whose event failed', async () => {
+    const { loaded, wasmMod } = await loadBridge()
+    const worker = loaded.createWorker(wasmMod)
+    const instantiate = vi.spyOn(WebAssembly, 'instantiate')
+    const greet = async (GREETING: string) => {
+      const response = await worker.fetch(new Request('https://app/'), { GREETING })
+      return response.text()
+    }
+    try {
+      expect(await greet('A')).toBe('{"message":"A"}')
+      expect(await greet('B')).toBe('{"message":"B"}')
+      expect(instantiate).toHaveBeenCalledTimes(1)
+      const event = { cron: '* * * * *', scheduledTime: 1 }
+      await expect(worker.scheduled(event, {})).rejects.toThrow('does not export')
+      expect(instantiate).toHaveBeenCalledTimes(1)
+      expect(await greet('C')).toBe('{"message":"C"}')
+      expect(instantiate).toHaveBeenCalledTimes(2)
+    } finally {
+      instantiate.mockRestore()
+    }
+  })
+
+  it('reports the CPU warning of the runtime, in this event only', async () => {
+    const { loaded, wasmMod } = await loadBridge('http')
+    const unsignaled = loaded.createWorker(wasmMod)
+    const url = 'https://app/cpu'
+    expect((await unsignaled.fetch(new Request(url), {})).status).toBe(500)
+
+    const signaled = addCpuSignal(readFileSync(wasmPaths.http))
+    const worker = loaded.createWorker(await WebAssembly.compile(Uint8Array.from(signaled)))
+    const create = WebAssembly.instantiate.bind(WebAssembly)
+    const memories: WebAssembly.Memory[] = []
+    const instantiate = vi
+      .spyOn(WebAssembly, 'instantiate')
+      .mockImplementation(async (module: WebAssembly.Module, imports) => {
+        const instance = await create(module, imports)
+        const { memory } = instance.exports
+        if (memory instanceof WebAssembly.Memory) memories.push(memory)
+        return instance
+      })
+    // What the runtime does when it warns.
+    const warn = (signal: number) => ({
+      WARN: { now: () => new Uint32Array(memories[0].buffer, 0, 1).fill(signal).length },
+    })
+    try {
+      expect(await (await worker.fetch(new Request(url), warn(24))).json()).toEqual([false, true])
+      expect(await (await worker.fetch(new Request(url), warn(0))).json()).toEqual([false, false])
+      expect(memories).toHaveLength(1)
+    } finally {
+      instantiate.mockRestore()
+    }
   })
 
   it('writes a suspended KV result into the current Wasm memory after growth', async () => {
@@ -774,6 +832,45 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
     expect(replies).toEqual(ids)
   })
 
+  it('reads the CPU warning of its own event only', async () => {
+    const { loaded } = await loadBridge('http')
+    const module = new WebAssembly.Module(
+      Uint8Array.from(addCpuSignal(readFileSync(wasmPaths.http))),
+    )
+    const instantiate = vi.spyOn(WebAssembly, 'instantiate')
+    // The runtime writes the warning into the same cell.
+    const now = async () => {
+      const made: unknown = await instantiate.mock.results[0]?.value
+      if (made instanceof WebAssembly.Instance) cpuSignal(made.exports)?.fill(1)
+    }
+    try {
+      const worker = loaded.createWorker(module)
+      const ask = async (): Promise<unknown> =>
+        (await worker.fetch(new Request('https://app/cpu'), { WARN: { now } })).json()
+      expect(await ask()).toEqual([false, true])
+      expect(await ask()).toEqual([false, true])
+      expect(instantiate).toHaveBeenCalledOnce()
+    } finally {
+      instantiate.mockRestore()
+    }
+  })
+
+  it('reaches the handlers of wb_main from classes that JavaScript writes', async () => {
+    const { loaded, wasmMod } = await loadBridge('app')
+    await expect(loaded.createRpcHandler(wasmMod)('Ada', {}, {})).resolves.toBe('hello Ada')
+    const put = vi.fn<() => Promise<void>>().mockResolvedValue()
+    const unused = vi.fn<() => void>()
+    const KV = { put, get: unused, delete: unused, list: unused }
+    const state = { id: { toString: () => 'a'.repeat(64) } }
+    await loaded.createDurableObjectAlarm(wasmMod)(undefined, { KV }, state)
+    expect(put).toHaveBeenCalledOnce()
+    const options = { requestHeaders: ['x-seen'] }
+    const fetchObject = loaded.createDurableObjectFetch(wasmMod, 'Counter', options)
+    const headers = { 'x-seen': '1', authorization: 'secret' }
+    const response = await fetchObject(new Request('https://object/', { headers }), {}, state)
+    expect(await response.json()).toEqual(['x-seen'])
+  })
+
   it('preserves retry metadata and rejects an alarm delivery when the object write fails', async () => {
     const { loaded, wasmMod } = await loadBridge('durable')
     const alarm = loaded.createDurableObjectAlarm(wasmMod)
@@ -804,10 +901,13 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
 
   it('keeps concurrent Pages requests and their environment bindings separate', async () => {
     const { loaded, wasmMod } = await loadBridge()
-    const onRequest = loaded.createPagesFunction(wasmMod)
-    const invoke = (message: string, method = 'GET') =>
-      onRequest({
-        request: new Request('https://pages.example/', { method }),
+    const onRequest = loaded.createPagesFunction(wasmMod, { requestHeaders: ['x-seen'] })
+    const read: unknown[] = []
+    const invoke = (message: string, method = 'GET') => {
+      const request = new Request('https://pages.example/', { method })
+      read.push(vi.spyOn(request.headers, 'get').mock.calls)
+      return onRequest({
+        request,
         env: { GREETING: message },
         params: {},
         functionPath: '/',
@@ -815,10 +915,12 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
           throw new Error('Unexpected middleware call')
         },
       })
+    }
     const [a, b, head] = await Promise.all([invoke('雪'), invoke('茶'), invoke('head', 'HEAD')])
     expect(await a.json()).toMatchObject({ message: '雪' })
     expect(await b.json()).toMatchObject({ message: '茶' })
     expect(head.status).toBe(405)
     expect(head.body).toBeNull()
+    expect(read).toEqual([[['x-seen']], [['x-seen']], [['x-seen']]])
   })
 })

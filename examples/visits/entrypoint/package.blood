@@ -1,0 +1,9 @@
+Package {
+    name: "visits.entrypoint"
+    entry: "visits.entrypoint.main"
+    caps: [.Fs]
+    deps: [
+        Dep { name: "visits", caps: [] }
+        Dep { name: "workers", allow_ffi: true, caps: [] }
+    ]
+}

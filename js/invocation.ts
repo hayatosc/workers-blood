@@ -15,6 +15,7 @@ import type { Sockets } from './sockets.ts'
 import type { QueueDelivery } from './queue.ts'
 import type { DurableObjectStateLike, HonoContextLike } from './worker.ts'
 import type { EmailDelivery } from './email.ts'
+import type { Transactions } from './transaction.ts'
 import type { WorkflowRun } from './workflow.ts'
 
 export function json(value: unknown): Uint8Array {
@@ -183,6 +184,17 @@ export function binding(env: Record<string, unknown>, name: unknown): unknown {
   const value = lookupBinding(env, name)
   if (value === undefined) throw new MissingBinding('Binding not found')
   return value
+}
+
+/** A class binding, or this Worker's own export of that name, which needs no binding. */
+export function classBinding(ctx: Pick<Invocation, 'env' | 'exports'>, name: unknown): unknown {
+  const bound = lookupBinding(ctx.env, name)
+  if (bound !== undefined) return bound
+  if (typeof name === 'string' && ctx.exports && !(name in Object.prototype)) {
+    const own = ctx.exports[name]
+    if (own !== undefined) return own
+  }
+  throw new MissingBinding('Binding not found')
 }
 
 export async function cancelUnused(stream: ReadableStream<Uint8Array> | null | undefined) {
@@ -623,6 +635,10 @@ export class Invocation {
   readonly env: Record<string, unknown>
   private streamHandles?: Streams
   private values?: unknown[]
+  /** The derived class this event arrived at. */
+  readonly className?: string
+  /** `ctx.exports`: this Worker's own classes. */
+  exports?: Record<string, unknown>
   noRetry?: () => void
   sockets?: Sockets
   websocket?: WebSocketConnection
@@ -631,6 +647,9 @@ export class Invocation {
   email?: EmailDelivery
   durable?: DurableObjectStateLike
   workflow?: WorkflowRun
+  transactions?: Transactions
+  /** SQL cursors that are still open. Blood closes them, unless it traps. */
+  cursors?: Set<{ close(): void }>
   analyticsWrites = 0
   request?: Request
   hono?: { context: HonoContextLike; next?: () => Promise<void>; delegated: boolean }
@@ -644,8 +663,9 @@ export class Invocation {
   private activeConsumers = 0
   private producers?: Set<AbortSignal>
 
-  constructor(env: Record<string, unknown>) {
+  constructor(env: Record<string, unknown>, className?: string) {
     this.env = env
+    this.className = className
   }
 
   get streams(): Streams {
@@ -672,8 +692,14 @@ export class Invocation {
   }
 
   private disposeIfIdle() {
-    if (this.activeConsumers === 0)
-      this.streamHandles?.dispose(this.passThrough ? this.request?.body : undefined, this.producers)
+    if (this.activeConsumers !== 0) return
+    // A body still being produced may have one open.
+    if (!this.producers?.size) {
+      for (const cursor of this.cursors ?? []) cursor.close()
+      this.cursors = undefined
+      this.transactions?.dispose()
+    }
+    this.streamHandles?.dispose(this.passThrough ? this.request?.body : undefined, this.producers)
   }
 
   save(value: unknown): { id: number } {

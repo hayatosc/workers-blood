@@ -1,0 +1,13 @@
+Package {
+    name: "checkout.wasm"
+    entry: "checkout.wasm.wb_main"
+    caps: []
+    deps: [
+        Dep { name: "checkout", caps: [] }
+        Dep { name: "workers", allow_ffi: true, caps: [] }
+    ]
+    ffi: Ffi {
+        symbols: ["wb_*"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}

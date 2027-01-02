@@ -286,7 +286,7 @@ fn r2_read_response(mut r: std.bytes.Reader, status: u8) -> R2WireResponse fails
         r2_expect_end(r)?
         if status == R2_RES_ERR_PRECONDITION_FAILED { fail .PreconditionFailed { reason: detail } }
         if status == R2_RES_ERR_UPLOAD_NOT_FOUND { fail .UploadNotFound { upload_id: detail } }
-        fail .BadWire { reason: detail }
+        fail .Host { op: "r2", failure: Failure { name: "R2Error", message: detail } }
     }
     fail .BadWire { reason: "unknown WKR1 response status" }
 }

@@ -17,6 +17,7 @@ const servers: Server[] = []
 const received: string[] = []
 let databaseConnections = 0
 let databaseClosed = 0
+let silentUrl = ''
 let base: string
 let h2Port: number
 let udpPort: number
@@ -113,9 +114,10 @@ beforeAll(async () => {
         const chunks: Buffer[] = []
         req.on('data', (chunk: Buffer) => chunks.push(chunk))
         req.on('end', () => res.end(Buffer.concat(chunks)))
-      } else res.end(req.url)
+      } else if (req.url !== '/silent') res.end(req.url)
     }),
   )
+  silentUrl = `http://${redirect}/silent`
   const bridge = extractEmbeddedJs(readFileSync(bridgeBloodPath, 'utf8'))
   writeFileSync(
     join(dir, 'entry.mjs'),
@@ -276,6 +278,26 @@ describe('generated bridge on local workerd', () => {
     expect(response.body).toBeNull()
     await expect.poll(() => databaseClosed).toBe(1)
     expect(databaseConnections).toBe(1)
+  })
+
+  it.each([
+    ['controller', ['AbortError: changed my mind', true, false]],
+    ['timeout', ['TimeoutError: the operation timed out', false, false]],
+  ])('gives up on a fetch when the %s aborts it', async (mode, outcome) => {
+    const response = await fetch(
+      `${base}/abandoned?mode=${mode}&target=${encodeURIComponent(silentUrl)}`,
+    )
+    expect(await response.json()).toEqual(outcome)
+  })
+
+  it('refuses an unknown way to give up', async () => {
+    const target = encodeURIComponent(silentUrl)
+    expect((await fetch(`${base}/abandoned?mode=later&target=${target}`)).status).toBe(400)
+  })
+
+  it('carries std.sys.Net, by name and by half', async () => {
+    const response = await fetch(`${base}/std-socket`)
+    expect(await response.text()).toBe('8 std ping')
   })
 
   it.each(['plain', 'tls', 'starttls', 'close-write', 'framed'])(

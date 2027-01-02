@@ -1,7 +1,7 @@
 // Cloudflare Workers JSPI bridge for Blood `wasm32-unknown-unknown` modules.
 //
-// Each event instantiates a fresh Wasm instance so traps and JSPI suspension
-// frames never leak across invocations. Uses standardized JSPI (`WebAssembly.Suspending`
+// Each event has a Wasm instance to itself while it runs (`instance.ts`), so traps and JSPI
+// suspension frames never leak across invocations. Uses standardized JSPI (`WebAssembly.Suspending`
 // and `WebAssembly.promising`), supported by Cloudflare `workerd` and Node 24+.
 
 import {
@@ -34,6 +34,7 @@ import {
 } from './invocation.ts'
 import {
   RpcStub,
+  callService,
   decodeRpcJson,
   decodeRpcReply,
   encodeRpcJson,
@@ -47,13 +48,16 @@ import {
   type DurableAlarmInfoLike,
   type DurableStorageLike,
 } from './durable.ts'
+import { decodeFailure, encodeFailure, internalErrorResponse } from './failure.ts'
 import { EmailDelivery, sendEmail, type EmailMessageLike } from './email.ts'
 import { runAiCall } from './ai.ts'
 import { runImagesCall, runVideoCall, transformMedia } from './images.ts'
-import { htmlAttribute, htmlText, rewriteHtml } from './html.ts'
+import { htmlAttribute, htmlText, HtmlVisits, rewriteHtml } from './html.ts'
+import { runAbortCall } from './abort.ts'
+import { cpuSignal, InstancePool, isWasmFunction, type HostImports } from './instance.ts'
 import { runFetchCall, runHonoCall } from './fetch.ts'
 import { isKvNamespace, runKvCall } from './kv.ts'
-import { runCacheCall } from './cache.ts'
+import { runCacheCall, runEdgeCacheCall, type EdgeCacheLike } from './cache.ts'
 import {
   runWorkflowCall,
   WorkflowSubscriptions,
@@ -73,6 +77,7 @@ import {
   prepareQueueBatch,
   type QueueBatchLike,
 } from './queue.ts'
+import { PendingCalls } from './pending.ts'
 import { runR2Call, runR2, type R2BucketLike } from './r2.ts'
 import { runAnalyticsCall, sendPipeline } from './analytics.ts'
 import { formatTrap } from './trap.ts'
@@ -86,6 +91,7 @@ import {
   WebSocketClients,
   WebSocketConnection,
   webSocketMessageFrame,
+  webSocketPeers,
   webSocketCloseFrame,
 } from './websocket.ts'
 
@@ -95,6 +101,7 @@ export interface ExecutionContextLike {
   readonly tracing?: TracingLike
   readonly props?: unknown
   readonly exports?: unknown
+  readonly cache?: EdgeCacheLike
   waitUntil?(promise: Promise<unknown>): void
   passThroughOnException?(): void
 }
@@ -197,12 +204,6 @@ type BloodWasmExports = WebAssembly.Exports & {
   blood_free(ptr: number, size: number): void
 }
 
-function isWasmFunction(
-  value: WebAssembly.ExportValue | undefined,
-): value is (...args: number[]) => void {
-  return typeof value === 'function'
-}
-
 function checkBloodExports(exports: WebAssembly.Exports): asserts exports is BloodWasmExports {
   if (!(exports.memory instanceof WebAssembly.Memory))
     throw new Error('wasm module does not export memory')
@@ -217,47 +218,6 @@ function isD1Database(value: unknown): value is D1DatabaseLike {
 
 function isR2Bucket(value: unknown): value is R2BucketLike {
   return isRecord(value) && typeof value.get === 'function'
-}
-
-const modules = new WeakMap<WebAssembly.Module, { names: Set<string>; imports?: string[] }>()
-
-function workerModule(wasmModule: WebAssembly.Module, required?: string) {
-  let info = modules.get(wasmModule)
-  if (!info) {
-    if (
-      typeof WebAssembly.Suspending !== 'function' ||
-      typeof WebAssembly.promising !== 'function'
-    ) {
-      throw new Error(
-        'JSPI (WebAssembly.Suspending / WebAssembly.promising) is required. Use Cloudflare Workers (workerd) or Node.js 24+.',
-      )
-    }
-
-    const names = new Set<string>()
-    for (const { kind, name } of WebAssembly.Module.exports(wasmModule)) {
-      if (kind === 'function') names.add(name)
-    }
-    info = { names }
-    modules.set(wasmModule, info)
-  }
-  if (required && !info.names.has(required)) throw new Error(`Missing ${required} export`)
-  return info
-}
-
-function linkImports(
-  wasmModule: WebAssembly.Module,
-  env: Record<string, WebAssembly.JspiImportValue>,
-  handlers: Record<string, (...args: never[]) => Promise<unknown>>,
-): WebAssembly.JspiImports {
-  const info = workerModule(wasmModule)
-  info.imports ??= WebAssembly.Module.imports(wasmModule)
-    .filter(
-      ({ module, kind, name }) =>
-        module === 'env' && kind === 'function' && Object.hasOwn(handlers, name),
-    )
-    .map(({ name }) => name)
-  for (const name of info.imports) env[name] = new WebAssembly.Suspending(handlers[name])
-  return { env }
 }
 
 function writeConsole(record: Record<string, unknown>) {
@@ -277,10 +237,18 @@ function writeConsole(record: Record<string, unknown>) {
 }
 
 class WasmEntry {
+  /** What runs, such as `fetch`. */
+  readonly event: string
+  /** Whether an `on_*` of `wb_main` took the event. */
+  taken = false
   exports?: BloodWasmExports
   spans?: TraceSpans
   websockets?: WebSocketClients
   subscriptions?: WorkflowSubscriptions
+
+  constructor(event: string) {
+    this.event = event
+  }
 
   bytes(ptr: number, len: number) {
     if (!this.exports) throw new Error('wasm exports accessed before instantiation')
@@ -312,9 +280,10 @@ function createImports(
   producer: BodyProducer | undefined,
   onResponse: (response: Uint8Array | RpcReply) => void,
   onQueueResult: (bytes: Uint8Array) => void,
-): WebAssembly.JspiImports {
+): HostImports {
   const { env } = invocation
   let pending: Uint8Array | undefined
+  let lastFailure: Uint8Array | undefined
   let lastTimeNs = 0n
   function copyResult(outPtr: number, outLen: number, data: Uint8Array) {
     if (data.byteLength > outLen >>> 0) return -(data.byteLength + 3)
@@ -325,6 +294,16 @@ function createImports(
     const rc = copyResult(outPtr, outLen, data)
     pending = rc < -2 ? data : undefined
     return rc
+  }
+  // Blood reads the details with `wb_take_failure`, so a refused call itself stays one integer.
+  const failed = (error: unknown) => {
+    lastFailure = encodeFailure(error)
+    return -1
+  }
+  const refused = (error: unknown) => {
+    if (error instanceof MissingBinding) return -2
+    if (error instanceof DOMException && error.name === 'TimeoutError') return -3
+    return failed(error)
   }
   function readBinding<T>(ptr: number, len: number, check: (value: unknown) => value is T) {
     const value = lookupBinding(env, entry.text(ptr, len))
@@ -344,6 +323,7 @@ function createImports(
       outPtr: number,
       outLen: number,
     ) => {
+      lastFailure = undefined
       const target = readBinding(nsPtr, nsLen, check)
       if (!target) return -2
       const result = await read(target, entry.bytes(ptr, len))
@@ -359,6 +339,17 @@ function createImports(
   ): Promise<Uint8Array> => {
     const dot = op.indexOf('.')
     switch (dot < 0 ? op : op.slice(0, dot)) {
+      case 'refused':
+        throw decodeFailure(wasmBody)
+      case 'abort':
+        return runAbortCall(op, args, invocation)
+      case 'cpu': {
+        const signal = entry.exports && cpuSignal(entry.exports)
+        if (!signal) throw new MissingBinding('The Wasm module exports no __instance_signal')
+        return json(signal[0] !== 0)
+      }
+      case 'edgeCache':
+        return runEdgeCacheCall(op, ctx?.cache, wasmBody)
       case 'response':
         if (invocation.upgrade) throw new Error('Already upgraded')
         if (invocation.hono?.delegated) throw new Error('Response already delegated')
@@ -370,7 +361,7 @@ function createImports(
       case 'cache':
         return runCacheCall(op, args, wasmBody, invocation, defer)
       case 'd1':
-        return runD1Call(op, args, wasmBody, invocation)
+        return runD1Call(op, args, wasmBody, invocation, failed)
       case 'queue':
         return runQueueCall(op, args, wasmBody, invocation)
       case 'email':
@@ -412,6 +403,11 @@ function createImports(
           op === 'socket.write' ? wasmBody.slice() : wasmBody,
           capacity,
         )
+      case 'env':
+        if (op !== 'env.vars') throw new TypeError('Unknown environment operation')
+        return json(
+          Object.fromEntries(Object.entries(env).filter(([, value]) => typeof value === 'string')),
+        )
       case 'hyperdrive':
         return (invocation.sockets ??= new Sockets()).hyperdrive(op, args, env)
       case 'websocket':
@@ -426,7 +422,9 @@ function createImports(
             invocation.durable,
             args.tag,
             op === 'websocket.broadcastText' ? decodeWireText(wasmBody) : wasmBody.slice(),
+            args.others === true ? invocation.websocket : undefined,
           )
+        if (op === 'websocket.peers') return webSocketPeers(invocation, args.tag)
         if (
           op === 'websocket.upgrade' ||
           op === 'websocket.hibernate' ||
@@ -446,7 +444,7 @@ function createImports(
             }
             return new Uint8Array()
           }
-          if (!isWasmFunction(entry.exports?.wb_handle_websocket))
+          if (!handles(workerExports(wasmModule), 'wb_handle_websocket'))
             throw new Error('Missing WebSocket handler')
           const headers = websocketHeaders(invocation.request, args.protocol)
           const body = wasmBody.slice()
@@ -455,6 +453,11 @@ function createImports(
               ? { response: hibernatingWebSocket(invocation.durable, headers, body, args.tags) }
               : { headers, initial: body }
           return new Uint8Array()
+        }
+        if (args.id !== undefined) {
+          const peer = invocation.value(args.id)
+          if (!(peer instanceof WebSocketConnection)) throw new TypeError('Invalid WebSocket peer')
+          return peer.run(op, args, wasmBody)
         }
         if (!invocation.websocket || background) throw new Error('Missing WebSocket connection')
         return invocation.websocket.run(op, args, wasmBody)
@@ -492,6 +495,24 @@ function createImports(
         return htmlAttribute(args, invocation)
       case 'html.attributes':
         return htmlAttribute(args, invocation, wasmBody)
+      case 'html.visit': {
+        const { writer } = invocation
+        if (!writer || typeof args.id !== 'number') throw new Error('Invalid HTML visit')
+        const selectors: unknown = JSON.parse(decodeWireText(wasmBody))
+        const source = invocation.streams.takeForTransform(args.id)
+        return json(invocation.save(new HtmlVisits(source, selectors, writer)))
+      }
+      case 'html.next': {
+        const visits = invocation.value(args.id)
+        if (!(visits instanceof HtmlVisits)) throw new TypeError('Invalid HTML visit')
+        return visits.next(wasmBody.slice())
+      }
+      case 'html.stop': {
+        const visits = invocation.value(args.id)
+        if (!(visits instanceof HtmlVisits)) throw new TypeError('Invalid HTML visit')
+        await visits.stop(new TypeError('The page broke off'))
+        return new Uint8Array()
+      }
       case 'html.rewrite':
         return rewriteHtml(args.id, wasmBody, invocation)
       case 'scheduled.noRetry':
@@ -514,6 +535,8 @@ function createImports(
       }
       case 'service.open':
         return openService(invocation, args.name)
+      case 'service.call':
+        return callService(invocation, args, wasmBody.slice())
       case 'service.loopback':
         return openService(invocation, args.name, { exports: ctx?.exports, props: wasmBody })
       case 'service.connect':
@@ -534,7 +557,8 @@ function createImports(
         invocation.passThrough = true
         break
       case 'body.generate': {
-        if (!isWasmFunction(entry.exports?.wb_handle_body)) throw new Error('Missing body producer')
+        if (!handles(workerExports(wasmModule), 'wb_handle_body'))
+          throw new Error('Missing body producer')
         const body = wasmBody.slice()
         const stream = generatedBodyStream(args.length)
         const failure = new AbortController()
@@ -572,7 +596,8 @@ function createImports(
         await producer.writer.writeStream(invocation.streams.takeForTransform(args.id))
         break
       case 'context.task': {
-        if (!isWasmFunction(entry.exports?.wb_handle_task)) throw new Error('Missing task handler')
+        if (!handles(workerExports(wasmModule), 'wb_handle_task'))
+          throw new Error('Missing task handler')
         const body = wasmBody.slice()
         if (defer(() => runWithBytes(wasmModule, invocation, ctx, 'wb_handle_task', body)) !== 0)
           throw new Error('Failed to register task')
@@ -607,13 +632,14 @@ function createImports(
   const fetchImport =
     (withStatus: boolean) =>
     async (reqPtr: number, reqLen: number, outPtr: number, outLen: number) => {
+      lastFailure = undefined
       const reqBytes = entry.bytes(reqPtr, reqLen)
       try {
         const resp = await globalThis.fetch(decodeRequest(reqBytes))
         const out = await encodeResponse(resp, undefined, withStatus ? resp.statusText : '')
         return sendResult(outPtr, outLen, out)
-      } catch {
-        return -1
+      } catch (error) {
+        return failed(error)
       }
     }
   const defer = (start: () => Promise<unknown>): number => {
@@ -629,9 +655,12 @@ function createImports(
     return 0
   }
 
-  function deferKvWrite(write: (() => Promise<void>) | undefined) {
-    return write ? defer(write) : -2
-  }
+  const calls = new PendingCalls(
+    (op, args, body) => call(op, args, body, 0),
+    defer,
+    // A class can also be this Worker's own export, which `durable.call` looks up itself.
+    (op, { binding: name }) => !op.startsWith('kv.') || lookupBinding(env, name) !== undefined,
+  )
 
   const kvPut = (
     nsPtr: number,
@@ -658,13 +687,18 @@ function createImports(
     return () => ns.delete(key)
   }
 
-  return linkImports(
-    wasmModule,
-    {
+  return {
+    direct: {
       wb_take_result(outPtr: number, outLen: number) {
         const data = pending
         pending = undefined
         return data ? copyResult(outPtr, outLen, data) : -1
+      },
+      wb_take_failure(outPtr: number, outLen: number) {
+        if (!lastFailure) return -1
+        const rc = copyResult(outPtr, outLen, lastFailure)
+        if (rc >= 0) lastFailure = undefined
+        return rc
       },
       wb_fail_event(ptr: number, len: number) {
         throw new Error(entry.text(ptr, len))
@@ -753,23 +787,39 @@ function createImports(
         }
         return sendResult(outPtr, outLen, encoder.encode(val))
       },
-      wb_ctx_wait_until_fetch(reqPtr: number, reqLen: number) {
-        const reqBytes = entry.bytes(reqPtr, reqLen)
-        try {
-          const req = decodeRequest(reqBytes)
-          return defer(async () => {
-            const response = await globalThis.fetch(req)
-            await response.body?.cancel()
-          })
-        } catch {
-          return -1
+      wb_start(
+        opPtr: number,
+        opLen: number,
+        argsPtr: number,
+        argsLen: number,
+        bodyPtr: number,
+        bodyLen: number,
+      ) {
+        const args: unknown = JSON.parse(entry.text(argsPtr, argsLen))
+        if (!isRecord(args)) throw new TypeError('Invalid host call arguments')
+        return calls.start(entry.text(opPtr, opLen), args, entry.bytes(bodyPtr, bodyLen).slice())
+      },
+      wb_defer: (id: number) => calls.defer(id >>> 0),
+      wb_event_is(kindPtr: number, kindLen: number, classPtr: number, classLen: number) {
+        const name = entry.text(classPtr, classLen)
+        const own = entry.text(kindPtr, kindLen) === entry.event
+        if (!own || (name && name !== invocation.className)) return 0
+        entry.taken = true
+        return 1
+      },
+      wb_fail(ptr: number, len: number) {
+        throw decodeFailure(entry.bytes(ptr, len))
+      },
+      wb_random(ptr: number, len: number) {
+        const random = new Uint8Array(Math.min(len >>> 0, 65_536))
+        const bytes = entry.bytes(ptr, len)
+        for (let at = 0; at < bytes.length; at += random.length) {
+          const chunk = random.subarray(0, bytes.length - at)
+          bytes.set(crypto.getRandomValues(chunk), at)
         }
       },
-      wb_ctx_wait_until_kv_put: (...args: Parameters<typeof kvPut>) => deferKvWrite(kvPut(...args)),
-      wb_ctx_wait_until_kv_delete: (...args: Parameters<typeof kvDelete>) =>
-        deferKvWrite(kvDelete(...args)),
     },
-    {
+    suspending: {
       async wb_call(
         opPtr: number,
         opLen: number,
@@ -780,16 +830,23 @@ function createImports(
         outPtr: number,
         outLen: number,
       ) {
+        lastFailure = undefined
         try {
           const op = entry.text(opPtr, opLen)
           const args: unknown = JSON.parse(entry.text(argsPtr, argsLen))
-          if (!isRecord(args)) return -1
+          if (!isRecord(args)) throw new TypeError('Invalid host call arguments')
           const result = await call(op, args, entry.bytes(bodyPtr, bodyLen), outLen >>> 0)
           return sendResult(outPtr, outLen, result)
         } catch (error) {
-          if (error instanceof MissingBinding) return -2
-          if (error instanceof DOMException && error.name === 'TimeoutError') return -3
-          return -1
+          return refused(error)
+        }
+      },
+      async wb_finish(id: number, outPtr: number, outLen: number) {
+        lastFailure = undefined
+        try {
+          return sendResult(outPtr, outLen, await calls.finish(id >>> 0))
+        } catch (error) {
+          return refused(error)
         }
       },
       wb_sleep_ms: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
@@ -813,8 +870,13 @@ function createImports(
         },
         copyResult,
       ),
-      wb_d1_run: bindingImport(isD1Database, runD1, sendResult),
+      wb_d1_run: bindingImport(
+        isD1Database,
+        (db, request) => runD1(db, request, failed),
+        sendResult,
+      ),
       async wb_d1_exec_script(nsPtr: number, nsLen: number, scriptPtr: number, scriptLen: number) {
+        lastFailure = undefined
         const script = entry.text(scriptPtr, scriptLen)
         const db = readBinding(nsPtr, nsLen, isD1Database)
         if (!db || typeof db.exec !== 'function') return -2
@@ -822,6 +884,7 @@ function createImports(
           await db.exec(script)
           return 0
         } catch (err) {
+          failed(err)
           return -10 - classifyD1Error(err)
         }
       },
@@ -834,6 +897,7 @@ function createImports(
         bodyLen: number,
         delaySec: number | bigint,
       ) {
+        lastFailure = undefined
         const queue = readBinding(nsPtr, nsLen, isRecord)
         if (!hasMethod(queue, 'send')) return -2
         const delay = Number(delaySec)
@@ -844,17 +908,24 @@ function createImports(
             ...(delay > 0 && { delaySeconds: delay }),
           })
           return 0
-        } catch {
-          return -1
+        } catch (error) {
+          return failed(error)
         }
       },
       wb_r2_call: bindingImport(
         isR2Bucket,
-        (bucket, request) => runR2(bucket, request, invocation.streams),
+        (bucket, request) => runR2(bucket, request, invocation.streams, failed),
         sendResult,
       ),
     },
-  )
+  }
+}
+
+/** `wb_handle_queue_v8` is the event `queue`, and both fetch entries are the event `fetch`. */
+function eventKind(exportName: string) {
+  const kind = exportName.slice('wb_handle_'.length)
+  if (kind === 'stream') return 'fetch'
+  return kind === 'queue_v8' ? 'queue' : kind
 }
 
 function runWithBytes(
@@ -872,7 +943,8 @@ function runWithBytes(
   let capturedResponse: Uint8Array | null = null
   let rpcReply: RpcReply | undefined
   let capturedQueueResult: Uint8Array | null = null
-  const entry = new WasmEntry()
+  if (isRecord(ctx?.exports)) invocation.exports ??= ctx.exports
+  const entry = new WasmEntry(eventKind(exportName))
   const imports = createImports(
     wasmModule,
     invocation,
@@ -880,6 +952,7 @@ function runWithBytes(
     ctx,
     exportName === 'wb_handle_task' ||
       exportName === 'wb_handle_rpc' ||
+      exportName === 'wb_handle_object' ||
       exportName === 'wb_handle_workflow' ||
       exportName === 'wb_handle_workflow_step' ||
       exportName === 'wb_handle_workflow_rollback' ||
@@ -898,21 +971,21 @@ function runWithBytes(
     },
   )
 
-  return invocation.runEntry(async () => {
-    const { exports } = await WebAssembly.instantiate(wasmModule, imports)
+  const run = async (exports: WebAssembly.Exports) => {
     checkBloodExports(exports)
     entry.exports = exports
     const allocSize = Math.max(1, inputBytes.byteLength)
     let ptr = 0
     let failure: Error | undefined
     try {
-      if (isWasmFunction(exports.__wasm_call_ctors)) exports.__wasm_call_ctors()
-      const fn = exports[exportName]
+      const fn = exports[exportName] ?? exports.wb_main
       if (!isWasmFunction(fn)) throw new Error(`wasm module does not export ${exportName}`)
       ptr = exports.blood_alloc(allocSize, 16) >>> 0
       if (!ptr) throw new Error('wasm allocation failed')
       entry.bytes(ptr, inputBytes.byteLength).set(inputBytes)
       await WebAssembly.promising(fn)(ptr, inputBytes.byteLength)
+      if (fn === exports.wb_main && !entry.taken)
+        throw new Error(`wb_main has no handler for this ${entry.event} event`)
     } catch (err) {
       failure = formatTrap(exports, err)
     } finally {
@@ -926,9 +999,14 @@ function runWithBytes(
           failure ??= formatTrap(exports, err)
         }
       }
+      // The instance may run another event from here on.
+      entry.exports = undefined
     }
-
     if (failure) throw failure
+  }
+
+  return invocation.runEntry(async () => {
+    await InstancePool.of(wasmModule).run(imports, run)
     if (rpcReply)
       return {
         capturedResponse,
@@ -952,8 +1030,8 @@ function websocketResponse(
   })
 }
 
-export function createPagesFunction(wasmModule: WebAssembly.Module) {
-  const worker = createWorker(wasmModule)
+export function createPagesFunction(wasmModule: WebAssembly.Module, options?: WorkerOptions) {
+  const worker = createWorker(wasmModule, options)
   return (context: PagesContextLike): Promise<Response> => {
     const { env, request } = context
     if (!isRecord(env)) throw new TypeError('Invalid Pages environment')
@@ -971,8 +1049,11 @@ function honoExecutionContext(context: HonoContextLike) {
   }
 }
 
-export function createHonoMiddleware(wasmModule: WebAssembly.Module) {
-  workerModule(wasmModule, 'wb_handle_hono')
+export function createHonoMiddleware(
+  wasmModule: WebAssembly.Module,
+  { requestHeaders }: WorkerOptions = {},
+) {
+  workerExports(wasmModule, 'wb_handle_hono')
   return async (context: HonoContextLike, next: () => Promise<void>): Promise<Response | void> => {
     const env = context.env ?? {}
     if (!isRecord(env)) throw new TypeError('Invalid Hono environment')
@@ -984,6 +1065,7 @@ export function createHonoMiddleware(wasmModule: WebAssembly.Module) {
       invocation,
       honoExecutionContext(context),
       'wb_handle_hono',
+      requestHeaders,
     )
     return invocation.hono.delegated ? undefined : response
   }
@@ -995,18 +1077,18 @@ async function dispatchFetch(
   invocation: Invocation,
   ctx: ExecutionContextLike | undefined,
   entry: 'wb_handle_fetch' | 'wb_handle_stream' | 'wb_handle_durable' | 'wb_handle_hono',
+  requestHeaders?: readonly string[],
 ): Promise<Response> {
   let reqBytes: Uint8Array
   try {
     reqBytes = await encodeRequest(
       request,
       entry === 'wb_handle_stream' || entry === 'wb_handle_hono',
+      requestHeaders,
     )
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err)
-    return new Response(request.method === 'HEAD' ? null : `failed to encode request: ${msg}`, {
-      status: 400,
-    })
+    console.warn('Unreadable request', err)
+    return new Response(request.method === 'HEAD' ? null : 'Bad Request', { status: 400 })
   }
   invocation.request = request
   const result = Promise.withResolvers<Response>()
@@ -1032,15 +1114,7 @@ async function dispatchFetch(
       if (invocation.responseBody) void invocation.responseBody.cancel(err).catch(() => undefined)
       if (invocation.writer) await invocation.writer.abort(err).catch(() => undefined)
       else if (invocation.passThrough || invocation.hono) result.reject(err)
-      else {
-        console.error(err)
-        result.resolve(
-          new Response(
-            request.method === 'HEAD' ? null : err instanceof Error ? err.message : String(err),
-            { status: 500 },
-          ),
-        )
-      }
+      else result.resolve(internalErrorResponse(request, err))
     }
   }
   void finish()
@@ -1050,11 +1124,12 @@ async function dispatchFetch(
 export interface DurableObjectStateLike extends ExecutionContextLike {
   readonly storage?: DurableStorageLike
   acceptWebSocket?(socket: WebSocket, tags?: string[]): void
-  getWebSockets?(tag?: string): Pick<WebSocket, 'readyState' | 'send'>[]
+  getWebSockets?(tag?: string): WebSocket[]
   getTags?(socket: WebSocket): string[]
   setWebSocketAutoResponse?(pair?: WebSocketRequestResponsePair): void
   getWebSocketAutoResponse?(): WebSocketRequestResponsePair | null
   getWebSocketAutoResponseTimestamp?(socket: WebSocket): Date | null
+  blockConcurrencyWhile?<T>(run: () => Promise<T>): Promise<T>
   setHibernatableWebSocketEventTimeout?(timeoutMs?: number): void
   getHibernatableWebSocketEventTimeout?(): number | null
   readonly id: { toString(): string }
@@ -1068,7 +1143,7 @@ async function runJsonEntry(
   wasmModule: WebAssembly.Module,
   invocation: Invocation,
   ctx: ExecutionContextLike | undefined,
-  name: 'wb_handle_workflow' | WorkflowStepExport,
+  name: 'wb_handle_workflow' | 'wb_handle_object' | WorkflowStepExport,
   input: unknown,
 ): Promise<JsonValue> {
   const { capturedResponse } = await runWithBytes(
@@ -1084,7 +1159,11 @@ async function runJsonEntry(
 
 export type { WorkflowEventLike, WorkflowStepLike, WorkflowStepContextLike } from './workflow.ts'
 
-function workflowStepEntry(wasmModule: WebAssembly.Module, entry: WorkflowStepExport) {
+function workflowStepEntry(
+  wasmModule: WebAssembly.Module,
+  entry: WorkflowStepExport,
+  className?: string,
+) {
   return (
     input: unknown,
     context: WorkflowStepContextLike,
@@ -1092,7 +1171,7 @@ function workflowStepEntry(wasmModule: WebAssembly.Module, entry: WorkflowStepEx
     ctx?: ExecutionContextLike,
   ): Promise<JsonValue> => {
     const { name, count } = context.step
-    return runJsonEntry(wasmModule, new Invocation(env), ctx, entry, {
+    return runJsonEntry(wasmModule, new Invocation(env, className), ctx, entry, {
       name,
       count,
       attempt: context.attempt,
@@ -1102,23 +1181,25 @@ function workflowStepEntry(wasmModule: WebAssembly.Module, entry: WorkflowStepEx
 }
 
 export function createWorkflowStep(wasmModule: WebAssembly.Module) {
-  workerModule(wasmModule, 'wb_handle_workflow_step')
+  workerExports(wasmModule, 'wb_handle_workflow_step')
   return workflowStepEntry(wasmModule, 'wb_handle_workflow_step')
 }
 
-export function createWorkflow(wasmModule: WebAssembly.Module) {
-  const { names } = workerModule(wasmModule, 'wb_handle_workflow')
-  const entry = (name: WorkflowStepExport) =>
-    names.has(name) ? workflowStepEntry(wasmModule, name) : undefined
-  const execute = entry('wb_handle_workflow_step')
-  const rollback = entry('wb_handle_workflow_rollback')
+export function createWorkflow(wasmModule: WebAssembly.Module, className?: string) {
+  const names = workerExports(wasmModule, 'wb_handle_workflow')
+  const execute = handles(names, 'wb_handle_workflow_step')
+    ? workflowStepEntry(wasmModule, 'wb_handle_workflow_step', className)
+    : undefined
+  const rollback = handles(names, 'wb_handle_workflow_rollback')
+    ? workflowStepEntry(wasmModule, 'wb_handle_workflow_rollback', className)
+    : undefined
   return async (
     event: WorkflowEventLike,
     step: WorkflowStepLike,
     env: WorkerEnv,
     ctx?: ExecutionContextLike,
   ): Promise<JsonValue> => {
-    const invocation = new Invocation(env)
+    const invocation = new Invocation(env, className)
     invocation.workflow = {
       step,
       execute: execute && ((input, context) => execute(input, context, env, ctx)),
@@ -1129,7 +1210,7 @@ export function createWorkflow(wasmModule: WebAssembly.Module) {
 }
 
 export function createRpcHandler(wasmModule: WebAssembly.Module) {
-  workerModule(wasmModule, 'wb_handle_rpc')
+  workerExports(wasmModule, 'wb_handle_rpc')
   return async (
     input: unknown,
     env: WorkerEnv,
@@ -1162,15 +1243,15 @@ export function createRpcHandler(wasmModule: WebAssembly.Module) {
   }
 }
 
-export function createDurableObjectWebSocket(wasmModule: WebAssembly.Module) {
-  workerModule(wasmModule, 'wb_handle_websocket')
+export function createDurableObjectWebSocket(wasmModule: WebAssembly.Module, className?: string) {
+  workerExports(wasmModule, 'wb_handle_websocket')
   const dispatch = async (
     socket: WebSocket,
     bytes: Uint8Array,
     env: WorkerEnv,
     state: DurableObjectStateLike,
   ) => {
-    const invocation = new Invocation(env)
+    const invocation = new Invocation(env, className)
     invocation.durable = state
     invocation.websocket = new WebSocketConnection(socket, state)
     await runWithBytes(wasmModule, invocation, state, 'wb_handle_websocket', bytes)
@@ -1201,7 +1282,7 @@ export function createDurableObjectWebSocket(wasmModule: WebAssembly.Module) {
 }
 
 export function createDurableObjectAlarm(wasmModule: WebAssembly.Module) {
-  workerModule(wasmModule, 'wb_handle_alarm')
+  workerExports(wasmModule, 'wb_handle_alarm')
   return async (
     info: DurableAlarmInfoLike | undefined,
     env: WorkerEnv,
@@ -1214,21 +1295,183 @@ export function createDurableObjectAlarm(wasmModule: WebAssembly.Module) {
   }
 }
 
-export function createDurableObjectFetch(wasmModule: WebAssembly.Module) {
-  workerModule(wasmModule, 'wb_handle_durable')
+export function createDurableObjectFetch(
+  wasmModule: WebAssembly.Module,
+  className?: string,
+  { requestHeaders }: WorkerOptions = {},
+) {
+  workerExports(wasmModule, 'wb_handle_durable')
   return (request: Request, env: WorkerEnv, state: DurableObjectStateLike): Promise<Response> => {
-    const invocation = new Invocation(env)
+    const invocation = new Invocation(env, className)
     invocation.durable = state
-    return dispatchFetch(wasmModule, request, invocation, state, 'wb_handle_durable')
+    return dispatchFetch(
+      wasmModule,
+      request,
+      invocation,
+      state,
+      'wb_handle_durable',
+      requestHeaders,
+    )
   }
 }
 
-export function createWorker(wasmModule: WebAssembly.Module): EmailWorkerHandler {
-  const { names } = workerModule(wasmModule)
-  const streaming = names.has('wb_handle_stream')
+export interface ClassSpec extends WorkerOptions {
+  readonly name: string
+  readonly ops: readonly string[]
+}
+
+interface ClassInstance<Ctx> {
+  readonly ctx: Ctx
+  readonly env: WorkerEnv
+}
+
+type ClassBase<Ctx> = new (ctx: Ctx, env: WorkerEnv) => ClassInstance<Ctx>
+
+async function callObject(
+  wasmModule: WebAssembly.Module,
+  { ctx, env }: ClassInstance<ExecutionContextLike | DurableObjectStateLike>,
+  name: string,
+  op: string,
+  args: readonly unknown[],
+): Promise<JsonValue> {
+  const invocation = new Invocation(env, name)
+  if ('storage' in ctx && 'id' in ctx) invocation.durable = ctx
+  return runJsonEntry(wasmModule, invocation, ctx, 'wb_handle_object', { class: name, op, args })
+}
+
+/** RPC reaches only methods on a prototype, so each operation becomes one. */
+function addOperations(
+  wasmModule: WebAssembly.Module,
+  target: new (...args: never[]) => ClassInstance<ExecutionContextLike>,
+  { name, ops }: ClassSpec,
+) {
+  for (const op of ops) {
+    if (op === 'init') continue
+    Object.defineProperty(target.prototype, op, {
+      value(this: ClassInstance<ExecutionContextLike>, ...args: unknown[]) {
+        return callObject(wasmModule, this, name, op, op === 'alarm' ? [] : args)
+      },
+    })
+  }
+}
+
+/** The JavaScript class of a `@derive(workers.DurableObject)` service. */
+export function DurableObjectClass(
+  wasmModule: WebAssembly.Module,
+  Base: ClassBase<DurableObjectStateLike>,
+  spec: ClassSpec,
+) {
+  const names = workerExports(wasmModule)
+  const fetchObject = handles(names, 'wb_handle_durable')
+    ? createDurableObjectFetch(wasmModule, spec.name, spec)
+    : undefined
+  const sockets = handles(names, 'wb_handle_websocket')
+    ? createDurableObjectWebSocket(wasmModule, spec.name)
+    : undefined
+  class BloodObject extends Base {
+    constructor(ctx: DurableObjectStateLike, env: WorkerEnv) {
+      super(ctx, env)
+      if (!spec.ops.includes('init')) return
+      if (!ctx.blockConcurrencyWhile) throw new TypeError('No Durable Object API to run init with')
+      // The runtime restarts the object when this fails.
+      void ctx.blockConcurrencyWhile(() => callObject(wasmModule, this, spec.name, 'init', []))
+    }
+
+    async fetch(request: Request): Promise<Response> {
+      if (!fetchObject) throw new TypeError(`${spec.name} does not handle fetch`)
+      return fetchObject(request, this.env, this.ctx)
+    }
+
+    async webSocketMessage(socket: WebSocket, data: string | ArrayBuffer): Promise<void> {
+      await sockets?.message(socket, data, this.env, this.ctx)
+    }
+
+    async webSocketClose(
+      socket: WebSocket,
+      code: number,
+      reason: string,
+      clean: boolean,
+    ): Promise<void> {
+      await sockets?.close(socket, code, reason, clean, this.env, this.ctx)
+    }
+
+    async webSocketError(socket: WebSocket): Promise<void> {
+      await sockets?.error(socket, this.env, this.ctx)
+    }
+  }
+  addOperations(wasmModule, BloodObject, spec)
+  return BloodObject
+}
+
+/** The JavaScript class of a `@derive(workers.Entrypoint)` service. */
+export function WorkerEntrypointClass(
+  wasmModule: WebAssembly.Module,
+  Base: ClassBase<ExecutionContextLike>,
+  spec: ClassSpec,
+) {
+  class BloodEntrypoint extends Base {}
+  addOperations(wasmModule, BloodEntrypoint, spec)
+  return BloodEntrypoint
+}
+
+/** The JavaScript class of a `@derive(workers.Workflow)` service. */
+export function WorkflowEntrypointClass(
+  wasmModule: WebAssembly.Module,
+  Base: ClassBase<ExecutionContextLike>,
+  spec: ClassSpec,
+) {
+  const run = createWorkflow(wasmModule, spec.name)
+  return class BloodWorkflow extends Base {
+    run(event: WorkflowEventLike, step: WorkflowStepLike): Promise<JsonValue> {
+      return run(event, step, this.env, this.ctx)
+    }
+  }
+}
+
+/** `wb_main` stands in for any entry the module does not export by name. */
+function handles(names: ReadonlySet<string>, name: string) {
+  return names.has(name) || names.has('wb_main')
+}
+
+const exported = new WeakMap<WebAssembly.Module, ReadonlySet<string>>()
+
+/** The functions that the module exports, looked up once. Without the `required` one it throws. */
+function workerExports(wasmModule: WebAssembly.Module, required?: string) {
+  let names = exported.get(wasmModule)
+  if (!names) {
+    if (
+      typeof WebAssembly.Suspending !== 'function' ||
+      typeof WebAssembly.promising !== 'function'
+    ) {
+      throw new Error(
+        'JSPI (WebAssembly.Suspending / WebAssembly.promising) is required. Use Cloudflare Workers (workerd) or Node.js 24+.',
+      )
+    }
+    const functions = WebAssembly.Module.exports(wasmModule).filter(
+      ({ kind }) => kind === 'function',
+    )
+    names = new Set(functions.map(({ name }) => name))
+    exported.set(wasmModule, names)
+  }
+  if (required && !handles(names, required)) throw new Error(`Missing ${required} export`)
+  return names
+}
+
+export interface WorkerOptions {
+  /** The request headers that `fetch` passes to Blood. Every one of them when left out. */
+  readonly requestHeaders?: readonly string[]
+}
+
+export function createWorker(
+  wasmModule: WebAssembly.Module,
+  options: WorkerOptions = {},
+): EmailWorkerHandler {
+  const names = workerExports(wasmModule)
+  const streaming =
+    names.has('wb_handle_stream') || (names.has('wb_main') && !names.has('wb_handle_fetch'))
   const byReference = names.has('wb_handle_queue_v8')
   return {
-    ...(names.has('wb_handle_connect') && {
+    ...(handles(names, 'wb_handle_connect') && {
       async connect(socket: Socket, env: WorkerEnv, ctx?: ExecutionContextLike) {
         const invocation = new Invocation(env)
         invocation.sockets = new Sockets()
@@ -1274,6 +1517,7 @@ export function createWorker(wasmModule: WebAssembly.Module): EmailWorkerHandler
         new Invocation(env),
         ctx,
         streaming ? 'wb_handle_stream' : 'wb_handle_fetch',
+        options.requestHeaders,
       )
     },
 

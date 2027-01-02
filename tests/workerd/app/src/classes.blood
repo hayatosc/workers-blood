@@ -1,0 +1,195 @@
+namespace app_fixture
+
+/// One counter per object name.
+@workers.binding("Counter")
+@derive(workers.DurableObject)
+pub service Counter {
+    fn init() fails { workers.Failure }
+    fn add(by: i64) -> i64 fails { workers.Failure }
+    fn starts() -> i64 fails { workers.Failure }
+    fn refuse(reason: str) fails { workers.Failure }
+    fn expire_soon() fails { workers.Failure }
+    fn alarm() fails { workers.Failure }
+}
+
+@workers.binding("PRICES")
+@derive(workers.Entrypoint)
+pub service Prices {
+    fn quote(item: str, count: u32) -> u64 fails { workers.Failure }
+    fn forget(item: str) fails { workers.Failure }
+}
+
+@derive(workers.Workflow)
+pub service Checkout {
+    fn reserve(item: str, count: u32) -> str fails { workers.Failure }
+    fn charge(reservation: str, cents: u64) -> u64 fails { workers.Failure }
+}
+
+pub fn classes() -> Vec<workers.JsClass> {
+    [Counter.js_class(), Ledger.js_class(), Prices.js_class(), Checkout.js_class()]
+}
+
+fn read_number(key: str) -> i64 needs { workers.DurableStorage } fails { workers.Failure } {
+    let stored = workers.DurableStorage.get(key) catch { e => fail e.failure() }
+    let .Some(bytes) = stored else { return 0i64 }
+    std.num.parse_i64(std.text.from_utf8(bytes)?) catch { _ => fail workers.Failure.new("Error", "`$key` is not a number") }
+}
+
+fn add_number(key: str, by: i64) -> i64 needs { workers.DurableStorage } fails { workers.Failure } {
+    let next = read_number(key)? + by
+    workers.DurableStorage.put(key, std.bytes.of_str("$next")) catch { e => fail e.failure() }
+    next
+}
+
+pub layer Counter.Live: Counter needs { workers.DurableStorage, workers.DurableAlarm } {
+    fn init() fails { workers.Failure } { let _ = add_number("starts", 1i64)? }
+
+    fn add(by: i64) -> i64 fails { workers.Failure } { add_number("total", by)? }
+
+    fn starts() -> i64 fails { workers.Failure } { read_number("starts")? }
+
+    fn refuse(reason: str) fails { workers.Failure } {
+        fail workers.Failure { name: "RangeError", message: reason.clone(), status: .Some(422u16) }
+    }
+
+    fn expire_soon() fails { workers.Failure } {
+        workers.DurableAlarm.set(4_000_000_000_000u64) catch { e => fail e.failure() }
+    }
+
+    fn alarm() fails { workers.Failure } { let _ = add_number("total", 1000i64)? }
+}
+
+pub layer Prices.Live: Prices {
+    fn quote(item: str, count: u32) -> u64 fails { workers.Failure } { item.len() * 100u64 * count.to_u64() }
+
+    fn forget(item: str) fails { workers.Failure } {
+        if item.is_empty() { fail workers.Failure.new("TypeError", "no item") }
+    }
+}
+
+pub layer Checkout.Live: Checkout {
+    fn reserve(item: str, count: u32) -> str fails { workers.Failure } { "$item x$count" }
+
+    fn charge(reservation: str, cents: u64) -> u64 fails { workers.Failure } {
+        if cents == 0u64 { fail workers.Failure.new("RangeError", "nothing to charge for $reservation") }
+        cents
+    }
+}
+
+@derive(std.Json)
+pub struct Order {
+    pub item: str
+    pub count: u32
+    pub cents: u64
+}
+
+pub fn checkout(event: workers.host.WorkflowEvent<Order>) -> u64 needs { Checkout } fails { workers.Failure } {
+    let reservation = Checkout.reserve(event.payload.item, event.payload.count)?
+    Checkout.charge(reservation, event.payload.cents)?
+}
+
+/// Moves money between accounts, in SQL and in keys.
+@workers.binding("Ledger")
+@derive(workers.DurableObject)
+pub service Ledger {
+    fn init() fails { workers.Failure }
+    fn move_cents(from: str, into: str, cents: i64) fails { workers.Failure }
+    fn balances() -> Vec<i64> fails { workers.Failure }
+    fn rename(from: str, into: str, fail_after: bool) fails { workers.Failure }
+    fn called() -> str fails { workers.Failure }
+    fn fill(count: i64) -> Vec<u64> fails { workers.Failure }
+    fn trap_inside_transaction() fails { workers.Failure }
+    fn clear() fails { workers.Failure }
+    fn broken_promises() -> Vec<str> fails { workers.Failure }
+}
+
+fn sql_failure(error: sql.Error) -> workers.Failure {
+    workers.Failure.new("SqlError", "$error")
+}
+
+fn create_accounts() needs { sql.Db } fails { sql.Error } {
+    sql.Db.exec_script("CREATE TABLE IF NOT EXISTS accounts (name TEXT PRIMARY KEY, cents INTEGER NOT NULL CHECK (cents >= -100))")?
+}
+
+fn credit(account: str, cents: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO accounts (name, cents) VALUES ($account, $cents) ON CONFLICT (name) DO UPDATE SET cents = cents + excluded.cents".exec()?
+}
+
+@derive(sql.Row, Copy)
+struct Balance { cents: i64 }
+
+pub layer Ledger.Live: Ledger needs { workers.DurableAlarm, workers.DurableBatch, workers.DurableStorage, workers.DurableTransactions, workers.DurableWriteBatch, sql.Db, workers.d1.DurablePages } {
+    fn init() fails { workers.Failure } {
+        create_accounts() catch { e => fail sql_failure(e) }
+    }
+
+    fn move_cents(from: str, into: str, cents: i64) fails { workers.Failure } {
+        try {
+            sql.tx { mut _tx =>
+                credit(into, cents)?
+                credit(from, 0i64 - cents)?
+            }?
+        } catch { e => fail sql_failure(e) }
+    }
+
+    fn balances() -> Vec<i64> fails { workers.Failure } {
+        let rows = sql"SELECT cents FROM accounts ORDER BY name".query_as<Balance>() catch { e => fail sql_failure(e) }
+        rows.map { row => row.cents }
+    }
+
+    fn rename(from: str, into: str, fail_after: bool) fails { workers.Failure } {
+        try {
+            workers.durable_transaction { =>
+                workers.DurableStorage.put("name", std.bytes.of_str(from))?
+                workers.DurableStorage.put("name", std.bytes.of_str(into))?
+                let _ = sql"UPDATE accounts SET name = $into WHERE name = $from".exec() catch { e => fail sql_failure(e) }
+                if fail_after { fail workers.Failure.new("Error", "changed my mind") }
+            }?
+        } catch {
+            workers.Failure { name, message, status, retryable } => fail workers.Failure { name, message, status, retryable },
+            workers.DurableStorageError.Host { failure, .. } => fail failure,
+            _ => fail workers.Failure.new("Error", "storage is unavailable"),
+        }
+    }
+
+    fn called() -> str fails { workers.Failure } {
+        let stored = workers.DurableStorage.get("name") catch { e => fail e.failure() }
+        std.text.from_utf8_lossy((stored ?? []).view_of())
+    }
+
+    fn fill(count: i64) -> Vec<u64> fails { workers.Failure } {
+        try {
+            let _ = sql"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < $count) INSERT INTO accounts SELECT 'n' || i, i FROM n".exec()?
+            let cursor = workers.d1.DurableCursor.open(sql"SELECT name, cents FROM accounts")?
+            defer workers.d1.DurableCursor.close(move cursor)
+            let pages: Vec<u64> = []
+            loop {
+                let page = cursor.next(400u32)?
+                if page.items.is_empty() { break }
+                pages.push(page.items.len())
+            }
+            pages
+        } catch { e => fail sql_failure(e) }
+    }
+
+    fn trap_inside_transaction() fails { workers.Failure } {
+        let _ = workers.DurableTransactions.begin() catch { e => fail e.failure() }
+        workers.DurableStorage.put("name", std.bytes.of_str("half")) catch { e => fail e.failure() }
+        let nothing: Vec<u8> = []
+        let _ = nothing[nothing.len()]
+    }
+
+    fn broken_promises() -> Vec<str> fails { workers.Failure } {
+        try {
+            let broken = workers.contract.durable_alarm(4_000_000_000_000u64)?
+            broken.append_move(workers.contract.durable_storage()?)
+            broken
+        } catch { e => fail e.failure() }
+    }
+
+    fn clear() fails { workers.Failure } {
+        workers.DurableWriteBatch.delete_all() catch { e => fail e.failure() }
+        // The tables went with the rows.
+        create_accounts() catch { e => fail sql_failure(e) }
+    }
+}

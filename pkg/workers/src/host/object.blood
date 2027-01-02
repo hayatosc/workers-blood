@@ -1,0 +1,75 @@
+/// The host side of `@derive(workers.DurableObject | Entrypoint | Workflow)`.
+namespace workers.host
+
+/// Fails the event. JavaScript throws an `Error` with the failure's name, message, status and
+/// `retryable`, so a caller in JavaScript or behind another binding sees the same reason.
+pub fn fail_with(failure: workers.Failure) needs { Host } {
+    Host.fail(std.json.encode(failure))
+}
+
+fn entrypoint_args(binding: str, method: str) -> str {
+    let writer = binding_writer(binding, 16u64 + std.json.str_encoded_len(method))
+    writer.field_str("method", method)
+    writer.end_object()
+    writer.finish()
+}
+
+fn object_method_args(binding: str, object: str, method: str) -> str {
+    let writer = binding_writer(binding, 28u64 + std.json.str_encoded_len(object) + std.json.str_encoded_len(method))
+    writer.field_str("object", object)
+    writer.field_str("method", method)
+    writer.end_object()
+    writer.finish()
+}
+
+fn rpc_bytes(op: str, target: str, args: str) -> Vec<u8> needs { Host } fails { workers.Failure } {
+    call_bytes(op, target, args) catch { e => fail e.failure() }
+}
+
+pub layer RpcHost: workers.Rpc needs { Host } {
+    fn object(binding: str, object: str, method: str, args: str) -> Vec<u8> fails { workers.Failure } {
+        rpc_bytes("durable.call", object_method_args(binding, object, method), args)?
+    }
+
+    fn entrypoint(binding: str, method: str, args: str) -> Vec<u8> fails { workers.Failure } {
+        rpc_bytes("service.call", entrypoint_args(binding, method), args)?
+    }
+
+    fn step(name: str, args: str) -> Vec<u8> fails { workers.Failure } {
+        rpc_bytes("workflow.step", workflow_run_args(name, .{}), args)?
+    }
+}
+
+fn run_object_call(move call: workers.ObjectCall, handler: |mut workers.ObjectCall| -> Result<(), workers.Failure> from { handler }) needs { Host } {
+    if handler(mut call) is .Err(failure) { return fail_with(failure) }
+    match try workers.ObjectCall.into_reply(move call) {
+        .Ok(reply) => Host.write_response(reply),
+        .Err(failure) => fail_with(failure),
+    }
+}
+
+/// Runs a call to a derived class. With one class the handler is `{ mut call => try Counter.dispatch(mut call) }`;
+/// with more, `{ mut call => try { Counter.dispatch(mut call)?; Room.dispatch(mut call)? } }`.
+pub fn dispatch_object(bytes: [u8], handler: |mut workers.ObjectCall| -> Result<(), workers.Failure> from { handler }) needs { Host } {
+    let call = workers.ObjectCall.decode(bytes) catch { failure => {
+        fail_with(failure)
+        return
+    } }
+    run_object_call(move call, handler)
+}
+
+/// Runs one step of a Workflow whose steps are a `@derive(workers.Workflow)` service.
+pub fn dispatch_steps(bytes: [u8], handler: |mut workers.ObjectCall| -> Result<(), workers.Failure> from { handler }) needs { Host } {
+    let call = try {
+        let text = std.text.from_utf8_slice(bytes)?
+        let step = std.json.Cursor.new(text)
+        let input = std.text.from_utf8_slice(step.field("input")?.raw()?)?
+        workers.ObjectCall.new(.None, step.field("name")?.as_str()?, input)
+    } catch {
+        std.Malformed { at } | std.json.Bad { at, .. } => {
+            fail_event("invalid workflow step at $at")
+            return
+        }
+    }
+    run_object_call(move call, handler)
+}

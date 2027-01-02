@@ -266,6 +266,7 @@ export async function runR2(
   bucket: R2BucketLike,
   reqBytes: Uint8Array,
   streams?: Streams,
+  report?: (error: unknown) => void,
 ): Promise<Uint8Array> {
   let req: R2Request
   try {
@@ -367,6 +368,7 @@ export async function runR2(
     ) {
       return encodeR2Error(R2_RES_ERR_UPLOAD_NOT_FOUND, req.uploadId)
     }
+    report?.(err)
     return encodeR2Error(R2_RES_ERR_HOST, msg)
   }
 }

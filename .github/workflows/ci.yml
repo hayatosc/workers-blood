@@ -48,3 +48,9 @@ jobs:
           blood pkg lock
           blood pkg fetch
           npm run build
+
+      - name: Verify the CLI on the same project
+        run: |
+          bun run build:cli
+          cd "$RUNNER_TEMP/my-app"
+          node "$GITHUB_WORKSPACE/cli/main.mjs" build

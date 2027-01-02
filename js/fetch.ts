@@ -1,3 +1,5 @@
+import { abortSignal } from './abort.ts'
+import { member, runValueCall } from './value.ts'
 import {
   encoder,
   positiveInteger,
@@ -16,7 +18,6 @@ import {
   encodePlainJson,
   hasMethod,
   isFetcher,
-  isObject,
   isRecord,
   json,
   MissingBinding,
@@ -287,7 +288,10 @@ export function fetchCancellation(ctx: Invocation, args: Record<string, unknown>
     throw new TypeError('Invalid disconnect option')
   const client = cancel ? requestSignal(ctx) : undefined
   client?.throwIfAborted()
-  return { timeout, client }
+  const signal = args.signal === undefined ? undefined : abortSignal(ctx, args.signal)
+  const stops = [client, signal].filter((stop) => stop !== undefined)
+  signal?.throwIfAborted()
+  return { timeout, client: stops.length > 1 ? AbortSignal.any(stops) : stops[0] }
 }
 
 export async function withFetchSignal(
@@ -424,16 +428,19 @@ export async function runFetchCall(
       return encodePlainJson(binding(ctx.env, args.name))
     case 'value.field':
     case 'value.get': {
-      const obj = ctx.value(args.id)
-      const key = args.key
-      if (!isObject(obj) || typeof key !== 'string' || !Object.hasOwn(obj, key))
-        throw new TypeError('Missing value property')
-      return op === 'value.field' ? encodePlainJson(obj[key]) : json(ctx.save(obj[key]))
+      const value = member(ctx.value(args.id), args.key)
+      return op === 'value.field' ? encodePlainJson(value) : json(ctx.save(value))
     }
     case 'value.json':
       return encodePlainJson(ctx.value(args.id))
     case 'value.parse':
       return json(ctx.save(decodePlainJson(body)))
+    case 'value.global':
+    case 'value.call':
+    case 'value.construct':
+    case 'value.bytes':
+    case 'value.stream':
+      return runValueCall(op, args, body, ctx)
     case 'request.metadata':
       return requestMetadata(ctx.request)
     case 'request.cf': {
@@ -454,6 +461,11 @@ export async function runFetchCall(
       if (ctx.request?.bodyUsed || ctx.requestStream) throw new Error('Body already consumed')
       ctx.requestStream = ctx.streams.add(stream)
       return json(ctx.requestStream)
+    }
+    case 'fetch.discard': {
+      const response = await globalThis.fetch(decodeRequest(body, 'strict'))
+      await cancelUnused(response.body)
+      return json(true)
     }
     case 'fetch.send':
     case 'fetch.stream': {

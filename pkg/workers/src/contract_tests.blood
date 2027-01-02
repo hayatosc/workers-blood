@@ -1,0 +1,12 @@
+namespace workers.contract
+
+test "the memory layers keep every promise" {
+    provide { std.sys.Clock.Test, workers.Kv.Memory, workers.R2.Memory, workers.Cache.TimedMemory, workers.DurableStorage.Memory, workers.DurableAlarm.Memory } {
+        assert kv("KV")? == []
+        assert r2("BUCKET")? == []
+        assert durable_storage()? == []
+        assert durable_alarm(4_000_000_000_000u64)? == []
+        assert cache(.None)? == []
+        assert cache(.Some("pages"))? == []
+    }
+}

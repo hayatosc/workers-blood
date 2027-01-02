@@ -20,7 +20,11 @@ fn r2_rpc(binding: str, req: Vec<u8>) -> workers.R2WireResponse needs { Host } f
     receive_r2_response(rc, buf, { mut out => Host.take_result(mut out) }) catch {
         CallError.MissingBinding => fail .BindingNotFound { binding: binding.clone() },
         CallError.BadWire => fail .BadWire { reason: "invalid R2 response length" },
-        CallError.Failed | CallError.Timeout => fail .HostFailure { code: rc },
+        CallError.Failed => fail .Host { op: "r2", failure: CallError.Failed.failure() },
+        CallError.Timeout => fail .Host { op: "r2", failure: CallError.Timeout.failure() },
+        CallError.Invalid => fail .Host { op: "r2", failure: CallError.Invalid.failure() },
+        // The reply carries the message only.
+        workers.R2Error.Host { op, failure } => fail .Host { op, failure: last_failure() ?? failure },
         other => fail other,
     }
 }

@@ -25,7 +25,7 @@ pub fn validate_background_task(task: BackgroundTask) fails { CtxError } {
                 validate_fetch_url(request.url)?
             } catch {
                 FetchError.InvalidUrl { url } => fail .InvalidTask { reason: "invalid fetch url: $url" },
-                FetchError.NetworkError { .. } | FetchError.BadWire { .. } | FetchError.HostFailure { .. } => fail .InvalidTask { reason: "invalid fetch task" },
+                FetchError.NetworkError { .. } | FetchError.BadWire { .. } | FetchError.Host { .. } => fail .InvalidTask { reason: "invalid fetch task" },
             }
         }
         .KvPut { value, .. } => {
@@ -33,7 +33,7 @@ pub fn validate_background_task(task: BackgroundTask) fails { CtxError } {
                 validate_kv_value_len(value.len())?
             } catch {
                 KvError.ValueTooLarge { size } => fail .InvalidTask { reason: "kv value exceeds limit: $size" },
-                KvError.InvalidKey { .. } | KvError.InvalidTtl { .. } | KvError.BindingNotFound { .. } | KvError.HostFailure { .. } | KvError.MalformedUtf8 => fail .InvalidTask { reason: "invalid kv put task" },
+                KvError.InvalidKey { .. } | KvError.InvalidTtl { .. } | KvError.BindingNotFound { .. } | KvError.Host { .. } | KvError.MalformedUtf8 => fail .InvalidTask { reason: "invalid kv put task" },
             }
         }
         .KvDelete { .. } => (),

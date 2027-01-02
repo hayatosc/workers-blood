@@ -23,7 +23,10 @@ eqeqeq = ["error", "always"]
   { terms = ["eslint-disable", "oxlint-disable", "biome-ignore", "tslint:disable", "prettier-ignore"], location = "anywhere" },
 ]
 "prefer-const" = "error"
-"no-underscore-dangle" = ["error", { allow = ["__wasm_call_ctors", "__blood_last_trap_ptr"] }]
+"no-underscore-dangle" = [
+  "error",
+  { allow = ["__wasm_call_ctors", "__blood_last_trap_ptr", "__instance_signal"] },
+]
 "@typescript-eslint/ban-ts-comment" = [
   "error",
   { "ts-expect-error" = true, "ts-ignore" = true, "ts-nocheck" = true, "ts-check" = true },

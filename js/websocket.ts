@@ -77,13 +77,17 @@ export function webSocketCloseFrame(
   return frame(2, json({ code, reason, was_clean: wasClean }))
 }
 
-function groupMembers(state: DurableObjectStateLike | undefined, tag: unknown) {
+interface SocketGroup<T = Pick<WebSocket, 'readyState' | 'send'>> {
+  getWebSockets?(tag?: string): T[]
+}
+
+function groupMembers<T>(state: SocketGroup<T> | undefined, tag: unknown) {
   if (!state?.getWebSockets) throw new MissingBinding('No active Durable Object')
   if (tag !== undefined && typeof tag !== 'string') throw new TypeError('Invalid WebSocket tag')
   return tag === undefined ? state.getWebSockets() : state.getWebSockets(tag)
 }
 
-export function countOpenWebSockets(state: DurableObjectStateLike | undefined, tag: unknown) {
+export function countOpenWebSockets(state: SocketGroup | undefined, tag: unknown) {
   let count = 0
   for (const peer of groupMembers(state, tag)) {
     if (peer.readyState === WebSocket.OPEN) count++
@@ -91,14 +95,31 @@ export function countOpenWebSockets(state: DurableObjectStateLike | undefined, t
   return count
 }
 
+/** Lists the open sockets as handles that take the same operations as the event's own socket. */
+export function webSocketPeers(ctx: Invocation, tag: unknown): Uint8Array {
+  const state = ctx.durable
+  const peers = groupMembers(state, tag).filter((peer) => peer.readyState === WebSocket.OPEN)
+  if (!state?.getTags) throw new MissingBinding('No active Durable Object')
+  const tags = state.getTags.bind(state)
+  return json(
+    peers.map((peer) => ({
+      id: ctx.save(new WebSocketConnection(peer, state)).id,
+      tags: tags(peer),
+      current: ctx.websocket?.holds(peer) ?? false,
+    })),
+  )
+}
+
 export function broadcastWebSockets(
-  state: DurableObjectStateLike | undefined,
+  state: SocketGroup | undefined,
   tag: unknown,
   data: string | Uint8Array<ArrayBuffer>,
+  except?: WebSocketConnection,
 ): Uint8Array {
   const peers = groupMembers(state, tag)
   const result = { sent: 0, skipped: 0, failed: 0 }
   for (const peer of peers) {
+    if (except?.holds(peer)) continue
     if (peer.readyState !== WebSocket.OPEN) {
       result.skipped++
       continue
@@ -333,6 +354,10 @@ export class WebSocketConnection {
   constructor(socket: WebSocket, initial: Uint8Array | DurableObjectStateLike) {
     this.socket = socket
     this.state = initial
+  }
+
+  holds(socket: unknown): boolean {
+    return this.socket === socket
   }
 
   accept(dispatch: Dispatch): void {

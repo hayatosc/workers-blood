@@ -47,16 +47,16 @@ test "Web Search counts query characters and admits exactly the documented alias
     let request = WebSearchRequest { gateway_id: "default", query: std.text.repeat("🍵", 1024) }
     validate_web_search(request)?
     request.query.push("a")
-    assert (try web_search_body(request)) is .Err(.Failed)
+    assert (try web_search_body(request)) is .Err(.Invalid)
     request.query = ""
-    assert (try web_search_body(request)) is .Err(.Failed)
+    assert (try web_search_body(request)) is .Err(.Invalid)
     request.query = "tea"
     request.gateway_id = " "
-    assert (try web_search_body(request)) is .Err(.Failed)
+    assert (try web_search_body(request)) is .Err(.Invalid)
     request.gateway_id = "main"
     for alias in ["", "茶", "a/b", std.text.repeat("a", 65)] {
         request.byok_alias = .Some(alias.clone())
-        assert (try web_search_body(request)) is .Err(.Failed)
+        assert (try web_search_body(request)) is .Err(.Invalid)
     }
     for i in 0u64..128u64 {
         let alias = std.text.repeat("x", 63)
@@ -144,7 +144,7 @@ test "AI Search item filters leave absent pagination alone and encode every inde
     let options = search_item_filters(SearchItemQuery { metadata_filter: .Some(move tags) })?
     assert options.metadata_filter == .Some(r#"{"category":"茶"}"#)
     let bad = std.json.decode<std.json.Value>("true")?
-    assert (try search_item_filters(SearchItemQuery { metadata_filter: .Some(move bad) })) is .Err(.Failed)
+    assert (try search_item_filters(SearchItemQuery { metadata_filter: .Some(move bad) })) is .Err(.Invalid)
 }
 
 test "AI Search job descriptions count Unicode scalars across the 255 character limit" (seed: u64) {
@@ -274,10 +274,10 @@ test "AI Search namespace selection accepts one through ten nonempty IDs and exc
     for n in 0u64..13u64 {
         let options = AiSearchOptions { instance_ids: .Some(ids.clone()) }
         if n == 0u64 || n > 10u64 {
-            assert (try search_settings(move options)) is .Err(.Failed)
+            assert (try search_settings(move options)) is .Err(.Invalid)
         } else {
             let settings = search_settings(move options)?
-            assert (try search_args(named, settings)) is .Err(.Failed)
+            assert (try search_args(named, settings)) is .Err(.Invalid)
             assert search_args(namespace_binding, settings)? == r#"{"binding":"SEARCH"}"#
             let wire = std.json.decode<SearchSettings>(std.json.encode(settings))?
             assert wire.instance_ids == .Some(ids.clone())
@@ -285,7 +285,7 @@ test "AI Search namespace selection accepts one through ten nonempty IDs and exc
         ids.push("index-$n")
     }
     let blank = AiSearchOptions { instance_ids: .Some(["docs", "　"]) }
-    assert (try search_settings(move blank)) is .Err(.Failed)
+    assert (try search_settings(move blank)) is .Err(.Invalid)
 }
 
 test "AI Search accepts only requested sources for both matches and partial failures" (seed: u64) {
@@ -351,7 +351,7 @@ test "AI Search leaves defaults to the instance and distinguishes zero and false
     })?
     assert std.json.encode(settings) == r#"{"retrieval":{"context_expansion":0,"match_threshold":0.0,"metadata_only":false,"return_on_failure":false}}"#
     let filters = std.json.decode<std.json.Value>("[]")?
-    assert (try search_settings(AiSearchOptions { filters: .Some(move filters) })) is .Err(.Failed)
+    assert (try search_settings(AiSearchOptions { filters: .Some(move filters) })) is .Err(.Invalid)
 }
 
 test "AI Search preserves valid retrieval settings and text in the host request" (seed: u64) {
@@ -566,8 +566,8 @@ test "AI conversions omit unused groups and use the same gateway policy as model
     assert full.contains(r#""image":{"descriptionLanguage":"fr"}"#)
     assert std.json.encode(options).contains(r#""pdf_metadata":false"#)
     let blank = AiGatewayOptions { id: "  " }
-    assert (try validate_conversion_options(AiConversionOptions { gateway: .Some(blank.clone()) })) is .Err(.Failed)
-    assert (try ai_args(ai, "test/model", AiRunOptions { gateway: .Some(blank) })) is .Err(.Failed)
+    assert (try validate_conversion_options(AiConversionOptions { gateway: .Some(blank.clone()) })) is .Err(.Invalid)
+    assert (try ai_args(ai, "test/model", AiRunOptions { gateway: .Some(blank) })) is .Err(.Invalid)
 }
 
 @derive(std.Json)
@@ -612,7 +612,7 @@ test "AI request tags preserve first occurrence and limit distinct labels" (seed
 test "AI tags validate characters and enforce the length limit before inference" {
     let ai = Ai { binding: "AI" }
     for bad in ["", "space here", "x_y", "a+1", "a\nb", "🍵", std.text.repeat("a", 51), std.text.repeat("茶", 51)] {
-        assert (try ai_args(ai, "model", AiRunOptions { tags: [bad.clone()] })) is .Err(.Failed)
+        assert (try ai_args(ai, "model", AiRunOptions { tags: [bad.clone()] })) is .Err(.Invalid)
     }
     let full = std.text.repeat("茶", 50)
     let gateway = AiGatewayOptions { id: "g", collect_log: .Some(false) }

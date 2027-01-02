@@ -1,0 +1,380 @@
+/// Classes written as services: `@derive(workers.DurableObject)`, `@derive(workers.Entrypoint)`
+/// and `@derive(workers.Workflow)`.
+///
+/// ```blood
+/// @workers.binding("COUNTER")
+/// @derive(workers.DurableObject)
+/// pub service Counter {
+///     fn add(n: i64) -> i64 fails { workers.Failure }
+/// }
+/// ```
+///
+/// A layer of your own implements the service and runs inside the class. The derive writes the
+/// caller's side and the way in:
+///
+/// - `Counter.Remote(name)` sends each operation to the object with that name. An entrypoint's
+///   `Remote` takes no name, and a workflow's `Steps` runs each operation as one durable step.
+/// - `Counter.dispatch(mut call)` runs the operation a call names on the layer in scope.
+/// - `Counter.js_class()` describes the class for `workers.module_js`.
+///
+/// Arguments and results cross as JSON. In a Durable Object, `init()` runs before the first event
+/// of each start with other events held back, and `alarm()` runs when the alarm fires; neither can
+/// be called through `Remote`.
+namespace workers
+
+/// One operation arriving at a class: which class, which operation, and its arguments.
+pub struct ObjectCall {
+    /// The class the call arrived at, or `None` when the event already settles it.
+    priv class: Option<str>
+    priv op: str
+    priv args: str
+    priv reply: Option<str> = .None
+}
+
+pub fn ObjectCall.new(class: Option<str>, op: str, args: str) -> ObjectCall {
+    ObjectCall { class: class.clone(), op: op.clone(), args: args.clone() }
+}
+
+@derive(std.Json)
+struct ObjectCallHead {
+    class: str
+    op: str
+}
+
+/// Reads `{"class", "op", "args": [..]}`, the form `js/objects.ts` sends.
+pub fn ObjectCall.decode(bytes: [u8]) -> ObjectCall fails { Failure } {
+    try {
+        let text = std.text.from_utf8_slice(bytes)?
+        let head = std.json.decode<ObjectCallHead>(text)?
+        let args = std.text.from_utf8_slice(std.json.Cursor.new(text).field("args")?.raw()?)?
+        ObjectCall { class: .Some(head.class), op: head.op, args: args.clone() }
+    } catch { _ => fail Failure.bad_wire() }
+}
+
+/// The encoded result, once an operation ran.
+pub fn ObjectCall.into_reply(move call: ObjectCall) -> str fails { Failure } {
+    call.reply ?? fail Failure.new("TypeError", "no class or operation `${call.op}` in this Worker")
+}
+
+pub fn ObjectCall.names(call: ObjectCall, class: str, op: str) -> bool {
+    if call.class is .Some(name) && name != class { return false }
+    call.reply.is_none() && call.op == op
+}
+
+pub fn ObjectCall.arg<T: std.Json>(call: ObjectCall, index: u64) -> T fails { Failure } {
+    try {
+        let raw = std.json.Cursor.new(call.args).index(index)?.raw()?
+        std.json.decode_bytes<T>(raw)?
+    } catch {
+        std.json.Bad { .. } => fail Failure.new("TypeError", "argument ${index + 1u64} of `${call.op}` is missing or has the wrong type"),
+    }
+}
+
+pub fn ObjectCall.finish<T: std.Json>(mut call: ObjectCall, value: T) {
+    call.reply = .Some(std.json.encode(value))
+}
+
+pub fn ObjectCall.finish_unit(mut call: ObjectCall) {
+    call.reply = .Some("null")
+}
+
+/// How calls leave for a derived class. `workers.host.RpcHost` sends them in a Worker; a test
+/// provides the class's own layer instead and needs none.
+pub service Rpc {
+    /// Calls `method` of the object named `object` in a namespace binding, with a JSON array of
+    /// arguments, and returns the JSON result.
+    fn object(binding: str, object: str, method: str, args: str) -> Vec<u8> fails { Failure }
+    fn entrypoint(binding: str, method: str, args: str) -> Vec<u8> fails { Failure }
+    /// Runs `name` as one durable step of the current Workflow.
+    fn step(name: str, args: str) -> Vec<u8> fails { Failure }
+}
+
+fn decode_reply<T: std.Json>(bytes: Vec<u8>) -> T fails { Failure } {
+    std.json.decode_bytes<T>(bytes.view_of()) catch { _ => fail Failure.bad_wire() }
+}
+
+pub fn object_call<T: std.Json>(binding: str, object: str, method: str, args: ObjectArgs) -> T needs { Rpc } fails { Failure } {
+    decode_reply<T>(Rpc.object(binding, object, method, args.json())?)?
+}
+
+pub fn object_call_unit(binding: str, object: str, method: str, args: ObjectArgs) needs { Rpc } fails { Failure } {
+    let _ = Rpc.object(binding, object, method, args.json())?
+}
+
+pub fn entrypoint_call<T: std.Json>(binding: str, method: str, args: ObjectArgs) -> T needs { Rpc } fails { Failure } {
+    decode_reply<T>(Rpc.entrypoint(binding, method, args.json())?)?
+}
+
+pub fn entrypoint_call_unit(binding: str, method: str, args: ObjectArgs) needs { Rpc } fails { Failure } {
+    let _ = Rpc.entrypoint(binding, method, args.json())?
+}
+
+pub fn step_call<T: std.Json>(name: str, args: ObjectArgs) -> T needs { Rpc } fails { Failure } {
+    decode_reply<T>(Rpc.step(name, args.json())?)?
+}
+
+pub fn step_call_unit(name: str, args: ObjectArgs) needs { Rpc } fails { Failure } {
+    let _ = Rpc.step(name, args.json())?
+}
+
+/// The arguments of one call, as a JSON array.
+pub struct ObjectArgs {
+    priv items: str
+}
+
+pub fn object_args() -> ObjectArgs { ObjectArgs { items: "" } }
+
+pub fn object_arg<T: std.Json>(args: ObjectArgs, value: T) -> ObjectArgs {
+    let encoded = std.json.encode(value)
+    ObjectArgs { items: if args.items.is_empty() { encoded } else { "${args.items},$encoded" } }
+}
+
+pub fn ObjectArgs.json(args: ObjectArgs) -> str { "[${args.items}]" }
+
+pub fn runtime_only(op: str) fails { Failure } {
+    fail Failure.new("TypeError", "`$op` is run by the Workers runtime, not by callers")
+}
+
+/// What `module_js` needs to write the class.
+@derive(Eq, Show)
+pub struct JsClass {
+    pub kind: str
+    pub name: str
+    pub ops: Vec<str>
+}
+
+pub fn js_class(kind: str, name: str, ops: str) -> JsClass {
+    JsClass { kind: kind.clone(), name: name.clone(), ops: std.text.split(ops, " ") }
+}
+
+@derive(std.Json)
+struct ClassSpec {
+    name: str
+    ops: Vec<str>
+    @std.Json(rename: "requestHeaders", omit_empty)
+    request_headers: Option<Vec<str>>
+}
+
+fn class_js(class: JsClass, request_headers: Option<Vec<str>>) -> str {
+    let spec = std.json.encode(ClassSpec { name: class.name.clone(), ops: class.ops.clone(), request_headers: request_headers.clone() })
+    "export class ${class.name} extends ${class.kind}Class(__wb_wasm, ${class.kind}, $spec) {}\n"
+}
+
+/// A complete Workers module: the handlers of the Wasm module at `wasm_import_path` as the default
+/// export, and one named export for each derived class. See `worker_js` for `request_headers`.
+pub fn module_js(wasm_import_path: str, classes: Vec<JsClass>, request_headers: Option<Vec<str>> = .None) -> str {
+    let out = worker_js(wasm_import_path, request_headers)
+    if classes.is_empty() { return out }
+    let kinds: Vec<str> = []
+    for class in classes {
+        if !kinds.contains(class.kind) { kinds.push(class.kind.clone()) }
+    }
+    out.push("import { ${std.text.join(kinds, ", ")} } from \"cloudflare:workers\";\n")
+    for class in classes { out.push(class_js(class, request_headers)) }
+    out
+}
+
+/// Derived for a Durable Object class. `@workers.binding` names its namespace binding.
+@deriver(
+    workers.derive_durable_object,
+    attr_owner: workers.binding,
+    outputs: ["layer {T}.Remote", "fn {T}.dispatch", "fn {T}.js_class"],
+    uses: [
+        workers.binding, workers.ObjectCall, workers.ObjectCall.names, workers.ObjectCall.arg, workers.ObjectCall.finish,
+        workers.ObjectCall.finish_unit, workers.object_args, workers.object_arg, workers.runtime_only, workers.JsClass, workers.js_class,
+        workers.Rpc, workers.object_call, workers.object_call_unit,
+    ],
+)
+pub trait DurableObject {}
+
+/// Derived for a named entrypoint. `@workers.binding` names the service binding that reaches it.
+@deriver(
+    workers.derive_entrypoint,
+    attr_owner: workers.binding,
+    outputs: ["layer {T}.Remote", "fn {T}.dispatch", "fn {T}.js_class"],
+    uses: [
+        workers.binding, workers.ObjectCall, workers.ObjectCall.names, workers.ObjectCall.arg, workers.ObjectCall.finish,
+        workers.ObjectCall.finish_unit, workers.object_args, workers.object_arg, workers.JsClass, workers.js_class,
+        workers.Rpc, workers.entrypoint_call, workers.entrypoint_call_unit,
+    ],
+)
+pub trait Entrypoint {}
+
+/// Derived for the steps of a Workflow: each operation is one step, named after it.
+@deriver(
+    workers.derive_workflow,
+    outputs: ["layer {T}.Steps", "fn {T}.dispatch", "fn {T}.js_class"],
+    uses: [
+        workers.ObjectCall, workers.ObjectCall.names, workers.ObjectCall.arg, workers.ObjectCall.finish,
+        workers.ObjectCall.finish_unit, workers.object_args, workers.object_arg, workers.JsClass, workers.js_class,
+        workers.Rpc, workers.step_call, workers.step_call_unit,
+    ],
+)
+pub trait Workflow {}
+
+@derive(Copy, Eq)
+enum ClassKind {
+    Object
+    Entry
+    Flow
+}
+
+fn ClassKind.js(kind: ClassKind) -> str {
+    match kind { .Object => "DurableObject", .Entry => "WorkerEntrypoint", .Flow => "WorkflowEntrypoint" }
+}
+
+fn ClassKind.call(kind: ClassKind) -> str {
+    match kind { .Object => "workers.object_call", .Entry => "workers.entrypoint_call", .Flow => "workers.step_call" }
+}
+
+fn ClassKind.runtime_op(kind: ClassKind, op: str) -> bool {
+    kind == .Object && (op == "init" || op == "alarm")
+}
+
+const RESERVED_METHODS: [str; 15] = [
+    "constructor", "fetch", "connect", "then", "dup", "dispose", "ctx", "env", "run", "queue", "tail",
+    "webSocketMessage", "webSocketClose", "webSocketError", "toString",
+]
+
+fn is_unit(s: std.meta.Schema, op: std.meta.OpSig) -> bool {
+    std.meta.ty_node(s, op.sig.return_type) is .Unit
+}
+
+fn check_class_op(s: std.meta.Schema, class: str, kind: ClassKind, op: std.meta.OpSig) fails { std.meta.Refused } {
+    let name = op.sig.name.clone()
+    for reserved in RESERVED_METHODS {
+        if name == reserved { fail refused("$class.$name: JavaScript gives `$name` a meaning of its own; rename the operation") }
+    }
+    if kind == .Object && (name == "id" || name == "name") { fail refused("$class.$name: a stub already has an `$name` of its own; rename the operation") }
+    if name == "dispatch" || name == "js_class" { fail refused("$class.$name collides with the derived function of that name") }
+    for p in op.sig.params {
+        if std.meta.is_inout(p.convention) { fail refused("$class.$name: `${p.name}` is `mut`, but arguments cross as copies") }
+    }
+    let known = op.sig.fails.len() == 1 && std.meta.def_info(s, op.sig.fails[0]).path == "workers.Failure"
+    if !known { fail refused("$class.$name: write `fails { workers.Failure }`, since any call can fail on the way") }
+    if kind != .Object && (name == "init" || name == "alarm") { fail refused("$class.$name: only a Durable Object has `$name`, which the runtime calls; rename the operation") }
+    if kind.runtime_op(name) && (!op.sig.params.is_empty() || !is_unit(s, op)) {
+        fail refused("$class.$name is run by the runtime: write `fn $name() fails { workers.Failure }`")
+    }
+}
+
+fn typed_call(mut b: std.meta.Builder, callee: std.meta.Def, types: Vec<std.meta.Ty>, move args: Vec<std.meta.CallArg>) -> std.meta.Expr {
+    std.meta.push_expr(mut b, .Call { callee, type_args: types.clone(), has_member: false, member: "", args })
+}
+
+fn propagate(mut b: std.meta.Builder, value: std.meta.Expr) -> std.meta.Expr {
+    std.meta.push_expr(mut b, .Propagate { value })
+}
+
+/// The caller's side of one operation: its arguments as JSON, sent through `kind.call()`.
+fn remote_op(mut b: std.meta.Builder, s: std.meta.Schema, kind: ClassKind, binding: str, op: std.meta.OpSig) -> std.meta.Expr fails { std.meta.Refused } {
+    let name = std.meta.str_lit(mut b, op.sig.name)
+    if kind.runtime_op(op.sig.name) {
+        let refuse = typed_call(mut b, std.meta.declared_use(s, "workers.runtime_only")?, [], [std.meta.read_arg(name)])
+        return propagate(mut b, refuse)
+    }
+    let args = typed_call(mut b, std.meta.declared_use(s, "workers.object_args")?, [], [])
+    for i in 0..op.sig.params.len() {
+        let value = std.meta.param(mut b, i.to_u32())
+        args = typed_call(mut b, std.meta.declared_use(s, "workers.object_arg")?, [op.sig.params[i].ty], [std.meta.read_arg(args), std.meta.read_arg(value)])
+    }
+    let sent: Vec<std.meta.CallArg> = []
+    if kind != .Flow { sent.push(std.meta.read_arg(std.meta.str_lit(mut b, binding))) }
+    if kind == .Object { sent.push(std.meta.read_arg(std.meta.push_expr(mut b, .Local { name: "object" }))) }
+    sent.push(std.meta.read_arg(name))
+    sent.push(std.meta.read_arg(args))
+    let unit = is_unit(s, op)
+    let callee = std.meta.declared_use(s, if unit { "${kind.call()}_unit" } else { kind.call() })?
+    let call = typed_call(mut b, callee, if unit { [] } else { [op.sig.return_type] }, move sent)
+    propagate(mut b, call)
+}
+
+/// `if call.names("<class>", "<op>") { call.finish(T.<op>(call.arg(0)?, ..)?) }`
+fn dispatch_op(mut b: std.meta.Builder, s: std.meta.Schema, class: str, op: std.meta.OpSig) -> std.meta.Expr fails { std.meta.Refused } {
+    let call = std.meta.param(mut b, 0u32)
+    let (class_lit, op_lit) = (std.meta.str_lit(mut b, class), std.meta.str_lit(mut b, op.sig.name))
+    let cond = typed_call(mut b, std.meta.declared_use(s, "workers.ObjectCall.names")?, [], [std.meta.read_arg(call), std.meta.read_arg(class_lit), std.meta.read_arg(op_lit)])
+    let args: Vec<std.meta.CallArg> = []
+    for i in 0..op.sig.params.len() {
+        let p = op.sig.params[i]
+        let source = std.meta.param(mut b, 0u32)
+        let index = std.meta.u64_lit(mut b, i)
+        let decoded = typed_call(mut b, std.meta.declared_use(s, "workers.ObjectCall.arg")?, [p.ty], [std.meta.read_arg(source), std.meta.read_arg(index)])
+        args.push(.{ convention: p.convention, value: propagate(mut b, decoded) })
+    }
+    let run = std.meta.push_expr(mut b, .Call { callee: s.target, type_args: [], has_member: true, member: op.sig.name.clone(), args })
+    let value = propagate(mut b, run)
+    let target = std.meta.CallArg { convention: .Inout, value: std.meta.param(mut b, 0u32) }
+    let body = if is_unit(s, op) {
+        let finish = typed_call(mut b, std.meta.declared_use(s, "workers.ObjectCall.finish_unit")?, [], [target])
+        std.meta.block_tail(mut b, [value], finish)
+    } else {
+        typed_call(mut b, std.meta.declared_use(s, "workers.ObjectCall.finish")?, [op.sig.return_type], [target, std.meta.read_arg(value)])
+    }
+    let unit = std.meta.unit(mut b)
+    std.meta.if_expr(mut b, cond, body, unit)
+}
+
+fn class_plan(s: std.meta.Schema, kind: ClassKind) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, s.target)
+    let class = info.name.clone()
+    let std.meta.DefShape.Service { ops, attrs, .. } = info.shape else { fail refused("$class is not a service") }
+    if ops.is_empty() { fail refused("$class declares no operations") }
+    if std.text.contains(class, ".") { fail refused("$class cannot name a JavaScript class: declare the service without a dot") }
+    for op in ops { check_class_op(s, class, kind, op)? }
+    let binding = if kind == .Flow { "" } else { binding_name(s, attrs)? }
+
+    let b = std.meta.builder(s)
+    let remote: Vec<std.meta.ImplFn> = []
+    for op in ops { remote.push(.{ name: op.sig.name.clone(), overflow: .Default, body: remote_op(mut b, s, kind, binding, op)? }) }
+    let needs: Vec<std.meta.Ty> = [std.meta.named_ty(mut b, std.meta.declared_use(s, "workers.Rpc")?)]
+    let params: Vec<std.meta.ParamSig> = []
+    if kind == .Object {
+        params.push(.{ name: "object", ty: std.meta.push_ty(mut b, .Str), convention: .Read, attrs: [], refined: .None })
+    }
+
+    let arms: Vec<std.meta.Expr> = []
+    for op in ops { arms.push(dispatch_op(mut b, s, class, op)?) }
+    let end = std.meta.unit(mut b)
+    let dispatch = std.meta.block_tail(mut b, arms, end)
+    let call_ty = std.meta.named_ty(mut b, std.meta.declared_use(s, "workers.ObjectCall")?)
+    let unit_ty = std.meta.push_ty(mut b, .Unit)
+    let target_ty = std.meta.named_ty(mut b, s.target)
+
+    let names: Vec<str> = []
+    for op in ops { names.push(op.sig.name.clone()) }
+    let js_args: Vec<std.meta.CallArg> = [
+        std.meta.read_arg(std.meta.str_lit(mut b, kind.js())),
+        std.meta.read_arg(std.meta.str_lit(mut b, class)),
+        std.meta.read_arg(std.meta.str_lit(mut b, std.text.join(names, " "))),
+    ]
+    let js = typed_call(mut b, std.meta.declared_use(s, "workers.js_class")?, [], move js_args)
+    let js_ty = std.meta.named_ty(mut b, std.meta.declared_use(s, "workers.JsClass")?)
+    std.meta.items(b, [
+        .Layer { name: if kind == .Flow { "$class.Steps" } else { "$class.Remote" }, params, needs, ops: remote },
+        .Fn {
+            name: "$class.dispatch",
+            params: [.{ name: "call", ty: call_ty, convention: .Inout, attrs: [], refined: .None }],
+            return_type: unit_ty,
+            needs: [target_ty],
+            overflow: .Default,
+            body: dispatch,
+        },
+        .Fn { name: "$class.js_class", params: [], return_type: js_ty, needs: [], overflow: .Default, body: js },
+    ])
+}
+
+fn try_class(s: std.meta.Schema, kind: ClassKind) -> std.meta.DerivePlan {
+    try { class_plan(s, kind)? } catch {
+        std.meta.Refused { field, reason } => .Refuse { field, reason },
+    }
+}
+
+@budget(max_steps: 20000000)
+pub fn derive_durable_object(s: std.meta.Schema) -> std.meta.DerivePlan { try_class(s, .Object) }
+
+@budget(max_steps: 20000000)
+pub fn derive_entrypoint(s: std.meta.Schema) -> std.meta.DerivePlan { try_class(s, .Entry) }
+
+@budget(max_steps: 20000000)
+pub fn derive_workflow(s: std.meta.Schema) -> std.meta.DerivePlan { try_class(s, .Flow) }

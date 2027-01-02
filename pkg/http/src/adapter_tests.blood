@@ -50,7 +50,7 @@ fn h2_replies(exchange: H2Exchange, drop_write: bool = false) -> Option<Vec<Vec<
     }) catch {
         http.H2Error { .. } => return .None,
         workers.host.CallError.Failed | workers.host.CallError.Timeout |
-        workers.host.CallError.MissingBinding | workers.host.CallError.BadWire => return .None,
+        workers.host.CallError.MissingBinding | workers.host.CallError.BadWire | workers.host.CallError.Invalid => return .None,
     }
     if next != wire.len() || eof == exchange.goaway { return .None }
     let replies: Vec<Vec<u8>> = []
@@ -243,7 +243,7 @@ fn capture_h2_parts(c: H2Exchange, fault: PollFault) -> Option<Vec<H2Part>> {
         }) catch {
             http.H2Error { .. } => return .None,
             workers.host.CallError.Failed | workers.host.CallError.Timeout |
-            workers.host.CallError.MissingBinding | workers.host.CallError.BadWire => return .None,
+            workers.host.CallError.MissingBinding | workers.host.CallError.BadWire | workers.host.CallError.Invalid => return .None,
         }
         if reads > 1u64 { return .None }
         if fault == .LoseInput { server.at = server.end }

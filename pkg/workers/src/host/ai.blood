@@ -23,13 +23,13 @@ pub struct WebSearchRequest {
 fn validate_web_search(request: WebSearchRequest) fails { CallError } {
     if is_js_blank(request.gateway_id) || request.query.is_empty() || request.query.len() > 4096u64 ||
         std.text.char_count(request.query) > 1024u64 {
-        fail .Failed
+        fail .Invalid
     }
     if request.byok_alias is .Some(alias) {
-        if alias.is_empty() || alias.len() > 64u64 { fail .Failed }
+        if alias.is_empty() || alias.len() > 64u64 { fail .Invalid }
         for i in 0..alias.len() {
             let c = alias.byte(i)
-            if !std.text.is_ascii_alnum(c) && c != '-' && c != '_' { fail .Failed }
+            if !std.text.is_ascii_alnum(c) && c != '-' && c != '_' { fail .Invalid }
         }
     }
 }
@@ -194,10 +194,10 @@ pub struct SearchResult<T> {
 }
 
 fn search_settings(move options: AiSearchOptions) -> SearchSettings fails { CallError } {
-    if options.filters is .Some(filter) && !filter.is_object() { fail .Failed }
+    if options.filters is .Some(filter) && !filter.is_object() { fail .Invalid }
     if options.instance_ids is .Some(ids) {
-        if ids.is_empty() || ids.len() > 10u64 { fail .Failed }
-        for id in ids { if is_js_blank(id) { fail .Failed } }
+        if ids.is_empty() || ids.len() > 10u64 { fail .Invalid }
+        for id in ids { if is_js_blank(id) { fail .Invalid } }
     }
     SearchSettings { instance_ids: move options.instance_ids, retrieval: SearchRetrieval {
         retrieval_type: options.retrieval_type, fusion_method: options.fusion_method,
@@ -211,12 +211,12 @@ fn search_settings(move options: AiSearchOptions) -> SearchSettings fails { Call
 }
 
 fn search_index_args(index: AiSearch) -> str fails { CallError } {
-    if index.instance is .Some(name) && is_js_blank(name) { fail .Failed }
+    if index.instance is .Some(name) && is_js_blank(name) { fail .Invalid }
     std.json.encode(index)
 }
 
 fn search_args(index: AiSearch, settings: SearchSettings) -> str fails { CallError } {
-    if index.instance.is_some() && settings.instance_ids.is_some() { fail .Failed }
+    if index.instance.is_some() && settings.instance_ids.is_some() { fail .Invalid }
     search_index_args(index)?
 }
 
@@ -248,7 +248,7 @@ fn run_search<T: std.Json>(index: AiSearch, request: SearchRequest) -> SearchRes
 }
 
 pub fn AiSearch.search<T: std.Json>(index: AiSearch, query: str, move options: AiSearchOptions = AiSearchOptions {}) -> SearchResult<T> needs { Host } fails { CallError } {
-    if is_js_blank(query) { fail .Failed }
+    if is_js_blank(query) { fail .Invalid }
     let request = SearchRequest { query: .Some(query.clone()), ai_search_options: search_settings(move options)? }
     run_search<T>(index, request)?
 }
@@ -257,7 +257,7 @@ fn validate_search_messages(messages: [SearchMessage]) fails { CallError } {
     for message in messages {
         if message.role == .User && !is_js_blank(message.content) { return }
     }
-    fail .Failed
+    fail .Invalid
 }
 
 pub fn AiSearch.search_messages<T: std.Json>(index: AiSearch, move messages: Vec<SearchMessage>, move options: AiSearchOptions = AiSearchOptions {}) -> SearchResult<T> needs { Host } fails { CallError } {
@@ -316,7 +316,7 @@ pub struct SearchCompletion<T> {
 
 fn search_chat_request(move messages: Vec<SearchMessage>, move options: AiSearchOptions, move model: Option<str>) -> SearchChatRequest fails { CallError } {
     validate_search_messages(messages.view_of())?
-    if model is .Some(name) && is_js_blank(name) { fail .Failed }
+    if model is .Some(name) && is_js_blank(name) { fail .Invalid }
     SearchChatRequest {
         messages: move messages, model: move model, ai_search_options: search_settings(move options)?,
     }
@@ -384,7 +384,7 @@ struct SearchItemFilters {
 fn search_item_filters(move query: SearchItemQuery) -> SearchItemFilters fails { CallError } {
     let metadata_filter: Option<str> = match move query.metadata_filter {
         .Some(filter) if filter.is_object() => .Some(filter.encode()),
-        .Some(_) => fail .Failed,
+        .Some(_) => fail .Invalid,
         .None => .None,
     }
     SearchItemFilters {
@@ -605,7 +605,7 @@ fn validate_search_page(count: u64, info: Option<SearchPageInfo>, page: Option<u
 }
 
 pub fn AiSearch.instances(index: AiSearch, page: AiPage = 1u32, per_page: SearchItemLimit = 20u8, move search: Option<str> = .None, order_by_direction: SearchInstanceOrder = .Desc) -> SearchInstances needs { Host } fails { CallError } {
-    if index.instance.is_some() { fail .Failed }
+    if index.instance.is_some() { fail .Invalid }
     let query = SearchInstanceQuery { page, per_page, search: move search, order_by_direction }
     let data = call_json<SearchInstances>("ai.list", std.json.encode(index), encode_host_json(query))?
     validate_search_page(data.result.len(), data.result_info, .Some(query.page), .Some(query.per_page), 100u8)?
@@ -649,7 +649,7 @@ pub fn AiSearch.items<T: std.Json>(index: AiSearch, move query: SearchItemQuery 
 }
 
 fn search_document_by_id<T: std.Json>(index: AiSearch, op: str, id: str) -> SearchDocument<T> needs { Host } fails { CallError } {
-    if is_js_blank(id) { fail .Failed }
+    if is_js_blank(id) { fail .Invalid }
     let item = call_json<SearchDocument<T>>(op, std.json.encode(index), encode_host_json(id))?
     if item.id != id { fail .BadWire }
     item
@@ -750,7 +750,7 @@ fn validate_item_chunks(info: SearchChunkInfo, count: u64, offset: u32, limit: S
 }
 
 pub fn AiSearch.item_logs(index: AiSearch, id: str, cursor: Option<str> = .None, limit: SearchItemLimit = 50u8) -> SearchItemLogs needs { Host } fails { CallError } {
-    if is_js_blank(id) { fail .Failed }
+    if is_js_blank(id) { fail .Invalid }
     let window = SearchItemWindow { id: id.clone(), limit, cursor: cursor.clone() }
     let page = call_json<SearchItemLogs>("ai.itemLogs", std.json.encode(index), encode_host_json(window))?
     validate_item_logs(page.result_info, page.result.len(), cursor, limit)?
@@ -758,7 +758,7 @@ pub fn AiSearch.item_logs(index: AiSearch, id: str, cursor: Option<str> = .None,
 }
 
 pub fn AiSearch.item_chunks<T: std.Json>(index: AiSearch, id: str, offset: u32 = 0u32, limit: SearchItemLimit = 20u8) -> SearchItemChunks<T> needs { Host } fails { CallError } {
-    if is_js_blank(id) { fail .Failed }
+    if is_js_blank(id) { fail .Invalid }
     let window = SearchItemWindow { id: id.clone(), limit, offset: .Some(offset) }
     let page = call_json<SearchItemChunks<T>>("ai.itemChunks", std.json.encode(index), encode_host_json(window))?
     validate_item_chunks(page.result_info, page.result.len(), offset, limit)?
@@ -769,12 +769,12 @@ pub fn AiSearch.item_chunks<T: std.Json>(index: AiSearch, id: str, offset: u32 =
 }
 
 pub fn AiSearch.delete_item(index: AiSearch, id: str) needs { Host } fails { CallError } {
-    if is_js_blank(id) { fail .Failed }
+    if is_js_blank(id) { fail .Invalid }
     call_empty("ai.deleteItem", std.json.encode(index), std.json.encode(id))?
 }
 
 pub fn AiSearch.download(index: AiSearch, id: str) -> SearchDownload needs { Host } fails { CallError } {
-    if is_js_blank(id) { fail .Failed }
+    if is_js_blank(id) { fail .Invalid }
     call_json<SearchDownload>("ai.download", std.json.encode(index), encode_host_json(id))?
 }
 
@@ -858,8 +858,8 @@ fn pack_search_upload(index: AiSearch, move document: SearchUpload, poll: Option
 
 @budget(max_heap_allocs: 0)
 fn validate_search_upload(document: SearchUpload) fails { CallError } {
-    if is_js_blank(document.name) || std.text.char_count(document.name) > 128u64 { fail .Failed }
-    if document.metadata is .Some(metadata) && metadata.len() > 5u64 { fail .Failed }
+    if is_js_blank(document.name) || std.text.char_count(document.name) > 128u64 { fail .Invalid }
+    if document.metadata is .Some(metadata) && metadata.len() > 5u64 { fail .Invalid }
     let size = match document.content {
         .File { data, .. } => data.len(),
         .Text(text) => text.len(),
@@ -868,7 +868,7 @@ fn validate_search_upload(document: SearchUpload) fails { CallError } {
             0u64
         },
     }
-    if size > 10_485_760u64 { fail .Failed }
+    if size > 10_485_760u64 { fail .Invalid }
 }
 
 fn upload_search_document<T: std.Json>(index: AiSearch, move document: SearchUpload, poll: Option<SearchPoll>) -> T needs { Host } fails { CallError } {
@@ -964,13 +964,13 @@ pub fn AiSearch.jobs(index: AiSearch, page: SearchJobPage = 1u16, per_page: Sear
 }
 
 pub fn AiSearch.job_logs(index: AiSearch, id: str, page: SearchJobPage = 1u16, per_page: SearchJobLogLimit = 20u16) -> SearchJobResults<SearchJobLog> needs { Host } fails { CallError } {
-    if is_js_blank(id) { fail .Failed }
+    if is_js_blank(id) { fail .Invalid }
     search_job_page<SearchJobLog>(index, "ai.jobLogs", SearchJobQuery { page, per_page, id: .Some(id.clone()) })?
 }
 
 @budget(max_heap_allocs: 0)
 fn validate_job_description(description: Option<str>) fails { CallError } {
-    if description is .Some(text) && std.text.char_count(text) > 255u64 { fail .Failed }
+    if description is .Some(text) && std.text.char_count(text) > 255u64 { fail .Invalid }
 }
 
 pub fn AiSearch.create_job(index: AiSearch, description: Option<str> = .None) -> SearchJob needs { Host } fails { CallError } {
@@ -981,7 +981,7 @@ pub fn AiSearch.create_job(index: AiSearch, description: Option<str> = .None) ->
 }
 
 fn search_job_by_id(index: AiSearch, op: str, id: str) -> SearchJob needs { Host } fails { CallError } {
-    if is_js_blank(id) { fail .Failed }
+    if is_js_blank(id) { fail .Invalid }
     let job = call_json<SearchJob>(op, std.json.encode(index), encode_host_json(id))?
     if job.id != id { fail .BadWire }
     job
@@ -1090,16 +1090,16 @@ const AI_TAG_MAX_CHARS: u64 = 50u64
 
 @budget(max_heap_allocs: 0)
 fn validate_ai_tag(tag: str) fails { CallError } {
-    if tag.is_empty() || std.text.char_count(tag) > AI_TAG_MAX_CHARS { fail .Failed }
+    if tag.is_empty() || std.text.char_count(tag) > AI_TAG_MAX_CHARS { fail .Invalid }
     for c in tag.chars() {
         if !std.text.is_alphanumeric(c) && c != ':' && c != '-' && c != '.' && c != '/' && c != '@' {
-            fail .Failed
+            fail .Invalid
         }
     }
 }
 
 fn validate_ai_gateway(gateway: Option<AiGatewayOptions>) fails { CallError } {
-    if gateway is .Some(g) && is_js_blank(g.id) { fail .Failed }
+    if gateway is .Some(g) && is_js_blank(g.id) { fail .Invalid }
 }
 
 fn write_ai_gateway(mut writer: std.json.Writer, gateway: Option<AiGatewayOptions>) {
@@ -1117,7 +1117,7 @@ fn write_ai_gateway(mut writer: std.json.Writer, gateway: Option<AiGatewayOption
 
 @budget(max_heap_allocs: 1)
 fn ai_args(ai: Ai, model: str, options: AiRunOptions, queue_request: bool = false) -> str fails { CallError } {
-    if is_js_blank(model) { fail .Failed }
+    if is_js_blank(model) { fail .Invalid }
     validate_ai_gateway(options.gateway)?
     let indices = [0u64; 5]
     let tags = options.tags.view_of()
@@ -1213,7 +1213,7 @@ const AI_BATCH_LIMIT: u64 = 10_000_000u64
 @budget(max_heap_allocs: 1)
 fn ai_batch_body<I: std.Json>(requests: [I]) -> str fails { CallError, BodyTooLarge }
     ensures { data => data.len() < AI_BATCH_LIMIT } {
-    if requests.is_empty() { fail .Failed }
+    if requests.is_empty() { fail .Invalid }
     let size = 14u64 + requests.len
     for request in requests { size += host_json_size(request) }
     if size >= AI_BATCH_LIMIT { fail BodyTooLarge { size } }
@@ -1274,7 +1274,7 @@ fn ai_batch_status<T>(batch: AiBatch, move reply: AiBatchReply<T>) -> AiBatchSta
 }
 
 pub fn Ai.batch_status<T: std.Json>(ai: Ai, batch: AiBatch, options: AiRunOptions = AiRunOptions {}) -> AiBatchStatus<T> needs { Host } fails { CallError } {
-    if is_js_blank(batch.request_id) || batch.count == 0u64 { fail .Failed }
+    if is_js_blank(batch.request_id) || batch.count == 0u64 { fail .Invalid }
     let args = ai_args(ai, batch.model, options)?
     let reply = call_json_bytes<AiBatchReply<T>>("ai.run", args, string_arg("request_id", batch.request_id))?
     ai_batch_status<T>(batch, move reply)?
@@ -1332,7 +1332,7 @@ pub fn Ai.markdown_formats(ai: Ai) -> Vec<AiSupportedFormat> needs { Host } fail
 fn validate_conversion_options(options: AiConversionOptions) fails { CallError } {
     validate_ai_gateway(options.gateway)?
     if options.html_base_url is .Some(url) {
-        let _parsed = std.url.parse(url) catch { _ => fail .Failed }
+        let _parsed = std.url.parse(url) catch { _ => fail .Invalid }
     }
 }
 

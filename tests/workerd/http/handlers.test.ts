@@ -207,6 +207,29 @@ it('propagates the incoming abort through Blood to the subrequest and skips a ca
   expect(fetch).toHaveBeenCalledOnce()
 })
 
+it('gives up on a fetch when the client of the event leaves', async () => {
+  const client = new AbortController()
+  const started = Promise.withResolvers<AbortSignal>()
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+    const { signal } = new Request(input, init)
+    started.resolve(signal)
+    return new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(new Error('gone', { cause: signal.reason })))
+    })
+  })
+  try {
+    const url = 'https://app/abandoned?mode=request&target=https%3A%2F%2Fslow.example%2F'
+    const result = worker.fetch(new Request(url, { signal: client.signal }), {})
+    const signal = await started.promise
+    expect(signal.aborted).toBe(false)
+    client.abort()
+    await result
+    expect(signal.aborted).toBe(true)
+  } finally {
+    fetch.mockRestore()
+  }
+})
+
 it('enforces a Blood fetch timeout while waiting for headers or a buffered response body', async () => {
   const pending = Promise.withResolvers<Response>()
   const stalled = vi.fn<(request: Request) => Promise<Response>>().mockReturnValue(pending.promise)
@@ -666,7 +689,68 @@ describe('Stream video library on workerd', () => {
   })
 })
 
+describe('the host layers', () => {
+  it('keep the promises that the memory layers keep', async () => {
+    const response = await call('/contract')
+    expect(await response.text()).toBe('[]')
+  })
+})
+
+describe('what has no typed operation', () => {
+  it('calls, constructs and reads any JavaScript value', async () => {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('茶'))
+    expect(await (await call('/js')).json()).toEqual([
+      new Uint8Array(digest).toHex(),
+      200,
+      '1,2',
+      ['Missing value property', 42],
+    ])
+  })
+
+  it('says so when no cache is in front of the Worker', async () => {
+    const response = await call('/purge')
+    expect(response.status).toBe(503)
+    expect(await response.text()).toContain('edgeCache.purge')
+  })
+})
+
 describe('HTMLRewriter streams on workerd', () => {
+  it('lets a handler look each element up while the page waits', async () => {
+    await env.KV.put('/tea', 'Tea <b>')
+    const body = '<p>x<a href="/tea">old</a><img src=a><a href="/none">n</a></p>'.repeat(3)
+    const page = await call('/visited-page', { method: 'POST', body })
+    expect(page.headers.get('content-type')).toBe('text/html; charset=utf-8')
+    expect(await page.text()).toBe(
+      '<p>x<a href="/tea" rel="nofollow">Tea &lt;b&gt;</a><a href="/none" rel="nofollow">n</a><i>?</i></p>'.repeat(
+        3,
+      ),
+    )
+  })
+
+  it('asks once for each selector that matches one element', async () => {
+    const page = await call('/visited-page', {
+      method: 'POST',
+      body: '<a href="/none" data-note="title">n</a>',
+    })
+    expect(await page.text()).toBe(
+      '<a href="/none" data-note="title" rel="nofollow" title="noted">n</a><i>?</i>',
+    )
+  })
+
+  it.each([
+    ['asks for an invalid change', 'not a name'],
+    ['traps', 'trap'],
+  ])('ends the page when a handler %s', async (_, note) => {
+    const body = `<p data-note="${note}">x</p>${'<p>y</p>'.repeat(10_000)}`
+    const page = await call('/visited-page', { method: 'POST', body })
+    const outcome = await page.text().catch(() => 'broken off')
+    expect(outcome).toBe('broken off')
+  })
+
+  it('refuses to visit a page that was not sent', async () => {
+    expect((await call('/visited-page', { method: 'POST' })).status).toBe(400)
+  })
+
   it.each([
     ['<p>other</p>', null],
     ['<article></article><article>later</article>', ''],
@@ -1612,7 +1696,7 @@ describe('Images through Blood on workerd', () => {
     const url = 'https://app/images/text?label=' + 'x'.repeat(1001)
     const response = await worker.fetch(new Request(url, { method: 'POST' }), { IMAGES: { text } })
     expect(response.status).toBe(500)
-    expect(await response.text()).toContain('Failed')
+    expect(await response.text()).toContain('Invalid')
     expect(text).not.toHaveBeenCalled()
   })
 

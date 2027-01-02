@@ -1,0 +1,24 @@
+namespace inbox.wasm
+
+const MAX_BYTES: u64 = 1_000_000
+
+fn file(message: workers.host.IncomingEmail) needs { workers.host.Host, inbox.Summary, workers.Kv } fails { workers.Failure } {
+    let subject = message.header("subject") catch { e => fail e.failure() }
+    let raw = message.raw() catch { e => fail e.failure() }
+    let text = raw.text(MAX_BYTES) catch { _ => fail workers.Failure.new("Error", "the message is not text of up to $MAX_BYTES bytes") }
+    inbox.file(message.envelope.sender, subject ?? "(no subject)", text)?
+}
+
+fn receive(move message: workers.host.IncomingEmail) -> workers.host.EmailDisposition needs { workers.host.Host, inbox.Summary, workers.Kv, workers.Env, std.Log } {
+    let .Some(team) = workers.Env.get("TEAM") else { return message.retry() }
+    // A message that could not be filed still reaches the team.
+    file(message) catch { failure => std.Log.warn("not summarized: ${failure.message}") }
+    message.forward(team)
+}
+
+@export("wb_main")
+pub fn wb_main(event: [u8]) {
+    provide { workers.host.Live, workers.host.Console(.Info), inbox.Summary.Model("@cf/meta/llama-3.1-8b-instruct") } {
+        workers.host.on_email(event, receive)
+    }
+}

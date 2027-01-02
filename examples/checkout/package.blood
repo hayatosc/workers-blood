@@ -1,0 +1,7 @@
+Package {
+    name: "checkout"
+    caps: []
+    deps: [
+        Dep { name: "workers", allow_ffi: true, caps: [] }
+    ]
+}

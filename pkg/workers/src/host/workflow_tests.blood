@@ -190,7 +190,7 @@ test "Workflow event waits replay typed payloads and preserve timeout failures" 
 
 test "Workflow waits reject invalid types, ambiguous history and timeouts outside platform limits" {
     for invalid in ["", "-name", "foo.bar", "😀", std.text.repeat("x", 101u64)] {
-        assert (try validate_event_type(invalid)) == .Err(.Failed)
+        assert (try validate_event_type(invalid)) == .Err(.Invalid)
     }
     validate_event_type(std.text.repeat("_", 100u64))?
     assert WorkflowEventTimeout.check(999u64).is_none()
@@ -230,8 +230,8 @@ test "Workflow timers keep relative durations and absolute dates within their di
     ]))
     defer std.sync.Shared.release_mutex(move history)
     provide { WorkflowSteps.Replay(history) } {
-        assert (try WorkflowSteps.sleep("x\n", 1u64)) == .Err(.Failed)
-        assert (try WorkflowSteps.sleep_until("x\0", 1u64)) == .Err(.Failed)
+        assert (try WorkflowSteps.sleep("x\n", 1u64)) == .Err(.Invalid)
+        assert (try WorkflowSteps.sleep_until("x\0", 1u64)) == .Err(.Invalid)
         WorkflowSteps.sleep("now", 0u64)?
         WorkflowSteps.sleep_until("until", 2_000_000_000_000u64)?
     }
@@ -724,7 +724,7 @@ test "Workflow batches omit empty retention and validate every instance before d
     assert requests[1].id.is_none() && !requests[1].params && retention_settings(requests[1].retention) == short
     assert std.json.encode(short) == r#"{"success_ms":0,"error_ms":1200}"#
     items.push(WorkflowCreate { params: true, retention: .Some(WorkflowRetention { success_ms: .Some(WORKFLOW_MAX_RETENTION_MS + 1u64) }) })
-    assert (try workflow_batch_body(items.view_of())) is .Err(.Failed)
+    assert (try workflow_batch_body(items.view_of())) is .Err(.Invalid)
 }
 
 test "Workflow batches preserve distinct parameters, IDs and retention in order" (seed: u64) {
@@ -939,7 +939,7 @@ struct WorkflowDeleteRequest {
 
 test "Workflow deletion bounds apply before duplicate IDs are grouped" {
     let ids: Vec<str> = []
-    assert (try workflow_delete_args("JOBS", ids.view_of())) == .Err(.Failed)
+    assert (try workflow_delete_args("JOBS", ids.view_of())) == .Err(.Invalid)
     for n in 1u64..=WORKFLOW_MAX_BATCH {
         ids.push("same")
         let text = workflow_delete_args("JOBS", ids.view_of())?
@@ -947,10 +947,10 @@ test "Workflow deletion bounds apply before duplicate IDs are grouped" {
         assert request.ids == ids && request.ids.len() == n
     }
     ids.push("same")
-    assert (try workflow_delete_args("JOBS", ids.view_of())) == .Err(.Failed)
+    assert (try workflow_delete_args("JOBS", ids.view_of())) == .Err(.Invalid)
     for bad in ["", "-id", "x y", "雪", std.text.repeat("x", 101u64)] {
         let mixed = ["first", bad.clone(), "last"]
-        assert (try workflow_delete_args("JOBS", mixed)) == .Err(.Failed)
+        assert (try workflow_delete_args("JOBS", mixed)) == .Err(.Invalid)
     }
 }
 
@@ -1008,7 +1008,7 @@ test "generated Workflow batches preserve shared settings and reject invalid ret
         let policy = draw_retention(mut t)
         let params = WorkflowTestPayload { label: t.utf8(80) }
         let encoded = try encode_copies(count, params.clone(), .Some(policy), .Some(.ApacSe))
-        if allowed_retention(policy).is_none() { return encoded == .Err(.Failed) }
+        if allowed_retention(policy).is_none() { return encoded == .Err(.Invalid) }
         let .Ok(wire) = encoded else { return false }
         let .Ok(decoded) = (try std.json.decode<WorkflowCreateWire<WorkflowTestPayload>>(wire)) else { return false }
         decoded.count == .Some(count) && decoded.id.is_none() && decoded.location_hint == .Some("apac-se") && decoded.params == params &&
