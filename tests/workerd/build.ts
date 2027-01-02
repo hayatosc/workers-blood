@@ -19,11 +19,7 @@ function build(entry: string, output: string) {
 }
 
 function buildFixture(target: string) {
-  if (target === 'workerd') {
-    const wasm = build('workerd_test.wb_handle_fetch', 'tests/workerd/app.wasm')
-    copyFileSync(wasm, 'tests/workerd/legacy.wasm')
-    return wasm
-  }
+  if (target === 'workerd') return build('workerd_test.wb_handle_fetch', 'tests/workerd/app.wasm')
   if (target === 'http-host')
     return build('http_fixture.wasm.wb_handle_stream', 'tests/workerd/http/app.wasm')
   if (target === 'app') {
@@ -51,5 +47,6 @@ function targets(name: string) {
 export default function setup({ name, vitest }: TestProject) {
   const wasm = { ...vitest.getProvidedContext().wasm }
   for (const target of targets(name)) wasm[target] ??= buildFixture(target)
+  if (name === 'workerd') copyFileSync(wasm.workerd, 'tests/workerd/legacy-queue.wasm')
   vitest.provide('wasm', wasm)
 }

@@ -9,7 +9,7 @@ import { env } from 'cloudflare:workers'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as queueWire from '../../js/queue.ts'
 import { createWorker } from '../../js/worker.ts'
-import mod from './legacy.wasm'
+import queueModule from './legacy-queue.wasm'
 import worker from './worker.ts'
 
 afterEach(reset)
@@ -235,20 +235,21 @@ async function forward(bodies: unknown[]) {
   return getQueueResult(batch, ctx)
 }
 
-/** On a module of its own, since what a module exports is looked up once. */
-function legacyWorker() {
-  const legacyExports = WebAssembly.Module.exports(mod).filter(
+function createLegacyWorker() {
+  const legacyExports = WebAssembly.Module.exports(queueModule).filter(
     ({ name }) => name !== 'wb_handle_queue_v8',
   )
   const list = vi.spyOn(WebAssembly.Module, 'exports').mockReturnValueOnce(legacyExports)
   try {
-    return createWorker(mod)
+    return createWorker(queueModule)
   } finally {
     list.mockRestore()
   }
 }
 
 describe('typed queue calls through JSPI', () => {
+  const legacy = createLegacyWorker()
+
   it('processes JSON objects and byte payloads while retrying a malformed order independently', async () => {
     const batch = createMessageBatch('orders', [
       { id: 'a', timestamp: new Date(1001), attempts: 1, body: { number: 12 } },
@@ -261,7 +262,7 @@ describe('typed queue calls through JSPI', () => {
       },
     ])
     const ctx = createExecutionContext()
-    await legacyWorker().queue(batch, env, ctx)
+    await legacy.queue(batch, env, ctx)
     const result = await getQueueResult(batch, ctx)
     expect(result.explicitAcks).toEqual(['a', 'c'])
     expect(result.retryMessages).toEqual([{ msgId: 'b' }])
@@ -329,7 +330,6 @@ describe('typed queue calls through JSPI', () => {
   })
 
   it('rejects a truncated WKQ1 envelope even when no dispositions are expected', async () => {
-    const legacy = legacyWorker()
     const batch = createMessageBatch('jobs', [])
     const { bytes, delivery } = queueWire.prepareQueueBatch(batch, false)
     const broken = vi
@@ -348,7 +348,7 @@ describe('typed queue calls through JSPI', () => {
   it.each([false, true])(
     'rejects invalid final delivery metadata before processing the first message with v8=%s',
     async (v8) => {
-      const consumer = v8 ? worker : legacyWorker()
+      const consumer = v8 ? worker : legacy
       const batch = createMessageBatch('jobs', [
         { id: 'first', timestamp: new Date(), attempts: 1, body: 'ready' },
         { id: 'last', timestamp: new Date(), attempts: 1, body: '' },
@@ -382,7 +382,6 @@ describe('typed queue calls through JSPI', () => {
   )
 
   it('commits legacy dispositions only after the entire Blood handler succeeds', async () => {
-    const legacy = legacyWorker()
     const batch = createMessageBatch('jobs', [
       { id: 'before', timestamp: new Date(), attempts: 1, body: 'persisted' },
       { id: 'retry', timestamp: new Date(), attempts: 1, body: 'retry:later' },
@@ -414,7 +413,6 @@ describe('typed queue calls through JSPI', () => {
   })
 
   it('rejects a legacy handler returning without any result rather than implicitly acknowledging it', async () => {
-    const legacy = legacyWorker()
     const batch = createMessageBatch('jobs', [
       { id: 'missing', timestamp: new Date(), attempts: 1, body: 'lost' },
     ])

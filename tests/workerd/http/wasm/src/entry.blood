@@ -382,7 +382,7 @@ fn note_revisions(req: workers.Request) -> workers.Response needs { workers.host
     if req.method == .Post {
         let .Some(stream) = request_stream()? else { return workers.Response.bad_request("missing keys") }
         let keys: Vec<workers.KvKey> = []
-        for name in stream.json<Vec<str>>(65_536u64)? { keys.push(workers.KvKey.parse(name)?) }
+        for name in stream.json<Vec<str>>(65_536u64, 100u32)? { keys.push(workers.KvKey.parse(name)?) }
         let rows = workers.host.kv_get_json_batch_with_metadata<Option<NoteRevision>, NoteMetadata>("KV", keys, .{ cache_ttl: 60u64 })?
         return workers.Response.json(workers.status_ok(), rows)
     }
@@ -550,11 +550,12 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
             let .Some(stream) = request_stream()? else { return workers.Response.bad_request("missing log") }
             let count = 0u64
             let last = 0u64
-            let complete = stream.read_json_values<StreamEvent>(128u64) { move event =>
+            let complete = stream.read_json_values<StreamEvent>(128u64, 100u32) { move event =>
                 count += 1u64
                 last = event.sequence
                 event.name != "end"
             } catch {
+                workers.host.CallError.Timeout => return workers.Response.text(408u16, "event timed out"),
                 workers.host.JsonFrameError { at, reason: .ValueTooLarge } => return workers.Response.text(413u16, "oversized at $at"),
                 workers.host.JsonFrameError { at, .. } => return workers.Response.bad_request("invalid at $at"),
                 std.json.Bad { at, .. } => return workers.Response.text(422u16, "schema at $at"),
@@ -568,9 +569,9 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
             workers.host.KvMetadataTooLarge { .. } => workers.Response.bad_request("metadata too large"),
             workers.host.BodyTooLarge { .. } => workers.Response.text(413u16, "input too large"),
             std.Malformed { .. } => workers.Response.bad_request("malformed input"),
+            workers.host.CallError.Timeout => workers.Response.text(408u16, "request timed out"),
             workers.host.CallError.MissingBinding | workers.host.CallError.BadWire |
-            workers.host.CallError.Timeout | workers.host.CallError.Failed |
-            workers.host.CallError.Invalid => workers.Response.internal_error("body unavailable"),
+            workers.host.CallError.Failed | workers.host.CallError.Invalid => workers.Response.internal_error("body unavailable"),
             e => workers.Response.internal_error("KV revision failed: $e"),
         },
         "/kv" => note_index() catch { e => workers.Response.internal_error("KV listing failed: $e") },
@@ -1017,7 +1018,8 @@ fn stream(req: workers.Request) -> workers.host.StreamingResponse needs { worker
     }
     if req.query_param("preview") is .Some(mode) {
         let reply = if mode == "buffered" { buffered(client.fetch(req)?) } else { client.stream(req, source)? }
-        return buffered(workers.host.StreamingResponse.collect(move reply, 4u64) catch {
+        return buffered(workers.host.StreamingResponse.collect(move reply, 4u64, 100u32) catch {
+            workers.host.CallError.Timeout => workers.Response.text(504, "upstream timed out"),
             workers.host.BodyTooLarge { .. } => workers.Response.text(413, "too large"),
             e => fail e,
         })
