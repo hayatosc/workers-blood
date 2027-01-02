@@ -30,6 +30,11 @@ steps {
       fi
       """
   }
+  ["repo-invariants"] {
+    glob = List("**/package.blood", "workspace.blood", "pkg/workers/src/**/*.blood", "scripts/check-invariants.ts")
+    batch = true
+    check = "bun run scripts/check-invariants.ts"
+  }
   ["bridge-sync"] {
     glob = List("js/**/*.ts", "pkg/workers/src/bridge.blood", "scripts/gen-bridge.ts")
     exclude = List("js/**/*.test.ts")
