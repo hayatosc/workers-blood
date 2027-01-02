@@ -14,67 +14,65 @@ data.byteOffset,data.byteLength):new Uint8Array(data)}function isUnsigned(value,
 max)&&value>0}function isU32(value){return isUnsigned(value,4294967295)}function positiveU32(value){return positiveInteger(value,
 4294967295)}function optionalU32(value){return value===void 0||isU32(value)}function checkUnsigned(value,max){if(!isUnsigned(value,
 max))throw RangeError("Invalid unsigned integer")}class WireWriter{buf;view;pos;constructor(initialSize=256){this.buf=new Uint8Array(initialSize),
-this.view=new DataView(this.buf.buffer),this.pos=0}ensure(extra){let needed=this.pos+extra;if(needed<=this.buf.byteLength)
-return;let next=Math.max(1,this.buf.byteLength);while(next<needed)next*=2;this.grow(next)}grow(next){let grown=new Uint8Array(next);
-grown.set(this.buf.subarray(0,this.pos)),this.buf=grown,this.view=new DataView(this.buf.buffer)}writeU8(v){checkUnsigned(v,
-255),this.ensure(1),this.view.setUint8(this.pos,v),this.pos+=1}writeU16(v){checkUnsigned(v,65535),this.ensure(2),this.view.
-setUint16(this.pos,v,!0),this.pos+=2}writeU32(v){checkUnsigned(v,4294967295),this.ensure(4),this.view.setUint32(this.pos,
-v,!0),this.pos+=4}writeU64(v){if(typeof v==="bigint"){if(BigInt.asUintN(64,v)!==v)throw RangeError("Invalid unsigned int\
-eger")}else checkUnsigned(v,Number.MAX_SAFE_INTEGER);this.ensure(8),this.view.setBigUint64(this.pos,BigInt(v),!0),this.pos+=
-8}writeBytes(bytes){this.writeU32(bytes.byteLength),this.ensure(bytes.byteLength),this.copyBytes(bytes)}appendBytes(bytes){
-let needed=this.pos+bytes.byteLength;if(needed>this.buf.byteLength)this.grow(Math.max(needed,this.buf.byteLength*2));this.
-copyBytes(bytes)}copyBytes(bytes){this.buf.set(bytes,this.pos),this.pos+=bytes.byteLength}insertBytes(offset,bytes){checkUnsigned(offset,
-this.pos),this.ensure(bytes.byteLength),this.buf.copyWithin(offset+bytes.byteLength,offset,this.pos),this.buf.set(bytes,
-offset),this.pos+=bytes.byteLength}writeStr(s){let offset=this.pos;this.ensure(4+s.length),this.pos+=4;let rest=s;while(rest.
-length>0){let{read,written}=encoder.encodeInto(rest,this.buf.subarray(this.pos));if(this.pos+=written,read===rest.length)
-break;rest=rest.slice(read),this.ensure(Math.max(4,rest.length))}this.view.setUint32(offset,this.pos-offset-4,!0)}finish(){
-return this.buf.subarray(0,this.pos)}finishWithBytes(bytes){checkUnsigned(bytes.byteLength,4294967295);let needed=this.pos+
-4+bytes.byteLength;if(needed>this.buf.byteLength)this.grow(needed);return this.writeU32(bytes.byteLength),this.copyBytes(bytes),
-this.finish()}}class WireReader{bytes;protocol;view;pos;constructor(bytes,protocol="ABI"){this.protocol=protocol,this.bytes=
-bytes,this.view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),this.pos=0}ensure(n){if(n>this.bytes.byteLength-
-this.pos)throw Error(`${this.protocol} truncated at offset ${this.pos}, needed ${n} bytes`)}readU8(){this.ensure(1);let v=this.
-view.getUint8(this.pos);return this.pos+=1,v}readU16(){this.ensure(2);let v=this.view.getUint16(this.pos,!0);return this.
-pos+=2,v}readU32(){this.ensure(4);let v=this.view.getUint32(this.pos,!0);return this.pos+=4,v}readU64(){this.ensure(8);let v=this.
-view.getBigUint64(this.pos,!0);return this.pos+=8,v}readView(limit){let n=this.readU32();if(limit!==void 0&&n>limit)throw Error(`${this.
-protocol} field too large`);this.ensure(n);let out=this.bytes.subarray(this.pos,this.pos+n);return this.pos+=n,out}readBytes(){
-return new Uint8Array(this.readView())}readStr(limit){return decodeWireText(this.readView(limit))}}function readerChunks(reader){
-return{[Symbol.asyncIterator]:()=>({next:()=>reader.read()})}}class HttpWriter extends WireWriter{async writeBody(body,signal){
-signal.throwIfAborted();let start=this.pos;this.writeU32(0);let reader=body.getReader(),cancel=()=>{reader.cancel(signal.
-reason).catch(()=>{return})};signal.addEventListener("abort",cancel,{once:!0});try{for await(let chunk of readerChunks(reader))
-signal.throwIfAborted(),this.appendBytes(chunk);signal.throwIfAborted()}catch(error){if(!signal.aborted)reader.cancel(error).
-catch(()=>{return});throw error}finally{signal.removeEventListener("abort",cancel),reader.releaseLock()}let size=this.pos-
-start-4;checkUnsigned(size,4294967295),this.view.setUint32(start,size,!0)}writeHeaders(headers){let start=this.pos;this.
-writeU32(0);let count=0;headers.forEach((value,name)=>{this.writeStr(name),this.writeStr(value),count++}),this.view.setUint32(start,
-count,!0)}}function readHeaders(r){let count=r.readU32(),headers=new Headers;for(let i=0;i<count;i++){let name=r.readStr(),
-value=r.readStr();headers.append(name,value)}return headers}async function encodeRequest(request,headersOnly=!1){let url=new URL(request.
-url),w=new HttpWriter;if(w.writeU32(826428247),w.writeU8(1),w.writeStr(request.method.toUpperCase()),w.writeStr(request.
-url),w.writeStr(url.pathname),w.writeStr(url.search),w.writeHeaders(request.headers),!headersOnly&&request.body)return w.
-finishWithBytes(new Uint8Array(await request.arrayBuffer()));return w.writeU32(0),w.finish()}function readResponse(bytes){
-let r=new WireReader(bytes),magic=r.readU32();if(magic!==826428247)throw Error(`ABI bad magic: 0x${magic.toString(16)}`);
-let kind=r.readU8();if(kind!==2&&kind!==3&&kind!==4)throw Error(`ABI bad kind: ${kind}`);let status=r.readU16();if(status<
-100||status>599)throw Error(`ABI invalid HTTP status: ${status}`);let statusText=kind===2?void 0:r.readStr(),headers=readHeaders(r),
-body=r.readView();if(r.pos!==bytes.byteLength)throw Error(`ABI trailing bytes: ${bytes.byteLength-r.pos}`);let nullBody=status===
-204||status===205||status===304,init={status,statusText,headers,...kind===4&&{encodeBody:"manual"}};return{body:nullBody?
-null:body,init}}function decodeResponse(bytes,stream,headOnly=!1){let{body,init}=readResponse(bytes);if(headOnly){if(stream)
-stream.cancel().catch(()=>{return});return new Response(null,init)}if(stream&&body?.length!==0)throw Error("Unexpected r\
-esponse stream");return new Response(stream??(body&&bodyBytes(body)),init)}function fixedLengthStream(length){if(typeof length!==
-"number"||!Number.isSafeInteger(length)||length<0)throw TypeError("Invalid body length");let remaining=length,transform={expectedLength:length,
-transform(chunk,controller){if(chunk.byteLength>remaining)throw TypeError("Body exceeds declared length");remaining-=chunk.
-byteLength,controller.enqueue(chunk)},flush(){if(remaining!==0)throw TypeError("Body ended before declared length")}};return new TransformStream(transform)}
-function generatedBodyStream(length){return length===void 0?new TransformStream:fixedLengthStream(length)}function streamWriter(output,
-disconnected){let writer,lock=()=>{if(writer||!output)return writer;let current=output.getWriter();if(writer=current,disconnected)
-current.closed.catch(()=>{if(writer===current)disconnected()});return current},releaseLock=()=>{writer?.releaseLock(),writer=
-void 0};if(disconnected)lock();return{releaseLock,write(bytes){return lock()?.write(bytes)},async writeStream(input){if(!output){
-input.cancel().catch(()=>{return});return}releaseLock();try{await input.pipeTo(output,{preventClose:!0,preventAbort:!0})}finally{
-if(disconnected)lock()}},close(){return lock()?.close()},abort(reason){return lock()?.abort(reason)??Promise.resolve()}}}
-function startResponse(bytes,headOnly=!1){let{body,init}=readResponse(bytes);if(headOnly)return{response:new Response(null,
-init),writer:streamWriter()};if(body?.length!==0)throw Error("Unexpected response stream");let raw=init.headers.get("con\
-tent-length"),length=raw&&/^\+?\d+$/u.test(raw)?Number(raw):void 0,stream=generatedBodyStream(length);return{response:new Response(stream.
-readable,init),writer:streamWriter(stream.writable)}}function decodeRequest(bytes,mode="legacy"){let r=new WireReader(bytes),
-magic=r.readU32();if(magic!==826428247)throw Error(`ABI bad magic: 0x${magic.toString(16)}`);let kind=r.readU8();if(kind!==
-1)throw Error(`ABI bad kind: ${kind}`);let method=r.readStr(),url=r.readStr();r.readStr(),r.readStr();let headers=readHeaders(r),
-body=r.readView();if(r.pos!==bytes.byteLength)throw Error(`ABI trailing bytes: ${bytes.byteLength-r.pos}`);return new Request(url,
-{method,headers,body:!(mode==="legacy"&&(method==="GET"||method==="HEAD"))&&body.byteLength?bodyBytes(body):void 0})}async function encodeResponse(response,
+this.view=new DataView(this.buf.buffer),this.pos=0}ensure(extra){let size=this.buf.byteLength;if(this.pos+extra>size)this.
+grow(size+Math.max(size,extra))}reserve(size){let offset=this.pos;return this.ensure(size),this.pos+=size,offset}grow(next){
+let grown=new Uint8Array(next);grown.set(this.buf.subarray(0,this.pos)),this.buf=grown,this.view=new DataView(this.buf.buffer)}writeU8(v){
+checkUnsigned(v,255);let offset=this.reserve(1);this.view.setUint8(offset,v)}writeU16(v){checkUnsigned(v,65535);let offset=this.
+reserve(2);this.view.setUint16(offset,v,!0)}writeU32(v){checkUnsigned(v,4294967295);let offset=this.reserve(4);this.view.
+setUint32(offset,v,!0)}writeU64(v){if(typeof v==="bigint"){if(BigInt.asUintN(64,v)!==v)throw RangeError("Invalid unsigne\
+d integer")}else checkUnsigned(v,Number.MAX_SAFE_INTEGER);let offset=this.reserve(8);this.view.setBigUint64(offset,BigInt(v),
+!0)}writeBytes(bytes){this.writeU32(bytes.byteLength),this.appendBytes(bytes)}appendBytes(bytes){let offset=this.reserve(bytes.
+byteLength);this.buf.set(bytes,offset)}insertBytes(offset,bytes){checkUnsigned(offset,this.pos);let end=this.reserve(bytes.
+byteLength);this.buf.copyWithin(offset+bytes.byteLength,offset,end),this.buf.set(bytes,offset)}writeStr(s){let offset=this.
+pos;this.ensure(4+s.length),this.pos+=4;let rest=s;while(rest.length>0){let{read,written}=encoder.encodeInto(rest,this.buf.
+subarray(this.pos));if(this.pos+=written,read===rest.length)break;rest=rest.slice(read),this.ensure(Math.max(4,rest.length))}
+this.view.setUint32(offset,this.pos-offset-4,!0)}finish(){return this.buf.subarray(0,this.pos)}finishWithBytes(bytes){checkUnsigned(bytes.
+byteLength,4294967295);let needed=this.pos+4+bytes.byteLength;if(needed>this.buf.byteLength)this.grow(needed);return this.
+writeBytes(bytes),this.finish()}}class WireReader{bytes;protocol;view;pos;constructor(bytes,protocol="ABI"){this.protocol=
+protocol,this.bytes=bytes,this.view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),this.pos=0}advance(n){if(n>
+this.bytes.byteLength-this.pos)throw Error(`${this.protocol} truncated at offset ${this.pos}, needed ${n} bytes`);let offset=this.
+pos;return this.pos+=n,offset}readU8(){return this.view.getUint8(this.advance(1))}readU16(){return this.view.getUint16(this.
+advance(2),!0)}readU32(){return this.view.getUint32(this.advance(4),!0)}readU64(){return this.view.getBigUint64(this.advance(8),
+!0)}readView(limit){let n=this.readU32();if(limit!==void 0&&n>limit)throw Error(`${this.protocol} field too large`);let offset=this.
+advance(n);return this.bytes.subarray(offset,this.pos)}readBytes(){return new Uint8Array(this.readView())}readStr(limit){
+return decodeWireText(this.readView(limit))}}function readerChunks(reader){return{[Symbol.asyncIterator]:()=>({next:()=>reader.
+read()})}}class HttpWriter extends WireWriter{async writeBody(body,signal){signal.throwIfAborted();let start=this.pos;this.
+writeU32(0);let reader=body.getReader(),cancel=()=>{reader.cancel(signal.reason).catch(()=>{return})};signal.addEventListener("\
+abort",cancel,{once:!0});try{for await(let chunk of readerChunks(reader))signal.throwIfAborted(),this.appendBytes(chunk);
+signal.throwIfAborted()}catch(error){if(!signal.aborted)reader.cancel(error).catch(()=>{return});throw error}finally{signal.
+removeEventListener("abort",cancel),reader.releaseLock()}let size=this.pos-start-4;checkUnsigned(size,4294967295),this.view.
+setUint32(start,size,!0)}writeHeaders(headers){let start=this.pos;this.writeU32(0);let count=0;headers.forEach((value,name)=>{
+this.writeStr(name),this.writeStr(value),count++}),this.view.setUint32(start,count,!0)}}function readHeaders(r){let count=r.
+readU32(),headers=new Headers;for(let i=0;i<count;i++){let name=r.readStr(),value=r.readStr();headers.append(name,value)}
+return headers}async function encodeRequest(request,headersOnly=!1){let url=new URL(request.url),w=new HttpWriter;if(w.writeU32(826428247),
+w.writeU8(1),w.writeStr(request.method.toUpperCase()),w.writeStr(request.url),w.writeStr(url.pathname),w.writeStr(url.search),
+w.writeHeaders(request.headers),!headersOnly&&request.body)return w.finishWithBytes(new Uint8Array(await request.arrayBuffer()));
+return w.writeU32(0),w.finish()}function readResponse(bytes){let r=new WireReader(bytes),magic=r.readU32();if(magic!==826428247)
+throw Error(`ABI bad magic: 0x${magic.toString(16)}`);let kind=r.readU8();if(kind!==2&&kind!==3&&kind!==4)throw Error(`A\
+BI bad kind: ${kind}`);let status=r.readU16();if(status<100||status>599)throw Error(`ABI invalid HTTP status: ${status}`);
+let statusText=kind===2?void 0:r.readStr(),headers=readHeaders(r),body=r.readView();if(r.pos!==bytes.byteLength)throw Error(`\
+ABI trailing bytes: ${bytes.byteLength-r.pos}`);let nullBody=status===204||status===205||status===304,init={status,statusText,
+headers,...kind===4&&{encodeBody:"manual"}};return{body:nullBody?null:body,init}}function decodeResponse(bytes,stream,headOnly=!1){
+let{body,init}=readResponse(bytes);if(headOnly){if(stream)stream.cancel().catch(()=>{return});return new Response(null,init)}
+if(stream&&body?.length!==0)throw Error("Unexpected response stream");return new Response(stream??(body&&bodyBytes(body)),
+init)}function fixedLengthStream(length){if(typeof length!=="number"||!Number.isSafeInteger(length)||length<0)throw TypeError("\
+Invalid body length");let remaining=length,transform={expectedLength:length,transform(chunk,controller){if(chunk.byteLength>
+remaining)throw TypeError("Body exceeds declared length");remaining-=chunk.byteLength,controller.enqueue(chunk)},flush(){
+if(remaining!==0)throw TypeError("Body ended before declared length")}};return new TransformStream(transform)}function generatedBodyStream(length){
+return length===void 0?new TransformStream:fixedLengthStream(length)}function streamWriter(output,disconnected){let writer,
+lock=()=>{if(writer||!output)return writer;let current=output.getWriter();if(writer=current,disconnected)current.closed.
+catch(()=>{if(writer===current)disconnected()});return current},releaseLock=()=>{writer?.releaseLock(),writer=void 0};if(disconnected)
+lock();return{releaseLock,write(bytes){return lock()?.write(bytes)},async writeStream(input){if(!output){input.cancel().
+catch(()=>{return});return}releaseLock();try{await input.pipeTo(output,{preventClose:!0,preventAbort:!0})}finally{if(disconnected)
+lock()}},close(){return lock()?.close()},abort(reason){return lock()?.abort(reason)??Promise.resolve()}}}function startResponse(bytes,
+headOnly=!1){let{body,init}=readResponse(bytes);if(headOnly)return{response:new Response(null,init),writer:streamWriter()};
+if(body?.length!==0)throw Error("Unexpected response stream");let raw=init.headers.get("content-length"),length=raw&&/^\+?\d+$/u.
+test(raw)?Number(raw):void 0,stream=generatedBodyStream(length);return{response:new Response(stream.readable,init),writer:streamWriter(stream.
+writable)}}function decodeRequest(bytes,mode="legacy"){let r=new WireReader(bytes),magic=r.readU32();if(magic!==826428247)
+throw Error(`ABI bad magic: 0x${magic.toString(16)}`);let kind=r.readU8();if(kind!==1)throw Error(`ABI bad kind: ${kind}`);
+let method=r.readStr(),url=r.readStr();r.readStr(),r.readStr();let headers=readHeaders(r),body=r.readView();if(r.pos!==bytes.
+byteLength)throw Error(`ABI trailing bytes: ${bytes.byteLength-r.pos}`);return new Request(url,{method,headers,body:!(mode===
+"legacy"&&(method==="GET"||method==="HEAD"))&&body.byteLength?bodyBytes(body):void 0})}async function encodeResponse(response,
 streamId,statusText=response.statusText,encodeBody="automatic",signal){let w=new HttpWriter;w.writeU32(826428247);let manual=encodeBody===
 "manual";if(w.writeU8(manual?4:statusText?3:2),w.writeU16(response.status),manual||statusText)w.writeStr(statusText);if(w.
 writeHeaders(response.headers),streamId!==void 0)w.writeStr(String(streamId));else if(signal&&response.body){if(response.
@@ -924,14 +922,14 @@ columnNames,cursor.raw(),rows),written=cursor.rowsWritten,stats)read=cursor.rows
 insertStats(statsOffset,{rows_read:read,rows_written:written,size_after:db.databaseSize});if(changes&&written!==0)this.view.
 setBigInt64(offset,BigInt(directChanges(db)),!0)}writeI64(v){if(typeof v==="number"&&!Number.isSafeInteger(v))throw RangeError("\
 Unsafe D1 integer");let integer=BigInt(v);if(BigInt.asIntN(64,integer)!==integer)throw RangeError("D1 integer outside i6\
-4 range");this.ensure(8),this.view.setBigInt64(this.pos,integer,!0),this.pos+=8}writeF64(v){this.ensure(8),this.view.setFloat64(this.
-pos,v,!0),this.pos+=8}}class D1Reader extends WireReader{readI64(){this.ensure(8);let v=this.view.getBigInt64(this.pos,!0);
-return this.pos+=8,v}readF64(){this.ensure(8);let v=this.view.getFloat64(this.pos,!0);return this.pos+=8,v}}function extractErrorMessage(err){
-if(isObject(err)){if(isObject(err.cause)&&typeof err.cause.message==="string")return err.cause.message;if(typeof err.message===
-"string")return err.message}return String(err)}function classifyD1Error(err){if(err instanceof DOMException&&err.name===
-"TimeoutError")return D1_ERR_TIMEOUT;let msg=extractErrorMessage(err).trim().replace(/^D1_ERROR:\s*/i,"");if(/^D1_TYPE_ERROR:/i.
-test(msg))return D1_ERR_USAGE;if(/^D1 DB is overloaded\./i.test(msg))return D1_ERR_BUSY;if(/^D1 DB (?:storage operation exceeded timeout|exceeded its CPU time limit)\b/i.
-test(msg))return D1_ERR_TIMEOUT;if(/^(?:Network connection lost|Replica disconnected from primary|Cannot resolve D1 DB due to transient issue on remote node|D1 DB reset because its code was updated)\.?$/i.
+4 range");let offset=this.reserve(8);this.view.setBigInt64(offset,integer,!0)}writeF64(v){let offset=this.reserve(8);this.
+view.setFloat64(offset,v,!0)}}class D1Reader extends WireReader{readI64(){return this.view.getBigInt64(this.advance(8),!0)}readF64(){
+return this.view.getFloat64(this.advance(8),!0)}}function extractErrorMessage(err){if(isObject(err)){if(isObject(err.cause)&&
+typeof err.cause.message==="string")return err.cause.message;if(typeof err.message==="string")return err.message}return String(err)}
+function classifyD1Error(err){if(err instanceof DOMException&&err.name==="TimeoutError")return D1_ERR_TIMEOUT;let msg=extractErrorMessage(err).
+trim().replace(/^D1_ERROR:\s*/i,"");if(/^D1_TYPE_ERROR:/i.test(msg))return D1_ERR_USAGE;if(/^D1 DB is overloaded\./i.test(msg))
+return D1_ERR_BUSY;if(/^D1 DB (?:storage operation exceeded timeout|exceeded its CPU time limit)\b/i.test(msg))return D1_ERR_TIMEOUT;
+if(/^(?:Network connection lost|Replica disconnected from primary|Cannot resolve D1 DB due to transient issue on remote node|D1 DB reset because its code was updated)\.?$/i.
 test(msg))return D1_ERR_CONNECTION;if(/UNIQUE constraint failed/i.test(msg))return D1_ERR_UNIQUE;if(/FOREIGN KEY constraint failed/i.
 test(msg))return D1_ERR_FOREIGN_KEY;if(/constraint failed/i.test(msg))return D1_ERR_CONSTRAINT;if(/syntax error/i.test(msg))
 return D1_ERR_SYNTAX;if(/database is locked|SQLITE_BUSY/i.test(msg))return D1_ERR_BUSY;return D1_ERR_INTERNAL}function readStatement(r){
