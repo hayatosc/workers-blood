@@ -226,6 +226,45 @@ test "DurableStorageHost separates optional binary operands at the declared byte
     }
 }
 
+@derive(std.Json)
+struct StorageWrite {
+    key: str
+    value_len: Option<u64>
+}
+
+@derive(std.Json)
+struct StorageWrites {
+    writes: Vec<StorageWrite>
+}
+
+@derive(std.Json)
+struct ExchangeBatchArgs {
+    changes: Vec<ExchangeArgs>
+}
+
+test "durable batches allocate only the JSON and value buffers for long keys" {
+    let writes = Vec.new<workers.DurableWrite>()
+    let changes = Vec.new<workers.DurableChange>()
+    for i in 0..128u64 {
+        let key = "tasks/\n\"海外\"/order-$i"
+        if i % 2u64 == 0 { writes.push(.Put { key: key.clone(), value: [1u8, 2u8] }) }
+        else { writes.push(.Delete { key: key.clone() }) }
+        changes.push(.{ key, expected: .Some([]), replacement: .Some([2u8, 3u8]) })
+    }
+    let before = std.perf.heap_allocs()
+    let (args, data, deletes) = encode_storage_writes(writes)
+    let middle = std.perf.heap_allocs()
+    let (batch, payload) = encode_exchange_batch(changes)
+    assert std.perf.heap_allocs() - middle == 2u64 && middle - before == 2u64
+    let stored = std.json.decode<StorageWrites>(args)?
+    let updated = std.json.decode<ExchangeBatchArgs>(batch)?
+    assert deletes == 64u64 && data.len() == 128u64 && payload.len() == 256u64
+    assert stored.writes.len() == 128u64 && updated.changes.len() == 128u64
+    for i in 0..128u64 {
+        assert updated.changes[i].key == changes[i].key && stored.writes[i].key == changes[i].key
+    }
+}
+
 test "batch exchange framing matches concatenated single exchanges" (seed: u64) {
     verify.property(seed: seed ^ 726u64, trials: 64) { mut t =>
         let changes: Vec<workers.DurableChange> = []
@@ -240,7 +279,8 @@ test "batch exchange framing matches concatenated single exchanges" (seed: u64) 
             expected_body.append_copy(body)
             changes.push(workers.DurableChange { key, expected, replacement })
         }
-        let (batch, data) = encode_exchange_batch(changes.view_of())
+        let (args, data) = encode_exchange_batch(changes.view_of())
+        let .Ok(batch) = (try std.json.decode<ExchangeBatchArgs>(args)) else { return false }
         if data != expected_body || batch.changes.len() != expected_args.len() { return false }
         for i in 0..expected_args.len() {
             if std.json.encode(batch.changes[i]) != expected_args[i] { return false }
@@ -267,7 +307,7 @@ test "DurableWriteBatch preserves ordered keys, empty values and deletion marker
         }
         let (args, body, deletes) = encode_storage_writes(writes.view_of())
         if body != expected_bytes || deletes != expected_deletes { return false }
-        let .Ok(decoded) = (try std.json.decode<StorageWrites>(std.json.encode(args))) else { return false }
+        let .Ok(decoded) = (try std.json.decode<StorageWrites>(args)) else { return false }
         if decoded.writes.len() != writes.len() { return false }
         for i in 0..writes.len() {
             let wire = decoded.writes[i]
