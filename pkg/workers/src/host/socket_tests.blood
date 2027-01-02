@@ -16,6 +16,27 @@ test "stack-encoded socket handles match standard JSON for every decimal width" 
     }
 }
 
+@derive(Copy, std.Json)
+struct SocketDeadline {
+    id: u32
+    deadline: u64
+}
+
+test "stack-encoded socket deadlines retain all digits of the handle and timestamp" (seed: u64) {
+    verify.property(seed: seed ^ 654u64, trials: 128) { mut t =>
+        let id = t.draw<u32>()
+        let deadline = match t.pick(5) {
+            0 => 0u64,
+            1 => 9_007_199_254_740_991u64,
+            2 => std.u64.MAX,
+            _ => t.draw<u64>(),
+        }
+        let (buf, size) = socket_field_args(id, .Deadline(deadline))
+        let expected = std.json.encode(SocketDeadline { id, deadline })
+        size == expected.len() && std.bytes.eq(buf[0..size], expected)
+    }
+}
+
 @derive(Copy, Eq, Show)
 enum ReaderAction {
     Exact(u64)
@@ -479,9 +500,10 @@ test "Socket handles, deadlines and optional addresses use the host JSON shape" 
     assert std.json.encode(socket) == r#"{"id":7}"#
     assert SocketBufferSize.check(0u32).is_none()
     let .Some(size) = SocketBufferSize.check(std.u32.MAX) else { assert false; return }
-    assert std.json.encode(ReadAhead { id: socket.id, size }) == r#"{"id":7,"size":4294967295}"#
-    let args = SocketDeadline { id: socket.id, deadline: 1700000000123u64 }
-    assert std.json.encode(args) == r#"{"id":7,"deadline":1700000000123}"#
+    let (ahead, n) = handle_fields(socket.id, .None, .Some(size))
+    assert std.bytes.eq(ahead[0..n], r#"{"id":7,"size":4294967295}"#)
+    let (args, len) = socket_field_args(socket.id, .Deadline(1700000000123u64))
+    assert std.bytes.eq(args[0..len], r#"{"id":7,"deadline":1700000000123}"#)
     assert std.json.decode<Option<str>>("null")?.is_none()
     assert std.json.decode<Option<str>>(r#""[::1]:80""#)? == .Some("[::1]:80")
 }

@@ -396,7 +396,7 @@ test "WebSocket handles keep explicit zero waits and close codes on the wire" (s
         let wait = if t.bool() { 0u32 } else { t.uint_span(1, 2_147_483_647).to_u32() }
         let code = t.uint_span(1000, 4999).to_u16()
         let (recv, n) = handle_fields(id, .Some(wait))
-        let (close, k) = websocket_close_args(id, code)
+        let (close, k) = socket_field_args(id, .CloseCode(code))
         std.bytes.eq(recv[0..n], "{\"id\":$id,\"timeout_ms\":$wait}") &&
             std.bytes.eq(close[0..k], "{\"id\":$id,\"code\":$code}")
     }

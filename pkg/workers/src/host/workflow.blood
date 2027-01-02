@@ -647,7 +647,7 @@ pub fn Workflow.get(workflow: Workflow, id: str) -> WorkflowInstance needs { Hos
 fn workflow_handle_args(instance: WorkflowInstance) -> ([u8; 21], u64)
     ensures { pair => pair.1 >= 12u64 && pair.1 <= pair.0.len() } {
     let data: [u8; 21] = [0u8; 21]
-    let end = decimal_field(mut data, 0u64, r#"{"handle":"#, instance.handle)
+    let end = decimal_field(mut data, 0u64, r#"{"handle":"#, instance.handle.to_u64())
     data[end] = '}'
     (data, end + 1u64)
 }

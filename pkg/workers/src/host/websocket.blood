@@ -89,15 +89,6 @@ struct WebSocketHandshake {
     protocol: Option<str>
 }
 
-@budget(max_heap_allocs: 0)
-fn websocket_close_args(id: u32, code: u16) -> ([u8; 59], u64)
-    ensures { result => result.1 <= result.0.len() } {
-    let (data, n) = handle_args(id)
-    let end = decimal_field(mut data, n - 1u64, r#","code":"#, code.to_u32())
-    data[end] = '}'
-    (data, end + 1u64)
-}
-
 fn websocket_request(req: workers.Request) -> Vec<u8> fails { CallError } {
     if req.method != .Get || !req.body.is_empty() { fail .Failed }
     workers.validate_fetch_url(req.url) catch { _ => fail .Failed }
@@ -144,7 +135,7 @@ pub fn WebSocketClient.receive(socket: WebSocketClient, timeout_ms: WebSocketWai
 fn close_websocket_client(move socket: WebSocketClient, code: u16, reason: str) needs { Host } fails { CallError } {
     let WebSocketClient { id, protocol: _ } = socket
     if reason.len() > WEBSOCKET_MAX_CLOSE_REASON_BYTES { fail .Failed }
-    let (args, size) = websocket_close_args(id, code)
+    let (args, size) = socket_field_args(id, .CloseCode(code))
     call_empty("websocket.client.close", args[0..size], reason)?
 }
 

@@ -50,7 +50,8 @@ fn decode_datagram(move frame: Vec<u8>) -> Option<Vec<u8>> fails { CallError } {
 }
 
 pub fn DatagramSocket.receive(flow: DatagramSocket) -> Option<Vec<u8>> needs { Host } fails { CallError } {
-    decode_datagram(call("socket.receive", std.json.encode(flow.socket), [])?)?
+    let (args, size) = handle_args(flow.socket.id)
+    decode_datagram(call_bytes("socket.receive", args[0..size], [])?)?
 }
 
 pub fn DatagramSocket.send(flow: DatagramSocket, packet: Vec<u8>) -> u64 needs { Host } fails { CallError } {
@@ -131,12 +132,6 @@ struct SocketConnect {
     id: Option<u32> = .None
 }
 
-@derive(Copy, std.Json)
-struct SocketDeadline {
-    id: u32
-    deadline: u64
-}
-
 fn open_socket(address: str, options: workers.SocketOptions, service: Option<u32>) -> Socket needs { Host } fails { CallError } {
     let args = SocketConnect {
         address: address.clone(),
@@ -158,19 +153,16 @@ pub fn RpcService.connect(service: RpcService, address: str, options: workers.So
 
 pub type SocketBufferSize = u32 where self > 0u32
 
-@derive(Copy, std.Json)
-struct ReadAhead {
-    id: u32
-    size: u32
-}
-
+@budget(max_heap_allocs: 0)
 pub fn Socket.read_ahead(socket: Socket, size: SocketBufferSize) needs { Host } fails { CallError } {
-    call_ack("socket.read_ahead", std.json.encode(ReadAhead { id: socket.id, size }))?
+    let (args, n) = handle_fields(socket.id, .None, .Some(size))
+    call_ack("socket.read_ahead", args[0..n])?
 }
 
 /// Read one non-empty chunk, or an empty vector at EOF.
 pub fn Socket.read(socket: Socket) -> Vec<u8> needs { Host } fails { CallError } {
-    call("socket.read", std.json.encode(socket), [])?
+    let (args, size) = handle_args(socket.id)
+    call_bytes("socket.read", args[0..size], [])?
 }
 
 @budget(max_heap_allocs: 0)
@@ -184,7 +176,8 @@ pub fn Socket.read_into(socket: Socket, mut out: [u8]) -> u64 needs { Host } fai
 
 pub fn Socket.read_to_end(socket: Socket, limit: u64) -> Vec<u8> needs { Host } fails { CallError, BodyTooLarge }
     ensures { bytes => bytes.len() <= limit } {
-    let args = std.json.encode(socket)
+    let (buf, size) = handle_args(socket.id)
+    let args = buf[0..size]
     collect_body(limit) { op, mut out =>
         match op {
             .Read => Host.call("socket.read", args, [], mut out),
@@ -220,36 +213,53 @@ pub fn Socket.start_tls(socket: Socket) -> Socket needs { Host } fails { CallErr
 }
 
 pub fn Socket.local_addr(socket: Socket) -> Option<str> needs { Host } fails { CallError } {
-    call_json<Option<str>>("socket.local_addr", std.json.encode(socket), [])?
+    let (args, size) = handle_args(socket.id)
+    call_json_bytes<Option<str>>("socket.local_addr", args[0..size], [])?
 }
 
 pub fn Socket.remote_addr(socket: Socket) -> Option<str> needs { Host } fails { CallError } {
-    call_json<Option<str>>("socket.remote_addr", std.json.encode(socket), [])?
+    let (args, size) = handle_args(socket.id)
+    call_json_bytes<Option<str>>("socket.remote_addr", args[0..size], [])?
+}
+
+@budget(max_heap_allocs: 0)
+fn socket_control(op: str, socket: Socket, deadline: Option<u64> = .None) needs { Host } fails { CallError } {
+    let (args, size) = match deadline {
+        .None => handle_args(socket.id),
+        .Some(ms) => socket_field_args(socket.id, .Deadline(ms)),
+    }
+    call_ack(op, args[0..size])?
 }
 
 /// Set both I/O deadlines in absolute Unix milliseconds. Zero disables the timeout.
+@budget(max_heap_allocs: 0)
 pub fn Socket.set_deadline(socket: Socket, deadline: u64) needs { Host } fails { CallError } {
-    call_ack("socket.set_deadline", std.json.encode(SocketDeadline { id: socket.id, deadline }))?
+    socket_control("socket.set_deadline", socket, .Some(deadline))?
 }
 
 /// Set the read deadline in absolute Unix milliseconds, or zero to clear it.
+@budget(max_heap_allocs: 0)
 pub fn Socket.set_read_deadline(socket: Socket, deadline: u64) needs { Host } fails { CallError } {
-    call_ack("socket.set_read_deadline", std.json.encode(SocketDeadline { id: socket.id, deadline }))?
+    socket_control("socket.set_read_deadline", socket, .Some(deadline))?
 }
 
 /// Set the write deadline in absolute Unix milliseconds, or zero to clear it.
+@budget(max_heap_allocs: 0)
 pub fn Socket.set_write_deadline(socket: Socket, deadline: u64) needs { Host } fails { CallError } {
-    call_ack("socket.set_write_deadline", std.json.encode(SocketDeadline { id: socket.id, deadline }))?
+    socket_control("socket.set_write_deadline", socket, .Some(deadline))?
 }
 
+@budget(max_heap_allocs: 0)
 pub fn Socket.close_read(socket: Socket) needs { Host } fails { CallError } {
-    call_ack("socket.close_read", std.json.encode(socket))?
+    socket_control("socket.close_read", socket)?
 }
 
+@budget(max_heap_allocs: 0)
 pub fn Socket.close_write(socket: Socket) needs { Host } fails { CallError } {
-    call_ack("socket.close_write", std.json.encode(socket))?
+    socket_control("socket.close_write", socket)?
 }
 
+@budget(max_heap_allocs: 0)
 pub fn Socket.close(socket: Socket) needs { Host } fails { CallError } {
-    call_ack("socket.close", std.json.encode(socket))?
+    socket_control("socket.close", socket)?
 }
