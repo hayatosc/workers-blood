@@ -331,14 +331,14 @@ function createImports(
     const group = op.split('.', 1)[0]
     if (group === 'fetch') return runFetchCall(op, args, wasmBody, invocation)
     if (group === 'cache') return runCacheCall(op, args, wasmBody, invocation, defer)
+    if (group === 'd1') return runD1Call(op, args, wasmBody, invocation)
+    if (group === 'queue') return runQueueCall(op, args, wasmBody, invocation)
     if (op === 'email.send') return sendEmail(invocation, args.name, wasmBody)
     const body = wasmBody.slice()
     switch (group) {
       case 'email':
         if (background || !invocation.email) throw new Error('No active email delivery')
         return invocation.email.run(op, args, invocation)
-      case 'd1':
-        return runD1Call(op, args, body, invocation)
       case 'ai':
         return runAiCall(op, args, body, invocation)
       case 'images':
@@ -349,8 +349,6 @@ function createImports(
         return runKvCall(op, args, body, invocation)
       case 'r2':
         return runR2Call(op, args, body, invocation)
-      case 'queue':
-        return runQueueCall(op, args, body, invocation)
       case 'durable':
         return runDurableCall(op, args, body, invocation)
       case 'analytics':
@@ -757,10 +755,9 @@ function createImports(
         ) => {
           const exports = requireExports(getExports)
           const nsName = readStr(exports, nsPtr, nsLen)
-          const reqBytes = readBytes(exports, reqPtr, reqLen).slice()
           const db = getD1Database(env, nsName)
           if (!db) return -2
-          const out = await runD1(db, reqBytes)
+          const out = await runD1(db, readBytes(exports, reqPtr, reqLen))
           return sendResult(outPtr, outLen, out)
         },
       ),
@@ -871,10 +868,9 @@ function createImports(
         ) => {
           const exports = requireExports(getExports)
           const nsName = readStr(exports, nsPtr, nsLen)
-          const reqBytes = readBytes(exports, reqPtr, reqLen).slice()
           const bucket = getR2Bucket(env, nsName)
           if (!bucket) return -2
-          const out = await runR2(bucket, reqBytes, invocation.streams)
+          const out = await runR2(bucket, readBytes(exports, reqPtr, reqLen), invocation.streams)
           return sendResult(outPtr, outLen, out)
         },
       ),

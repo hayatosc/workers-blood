@@ -228,7 +228,7 @@ function sendBody(contentType: unknown, bytes: Uint8Array, ctx: Invocation): unk
     case 'text':
       return decodeWireText(bytes)
     case 'bytes':
-      return bytes.slice()
+      return new Uint8Array(bytes)
     case 'json':
       return decodePlainJson(bytes)
     case 'v8': {

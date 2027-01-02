@@ -663,7 +663,14 @@ describe('WKD1 D1 wire contract', () => {
     const db = mockD1({ meta: { changes: 2, last_row_id: 2 ** 40 } })
     const sql = 'INSERT INTO t VALUES (?)'
     const blob = new Uint8Array([5, 2, 0, 0, 0, 0, 255])
-    const out = await runD1(db, buildD1Request(D1_KIND_EXEC_RESULT, sql, [blob]))
+    const memory = new WebAssembly.Memory({ initial: 1 })
+    const frame = buildD1Request(D1_KIND_EXEC_RESULT, sql, [blob])
+    const request = new Uint8Array(memory.buffer, 17, frame.length)
+    request.set(frame)
+    const pending = runD1(db, request)
+    request.fill(0)
+    memory.grow(1)
+    const out = await pending
     expect(db.prepare).toHaveBeenCalledExactlyOnceWith(sql)
     expect(db.stmt.bind).toHaveBeenCalledExactlyOnceWith(new Uint8Array([0, 255]))
     expect(db.stmt.run).toHaveBeenCalledTimes(1)

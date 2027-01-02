@@ -300,6 +300,34 @@ describe('WKR1 R2 wire protocol', () => {
     expect(create).not.toHaveBeenCalled()
   })
 
+  it.each([R2_OP_PUT, R2_OP_UPLOAD_PART])(
+    'owns the binary field of operation %i across Wasm memory growth',
+    (op) => {
+      const frame = new WireWriter()
+      frame.writeU32(R2_ABI_MAGIC)
+      frame.writeU8(op)
+      frame.writeStr('key')
+      if (op === R2_OP_PUT) {
+        frame.writeU8(0)
+        frame.writeU8(R2_COND_NONE)
+      } else {
+        frame.writeStr('id')
+        frame.writeU16(1)
+      }
+      frame.writeBytes(Uint8Array.of(0, 255))
+      const encoded = frame.finish()
+      const memory = new WebAssembly.Memory({ initial: 1 })
+      const bytes = new Uint8Array(memory.buffer, 17, encoded.length)
+      bytes.set(encoded)
+      const request = decodeR2Request(bytes)
+      bytes.fill(0)
+      memory.grow(1)
+      expect(request).toMatchObject({ op, key: 'key', body: Uint8Array.of(0, 255) })
+      if (!('body' in request)) throw new Error('Missing R2 body')
+      expect(request.body.buffer.byteLength).toBe(2)
+    },
+  )
+
   it('maps precondition failures from bucket.put returning null', async () => {
     const enc = new TextEncoder()
     const key = enc.encode('doc.txt')
