@@ -15,8 +15,11 @@ export function runAbortCall(op: string, args: Record<string, unknown>, ctx: Inv
       if (!signal) throw new MissingBinding('Missing incoming request signal')
       return json(ctx.save(signal))
     }
-    case 'abort.timeout':
-      return json(ctx.save(AbortSignal.timeout(timeoutMs(args.timeout_ms, 'signal') ?? 0)))
+    case 'abort.timeout': {
+      const timeout = timeoutMs(args.timeout_ms, 'signal')
+      if (timeout === undefined) throw new TypeError('Missing signal timeout')
+      return json(ctx.save(AbortSignal.timeout(timeout)))
+    }
     case 'abort.any': {
       if (!Array.isArray(args.ids)) throw new TypeError('Invalid abort signals')
       return json(ctx.save(AbortSignal.any(args.ids.map((id) => abortSignal(ctx, id)))))

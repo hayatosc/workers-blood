@@ -207,8 +207,8 @@ pub fn durable_transaction<T>(body: || -> T from { body } fails E) -> T needs { 
         if !committed { let _ = (try DurableTransactions.rollback(id)).ok() }
     }
     let out = body()?
-    committed = true
     DurableTransactions.commit(id)?
+    committed = true
     out
 }
 

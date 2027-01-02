@@ -9,7 +9,7 @@ const NAMED: u32 = 0xf000_0000u32
 fn refuse(path: str) -> std.sys.IoError { std.sys.io_of(std.os.ENOTSUP, path) }
 
 /// What would end the host in an address, or can't stand in one.
-fn is_name(host: str) -> bool { !std.bytes.of_str(host).any({ b => b <= 32u8 || std.bytes.of_str(":/?#@[]\\").any({ c => c == b }) }) }
+fn is_name(host: str) -> bool { !std.bytes.of_str(host).any({ b => b <= 32u8 || b == 127u8 || std.bytes.of_str(":/?#@[]\\").any({ c => c == b }) }) }
 
 /// A missing binding and a missed deadline keep their own numbers. `other` stands for the rest.
 fn socket_error(error: CallError, other: i32, path: str) -> std.sys.IoError {

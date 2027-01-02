@@ -14,7 +14,9 @@ it('prices an order and carries it through the Workflow', async () => {
   const response = await order('tea')
   expect(response.status).toBe(202)
   expect(await response.json()).toBe(900)
-  const placed = `https://example.com${response.headers.get('location')}`
+  const location = response.headers.get('location')
+  expect(location).toMatch(/^\//)
+  const placed = `https://example.com${location}`
   const done = async (): Promise<unknown> => (await exports.default.fetch(placed)).json()
   await expect.poll(done, { timeout: 5000 }).toBe('paid 900 for 2-tea')
 })

@@ -9,8 +9,15 @@ import { createInterface } from 'node:readline'
 import { gzipSync } from 'node:zlib'
 import { bridgeBloodPath, extractEmbeddedJs, repoRoot } from '../scripts/gen-bridge.ts'
 
-const requests = Number(process.env.REQUESTS ?? 5000)
-const concurrency = Number(process.env.CONCURRENCY ?? 32)
+function count(name: string, fallback: number): number {
+  const value = Number(process.env[name] ?? fallback)
+  if (!Number.isInteger(value) || value < 1)
+    throw new Error(`${name} has to be a whole number above 0`)
+  return value
+}
+
+const requests = count('REQUESTS', 5000)
+const concurrency = count('CONCURRENCY', 32)
 
 const dir = mkdtempSync(join(tmpdir(), 'workers-blood-bench-'))
 const write = (name: string, data: string | Uint8Array) => {

@@ -50,9 +50,11 @@ async function main(args: string[]): Promise<void> {
     console.log(usage)
     return
   }
+  const [directory, ...extra] = rest
+  const unexpected = command === 'init' ? extra : command === 'dev' ? [] : rest
+  if (unexpected.length) throw new Error(`Unexpected argument: ${unexpected.join(' ')}\n\n${usage}`)
   switch (command) {
     case 'init': {
-      const [directory] = rest
       if (!directory) throw new Error('init needs a directory')
       const target = init(directory)
       console.log(

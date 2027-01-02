@@ -41,7 +41,9 @@ export class Transactions {
     try {
       await Promise.race([begun.promise, done])
     } catch (error) {
-      this.open.splice(this.open.indexOf(transaction), 1)
+      // `dispose` may have taken it already.
+      const index = this.open.indexOf(transaction)
+      if (index >= 0) this.open.splice(index, 1)
       throw error
     }
     return transaction.id

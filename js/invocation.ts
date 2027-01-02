@@ -683,7 +683,8 @@ export class Invocation {
 
   private disposeIfIdle() {
     if (this.activeConsumers !== 0) return
-    this.transactions?.dispose()
+    // A body still being produced may have one open.
+    if (!this.producers?.size) this.transactions?.dispose()
     this.streamHandles?.dispose(this.passThrough ? this.request?.body : undefined, this.producers)
   }
 

@@ -258,14 +258,20 @@ export class HtmlVisits {
 
   constructor(source: ReadableStream<Uint8Array>, selectors: unknown, writer: PageWriter) {
     this.writer = writer
-    if (!Array.isArray(selectors) || !selectors.length) throw new TypeError('Missing HTML selector')
-    const rewriter = new HTMLRewriter()
-    for (const [index, selector] of selectors.entries()) {
-      if (typeof selector !== 'string' || !selector.trim())
-        throw new TypeError('Invalid HTML selector')
-      rewriter.on(selector, { element: (element) => this.visit(index, element) })
+    try {
+      if (!Array.isArray(selectors) || !selectors.length)
+        throw new TypeError('Missing HTML selector')
+      const rewriter = new HTMLRewriter()
+      for (const [index, selector] of selectors.entries()) {
+        if (typeof selector !== 'string' || !selector.trim())
+          throw new TypeError('Invalid HTML selector')
+        rewriter.on(selector, { element: (element) => this.visit(index, element) })
+      }
+      this.sent = writer.writeStream(transform(source, rewriter)).then(() => undefined)
+    } catch (error) {
+      void cancelUnused(source)
+      throw error
     }
-    this.sent = writer.writeStream(transform(source, rewriter)).then(() => undefined)
     this.sent.catch(() => undefined)
   }
 

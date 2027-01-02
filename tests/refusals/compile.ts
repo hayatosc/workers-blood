@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { cp, mkdir, mkdtemp, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -25,6 +25,19 @@ function isReport(value: unknown): value is { diagnostics: string[] } {
 /** Checks `files` as one package named `name` that depends on the SDK, in a workspace of its own. */
 export async function compile(name: string, files: ReadonlyMap<string, string>): Promise<Compiled> {
   const root = await mkdtemp(join(tmpdir(), `workers-blood-${name}-`))
+  try {
+    return await compileIn(root, name, files)
+  } catch (error) {
+    await rm(root, { recursive: true, force: true })
+    throw error
+  }
+}
+
+async function compileIn(
+  root: string,
+  name: string,
+  files: ReadonlyMap<string, string>,
+): Promise<Compiled> {
   const packages = join(import.meta.dirname, '../../pkg')
   await cp(join(packages, 'workers'), join(root, 'workers'), { recursive: true })
   await cp(join(packages, 'd1'), join(root, 'd1'), { recursive: true })
@@ -49,7 +62,11 @@ export async function compile(name: string, files: ReadonlyMap<string, string>):
   const blood = (...args: string[]) =>
     promisify(execFile)('blood', args, { cwd: root, maxBuffer: 1 << 26 }).then(
       (output) => ({ ...output, code: 0 }),
-      (error: Failed) => error,
+      (error: Failed) => {
+        // A compiler that could not be started has no exit code.
+        if (typeof error.code !== 'number') throw new Error('blood did not run', { cause: error })
+        return error
+      },
     )
   const locked = await blood('pkg', 'lock')
   if (locked.code !== 0) throw new Error(`blood pkg lock failed: ${locked.code} ${locked.stderr}`)

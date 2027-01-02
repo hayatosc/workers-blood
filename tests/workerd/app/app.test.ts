@@ -156,10 +156,12 @@ describe('started calls', () => {
       expect(most).toBe(2)
       await vi.waitFor(async () => expect(await env.KV.get('seen')).toBe('\u0001'))
       expect(await json(path)).toEqual([[4, 1], true])
+      await env.KV.delete('seen')
       fetch.mockRejectedValueOnce(Object.assign(new Error('reset'), { retryable: true }))
       const failed = await get(path)
       expect(failed.status).toBe(500)
       expect(await failed.json()).toMatchObject({ message: 'reset', retryable: true })
+      expect(await env.KV.get('seen')).toBeNull()
     } finally {
       fetch.mockRestore()
     }

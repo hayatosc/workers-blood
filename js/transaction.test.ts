@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { Transactions } from './transaction.ts'
 
 /** Storage that notes how each transaction ended. The one named by `broken` can't be committed. */
@@ -35,4 +35,13 @@ it('commits and undoes from the inside out', async () => {
   await transactions.rollback({ id: inner })
   await transactions.commit({ id: outer })
   expect(ended).toEqual(['3 undone', '2 undone', '1 kept'])
+})
+
+it('undoes what an event left open, innermost first', async () => {
+  const { ended, transactions } = storage(0)
+  await transactions.begin()
+  await transactions.begin()
+  transactions.dispose()
+  await vi.waitFor(() => expect(ended).toEqual(['2 undone', '1 undone']))
+  expect(() => transactions.commit({ id: 1 })).toThrow('No such open transaction')
 })

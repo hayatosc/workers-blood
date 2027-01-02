@@ -1,6 +1,6 @@
 namespace workers
 
-/// The services of `workers.host.Live` in memory, sharing one clock that only a test moves:
+/// The bindings, clock and random numbers of `workers.host.Live` in memory, sharing one clock that only a test moves:
 /// `provide { workers.Memory, workers.Env.Memory(vars) } { .. }`. Sent messages are in
 /// `QueueLog.sent()` and background calls in `CallLog.deferred()`. `Fetcher` refuses every
 /// request; provide `Fetcher.Memory(routes)` inside to answer some.

@@ -134,6 +134,7 @@ declare module 'cloudflare:workers' {
     protected env: Env
   }
   export interface KvNamespaceTest {
+    delete(key: string): Promise<void>
     list(options: { prefix: string }): Promise<{ keys: Array<{ name: string }> }>
     get(key: string, options?: { type: 'text'; cacheTtl?: number }): Promise<string | null>
     get(key: string, type: 'arrayBuffer'): Promise<ArrayBuffer | null>

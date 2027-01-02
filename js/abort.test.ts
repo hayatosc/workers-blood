@@ -36,5 +36,6 @@ it('refuses what is not a saved signal', () => {
   ctx.save({})
   expect(() => call('abort.any', { ids: [1] })).toThrow('Invalid abort signal')
   expect(() => call('abort.abort', { id: 1 })).toThrow('Invalid abort controller')
+  expect(() => call('abort.timeout', {})).toThrow('Missing signal timeout')
   expect(() => call('abort.request', {})).toThrow('Missing incoming request signal')
 })

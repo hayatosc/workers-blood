@@ -188,10 +188,10 @@ continue}this.open.clear()}}class Invocation{env;streamHandles;values;className;
 className){this.env=env,this.className=className}get streams(){return this.streamHandles??=new Streams}async runEntry(run,
 producer){if(producer)(this.producers??=new Set).add(producer);else this.activeConsumers++;try{return await run()}finally{
 if(producer)this.releaseProducer(producer);else this.activeConsumers--,this.disposeIfIdle()}}releaseProducer(signal){this.
-producers?.delete(signal),this.disposeIfIdle()}disposeIfIdle(){if(this.activeConsumers!==0)return;this.transactions?.dispose(),
-this.streamHandles?.dispose(this.passThrough?this.request?.body:void 0,this.producers)}save(value){return{id:(this.values??=
-[]).push(value)}}value(id){if(!positiveU32(id)||!this.values||id>this.values.length)throw Error("Unknown value");return this.
-values[id-1]}}
+producers?.delete(signal),this.disposeIfIdle()}disposeIfIdle(){if(this.activeConsumers!==0)return;if(!this.producers?.size)
+this.transactions?.dispose();this.streamHandles?.dispose(this.passThrough?this.request?.body:void 0,this.producers)}save(value){
+return{id:(this.values??=[]).push(value)}}value(id){if(!positiveU32(id)||!this.values||id>this.values.length)throw Error("\
+Unknown value");return this.values[id-1]}}
 function decodeRpcJson(bytes){return decodePlainJson(bytes,"RPC")}function encodeRpcJson(value){return encodePlainJson(value,
 "RPC")}function decodeRpcReply({id,head},streams){if(!head)return streams.take(id);let body=id?streams.take(id):void 0;try{
 return decodeResponse(head,body)}catch(error){throw cancelUnused(body),error}}var reserved=new Set(["prototype","then","\
@@ -221,10 +221,10 @@ args,body){return new RpcStub(classBinding(ctx,args.binding),"Service").rpc(args
 var undone=Error("rolled back");class Transactions{open=[];last=0;storage;constructor(storage){this.storage=storage}async begin(savepoint){
 let{storage}=this;if(!storage.transaction)throw TypeError("No Durable Object transaction API");let begun=Promise.withResolvers(),
 end=Promise.withResolvers(),done=storage.transaction(()=>(begun.resolve(),end.promise));done.catch(()=>{return});let transaction={id:++this.
-last,savepoint,end,done};this.open.push(transaction);try{await Promise.race([begun.promise,done])}catch(error){throw this.
-open.splice(this.open.indexOf(transaction),1),error}return transaction.id}commit(key){return inOrder(this.close(key),({end,
-done})=>(end.resolve(),done))}rollback(key){return inOrder(this.close(key),undo)}dispose(){for(let transaction of this.open.
-splice(0).toReversed())undo(transaction).catch(()=>{return})}close({id,savepoint}){let index=this.open.findLastIndex((item)=>savepoint===
+last,savepoint,end,done};this.open.push(transaction);try{await Promise.race([begun.promise,done])}catch(error){let index=this.
+open.indexOf(transaction);if(index>=0)this.open.splice(index,1);throw error}return transaction.id}commit(key){return inOrder(this.
+close(key),({end,done})=>(end.resolve(),done))}rollback(key){return inOrder(this.close(key),undo)}dispose(){for(let transaction of this.
+open.splice(0).toReversed())undo(transaction).catch(()=>{return})}close({id,savepoint}){let index=this.open.findLastIndex((item)=>savepoint===
 void 0?item.id===id:item.savepoint===savepoint);if(index<0)throw TypeError("No such open transaction");return this.open.
 splice(index).toReversed()}}function inOrder(open,end){let undoAfter=async(item,error)=>{throw await undo(item).catch(()=>{
 return}),error};return open.reduce((ended,item)=>ended.then(()=>end(item),(error)=>undoAfter(item,error)),Promise.resolve())}
@@ -611,25 +611,27 @@ streams.add(source,signal));let rewriter=new HTMLRewriter;for(let rule of rules)
 2||typeof rule.selector!=="string"||!rule.selector.trim())throw TypeError("Invalid HTML rule");rewriter.on(rule.selector,
 {element:handler(rule.action)})}let output=transform(source,rewriter);return json(ctx.streams.add(output,signal))}catch(error){
 throw cancelUnused(source),error}}class HtmlVisits{arrival=Promise.withResolvers();sent;current;writer;constructor(source,
-selectors,writer){if(this.writer=writer,!Array.isArray(selectors)||!selectors.length)throw TypeError("Missing HTML selec\
-tor");let rewriter=new HTMLRewriter;for(let[index,selector]of selectors.entries()){if(typeof selector!=="string"||!selector.
+selectors,writer){this.writer=writer;try{if(!Array.isArray(selectors)||!selectors.length)throw TypeError("Missing HTML s\
+elector");let rewriter=new HTMLRewriter;for(let[index,selector]of selectors.entries()){if(typeof selector!=="string"||!selector.
 trim())throw TypeError("Invalid HTML selector");rewriter.on(selector,{element:(element)=>this.visit(index,element)})}this.
-sent=writer.writeStream(transform(source,rewriter)).then(()=>{return}),this.sent.catch(()=>{return})}async visit(selector,
-element){let answer=Promise.withResolvers(),attributes=Array.from(element.attributes,([name,value])=>({name,value})),info=json({selector,
-tag:element.tagName,attributes});this.arrival.resolve({info,settle:answer.resolve});for(let apply of await answer.promise)
-apply(element)}async next(actions){let{current}=this;if(current)try{let list=JSON.parse(decodeWireText(actions));if(!Array.
-isArray(list))throw TypeError("Invalid HTML actions");let apply=list.map(handler);this.arrival=Promise.withResolvers(),current.
-settle(apply)}catch(error){throw await this.writer.abort(error),error}return this.current=await Promise.race([this.arrival.
-promise,this.sent]),this.current?.info??json(null)}stop(reason){return this.writer.abort(reason)}}
+sent=writer.writeStream(transform(source,rewriter)).then(()=>{return})}catch(error){throw cancelUnused(source),error}this.
+sent.catch(()=>{return})}async visit(selector,element){let answer=Promise.withResolvers(),attributes=Array.from(element.
+attributes,([name,value])=>({name,value})),info=json({selector,tag:element.tagName,attributes});this.arrival.resolve({info,
+settle:answer.resolve});for(let apply of await answer.promise)apply(element)}async next(actions){let{current}=this;if(current)
+try{let list=JSON.parse(decodeWireText(actions));if(!Array.isArray(list))throw TypeError("Invalid HTML actions");let apply=list.
+map(handler);this.arrival=Promise.withResolvers(),current.settle(apply)}catch(error){throw await this.writer.abort(error),
+error}return this.current=await Promise.race([this.arrival.promise,this.sent]),this.current?.info??json(null)}stop(reason){
+return this.writer.abort(reason)}}
 function abortSignal(ctx,id){let value=ctx.value(id);if(value instanceof AbortController)return value.signal;if(!(value instanceof
 AbortSignal))throw TypeError("Invalid abort signal");return value}function runAbortCall(op,args,ctx){switch(op){case"abo\
 rt.request":{let signal=ctx.request?.signal;if(!signal)throw new MissingBinding("Missing incoming request signal");return json(ctx.
-save(signal))}case"abort.timeout":return json(ctx.save(AbortSignal.timeout(timeoutMs(args.timeout_ms,"signal")??0)));case"\
-abort.any":{if(!Array.isArray(args.ids))throw TypeError("Invalid abort signals");return json(ctx.save(AbortSignal.any(args.
-ids.map((id)=>abortSignal(ctx,id)))))}case"abort.controller":return json(ctx.save(new AbortController));case"abort.abort":{
-let controller=ctx.value(args.id);if(!(controller instanceof AbortController))throw TypeError("Invalid abort controller");
-return controller.abort(typeof args.reason==="string"?new DOMException(args.reason,"AbortError"):void 0),new Uint8Array}case"\
-abort.aborted":return json(abortSignal(ctx,args.id).aborted);default:throw Error("Unknown abort operation")}}
+save(signal))}case"abort.timeout":{let timeout=timeoutMs(args.timeout_ms,"signal");if(timeout===void 0)throw TypeError("\
+Missing signal timeout");return json(ctx.save(AbortSignal.timeout(timeout)))}case"abort.any":{if(!Array.isArray(args.ids))
+throw TypeError("Invalid abort signals");return json(ctx.save(AbortSignal.any(args.ids.map((id)=>abortSignal(ctx,id)))))}case"\
+abort.controller":return json(ctx.save(new AbortController));case"abort.abort":{let controller=ctx.value(args.id);if(!(controller instanceof
+AbortController))throw TypeError("Invalid abort controller");return controller.abort(typeof args.reason==="string"?new DOMException(args.
+reason,"AbortError"):void 0),new Uint8Array}case"abort.aborted":return json(abortSignal(ctx,args.id).aborted);default:throw Error("\
+Unknown abort operation")}}
 function isWasmFunction(value){return typeof value==="function"}function cpuSignal({__instance_signal,memory}){if(!(__instance_signal instanceof
 WebAssembly.Global))return;if(!(memory instanceof WebAssembly.Memory))return;return new Uint32Array(memory.buffer,Number(__instance_signal.
 value),1)}var MAX_IDLE=16,MAX_IDLE_MEMORY=33554432;class InstancePool{static pools=new WeakMap;idle=[];module;names;constructor(module){
@@ -843,9 +845,9 @@ match(request,{ignoreMethod});if(!response)return json(!1);if(op==="cache.stream
 return encodeResponse(response)}async function runEdgeCacheCall(op,cache,body){let options=decodePlainJson(body);if(op!==
 "edgeCache.purge"&&op!=="edgeCache.invalidate")throw Error("Unknown edge cache operation");let ran=op==="edgeCache.purge"?
 cache?.purge?.(options):cache?.invalidate?.(options);if(!ran)throw new MissingBinding("Caching is not enabled for this W\
-orker");let result=await ran;if(!isRecord(result)||result.success!==!0){let messages=(isRecord(result)&&Array.isArray(result.
-errors)?result.errors:[]).map((error)=>isRecord(error)?String(error.message):"");throw Error(messages.join("; ")||"The c\
-ache refused the purge")}return json(!0)}
+orker");let result=await ran;if(!isRecord(result)||result.success!==!0){let reasons=(isRecord(result)&&Array.isArray(result.
+errors)?result.errors:[]).map((error)=>isRecord(error)?error.message:void 0).filter((message)=>typeof message==="string");
+throw Error(reasons.join("; ")||"The cache refused the purge")}return json(!0)}
 function workflowEvent(event){let schedule=event.schedule;return{instance_id:event.instanceId,workflow_name:event.workflowName,
 timestamp_ms:event.timestamp.getTime(),schedule:schedule?{cron:schedule.cron,scheduled_time_ms:schedule.scheduledTime}:null,
 payload:event.payload??null}}function workflowName(value){if(typeof value!=="string")throw TypeError("Invalid workflow i\

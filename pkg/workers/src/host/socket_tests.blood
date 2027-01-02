@@ -516,5 +516,5 @@ test "std.sys errors keep a missed deadline and a missing binding apart from a r
 
 test "is_name refuses what would end a host inside an address" {
     for host in ["db", "my_db.internal", "xn--n3h.example", "雪.example"] { assert is_name(host) }
-    for host in ["db:5432", "a b", "user@db", "db/x", "[::1]", "db\n"] { assert !is_name(host) }
+    for host in ["db:5432", "a b", "user@db", "db/x", "[::1]", "db\n", "db\u{7f}"] { assert !is_name(host) }
 }
