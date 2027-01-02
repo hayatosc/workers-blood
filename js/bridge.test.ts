@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, inject, it, vi } from 'vitest'
+import { addCpuSignal } from '../cli/wasm.ts'
 import {
   bridgeBloodPath,
   bundleBridgeJs,
@@ -682,6 +683,37 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
       expect(instantiate).toHaveBeenCalledTimes(1)
       expect(await greet('C')).toBe('{"message":"C"}')
       expect(instantiate).toHaveBeenCalledTimes(2)
+    } finally {
+      instantiate.mockRestore()
+    }
+  })
+
+  it('reports the CPU warning of the runtime, in this event only', async () => {
+    const { loaded, wasmMod } = await loadBridge('http')
+    const unsignaled = loaded.createWorker(wasmMod)
+    const url = 'https://app/cpu'
+    expect((await unsignaled.fetch(new Request(url), {})).status).toBe(500)
+
+    const signaled = addCpuSignal(readFileSync(wasmPaths.http))
+    const worker = loaded.createWorker(await WebAssembly.compile(Uint8Array.from(signaled)))
+    const create = WebAssembly.instantiate.bind(WebAssembly)
+    const memories: WebAssembly.Memory[] = []
+    const instantiate = vi
+      .spyOn(WebAssembly, 'instantiate')
+      .mockImplementation(async (module: WebAssembly.Module, imports) => {
+        const instance = await create(module, imports)
+        const { memory } = instance.exports
+        if (memory instanceof WebAssembly.Memory) memories.push(memory)
+        return instance
+      })
+    // What the runtime does when it warns.
+    const warn = (signal: number) => ({
+      WARN: { now: () => new Uint32Array(memories[0].buffer, 0, 1).fill(signal).length },
+    })
+    try {
+      expect(await (await worker.fetch(new Request(url), warn(24))).json()).toEqual([false, true])
+      expect(await (await worker.fetch(new Request(url), warn(0))).json()).toEqual([false, false])
+      expect(memories).toHaveLength(1)
     } finally {
       instantiate.mockRestore()
     }

@@ -53,7 +53,7 @@ import { runAiCall } from './ai.ts'
 import { runImagesCall, runVideoCall, transformMedia } from './images.ts'
 import { htmlAttribute, htmlText, HtmlVisits, rewriteHtml } from './html.ts'
 import { runAbortCall } from './abort.ts'
-import { InstancePool, isWasmFunction, type HostImports } from './instance.ts'
+import { cpuSignal, InstancePool, isWasmFunction, type HostImports } from './instance.ts'
 import { runFetchCall, runHonoCall } from './fetch.ts'
 import { isKvNamespace, runKvCall } from './kv.ts'
 import { runCacheCall, runEdgeCacheCall, type EdgeCacheLike } from './cache.ts'
@@ -361,6 +361,11 @@ function createImports(
     switch (dot < 0 ? op : op.slice(0, dot)) {
       case 'abort':
         return runAbortCall(op, args, invocation)
+      case 'cpu': {
+        const signal = cpuSignal(requireExports(getExports))
+        if (!signal) throw new MissingBinding('The Wasm module exports no __instance_signal')
+        return json(signal[0] !== 0)
+      }
       case 'edgeCache':
         return runEdgeCacheCall(op, ctx?.cache, wasmBody)
       case 'response':

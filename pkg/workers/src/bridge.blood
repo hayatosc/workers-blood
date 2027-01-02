@@ -617,15 +617,17 @@ ids.map((id)=>abortSignal(ctx,id)))))}case"abort.controller":return json(ctx.sav
 let controller=ctx.value(args.id);if(!(controller instanceof AbortController))throw TypeError("Invalid abort controller");
 return controller.abort(typeof args.reason==="string"?new DOMException(args.reason,"AbortError"):void 0),new Uint8Array}case"\
 abort.aborted":return json(abortSignal(ctx,args.id).aborted);default:throw Error("Unknown abort operation")}}
-function isWasmFunction(value){return typeof value==="function"}var MAX_IDLE=16,MAX_IDLE_MEMORY=33554432;class InstancePool{static pools=new WeakMap;idle=[];module;names;constructor(module){
+function isWasmFunction(value){return typeof value==="function"}function cpuSignal({__instance_signal,memory}){if(!(__instance_signal instanceof
+WebAssembly.Global))return;if(!(memory instanceof WebAssembly.Memory))return;return new Uint32Array(memory.buffer,Number(__instance_signal.
+value),1)}var MAX_IDLE=16,MAX_IDLE_MEMORY=33554432;class InstancePool{static pools=new WeakMap;idle=[];module;names;constructor(module){
 this.module=module,this.names=WebAssembly.Module.imports(module).filter((item)=>item.module==="env"&&item.kind==="functi\
 on").map((item)=>item.name)}static of(module){let pool=InstancePool.pools.get(module);if(!pool)InstancePool.pools.set(module,
 pool=new InstancePool(module));return pool}async run(imports,use){let instance=this.idle.pop()??await this.create(imports);
-instance.current=imports;try{let result=await use(instance.exports);return this.keep(instance),result}finally{instance.current=
-void 0}}keep(instance){let{memory}=instance.exports;if(!(memory instanceof WebAssembly.Memory)||this.idle.length>=MAX_IDLE)
-return;if(memory.buffer.byteLength<=MAX_IDLE_MEMORY)this.idle.push(instance)}async create(imports){let slot={current:void 0},
-running=()=>{if(!slot.current)throw Error("No event is running");return slot.current},env={};for(let name of this.names)
-if(Object.hasOwn(imports.suspending,name)){let wait=(...args)=>running().suspending[name](...args);env[name]=new WebAssembly.
+instance.current=imports,cpuSignal(instance.exports)?.fill(0);try{let result=await use(instance.exports);return this.keep(instance),
+result}finally{instance.current=void 0}}keep(instance){let{memory}=instance.exports;if(!(memory instanceof WebAssembly.Memory)||
+this.idle.length>=MAX_IDLE)return;if(memory.buffer.byteLength<=MAX_IDLE_MEMORY)this.idle.push(instance)}async create(imports){
+let slot={current:void 0},running=()=>{if(!slot.current)throw Error("No event is running");return slot.current},env={};for(let name of this.
+names)if(Object.hasOwn(imports.suspending,name)){let wait=(...args)=>running().suspending[name](...args);env[name]=new WebAssembly.
 Suspending(wait)}else if(Object.hasOwn(imports.direct,name))env[name]=(...args)=>running().direct[name](...args);let{exports}=await WebAssembly.
 instantiate(this.module,{env});if(isWasmFunction(exports.__wasm_call_ctors))exports.__wasm_call_ctors();return Object.assign(slot,
 {exports})}}
@@ -1429,26 +1431,27 @@ ptr,len,check){let value=lookupBinding(env,readStr(exports,ptr,len));return chec
 read,reply){return async(nsPtr,nsLen,ptr,len,outPtr,outLen)=>{let exports=requireExports(getExports),target=readBinding(exports,
 nsPtr,nsLen,check);if(!target)return-2;let result=await read(target,readBytes(exports,ptr,len));return result===void 0?-1:
 reply(outPtr,outLen,result)}}let call=async(op,args,wasmBody,capacity)=>{let dot=op.indexOf(".");switch(dot<0?op:op.slice(0,
-dot)){case"abort":return runAbortCall(op,args,invocation);case"edgeCache":return runEdgeCacheCall(op,ctx?.cache,wasmBody);case"\
-response":if(invocation.upgrade)throw Error("Already upgraded");if(invocation.hono?.delegated)throw Error("Response alre\
-ady delegated");if(background)throw Error("Not a foreground fetch");break;case"hono":if(background)throw Error("Not a fo\
-reground middleware");return runHonoCall(op,args,wasmBody,invocation);case"cache":return runCacheCall(op,args,wasmBody,invocation,
-defer);case"d1":return runD1Call(op,args,wasmBody,invocation,failed);case"queue":return runQueueCall(op,args,wasmBody,invocation);case"\
-email":if(op==="email.send")return sendEmail(invocation,args.name,wasmBody);if(background||!invocation.email)throw Error("\
-No active email delivery");return invocation.email.run(op,args,invocation);case"ai":return runAiCall(op,args,wasmBody,invocation);case"\
-images":return runImagesCall(op,args,invocation);case"video":return runVideoCall(op,args,invocation);case"kv":return runKvCall(op,
-args,wasmBody,invocation);case"r2":return runR2Call(op,args,wasmBody,invocation);case"durable":return runDurableCall(op,
-args,wasmBody,invocation);case"analytics":return runAnalyticsCall(op,args,invocation,wasmBody);case"pipeline":if(op==="p\
-ipeline.send")return sendPipeline(invocation,args.name,wasmBody);throw TypeError("Unknown Pipeline operation");case"work\
-flow":if(op.startsWith("workflow.subscription."))return(clients.subscriptions??=new WorkflowSubscriptions).run(op,args,wasmBody,
-invocation);return runWorkflowCall(op,args,wasmBody,invocation);case"vectorize":return runVectorizeCall(op,args,wasmBody,
-invocation);case"socket":return(invocation.sockets??=new Sockets).run(op,args,op==="socket.write"?wasmBody.slice():wasmBody,
-capacity);case"env":if(op!=="env.vars")throw TypeError("Unknown environment operation");return json(Object.fromEntries(Object.
-entries(env).filter(([,value])=>typeof value==="string")));case"hyperdrive":return(invocation.sockets??=new Sockets).hyperdrive(op,
-args,env);case"websocket":if(op.startsWith("websocket.client."))return(clients.websockets??=new WebSocketClients).run(op,
-args,wasmBody,invocation);if(op==="websocket.countOpen"){if(wasmBody.length)throw TypeError("Unexpected WebSocket count \
-payload");return json(countOpenWebSockets(invocation.durable,args.tag))}if(op==="websocket.broadcastText"||op==="websock\
-et.broadcastBinary")return broadcastWebSockets(invocation.durable,args.tag,op==="websocket.broadcastText"?decodeWireText(wasmBody):
+dot)){case"abort":return runAbortCall(op,args,invocation);case"cpu":{let signal=cpuSignal(requireExports(getExports));if(!signal)
+throw new MissingBinding("The Wasm module exports no __instance_signal");return json(signal[0]!==0)}case"edgeCache":return runEdgeCacheCall(op,
+ctx?.cache,wasmBody);case"response":if(invocation.upgrade)throw Error("Already upgraded");if(invocation.hono?.delegated)
+throw Error("Response already delegated");if(background)throw Error("Not a foreground fetch");break;case"hono":if(background)
+throw Error("Not a foreground middleware");return runHonoCall(op,args,wasmBody,invocation);case"cache":return runCacheCall(op,
+args,wasmBody,invocation,defer);case"d1":return runD1Call(op,args,wasmBody,invocation,failed);case"queue":return runQueueCall(op,
+args,wasmBody,invocation);case"email":if(op==="email.send")return sendEmail(invocation,args.name,wasmBody);if(background||
+!invocation.email)throw Error("No active email delivery");return invocation.email.run(op,args,invocation);case"ai":return runAiCall(op,
+args,wasmBody,invocation);case"images":return runImagesCall(op,args,invocation);case"video":return runVideoCall(op,args,
+invocation);case"kv":return runKvCall(op,args,wasmBody,invocation);case"r2":return runR2Call(op,args,wasmBody,invocation);case"\
+durable":return runDurableCall(op,args,wasmBody,invocation);case"analytics":return runAnalyticsCall(op,args,invocation,wasmBody);case"\
+pipeline":if(op==="pipeline.send")return sendPipeline(invocation,args.name,wasmBody);throw TypeError("Unknown Pipeline o\
+peration");case"workflow":if(op.startsWith("workflow.subscription."))return(clients.subscriptions??=new WorkflowSubscriptions).
+run(op,args,wasmBody,invocation);return runWorkflowCall(op,args,wasmBody,invocation);case"vectorize":return runVectorizeCall(op,
+args,wasmBody,invocation);case"socket":return(invocation.sockets??=new Sockets).run(op,args,op==="socket.write"?wasmBody.
+slice():wasmBody,capacity);case"env":if(op!=="env.vars")throw TypeError("Unknown environment operation");return json(Object.
+fromEntries(Object.entries(env).filter(([,value])=>typeof value==="string")));case"hyperdrive":return(invocation.sockets??=
+new Sockets).hyperdrive(op,args,env);case"websocket":if(op.startsWith("websocket.client."))return(clients.websockets??=new WebSocketClients).
+run(op,args,wasmBody,invocation);if(op==="websocket.countOpen"){if(wasmBody.length)throw TypeError("Unexpected WebSocket\
+ count payload");return json(countOpenWebSockets(invocation.durable,args.tag))}if(op==="websocket.broadcastText"||op==="\
+websocket.broadcastBinary")return broadcastWebSockets(invocation.durable,args.tag,op==="websocket.broadcastText"?decodeWireText(wasmBody):
 wasmBody.slice(),args.others===!0?invocation.websocket:void 0);if(op==="websocket.peers")return webSocketPeers(invocation,
 args.tag);if(op==="websocket.upgrade"||op==="websocket.hibernate"||op==="websocket.forward"){if(background||!invocation.
 request||invocation.writer||invocation.responseBody||invocation.upgrade)throw Error("Invalid WebSocket upgrade");if(op===

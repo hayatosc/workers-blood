@@ -20,3 +20,10 @@ pub layer ExecutionContextHost: workers.ExecutionContext needs { Host } {
         if Host.defer(id) != 0 { fail .RegistrationFailed }
     }
 }
+
+/// Whether the runtime has warned that this event is about to run out of CPU time. Long loops ask
+/// this between steps, to save what they have and leave the rest to another event.
+///
+/// The module needs the `__instance_signal` export that `workers-blood build` adds; without it this
+/// fails with `CallError.MissingBinding`.
+pub fn near_cpu_limit() -> bool needs { Host } fails { CallError } { call_bool("cpu.near_limit", "{}")? }

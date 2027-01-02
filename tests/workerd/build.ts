@@ -1,5 +1,4 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type { TestProject } from 'vitest/node'
 
@@ -23,10 +22,13 @@ function buildFixture(target: string) {
   if (target === 'http-host')
     return build('http_fixture.wasm.wb_handle_stream', 'tests/workerd/http/app.wasm')
   if (target === 'app') {
-    mkdirSync('tests/workerd/app/build', { recursive: true })
-    const wasm = build('app_fixture.wasm.wb_main', 'tests/workerd/app/build/app.wasm')
-    execFileSync('blood', ['run', 'app_fixture.entrypoint.main'], { stdio: 'inherit' })
-    return wasm
+    // What `workers-blood build` makes for deployment: optimized Wasm and minified JavaScript.
+    const names = ['--entry', 'app_fixture.wasm.wb_main', '--script', 'app_fixture.entrypoint.main']
+    const wasm = 'tests/workerd/app/build/app.wasm'
+    execFileSync(process.execPath, ['cli/main.ts', 'build', ...names, '--out', wasm], {
+      stdio: 'inherit',
+    })
+    return resolve(wasm)
   }
   const dir = resolve('examples', target)
   execFileSync('bun', ['run', 'build'], { cwd: dir, stdio: 'inherit' })

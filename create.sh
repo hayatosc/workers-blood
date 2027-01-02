@@ -39,9 +39,10 @@ else
   cp -R "$temporary/workers-blood-main/_templates/cloudflare/worker-blood/." "$target/"
 fi
 
-if compatibility_date=$(date -u -d '1 day ago' +%F 2>/dev/null); then
+# The newest local runtime lags behind the date by some days.
+if compatibility_date=$(date -u -d '7 days ago' +%F 2>/dev/null); then
   :
-elif compatibility_date=$(date -u -v-1d +%F 2>/dev/null); then
+elif compatibility_date=$(date -u -v-7d +%F 2>/dev/null); then
   :
 else
   echo "Could not determine a recent UTC date" >&2

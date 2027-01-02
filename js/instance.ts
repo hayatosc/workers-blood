@@ -13,6 +13,16 @@ export function isWasmFunction(
   return typeof value === 'function'
 }
 
+/**
+ * The cell in which the runtime notes that the CPU limit is near, in a module that exports its
+ * address as `__instance_signal`. `workers-blood build` adds that export.
+ */
+export function cpuSignal({ __instance_signal, memory }: WebAssembly.Exports) {
+  if (!(__instance_signal instanceof WebAssembly.Global)) return undefined
+  if (!(memory instanceof WebAssembly.Memory)) return undefined
+  return new Uint32Array(memory.buffer, Number(__instance_signal.value), 1)
+}
+
 interface Instance {
   readonly exports: WebAssembly.Exports
   /** The event that runs now. Its imports are out of reach before and after. */
@@ -54,6 +64,7 @@ export class InstancePool {
   ): Promise<T> {
     const instance = this.idle.pop() ?? (await this.create(imports))
     instance.current = imports
+    cpuSignal(instance.exports)?.fill(0)
     try {
       const result = await use(instance.exports)
       this.keep(instance)

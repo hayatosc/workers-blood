@@ -7,3 +7,4 @@ node_modules/
 /.pi/goals/
 /.pi/.goals-pool-snapshot.json
 *.wasm
+/cli/main.mjs
