@@ -1479,3 +1479,26 @@ test "DurableAlarm traces catch incorrect replacement, deletion and clock behavi
         verify.breaks(name, proof, kind: .Some(.DiffDiverge)).assert_caught()
     }
 }
+
+test "durable_transaction keeps everything or nothing, nested ones included" {
+    provide { DurableStorage.Memory } {
+        durable_transaction { =>
+            DurableStorage.put("a", [1u8])?
+            let inner: Option<()> = try durable_transaction<()> { =>
+                DurableStorage.put("a", [2u8])?
+                let _ = DurableStorage.delete("missing")?
+                fail std.NotFound {}
+            }
+            assert inner.is_none()
+            assert DurableStorage.get("a")? == .Some([1u8])
+        }?
+        let outer: Option<()> = try durable_transaction<()> { =>
+            DurableWriteBatch.delete_all()?
+            assert DurableStorage.get("a")?.is_none()
+            fail std.NotFound {}
+        }
+        assert outer.is_none()
+        assert DurableStorage.get("a")? == .Some([1u8])
+        assert (try DurableTransactions.commit(1u32)).is_err()
+    }
+}

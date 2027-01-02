@@ -47,6 +47,42 @@ describe('a derived Durable Object class', () => {
   })
 })
 
+const ledger = () => exports.Ledger.getByName('books')
+
+describe('the storage of a derived object', () => {
+  it('undoes an SQL transaction that fails half way', async () => {
+    await ledger().move_cents('a', 'b', 100)
+    expect(await ledger().balances()).toEqual([-100, 100])
+    await expect(ledger().move_cents('a', 'b', 50)).rejects.toThrow('Constraint')
+    expect(await ledger().balances()).toEqual([-100, 100])
+  })
+
+  it('keeps or undoes keys and SQL together', async () => {
+    await ledger().move_cents('a', 'b', 5)
+    await ledger().rename('a', 'c', false)
+    expect(await ledger().called()).toBe('c')
+    await expect(ledger().rename('b', 'd', true)).rejects.toThrow('changed my mind')
+    expect(await ledger().called()).toBe('c')
+    expect(await ledger().balances()).toEqual([5, -5])
+  })
+
+  it('undoes what a trap left open, and takes the next event', async () => {
+    await ledger().rename('a', 'b', false)
+    await expect(ledger().trap_inside_transaction()).rejects.toThrow('trap')
+    expect(await ledger().called()).toBe('b')
+  })
+
+  it('reads a large result a page at a time', async () => {
+    expect(await ledger().fill(1000)).toEqual([400, 400, 200])
+  })
+
+  it('empties itself', async () => {
+    await ledger().rename('a', 'b', false)
+    await ledger().clear()
+    expect(await ledger().called()).toBe('')
+  })
+})
+
 describe('a derived entrypoint', () => {
   it('passes typed arguments and returns unit as no value', async () => {
     expect(await json('/price')).toBe(1200)

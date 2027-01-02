@@ -1040,3 +1040,25 @@ test "WebSocket auto-responses detect shared limits and ignored response sizes" 
         verify.breaks("ignore_response_size", unchecked, kind: .Some(.DiffDiverge)),
     ])
 }
+
+test "WebSocketPeers reaches one socket, or all but the one the event came from" {
+    let sockets = std.sync.Shared.new_mutex<Vec<MemWebSocket>>([
+        MemWebSocket.new("ann", .Some(["lobby"]))?,
+        MemWebSocket.new("bob", .Some(["lobby"]))?,
+        MemWebSocket.new("eve", .Some([]))?,
+    ])
+    defer std.sync.Shared.release_mutex(move sockets)
+    provide { WebSocketPeers.Memory(sockets, .Some(0u32)) } {
+        let lobby = WebSocketPeers.list(.Some("lobby"))?
+        assert lobby.len() == 2
+        assert lobby[0].current && !lobby[1].current
+        assert lobby[1].state<str>()? == "bob"
+        lobby[1].set_state("rob")?
+        assert WebSocketPeers.list(.None)?[1].state<str>()? == "rob"
+        assert WebSocketPeers.send_to_others(.Text("hi"), .Some("lobby"))? == WebSocketBroadcast { sent: 1, skipped: 0, failed: 0 }
+        WebSocketPeers.send(lobby[1], .Close { code: 1000u16, reason: "bye" })?
+        assert WebSocketPeers.list(.Some("lobby"))?.len() == 1
+        assert (try WebSocketPeers.send(lobby[1], .Text("late"))).is_err()
+        assert (try WebSocketPeers.send(lobby[0], .Close { code: 1005u16, reason: "" })).err() == .Some(CallError.Invalid)
+    }
+}

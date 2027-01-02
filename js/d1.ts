@@ -33,7 +33,7 @@
 //     row_count: u32 LE
 //     rows:      row_count * col_count * (tag: u8, payload)
 
-import { isUnsigned, WireReader, WireWriter } from './abi.ts'
+import { isUnsigned, positiveU32, WireReader, WireWriter } from './abi.ts'
 import type { DurableSqlLike, DurableStorageLike } from './durable.ts'
 import {
   binding,
@@ -132,6 +132,13 @@ export async function runD1Call(
   report?: (error: unknown) => void,
 ): Promise<Uint8Array> {
   if (op === 'd1.durable') return runDurableSql(invocation.durable?.storage, body, report)
+  if (op === 'd1.cursor') return openCursor(invocation, body, report)
+  if (op === 'd1.cursorRows' || op === 'd1.cursorClose') {
+    const cursor = invocation.value(args.id)
+    if (!(cursor instanceof DurableCursor)) throw new TypeError('Invalid SQL cursor')
+    if (op === 'd1.cursorClose') return cursor.close()
+    return cursor.next(args.count, report)
+  }
   if (op === 'd1.withSession') {
     const db = binding(invocation.env, args.binding)
     if (!hasMethod(db, 'withSession')) throw new MissingBinding('Missing D1 session binding')
@@ -185,10 +192,7 @@ class D1Writer extends WireWriter {
     if (metadata) this.writeU8(0)
     const statsOffset = this.pos
     if (stats || kind === D1_KIND_BATCH_RESULTS) this.writeU8(1)
-    const cursor = db.exec(
-      stmt.sql,
-      ...stmt.params.map((value) => (value instanceof Uint8Array ? value.buffer : value)),
-    )
+    const cursor = db.exec(stmt.sql, ...durableParams(stmt.params))
     let written: number
     let read: number | undefined
     try {
@@ -517,6 +521,66 @@ function runDurableSql(
     report?.(error)
     return encodeD1Error(classifyD1Error(error))
   }
+}
+
+/** A query whose rows cross to Blood a page at a time, so a large result never sits in memory. */
+class DurableCursor {
+  private readonly cursor: ReturnType<DurableSqlLike['exec']>
+  private readonly rows: Iterator<unknown[]>
+
+  constructor(cursor: ReturnType<DurableSqlLike['exec']>) {
+    this.cursor = cursor
+    this.rows = cursor.raw()[Symbol.iterator]()
+  }
+
+  next(count: unknown, report?: (error: unknown) => void): Uint8Array {
+    if (!positiveU32(count)) throw new TypeError('Invalid SQL page size')
+    try {
+      const page: unknown[][] = []
+      while (page.length < count) {
+        const row = this.rows.next()
+        if (row.done) break
+        page.push(row.value)
+      }
+      return encodeD1RowsOk(this.cursor.columnNames, page)
+    } catch (error) {
+      report?.(error)
+      return encodeD1Error(classifyD1Error(error))
+    }
+  }
+
+  close(): Uint8Array {
+    this.cursor.close()
+    return new Uint8Array()
+  }
+}
+
+/** Answers as an Exec does, with the handle in place of the change count. */
+function openCursor(
+  invocation: Invocation,
+  body: Uint8Array,
+  report?: (error: unknown) => void,
+): Uint8Array {
+  const sql = invocation.durable?.storage?.sql
+  if (!sql) throw new MissingBinding('No active SQLite-backed Durable Object')
+  let request: DecodedD1Request | D1BatchRequest
+  try {
+    request = decodeD1Frame(body)
+  } catch {
+    return encodeD1Error(D1_ERR_USAGE)
+  }
+  if ('statements' in request) return encodeD1Error(D1_ERR_USAGE)
+  try {
+    const cursor = sql.exec(request.sql, ...durableParams(request.params))
+    return encodeD1ExecOk(invocation.save(new DurableCursor(cursor)).id)
+  } catch (error) {
+    report?.(error)
+    return encodeD1Error(classifyD1Error(error))
+  }
+}
+
+function durableParams(params: unknown[]): unknown[] {
+  return params.map((value) => (value instanceof Uint8Array ? value.buffer : value))
 }
 
 export async function runD1(

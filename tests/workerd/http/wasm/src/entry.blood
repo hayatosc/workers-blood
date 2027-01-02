@@ -1168,7 +1168,7 @@ fn visit_page(writer: workers.host.ResponseWriter) needs { workers.host.Host } f
             return
         }
         let href = element.attribute("HREF") ?? ""
-        let key = workers.KvKey.parse(href) catch { _ => return }
+        let .Ok(key) = (try workers.KvKey.parse(href)) else { return }
         match (try workers.host.kv_get_string("KV", key)).ok() {
             .Some(.Some(title)) => element.apply(.SetText { text: title }),
             _ => element.apply(.AfterHtml { html: "<i>?</i>" }),

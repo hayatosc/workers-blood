@@ -243,6 +243,7 @@ fn check_class_op(s: std.meta.Schema, class: str, kind: ClassKind, op: std.meta.
     for reserved in RESERVED_METHODS {
         if name == reserved { fail refused("$class.$name: JavaScript gives `$name` a meaning of its own; rename the operation") }
     }
+    if kind == .Object && (name == "id" || name == "name") { fail refused("$class.$name: a stub already has an `$name` of its own; rename the operation") }
     if name == "dispatch" || name == "js_class" { fail refused("$class.$name collides with the derived function of that name") }
     for p in op.sig.params {
         if std.meta.is_inout(p.convention) { fail refused("$class.$name: `${p.name}` is `mut`, but arguments cross as copies") }

@@ -14,6 +14,7 @@ import type { Sockets } from './sockets.ts'
 import type { QueueDelivery } from './queue.ts'
 import type { DurableObjectStateLike, HonoContextLike } from './worker.ts'
 import type { EmailDelivery } from './email.ts'
+import type { Transactions } from './transaction.ts'
 import type { WorkflowRun } from './workflow.ts'
 
 const encoder = new TextEncoder()
@@ -621,6 +622,7 @@ export class Invocation {
   email?: EmailDelivery
   durable?: DurableObjectStateLike
   workflow?: WorkflowRun
+  transactions?: Transactions
   analyticsWrites = 0
   request?: Request
   hono?: { context: HonoContextLike; next?: () => Promise<void>; delegated: boolean }
@@ -659,8 +661,9 @@ export class Invocation {
   }
 
   private disposeIfIdle() {
-    if (this.activeConsumers === 0)
-      this.streams.dispose(this.passThrough ? this.request?.body : undefined, this.producers)
+    if (this.activeConsumers !== 0) return
+    this.transactions?.dispose()
+    this.streams.dispose(this.passThrough ? this.request?.body : undefined, this.producers)
   }
 
   save(value: unknown): { id: number } {

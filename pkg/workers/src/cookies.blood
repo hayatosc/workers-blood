@@ -20,7 +20,7 @@ pub struct Cookie {
     pub partitioned: bool = false
 }
 
-@derive(Eq, Show)
+@derive(Eq, Show, Copy)
 pub enum CookieError {
     InvalidName
     InvalidValue
@@ -99,8 +99,12 @@ pub fn Response.with_cookie(move resp: Response, cookie: Cookie) -> Response fai
 pub fn Request.cookie(req: Request, name: str) -> Option<str> {
     let .Some(fields) = req.headers.get_all_view("cookie") else { return .None }
     for field in fields {
-        for pair in std.text.split(field.clone(), ";") {
-            let part = pair.trim()
+        let start = 0u64
+        while start < field.len() {
+            let rest = field[start..]
+            let end = (try std.text.find(rest, ";")).ok() ?? rest.len()
+            start += end + 1u64
+            let part = rest[0..end].trim()
             let .Ok(at) = (try std.text.find(part, "=")) else { continue }
             if part[0..at] != name { continue }
             let value = part[at + 1u64..]

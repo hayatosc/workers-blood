@@ -26,7 +26,7 @@ pub service Checkout {
 }
 
 pub fn classes() -> Vec<workers.JsClass> {
-    [Counter.js_class(), Prices.js_class(), Checkout.js_class()]
+    [Counter.js_class(), Ledger.js_class(), Prices.js_class(), Checkout.js_class()]
 }
 
 fn storage_failure(error: workers.DurableStorageError) -> workers.Failure {
@@ -93,4 +93,95 @@ pub struct Order {
 pub fn checkout(event: workers.host.WorkflowEvent<Order>) -> u64 needs { Checkout } fails { workers.Failure } {
     let reservation = Checkout.reserve(event.payload.item, event.payload.count)?
     Checkout.charge(reservation, event.payload.cents)?
+}
+
+/// Moves money between accounts, in SQL and in keys.
+@workers.binding("Ledger")
+@derive(workers.DurableObject)
+pub service Ledger {
+    fn init() fails { workers.Failure }
+    fn move_cents(from: str, into: str, cents: i64) fails { workers.Failure }
+    fn balances() -> Vec<i64> fails { workers.Failure }
+    fn rename(from: str, into: str, fail_after: bool) fails { workers.Failure }
+    fn called() -> str fails { workers.Failure }
+    fn fill(count: i64) -> Vec<u64> fails { workers.Failure }
+    fn trap_inside_transaction() fails { workers.Failure }
+    fn clear() fails { workers.Failure }
+}
+
+fn sql_failure(error: sql.Error) -> workers.Failure {
+    workers.Failure.new("SqlError", "$error")
+}
+
+fn credit(account: str, cents: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO accounts (name, cents) VALUES ($account, $cents) ON CONFLICT (name) DO UPDATE SET cents = cents + excluded.cents".exec()?
+}
+
+@derive(sql.Row, Copy)
+struct Balance { cents: i64 }
+
+pub layer Ledger.Live: Ledger needs { workers.DurableStorage, workers.DurableTransactions, workers.DurableWriteBatch, sql.Db, workers.d1.DurablePages } {
+    fn init() fails { workers.Failure } {
+        sql.Db.exec_script("CREATE TABLE IF NOT EXISTS accounts (name TEXT PRIMARY KEY, cents INTEGER NOT NULL CHECK (cents >= -100))") catch { e => fail sql_failure(e) }
+    }
+
+    fn move_cents(from: str, into: str, cents: i64) fails { workers.Failure } {
+        try {
+            sql.tx { mut _tx =>
+                credit(into, cents)?
+                credit(from, 0i64 - cents)?
+            }?
+        } catch { e => fail sql_failure(e) }
+    }
+
+    fn balances() -> Vec<i64> fails { workers.Failure } {
+        let rows = sql"SELECT cents FROM accounts ORDER BY name".query_as<Balance>() catch { e => fail sql_failure(e) }
+        rows.map { row => row.cents }
+    }
+
+    fn rename(from: str, into: str, fail_after: bool) fails { workers.Failure } {
+        try {
+            workers.durable_transaction { =>
+                workers.DurableStorage.put("name", std.bytes.of_str(from))?
+                workers.DurableStorage.put("name", std.bytes.of_str(into))?
+                let _ = sql"UPDATE accounts SET name = $into WHERE name = $from".exec() catch { e => fail sql_failure(e) }
+                if fail_after { fail workers.Failure.new("Error", "changed my mind") }
+            }?
+        } catch {
+            workers.Failure { name, message, status, retryable } => fail workers.Failure { name, message, status, retryable },
+            workers.DurableStorageError.Host { failure, .. } => fail failure,
+            _ => fail workers.Failure.new("Error", "storage is unavailable"),
+        }
+    }
+
+    fn called() -> str fails { workers.Failure } {
+        let stored = workers.DurableStorage.get("name") catch { e => fail storage_failure(e) }
+        std.text.from_utf8_lossy((stored ?? []).view_of())
+    }
+
+    fn fill(count: i64) -> Vec<u64> fails { workers.Failure } {
+        try {
+            let _ = sql"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < $count) INSERT INTO accounts SELECT 'n' || i, i FROM n".exec()?
+            let cursor = workers.d1.DurableCursor.open(sql"SELECT name, cents FROM accounts")?
+            defer workers.d1.DurableCursor.close(move cursor)
+            let pages: Vec<u64> = []
+            loop {
+                let page = cursor.next(400u32)?
+                if page.items.is_empty() { break }
+                pages.push(page.items.len())
+            }
+            pages
+        } catch { e => fail sql_failure(e) }
+    }
+
+    fn trap_inside_transaction() fails { workers.Failure } {
+        let _ = workers.DurableTransactions.begin() catch { e => fail storage_failure(e) }
+        workers.DurableStorage.put("name", std.bytes.of_str("half")) catch { e => fail storage_failure(e) }
+        let nothing: Vec<u8> = []
+        let _ = nothing[nothing.len()]
+    }
+
+    fn clear() fails { workers.Failure } {
+        workers.DurableWriteBatch.delete_all() catch { e => fail storage_failure(e) }
+    }
 }

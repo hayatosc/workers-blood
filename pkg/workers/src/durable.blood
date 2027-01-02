@@ -187,6 +187,29 @@ pub struct DurableWriteResult {
 
 pub service DurableWriteBatch {
     fn apply(writes: [DurableWrite]) -> DurableWriteResult fails { DurableStorageError }
+    /// Empties the object: every key, every SQL table and, on current compatibility dates, its alarm.
+    fn delete_all() fails { DurableStorageError }
+}
+
+/// What `durable_transaction` runs on. Transactions nest, and end innermost first.
+pub service DurableTransactions {
+    fn begin() -> u32 fails { DurableStorageError }
+    fn commit(id: u32) fails { DurableStorageError }
+    fn rollback(id: u32) fails { DurableStorageError }
+}
+
+/// Keeps everything `body` writes to this object's storage, or nothing if it fails. `body` may
+/// await bindings, unlike `DurableBatch.compare_exchange_many`; other events wait meanwhile.
+pub fn durable_transaction<T>(body: || -> T from { body } fails E) -> T needs { DurableTransactions } fails { DurableStorageError, E } {
+    let id = DurableTransactions.begin()?
+    let committed = false
+    defer {
+        if !committed { let _ = (try DurableTransactions.rollback(id)).ok() }
+    }
+    let out = body()?
+    committed = true
+    DurableTransactions.commit(id)?
+    out
 }
 
 pub service DurableStorage {
@@ -327,7 +350,8 @@ fn durable_replace(mut store: Map<str, Vec<u8>>, key: str, replacement: Option<V
     }
 }
 
-pub layer DurableStorage.Memory: DurableStorage, DurableBatch, DurableWriteBatch {
+pub layer DurableStorage.Memory: DurableStorage, DurableBatch, DurableWriteBatch, DurableTransactions {
+    let saved: std.sync.Shared<std.sync.Mutex<Vec<Map<str, Vec<u8>>>>> = std.sync.Shared.new_mutex<Vec<Map<str, Vec<u8>>>>([])
     let entries: std.sync.Shared<std.sync.Mutex<Map<str, Vec<u8>>>> = std.sync.Shared.new_mutex<Map<str, Vec<u8>>>(Map.new<str, Vec<u8>>())
 
     fn list_keys(opts: DurableListOptions) -> Vec<str> fails { DurableStorageError } {
@@ -365,6 +389,37 @@ pub layer DurableStorage.Memory: DurableStorage, DurableBatch, DurableWriteBatch
     fn compare_exchange(key: str, expected: Option<Vec<u8>>, replacement: Option<Vec<u8>>) -> bool fails { DurableStorageError } {
         provide { DurableStorage.SharedMemory(entries) } { DurableStorage.compare_exchange(key, expected, replacement)? }
     }
+
+    fn delete_all() fails { DurableStorageError } {
+        provide { DurableStorage.SharedMemory(entries) } { DurableWriteBatch.delete_all()? }
+    }
+
+    fn begin() -> u32 fails { DurableStorageError } {
+        let before = std.sync.Shared.with_mutex(entries) { store => store.clone() }
+        std.sync.Shared.with_mutex(saved) { mut stack =>
+            stack.push(move before)
+            stack.len().to_u32()
+        }
+    }
+
+    fn commit(id: u32) fails { DurableStorageError } {
+        let _ = end_memory_transaction(saved, id)?
+    }
+
+    fn rollback(id: u32) fails { DurableStorageError } {
+        let before = end_memory_transaction(saved, id)?
+        std.sync.Shared.with_mutex(entries) { mut store => store = move before }
+    }
+}
+
+fn end_memory_transaction(saved: std.sync.Shared<std.sync.Mutex<Vec<Map<str, Vec<u8>>>>>, id: u32) -> Map<str, Vec<u8>> fails { DurableStorageError } {
+    let before = std.sync.Shared.with_mutex(saved) { mut stack =>
+        if id == 0u32 || id.to_u64() > stack.len() { return Option<Map<str, Vec<u8>>>.None }
+        stack.truncate(id.to_u64())
+        (try stack.pop()).ok()
+    }
+    let .Some(store) = move before else { fail .Host { op: "durable.transaction", failure: Failure.new("TypeError", "No such open transaction") } }
+    store
 }
 
 pub layer DurableStorage.SharedMemory(entries: std.sync.Shared<std.sync.Mutex<Map<str, Vec<u8>>>>): DurableStorage, DurableBatch, DurableWriteBatch {
@@ -381,6 +436,10 @@ pub layer DurableStorage.SharedMemory(entries: std.sync.Shared<std.sync.Mutex<Ma
             }
             DurableWriteResult { deleted }
         }
+    }
+
+    fn delete_all() fails { DurableStorageError } {
+        std.sync.Shared.with_mutex(entries) { mut store => store = Map.new<str, Vec<u8>>() }
     }
 
     fn list_keys(opts: DurableListOptions) -> Vec<str> fails { DurableStorageError } {

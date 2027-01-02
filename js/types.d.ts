@@ -200,6 +200,17 @@ declare module 'cloudflare:workers' {
     Greeter(options: { props: { prefix?: string } }): { greet(name: string): Promise<string> }
     GreetingWorkflow: unknown
     Counter: { getByName(name: string): DurableObjectStub & { add(by: unknown): Promise<number> } }
+    Ledger: {
+      getByName(name: string): {
+        move_cents(from: string, into: string, cents: number): Promise<void>
+        balances(): Promise<number[]>
+        rename(from: string, into: string, failAfter: boolean): Promise<void>
+        called(): Promise<string>
+        fill(count: number): Promise<number[]>
+        trap_inside_transaction(): Promise<void>
+        clear(): Promise<void>
+      }
+    }
     TodoObject: { getByName(name: string): DurableObjectStub }
     JobObject: {
       idFromName(name: string): { toString(): string }

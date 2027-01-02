@@ -9,6 +9,7 @@ export default defineConfig({
     entrypoint: './build/worker.mjs',
     exports: {
       Counter: exports.durableObject({ storage: 'sqlite' }),
+      Ledger: exports.durableObject({ storage: 'sqlite' }),
       Prices: exports.worker(),
       Checkout: exports.workflow({ name: 'workers-blood-app-checkout' }),
     },

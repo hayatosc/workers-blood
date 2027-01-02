@@ -2,9 +2,11 @@
 Package {
     name: "app_fixture"
     src: "src"
-    caps: []
+    caps: [.Clock]
     test_caps: [.Clock, .Stdio]
     deps: [
         Dep { name: "workers", allow_ffi: true, caps: [] }
+        Dep { name: "workers.d1", allow_ffi: true, caps: [.Clock] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
     ]
 }

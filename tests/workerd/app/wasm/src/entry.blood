@@ -2,13 +2,14 @@ namespace app_fixture.wasm
 
 @export("wb_main")
 pub fn wb_main(event: [u8]) {
-    provide { workers.host.Live } {
+    provide { workers.host.Live, workers.d1.DurableLive } {
         workers.host.on_fetch(event, app_fixture.handle)
         workers.host.on_scheduled(event) { tick => app_fixture.tick(tick.cron) }
         workers.host.on_queue(event) { _queue, move message => app_fixture.consume(move message) }
         workers.host.on_object(event) { mut call =>
-            provide { app_fixture.Counter.Live, app_fixture.Prices.Live } { try {
+            provide { app_fixture.Counter.Live, app_fixture.Ledger.Live, app_fixture.Prices.Live } { try {
                 app_fixture.Counter.dispatch(mut call)?
+                app_fixture.Ledger.dispatch(mut call)?
                 app_fixture.Prices.dispatch(mut call)?
             } }
         }

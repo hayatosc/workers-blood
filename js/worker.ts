@@ -88,6 +88,7 @@ import {
   WebSocketClients,
   WebSocketConnection,
   webSocketMessageFrame,
+  webSocketPeers,
   webSocketCloseFrame,
 } from './websocket.ts'
 
@@ -454,7 +455,14 @@ function createImports(
             invocation.durable,
             args.tag,
             op === 'websocket.broadcastText' ? decodeWireText(wasmBody) : wasmBody.slice(),
+            args.others === true ? invocation.websocket : undefined,
           )
+        if (op === 'websocket.peers') return webSocketPeers(invocation, args.tag)
+        if (args.id !== undefined) {
+          const peer = invocation.value(args.id)
+          if (!(peer instanceof WebSocketConnection)) throw new TypeError('Invalid WebSocket peer')
+          return peer.run(op, args, wasmBody)
+        }
         if (
           op === 'websocket.upgrade' ||
           op === 'websocket.hibernate' ||
@@ -1142,7 +1150,7 @@ async function dispatchFetch(
 export interface DurableObjectStateLike extends ExecutionContextLike {
   readonly storage?: DurableStorageLike
   acceptWebSocket?(socket: WebSocket, tags?: string[]): void
-  getWebSockets?(tag?: string): Pick<WebSocket, 'readyState' | 'send'>[]
+  getWebSockets?(tag?: string): WebSocket[]
   getTags?(socket: WebSocket): string[]
   setWebSocketAutoResponse?(pair?: WebSocketRequestResponsePair): void
   getWebSocketAutoResponse?(): WebSocketRequestResponsePair | null

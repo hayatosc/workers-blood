@@ -439,7 +439,26 @@ fn durable_list_args(opts: workers.DurableListOptions) -> str {
     writer.finish()
 }
 
-pub layer DurableStorageHost: workers.DurableStorage, workers.DurableBatch, workers.DurableWriteBatch needs { Host } {
+@derive(std.Json, Copy)
+struct TransactionId { id: u32 }
+
+pub layer DurableStorageHost: workers.DurableStorage, workers.DurableBatch, workers.DurableWriteBatch, workers.DurableTransactions needs { Host } {
+    fn begin() -> u32 fails { workers.DurableStorageError } {
+        call_json<u32>("durable.transaction.begin", "{}", []) catch { e => fail durable_storage_error("durable.transaction.begin", e) }
+    }
+
+    fn commit(id: u32) fails { workers.DurableStorageError } {
+        call_empty("durable.transaction.commit", std.json.encode(TransactionId { id })) catch { e => fail durable_storage_error("durable.transaction.commit", e) }
+    }
+
+    fn rollback(id: u32) fails { workers.DurableStorageError } {
+        call_empty("durable.transaction.rollback", std.json.encode(TransactionId { id })) catch { e => fail durable_storage_error("durable.transaction.rollback", e) }
+    }
+
+    fn delete_all() fails { workers.DurableStorageError } {
+        call_empty("durable.storage.deleteAll", "{}") catch { e => fail durable_storage_error("durable.storage.deleteAll", e) }
+    }
+
     fn apply(writes: [workers.DurableWrite]) -> workers.DurableWriteResult fails { workers.DurableStorageError } {
         if writes.is_empty() { return workers.DurableWriteResult { deleted: 0 } }
         let (args, body, deletes) = encode_storage_writes(writes)
