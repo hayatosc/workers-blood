@@ -428,6 +428,24 @@ test "catalog query encoding preserves pagination independently of task and sour
     }
 }
 
+test "Workers AI JSON mode preserves message order and encodes the output schema" (seed: u64) {
+    verify.property(seed: seed ^ 3357u64, trials: 96) { mut t =>
+        let turns = draw_search_messages(mut t)
+        let .Ok(request) = (try ai_json_request<Vec<str>>(turns.clone())) else { return false }
+        let format = r#"{"type":"json_schema","json_schema":{"type":"array","items":{"type":"string"}}}"#
+        std.json.encode(request) == "{\"messages\":${std.json.encode(turns)},\"response_format\":$format}"
+    }
+}
+
+test "Workers AI JSON mode rejects empty conversations and malformed output" {
+    assert (try ai_json_request<Vec<str>>([])) is .Err(.Failed)
+    let ok = std.bytes.of_str(r#"{"response":["茶"]}"#)
+    let answer = decode_host_json<AiJsonResult<Vec<str>>>(ok.view_of())?
+    assert answer.response == ["茶"] && answer.usage is .None
+    let bad = std.bytes.of_str(r#"{"response":[3]}"#)
+    assert (try decode_host_json<AiJsonResult<Vec<str>>>(bad.view_of())) is .Err(.BadWire)
+}
+
 @derive(Eq, Show)
 struct DocumentSample {
     name: str

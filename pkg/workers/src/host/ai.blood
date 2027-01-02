@@ -1155,6 +1155,44 @@ pub fn Ai.run<I: std.Json, O: std.Json>(ai: Ai, model: str, input: I, options: A
     ai_call<I, O>("ai.run", ai, model, input, options)?
 }
 
+@derive(std.Json)
+struct AiResponseFormat {
+    @std.Json(rename: "type")
+    kind: str
+    json_schema: std.json.Value
+}
+
+fn ai_response_format<T: std.JsonSchema>() -> AiResponseFormat fails { CallError } {
+    let schema = std.JsonSchema.json_schema<T>()
+    if !schema.is_object() || schema.len() == 0u64 { fail .Failed }
+    AiResponseFormat { kind: "json_schema", json_schema: schema }
+}
+
+@derive(std.Json)
+struct AiJsonRequest {
+    messages: Vec<SearchMessage>
+    response_format: AiResponseFormat
+}
+
+fn ai_json_request<T: std.JsonSchema>(move messages: Vec<SearchMessage>) -> AiJsonRequest fails { CallError } {
+    if messages.is_empty() { fail .Failed }
+    AiJsonRequest { messages, response_format: ai_response_format<T>()? }
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct AiJsonResult<T> {
+    pub response: T
+    @std.Json(omit_empty)
+    pub usage: Option<SearchUsage> = .None
+}
+
+pub fn Ai.run_json<T: std.Json + std.JsonSchema>(
+    ai: Ai, model: str, move messages: Vec<SearchMessage>, options: AiRunOptions = AiRunOptions {},
+) -> AiJsonResult<T> needs { Host } fails { CallError } {
+    let input = ai_json_request<T>(move messages)?
+    ai.run<AiJsonRequest, AiJsonResult<T>>(model, input, options)?
+}
+
 pub fn Ai.run_raw<I: std.Json>(ai: Ai, model: str, input: I, options: AiRunOptions = AiRunOptions {}) -> StreamingResponse needs { Host } fails { CallError } {
     call_decoded<StreamingResponse>("ai.raw", ai_args(ai, model, options)?, encode_host_json(input), decode_streaming_response)?
 }

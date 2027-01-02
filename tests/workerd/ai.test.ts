@@ -795,6 +795,46 @@ describe('Workers AI with a local binding on workerd', () => {
     expect(run).toHaveBeenCalledTimes(3)
   })
 
+  it('uses the Blood output type as a JSON schema and retains usage without repeating inference', async () => {
+    const response = { shopName: '緑茶', products: ['茶葉'.repeat(1200), '煎茶'] }
+    const usage = { prompt_tokens: 24, completion_tokens: 256, total_tokens: 280 }
+    const run = vi.fn<() => Promise<unknown>>().mockResolvedValue({ response, usage })
+    const result = await worker.fetch(request('/ai/json'), { TEST_AI: { run } })
+    expect(result.status).toBe(200)
+    expect(await result.json()).toEqual({ response, usage })
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(run).toHaveBeenCalledWith(
+      'test/text',
+      {
+        messages: [
+          { role: 'system', content: 'Extract products' },
+          { role: 'user', content: prompt },
+        ],
+        response_format: {
+          type: 'json_schema',
+          json_schema: {
+            type: 'object',
+            properties: {
+              shopName: { type: 'string' },
+              products: { type: 'array', items: { type: 'string' } },
+            },
+            required: ['shopName', 'products'],
+          },
+        },
+      },
+      { tags: ['extract'] },
+    )
+  })
+
+  it('rejects a model response that fails the requested JSON schema', async () => {
+    const run = vi
+      .fn<() => Promise<unknown>>()
+      .mockResolvedValue({ response: { shopName: '緑茶', products: [42] } })
+    const result = await worker.fetch(request('/ai/json'), { TEST_AI: { run } })
+    expect(result.status).toBe(500)
+    expect(run).toHaveBeenCalledTimes(1)
+  })
+
   it('round-trips a typed result larger than the host buffer without repeating inference', async () => {
     const response = '答え'.repeat(1500)
     const run = vi.fn<() => Promise<unknown>>().mockResolvedValue({ response })

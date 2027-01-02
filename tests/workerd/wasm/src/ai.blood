@@ -216,8 +216,22 @@ fn batch_inference(req: workers.Request) -> workers.Response needs { workers.hos
     workers.Response.json(200u16, ai.batch_status<Answer>(batch)?)
 }
 
+@derive(std.Json, std.JsonSchema)
+@std.Json(rename_all: "camelCase")
+struct ProductList {
+    shop_name: str
+    products: Vec<str>
+}
+
 fn inference(path: str, input: Prompt) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError } {
     let ai = workers.host.Ai { binding: "TEST_AI" }
+    if path == "/ai/json" {
+        let answer = ai.run_json<ProductList>("test/text", [
+            .{ role: .System, content: "Extract products" },
+            .{ role: .User, content: input.prompt.clone() },
+        ], .{ tags: ["extract"] })?
+        return workers.host.StreamingResponse { head: workers.Response.json(200u16, answer), body: .None }
+    }
     if path == "/ai" || path == "/ai/raw" {
         let gateway = workers.host.AiGatewayOptions { id: "test", skip_cache: .Some(false), cache_ttl: .Some(60u32) }
         let options = workers.host.AiRunOptions { gateway: .Some(gateway) }

@@ -676,19 +676,15 @@ pub struct BrowserExtraction<T> {
 }
 
 fn browser_json_args<T: std.JsonSchema>(binding: str, source: str, prompt: Option<view str>) -> str fails { CallError } {
-    let extra = 72u64
+    let extra = 36u64
     if prompt is .Some(text) {
         if is_js_blank(text) { fail .Failed }
         extra += std.json.str_encoded_len(text)
     }
-    let schema = std.JsonSchema.json_schema<T>()
-    if !schema.is_object() || schema.len() == 0u64 { fail .Failed }
-    browser_args(binding, source, extra + host_json_size(schema)) { mut fields =>
+    let format = ai_response_format<T>()?
+    browser_args(binding, source, extra + host_json_size(format)) { mut fields =>
         if prompt is .Some(text) { fields.field_str("prompt", text) }
-        fields.field_object("response_format") { mut format =>
-            format.field_str("type", "json_schema")
-            format.field("json_schema", schema)
-        }
+        fields.field("response_format", format)
     }
 }
 
