@@ -2475,6 +2475,39 @@ test "scheduled events preserve millisecond precision and reject truncated JSON"
     }
 }
 
+fn host_reply_buffer(wire: [u8], capacity: u64) -> (i32, Vec<u8>) {
+    let buf = Vec.filled<u8>(capacity, 255u8)
+    if wire.len() > capacity { return (-3i32 - wire.len().to_i32(), buf) }
+    let size = std.slice.copy_bytes(mut buf.items.slice_mut(0, capacity), wire)
+    (size.to_i32(), buf)
+}
+
+test "buffered fetch responses keep status, headers and body across the retention threshold" (seed: u64) {
+    verify.property(seed: seed ^ 2181u64, trials: 64) { mut t =>
+        let body = t.bytes(512)
+        let reply = workers.Response.bytes(201u16, "application/octet-stream", body.clone())
+        reply.status_text = t.ascii(64)
+        reply.headers.set("X-Source", "origin")
+        if t.bool() { reply.encode_body = .Manual }
+        let wire = workers.encode_response(reply)
+        let capacity = match t.pick(4) {
+            0 => wire.len(),
+            1 => wire.len() - 1u64,
+            _ => t.uint_span(0u64, wire.len() + 32u64),
+        }
+        let (rc, buf) = host_reply_buffer(wire.view_of(), capacity)
+        let count = 0u64
+        let reply_result: Option<workers.Response> = try receive_response(rc, buf.view_of()) { mut out =>
+            count += 1u64
+            std.slice.copy_bytes(mut out, wire.view_of()).to_i32()
+        }
+        let .Some(decoded) = move reply_result else { return false }
+        decoded.body == body && decoded.status == reply.status && decoded.status_text == reply.status_text
+            && decoded.headers.entries() == reply.headers.entries() && decoded.encode_body == reply.encode_body
+            && count == (if wire.len() > capacity { 1u64 } else { 0u64 })
+    }
+}
+
 test "streaming response separates handle and HTTP payload for every status" (seed: u64) {
     verify.property(seed: seed ^ 512u64, trials: 300) { mut t =>
         let .Some(status) = workers.StatusCode.check(t.uint_span(100, 599).to_u16()) else { return false }
@@ -2484,11 +2517,7 @@ test "streaming response separates handle and HTTP payload for every status" (se
         if t.bool() { response.encode_body = .Manual }
         let bytes = workers.encode_response(response)
         let capacity = t.uint_span(0u64, bytes.len() + 12u64)
-        let inline = Vec.filled<u8>(capacity, 255u8)
-        let retained = bytes.len() > capacity
-        let rc = if retained { -3i32 - bytes.len().to_i32() } else {
-            std.slice.copy_bytes(mut inline.items.slice_mut(0, capacity), bytes.view_of()).to_i32()
-        }
+        let (rc, inline) = host_reply_buffer(bytes.view_of(), capacity)
         let calls = 0u64
         let reply = try receive_decoded<StreamingResponse>(rc, inline.view_of(), decode_streaming_response) { mut out =>
             calls += 1u64
@@ -2498,7 +2527,7 @@ test "streaming response separates handle and HTTP payload for every status" (se
         let valid = match decoded.body { .Some(stream) => stream.id == id && id > 0, .None => id == 0 }
         valid && decoded.head.status == status && decoded.head.body.is_empty()
             && decoded.head.status_text == response.status_text && decoded.head.encode_body == response.encode_body
-            && decoded.head.headers.entries() == response.headers.entries() && calls == (if retained { 1u64 } else { 0u64 })
+            && decoded.head.headers.entries() == response.headers.entries() && calls == (if bytes.len() > capacity { 1u64 } else { 0u64 })
     }
     for invalid in ["", "-1", "1e9", "4294967296", "null"] {
         let bytes = workers.encode_response(workers.Response.ok_text(invalid))

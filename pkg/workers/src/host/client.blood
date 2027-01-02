@@ -275,8 +275,15 @@ fn fetch_args(client: FetchClient, stream: Option<BodyStream>, move cf: Option<F
 }
 
 pub fn FetchClient.fetch(client: FetchClient, req: workers.Request, move cf: Option<FetchCfProperties> = .None) -> workers.Response needs { Host } fails { CallError } {
-    let bytes = call("fetch.send", fetch_args(client, .None, move cf)?, workers.encode_request(req))?
-    workers.decode_response(bytes) catch { _ => fail .BadWire }
+    let args = fetch_args(client, .None, move cf)?
+    let buf: [u8; 4096] = [0u8; 4096]
+    let rc = Host.call("fetch.send", args, workers.encode_request(req), mut buf)
+    receive_response(rc, buf, { mut out => Host.take_result(mut out) }) catch {
+        CallError.Failed => fail .Failed,
+        CallError.Timeout => fail .Timeout,
+        CallError.MissingBinding => fail .MissingBinding,
+        _ => fail .BadWire,
+    }
 }
 
 pub layer BoundFetcher(client: FetchClient): workers.Fetcher needs { Host } {

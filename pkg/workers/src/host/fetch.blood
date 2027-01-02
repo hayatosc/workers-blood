@@ -93,25 +93,32 @@ pub fn BodyStream.form_data(stream: BodyStream, content_type: str, limit: u64) -
     streamed_form(move reply, stream, limit)?
 }
 
-fn decode_fetch_response_bytes(bytes: [u8]) -> workers.Response fails { workers.FetchError } {
-    try {
-        workers.decode_response(bytes)?
-    } catch {
-        e => fail .BadWire { reason: "invalid fetch response envelope: $e" },
+fn receive_response(rc: i32, buf: [u8], take: (mut [u8]) -> i32 from { take }) -> workers.Response fails { CallError, workers.AbiError } {
+    let size = result_size(rc, buf.len())?
+    if size <= buf.len() { return workers.decode_response(buf[0..size])? }
+    let data = take_retained(size, take)?
+    let (head, offset) = workers.decode_response_parts(data.view_of())?
+    let count = data.len() - offset
+    if count < offset {
+        head.body = data.view_of()[offset..].to_vec()
+    } else {
+        data.consume(offset)
+        head.body = move data
     }
+    head
 }
 
 pub layer FetcherHost: workers.Fetcher needs { Host } {
     fn fetch(req: workers.Request) -> workers.Response fails { workers.FetchError } {
         workers.validate_fetch_url(req.url)?
         let encoded = workers.encode_request(req)
-        let buf: Vec<u8> = Vec.filled<u8>(4096, 0u8)
-        let rc = Host.http_fetch(encoded.view_of(), mut buf.items.slice_mut(0, buf.len()))
-        let bytes = receive_result(rc, move buf) catch {
+        let buf: [u8; 4096] = [0u8; 4096]
+        let rc = Host.http_fetch(encoded.view_of(), mut buf)
+        receive_response(rc, buf, { mut out => Host.take_result(mut out) }) catch {
             CallError.Failed => fail .NetworkError { message: "outbound fetch failed" },
             CallError.BadWire => fail .BadWire { reason: "invalid fetch response length" },
             CallError.MissingBinding | CallError.Timeout => fail .HostFailure { code: rc },
+            e => fail .BadWire { reason: "invalid fetch response envelope: $e" },
         }
-        decode_fetch_response_bytes(bytes.view_of())?
     }
 }
