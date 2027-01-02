@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { copyFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type { TestProject } from 'vitest/node'
 
@@ -37,5 +38,6 @@ function targets(name: string) {
 export default function setup({ name, vitest }: TestProject) {
   const wasm = { ...vitest.getProvidedContext().wasm }
   for (const target of targets(name)) wasm[target] ??= buildFixture(target)
+  if (name === 'workerd') copyFileSync(wasm.workerd, 'tests/workerd/legacy-queue.wasm')
   vitest.provide('wasm', wasm)
 }
