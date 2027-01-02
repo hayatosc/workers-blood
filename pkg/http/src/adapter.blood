@@ -87,12 +87,17 @@ pub fn to_http_request(req: workers.Request) -> http.Request fails { workers.Abi
 }
 
 /// Converts Blood's `http.Response` into `workers.Response` for the `WKB1` wire bridge.
-pub fn from_http_response(move resp: http.Response) -> workers.Response {
+pub fn from_http_response(move resp: http.Response, mode: http.BodyMode = .Full) -> workers.Response {
     let status = match workers.StatusCode.check(resp.status) {
         .Some(s) => s,
         .None => workers.status_internal_error(),
     }
     let headers = workers.Headers.new()
+    let has_representation = status >= 200u16 && status != 204u16 && status != 205u16 && status != 304u16
+    if mode is .Full && has_representation && resp.body is .SizedEmpty(size) && size > 0u64 {
+        headers.set("content-length", "0")
+        return workers.Response { status: 500u16, headers, body: [] }
+    }
     if !resp.content_type.is_empty() {
         headers.set("content-type", resp.content_type)
     }
@@ -101,42 +106,50 @@ pub fn from_http_response(move resp: http.Response) -> workers.Response {
             let line = raw_line.trim_view()
             if line.is_empty() { continue }
             let .Ok(colon) = (try line.find(":")) else { continue }
-            let name = line[0..colon].trim()
-            let value = line[(colon + 1)..line.len()].trim()
-            if !name.is_empty() {
-                headers.append(name, value)
-            }
+            let name: view str = line[0..colon].trim_view()
+            if name.is_empty() || name.eq_ignore_ascii_case("content-length") || name.eq_ignore_ascii_case("transfer-encoding") { continue }
+            headers.append(name, line[(colon + 1)..].trim_view())
         }
     }
+    if !has_representation {
+        if status == 205u16 { headers.set("content-length", "0") }
+        return workers.Response { status, headers, body: [] }
+    }
+    if resp.body is .Text(_) && !headers.has("content-type") {
+        headers.set("content-type", "text/plain; charset=utf-8")
+    }
+    if mode is .HeadOnly {
+        headers.set("content-length", "${resp.body.len()}")
+        return workers.Response { status, headers, body: [] }
+    }
     let body: Vec<u8> = match move resp.body {
-        .Empty => [],
-        .SizedEmpty(_) => [],
-        .Text(s) => {
-            if resp.content_type.is_empty() {
-                headers.set("content-type", "text/plain; charset=utf-8")
-            }
-            std.bytes.Bytes.into_vec(std.text.into_bytes(move s))
-        }
+        .Empty | .SizedEmpty(_) => [],
+        .Text(s) => std.bytes.Bytes.into_vec(std.text.into_bytes(move s)),
         .Bytes(b) => b,
     }
     workers.Response { status, headers, body }
 }
 
+fn app_error(status: workers.StatusCode, move message: str, mode: http.BodyMode) -> workers.Response {
+    from_http_response(http.Response { status, headers: "", content_type: "", body: .Text(move message) }, mode)
+}
+
 /// Dispatches a `workers.Request` through Blood's official `http.App` service
 /// (including `@derive(http.Api)` generated apps) and returns a `workers.Response`.
 pub fn handle_app(req: workers.Request) -> workers.Response needs { http.App } {
+    let mode: http.BodyMode = if req.method == .Head { .HeadOnly } else { .Full }
     let router = try {
         http.compile_app()?
     } catch {
-        err => return workers.Response.internal_error("route conflict: $err")
+        err => return app_error(500u16, "route conflict: $err", mode)
     }
     let hreq = try {
         to_http_request(req)?
     } catch {
-        err => return workers.Response.bad_request("invalid http request: $err")
+        err => return app_error(400u16, "invalid http request: $err", mode)
     }
     let hresp = http.dispatch(router, mut hreq)
-    from_http_response(move hresp)
+    from_http_response(move hresp, mode)
 }
 
 fn request_error(req: http.ClientRequest, move kind: http.RequestError) -> http.ClientError {

@@ -731,8 +731,20 @@ test "workers.http dispatches @derive(http.Api) service via handle_app" {
         assert decoded.greeting == "konnichiwa"
         assert decoded.name == "blood"
 
+        let head = handle_app(make_req(.Head, "/hello/blood", ""))
+        assert head.status == r.status && head.body.is_empty()
+        assert head.headers.content_length() == .Some(r.body.len())
+        assert head.headers.get("content-type") == r.headers.get("content-type")
+
         let miss = handle_app(make_req(.Get, "/unknown", ""))
         assert miss.status == 404u16
+        let missing = handle_app(make_req(.Head, "/unknown", ""))
+        assert missing.status == 404u16 && missing.body.is_empty()
+        assert missing.headers.content_length() == .Some(miss.body.len())
+
+        let malformed = handle_app(make_req(.Head, "/bad path", ""))
+        assert malformed.status == 400u16 && malformed.body.is_empty()
+        assert malformed.headers.content_length().is_some()
 
         let bad_method = handle_app(make_req(.Post, "/health", ""))
         assert bad_method.status == 405u16
@@ -888,6 +900,96 @@ test "to_http_request rejects CRLF injection in headers" {
 @budget(max_heap_allocs: 0)
 fn adapt_bytes(move resp: http.Response) -> workers.Response {
     from_http_response(move resp)
+}
+
+@derive(Eq, Show)
+struct HeadCase {
+    status: u16
+    body: http.Body
+}
+
+fn draw_head_case(mut t: std.Tape) -> HeadCase {
+    let statuses = [200u16, 201u16, 204u16, 205u16, 206u16, 304u16, 404u16, 500u16]
+    let body: http.Body = match t.pick(4u64) {
+        0 => .Empty,
+        1 => .Text(t.utf8(80)),
+        2 => .Bytes(t.bytes(120)),
+        _ => .SizedEmpty(t.pick(10_000_000_000u64)),
+    }
+    HeadCase { status: statuses[t.pick(statuses.len())], body }
+}
+
+fn head_response(input: HeadCase) -> http.Response {
+    http.Response {
+        status: input.status, content_type: "text/plain", body: input.body.clone(),
+        headers: "Content-Length: 12345\r\nTransfer-Encoding: chunked\r\n",
+    }
+}
+
+@derive(Eq, Show)
+struct HeadView {
+    status: u16
+    length: Option<str>
+    transfer: Option<str>
+    bytes: u64
+}
+
+fn worker_head(input: HeadCase) -> HeadView {
+    let resp = from_http_response(head_response(input), .HeadOnly)
+    HeadView {
+        status: resp.status, length: resp.headers.get("content-length"),
+        transfer: resp.headers.get("transfer-encoding"), bytes: resp.body.len(),
+    }
+}
+
+fn official_head(input: HeadCase) -> Option<HeadView> {
+    let tx = std.bytes.Bytes.new()
+    http.write_response(mut tx, head_response(input), b"", false, .HeadOnly)
+    let resp = http.parse_reply(tx.view_of(), true) catch {
+        http.BadReply { .. } | http.BodyTooLarge { .. } => return .None,
+    }
+    .Some(HeadView {
+        status: resp.status, length: try http.reply_header(resp, "content-length"),
+        transfer: try http.reply_header(resp, "transfer-encoding"), bytes: resp.body.len(),
+    })
+}
+
+test "HEAD framing matches the official HTTP writer for every kind of body" (seed: u64) {
+    verify.compare<HeadCase, Option<HeadView>>(
+        .{ name: "http_head", seed, trials: 96 },
+        draw_head_case, { input => .Some(worker_head(input)) }, official_head,
+    )
+}
+
+test "HEAD framing detects lost declared lengths and transmitted payloads" {
+    for name in ["zero_declared_length", "send_body"] {
+        let verdict = verify.check_compare<HeadCase, Option<HeadView>>(
+            .{ name: name.clone(), seed: 892u64, trials: 128 }, draw_head_case,
+            { input =>
+                let observed = worker_head(input)
+                if name == "send_body" { observed.bytes = input.body.as_bytes().len() }
+                else if input.body is .SizedEmpty(_) && observed.length.is_some() { observed.length = .Some("0") }
+                .Some(observed)
+            }, official_head,
+        )
+        verify.breaks(name, verdict, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
+test "sized empty bodies can only describe a nonempty representation for HEAD" {
+    let input = HeadCase { status: 200u16, body: .SizedEmpty(std.u64.MAX) }
+    let head = from_http_response(head_response(input), .HeadOnly)
+    assert head.status == 200u16 && head.body.is_empty()
+    assert head.headers.content_length() == .Some(std.u64.MAX)
+    let full = from_http_response(head_response(input))
+    assert full.status == 500u16 && full.body.is_empty()
+    assert full.headers.content_length() == .Some(0u64)
+    for status in [204u16, 205u16, 304u16] {
+        let response = from_http_response(head_response(HeadCase { status, body: .Text("ignored") }))
+        assert response.status == status && response.body.is_empty()
+        assert !response.headers.has("transfer-encoding")
+        assert response.headers.content_length() == (if status == 205u16 { .Some(0u64) } else { .None })
+    }
 }
 
 test "from_http_response transfers an owned binary body without cloning it" {
