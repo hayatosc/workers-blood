@@ -933,20 +933,6 @@ describe('R2Bucket host calls', () => {
     )
   })
 
-  it.each([undefined, null, '', 'abc+/='])(
-    'rejects a stalled R2 list cursor %s',
-    async (cursor) => {
-      const { bucket, call } = fixture()
-      bucket.list.mockResolvedValueOnce({
-        objects: [],
-        truncated: true,
-        delimitedPrefixes: [],
-        cursor,
-      })
-      await expect(call('r2.list', { cursor: 'abc+/=', include: [] })).rejects.toThrow(/cursor/u)
-    },
-  )
-
   it.each([1, 1000])('forwards the R2 list boundary %s', async (limit) => {
     const { bucket, call } = fixture()
     bucket.list.mockResolvedValueOnce({ objects: [], truncated: false, delimitedPrefixes: [] })

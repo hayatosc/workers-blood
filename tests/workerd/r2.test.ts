@@ -41,6 +41,26 @@ it('resumes from an opaque cursor and stops without reading ahead', async () => 
   })
 })
 
+it.each([
+  { cursor: undefined },
+  { cursor: null },
+  { cursor: '' },
+  { cursor: 'abc+/=' },
+  { cursor: 42 },
+  { delimitedPrefixes: [1] },
+  { truncated: 'true' },
+])('rejects an invalid R2 continuation without reading ahead %#', async (invalid) => {
+  const list = vi
+    .fn<() => Promise<unknown>>()
+    .mockResolvedValue({ ...emptyPage('next'), ...invalid })
+  const response = await worker.fetch(new Request('https://app/r2/?first&cursor=abc%2B%2F%3D'), {
+    BUCKET: { head: () => null, list },
+  })
+  expect(response.status).toBe(500)
+  expect(await response.text()).toBe('invalid R2 reply')
+  expect(list).toHaveBeenCalledOnce()
+})
+
 it('follows empty R2 pages and rejects a cycle back to the starting cursor', async () => {
   const list = vi
     .fn<(options: unknown) => Promise<unknown>>()

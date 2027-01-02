@@ -394,8 +394,21 @@ fn r2_list_args(binding: str, options: R2ListOptions) -> str fails { CallError }
     writer.finish()
 }
 
+@budget(max_heap_allocs: 0)
+fn R2Objects.check_cursor(page: R2Objects, previous: Option<str>) fails { CallError }
+    ensures { _ => !page.truncated || match page.cursor {
+        .None => false,
+        .Some(cursor) => !cursor.is_empty() && match previous { .Some(old) => cursor != old, .None => true },
+    } } {
+    if !page.truncated { return }
+    let .Some(cursor) = page.cursor else { fail .BadWire }
+    if cursor.is_empty() || page.cursor == previous { fail .BadWire }
+}
+
 pub fn R2Bucket.list(bucket: R2Bucket, options: R2ListOptions = R2ListOptions {}) -> R2Objects needs { Host } fails { CallError } {
-    call_json<R2Objects>("r2.list", r2_list_args(bucket.binding, options)?, [])?
+    let page = call_json<R2Objects>("r2.list", r2_list_args(bucket.binding, options)?, [])?
+    page.check_cursor(options.cursor)?
+    page
 }
 
 pub struct R2Pages {
@@ -417,7 +430,7 @@ fn R2Pages.advance(mut pages: R2Pages, page: R2Objects) fails { CallError } {
         return
     }
     let .Some(cursor) = page.cursor else { fail .BadWire }
-    if cursor.is_empty() || !pages.seen.insert_str_view(cursor) { fail .BadWire }
+    if !pages.seen.insert_str_view(cursor) { fail .BadWire }
     pages.options.cursor = .Some(cursor.clone())
 }
 

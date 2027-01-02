@@ -51,11 +51,32 @@ fn follow_r2_pages(path: Vec<R2Continuation>, fault: PageFault) -> (u64, bool) {
             objects: [], delimited_prefixes: [], cursor: path[i].cursor.clone(),
             truncated: path[i].truncated && fault != .StopOnEmpty,
         }
+        if (try page.check_cursor(options.cursor)).is_err() { return (i, false) }
         if (try pages.advance(page)).is_err() { return (i, false) }
         if pages.done { return (i + 1u64, true) }
         options.cursor = path[i].cursor.clone()
     }
     (path.len(), false)
+}
+
+test "R2 lists require a fresh nonempty cursor exactly when truncated" (seed: u64) {
+    verify.property(seed: seed ^ 6181u64, trials: 128) { mut t =>
+        let prior: Option<str> = if t.bool() { .Some(t.utf8(32)) } else { .None }
+        let cursor: Option<str> = match t.pick(4) {
+            0 => .None,
+            1 => .Some(""),
+            2 => prior.clone(),
+            _ => .Some(t.utf8(32)),
+        }
+        let truncated = t.bool()
+        let page = R2Objects { objects: [], delimited_prefixes: [], truncated, cursor }
+        let valid = match page.cursor {
+            .None => !truncated,
+            .Some(next) => !truncated || (!next.is_empty() && prior != .Some(next.clone())),
+        }
+        let result = try page.check_cursor(prior)
+        if valid { result.is_ok() } else { result is .Err(.BadWire) }
+    }
 }
 
 test "R2 pages follow opaque cursors until completion or the first cycle" (seed: u64) {

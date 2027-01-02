@@ -633,9 +633,7 @@ function writeOptions(options: unknown, mode: 'put' | 'multipart') {
   }
 }
 
-function checkListOptions(
-  options: unknown,
-): asserts options is { include: string[]; cursor?: string } {
+function checkListOptions(options: unknown): asserts options is { include: string[] } {
   if (!isRecord(options)) throw new TypeError('Invalid R2 list options')
   const { include } = options
   if (
@@ -705,23 +703,12 @@ export async function runR2Call(
     const { options } = args
     checkListOptions(options)
     const page = await bucket.list(options)
-    if (
-      !isRecord(page) ||
-      !Array.isArray(page.objects) ||
-      typeof page.truncated !== 'boolean' ||
-      !Array.isArray(page.delimitedPrefixes) ||
-      page.delimitedPrefixes.some((p) => typeof p !== 'string')
-    ) {
+    if (!isRecord(page) || !Array.isArray(page.objects))
       throw new TypeError('Invalid R2 list result')
-    }
-    const cursor = optionalString(page.cursor)
-    if (page.truncated && (!cursor || cursor === options.cursor)) {
-      throw new TypeError('Missing or repeated R2 list cursor')
-    }
     return json({
       objects: page.objects.map((item) => objectMetadata(item, options.include)),
       truncated: page.truncated,
-      cursor,
+      cursor: page.cursor ?? null,
       delimited_prefixes: page.delimitedPrefixes,
     })
   }
