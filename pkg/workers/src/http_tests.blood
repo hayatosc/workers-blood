@@ -126,6 +126,22 @@ fn read_response_number(resp: Response) -> u64 fails { std.Malformed, std.json.B
     resp.decode_json<u64>()?
 }
 
+test "refined HTTP statuses compare in options and display as their numeric codes" {
+    for n in 100u64..600u64 {
+        let raw = n.to_u16()
+        let .Some(code) = StatusCode.check(raw) else { assert false; return }
+        assert "$code" == "$raw"
+        assert StatusCode.check(raw) == .Some(code)
+        assert StatusCode.check(raw + 1u16) != .Some(code)
+    }
+    for raw in [301u16, 302u16, 303u16, 307u16, 308u16] {
+        let .Some(code) = RedirectStatus.check(raw) else { assert false; return }
+        assert "$code" == "$raw"
+        assert RedirectStatus.check(raw) == .Some(code)
+        assert (RedirectStatus.check(301u16) == .Some(code)) == (raw == 301u16)
+    }
+}
+
 test "response success matches the full 2xx class across all HTTP statuses" {
     let resp = Response.no_content()
     for i in 100u64..600u64 {
