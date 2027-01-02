@@ -18,7 +18,7 @@ test "cache freshness reads repeated policy lines and dated metadata without all
     headers.set("date", "Thu, 01 Jan 1970 00:00:01 GMT")
     headers.set("expires", "Thu, 01 Jan 1970 00:01:01 GMT")
     headers.set("age", "                         3")
-    let .Some(fresh) = cache_freshness(headers, 2u64 * CACHE_SECOND) else { assert false; return }
+    let .Store { freshness: fresh } = cache_write(headers, 2u64 * CACHE_SECOND) else { assert false; return }
     assert fresh.age(2u64 * CACHE_SECOND) == .Some(3u64)
     assert fresh.age(58u64 * CACHE_SECOND) == .Some(59u64)
     assert fresh.age(59u64 * CACHE_SECOND).is_none()
@@ -57,8 +57,8 @@ test "Cache.TimedMemory keeps fresh values across non-cacheable writes and strip
         let opts = CacheQueryOptions {}
         let original = Response.ok_text("kept").with_header("cache-control", "max-age=10")
         Cache.put(.None, req, original)?
-        for policy in ["private", "no-cache", "max-age=20, NO-STORE", "max-age=0", "max-age=-1",
-                       "max-age=20, s-maxage=0", "public", "ignored=\"broken, max-age=20"] {
+        for policy in ["private", "no-cache, private", "max-age=20, NO-STORE", "no-cache, no-store",
+                       "max-age=0, no-store", "ignored=\"broken, max-age=20"] {
             Cache.put(.None, req, Response.ok_text("ignored").with_header("cache-control", policy))?
         }
         let cookie = Response.ok_text("other")
@@ -74,6 +74,27 @@ test "Cache.TimedMemory keeps fresh values across non-cacheable writes and strip
         std.sys.Clock.Test.advance(std.time.seconds(10))
         assert (try Cache.delete(.None, req, opts)) == .Err(.NotFound)
         Cache.delete(.Some("assets"), req, opts)?
+    }
+}
+
+test "Cache.TimedMemory drops an older hit when the replacement is already stale" {
+    provide { std.sys.Clock.Test, Cache.TimedMemory } {
+        let req = cache_request(.Get)
+        let original = Response.ok_text("old").with_header("cache-control", "max-age=60")
+        let stale = Response.ok_text("replacement")
+        for policy in ["no-cache", "max-age=60, NO-CACHE", "max-age=0", "max-age=-1",
+                       "max-age=60, s-maxage=0", "public", "max-age=10"] {
+            Cache.put(.None, req, original)?
+            stale.headers.set("cache-control", policy)
+            stale.headers.set("age", if policy == "max-age=10" { "10" } else { "0" })
+            Cache.put(.None, req, stale)?
+            assert (try Cache.match_request(.None, req, CacheQueryOptions {})).err() == .Some(.NotFound)
+            assert (try Cache.delete(.None, req, CacheQueryOptions {})) == .Err(.NotFound)
+        }
+        Cache.put(.None, req, original)?
+        let expired = Response.ok_text("replacement").with_header("expires", "Thu, 01 Jan 1970 00:00:00 GMT")
+        Cache.put(.None, req, expired)?
+        assert (try Cache.delete(.None, req, CacheQueryOptions {})) == .Err(.NotFound)
     }
 }
 
@@ -190,6 +211,155 @@ test "Cache.TimedMemory detects precedence, apparent age and expiry faults" {
             draw_freshness, { c => timed_cache_age(c, fault) }, expected_cache_age,
         )
         verify.breaks(name, verdict, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+struct TimedSlot {
+    version: u8 = 0u8
+    age: u8 = 0u8
+}
+
+@derive(Copy, Eq, Hash, Show)
+struct TimedState {
+    deleted: bool = false
+    slots: [TimedSlot; 2] = [TimedSlot {}; 2]
+}
+
+@derive(Copy, Eq, Show)
+enum TimedOp { Fresh, Aged, Expired, Zero, Revalidate, NoStore, Delete, Tick }
+
+@derive(Copy, Eq, Show)
+struct TimedStep {
+    slot: u64
+    op: TimedOp
+}
+
+@derive(Copy)
+struct TimedModel {}
+
+impl verify.Model<TimedState, TimedStep> for TimedModel {
+    fn init(_model: TimedModel, mut out: Vec<TimedState>) { out.push(TimedState {}) }
+
+    fn actions(_model: TimedModel, _state: TimedState, mut out: Vec<TimedStep>) {
+        for slot in 0..2 {
+            for op in [TimedOp.Fresh, .Aged, .Expired, .Zero, .Revalidate, .NoStore, .Delete] {
+                out.push(TimedStep { slot, op })
+            }
+        }
+        out.push(TimedStep { slot: 0u64, op: .Tick })
+    }
+
+    fn step(_model: TimedModel, state: TimedState, action: TimedStep) -> Option<TimedState> {
+        let next = state
+        next.deleted = action.op == .Delete && state.slots[action.slot].version != 0u8
+        match action.op {
+            .Tick => {
+                for i in 0..2 {
+                    let slot = state.slots[i]
+                    if slot.version == 0u8 { continue }
+                    let lifetime = if slot.version == 1u8 { 2u8 } else { 3u8 }
+                    if slot.age + 1u8 >= lifetime { next.slots[i] = TimedSlot {} }
+                    else { next.slots[i].age += 1u8 }
+                }
+            },
+            .Fresh => { next.slots[action.slot] = TimedSlot { version: 1u8 } },
+            .Aged => { next.slots[action.slot] = TimedSlot { version: 2u8, age: 1u8 } },
+            .NoStore => (),
+            .Expired | .Zero | .Revalidate | .Delete => { next.slots[action.slot] = TimedSlot {} },
+        }
+        .Some(next)
+    }
+}
+
+impl verify.Named<TimedStep> for TimedModel {
+    fn action_name(_model: TimedModel, action: TimedStep) -> str { std.text.show(action) }
+}
+
+@derive(Copy, Eq)
+enum TimedFault { None, KeepExpired, DropOld, ResetAge, FreezeClock, FalseDelete }
+
+fn timed_name(slot: u64) -> Option<str> {
+    if slot == 0u64 { .None } else { .Some("assets") }
+}
+
+fn timed_apply(req: Request, step: TimedStep, fault: TimedFault) -> bool needs { Cache, std.sys.Clock.TestControl } fails { verify.Refused } {
+    let name = timed_name(step.slot)
+    let (version, control, age) = match step.op {
+        .Fresh => (1u8, "max-age=2", "0"),
+        .Aged => (2u8, "max-age=20, s-maxage=3", if fault == .ResetAge { "0" } else { "1" }),
+        .Expired if fault == .KeepExpired => return false,
+        .Expired => (3u8, "max-age=2", "2"),
+        .Zero => (3u8, "max-age=30, s-maxage=0", "0"),
+        .Revalidate => (3u8, "max-age=30, no-cache", "0"),
+        .NoStore => (3u8, if fault == .DropOld { "max-age=0" } else { "no-store" }, "0"),
+        .Tick => {
+            if fault != .FreezeClock { std.sys.Clock.Test.advance(std.time.seconds(1i64)) }
+            return false
+        },
+        .Delete => {
+            return match try Cache.delete(name, req, CacheQueryOptions {}) {
+                .Ok(_) => fault != .FalseDelete,
+                .Err(.NotFound) => false,
+                _ => fail verify.Refused {},
+            }
+        },
+    }
+    let resp = Response.bytes(200u16, "application/octet-stream", [version])
+        .with_header("cache-control", control).with_header("age", age)
+    Cache.put(name, req, resp) catch { _ => fail verify.Refused {} }
+    false
+}
+
+fn timed_read(req: Request, slot: u64) -> TimedSlot needs { Cache } fails { verify.Refused } {
+    let hit = Cache.match_request(timed_name(slot), req, CacheQueryOptions {}) catch {
+        CacheError.NotFound => return TimedSlot {},
+        _ => fail verify.Refused {},
+    }
+    if hit.status != 200u16 || hit.body.len() != 1u64 { fail verify.Refused {} }
+    let .Some(value) = hit.headers.get_view("age") else { fail verify.Refused {} }
+    let age = std.num.parse_u8(value) catch { _ => fail verify.Refused {} }
+    TimedSlot { version: hit.body[0], age }
+}
+
+struct TimedSut {
+    trace: Vec<TimedStep> = []
+    state: TimedState = TimedState {}
+    fault: TimedFault = .None
+}
+
+impl verify.Sut<TimedState, TimedStep> for TimedSut {
+    fn reset(mut sut: TimedSut) {
+        sut.trace.clear()
+        sut.state = TimedState {}
+    }
+
+    fn apply(mut sut: TimedSut, action: TimedStep) fails { verify.Refused } {
+        sut.trace.push(action)
+        let req = cache_request(.Get)
+        provide { std.sys.Clock.Test, Cache.TimedMemory } {
+            for step in sut.trace { sut.state.deleted = timed_apply(req, step, sut.fault)? }
+            for slot in 0..2 { sut.state.slots[slot] = timed_read(req, slot)? }
+        }
+    }
+
+    fn observe(sut: TimedSut) -> TimedState { sut.state }
+}
+
+test "Cache.TimedMemory conforms across writes, expiry and deletion in two namespaces" {
+    let spec = verify.spec<TimedModel, TimedState, TimedStep>(TimedModel {})
+    let space = spec.explore(.{ name: "timed_cache", max_states: .Some(34u64), deadlock: true })
+    assert space.states_len() == 34u64 && space.generated_edges() == 510u64
+    let real = TimedSut {}
+    spec.conform(space, mut real, .{ name: "timed_memory" })
+    let mutants: Vec<(str, TimedFault)> = [
+        ("keep_expired", .KeepExpired), ("drop_old", .DropOld), ("reset_age", .ResetAge),
+        ("freeze_clock", .FreezeClock), ("false_delete", .FalseDelete),
+    ]
+    for (name, fault) in mutants {
+        let sut = TimedSut { fault }
+        let proof = spec.try_conform(space, mut sut, .{ name: name.clone() })
+        verify.breaks(name, proof, kind: .Some(.ConformDrift)).assert_caught()
     }
 }
 

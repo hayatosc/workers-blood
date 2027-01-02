@@ -141,6 +141,7 @@ struct CachePolicy {
     shared: Option<u64> = .None
     max_age: Option<u64> = .None
     strip_cookie: bool = false
+    revalidate: bool = false
 }
 
 @budget(max_heap_allocs: 0)
@@ -148,7 +149,11 @@ fn CachePolicy.directive(mut policy: CachePolicy, item: str) -> bool {
     let eq = std.text.find_byte_in(item, 0, item.len(), '=')
     let head: view str = item[0..eq]
     let name = head.trim_view()
-    if std.text.eq_ignore_ascii_case(name, "no-store") || std.text.eq_ignore_ascii_case(name, "no-cache") { return false }
+    if std.text.eq_ignore_ascii_case(name, "no-store") { return false }
+    if std.text.eq_ignore_ascii_case(name, "no-cache") {
+        policy.revalidate = true
+        return true
+    }
     let rest: view str = item[std.num.min(eq + 1u64, item.len())..]
     let raw = rest.trim_view()
     let value: view str = if raw.len() >= 2u64 && raw.byte(0) == '"' && raw.byte(raw.len() - 1u64) == '"' {
@@ -210,20 +215,28 @@ fn CacheFreshness.age(fresh: CacheFreshness, now: u64) -> Option<u64> {
     .Some(age / CACHE_SECOND)
 }
 
+@derive(Copy)
+enum CacheWrite {
+    Ignore
+    Evict
+    Store { freshness: CacheFreshness }
+}
+
 @budget(max_heap_allocs: 0)
-fn cache_freshness(headers: Headers, now: u64) -> Option<CacheFreshness> {
+fn cache_write(headers: Headers, now: u64) -> CacheWrite {
     let policy = CachePolicy {}
     if headers.get_all_view("cache-control") is .Some(lines) {
         for line in lines {
-            if !policy.read(line) { return .None }
+            if !policy.read(line) { return .Ignore }
         }
     }
-    if !policy.strip_cookie && headers.has("set-cookie") { return .None }
+    if !policy.strip_cookie && headers.has("set-cookie") { return .Ignore }
+    if policy.revalidate { return .Evict }
     let date = cache_time(headers, "date") ?? now
     let lifetime_ns = if policy.shared is .Some(shared) { shared.saturating_mul(CACHE_SECOND) }
         else if policy.max_age is .Some(max_age) { max_age.saturating_mul(CACHE_SECOND) }
         else {
-            let .Some(end) = cache_time(headers, "expires") else { return .None }
+            let .Some(end) = cache_time(headers, "expires") else { return .Evict }
             end.saturating_sub(date)
         }
     let age = match headers.get_view("age") {
@@ -231,8 +244,8 @@ fn cache_freshness(headers: Headers, now: u64) -> Option<CacheFreshness> {
         .Some(text) => range_number(text.trim_view()) ?? 0u64,
     }
     let initial_age_ns = std.num.max(now.saturating_sub(date), age.saturating_mul(CACHE_SECOND))
-    if initial_age_ns >= lifetime_ns { return .None }
-    .Some(CacheFreshness { stored_ns: now, initial_age_ns, lifetime_ns })
+    if initial_age_ns >= lifetime_ns { return .Evict }
+    .Store { freshness: CacheFreshness { stored_ns: now, initial_age_ns, lifetime_ns } }
 }
 
 struct CachedResponse {
@@ -249,14 +262,20 @@ fn store_response(
     name: Option<str>, req: Request, resp: Response, now: Option<u64>,
 ) fails { CacheError } {
     validate_cache_put(req, resp)?
+    let key = CacheKey { name: name.clone(), url: req.url.clone() }
     let freshness: Option<CacheFreshness> = .None
     if now is .Some(time) {
-        freshness = cache_freshness(resp.headers, time)
-        if freshness.is_none() { return }
+        match cache_write(resp.headers, time) {
+            .Ignore => return,
+            .Evict => {
+                std.sync.Shared.with_mutex(entries) { mut store => let _ = store.remove(key) }
+                return
+            },
+            .Store { freshness: info } => { freshness = .Some(info) },
+        }
     }
     let response = resp.clone()
     if freshness.is_some() { let _ = response.headers.delete("set-cookie") }
-    let key = CacheKey { name: name.clone(), url: req.url.clone() }
     std.sync.Shared.with_mutex(entries) { mut store =>
         store.insert(key, CachedResponse { response, freshness })
     }
