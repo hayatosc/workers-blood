@@ -238,14 +238,33 @@ test "AI Search item page counts agree with the returned documents, page limit a
         let reported = if t.bool() { count } else { t.pick(54) }
         let info = SearchPageInfo { count: reported.to_u32(), total_count: total, page, per_page: limit.to_u8() }
         let valid = page != 0u32 && limit > 0u64 && limit < 51u64 && reported == count && count <= std.num.min(limit, total)
-        (try validate_item_page(info, count)).is_ok() == valid
+        (try validate_search_page(count, .Some(info), .None, .None, 50u8)).is_ok() == valid
     }
 }
 
 test "AI Search item pages allow empty terminal results even when earlier pages had matches" {
     let empty = SearchPageInfo { count: 0u32, total_count: 50u64, page: 2u32, per_page: 50u8 }
-    validate_item_page(empty, 0u64)?
-    assert (try validate_item_page(empty, 1u64)) is .Err(.BadWire)
+    validate_search_page(0u64, .Some(empty), .None, .None, 50u8)?
+    assert (try validate_search_page(1u64, .Some(empty), .None, .None, 50u8)) is .Err(.BadWire)
+}
+
+test "AI Search instance and item pages honor explicit bounds with or without response metadata" (seed: u64) {
+    verify.property(seed: seed ^ 953u64, trials: 128) { mut t =>
+        let .Some(maximum) = SearchItemLimit.check(if t.bool() { 50u8 } else { 100u8 }) else { return false }
+        let page = t.uint_span(1, 10000).to_u32()
+        let limit = t.uint_span(1, maximum.to_u64()).to_u8()
+        let count = t.pick(104)
+        let info = SearchPageInfo {
+            page: if t.bool() { page } else { page + 1u32 },
+            per_page: if t.bool() { limit } else { t.pick(102).to_u8() },
+            count: count.to_u32(), total_count: t.pick(204),
+        }
+        let fits = count <= limit.to_u64()
+        let valid = fits && info.page == page && info.per_page == limit && count <= info.total_count
+        let result = try validate_search_page(count, .Some(info), .Some(page), .Some(limit), maximum)
+        let sparse = try validate_search_page(count, .None, .Some(page), .Some(limit), maximum)
+        result.is_ok() == valid && sparse.is_ok() == fits
+    }
 }
 
 test "AI Search namespace selection accepts one through ten nonempty IDs and excludes named instances" {

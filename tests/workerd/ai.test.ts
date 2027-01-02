@@ -11,6 +11,103 @@ describe('AI Search on workerd with a local binding', () => {
   }
   const chunk = { id: 'found', type: 'text', score: 0.9, item }
 
+  it('lists instances in a namespace and checks the requested page and identities', async () => {
+    const docs = {
+      id: 'docs',
+      type: 'd1',
+      source: 'guides',
+      namespace: 'wiki',
+      status: 'waiting',
+      paused: false,
+    }
+    const page = {
+      result: [docs],
+      result_info: { page: 2, per_page: 100, count: 1, total_count: 101 },
+    }
+    const list = vi
+      .fn<() => Promise<unknown>>()
+      .mockResolvedValueOnce({ result: [] })
+      .mockResolvedValueOnce(page)
+      .mockResolvedValueOnce(page)
+      .mockResolvedValueOnce({ result: [{ id: ' ' }] })
+    const request = (query = '') =>
+      worker.fetch(new Request('https://app/ai/instances' + query), { TEST_SEARCH: { list } })
+    expect(await (await request()).json()).toEqual({ result: [] })
+    expect(list).toHaveBeenCalledExactlyOnceWith({
+      page: 1,
+      per_page: 20,
+      order_by_direction: 'desc',
+    })
+    expect(await (await request('?search=doc')).json()).toEqual(page)
+    expect(list).toHaveBeenLastCalledWith({
+      page: 2,
+      per_page: 100,
+      search: 'doc',
+      order_by_direction: 'asc',
+    })
+    expect(await (await request()).text()).toContain('BadWire')
+    expect(await (await request()).text()).toContain('BadWire')
+    expect(await (await request('?instance=docs')).text()).toContain('Failed')
+    expect(list).toHaveBeenCalledTimes(4)
+  })
+
+  it('reads index settings and stats from named instances and direct bindings', async () => {
+    const docs = {
+      id: 'docs',
+      paused: true,
+      embedding_model: 'vector',
+      index_method: { vector: true, keyword: false },
+      fusion_method: 'rrf',
+      score_threshold: 0,
+      cache: false,
+      cache_ttl: 7200,
+      indexing_options: { keyword_tokenizer: 'trigram', use_ocr: true },
+      retrieval_options: {
+        keyword_match_mode: 'or',
+        boost_by: [{ field: 'date', direction: 'desc' }],
+      },
+      custom_metadata: [{ field_name: 'date', data_type: 'datetime' }],
+      last_activity: '2026-12-08T12:00:00Z',
+    }
+    const progress = {
+      queued: 0,
+      running: 1,
+      completed: 25,
+      error: 1,
+      skipped: 0,
+      outdated: 3,
+      last_activity: docs.last_activity,
+      file_embed_errors: { guide: { reason: 'empty' } },
+      engine: {
+        vectorize: { vectorsCount: 71, dimensions: 768 },
+        r2: { payloadSizeBytes: 2 ** 34, metadataSizeBytes: 96, objectCount: 26 },
+      },
+    }
+    const info = vi
+      .fn<() => Promise<unknown>>()
+      .mockResolvedValue({ ...docs, type: null, source: null })
+    const stats = vi
+      .fn<() => Promise<unknown>>()
+      .mockResolvedValueOnce(progress)
+      .mockResolvedValueOnce({ completed: 0 })
+      .mockResolvedValueOnce({ queued: -1 })
+    const get = vi.fn<(id: string) => unknown>().mockReturnValue({ info, stats })
+    const request = (method: string, id = '') =>
+      worker.fetch(
+        new Request('https://app/ai/instances?' + method + '=1' + (id && '&instance=' + id)),
+        { TEST_SEARCH: id ? { get } : { info, stats } },
+      )
+    expect(await (await request('info', 'docs')).json()).toEqual(docs)
+    expect(get).toHaveBeenCalledExactlyOnceWith('docs')
+    expect(info).toHaveBeenCalledExactlyOnceWith()
+    expect(await (await request('info')).json()).toEqual(docs)
+    expect(await (await request('info', 'other')).text()).toContain('BadWire')
+    expect(await (await request('stats')).json()).toEqual(progress)
+    expect(stats).toHaveBeenCalledExactlyOnceWith()
+    expect(await (await request('stats', 'docs')).json()).toEqual({ completed: 0 })
+    expect(await (await request('stats')).text()).toContain('BadWire')
+  })
+
   it('reindexes a specific item and checks the returned identity', async () => {
     const queued = { id: 'old', key: item.key, status: 'queued', metadata: item.metadata }
     const sync = vi
