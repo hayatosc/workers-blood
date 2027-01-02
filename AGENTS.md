@@ -30,4 +30,4 @@
 
 - Static & Blood gate (bridge sync, formatting, lint, typecheck, and `blood test`): `hk check --all`
 - Full JS + `workerd` suite: `bun run test` (build changed examples first when tests load compiled Wasm)
-- Template changes (`_templates/` or `create.sh`): scaffold outside this repo with `sh "$PWD/create.sh"`, then run `npm install && blood pkg lock && blood pkg fetch && npm run build` (plus `npm start` for entrypoint/config changes) — `npm` is intentional here because the scaffolded template is a consumer npm project.
+- Template changes (`_templates/` or `create.sh`): scaffold outside this repo with `sh "$PWD/create.sh" <target-dir> && cd <target-dir>`, then run `npm install && blood pkg lock && blood pkg fetch && npm run build` (plus `npm start` for entrypoint/config changes) — `npm` is intentional here because the scaffolded template is a consumer npm project.
