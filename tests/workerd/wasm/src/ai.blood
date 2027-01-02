@@ -91,6 +91,14 @@ fn indexing_jobs(index: workers.host.AiSearch, req: workers.Request) -> workers.
 }
 
 fn search_docs(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError } {
+    if req.path == "/ai/websearch" {
+        let ai = workers.host.Ai { binding: "TEST_AI" }
+        let query = req.text() catch { _ => fail .Failed }
+        return ai.web_search(.{
+            gateway_id: "main", query, provider: .Some(.Exa),
+            limit: .Some(workers.host.WebSearchLimit(3u8)), byok_alias: .Some("news"),
+        })?
+    }
     let index = workers.host.AiSearch { binding: "TEST_SEARCH", instance: req.query_param("instance") }
     if req.path == "/ai/items" { return indexed_documents(index, req)? }
     if req.path == "/ai/jobs" { return .{ head: indexing_jobs(index, req)?, body: .None } }

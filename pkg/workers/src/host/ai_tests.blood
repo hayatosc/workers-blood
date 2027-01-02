@@ -1,5 +1,73 @@
 namespace workers.host
 
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct WebSearchWire {
+    gateway_id: str
+    query: str
+    @std.Json(omit_empty)
+    provider: Option<str> = .None
+    @std.Json(omit_empty)
+    limit: Option<u8> = .None
+    @std.Json(omit_empty)
+    byok_alias: Option<str> = .None
+}
+
+test "Web Search preserves escaped queries and distinguishes explicit settings from defaults" (seed: u64) {
+    verify.property(seed: seed ^ 1916u64, trials: 96) { mut t =>
+        let gateway_id = "g-${t.utf8(24)}"
+        let query = "茶${t.utf8(96)}"
+        let request = WebSearchRequest { gateway_id: gateway_id.clone(), query: query.clone() }
+        let wire = WebSearchWire { gateway_id, query }
+        match t.pick(4) {
+            0 => { request.provider = .Some(.Ceramic); wire.provider = .Some("ceramic") },
+            1 => { request.provider = .Some(.Exa); wire.provider = .Some("exa") },
+            2 => { request.provider = .Some(.Linkup); wire.provider = .Some("linkup") },
+            _ => {},
+        }
+        if t.bool() {
+            let n = t.uint_span(1u64, 10u64).to_u8()
+            request.limit = WebSearchLimit.check(n)
+            wire.limit = .Some(n)
+        }
+        if t.bool() {
+            let alias = "my_Key-${t.draw<u32>()}"
+            request.byok_alias = .Some(alias.clone())
+            wire.byok_alias = .Some(alias)
+        }
+        let .Ok(body) = (try web_search_body(request)) else { return false }
+        body == std.json.encode(wire)
+    }
+}
+
+test "Web Search counts query characters and admits exactly the documented alias and result ranges" {
+    for i in 0u64..256u64 {
+        assert WebSearchLimit.check(i.to_u8()).is_some() == (i >= 1u64 && i <= 10u64)
+    }
+    let request = WebSearchRequest { gateway_id: "default", query: std.text.repeat("🍵", 1024) }
+    validate_web_search(request)?
+    request.query.push("a")
+    assert (try web_search_body(request)) is .Err(.Failed)
+    request.query = ""
+    assert (try web_search_body(request)) is .Err(.Failed)
+    request.query = "tea"
+    request.gateway_id = " "
+    assert (try web_search_body(request)) is .Err(.Failed)
+    request.gateway_id = "main"
+    for alias in ["", "茶", "a/b", std.text.repeat("a", 65)] {
+        request.byok_alias = .Some(alias.clone())
+        assert (try web_search_body(request)) is .Err(.Failed)
+    }
+    for i in 0u64..128u64 {
+        let alias = std.text.repeat("x", 63)
+        let .Some(ch) = std.text.Ascii.check(i.to_u8()) else { assert false; return }
+        alias.push_ascii(ch)
+        request.byok_alias = .Some(alias)
+        let allowed = (i >= 48 && i <= 57) || (i >= 65 && i <= 90) || (i >= 97 && i <= 122) || i == 45 || i == 95
+        assert (try validate_web_search(request)).is_ok() == allowed
+    }
+}
+
 test "AI Search upload polling is opt-in and timings preserve service bounds" {
     assert SearchPollInterval.check(0u32).is_none()
     assert SearchPollTimeout.check(0u32).is_none()

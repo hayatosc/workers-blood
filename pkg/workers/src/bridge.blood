@@ -463,19 +463,20 @@ op==="ai.createJob"||op==="ai.jobInfo"||op==="ai.cancelJob"||op==="ai.jobLogs")r
 "ai.items"||op==="ai.itemInfo"||op==="ai.syncItem"||op==="ai.download"||op==="ai.itemLogs"||op==="ai.itemChunks"||op==="\
 ai.deleteItem")return runSearchItems(op,args,body,ctx);if(op==="ai.search"||op==="ai.searchChat"||op==="ai.searchStream")
 return runSearch(op,args,body,ctx);if(op==="ai.toMarkdown"||op==="ai.toMarkdownBatch"||op==="ai.markdownFormats")return convertDocument(op,
-args,body,ctx);if(op==="ai.models"){let ai=binding(ctx.env,args.binding),models=await bindingMethod(ai,"models")(aiRecord(decodePlainJson(body)));
-if(!Array.isArray(models))throw TypeError("Invalid AI model list");return encodePlainJson(models)}if(op!=="ai.run"&&op!==
-"ai.stream"&&op!=="ai.binary"&&op!=="ai.raw")throw TypeError(`Unknown AI operation: ${op}`);let run=bindingMethod(binding(ctx.
-env,args.binding),"run"),{model}=args;if(typeof model!=="string")throw TypeError("Invalid AI model");let input=decodePlainJson(body);
-if(!isRecord(input))throw TypeError("Invalid AI input");if(input.stream!==void 0&&(typeof input.stream!=="boolean"||op!==
-"ai.raw"&&input.stream!==(op==="ai.stream")))throw TypeError("Invalid AI stream flag");if(op==="ai.stream")input.stream=
-!0;let options=aiOptions(args.options,op),result=options?await run(model,input,options):await run(model,input);if(isBodyStream(result))
-return registerAiStream(result,op==="ai.stream"||op==="ai.binary",ctx);if(result instanceof ArrayBuffer||ArrayBuffer.isView(result)){
-if(op!=="ai.binary")throw TypeError("Unexpected AI bytes");let bytes=result instanceof ArrayBuffer?new Uint8Array(result):
-new Uint8Array(result.buffer,result.byteOffset,result.byteLength),stream=new ReadableStream({start(controller){controller.
-enqueue(bytes),controller.close()}});return json(ctx.streams.add(stream))}if(result instanceof Response){if(op==="ai.raw")
-return ctx.streams.encodeResponse(result);throw cancelUnused(result.body),TypeError("Invalid AI result")}if(op!=="ai.run")
-throw TypeError("Invalid AI result");return encodePlainJson(result)}
+args,body,ctx);if(op==="ai.models"||op==="ai.websearch"){let ai=binding(ctx.env,args.binding),result=await bindingMethod(ai,
+op.slice(3))(aiRecord(decodePlainJson(body)));if(op==="ai.websearch")return aiResult(op,result,ctx);if(!Array.isArray(result))
+throw TypeError("Invalid AI model list");return encodePlainJson(result)}if(op!=="ai.run"&&op!=="ai.stream"&&op!=="ai.bin\
+ary"&&op!=="ai.raw")throw TypeError(`Unknown AI operation: ${op}`);let run=bindingMethod(binding(ctx.env,args.binding),"\
+run"),{model}=args;if(typeof model!=="string")throw TypeError("Invalid AI model");let input=decodePlainJson(body);if(!isRecord(input))
+throw TypeError("Invalid AI input");if(input.stream!==void 0&&(typeof input.stream!=="boolean"||op!=="ai.raw"&&input.stream!==
+(op==="ai.stream")))throw TypeError("Invalid AI stream flag");if(op==="ai.stream")input.stream=!0;let options=aiOptions(args.
+options,op),result=options?await run(model,input,options):await run(model,input);return aiResult(op,result,ctx)}function aiResult(op,
+result,ctx){if(isBodyStream(result))return registerAiStream(result,op==="ai.stream"||op==="ai.binary",ctx);if(result instanceof
+ArrayBuffer||ArrayBuffer.isView(result)){if(op!=="ai.binary")throw TypeError("Unexpected AI bytes");let bytes=result instanceof
+ArrayBuffer?new Uint8Array(result):new Uint8Array(result.buffer,result.byteOffset,result.byteLength),stream=new ReadableStream({start(controller){
+controller.enqueue(bytes),controller.close()}});return json(ctx.streams.add(stream))}if(result instanceof Response){if(op===
+"ai.raw"||op==="ai.websearch")return ctx.streams.encodeResponse(result);throw cancelUnused(result.body),TypeError("Inval\
+id AI result")}if(op!=="ai.run")throw TypeError("Invalid AI result");return encodePlainJson(result)}
 function isImageType(value){return typeof value==="string"&&/^image\/[a-z0-9.+-]+$/.test(value)}function imageInfo(value){
 if(!isRecord(value)||!isImageType(value.format))throw TypeError("Invalid image format");let{format,fileSize,width,height}=value;
 if(format==="image/svg+xml")return{format};if(!positiveInteger(fileSize)||!positiveU32(width)||!positiveU32(height))throw TypeError("\
@@ -920,20 +921,17 @@ failed.add(error.index);let expected=instances?.[error.index].id;if(expected!==v
 id)throw TypeError("Unexpected workflow batch error ID")}let successful=instances?.filter((_,index)=>!failed.has(index)),
 created=result.created.map((item,index)=>checkedInstance(item,successful?.[index].id));if(new Set(created.map((item)=>item.
 id)).size!==created.length)throw TypeError("Duplicate created workflow ID");return json({created:created.map((item)=>saveInstance(ctx,
-item)),errors})}let instance=ctx.value(args.handle);if(!isRecord(instance)||!hasMethod(instance,"status"))throw TypeError("\
-Invalid workflow instance");switch(op){case"workflow.status":{let result=await instance.status();if(!isRecord(result)||typeof result.
-status!=="string")throw TypeError("Invalid workflow status");let{status,output,error,rollback}=result;return encodeRpcJson({status,
-...output!==void 0&&{output},...error!==void 0&&{error},...rollback!==void 0&&{rollback}})}case"workflow.sendEvent":{if(!hasMethod(instance,
-"sendEvent"))throw TypeError("Invalid workflow instance");let payload=decodeRpcJson(body);await instance.sendEvent({type:workflowName(args.
-event_type),payload});break}case"workflow.restartFrom":{if(!hasMethod(instance,"restart"))throw TypeError("Invalid workf\
-low instance");let name=stepName(args.name),{count,step_type:type}=args;if(typeof count!=="number"||!Number.isInteger(count)||
-type!=="do"&&type!=="sleep"&&type!=="waitForEvent")throw TypeError("Invalid Workflow restart target");await instance.restart({from:{name,
-count,type}});break}case"workflow.terminateWithRollback":{if(!hasMethod(instance,"terminate"))throw TypeError("Invalid w\
-orkflow instance");await instance.terminate({rollback:!0});break}case"workflow.delete":if(instance.id!==workflowName(args.
-id))throw TypeError("Unexpected workflow instance ID");await bindingMethod(instance,"delete")();break;case"workflow.paus\
-e":case"workflow.resume":case"workflow.terminate":case"workflow.restart":{let method=op.slice(9);if(!hasMethod(instance,
-method))throw TypeError("Invalid workflow instance");await instance[method]();break}default:throw Error("Unknown workflo\
-w operation")}return new Uint8Array}
+item)),errors})}let instance=ctx.value(args.handle);if(!isRecord(instance))throw TypeError("Invalid workflow instance");
+let getStatus=bindingMethod(instance,"status");switch(op){case"workflow.status":{let result=await getStatus();if(!isRecord(result)||
+typeof result.status!=="string")throw TypeError("Invalid workflow status");let{status,output,error,rollback}=result;return encodeRpcJson({status,
+...output!==void 0&&{output},...error!==void 0&&{error},...rollback!==void 0&&{rollback}})}case"workflow.sendEvent":{let payload=decodeRpcJson(body);
+await bindingMethod(instance,"sendEvent")({type:workflowName(args.event_type),payload});break}case"workflow.restartFrom":{
+let name=stepName(args.name),{count,step_type:type}=args;if(typeof count!=="number"||!Number.isInteger(count)||type!=="d\
+o"&&type!=="sleep"&&type!=="waitForEvent")throw TypeError("Invalid Workflow restart target");await bindingMethod(instance,
+"restart")({from:{name,count,type}});break}case"workflow.terminateWithRollback":await bindingMethod(instance,"terminate")({rollback:!0});
+break;case"workflow.delete":if(instance.id!==workflowName(args.id))throw TypeError("Unexpected workflow instance ID");await bindingMethod(instance,
+"delete")();break;case"workflow.pause":case"workflow.resume":case"workflow.terminate":case"workflow.restart":await bindingMethod(instance,
+op.slice(9))();break;default:throw Error("Unknown workflow operation")}return new Uint8Array}
 function queryOptions(args){let{binding:_,...options}=args;return options}async function runVectorizeCall(op,args,body,ctx){
 let index=binding(ctx.env,args.binding);if(op==="vectorize.describe")return encodeHostJson(await bindingMethod(index,"de\
 scribe")());let payload=JSON.parse(decodeWireText(body));switch(op){case"vectorize.insert":return encodeHostJson(await bindingMethod(index,

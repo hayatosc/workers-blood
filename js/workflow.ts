@@ -318,8 +318,7 @@ export async function runWorkflowCall(
     const input = decodeRpcJson(body)
     if (op === 'workflow.waitForEvent') return waitForEvent(workflow.step, name, input)
     if (op === 'workflow.sleep' || op === 'workflow.sleepUntil') {
-      const relative = op === 'workflow.sleep'
-      const method = relative ? 'sleep' : 'sleepUntil'
+      const method = op === 'workflow.sleep' ? 'sleep' : 'sleepUntil'
       if (!workflow.step[method]) throw new MissingBinding('No Workflow sleep API')
       if (typeof input !== 'number' || !Number.isInteger(input))
         throw new TypeError('Invalid Workflow sleep time')
@@ -402,11 +401,11 @@ export async function runWorkflowCall(
   }
 
   const instance = ctx.value(args.handle)
-  if (!isRecord(instance) || !hasMethod(instance, 'status'))
-    throw new TypeError('Invalid workflow instance')
+  if (!isRecord(instance)) throw new TypeError('Invalid workflow instance')
+  const getStatus = bindingMethod(instance, 'status')
   switch (op) {
     case 'workflow.status': {
-      const result: unknown = await instance.status()
+      const result = await getStatus()
       if (!isRecord(result) || typeof result.status !== 'string')
         throw new TypeError('Invalid workflow status')
       const { status, output, error, rollback } = result
@@ -418,13 +417,11 @@ export async function runWorkflowCall(
       })
     }
     case 'workflow.sendEvent': {
-      if (!hasMethod(instance, 'sendEvent')) throw new TypeError('Invalid workflow instance')
       const payload = decodeRpcJson(body)
-      await instance.sendEvent({ type: workflowName(args.event_type), payload })
+      await bindingMethod(instance, 'sendEvent')({ type: workflowName(args.event_type), payload })
       break
     }
     case 'workflow.restartFrom': {
-      if (!hasMethod(instance, 'restart')) throw new TypeError('Invalid workflow instance')
       const name = stepName(args.name)
       const { count, step_type: type } = args
       if (
@@ -433,14 +430,12 @@ export async function runWorkflowCall(
         (type !== 'do' && type !== 'sleep' && type !== 'waitForEvent')
       )
         throw new TypeError('Invalid Workflow restart target')
-      await instance.restart({ from: { name, count, type } })
+      await bindingMethod(instance, 'restart')({ from: { name, count, type } })
       break
     }
-    case 'workflow.terminateWithRollback': {
-      if (!hasMethod(instance, 'terminate')) throw new TypeError('Invalid workflow instance')
-      await instance.terminate({ rollback: true })
+    case 'workflow.terminateWithRollback':
+      await bindingMethod(instance, 'terminate')({ rollback: true })
       break
-    }
     case 'workflow.delete':
       if (instance.id !== workflowName(args.id))
         throw new TypeError('Unexpected workflow instance ID')
@@ -449,12 +444,9 @@ export async function runWorkflowCall(
     case 'workflow.pause':
     case 'workflow.resume':
     case 'workflow.terminate':
-    case 'workflow.restart': {
-      const method = op.slice('workflow.'.length)
-      if (!hasMethod(instance, method)) throw new TypeError('Invalid workflow instance')
-      await instance[method]()
+    case 'workflow.restart':
+      await bindingMethod(instance, op.slice('workflow.'.length))()
       break
-    }
     default:
       throw new Error('Unknown workflow operation')
   }

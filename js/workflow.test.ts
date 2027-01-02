@@ -454,6 +454,21 @@ describe('runWorkflowCall', () => {
     await expect(run('cancel', handle)).rejects.toThrow('Unknown workflow operation')
   })
 
+  it('resolves each workflow control once and preserves its receiver', async () => {
+    const { instance, run } = setup()
+    await run('get', binding, text('task_1'))
+    const { status, pause } = instance
+    const getStatus = vi.fn<() => typeof status>(() => status)
+    const getPause = vi.fn<() => typeof pause>(() => pause)
+    Object.defineProperties(instance, { status: { get: getStatus }, pause: { get: getPause } })
+    await run('status', { handle: 1 })
+    expect(getStatus).toHaveBeenCalledOnce()
+    expect(status.mock.contexts).toEqual([instance])
+    await run('pause', { handle: 1 })
+    expect(getPause).toHaveBeenCalledOnce()
+    expect(pause.mock.contexts).toEqual([instance])
+  })
+
   it('deletes only the named instance and awaits per-instance batch results', async () => {
     const { instance, flow, run } = setup()
     await run('get', binding, text('task_1'))

@@ -14,6 +14,43 @@ function mockAi() {
   return { ctx, run, call }
 }
 
+describe('Workers AI Web Search', () => {
+  it('preserves the binding receiver and leaves the search response unread', async () => {
+    const cancel = vi.fn<() => void>()
+    const response = new Response(new ReadableStream({ cancel }))
+    const websearch = vi.fn<(input: unknown) => Promise<Response>>().mockResolvedValue(response)
+    const ai = { websearch }
+    const ctx = new Invocation({ MODEL: ai })
+    const request = { gatewayId: 'main', query: '茶' }
+    const head = decodeResponse(
+      await runAiCall('ai.websearch', { binding: 'MODEL' }, json(request), ctx),
+    )
+    expect(websearch).toHaveBeenCalledExactlyOnceWith(request)
+    expect(websearch.mock.contexts[0]).toBe(ai)
+    expect(await head.text()).toBe('1')
+    expect(response.bodyUsed).toBe(false)
+    await ctx.streams.run('stream.cancel', 1)
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
+  it('rejects malformed requests and releases unexpected streams', async () => {
+    const cancel = vi.fn<() => void>()
+    const websearch = vi
+      .fn<() => Promise<unknown>>()
+      .mockResolvedValueOnce(new ReadableStream({ cancel }))
+      .mockResolvedValueOnce({ items: [] })
+    const ctx = new Invocation({ MODEL: { websearch } })
+    const call = (input: unknown) =>
+      runAiCall('ai.websearch', { binding: 'MODEL' }, json(input), ctx)
+    await expect(call([])).rejects.toThrow(TypeError)
+    expect(websearch).not.toHaveBeenCalled()
+    const request = { gatewayId: 'main', query: 'tea' }
+    await expect(call(request)).rejects.toThrow('Unexpected AI stream')
+    expect(cancel).toHaveBeenCalledOnce()
+    await expect(call(request)).rejects.toThrow('Invalid AI result')
+  })
+})
+
 describe('AI Search', () => {
   const args = { binding: 'SEARCH' }
   const named = { ...args, instance: 'docs' }
