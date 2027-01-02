@@ -497,7 +497,7 @@ pub struct WorkflowBatchResult {
     pub errors: Vec<WorkflowBatchError>
 }
 
-@budget(max_heap_allocs: 2)
+@budget(max_heap_allocs: 1)
 pub fn WorkflowBatchResult.into_results(move batch: WorkflowBatchResult) -> Vec<Result<WorkflowInstance, WorkflowBatchError>> fails { CallError } {
     let .Some(count) = WorkflowBatchSize.check(batch.created.len() + batch.errors.len()) else { fail .BadWire }
     order_workflows(move batch, count)?
@@ -505,21 +505,26 @@ pub fn WorkflowBatchResult.into_results(move batch: WorkflowBatchResult) -> Vec<
 
 fn order_workflows(move batch: WorkflowBatchResult, count: WorkflowBatchSize) -> Vec<Result<WorkflowInstance, WorkflowBatchError>> fails { CallError }
     ensures { out => out.len() == count } {
-    let errors: Vec<Option<WorkflowBatchError>> = Vec.filled(count, .None)
-    for error in move batch.errors {
-        let index = error.index.to_u64()
-        if index >= count || errors[index].is_some() { fail .BadWire }
-        errors[index] = .Some(error)
+    let slots: [Option<u8>; 100] = [.None; 100]
+    for slot in 0u64..batch.errors.len() {
+        let index = batch.errors[slot].index.to_u64()
+        if index >= count || slots[index].is_some() { fail .BadWire }
+        slots[index] = .Some(slot.to_u8())
     }
     batch.created.reverse()
     let out: Vec<Result<WorkflowInstance, WorkflowBatchError>> = Vec.with_capacity(count)
-    for entry in move errors {
-        match move entry {
-            .Some(error) => out.push(.Err(error)),
-            .None => {
-                let .Some(instance) = batch.created.try_pop() else { fail .BadWire }
-                out.push(.Ok(instance))
+    for i in 0u64..count {
+        if slots[i] is .Some(position) {
+            let slot = position.to_u64()
+            let error = batch.errors.swap_remove(slot) catch { _ => fail .BadWire }
+            if slot < batch.errors.len() {
+                let relocated = batch.errors[slot].index.to_u64()
+                slots[relocated] = .Some(position)
             }
+            out.push(.Err(error))
+        } else {
+            let .Some(instance) = batch.created.try_pop() else { fail .BadWire }
+            out.push(.Ok(instance))
         }
     }
     out
