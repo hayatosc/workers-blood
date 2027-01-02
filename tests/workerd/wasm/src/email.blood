@@ -16,9 +16,33 @@ pub fn wb_handle_scheduled(bytes: [u8]) {
     }
 }
 
+fn handle_email(move message: workers.host.IncomingEmail) -> workers.host.EmailDisposition needs { workers.host.Host, workers.Env, workers.host.EmailSender } {
+    let .Some(action) = workers.Env.get("ATTACHMENT_ACTION") else { return integration.receive_email(move message) }
+    let .Ok(raw) = (try message.raw()) else { return message.retry() }
+    let data: Option<Vec<u8>> = try raw.collect(message.envelope.raw_size)
+    let .Some(bytes) = data else { return message.retry() }
+    let .Ok(file) = (try workers.host.EmailAttachment.from_bytes("原文.eml", "message/rfc822", bytes.view_of())) else { return message.retry() }
+    let .Ok(icon) = (try workers.host.EmailAttachment.from_bytes("tea.png", "image/png", [0u8, 255u8], .Some("tea"))) else { return message.retry() }
+    let content = workers.host.EmailContent {
+        sender: workers.host.EmailAddress { email: message.envelope.recipient.clone() },
+        subject: "Copy",
+        body: .Html { html: "<img src=\"cid:tea\">" },
+        attachments: [file, icon],
+    }
+    if action == "reply" { return message.reply(move content) }
+    let outgoing = workers.host.OutgoingEmail {
+        content,
+        to: [workers.host.EmailAddress { email: message.envelope.sender.clone() }],
+    }
+    match (try workers.host.EmailSender.send("REPORT_EMAIL", outgoing)) {
+        .Ok(_) => message.accept(),
+        .Err(_) => message.retry(),
+    }
+}
+
 @export("wb_handle_email")
 pub fn wb_handle_email(bytes: [u8]) {
-    provide { workers.host.Host, workers.host.EnvHost } {
-        workers.host.dispatch_email(bytes, integration.receive_email)
+    provide { workers.host.Host, workers.host.EnvHost, workers.host.EmailSender.Live } {
+        workers.host.dispatch_email(bytes, handle_email)
     }
 }

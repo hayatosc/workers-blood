@@ -22,6 +22,7 @@ function singleLine(value: unknown): value is string {
 }
 
 const maxRecipients = 50
+const maxAttachments = 32
 const maxSubjectChars = 998
 const maxMessageBytes = 25 * 1024 * 1024
 
@@ -62,9 +63,35 @@ function emailParts(value: unknown) {
   throw new TypeError('Invalid email body')
 }
 
+function attachmentBytes(content: string) {
+  if (/\s/u.test(content)) throw new TypeError('Invalid email attachment data')
+  try {
+    return Uint8Array.fromBase64(content, { lastChunkHandling: 'strict' })
+  } catch {
+    throw new TypeError('Invalid email attachment data')
+  }
+}
+
+function attachment(value: unknown) {
+  if (!isRecord(value)) throw new TypeError('Invalid email attachment')
+  const { filename, mime_type: type, base64, content_id: contentId } = value
+  if (!emailField(filename) || !emailField(type) || typeof base64 !== 'string')
+    throw new TypeError('Invalid email attachment')
+  if (contentId !== undefined && !emailField(contentId))
+    throw new TypeError('Invalid attachment content ID')
+  return { filename, type, base64, contentId }
+}
+
+function decodeAttachment({ filename, type, base64, contentId }: ReturnType<typeof attachment>) {
+  const content = attachmentBytes(base64)
+  if (contentId === undefined)
+    return { filename, type, content, disposition: 'attachment' as const }
+  return { filename, type, content, disposition: 'inline' as const, contentId }
+}
+
 function emailContent(value: unknown) {
   if (!isRecord(value)) throw new TypeError('Invalid email content')
-  const { subject, sender, reply_to: replyTo } = value
+  const { subject, sender, reply_to: replyTo, attachments: files = [] } = value
   if (
     !emailField(subject) ||
     subject.length > maxSubjectChars * 2 ||
@@ -72,15 +99,20 @@ function emailContent(value: unknown) {
   )
     throw new TypeError('Invalid email subject')
   const parts = emailParts(value.body)
-  if (((parts.text?.length ?? 0) + (parts.html?.length ?? 0)) * 3 > maxMessageBytes) {
+  if (!Array.isArray(files) || files.length > maxAttachments)
+    throw new TypeError('Invalid email attachments')
+  const attachments = files.map(attachment)
+  const remaining = attachments.reduce((limit, file) => limit - file.base64.length, maxMessageBytes)
+  if (((parts.text?.length ?? 0) + (parts.html?.length ?? 0)) * 3 > remaining) {
     const encoder = new TextEncoder()
-    if (encoder.encode(parts.text).length + encoder.encode(parts.html).length > maxMessageBytes)
+    if (encoder.encode(parts.text).length + encoder.encode(parts.html).length > remaining)
       throw new TypeError('Email body too large')
   }
   return {
     from: address(sender),
     subject,
     ...parts,
+    ...(attachments.length && { attachments: attachments.map(decodeAttachment) }),
     ...(replyTo !== undefined && { replyTo: address(replyTo) }),
   }
 }

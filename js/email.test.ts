@@ -50,6 +50,57 @@ describe('Email Sending binding', () => {
   }
   const message = { content, to: [alice, owner], cc: [alice], bcc: [owner] }
 
+  const report = { filename: '報告.pdf', mime_type: 'application/pdf', base64: 'AAH/' }
+  const logo = { filename: 'logo.png', mime_type: 'image/png', base64: 'AQI=', content_id: 'icon' }
+
+  it('sends regular and inline attachments in order with their exact Base64 bytes', async () => {
+    const { send, submit } = outbox()
+    await submit({ ...message, content: { ...content, attachments: [report, logo] } })
+    expect(send.mock.calls[0][0]).toMatchObject({
+      attachments: [
+        {
+          filename: '報告.pdf',
+          type: 'application/pdf',
+          content: Uint8Array.of(0, 1, 255),
+          disposition: 'attachment',
+        },
+        {
+          filename: 'logo.png',
+          type: 'image/png',
+          content: Uint8Array.of(1, 2),
+          disposition: 'inline',
+          contentId: 'icon',
+        },
+      ],
+    })
+  })
+
+  it('checks every attachment and the encoded message budget before sending', async () => {
+    const { send, submit } = outbox()
+    const sendFiles = (attachments: unknown) =>
+      submit({ ...message, content: { ...content, attachments } })
+    const invalid = [
+      null,
+      {},
+      [null],
+      Array.from({ length: 33 }, () => ({ ...report })),
+      [report, { ...logo, content_id: ' ' }],
+      [{ ...report, filename: 'x\n' }],
+      [{ ...report, mime_type: '' }],
+      ...['a', 'AAA', 'AAA ', 'AA==AA==', 'AB==', 'AAJ=', '👋👋'].map((base64) => [
+        { ...report, base64 },
+      ]),
+    ]
+    await Promise.all(
+      invalid.map((files) => expect(sendFiles(files)).rejects.toThrow(/attachment/iu)),
+    )
+    const part = { ...report, base64: 'AAAA'.repeat(25 * 1024 * 32) }
+    await expect(sendFiles(Array.from({ length: 8 }, () => ({ ...part })))).rejects.toThrow('large')
+    expect(send).not.toHaveBeenCalled()
+    await sendFiles(Array.from({ length: 32 }, () => ({ ...report })))
+    expect(send).toHaveBeenCalledOnce()
+  })
+
   it('preserves mixed address forms and content without opening an inbound delivery', async () => {
     const { send, submit } = outbox()
     expect(await submit(message)).toEqual(json({ message_id: 'm-1' }))
@@ -164,6 +215,25 @@ describe('Email Worker deliveries', () => {
     body: { format: 'alternative', text: 'Hello', html: '<p>Hello</p>' },
   }
   const decisions = ['email.accept', 'email.reject', 'email.forward', 'email.reply']
+  it('keeps a reply available after rejecting malformed attachments', async () => {
+    const { delivery, reply, call } = fixture()
+    const file = { filename: 'note.txt', mime_type: 'text/plain', base64: 'dGVh' }
+    expect(() => call('email.reply', { ...content, attachments: [null] })).toThrow('attachment')
+    call('email.reply', { ...content, attachments: [file] })
+    expect(reply).not.toHaveBeenCalled()
+    await delivery.finish()
+    expect(reply.mock.calls[0][0]).toMatchObject({
+      attachments: [
+        {
+          filename: 'note.txt',
+          type: 'text/plain',
+          content: Uint8Array.of(116, 101, 97),
+          disposition: 'attachment',
+        },
+      ],
+    })
+  })
+
   it.each(decisions)('defers %s and excludes competing decisions', async (op) => {
     const { delivery, read, setReject, forward, reply, call } = fixture({ canBeForwarded: true })
     const args = { ...content, reason: 'unknown recipient', destination: 'team@example.com' }

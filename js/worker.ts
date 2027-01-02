@@ -331,10 +331,10 @@ function createImports(
     const group = op.split('.', 1)[0]
     if (group === 'fetch') return runFetchCall(op, args, wasmBody, invocation)
     if (group === 'cache') return runCacheCall(op, args, wasmBody, invocation, defer)
+    if (op === 'email.send') return sendEmail(invocation, args.name, wasmBody)
     const body = wasmBody.slice()
     switch (group) {
       case 'email':
-        if (op === 'email.send') return sendEmail(invocation, args.name, body)
         if (background || !invocation.email) throw new Error('No active email delivery')
         return invocation.email.run(op, args, invocation)
       case 'd1':

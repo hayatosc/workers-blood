@@ -8,6 +8,7 @@ fn email_line(value: str) -> bool {
 }
 
 pub const EMAIL_MAX_RECIPIENTS: u64 = 50u64
+pub const EMAIL_MAX_ATTACHMENTS: u64 = 32u64
 pub const EMAIL_MAX_SUBJECT_CHARS: u64 = 998u64
 pub const EMAIL_MAX_BYTES: u64 = 25u64 * 1024u64 * 1024u64
 
@@ -29,12 +30,30 @@ pub enum EmailBody {
 
 @derive(std.Json, Eq)
 @std.Json(deny_unknown_fields)
+pub struct EmailAttachment {
+    pub filename: str
+    pub mime_type: str
+    pub base64: str
+    @std.Json(omit_empty)
+    pub content_id: Option<str> = .None
+}
+
+@budget(max_heap_allocs: 1)
+pub fn EmailAttachment.from_bytes(move filename: str, move mime_type: str, data: [u8], move content_id: Option<str> = .None) -> EmailAttachment fails { EmailSendError } {
+    if std.enc.base64_encoded_len(data.len(), .Standard) > EMAIL_MAX_BYTES { fail .ContentTooLarge }
+    EmailAttachment { filename, mime_type, base64: std.enc.base64_str(data, .Standard), content_id }
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
 pub struct EmailContent {
     pub sender: EmailAddress
     pub subject: str
     pub body: EmailBody
     @std.Json(omit_empty)
     pub reply_to: Option<EmailAddress> = .None
+    @std.Json(omit_empty)
+    pub attachments: Vec<EmailAttachment> = []
 }
 
 @derive(std.Json, Eq)
@@ -51,6 +70,8 @@ pub enum EmailSendError {
     InvalidAddress
     InvalidSubject
     InvalidRecipientCount { count: u64 }
+    TooManyAttachments { count: u64 }
+    InvalidAttachment { index: u64 }
     EmptyBody
     ContentTooLarge
     Rejected { code: str }
@@ -74,7 +95,31 @@ fn valid_mailbox(address: EmailAddress) -> bool {
 }
 
 @budget(max_heap_allocs: 0)
-pub fn EmailContent.validate(content: EmailContent) fails { EmailSendError } {
+fn valid_attachment(file: EmailAttachment) -> bool {
+    if is_js_blank(file.filename) || !email_line(file.filename) || is_js_blank(file.mime_type) || !email_line(file.mime_type) { return false }
+    if file.content_id is .Some(id) && (is_js_blank(id) || !email_line(id)) { return false }
+    valid_attachment_data(file.base64)
+}
+
+@budget(max_heap_allocs: 0)
+fn valid_attachment_data(data: [u8]) -> bool
+    ensures { ok => !ok || data.len() % 4u64 == 0u64 } {
+    if data.len() % 4u64 != 0u64 { return false }
+    let scratch: [u8; 768] = [0u8; 768]
+    let chunk = std.enc.base64_encoded_len(scratch.len(), .Standard)
+    let offset = 0u64
+    while offset < data.len() {
+        let end = std.num.min(offset + chunk, data.len())
+        let .Ok(n) = (try std.enc.base64_decode_into(data[offset..end], .Standard, mut scratch)) else { return false }
+        if end < data.len() && n != scratch.len() { return false }
+        offset = end
+    }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+pub fn EmailContent.validate(content: EmailContent) fails { EmailSendError }
+    ensures { _ => content.attachments.len() <= EMAIL_MAX_ATTACHMENTS } {
     if !valid_mailbox(content.sender) { fail .InvalidAddress }
     if content.reply_to is .Some(address) && !valid_mailbox(address) { fail .InvalidAddress }
     if is_js_blank(content.subject) || !email_line(content.subject) ||
@@ -86,6 +131,14 @@ pub fn EmailContent.validate(content: EmailContent) fails { EmailSendError } {
     }
     if size == 0 { fail .EmptyBody }
     if size > EMAIL_MAX_BYTES { fail .ContentTooLarge }
+    if content.attachments.len() > EMAIL_MAX_ATTACHMENTS { fail .TooManyAttachments { count: content.attachments.len() } }
+    let remaining = EMAIL_MAX_BYTES - size
+    for index in 0..content.attachments.len() {
+        let file: view EmailAttachment = content.attachments[index]
+        if file.base64.len() > remaining { fail .ContentTooLarge }
+        if !valid_attachment(file) { fail .InvalidAttachment { index } }
+        remaining -= file.base64.len()
+    }
 }
 
 @budget(max_heap_allocs: 0)

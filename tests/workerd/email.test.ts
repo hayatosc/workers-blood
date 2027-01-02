@@ -96,6 +96,53 @@ describe('Email Worker through Blood on workerd', () => {
     return { message, open, forward, setReject }
   }
 
+  it.each(['send', 'reply'])(
+    'passes original bytes and inline content through %s',
+    async (action) => {
+      const { message, open, forward, setReject } = delivery()
+      const bytes = Uint8Array.from({ length: 65_537 }, (_, i) => i)
+      const send = vi
+        .fn<(message: unknown) => Promise<unknown>>()
+        .mockResolvedValue({ messageId: 'sent' })
+      const reply = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+      open.mockReturnValue(new Blob([bytes]).stream())
+      await worker.email(
+        { ...message, rawSize: bytes.length, reply },
+        {
+          ATTACHMENT_ACTION: action,
+          REPORT_EMAIL: { send },
+        },
+      )
+      expect(open).toHaveBeenCalledOnce()
+      const outgoing = {
+        from: message.to,
+        subject: 'Copy',
+        html: '<img src="cid:tea">',
+        attachments: [
+          {
+            filename: '原文.eml',
+            type: 'message/rfc822',
+            content: bytes,
+            disposition: 'attachment',
+          },
+          {
+            filename: 'tea.png',
+            type: 'image/png',
+            content: Uint8Array.of(0, 255),
+            disposition: 'inline',
+            contentId: 'tea',
+          },
+        ],
+      }
+      expect(send.mock.calls).toEqual(
+        action === 'send' ? [[{ ...outgoing, to: [message.from] }]] : [],
+      )
+      expect(reply.mock.calls).toEqual(action === 'reply' ? [[outgoing]] : [])
+      expect(forward).not.toHaveBeenCalled()
+      expect(setReject).not.toHaveBeenCalled()
+    },
+  )
+
   it('stores the exact MIME bytes only in the inbox namespace', async () => {
     const { message, open, forward, setReject } = delivery()
     const put = vi.spyOn(env.INBOX, 'put')

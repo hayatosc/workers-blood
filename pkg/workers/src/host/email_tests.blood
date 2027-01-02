@@ -12,6 +12,89 @@ fn sample_outgoing() -> OutgoingEmail {
     }
 }
 
+test "EmailSender.Memory preserves ordinary and inline attachments through the JSON boundary" {
+    let state = std.sync.Shared.new_mutex<MemEmailOutbox>(MemEmailOutbox.new("OUT"))
+    defer std.sync.Shared.release_mutex(move state)
+    let message = sample_outgoing()
+    message.content.attachments = [
+        EmailAttachment.from_bytes("添付.bin", "application/octet-stream", [0u8, 1u8, 255u8])?,
+        EmailAttachment.from_bytes("logo.png", "image/png", [1u8, 2u8], .Some("logo"))?,
+        EmailAttachment.from_bytes("report.bin", "application/octet-stream", [42u8; 1025])?,
+    ]
+    assert message.content.attachments[0].base64 == "AAH/"
+    assert message.content.attachments[1].base64 == "AQI="
+    assert message.content.attachments[2].base64.len() == 1368
+    let json = std.json.encode(message)
+    assert std.json.decode<OutgoingEmail>(json)? == message
+    provide { EmailSender.Memory(state) } {
+        message.content.attachments[1].content_id = .Some(" ")
+        assert (try EmailSender.send("OUT", message)) == .Err(.InvalidAttachment { index: 1u64 })
+        message.content.attachments[1].content_id = .Some("logo")
+        assert EmailSender.send("OUT", message)? == "memory-1"
+    }
+    let sent = std.sync.Shared.with_mutex(state) { mut outbox => outbox.drain() }
+    assert sent.len() == 1 && sent[0].message == message
+}
+
+test "email budgets count padded Base64 across all attachments and UTF-8 body parts" {
+    let content = sample_outgoing().content
+    let file = EmailAttachment.from_bytes("a", "application/octet-stream", [255u8])?
+    for i in 0u64..EMAIL_MAX_ATTACHMENTS {
+        let part = file.clone()
+        part.filename = "part-$i"
+        content.attachments.push(part)
+    }
+    let limit = EMAIL_MAX_BYTES - EMAIL_MAX_ATTACHMENTS * 4u64
+    content.body = .Alternative { text: std.text.repeat("a", limit - 3u64), html: "茶" }
+    content.validate()?
+    content.attachments.push(file.clone())
+    assert (try content.validate()) == .Err(.TooManyAttachments { count: 33u64 })
+    let _ = content.attachments.pop()?
+    content.attachments[31].base64 = "AAECAw=="
+    assert (try content.validate()) == .Err(.ContentTooLarge)
+    content.attachments[31] = file
+    content.attachments[31].filename = "bad\nname"
+    assert (try content.validate()) == .Err(.InvalidAttachment { index: 31u64 })
+}
+
+fn draw_attachment(mut t: std.Tape) -> str {
+    let part = std.enc.base64_str(t.bytes(90u64), .Standard)
+    match t.pick(7u64) {
+        0 => part,
+        1 => "$part=",
+        2 => { let prefix = std.text.repeat("AAAA", 255u64); "${prefix}AA==AAAA" },
+        3 => { let prefix = std.text.repeat("AAAA", 256u64); "$prefix$part" },
+        4 => "Zg==AA==",
+        5 => "AB==",
+        _ => t.ascii(80u64),
+    }
+}
+
+fn whole_attachment(data: str) -> bool {
+    (try std.enc.base64_decode_vec(data, .Standard)).is_ok()
+}
+
+test "attachment chunks match the standard Base64 decoder" (seed: u64) {
+    verify.compare<str, bool>(
+        .{ name: "email_attachment", seed, trials: 96 }, draw_attachment,
+        { data => valid_attachment_data(data) }, whole_attachment,
+    )
+}
+
+test "attachment validation catches padding in the middle and nonzero padding bits" {
+    for name in ["trust_declared_length", "validate_only_last_chunk"] {
+        let verdict = verify.check_compare<str, bool>(
+            .{ name: name.clone(), seed: 847u64, trials: 96 }, draw_attachment,
+            { data =>
+                if name == "trust_declared_length" { return (try std.enc.base64_decoded_len(data, .Standard)).is_ok() }
+                let start = if data.len() > 1024u64 { 1024u64 } else { 0u64 }
+                valid_attachment_data(data[start..])
+            }, whole_attachment,
+        )
+        verify.breaks(name, verdict, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
 test "EmailSender.Memory snapshots valid messages and allocates IDs only on success" {
     let state = std.sync.Shared.new_mutex<MemEmailOutbox>(MemEmailOutbox.new("OUT"))
     defer std.sync.Shared.release_mutex(move state)
