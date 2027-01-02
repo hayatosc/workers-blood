@@ -5600,11 +5600,6 @@ function formatTrap(exports, err) {
 var encoder6 = new TextEncoder;
 var WEBSOCKET_MAX_PENDING_BYTES = 33554432;
 var WEBSOCKET_MAX_PENDING_MESSAGES = 128;
-var WEBSOCKET_MAX_TAGS = 10;
-var WEBSOCKET_MAX_TAG_BYTES = 256;
-function validTag(tag) {
-  return typeof tag === "string" && encoder6.encode(tag).length <= WEBSOCKET_MAX_TAG_BYTES;
-}
 function frame(tag, body) {
   const bytes = new Uint8Array(1 + body.length);
   bytes[0] = tag;
@@ -5656,7 +5651,7 @@ function webSocketCloseFrame(socket, code, reason, wasClean) {
 function groupMembers(state, tag) {
   if (!state?.getWebSockets)
     throw new MissingBinding("No active Durable Object");
-  if (tag !== undefined && !validTag(tag))
+  if (tag !== undefined && typeof tag !== "string")
     throw new TypeError("Invalid WebSocket tag");
   return tag === undefined ? state.getWebSockets() : state.getWebSockets(tag);
 }
@@ -5688,14 +5683,11 @@ function broadcastWebSockets(state, tag, data) {
 function hibernatingWebSocket(state, headers, initial, tags) {
   if (!state?.acceptWebSocket)
     throw new MissingBinding("No active Durable Object");
-  if (!Array.isArray(tags) || !tags.every(validTag))
+  if (!Array.isArray(tags) || !tags.every((tag) => typeof tag === "string"))
     throw new TypeError("Invalid WebSocket tags");
-  const distinct = new Set(tags);
-  if (distinct.size > WEBSOCKET_MAX_TAGS)
-    throw new TypeError("Too many WebSocket tags");
   const { 0: client, 1: server } = new WebSocketPair;
   server.serializeAttachment(initial);
-  state.acceptWebSocket(server, [...distinct]);
+  state.acceptWebSocket(server, tags);
   return upgradeResponse(client, headers);
 }
 function upgradeResponse(client, headers) {

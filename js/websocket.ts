@@ -9,12 +9,6 @@ declare const WebSocketPair: new () => { 0: WebSocket; 1: WebSocket }
 const encoder = new TextEncoder()
 export const WEBSOCKET_MAX_PENDING_BYTES = 33_554_432
 export const WEBSOCKET_MAX_PENDING_MESSAGES = 128
-export const WEBSOCKET_MAX_TAGS = 10
-export const WEBSOCKET_MAX_TAG_BYTES = 256
-
-function validTag(tag: unknown): tag is string {
-  return typeof tag === 'string' && encoder.encode(tag).length <= WEBSOCKET_MAX_TAG_BYTES
-}
 
 type Dispatch = (connection: WebSocketConnection, event: Uint8Array) => Promise<void>
 
@@ -79,7 +73,7 @@ export function webSocketCloseFrame(
 
 function groupMembers(state: DurableObjectStateLike | undefined, tag: unknown) {
   if (!state?.getWebSockets) throw new MissingBinding('No active Durable Object')
-  if (tag !== undefined && !validTag(tag)) throw new TypeError('Invalid WebSocket tag')
+  if (tag !== undefined && typeof tag !== 'string') throw new TypeError('Invalid WebSocket tag')
   return tag === undefined ? state.getWebSockets() : state.getWebSockets(tag)
 }
 
@@ -120,12 +114,11 @@ export function hibernatingWebSocket(
   tags: unknown,
 ): Response {
   if (!state?.acceptWebSocket) throw new MissingBinding('No active Durable Object')
-  if (!Array.isArray(tags) || !tags.every(validTag)) throw new TypeError('Invalid WebSocket tags')
-  const distinct = new Set(tags)
-  if (distinct.size > WEBSOCKET_MAX_TAGS) throw new TypeError('Too many WebSocket tags')
+  if (!Array.isArray(tags) || !tags.every((tag: unknown) => typeof tag === 'string'))
+    throw new TypeError('Invalid WebSocket tags')
   const { 0: client, 1: server } = new WebSocketPair()
   server.serializeAttachment(initial)
-  state.acceptWebSocket(server, [...distinct])
+  state.acceptWebSocket(server, tags)
   return upgradeResponse(client, headers)
 }
 

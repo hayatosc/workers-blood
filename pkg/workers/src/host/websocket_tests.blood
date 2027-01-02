@@ -475,6 +475,32 @@ test "hibernating WebSocket tags preserve distinct names with a UTF-8 byte limit
     assert hibernation_tags(["abc", "ABC", "", "abc", "a\0b", ""])? == ["abc", "ABC", "", "a\0b"]
 }
 
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+struct HibernationOptions {
+    protocol: Option<str>
+    tags: Vec<str>
+}
+
+test "hibernating WebSocket options encode the same ordered tags as the in-memory layer" (seed: u64) {
+    verify.property(seed: seed ^ 864u64, trials: 120) { mut t =>
+        let input = draw_tags(mut t)
+        let tags = tag_list(input)
+        let protocol: Option<str> = if t.bool() { .Some(t.utf8(80)) } else { .None }
+        let expected = expected_tags(input)
+        match try hibernation_args(protocol, tags.view_of()) {
+            .Err(err) => expected.is_none() && err == .Failed,
+            .Ok(wire) => {
+                let .Ok(args) = (try std.json.decode<HibernationOptions>(wire)) else { return false }
+                args.protocol == protocol && expected == .Some(args.tags)
+            }
+        }
+    }
+    assert hibernation_args(.None, [])? == r#"{"protocol":null,"tags":[]}"#
+    assert websocket_string_arg("protocol", .None) == "{}"
+    assert websocket_string_arg("protocol", .Some("room.v1")) == r#"{"protocol":"room.v1"}"#
+}
+
 test "hibernating WebSocket tags detect character counting and raw count limits" {
     let chars = verify.check_compare<TagInput, Option<Vec<str>>>(
         .{ name: "websocket_tag_chars", seed: 812, trials: 120 },

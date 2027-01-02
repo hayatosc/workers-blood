@@ -17,8 +17,6 @@ import {
   hibernatingWebSocket,
   WEBSOCKET_MAX_PENDING_BYTES,
   WEBSOCKET_MAX_PENDING_MESSAGES,
-  WEBSOCKET_MAX_TAG_BYTES,
-  WEBSOCKET_MAX_TAGS,
 } from './websocket.ts'
 
 const empty = new Uint8Array()
@@ -62,8 +60,6 @@ describe('Durable Object handles', () => {
       new URL('../pkg/workers/src/host/websocket.blood', import.meta.url),
       'utf8',
     ).split('\n')
-    expect(lines).toContain(`pub const WEBSOCKET_MAX_TAGS: u64 = ${WEBSOCKET_MAX_TAGS}`)
-    expect(lines).toContain(`pub const WEBSOCKET_MAX_TAG_BYTES: u64 = ${WEBSOCKET_MAX_TAG_BYTES}`)
     expect(lines).toContain(
       `pub const WEBSOCKET_MAX_PENDING_MESSAGES: u64 = ${WEBSOCKET_MAX_PENDING_MESSAGES}`,
     )
@@ -120,7 +116,7 @@ describe('Durable Object handles', () => {
     expect(countOpenWebSockets(state, undefined)).toBe(1)
     expect(getWebSockets).toHaveBeenLastCalledWith()
     expect(send).not.toHaveBeenCalled()
-    expect(() => countOpenWebSockets(state, 'x'.repeat(257))).toThrow(TypeError)
+    expect(() => countOpenWebSockets(state, ['news'])).toThrow(TypeError)
     expect(() => countOpenWebSockets(undefined, undefined)).toThrow(MissingBinding)
     expect(getWebSockets).toHaveBeenCalledTimes(2)
   })
@@ -131,7 +127,7 @@ describe('Durable Object handles', () => {
     const group = { id, getWebSockets }
     expect(() => broadcastWebSockets(undefined, undefined, 'data')).toThrow(MissingBinding)
     const longest = 'é'.repeat(128)
-    for (const tag of [null, false, 0, ['tea'], `${longest}a`])
+    for (const tag of [null, false, 0, ['tea']])
       expect(() => broadcastWebSockets(group, tag, '')).toThrow(TypeError)
     expect(getWebSockets).not.toHaveBeenCalled()
     expect(broadcastWebSockets(group, longest, '')).toEqual(
@@ -224,14 +220,7 @@ describe('Durable Object handles', () => {
     const headers = new Headers()
     expect(() => hibernatingWebSocket(undefined, headers, empty, [])).toThrow(MissingBinding)
     expect(() => hibernatingWebSocket({ id: {} }, headers, empty, [])).toThrow(MissingBinding)
-    for (const tags of [
-      'room',
-      null,
-      [null],
-      ['room', 5],
-      ['é'.repeat(129)],
-      Array.from({ length: 11 }, (_, i) => String(i)),
-    ]) {
+    for (const tags of ['room', null, [null], ['room', 5]]) {
       expect(() => hibernatingWebSocket(state, headers, empty, tags)).toThrow(TypeError)
     }
     expect(acceptWebSocket).not.toHaveBeenCalled()

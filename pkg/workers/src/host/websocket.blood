@@ -178,41 +178,70 @@ pub fn WebSocketEvent.decode(bytes: [u8]) -> WebSocketEvent fails { CallError } 
     }
 }
 
-@derive(std.Json)
-struct WebSocketOptions {
-    protocol: Option<str>
-    @std.Json(omit_empty)
-    tags: Option<Vec<str>> = .None
+@budget(max_heap_allocs: 0)
+fn index_hibernation_tags(tags: [str], mut indices: [u64]) -> u64 fails { CallError }
+    requires indices.len() == WEBSOCKET_MAX_TAGS
+    ensures { count => count <= WEBSOCKET_MAX_TAGS && count <= tags.len() } {
+    let count = 0u64
+    for i in 0..tags.len() {
+        if tags[i].len() > WEBSOCKET_MAX_TAG_BYTES { fail .Failed }
+        if std.slice.any(indices[0..count], { j => tags[j] == tags[i] }) { continue }
+        if count == WEBSOCKET_MAX_TAGS { fail .Failed }
+        indices[count] = i
+        count += 1u64
+    }
+    count
 }
 
 fn hibernation_tags(tags: [str]) -> Vec<str> fails { CallError }
     ensures { out => out.len() <= WEBSOCKET_MAX_TAGS && out.len() <= tags.len() } {
-    let out: Vec<str> = []
-    for tag in tags {
-        if tag.len() > WEBSOCKET_MAX_TAG_BYTES { fail .Failed }
-        if out.contains(tag) { continue }
-        if out.len() == WEBSOCKET_MAX_TAGS { fail .Failed }
-        out.push(tag.clone())
-    }
+    let indices = [0u64; 10]
+    let count = index_hibernation_tags(tags, mut indices)?
+    let out: Vec<str> = Vec.with_capacity(count)
+    for i in indices[0..count] { out.push(tags[i].clone()) }
     out
 }
 
+@budget(max_heap_allocs: 1)
+fn hibernation_args(protocol: Option<str>, tags: [str]) -> str fails { CallError } {
+    let indices = [0u64; 10]
+    let count = index_hibernation_tags(tags, mut indices)?
+    let size = 24u64 + host_json_size(protocol) + count
+    for i in indices[0..count] { size += std.json.str_encoded_len(tags[i]) }
+    let writer = std.json.Writer.with_capacity(size)
+    writer.begin_object()
+    writer.field("protocol", protocol)
+    writer.field_array("tags") { mut names =>
+        for i in indices[0..count] { names.str(tags[i]) }
+    }
+    writer.end_object()
+    writer.finish()
+}
+
+@budget(max_heap_allocs: 1)
+fn websocket_string_arg(key: str, value: Option<str>) -> str {
+    let .Some(text) = value else { return "{}" }
+    let writer = std.json.Writer.with_capacity(3u64 + std.json.str_encoded_len(key) + std.json.str_encoded_len(text))
+    writer.begin_object()
+    writer.field_str(key, text)
+    writer.end_object()
+    writer.finish()
+}
+
 pub fn upgrade_websocket<T: std.Json>(move token: ResponseToken, initial: T, protocol: Option<str> = .None) needs { Host } {
-    let args = WebSocketOptions { protocol: protocol.clone() }
-    accept_websocket(move token, "websocket.upgrade", args, initial)
+    accept_websocket(move token, "websocket.upgrade", websocket_string_arg("protocol", protocol), initial)
 }
 
 pub fn upgrade_hibernating_websocket<T: std.Json>(move token: ResponseToken, initial: T, tags: Vec<str> = [], protocol: Option<str> = .None) needs { Host } {
-    let .Ok(distinct) = (try hibernation_tags(tags.view_of())) else {
+    let .Ok(args) = (try hibernation_args(protocol, tags.view_of())) else {
         finish_fetch(move token, workers.Response.bad_request("invalid WebSocket tags"))
         return
     }
-    let args = WebSocketOptions { protocol: protocol.clone(), tags: .Some(distinct) }
     accept_websocket(move token, "websocket.hibernate", args, initial)
 }
 
-fn accept_websocket<T: std.Json>(move token: ResponseToken, op: str, args: WebSocketOptions, initial: T) needs { Host } {
-    let result = try call_empty(op, std.json.encode(args), std.json.encode(initial))
+fn accept_websocket<T: std.Json>(move token: ResponseToken, op: str, args: str, initial: T) needs { Host } {
+    let result = try call_empty(op, args, std.json.encode(initial))
     if result.is_err() {
         finish_fetch(move token, workers.Response.bad_request("invalid WebSocket upgrade"))
         return
@@ -432,15 +461,9 @@ fn validate_group_tag(tag: Option<str>) fails { CallError } {
     }
 }
 
-@derive(std.Json)
-struct GroupOptions {
-    @std.Json(omit_empty)
-    tag: Option<str>
-}
-
 fn group_args(tag: Option<str>) -> str fails { CallError } {
     validate_group_tag(tag)?
-    std.json.encode(GroupOptions { tag: tag.clone() })
+    websocket_string_arg("tag", tag)
 }
 
 pub layer WebSocketGroup.Live: WebSocketGroup, WebSocketConnections needs { Host } {
