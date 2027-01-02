@@ -516,6 +516,32 @@ test "WKD1 stats batches preserve statement order and reject truncated results" 
     assert (try decode_d1_batch_stats([D1_ERR_BUSY], 1)).err() == .Some(.Busy)
 }
 
+test "WKD1 decodes numeric statistics with one allocation for the batch" {
+    let frame = std.bytes.Bytes.new()
+    frame.push_byte(D1_ERR_OK)
+    frame.push_u32_le(128u32)
+    for _ in 0u64..128u64 {
+        push_stats_body(mut frame, r#"{"rows_read":12,"rows_written":0,"size_after":167936,"total_attempts":1,"sql_duration_ms":0.75,"changed_db":false}"#)
+    }
+    let before = std.perf.heap_allocs()
+    let data = decode_d1_batch_stats(frame.view_of(), 128u64)?
+    assert std.perf.heap_allocs() - before == 1u64
+    for result in data {
+        assert result.stats.rows_read == .Some(12u64)
+        assert result.stats.sql_duration_ms == .Some(0.75)
+    }
+}
+
+test "WKD1 rejects invalid UTF-8 even in unrecognized statistics" {
+    let frame = std.bytes.Bytes.new()
+    frame.push_byte(D1_ERR_OK)
+    push_stats_body(mut frame, r#"{"future":"x"}"#)
+    let data = std.bytes.Bytes.into_vec(move frame)
+    let index = data.len() - 4u64
+    data[index] = 255u8
+    assert (try decode_d1_stats(data.view_of())).err() == .Some(.Decode)
+}
+
 test "WKD1 rejects invalid statement statistics and propagates statement errors" {
     for invalid in [
         "[]", "{", r#"{"rows_written":-1}"#, r#"{"rows_read":9007199254740992}"#,

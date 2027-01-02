@@ -327,8 +327,9 @@ fn read_optional_rows(mut r: std.bytes.Reader) -> Option<sql.Rows> fails { sql.E
 
 fn read_statement_result(mut r: std.bytes.Reader) -> StatementResult fails { sql.Error } {
     let meta = read_exec_result(mut r)?
-    let encoded = read_str(mut r)?
-    let stats = std.json.decode<StatementStats>(encoded) catch { std.json.Bad { .. } => fail .Decode }
+    let encoded = read_bytes(mut r)?
+    if !std.bytes.is_valid_utf8(encoded) { fail .Decode }
+    let stats = std.json.decode_bytes<StatementStats>(encoded) catch { std.json.Bad { .. } => fail .Decode }
     for count in [stats.rows_read, stats.rows_written, stats.size_after, stats.total_attempts] {
         if count is .Some(n) && n > 9_007_199_254_740_991u64 { fail .Decode }
     }
