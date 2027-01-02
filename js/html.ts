@@ -1,4 +1,4 @@
-import { decodeWireText } from './abi.ts'
+import { decodeWireText, utf8ByteLength } from './abi.ts'
 import { cancelUnused, isRecord, json, readerStream, type Invocation } from './invocation.ts'
 
 type TextOp = 'setInnerContent' | 'prepend' | 'append' | 'before' | 'after' | 'replace'
@@ -124,7 +124,7 @@ export async function htmlText(args: Record<string, unknown>, ctx: Invocation) {
       throw new TypeError('Invalid HTML selector')
     if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 0)
       throw new TypeError('Invalid HTML text limit')
-    const encoder = new TextEncoder()
+    const scratch = new Uint8Array(Math.max(4, Math.min(limit, 4096)))
     const finish = () => {
       if (done) return
       done = true
@@ -145,7 +145,7 @@ export async function htmlText(args: Record<string, unknown>, ctx: Invocation) {
         if (!matched || done || !chunk.text) return
         const remaining = limit - size
         const bytes =
-          chunk.text.length > remaining ? remaining + 1 : encoder.encode(chunk.text).byteLength
+          chunk.text.length > remaining ? remaining + 1 : utf8ByteLength(chunk.text, scratch)
         if (bytes > remaining) {
           overflow = limit + 1
           finish()

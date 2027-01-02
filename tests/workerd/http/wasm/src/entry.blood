@@ -207,11 +207,19 @@ struct GreeterProps {
 struct GreetingCall {
     name: str
     stream: Option<bool> = .None
+    response: Option<bool> = .None
 }
 
 fn greet(input: GreetingCall) -> Result<workers.host.RpcReply, str> needs { workers.host.Host } {
     let .Ok(.Some(props)) = (try workers.host.context_props<GreeterProps>()) else { return .Err("Missing prefix") }
     let message = "${props.prefix}, ${input.name}!"
+    if input.response == .Some(true) {
+        let body = workers.host.rpc_body() catch { e => return .Err("input error: $e") }
+        let head = if body.is_some() { workers.Response.bytes(201u16, "application/octet-stream", []) } else { workers.Response.text(201u16, message) }
+        head.status_text = "Rendered"
+        head.headers.set("x-rendered-by", "greeter")
+        return .Ok(workers.host.RpcReply.response(.{ head, body }))
+    }
     if input.stream != .Some(true) { return .Ok(workers.host.RpcReply.json<str>(message)) }
     let source = workers.host.rpc_body() catch { e => return .Err("input error: $e") }
     if source is .Some(body) { return .Ok(workers.host.RpcReply.stream(body)) }
@@ -534,6 +542,7 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
             workers.CacheError.NotFound => workers.Response.not_found("miss"),
             e => workers.Response.internal_error("cache failure: $e"),
         },
+        "/request-metadata" => workers.Response.json(workers.status_ok(), workers.host.request_metadata()?),
         "/country" => workers.Response.ok_text(workers.host.incoming_properties<Incoming>()?.country),
         "/events" if req.method == .Post => provide { workers.host.Pipeline.Live } {
             let .Some(stream) = workers.host.request_body()? else { return workers.Response.bad_request("missing events") }
@@ -725,10 +734,25 @@ fn shared_asset(req: workers.Request) -> workers.host.StreamingResponse needs { 
 }
 
 fn stream(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host, workers.Env } fails { workers.host.CallError } {
+    if req.path == "/rpc-client" {
+        if req.query_param("object").is_some() {
+            let stub = workers.host.DurableObjectStub.get_by_name("ECHO", "example")?
+            let client = stub.rpc_client("describeRequest")?
+            return buffered(client.fetch(req)?)
+        }
+        let service = workers.host.RpcService.loopback("Greeter")?
+        let client = service.rpc_client("relayRequest")?
+        return client.stream(req, workers.host.request_body()?)?
+    }
     if req.path == "/rpc-stream" {
         let source = workers.host.request_body()?
+        let response = req.query_param("response").is_some()
         let body = if req.query_param("object").is_some() {
             let stub = workers.host.DurableObjectStub.get_by_name("ECHO", "example")?
+            if response {
+                let size = if req.query_param("empty").is_some() { 0u32 } else { 196608u32 }
+                return workers.host.DurableObjectStub.rpc_response<u32>(stub, "snapshot", [size])?
+            }
             if source.is_some() {
                 let size = workers.host.DurableObjectStub.rpc<str, u32>(stub, "measure", [], source)?
                 return buffered(workers.Response.json(workers.status_ok(), size))
@@ -736,6 +760,7 @@ fn stream(req: workers.Request) -> workers.host.StreamingResponse needs { worker
             workers.host.DurableObjectStub.rpc_stream<u32>(stub, "download", [196608u32])?
         } else {
             let service = workers.host.RpcService.with_props("Greeter", GreeterProps { prefix: "Welcome" })?
+            if response { return workers.host.RpcService.rpc_response<str>(service, "render", ["緑茶"], source)? }
             workers.host.RpcService.rpc_stream<str>(service, "download", ["緑茶"], source)?
         }
         let head = workers.Response.bytes(workers.status_ok(), "application/octet-stream", [])
@@ -1038,6 +1063,19 @@ fn log_events() needs { std.Log } {
     std.Log.error("connection failed")
 }
 
+fn trace_request() -> workers.Response needs { std.Log, std.sys.Clock } {
+    let ignored = std.Log.span_at(.Debug, "", .None, "filtered")
+    ignored.end()
+    let outer = std.Log.span("catalog", [.Str("item", "茶"), .Uint("id", std.u64.MAX)])
+    let child = std.Log.span_at(.Info, "storage", outer.context(), "lookup", [.Int("attempt", 1i64)])
+    std.time.sleep(std.time.millis(1i64))
+    let active = outer.is_active() && child.is_active()
+    if active { std.Log.log(.Info, "storage", "read item", [], child.context()) }
+    child.end_with(.Error, [.Bool("cached", false)])
+    outer.end_with(.Ok, [.Uint("count", 1u64)])
+    workers.Response.ok_text(if active { "traced" } else { "inactive" })
+}
+
 fn service_body(skip: bool) -> workers.host.BodyStream needs { workers.host.Host } fails { workers.host.CallError } {
     let client = workers.host.FetchClient.service("SERVICE")?
     let request = workers.Request.new(.Get, "https://internal/items") catch { _ => fail .Failed }
@@ -1052,6 +1090,21 @@ fn service_body(skip: bool) -> workers.host.BodyStream needs { workers.host.Host
 fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs { workers.Env, workers.Cache, workers.host.Host, workers.host.ConsoleHost, std.sys.Clock } {
     if req.path == "/bucket" || req.path.starts_with("/bucket/") {
         workers.host.finish_fetch(move token, handle_bucket(req))
+        return
+    }
+    if req.path == "/span-context" {
+        let active = workers.host.active_span_context()
+        workers.host.annotate_active_span([.Str("shop", "茶"), .Uint("sku", std.u64.MAX)], "GET /catalog/:sku")
+        let response = match active {
+            .Some(ctx) => workers.Response.ok_text(ctx.trace_id.to_hex()).with_header("x-span", ctx.span_id.to_hex()),
+            .None => workers.Response.no_content(),
+        }
+        workers.host.finish_fetch(move token, response)
+        return
+    }
+    if req.path == "/spans" {
+        let response = provide { workers.host.Console(.Info) } { trace_request() }
+        workers.host.finish_fetch(move token, response)
         return
     }
     if req.path == "/logs" {
@@ -1125,7 +1178,7 @@ fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs {
         workers.host.upgrade_websocket<u64>(move token, 0u64, protocol)
         return
     }
-    if req.path == "/stream" || req.path == "/upload" || req.path == "/dispatch" || req.path == "/tee" || req.path == "/framed-payload" || req.path == "/rpc-stream" {
+    if req.path == "/stream" || req.path == "/upload" || req.path == "/dispatch" || req.path == "/tee" || req.path == "/framed-payload" || req.path == "/rpc-stream" || req.path == "/rpc-client" {
         let response = stream(req) catch { e => {
             workers.host.finish_fetch(move token, workers.Response.internal_error("upstream error: $e"))
             return
@@ -1166,14 +1219,21 @@ fn echo_connection(incoming: workers.host.IncomingSocket) needs { workers.host.H
     match incoming {
         .Tcp(socket) => {
             let local = socket.local_addr()? ?? ""
+            if local == "frame.example:9000" {
+                let reader = socket.reader()
+                let response = read_frame(mut reader)?
+                let _ = socket.write_slice(response.body.view_of())?
+                return
+            }
             if local == "h2.example:9000" { return http_fixture.h2_echo(socket)? }
             if local != "echo.example:9000" { return http_fixture.h2_stream_server(socket)? }
+            let buffer: [u8; 2048] = [0u8; 2048]
             loop {
-                let bytes = socket.read()?
-                if bytes.is_empty() { break }
-                let _ = socket.write(bytes)?
+                let count = socket.read_into(mut buffer)?
+                if count == 0 { break }
+                let _ = socket.write_slice(buffer[0..count])?
             }
-            let _ = socket.write(std.bytes.of_str(local))?
+            let _ = socket.write_slice(local)?
         }
         .Udp(flow) => {
             while flow.receive()? is .Some(packet) {
@@ -1198,6 +1258,50 @@ pub fn wb_handle_websocket(bytes: [u8]) {
         workers.host.dispatch_websocket(bytes) { event =>
             http_fixture.on_websocket(event) catch { e => workers.host.fail_event("WebSocket failed: $e") }
         }
+    }
+}
+
+@derive(std.Json)
+struct ItemParams {
+    item: str
+}
+
+fn prepare_item() needs { workers.host.Host } fails { workers.host.CallError } {
+    let params = workers.host.hono_params<ItemParams>()?
+    let prefix = workers.host.hono_get<str>("prefix")? ?? "item"
+    workers.host.hono_set("label", "$prefix:${params.item}")?
+}
+
+fn item_middleware(req: workers.Request, move token: workers.host.ResponseToken) needs { workers.Env, workers.host.Host } {
+    if req.path == "/local" {
+        let message = workers.Env.get("GREETING") ?? "local"
+        workers.host.finish_fetch(move token, workers.Response.ok_text(message))
+        return
+    }
+    if (try prepare_item()).is_err() {
+        workers.host.finish_fetch(move token, workers.Response.bad_request("missing item"))
+        return
+    }
+    let head = workers.host.hono_next(move token) catch { e => {
+        workers.host.fail_event("next failed: $e")
+        return
+    } }
+    let source = head.headers.get("x-source") ?? "route"
+    let status: u16 = head.status
+    try {
+        workers.host.hono_header("x-result", .Some("$source:$status"))?
+        workers.host.hono_header("x-source", .None)?
+        workers.host.hono_header("x-chain", .Some("blood"), true)?
+    } catch {
+        workers.HeaderError.EmptyName | workers.HeaderError.NameTooLong { .. } | workers.HeaderError.InvalidNameByte { .. } | workers.HeaderError.InvalidValueByte { .. } => workers.host.fail_event("invalid response header"),
+        e => workers.host.fail_event("header update failed: $e"),
+    }
+}
+
+@export("wb_handle_hono")
+pub fn wb_handle_hono(req_bytes: [u8]) {
+    provide { workers.host.Host, workers.host.EnvHost } {
+        workers.host.dispatch_stream(req_bytes, item_middleware)
     }
 }
 

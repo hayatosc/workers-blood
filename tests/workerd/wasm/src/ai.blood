@@ -29,7 +29,22 @@ fn indexed_documents(index: workers.host.AiSearch, req: workers.Request) -> work
         let receipt = index.upload(.{ name: "notes.txt", content })?
         return .{ head: workers.Response.json(workers.status_ok(), receipt), body: .None }
     }
+    if req.method == .Delete {
+        let id = req.query_param("id") ?? fail .Failed
+        index.delete_item(id)?
+        return .{ head: workers.Response.no_content(), body: .None }
+    }
     if req.query_param("id") is .Some(id) {
+        if req.query_param("logs").is_some() {
+            let cursor = req.query_param_decoded("cursor") catch { _ => fail .Failed }
+            let page = index.item_logs(id, cursor)?
+            return .{ head: workers.Response.json(workers.status_ok(), page), body: .None }
+        }
+        if req.query_param("chunks") is .Some(start) {
+            let offset = std.num.parse_u32(start) catch { _ => fail .Failed }
+            let page = index.item_chunks<SearchMetadata>(id, offset, workers.host.SearchItemLimit(2u8))?
+            return .{ head: workers.Response.json(workers.status_ok(), page), body: .None }
+        }
         if req.query_param("download").is_some() {
             let file = index.download(id)?
             let name = ""

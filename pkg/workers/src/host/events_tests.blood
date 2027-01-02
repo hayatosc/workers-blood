@@ -112,6 +112,44 @@ test "console fields cannot replace the event level, target or message" (seed: u
     }
 }
 
+fn console_span_parts(started: SpanStarted) -> Option<(std.log.SpanContext, Option<std.log.SpanId>, u64)> {
+    let open = open_console_span(std.json.encode(started))?
+    .Some(std.log.SpanOpen.into_parts(move open))
+}
+
+test "console spans preserve local identity, flags, parent and nanoseconds" (seed: u64) {
+    verify.property(seed: seed ^ 989u64, trials: 96) { mut t =>
+        let .Some(trace_id) = std.log.TraceId.from_u64s(t.draw<u64>(), t.uint_span(1, std.u64.MAX)) else { return false }
+        let .Some(span_id) = std.log.SpanId.from_u64(t.uint_span(1, std.u64.MAX)) else { return false }
+        let parent = std.log.SpanId.from_u64(if t.pick(2) == 0 { 0u64 } else { t.draw<u64>() })
+        let ctx = std.log.SpanContext { trace_id, span_id, flags: t.draw<u8>() }
+        let started_ms = t.uint_span(0, std.u64.MAX / 1_000_000u64)
+        let started = SpanStarted {
+            context: trace_identity(ctx), started_ms,
+            parent_id: match parent { .Some(id) => .Some(id.to_hex()), .None => .None },
+        }
+        let .Some((actual, parent_id, ns)) = console_span_parts(started) else { return false }
+        actual == ctx && parent_id == parent && ns == started_ms * 1_000_000u64
+    }
+}
+
+test "console spans reject zero identifiers and overflowing start times" {
+    let identity = TraceIdentity { trace_id: "4bf92f3577b34da6a3ce929d0e0e4736", span_id: "00f067aa0ba902b7", flags: 1 }
+    let started = SpanStarted { context: identity, parent_id: .None, started_ms: std.u64.MAX / 1_000_000u64 }
+    assert console_span_parts(started) is .Some(_)
+    started.started_ms += 1u64
+    assert console_span_parts(started) is .None
+    started.started_ms = 0
+    started.parent_id = .Some("0000000000000000")
+    assert console_span_parts(started) is .None
+    started.parent_id = .None
+    started.context.span_id = "0000000000000000"
+    assert console_span_parts(started) is .None
+    started.context.span_id = "00f067aa0ba902b7"
+    started.context.trace_id = "00000000000000000000000000000000"
+    assert console_span_parts(started) is .None
+}
+
 test "JavaScript blank checks agree with String.trim for every Unicode scalar" {
     let blank = Vec.filled<bool>(1_114_112u64, false)
     for i in [
@@ -269,6 +307,26 @@ fn rpc_greet(input: RpcInput) -> Result<Vec<str>, str> {
     .Ok(out)
 }
 
+test "RPC clients cannot target global fetch or the stub's default fetch method" (seed: u64) {
+    verify.property(seed: seed ^ 649u64, trials: 128) { mut t =>
+        let id = t.uint_span(1, 4294967295).to_u32()
+        let target = match t.pick(3) {
+            0 => 0u32,
+            1 => id,
+            _ => t.uint_span(1, 4294967295).to_u32(),
+        }
+        let redirect: Redirect = match t.pick(3) { 0 => .Follow, 1 => .Manual, _ => .Error }
+        let invalid = target == 0 || target == id
+        match try checked_rpc_client(id, JsValue { id: target }, redirect) {
+            .Ok(client) => {
+                let .Ok(wire) = (try std.json.decode<FetchArgs>(fetch_args(client, .None))) else { return false }
+                !invalid && wire.target == target && wire.stream == 0 && client.redirect == redirect
+            }
+            .Err(error) => invalid && error == .BadWire,
+        }
+    }
+}
+
 test "RPC streams retain distinct nonzero input and output IDs" (seed: u64) {
     verify.property(seed: seed ^ 593u64, trials: 128) { mut t =>
         let id = if t.pick(4) == 0 { 0u32 } else { t.uint_span(1, 4294967295).to_u32() }
@@ -283,6 +341,54 @@ test "RPC streams retain distinct nonzero input and output IDs" (seed: u64) {
         let accepted = id != 0 && input != .Some(BodyStream { id: 0 }) && input != .Some(BodyStream { id })
         let expected: Result<BodyStream, CallError> = if accepted { .Ok(BodyStream { id }) } else { .Err(.BadWire) }
         (try checked_rpc_stream(stream, input)) == expected
+    }
+}
+
+test "RPC responses preserve HTTP metadata and never reuse a transferred stream" (seed: u64) {
+    verify.property(seed: seed ^ 647u64, trials: 160) { mut t =>
+        let id = t.uint_span(1, 4294967295).to_u32()
+        let source: Option<BodyStream> = if t.pick(2) == 0 { .None } else { .Some(BodyStream { id }) }
+        let output = match t.pick(3) {
+            0 => 0u32,
+            1 => id,
+            _ => t.uint_span(1, 4294967295).to_u32(),
+        }
+        let .Some(status) = workers.StatusCode.check(t.uint_span(200, 599).to_u16()) else { return false }
+        let response = workers.Response.text(status, "$output")
+        let wire = workers.encode_response(response)
+        let alias = source.is_some() && output == id
+        match try decode_rpc_response(wire, source) {
+            .Ok(decoded) => {
+                let expected: Option<BodyStream> = if output == 0 { .None } else { .Some(BodyStream { id: output }) }
+                !alias && decoded.head.status == status && decoded.head.body.is_empty()
+                    && decoded.head.headers.get("content-type") == response.headers.get("content-type")
+                    && decoded.body == expected
+            }
+            .Err(error) => alias && error == .BadWire,
+        }
+    }
+}
+
+test "RPC replies distinguish buffered HTTP bodies from live streams" (seed: u64) {
+    verify.property(seed: seed ^ 648u64, trials: 160) { mut t =>
+        let body: Option<BodyStream> = match t.pick(3) {
+            0 => .None,
+            1 => .Some(BodyStream { id: 0 }),
+            _ => .Some(BodyStream { id: t.uint_span(1, 4294967295).to_u32() }),
+        }
+        let bytes: Vec<u8> = if body.is_some() { [] } else { t.bytes(512) }
+        let .Some(status) = workers.StatusCode.check(t.uint_span(200, 203).to_u16()) else { return false }
+        let head = workers.Response.bytes(status, "application/octet-stream", bytes.clone())
+        let reply = RpcReply.response(.{ head, body })
+        let invalid = body == .Some(BodyStream { id: 0 })
+        match move (try rpc_payload(move reply)) {
+            .Ok(.Response { wire, body: output }) => {
+                let .Ok(response) = (try workers.decode_response(wire)) else { return false }
+                !invalid && response.status == status && response.body == bytes && output == body
+            }
+            .Err(error) => invalid && error == .BadWire,
+            _ => false,
+        }
     }
 }
 
@@ -396,6 +502,57 @@ test "Secrets Store preserves UTF-8 and redacts both text and JSON output" (seed
 struct RouteParams {
     user: str
     path: Vec<str>
+}
+
+test "Hono middleware reads downstream response heads without taking ownership of a body" (seed: u64) {
+    verify.property(seed: seed ^ 651u64, trials: 128) { mut t =>
+        let .Some(status) = workers.StatusCode.check(t.uint_span(200, 599).to_u16()) else { return false }
+        let id = if t.bool() { 0u32 } else { t.uint_span(1, 4294967295).to_u32() }
+        let tag = "$id-${t.pick(1024)}"
+        let response = workers.Response.text(status, "$id")
+        response.status_text = "reply-$tag"
+        response.headers.set("X-Source", tag)
+        match try hono_response_head(workers.encode_response(response)) {
+            .Ok(head) => id == 0 && head.status == status && head.status_text == response.status_text
+                && head.headers.get("x-source") == .Some(tag),
+            .Err(error) => id != 0 && error == .BadWire,
+        }
+    }
+}
+
+test "Hono header updates preserve append, deletion and empty values after HTTP validation" (seed: u64) {
+    verify.property(seed: seed ^ 652u64, trials: 128) { mut t =>
+        let name = match t.pick(4) { 0 => "", 1 => "Bad Name", _ => "X-Request-${t.pick(1000)}" }
+        let value: Option<str> = match t.pick(4) { 0 => .None, 1 => .Some(""), 2 => .Some("a\nb"), _ => .Some(t.ascii(64)) }
+        let append = t.bool()
+        let headers = workers.Headers.new()
+        let valid = (try headers.try_set(name, value ?? "")).is_ok()
+        match try hono_header_args(name, value, append) {
+            .Ok(args) => {
+                let .Ok(field) = (try std.json.decode<HonoHeader>(std.json.encode(args))) else { return false }
+                valid && field.name == std.text.ascii_lower_str(name) && field.append == append && field.value == value
+            }
+            .Err(_) => !valid,
+        }
+    }
+}
+
+test "request metadata keeps absent geography separate from zero transport metrics" (seed: u64) {
+    verify.property(seed: seed ^ 650u64, trials: 128) { mut t =>
+        let country: Option<str> = match t.pick(3) { 0 => .None, 1 => .Some("T1"), _ => .Some("JP") }
+        let eu: Option<bool> = match t.pick(3) { 0 => .None, 1 => .Some(false), _ => .Some(true) }
+        let name: Option<str> = if t.bool() { .Some(t.utf8(24)) } else { .None }
+        let latency = if t.bool() { 0.0 } else { t.pick(4000).to_f64() / 4.0 }
+        let quic = t.bool()
+        let rate = if t.bool() { 0u64 } else { t.pick(9_007_199_254_740_992u64) }
+        let rtt = if quic { "client_quic_rtt_ms" } else { "client_tcp_rtt_ms" }
+        let wire = "{\"country\":${std.json.encode(country)},\"is_eu_country\":${std.json.encode(eu)},\"region\":${std.json.encode(name)},\"$rtt\":$latency,\"delivery_rate_bytes_per_sec\":$rate}"
+        let .Ok(.Some(decoded)) = (try decode_host_json<Option<RequestMetadata>>(wire)) else { return false }
+        let active = if quic { decoded.client_quic_rtt_ms } else { decoded.client_tcp_rtt_ms }
+        let absent = if quic { decoded.client_tcp_rtt_ms } else { decoded.client_quic_rtt_ms }
+        decoded.country == country && decoded.region_name == name && decoded.is_eu_country == eu
+            && active == .Some(latency) && absent.is_none() && decoded.delivery_rate_bytes_per_sec == .Some(rate)
+    }
 }
 
 test "Pages routes distinguish one dynamic segment from an ordered catch-all" (seed: u64) {
@@ -1964,6 +2121,37 @@ test "generated body lengths detect omitted zeros and truncated byte counts" {
     }
 }
 
+@derive(std.Json, Copy)
+struct StreamReadArgs {
+    id: u32
+    @std.Json(omit_empty)
+    timeout_ms: Option<u32>
+    @std.Json(omit_empty)
+    size: Option<u32>
+}
+
+test "stream handle fields match standard JSON across decimal widths and optional deadlines" (seed: u64) {
+    verify.property(seed: seed ^ 918u64, trials: 128) { mut t =>
+        let id = if t.bool() { std.u32.MAX } else { t.pick(4_294_967_296u64).to_u32() }
+        let deadline = match t.pick(4) {
+            0 => 0u32,
+            1 => 1u32,
+            2 => 2_147_483_647u32,
+            _ => t.pick(2_147_483_648u64).to_u32(),
+        }
+        let .Some(timeout) = FetchTimeout.check(deadline) else { return false }
+        let size: Option<u32> = match t.pick(3) {
+            0 => .None,
+            1 => .Some(std.u32.MAX),
+            _ => .Some(t.uint_span(1, 4_294_967_295).to_u32()),
+        }
+        let timeout_ms: Option<u32> = if deadline == 0u32 { .None } else { .Some(deadline) }
+        let expected = std.json.encode(StreamReadArgs { id, timeout_ms, size })
+        let (buf, len) = handle_args(id, timeout, size)
+        len == expected.len() && len <= buf.len() && std.bytes.eq(buf[0..len], expected)
+    }
+}
+
 test "stream parts preserve independent size and timeout fields" (seed: u64) {
     verify.property(seed: seed ^ 812u64, trials: 128) { mut t =>
         let id = t.uint_span(1, 4_294_967_294).to_u32()
@@ -1972,8 +2160,8 @@ test "stream parts preserve independent size and timeout fields" (seed: u64) {
         let .Some(size) = std.NonZeroU32.new(raw) else { return false }
         let deadline = if t.bool() { 0u32 } else { t.uint_span(1, 2_147_483_647).to_u32() }
         let .Some(timeout) = FetchTimeout.check(deadline) else { return false }
-        let args = stream_read_args(source, timeout, .Some(size))
-        let .Ok(decoded) = (try std.json.decode<StreamReadArgs>(args)) else { return false }
+        let (args, len) = handle_args(source.id, timeout, .Some(size))
+        let .Ok(decoded) = (try std.json.decode_bytes<StreamReadArgs>(args[0..len])) else { return false }
         if decoded.id != id || decoded.size != .Some(raw) { return false }
         if deadline == 0u32 && decoded.timeout_ms.is_some() { return false }
         if deadline != 0u32 && decoded.timeout_ms != .Some(deadline) { return false }
@@ -2159,6 +2347,39 @@ test "Tail decodes a typed projection and preserves mixed console arguments" {
     assert decode_tail<TailTrigger>("[]")?.is_empty()
 }
 
+test "Tail decodes runtime metadata and keeps log errors aligned with console arguments" {
+    let batch = decode_tail<TailTrigger>(r#"[{
+        "scriptName": "tenant", "entrypoint": "Store", "executionModel": "durableObject",
+        "scriptVersion": {"id": "version", "tag": "v1", "message": "ship"},
+        "dispatchNamespace": "apps", "scriptTags": ["edge", "茶"], "durableObjectId": "obj",
+        "preview": {"id": "preview", "name": "Example", "slug": "example"},
+        "tailAttributes": {"region": "east", "ok": true, "items": 3.5},
+        "cpuTime": 0, "wallTime": 17, "outcome": "ok", "exceptions": [],
+        "logs": [{"timestamp": 35, "level": "error", "message": ["job", {}],
+            "errorInfo": [null, {"name": "Error", "message": "late", "stack": "at job"}]}],
+        "diagnosticsChannelEvents": [{"timestamp": 36, "channel": "orders", "message": {"id": 42}}]
+    }, {"outcome": "ok", "logs": [], "exceptions": []}]"#)?
+    assert batch.len() == 2
+    let item: view TailItem<TailTrigger> = batch[0]
+    assert item.entrypoint == .Some("Store") && item.execution_model == .Some("durableObject")
+    assert item.script_version == .Some(TailScriptVersion { id: .Some("version"), tag: .Some("v1"), message: .Some("ship") })
+    assert item.script_tags == ["edge", "茶"] && item.dispatch_namespace == .Some("apps")
+    assert item.durable_object_id == .Some("obj")
+    assert item.preview == .Some(TailPreview { id: "preview", name: "Example", slug: "example" })
+    assert item.tail_attributes.get("ok")? == .Bool { value: true }
+    assert item.tail_attributes.get("region")? == .Str { value: "east" }
+    assert std.json.encode(item.tail_attributes.get("items")?) == "3.5"
+    assert item.cpu_time_ms == .Some(0u32) && item.wall_time_ms == .Some(17u32)
+    let errors = item.logs[0].error_info
+    assert errors.len() == 2 && errors[0].is_none()
+    assert errors[1] == .Some(TailLogError { name: "Error", message: "late", stack: .Some("at job") })
+    let diagnostic = item.diagnostics_channel_events[0]
+    assert diagnostic.channel == "orders" && diagnostic.timestamp_ms == 36
+    assert std.json.encode(diagnostic.message) == r#"{"id":42}"#
+    assert batch[1].cpu_time_ms.is_none() && batch[1].wall_time_ms.is_none()
+    assert batch[1].diagnostics_channel_events.is_empty() && batch[1].script_version.is_none()
+}
+
 test "Tail preserves producer order and keeps HTTP status independent of outcome" (seed: u64) {
     verify.property(seed: seed ^ 519u64, trials: 100) { mut t =>
         let input = t.vec<TailItem<TailTrigger>>(8) { mut sample =>
@@ -2169,6 +2390,12 @@ test "Tail preserves producer order and keeps HTTP status independent of outcome
             let message = sample.utf8(32)
             TailItem {
                 script_name: .Some(sample.utf8(24)), event_timestamp_ms: .Some(time), event,
+                cpu_time_ms: if sample.bool() { .Some(sample.uint_span(0, 4_294_967_295).to_u32()) } else { .None },
+                wall_time_ms: if sample.bool() { .Some(sample.uint_span(0, 4_294_967_295).to_u32()) } else { .None },
+                script_version: .Some(TailScriptVersion { tag: .Some(sample.utf8(16)) }),
+                diagnostics_channel_events: [TailDiagnostic {
+                    timestamp_ms: time, channel: "items", message: .Bool { value: sample.bool() },
+                }],
                 outcome: if sample.bool() { "ok" } else { "exceededCpu" },
                 logs: [TailLog { timestamp_ms: time, level: "log", message: .Str { value: message } }],
                 exceptions: [], truncated: .Some(sample.bool()),
@@ -2181,6 +2408,8 @@ test "Tail preserves producer order and keeps HTTP status independent of outcome
             if items[i].outcome != input[i].outcome || items[i].event != input[i].event || items[i].logs != input[i].logs { return false }
             if items[i].script_name != input[i].script_name || items[i].event_timestamp_ms != input[i].event_timestamp_ms { return false }
             if items[i].truncated != input[i].truncated { return false }
+            if items[i].cpu_time_ms != input[i].cpu_time_ms || items[i].wall_time_ms != input[i].wall_time_ms { return false }
+            if items[i].script_version != input[i].script_version || items[i].diagnostics_channel_events != input[i].diagnostics_channel_events { return false }
         }
         (try decode_tail<TailTrigger>(bytes.view_of()[0..t.pick(bytes.len())])).is_err()
     }
@@ -2192,6 +2421,10 @@ test "Tail rejects a malformed later item before dispatch" {
         r#"{"outcome":" ","logs":[],"exceptions":[]}"#,
         r#"{"outcome":"\ufeff\u2028","logs":[],"exceptions":[]}"#,
         r#"{"outcome":"ok","logs":[],"exceptions":[],"eventTimestamp":9007199254740992}"#,
+        r#"{"outcome":"ok","logs":[],"exceptions":[],"cpuTime":4294967296}"#,
+        r#"{"outcome":"ok","logs":[],"exceptions":[],"wallTime":-1}"#,
+        r#"{"outcome":"ok","logs":[],"exceptions":[],"tailAttributes":{"extra":[]}}"#,
+        r#"{"outcome":"ok","logs":[],"exceptions":[],"diagnosticsChannelEvents":[{"timestamp":9007199254740992,"channel":"jobs","message":1}]}"#,
         r#"{"outcome":"ok","logs":[{"level":"log","timestamp":9007199254740992,"message":[]}],"exceptions":[]}"#,
         r#"{"outcome":"ok","logs":[],"exceptions":[{"timestamp":9007199254740992,"message":"err","name":"Error"}]}"#,
         r#"{"outcome":"ok","logs":[],"exceptions":[],"event":{"response":{"status":"200"}}}"#,

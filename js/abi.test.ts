@@ -17,6 +17,7 @@ import {
   generatedBodyStream,
   startResponse,
   streamWriter,
+  utf8ByteLength,
 } from './abi.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -79,6 +80,17 @@ describe('shared binary fields', () => {
   const unsigned = [0x7f, 0x34, 0x12, 4, 3, 2, 1, 8, 7, 6, 5, 4, 3, 2, 0xf1]
   const snow = Uint8Array.of(3, 0, 0, 0, 0xe9, 0x9b, 0xaa)
   const fields = Uint8Array.of(...unsigned, ...snow, 2, 0, 0, 0, 0, 255)
+
+  it('counts UTF-8 bytes across buffer boundaries just like TextEncoder', () => {
+    const text = '\uFEFF\uD800🍵\uDC00\0漢éa'.repeat(4097)
+    const expected = new TextEncoder().encode(text).length
+    for (const size of [4, 5, 15, 128, 16384]) {
+      expect(utf8ByteLength(text, new Uint8Array(size))).toBe(expected)
+    }
+    expect(utf8ByteLength(text)).toBe(expected)
+    expect(utf8ByteLength('')).toBe(0)
+    expect(() => utf8ByteLength('🍵', new Uint8Array(3))).toThrow(RangeError)
+  })
 
   it.each([
     ['writeU8', 255],
@@ -253,6 +265,27 @@ describe('WKB1 ABI contract', () => {
     expect(await reply.bytes()).toEqual(payload)
     expect(head.body).toBeNull()
     expect(copies).not.toHaveBeenCalled()
+  })
+
+  it('uses one tightly sized buffer for a large HTTP body and its framing', async () => {
+    const data = new Uint8Array(65536).fill(42)
+    const request = new Request('https://example.com/echo', { method: 'POST', body: data })
+    const input = await encodeRequest(request)
+    const output = await encodeResponse(new Response(data))
+    for (const frame of [input, output]) {
+      expect(frame.buffer.byteLength).toBe(frame.byteLength)
+      expect(Buffer.compare(frame.subarray(-data.length), data)).toBe(0)
+    }
+    const signal = new AbortController().signal
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let i = 0; i < data.length; i += 4096) controller.enqueue(data.subarray(i, i + 4096))
+        controller.close()
+      },
+    })
+    const chunked = await encodeResponse(new Response(stream), undefined, '', 'automatic', signal)
+    expect(chunked.buffer.byteLength).toBeLessThan(output.length + 4096)
+    expect(Buffer.compare(chunked, output)).toBe(0)
   })
 
   it('keeps the header count and body aligned when names and values grow the writer', async () => {

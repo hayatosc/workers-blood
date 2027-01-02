@@ -13,6 +13,18 @@ var ABI_KIND_RESPONSE_TEXT = 3;
 var ABI_KIND_RESPONSE_MANUAL = 4;
 var encoder = new TextEncoder;
 var decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+function utf8ByteLength(value, scratch = new Uint8Array(Math.min(16 * 1024, value.length * 3))) {
+  let size = 0;
+  let offset = 0;
+  while (offset < value.length) {
+    const { read, written } = encoder.encodeInto(value.slice(offset), scratch);
+    if (!read)
+      throw new RangeError("UTF-8 scratch buffer too small");
+    size += written;
+    offset += read;
+  }
+  return size;
+}
 function decodeWireText(bytes) {
   return decoder.decode(bytes);
 }
@@ -40,6 +52,9 @@ class WireWriter {
     let next = Math.max(1, this.buf.byteLength);
     while (next < needed)
       next *= 2;
+    this.grow(next);
+  }
+  grow(next) {
     const grown = new Uint8Array(next);
     grown.set(this.buf.subarray(0, this.pos));
     this.buf = grown;
@@ -76,10 +91,16 @@ class WireWriter {
   }
   writeBytes(bytes) {
     this.writeU32(bytes.byteLength);
-    this.appendBytes(bytes);
+    this.ensure(bytes.byteLength);
+    this.copyBytes(bytes);
   }
   appendBytes(bytes) {
-    this.ensure(bytes.byteLength);
+    const needed = this.pos + bytes.byteLength;
+    if (needed > this.buf.byteLength)
+      this.grow(Math.max(needed, this.buf.byteLength * 2));
+    this.copyBytes(bytes);
+  }
+  copyBytes(bytes) {
     this.buf.set(bytes, this.pos);
     this.pos += bytes.byteLength;
   }
@@ -107,6 +128,15 @@ class WireWriter {
   }
   finish() {
     return this.buf.subarray(0, this.pos);
+  }
+  finishWithBytes(bytes) {
+    checkUnsigned(bytes.byteLength, 4294967295);
+    const needed = this.pos + 4 + bytes.byteLength;
+    if (needed > this.buf.byteLength)
+      this.grow(needed);
+    this.writeU32(bytes.byteLength);
+    this.copyBytes(bytes);
+    return this.finish();
   }
 }
 
@@ -235,9 +265,8 @@ async function encodeRequest(request, headersOnly = false) {
   w.writeStr(url.search);
   w.writeHeaders(request.headers);
   if (!headersOnly && request.body)
-    w.writeBytes(new Uint8Array(await request.arrayBuffer()));
-  else
-    w.writeU32(0);
+    return w.finishWithBytes(new Uint8Array(await request.arrayBuffer()));
+  w.writeU32(0);
   return w.finish();
 }
 function readResponse(bytes) {
@@ -410,7 +439,7 @@ async function encodeResponse(response, streamId, statusText = response.statusTe
       throw new TypeError("Response body already consumed");
     await w.writeBody(response.body, signal);
   } else if (response.body)
-    w.writeBytes(new Uint8Array(await response.arrayBuffer()));
+    return w.finishWithBytes(new Uint8Array(await response.arrayBuffer()));
   else
     w.writeU32(0);
   return w.finish();
@@ -795,6 +824,120 @@ class Streams {
     }
   }
 }
+function validIdentity(value) {
+  return isRecord(value) && typeof value.traceId === "string" && /^(?!0{32})[0-9a-f]{32}$/u.test(value.traceId) && typeof value.spanId === "string" && /^(?!0{16})[0-9a-f]{16}$/u.test(value.spanId) && typeof value.traceFlags === "number" && Number.isInteger(value.traceFlags) && value.traceFlags >= 0 && value.traceFlags <= 255;
+}
+function encodeActiveSpanContext(tracing) {
+  const context = tracing?.getActiveSpan()?.spanContext();
+  if (!validIdentity(context))
+    return;
+  const { traceId, spanId, traceFlags } = context;
+  return json({ traceId, spanId, traceFlags });
+}
+function spanFields(span, fields) {
+  if (!isRecord(fields))
+    return;
+  for (const [key, value] of Object.entries(fields)) {
+    if (typeof value === "boolean" || typeof value === "string" || typeof value === "number" && Number.isFinite(value))
+      span.setAttribute(key, value);
+  }
+}
+
+class TraceSpans {
+  open = new Map;
+  tracing;
+  constructor(tracing) {
+    this.tracing = tracing;
+  }
+  lookup(traceId, spanId) {
+    const span = this.open.get(spanId);
+    return span?.spanContext().traceId === traceId ? span : undefined;
+  }
+  emit(traceId, spanId, write) {
+    let emitted = false;
+    try {
+      const span = this.lookup(traceId, spanId);
+      if (span && this.tracing.withActiveSpan) {
+        this.tracing.withActiveSpan(span, () => {
+          emitted = true;
+          write();
+        });
+        return;
+      }
+    } catch {
+      if (emitted)
+        return;
+    }
+    write();
+  }
+  begin(record, write) {
+    if (!isRecord(record) || typeof record.name !== "string")
+      return -1;
+    const { name, target, parent, fields } = record;
+    if (parent !== null && !validIdentity(parent))
+      return -1;
+    const { tracing } = this;
+    const local = parent && tracing.withActiveSpan ? this.lookup(parent.traceId, parent.spanId) : undefined;
+    const current = local ?? tracing.getActiveSpan();
+    const parentContext = current?.spanContext();
+    const span = local && tracing.withActiveSpan ? tracing.withActiveSpan(local, () => tracing.startSpan(name)) : tracing.startSpan(name);
+    let saved = false;
+    try {
+      if (!span.isTraced)
+        return 0;
+      const context = span.spanContext();
+      if (!validIdentity(context) || this.open.has(context.spanId))
+        return -1;
+      if (parent && (parent.spanId !== parentContext?.spanId || parent.traceId !== parentContext.traceId)) {
+        span.addLink?.({ context: parent });
+      }
+      if (typeof target === "string" && target)
+        span.setAttribute("blood.target", target);
+      spanFields(span, fields);
+      const count = write(json({
+        context,
+        parent_id: validIdentity(parentContext) ? parentContext.spanId : null,
+        started_ms: Math.floor(performance.now())
+      }));
+      if (count > 0) {
+        this.open.set(context.spanId, span);
+        saved = true;
+      }
+      return count;
+    } finally {
+      if (!saved)
+        span.end();
+    }
+  }
+  end(record) {
+    if (!isRecord(record) || typeof record.span_id !== "string")
+      return;
+    const span = this.open.get(record.span_id);
+    if (!span)
+      return;
+    this.open.delete(record.span_id);
+    try {
+      spanFields(span, record.fields);
+      const code = record.status;
+      if (code === "ok" || code === "error")
+        span.setStatus({ code });
+    } finally {
+      span.end();
+    }
+  }
+  dispose() {
+    if (this.open.size === 0)
+      return;
+    for (const span of [...this.open.values()].toReversed()) {
+      try {
+        span.end();
+      } catch {
+        continue;
+      }
+    }
+    this.open.clear();
+  }
+}
 
 class Invocation {
   env;
@@ -810,6 +953,7 @@ class Invocation {
   workflow;
   analyticsWrites = 0;
   request;
+  hono;
   requestStream;
   rpcInput;
   responseBody;
@@ -864,6 +1008,17 @@ function decodeRpcJson(bytes) {
 function encodeRpcJson(value) {
   return encodePlainJson(value, "RPC");
 }
+function decodeRpcReply({ id, head }, streams) {
+  if (!head)
+    return streams.take(id);
+  const body = id ? streams.take(id) : undefined;
+  try {
+    return decodeResponse(head, body);
+  } catch (error) {
+    cancelUnused(body);
+    throw error;
+  }
+}
 var reserved = new Set([
   "prototype",
   "then",
@@ -877,6 +1032,13 @@ var reserved = new Set([
   "webSocketClose",
   "webSocketError"
 ]);
+function rpcOutput(op, streams) {
+  if (op === "service.rpcStream" || op === "durable.rpcStream")
+    return { kind: "stream", streams };
+  if (op === "service.rpcResponse" || op === "durable.rpcResponse")
+    return { kind: "response", streams };
+  return;
+}
 function isStub(value) {
   return (isRecord(value) || typeof value === "function") && "fetch" in value && typeof value.fetch === "function";
 }
@@ -898,38 +1060,62 @@ class RpcStub {
       throw new TypeError("Service does not support TCP connections");
     return this.#stub.connect(...args);
   }
-  async call(args, body, streams, streamResult) {
+  async call(args, body, streams, op) {
     const { method, stream } = args;
     if (stream !== undefined && typeof stream !== "number")
       throw new TypeError("Invalid RPC stream");
     const input = stream === undefined ? undefined : streams.take(stream);
     try {
-      return await this.rpc(method, body, streamResult ? streams : undefined, input);
+      return await this.rpc(method, body, rpcOutput(op, streams), input);
     } catch (error) {
       cancelUnused(input);
       throw error;
     }
   }
-  async rpc(method, body, streams, input) {
+  resolveMethod(method) {
     const proto = Object.getPrototypeOf(this.#stub);
     if (typeof method !== "string" || !/^[a-zA-Z_$][\w$]*$/.test(method) || method in Function.prototype || reserved.has(method) || isRecord(proto) && method in proto)
       throw new TypeError(`Invalid ${this.kind} method`);
-    const args = decodeRpcJson(body);
-    if (!Array.isArray(args))
-      throw new TypeError("Invalid RPC arguments");
     const fn = this.#stub[method];
     if (typeof fn !== "function")
       throw new TypeError(`Missing ${this.kind} method`);
-    const result = await Reflect.apply(fn, this.#stub, input ? [...args, input] : args);
+    return (args) => Reflect.apply(fn, this.#stub, args);
+  }
+  requestClient(method) {
+    const invoke = this.resolveMethod(method);
+    return {
+      async fetch(request) {
+        const result = await invoke([request]);
+        if (result instanceof Response)
+          return result;
+        if (isBodyStream(result))
+          cancelUnused(result);
+        if (isDisposable(result))
+          result[Symbol.dispose]();
+        throw new TypeError("Expected RPC response");
+      }
+    };
+  }
+  async rpc(method, body, output, input) {
+    const args = decodeRpcJson(body);
+    if (!Array.isArray(args))
+      throw new TypeError("Invalid RPC arguments");
+    const result = await this.resolveMethod(method)(input ? [...args, input] : args);
     try {
+      if (result instanceof Response) {
+        if (output?.kind === "response")
+          return await output.streams.encodeResponse(result);
+        cancelUnused(result.body);
+        throw new TypeError("Unexpected RPC response");
+      }
       if (isBodyStream(result)) {
-        if (streams)
-          return json(streams.add(result));
+        if (output?.kind === "stream")
+          return json(output.streams.add(result));
         cancelUnused(result);
         throw new TypeError("Unexpected RPC stream");
       }
-      if (streams)
-        throw new TypeError("Expected RPC stream");
+      if (output)
+        throw new TypeError(`Expected RPC ${output.kind}`);
       return encodeRpcJson(result ?? null);
     } finally {
       if (isDisposable(result))
@@ -1149,30 +1335,63 @@ function getMany(kv, keys, body) {
   }
   return out.finish();
 }
+function storagePayload(body) {
+  let offset = 0;
+  return {
+    read(length) {
+      if (length === null)
+        return;
+      const start = offset;
+      offset += valueSize(length);
+      if (offset > body.length)
+        throw new TypeError("Truncated Durable Object storage payload");
+      return body.subarray(start, offset);
+    },
+    finish() {
+      if (offset !== body.length)
+        throw new TypeError("Unexpected Durable Object storage payload");
+    }
+  };
+}
+function writeMany(storage, writes, body) {
+  if (!Array.isArray(writes))
+    throw new TypeError("Invalid Durable Object writes");
+  const payload = storagePayload(body);
+  const operations = [];
+  for (const write of writes) {
+    if (!isRecord(write) || typeof write.key !== "string")
+      throw new TypeError("Invalid Durable Object write");
+    operations.push({ key: write.key, value: payload.read(write.value_len) });
+  }
+  payload.finish();
+  const { kv } = storage;
+  if (!kv || !storage.transactionSync)
+    throw new MissingBinding("No Durable Object transaction support");
+  return json(storage.transactionSync(() => {
+    let deleted = 0;
+    for (const { key, value } of operations) {
+      if (value !== undefined)
+        kv.put(key, new Uint8Array(value));
+      else if (kv.delete(key))
+        deleted++;
+    }
+    return deleted;
+  }));
+}
 function exchange(storage, changes, body) {
   if (!Array.isArray(changes))
     throw new TypeError("Invalid Durable Object exchange batch");
   const operations = new Map;
-  let offset = 0;
-  const read = (length) => {
-    if (length === null)
-      return;
-    const start = offset;
-    offset += valueSize(length);
-    if (offset > body.length)
-      throw new TypeError("Truncated Durable Object exchange payload");
-    return body.subarray(start, offset);
-  };
+  const payload = storagePayload(body);
   for (const change of changes) {
     if (!isRecord(change) || typeof change.key !== "string" || operations.has(change.key))
       throw new TypeError("Invalid or duplicate Durable Object exchange key");
     operations.set(change.key, {
-      expected: read(change.expected_len),
-      replacement: read(change.replacement_len)
+      expected: payload.read(change.expected_len),
+      replacement: payload.read(change.replacement_len)
     });
   }
-  if (offset !== body.length)
-    throw new TypeError("Unexpected Durable Object exchange payload");
+  payload.finish();
   const { kv } = storage;
   if (!kv || !storage.transactionSync)
     throw new MissingBinding("No Durable Object transaction support");
@@ -1216,6 +1435,8 @@ function runStorageCall(op, args, body, storage) {
     throw new MissingBinding("No active SQLite-backed Durable Object");
   if (op === "durable.storage.listKeys" || op === "durable.storage.listEntries")
     return listStorage(storage.kv, args, body, op === "durable.storage.listEntries");
+  if (op === "durable.storage.writeMany")
+    return writeMany(storage, args.writes, body);
   if (op === "durable.storage.exchangeMany")
     return exchange(storage, args.changes, body);
   if (op === "durable.storage.getMany")
@@ -1237,7 +1458,7 @@ function runStorageCall(op, args, body, storage) {
       return out;
     }
     case "durable.storage.put":
-      kv.put(key, body);
+      kv.put(key, new Uint8Array(body));
       return json(true);
     case "durable.storage.delete":
       if (body.length)
@@ -1336,11 +1557,11 @@ async function runDurableCall(op, args, body, ctx) {
       throw new Error("No active Durable Object");
     return json(idText(ctx.durable.id));
   }
-  if (op === "durable.rpc" || op === "durable.rpcStream") {
+  if (op === "durable.rpc" || op === "durable.rpcStream" || op === "durable.rpcResponse") {
     const stub = ctx.value(args.id);
     if (!(stub instanceof DurableStub))
       throw new TypeError("Invalid Durable Object stub");
-    return stub.call(args, body, ctx.streams, op === "durable.rpcStream");
+    return stub.call(args, body, ctx.streams, op);
   }
   if (op === "durable.stub") {
     const ref = ctx.value(args.id);
@@ -1531,11 +1752,9 @@ function emailContent(value) {
     throw new TypeError("Invalid email attachments");
   const attachments = files.map(attachment);
   const remaining = attachments.reduce((limit, file) => limit - file.base64.length, maxMessageBytes);
-  if (((parts.text?.length ?? 0) + (parts.html?.length ?? 0)) * 3 > remaining) {
-    const encoder = new TextEncoder;
-    if (encoder.encode(parts.text).length + encoder.encode(parts.html).length > remaining)
-      throw new TypeError("Email body too large");
-  }
+  const length = (parts.text?.length ?? 0) + (parts.html?.length ?? 0);
+  if (length > remaining || length * 3 > remaining && utf8ByteLength(parts.text ?? "") + utf8ByteLength(parts.html ?? "") > remaining)
+    throw new TypeError("Email body too large");
   return {
     from: address(sender),
     subject,
@@ -1743,6 +1962,27 @@ function searchItems(ctx, args) {
     throw new TypeError("Invalid AI Search instance");
   return index.items;
 }
+async function searchItemPage(items, input, logs) {
+  if (!hasMethod(items, "get") || !isRecord(input) || Array.isArray(input))
+    throw new TypeError("Invalid AI Search item page");
+  const { id, limit, cursor, offset } = input;
+  if (typeof id !== "string" || typeof limit !== "number")
+    throw new TypeError("Invalid AI Search item page");
+  if (logs) {
+    if (offset !== undefined || cursor !== undefined && typeof cursor !== "string")
+      throw new TypeError("Invalid AI Search log cursor");
+    const item = items.get(id);
+    if (!hasMethod(item, "logs"))
+      throw new TypeError("Invalid AI Search log binding");
+    return encodePlainJson(await item.logs(cursor === undefined ? { limit } : { limit, cursor }));
+  }
+  if (cursor !== undefined || offset !== undefined && typeof offset !== "number")
+    throw new TypeError("Invalid AI Search chunk offset");
+  const item = items.get(id);
+  if (!hasMethod(item, "chunks"))
+    throw new TypeError("Invalid AI Search chunk binding");
+  return encodePlainJson(await item.chunks({ limit, offset }));
+}
 async function runSearchItems(op, args, body, ctx) {
   const input = decodePlainJson(body);
   const items = searchItems(ctx, args);
@@ -1753,7 +1993,17 @@ async function runSearchItems(op, args, body, ctx) {
       input.metadata_filter = JSON.stringify(input.metadata_filter);
     return encodePlainJson(await items.list(input));
   }
-  if (typeof input !== "string" || !hasMethod(items, "get"))
+  if (op === "ai.itemLogs" || op === "ai.itemChunks")
+    return searchItemPage(items, input, op === "ai.itemLogs");
+  if (typeof input !== "string")
+    throw new TypeError("Invalid AI Search item");
+  if (op === "ai.deleteItem") {
+    if (!hasMethod(items, "delete"))
+      throw new TypeError("Invalid AI Search delete binding");
+    await items.delete(input);
+    return new Uint8Array;
+  }
+  if (!hasMethod(items, "get"))
     throw new TypeError("Invalid AI Search item");
   const item = items.get(input);
   if (op === "ai.itemInfo") {
@@ -1918,7 +2168,7 @@ async function convertDocument(op, args, body, ctx) {
 async function runAiCall(op, args, body, ctx) {
   if (op === "ai.upload")
     return uploadSearchItem(args, body, ctx);
-  if (op === "ai.items" || op === "ai.itemInfo" || op === "ai.download")
+  if (op === "ai.items" || op === "ai.itemInfo" || op === "ai.download" || op === "ai.itemLogs" || op === "ai.itemChunks" || op === "ai.deleteItem")
     return runSearchItems(op, args, body, ctx);
   if (op === "ai.search" || op === "ai.searchChat" || op === "ai.searchStream")
     return runSearch(op, args, body, ctx);
@@ -2514,7 +2764,7 @@ async function htmlText(args, ctx) {
       throw new TypeError("Invalid HTML selector");
     if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 0)
       throw new TypeError("Invalid HTML text limit");
-    const encoder = new TextEncoder;
+    const scratch = new Uint8Array(Math.max(4, Math.min(limit, 4096)));
     const finish = () => {
       if (done)
         return;
@@ -2538,7 +2788,7 @@ async function htmlText(args, ctx) {
         if (!matched || done || !chunk.text)
           return;
         const remaining = limit - size;
-        const bytes = chunk.text.length > remaining ? remaining + 1 : encoder.encode(chunk.text).byteLength;
+        const bytes = chunk.text.length > remaining ? remaining + 1 : utf8ByteLength(chunk.text, scratch);
         if (bytes > remaining) {
           overflow = limit + 1;
           finish();
@@ -2881,6 +3131,69 @@ async function withFetchSignal({ timeout, client }, producer, send) {
     signal.removeEventListener("abort", stop);
   }
 }
+async function runHonoCall(op, args, body, ctx) {
+  const state = ctx.hono;
+  if (!state)
+    throw new Error("Missing Hono context");
+  const { context } = state;
+  if (op === "hono.params")
+    return json(context.req.param());
+  if (op === "hono.next") {
+    const { next } = state;
+    if (!next || ctx.requestStream || ctx.upgrade || ctx.writer || ctx.responseBody)
+      throw new Error("Invalid middleware delegation");
+    state.next = undefined;
+    await next();
+    if (!context.finalized)
+      throw new Error("Hono context not finalized");
+    state.delegated = true;
+    return encodeResponse(context.res, 0);
+  }
+  const { name } = args;
+  if (typeof name !== "string")
+    throw new TypeError("Invalid Hono key");
+  if (op === "hono.get")
+    return encodePlainJson(context.get(name) ?? null);
+  if (op === "hono.set")
+    context.set(name, decodePlainJson(body));
+  else if (op === "hono.header") {
+    const { value, append } = args;
+    if (value !== null && typeof value !== "string" || typeof append !== "boolean")
+      throw new TypeError("Invalid Hono header");
+    context.header(name, value ?? undefined, { append });
+  } else
+    throw new Error("Invalid Hono operation");
+  return new Uint8Array;
+}
+function requestMetadata(request) {
+  const cf = request && "cf" in request ? request.cf : undefined;
+  if (cf === undefined || cf === null)
+    return json(null);
+  if (!isRecord(cf) || Array.isArray(cf))
+    throw new TypeError("Invalid incoming properties");
+  return json({
+    colo: cf.colo,
+    country: cf.country,
+    is_eu_country: cf.isEUCountry === "1" ? true : cf.isEUCountry,
+    continent: cf.continent,
+    region: cf.region,
+    region_code: cf.regionCode,
+    city: cf.city,
+    postal_code: cf.postalCode,
+    metro_code: cf.metroCode,
+    latitude: cf.latitude,
+    longitude: cf.longitude,
+    timezone: cf.timezone,
+    asn: cf.asn,
+    as_organization: cf.asOrganization,
+    http_protocol: cf.httpProtocol,
+    request_priority: cf.requestPriority,
+    client_accept_encoding: cf.clientAcceptEncoding,
+    client_tcp_rtt_ms: cf.clientTcpRtt,
+    client_quic_rtt_ms: cf.clientQuicRtt,
+    delivery_rate_bytes_per_sec: isRecord(cf.edgeL4) ? cf.edgeL4.deliveryRate : undefined
+  });
+}
 async function runFetchCall(op, args, body, ctx) {
   switch (op) {
     case "binding.secret": {
@@ -2931,6 +3244,8 @@ async function runFetchCall(op, args, body, ctx) {
       return encodePlainJson(ctx.value(args.id));
     case "value.parse":
       return json(ctx.save(decodePlainJson(body)));
+    case "request.metadata":
+      return requestMetadata(ctx.request);
     case "request.cf": {
       const req = ctx.request;
       if (!req || !("cf" in req) || !req.cf)
@@ -2946,6 +3261,8 @@ async function runFetchCall(op, args, body, ctx) {
     case "request.aborted":
       return json(requestSignal(ctx).aborted);
     case "request.body": {
+      if (ctx.hono?.delegated)
+        throw new Error("Request already delegated");
       const stream = ctx.request?.body;
       if (!stream)
         return json(null);
@@ -3050,14 +3367,86 @@ function textResult(value) {
     throw new TypeError("Invalid KV text");
   return value;
 }
+var cacheStatuses = new Set([
+  "hit",
+  "miss",
+  "expired",
+  "stale",
+  "bypass",
+  "revalidated",
+  "updating",
+  "dynamic"
+]);
+function cacheStatus(raw) {
+  if (raw === null || raw === undefined)
+    return;
+  if (typeof raw !== "string")
+    throw new TypeError("Invalid KV cache status");
+  const status = raw.toLowerCase();
+  return cacheStatuses.has(status) ? status : "unknown";
+}
 function metadataResult(entry) {
   if (!isRecord(entry) || entry.value !== null && typeof entry.value !== "string" || entry.metadata === undefined || entry.value === null && entry.metadata !== null) {
     throw new TypeError("Invalid KV metadata result");
   }
-  return { value: entry.value, metadata: plainJson(entry.metadata) };
+  return {
+    value: entry.value,
+    tag: {
+      metadata: plainJson(entry.metadata),
+      cache_status: cacheStatus(entry.cacheStatus),
+      ...entry.value === null && { missing: true }
+    }
+  };
 }
 function bulkMetadataResult(entry) {
-  return entry === null ? { value: null, metadata: null } : metadataResult(entry);
+  return entry === null ? { value: null, tag: { metadata: null, missing: true } } : metadataResult(entry);
+}
+function singleResult(value, metadata) {
+  if (value === null)
+    return new Uint8Array;
+  const size = utf8ByteLength(value);
+  const tag = metadata === undefined ? undefined : json(metadata);
+  const bytes = new Uint8Array(size + (tag?.length ?? 0) + 4);
+  encoder4.encodeInto(value, bytes);
+  if (tag)
+    bytes.set(tag, size);
+  new DataView(bytes.buffer).setUint32(bytes.length - 4, size, true);
+  return bytes;
+}
+function bulkResult(keys, entries, includeMetadata) {
+  const scratch = new Uint8Array(16 * 1024);
+  const values = [];
+  const metadata = [];
+  let size = 0;
+  let overhead = 4 + keys.length;
+  for (const key of keys) {
+    const entry = entries.get(key);
+    const row = includeMetadata ? bulkMetadataResult(entry) : undefined;
+    const value = row ? row.value : textResult(entry);
+    if (value !== null) {
+      size += utf8ByteLength(value, scratch);
+      if (size > KV_BULK_MAX_BYTES) {
+        const error = new WireWriter(4);
+        error.writeU32(size);
+        return error.finish();
+      }
+      overhead += 4;
+    }
+    values.push(value);
+    if (row)
+      metadata.push(row.tag);
+  }
+  const tags = includeMetadata ? json(metadata) : undefined;
+  const result = new WireWriter(overhead + size + (tags?.length ?? 0));
+  result.writeU32(size);
+  for (const value of values) {
+    result.writeU8(value === null ? 0 : 1);
+    if (value !== null)
+      result.writeStr(value);
+  }
+  if (tags)
+    result.appendBytes(tags);
+  return result.finish();
 }
 function listKey(key, includeMetadata) {
   if (!isRecord(key))
@@ -3091,7 +3480,8 @@ async function runKvCall(op, args, body, ctx) {
     return json({
       keys: page.keys.map((key) => listKey(key, op === "kv.list_metadata")),
       list_complete: page.list_complete,
-      cursor: page.cursor ?? ""
+      cursor: page.cursor ?? "",
+      cache_status: cacheStatus(page.cacheStatus)
     });
   }
   if (op === "kv.stream_metadata") {
@@ -3108,43 +3498,34 @@ async function runKvCall(op, args, body, ctx) {
       return json(null);
     if (!(value instanceof ReadableStream))
       throw new TypeError("Invalid KV stream");
-    let encoded;
     try {
-      encoded = JSON.stringify(plainJson(metadata));
+      const encoded = JSON.stringify(plainJson(metadata));
+      const status = cacheStatus(entry.cacheStatus);
+      return json({ value: ctx.streams.add(value), metadata_json: encoded, cache_status: status });
     } catch (error) {
       cancelUnused(value);
       throw error;
     }
-    return json({ value: ctx.streams.add(value), metadata_json: encoded });
   }
   if (op === "kv.metadata" || op === "kv.bulk_metadata" || op === "kv.bulk_text") {
     const options = { type: "text", ...cacheOptions(args) };
     if (op === "kv.metadata") {
       if (typeof ns.getWithMetadata !== "function")
         throw new TypeError("Invalid KV namespace");
-      return json(metadataResult(await ns.getWithMetadata(kvKey(args.key), options)));
+      const { value, tag } = metadataResult(await ns.getWithMetadata(kvKey(args.key), options));
+      if (value === null && tag.cache_status === undefined)
+        return new Uint8Array;
+      return singleResult(value ?? "", tag);
     }
     if (!Array.isArray(args.keys))
       throw new TypeError("Invalid KV bulk keys");
     const keys = args.keys.map(kvKey);
     if (!keys.length)
-      return json({ size: 0, values: [] });
+      return bulkResult(keys, new Map, op === "kv.bulk_metadata");
     const entries = op === "kv.bulk_text" ? await ns.get(keys, options) : await ns.getWithMetadata?.(keys, options);
     if (!(entries instanceof Map))
       throw new TypeError("Invalid KV bulk result");
-    const values = [];
-    let size = 0;
-    for (const key of keys) {
-      const entry = entries.get(key);
-      const result = op === "kv.bulk_text" ? textResult(entry) : bulkMetadataResult(entry);
-      const value = typeof result === "string" ? result : result?.value;
-      if (value)
-        size += encoder4.encode(value).length;
-      if (size > KV_BULK_MAX_BYTES)
-        return json({ size, values: [] });
-      values.push(result);
-    }
-    return json({ size, values });
+    return bulkResult(keys, entries, op === "kv.bulk_metadata");
   }
   const key = kvKey(args.key);
   switch (op) {
@@ -3153,7 +3534,7 @@ async function runKvCall(op, args, body, ctx) {
       const options = cacheOptions(args);
       if (op === "kv.text") {
         const text = await ns.get(key, { type: "text", ...options });
-        return json(textResult(text));
+        return singleResult(textResult(text));
       }
       const value = await ns.get(key, { type: "stream", ...options });
       if (value === null)
@@ -3168,7 +3549,7 @@ async function runKvCall(op, args, body, ctx) {
       if (expiration && !expirationTtl && expiration < Math.floor(Date.now() / 1000) + 60) {
         return json(false);
       }
-      await ns.put(key, body, {
+      await ns.put(key, new Uint8Array(body), {
         ...metadataOptions(args.metadata_json),
         ...expiration && { expiration },
         ...expirationTtl && { expirationTtl }
@@ -3762,10 +4143,14 @@ class Connection {
     this.reader = stream.getReader();
     this.buffered = true;
   }
-  read() {
+  read(capacity) {
     const result = this.readQueue.then(async () => {
       try {
         const bytes = await this.input.run(() => this.reading ??= this.chunk());
+        if (capacity !== undefined && bytes.length > capacity) {
+          this.reading = Promise.resolve(bytes.subarray(capacity));
+          return bytes.subarray(0, capacity);
+        }
         this.reading = undefined;
         return bytes;
       } catch (error) {
@@ -3789,6 +4174,7 @@ class Connection {
     if (this.input.closed)
       throw new Error("Socket read side closed");
     this.input.close();
+    this.reading = undefined;
     try {
       await this.reader.cancel();
     } finally {
@@ -3915,7 +4301,7 @@ class Sockets {
   async connectService(service, args) {
     return this.add(service.connect(...connectArgs(args)));
   }
-  async run(op, args, body) {
+  async run(op, args, body, capacity = 0) {
     if (op === "socket.connect") {
       const options = connectArgs(args);
       const { connect } = await import("cloudflare:sockets");
@@ -3937,9 +4323,15 @@ class Sockets {
         break;
       }
       case "socket.read":
+      case "socket.readInto":
       case "socket.receive":
         if (op === "socket.receive" !== (connection.inbound === "udp"))
           throw new TypeError("Socket read protocol mismatch");
+        if (op === "socket.readInto") {
+          if (!Number.isSafeInteger(capacity) || capacity < 1 || capacity > 2147483647)
+            throw new TypeError("Invalid socket read capacity");
+          return connection.read(capacity);
+        }
         return connection.read();
       case "socket.write":
         return connection.write(body);
@@ -4568,7 +4960,7 @@ function sendBody(contentType, bytes, ctx) {
     case "text":
       return decodeWireText(bytes);
     case "bytes":
-      return bytes.slice();
+      return new Uint8Array(bytes);
     case "json":
       return decodePlainJson(bytes);
     case "v8": {
@@ -4938,8 +5330,7 @@ async function runR2(bucket, reqBytes, streams) {
         const body = new Uint8Array(await obj.arrayBuffer());
         const w = responseHeader(R2_RES_OK_OBJECT);
         w.writeHead(toHead(obj));
-        w.writeBytes(body);
-        return w.finish();
+        return w.finishWithBytes(body);
       }
       case R2_OP_HEAD: {
         if (!bucket.head)
@@ -5325,7 +5716,7 @@ async function runR2Call(op, args, body, ctx) {
     return putObject(ctx, args, ctx.streams.take(args.stream), op === "r2.putStreamIf");
   }
   if (op === "r2.put" || op === "r2.putIf") {
-    return putObject(ctx, args, body, op === "r2.putIf");
+    return putObject(ctx, args, new Uint8Array(body), op === "r2.putIf");
   }
   const bucket = binding(ctx.env, args.binding);
   if (!isRecord(bucket))
@@ -5566,12 +5957,35 @@ function frame(tag, body) {
 function validCloseCode(code) {
   return typeof code === "number" && Number.isInteger(code) && code >= 1000 && code < 5000 && ![1004, 1005, 1006, 1015].includes(code);
 }
-function webSocketMessageFrame(data) {
-  if (typeof data === "string")
-    return frame(0, encoder6.encode(data));
-  if (data instanceof ArrayBuffer)
+function messageFrame(data, remaining) {
+  if (typeof data === "string") {
+    if (data.length > remaining)
+      return;
+    if (data.length <= 4096) {
+      const bytes = encoder6.encode("\x00" + data);
+      return bytes.length - 1 <= remaining ? bytes : undefined;
+    }
+    const size = utf8ByteLength(data);
+    if (size > remaining)
+      return;
+    const bytes = new Uint8Array(size + 1);
+    encoder6.encodeInto(data, bytes.subarray(1));
+    return bytes;
+  }
+  if (data instanceof ArrayBuffer && data.byteLength <= remaining)
     return frame(1, new Uint8Array(data));
-  throw new TypeError("Invalid WebSocket message");
+  return;
+}
+function webSocketMessageFrame(data) {
+  const bytes = messageFrame(data, Number.POSITIVE_INFINITY);
+  if (!bytes)
+    throw new TypeError("Invalid WebSocket message");
+  return bytes;
+}
+function pendingMessage(data, count, used) {
+  if (count >= WEBSOCKET_MAX_PENDING_MESSAGES)
+    return;
+  return messageFrame(data, WEBSOCKET_MAX_PENDING_BYTES - used);
 }
 function webSocketCloseFrame(socket, code, reason, wasClean) {
   if (socket.readyState === WebSocket.CLOSING && code !== 1006) {
@@ -5652,12 +6066,12 @@ class ClientConnection {
         this.fail(1003);
         return;
       }
-      const bytes = typeof data === "string" ? encoder6.encode(data) : new Uint8Array(data);
-      if (this.events.length >= WEBSOCKET_MAX_PENDING_MESSAGES || this.pendingBytes + bytes.length > WEBSOCKET_MAX_PENDING_BYTES) {
+      const bytes = pendingMessage(data, this.events.length, this.pendingBytes);
+      if (!bytes) {
         this.fail(1013);
         return;
       }
-      this.push(frame(typeof data === "string" ? 0 : 1, bytes));
+      this.push(bytes);
     }, options);
     socket.addEventListener("close", ({ code, reason, wasClean }) => {
       this.finish(webSocketCloseFrame(socket, code, reason, wasClean));
@@ -5782,7 +6196,7 @@ class WebSocketClients {
         connection.send(decodeWireText(body));
         break;
       case "websocket.client.binary":
-        connection.send(body);
+        connection.send(new Uint8Array(body));
         break;
       case "websocket.client.close":
         if (!validCloseCode(args.code) || body.length > 123)
@@ -5831,14 +6245,14 @@ class WebSocketConnection {
         this.stop(1003, "Unsupported message");
         return;
       }
-      const bytes = typeof data === "string" ? encoder6.encode(data) : new Uint8Array(data);
-      if (this.pendingCount >= WEBSOCKET_MAX_PENDING_MESSAGES || this.pendingBytes + bytes.length > WEBSOCKET_MAX_PENDING_BYTES) {
+      const bytes = pendingMessage(data, this.pendingCount, this.pendingBytes);
+      if (!bytes) {
         this.stop(1013, "Message backlog exceeded");
         return;
       }
       this.pendingCount++;
-      this.pendingBytes += bytes.length;
-      this.enqueue(dispatch, frame(typeof data === "string" ? 0 : 1, bytes));
+      this.pendingBytes += bytes.length - 1;
+      this.enqueue(dispatch, bytes);
     });
     socket.addEventListener("close", ({ code, reason, wasClean }) => {
       this.enqueue(dispatch, webSocketCloseFrame(socket, code, reason, wasClean));
@@ -5895,10 +6309,11 @@ class WebSocketConnection {
       return json(ms);
     }
     if (op === "websocket.setState") {
+      const state = new Uint8Array(body);
       if (this.state instanceof Uint8Array)
-        this.state = body;
+        this.state = state;
       else
-        this.socket.serializeAttachment(body);
+        this.socket.serializeAttachment(state);
       return new Uint8Array;
     }
     if (this.stopped || this.socket.readyState !== WebSocket.OPEN)
@@ -5908,7 +6323,7 @@ class WebSocketConnection {
         this.socket.send(decodeWireText(body));
         break;
       case "websocket.binary":
-        this.socket.send(body);
+        this.socket.send(new Uint8Array(body));
         break;
       case "websocket.close": {
         const { code } = args;
@@ -6042,6 +6457,21 @@ function writeOut(exports, outPtr, outLen, data) {
   new Uint8Array(exports.memory.buffer, outPtr >>> 0, data.byteLength).set(data);
   return data.byteLength;
 }
+function writeConsole(record) {
+  switch (record.level) {
+    case "trace":
+    case "debug":
+      return console.debug(record);
+    case "info":
+      return console.info(record);
+    case "warn":
+      return console.warn(record);
+    case "error":
+      return console.error(record);
+    default:
+      throw new TypeError("Invalid log level");
+  }
+}
 function requireExports(getExports) {
   const exports = getExports();
   if (!exports)
@@ -6060,63 +6490,68 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
   const call = async (op, args, wasmBody, capacity) => {
     if (invocation.upgrade && op.startsWith("response."))
       throw new Error("Already upgraded");
+    if (invocation.hono?.delegated && op.startsWith("response."))
+      throw new Error("Response already delegated");
     if (background && (op.startsWith("response.") || op === "context.pass"))
       throw new Error("Not a foreground fetch");
     const group = op.split(".", 1)[0];
-    if (group === "fetch")
-      return runFetchCall(op, args, wasmBody, invocation);
-    if (group === "cache")
-      return runCacheCall(op, args, wasmBody, invocation, defer);
-    if (op === "email.send")
-      return sendEmail(invocation, args.name, wasmBody);
-    const body = wasmBody.slice();
     switch (group) {
+      case "hono":
+        if (background)
+          throw new Error("Not a foreground middleware");
+        return runHonoCall(op, args, wasmBody, invocation);
+      case "fetch":
+        return runFetchCall(op, args, wasmBody, invocation);
+      case "cache":
+        return runCacheCall(op, args, wasmBody, invocation, defer);
+      case "d1":
+        return runD1Call(op, args, wasmBody, invocation);
+      case "queue":
+        return runQueueCall(op, args, wasmBody, invocation);
       case "email":
+        if (op === "email.send")
+          return sendEmail(invocation, args.name, wasmBody);
         if (background || !invocation.email)
           throw new Error("No active email delivery");
         return invocation.email.run(op, args, invocation);
-      case "d1":
-        return runD1Call(op, args, body, invocation);
       case "ai":
-        return runAiCall(op, args, body, invocation);
+        return runAiCall(op, args, wasmBody, invocation);
       case "images":
         return runImagesCall(op, args, invocation);
       case "video":
         return runVideoCall(op, args, invocation);
       case "kv":
-        return runKvCall(op, args, body, invocation);
+        return runKvCall(op, args, wasmBody, invocation);
       case "r2":
-        return runR2Call(op, args, body, invocation);
-      case "queue":
-        return runQueueCall(op, args, body, invocation);
+        return runR2Call(op, args, wasmBody, invocation);
       case "durable":
-        return runDurableCall(op, args, body, invocation);
+        return runDurableCall(op, args, wasmBody, invocation);
       case "analytics":
-        return runAnalyticsCall(op, args, invocation, body);
+        return runAnalyticsCall(op, args, invocation, wasmBody);
       case "pipeline":
         if (op === "pipeline.send")
-          return sendPipeline(invocation, args.name, body);
+          return sendPipeline(invocation, args.name, wasmBody);
         throw new TypeError("Unknown Pipeline operation");
       case "workflow":
         if (op.startsWith("workflow.subscription."))
-          return (clients.subscriptions ??= new WorkflowSubscriptions).run(op, args, body, invocation);
-        return runWorkflowCall(op, args, body, invocation);
+          return (clients.subscriptions ??= new WorkflowSubscriptions).run(op, args, wasmBody, invocation);
+        return runWorkflowCall(op, args, wasmBody, invocation);
       case "vectorize":
-        return runVectorizeCall(op, args, body, invocation);
+        return runVectorizeCall(op, args, wasmBody, invocation);
       case "socket":
-        return (invocation.sockets ??= new Sockets).run(op, args, body);
+        return (invocation.sockets ??= new Sockets).run(op, args, op === "socket.write" ? wasmBody.slice() : wasmBody, capacity);
       case "hyperdrive":
         return (invocation.sockets ??= new Sockets).hyperdrive(op, args, env);
       case "websocket":
         if (op.startsWith("websocket.client."))
-          return (clients.websockets ??= new WebSocketClients).run(op, args, body, invocation);
+          return (clients.websockets ??= new WebSocketClients).run(op, args, wasmBody, invocation);
         if (op === "websocket.countOpen") {
-          if (body.length)
+          if (wasmBody.length)
             throw new TypeError("Unexpected WebSocket count payload");
           return json(countOpenWebSockets(invocation.durable, args.tag));
         }
         if (op === "websocket.broadcastText" || op === "websocket.broadcastBinary")
-          return broadcastWebSockets(invocation.durable, args.tag, op === "websocket.broadcastText" ? decodeWireText(body) : body);
+          return broadcastWebSockets(invocation.durable, args.tag, op === "websocket.broadcastText" ? decodeWireText(wasmBody) : wasmBody.slice());
         if (op === "websocket.upgrade" || op === "websocket.hibernate" || op === "websocket.forward") {
           if (background || !invocation.request || invocation.writer || invocation.responseBody || invocation.upgrade)
             throw new Error("Invalid WebSocket upgrade");
@@ -6129,12 +6564,13 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
           if (!isEntryFn(requireExports(getExports).rawExports.wb_handle_websocket))
             throw new Error("Missing WebSocket handler");
           const headers = websocketHeaders(invocation.request, args.protocol);
+          const body = wasmBody.slice();
           invocation.upgrade = op === "websocket.hibernate" ? { response: hibernatingWebSocket(invocation.durable, headers, body, args.tags) } : { headers, initial: body };
           return new Uint8Array;
         }
         if (!invocation.websocket || background)
           throw new Error("Missing WebSocket connection");
-        return invocation.websocket.run(op, args, body);
+        return invocation.websocket.run(op, args, wasmBody);
       case "stream": {
         let option = args.format;
         if (op === "stream.readInto")
@@ -6170,9 +6606,9 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
       case "html.attribute":
         return htmlAttribute(args, invocation);
       case "html.attributes":
-        return htmlAttribute(args, invocation, body);
+        return htmlAttribute(args, invocation, wasmBody);
       case "html.rewrite":
-        return rewriteHtml(args.id, body, invocation);
+        return rewriteHtml(args.id, wasmBody, invocation);
       case "scheduled.noRetry":
         if (!invocation.noRetry)
           throw new Error("Missing scheduled controller");
@@ -6180,6 +6616,12 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
         break;
       case "context.props":
         return encodeRpcJson(ctx?.props ?? null);
+      case "rpc.client": {
+        const stub = invocation.value(args.id);
+        if (!(stub instanceof RpcStub))
+          throw new TypeError("Invalid RPC stub");
+        return json(invocation.save(stub.requestClient(args.method)));
+      }
       case "rpc.body": {
         const input = invocation.rpcInput;
         if (input === undefined)
@@ -6192,8 +6634,9 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
       case "service.open":
         return openService(invocation, args.name);
       case "service.loopback":
-        return openService(invocation, args.name, { exports: ctx?.exports, props: body });
+        return openService(invocation, args.name, { exports: ctx?.exports, props: wasmBody });
       case "service.connect":
+      case "service.rpcResponse":
       case "service.rpcStream":
       case "service.rpc": {
         const service = invocation.value(args.id);
@@ -6201,7 +6644,7 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
           throw new TypeError("Invalid service stub");
         if (op === "service.connect")
           return (invocation.sockets ??= new Sockets).connectService(service, args);
-        return service.call(args, body, invocation.streams, op === "service.rpcStream");
+        return service.call(args, wasmBody, invocation.streams, op);
       }
       case "context.pass":
         if (!ctx?.passThroughOnException || !invocation.request)
@@ -6212,6 +6655,7 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
       case "body.generate": {
         if (!isEntryFn(requireExports(getExports).rawExports.wb_handle_body))
           throw new Error("Missing body producer");
+        const body = wasmBody.slice();
         const stream = generatedBodyStream(args.length);
         const failure = new AbortController;
         const writer = streamWriter(stream.writable, () => invocation.releaseProducer(failure.signal));
@@ -6235,20 +6679,22 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
       case "body.write":
         if (!producer)
           throw new Error("Not a body producer");
-        if (body.length)
-          await producer.writer.write(body);
+        if (wasmBody.length)
+          await producer.writer.write(wasmBody.slice());
         break;
       case "body.writeStream":
         if (!producer || typeof args.id !== "number" || invocation.streams.signal(args.id) === producer.signal)
           throw new Error("Invalid body stream write");
         await producer.writer.writeStream(invocation.streams.takeForTransform(args.id));
         break;
-      case "context.task":
+      case "context.task": {
         if (!isEntryFn(requireExports(getExports).rawExports.wb_handle_task))
           throw new Error("Missing task handler");
+        const body = wasmBody.slice();
         if (defer(() => runWithBytes(wasmModule, invocation, ctx, "wb_handle_task", body)) !== 0)
           throw new Error("Failed to register task");
         break;
+      }
       case "response.body":
         if (!invocation.request || invocation.responseBody || typeof args.id !== "number")
           throw new Error("Invalid response stream");
@@ -6257,7 +6703,7 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
       case "response.start": {
         if (!invocation.publish || invocation.writer)
           throw new Error("Invalid stream start");
-        const { response, writer } = startResponse(body, invocation.request?.method === "HEAD");
+        const { response, writer } = startResponse(wasmBody, invocation.request?.method === "HEAD");
         invocation.writer = writer;
         invocation.publish(response);
         break;
@@ -6265,7 +6711,7 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
       case "response.write":
         if (!invocation.writer)
           throw new Error("Missing stream writer");
-        await invocation.writer.write(body);
+        await invocation.writer.write(wasmBody.slice());
         break;
       case "response.writeStream":
         if (!invocation.writer || typeof args.id !== "number")
@@ -6273,7 +6719,7 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
         await invocation.writer.writeStream(invocation.streams.takeForTransform(args.id));
         break;
       default:
-        return runFetchCall(op, args, body, invocation);
+        return runFetchCall(op, args, wasmBody, invocation);
     }
     return new Uint8Array;
   };
@@ -6342,30 +6788,64 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
         return -60 * new Date(Number(ms)).getTimezoneOffset();
       },
       wb_sleep_ms: suspending((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
+      wb_span_context(outPtr, outLen) {
+        try {
+          const data = encodeActiveSpanContext(ctx?.tracing);
+          return data ? writeOut(requireExports(getExports), outPtr, outLen, data) : 0;
+        } catch {
+          return -1;
+        }
+      },
+      wb_span_annotate(namePtr, nameLen, fieldsPtr, fieldsLen) {
+        try {
+          const span = ctx?.tracing?.getActiveSpan();
+          if (!span?.isTraced)
+            return;
+          const exports = requireExports(getExports);
+          if (nameLen)
+            span.updateName?.(readStr(exports, namePtr, nameLen));
+          spanFields(span, JSON.parse(readStr(exports, fieldsPtr, fieldsLen)));
+        } catch {
+          return;
+        }
+      },
+      wb_span_begin(ptr, len, outPtr, outLen) {
+        try {
+          if (!ctx?.tracing)
+            return 0;
+          const exports = requireExports(getExports);
+          const record = JSON.parse(readStr(exports, ptr, len));
+          const spans = clients.spans ??= new TraceSpans(ctx.tracing);
+          return spans.begin(record, (bytes) => writeOut(exports, outPtr, outLen, bytes));
+        } catch {
+          return -1;
+        }
+      },
+      wb_span_end(ptr, len) {
+        try {
+          clients.spans?.end(JSON.parse(readStr(requireExports(getExports), ptr, len)));
+        } catch {
+          return;
+        }
+      },
       wb_console(ptr, len) {
         const record = JSON.parse(readStr(requireExports(getExports), ptr, len));
         if (!isRecord(record) || typeof record.message !== "string")
           throw new TypeError("Invalid log record");
-        switch (record.level) {
-          case "trace":
-          case "debug":
-            return console.debug(record);
-          case "info":
-            return console.info(record);
-          case "warn":
-            return console.warn(record);
-          case "error":
-            return console.error(record);
-          default:
-            throw new TypeError("Invalid log level");
-        }
+        if (!clients.spans || typeof record.span_id !== "string")
+          return writeConsole(record);
+        return clients.spans.emit(record.trace_id, record.span_id, () => writeConsole(record));
       },
       wb_write_response(ptr, len) {
         const exports = requireExports(getExports);
         onResponse(readBytes(exports, ptr, len).slice());
       },
       wb_write_rpc_stream(id) {
-        onResponse(id >>> 0);
+        onResponse({ id: id >>> 0 });
+      },
+      wb_write_rpc_response(ptr, len, id) {
+        const exports = requireExports(getExports);
+        onResponse({ id: id >>> 0, head: readBytes(exports, ptr, len).slice() });
       },
       wb_write_queue_result(ptr, len) {
         const exports = requireExports(getExports);
@@ -6430,11 +6910,10 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
       wb_d1_run: suspending(async (nsPtr, nsLen, reqPtr, reqLen, outPtr, outLen) => {
         const exports = requireExports(getExports);
         const nsName = readStr(exports, nsPtr, nsLen);
-        const reqBytes = readBytes(exports, reqPtr, reqLen).slice();
         const db = getD1Database(env, nsName);
         if (!db)
           return -2;
-        const out = await runD1(db, reqBytes);
+        const out = await runD1(db, readBytes(exports, reqPtr, reqLen));
         return sendResult(outPtr, outLen, out);
       }),
       wb_d1_exec_script: suspending(async (nsPtr, nsLen, scriptPtr, scriptLen) => {
@@ -6505,11 +6984,10 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
       wb_r2_call: suspending(async (nsPtr, nsLen, reqPtr, reqLen, outPtr, outLen) => {
         const exports = requireExports(getExports);
         const nsName = readStr(exports, nsPtr, nsLen);
-        const reqBytes = readBytes(exports, reqPtr, reqLen).slice();
         const bucket = getR2Bucket(env, nsName);
         if (!bucket)
           return -2;
-        const out = await runR2(bucket, reqBytes, invocation.streams);
+        const out = await runR2(bucket, readBytes(exports, reqPtr, reqLen), invocation.streams);
         return sendResult(outPtr, outLen, out);
       })
     }
@@ -6518,18 +6996,19 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
 function runWithBytes(wasmModule, invocation, ctx, exportName, inputBytes, producer) {
   let instanceExports = null;
   let capturedResponse = null;
-  let rpcStreamId;
+  let rpcReply;
   let capturedQueueResult = null;
   const clients = {};
   const imports = createImports(wasmModule, invocation, clients, ctx, exportName === "wb_handle_task" || exportName === "wb_handle_rpc" || exportName === "wb_handle_workflow" || exportName === "wb_handle_workflow_step" || producer !== undefined, producer, () => instanceExports, (response) => {
-    if (capturedResponse !== null || rpcStreamId !== undefined)
+    if (capturedResponse !== null || rpcReply !== undefined)
       throw new Error("Multiple responses");
-    if (typeof response === "number") {
+    if (response instanceof Uint8Array)
+      capturedResponse = response;
+    else {
       if (exportName !== "wb_handle_rpc")
         throw new Error("Not an RPC handler");
-      rpcStreamId = response;
-    } else
-      capturedResponse = response;
+      rpcReply = response;
+    }
   }, (bytes) => {
     capturedQueueResult = bytes;
   });
@@ -6556,6 +7035,7 @@ function runWithBytes(wasmModule, invocation, ctx, exportName, inputBytes, produ
     } catch (err) {
       failure = formatTrap(instanceExports, err);
     } finally {
+      clients.spans?.dispose();
       clients.websockets?.dispose();
       clients.subscriptions?.dispose();
       try {
@@ -6566,11 +7046,11 @@ function runWithBytes(wasmModule, invocation, ctx, exportName, inputBytes, produ
     }
     if (failure)
       throw failure;
-    if (rpcStreamId !== undefined)
+    if (rpcReply)
       return {
         capturedResponse,
         capturedQueueResult,
-        rpcStream: invocation.streams.take(rpcStreamId)
+        rpcResult: decodeRpcReply(rpcReply, invocation.streams)
       };
     return { capturedResponse, capturedQueueResult };
   }, producer?.signal);
@@ -6593,10 +7073,32 @@ function createPagesFunction(wasmModule) {
     return worker.fetch(request, env, context);
   };
 }
+function honoExecutionContext(context) {
+  try {
+    return context.executionCtx;
+  } catch (error) {
+    if (error instanceof Error && error.message === "This context has no ExecutionContext")
+      return;
+    throw error;
+  }
+}
+function createHonoMiddleware(wasmModule) {
+  if (!workerExports(wasmModule).has("wb_handle_hono"))
+    throw new Error("Missing wb_handle_hono export");
+  return async (context, next) => {
+    const env = context.env ?? {};
+    if (!isRecord(env))
+      throw new TypeError("Invalid Hono environment");
+    const invocation = new Invocation(env);
+    invocation.hono = { context, next, delegated: false };
+    const response = await dispatchFetch(wasmModule, context.req.raw, invocation, honoExecutionContext(context), "wb_handle_hono");
+    return invocation.hono.delegated ? undefined : response;
+  };
+}
 async function dispatchFetch(wasmModule, request, invocation, ctx, entry) {
   let reqBytes;
   try {
-    reqBytes = await encodeRequest(request, entry === "wb_handle_stream");
+    reqBytes = await encodeRequest(request, entry === "wb_handle_stream" || entry === "wb_handle_hono");
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return new Response(request.method === "HEAD" ? null : `failed to encode request: ${msg}`, {
@@ -6610,7 +7112,11 @@ async function dispatchFetch(wasmModule, request, invocation, ctx, entry) {
   async function finish() {
     try {
       const { capturedResponse } = await run;
-      if (invocation.upgrade) {
+      if (invocation.hono?.delegated) {
+        if (capturedResponse || invocation.upgrade || invocation.writer || invocation.responseBody)
+          throw new Error("Conflicting middleware response");
+        result.resolve(invocation.hono.context.res);
+      } else if (invocation.upgrade) {
         if (capturedResponse)
           throw new Error("Conflicting upgrade response");
         result.resolve(websocketResponse(wasmModule, invocation.env, invocation.upgrade));
@@ -6629,7 +7135,7 @@ async function dispatchFetch(wasmModule, request, invocation, ctx, entry) {
         await invocation.writer.abort(err).catch(() => {
           return;
         });
-      else if (invocation.passThrough)
+      else if (invocation.passThrough || invocation.hono)
         result.reject(err);
       else {
         console.error(err);
@@ -6692,9 +7198,9 @@ function createRpcHandler(wasmModule) {
       invocation.streams.dispose();
       throw error;
     }
-    const { capturedResponse, rpcStream } = await runWithBytes(wasmModule, invocation, ctx, "wb_handle_rpc", payload);
-    if (rpcStream)
-      return rpcStream;
+    const { capturedResponse, rpcResult } = await runWithBytes(wasmModule, invocation, ctx, "wb_handle_rpc", payload);
+    if (rpcResult)
+      return rpcResult;
     if (!capturedResponse)
       throw new Error("Missing wb_handle_rpc result");
     return decodeRpcJson(capturedResponse);
@@ -6766,9 +7272,13 @@ function createWorker(wasmModule) {
       await email.finish();
     },
     async tail(events, env, ctx) {
-      for (const { eventTimestamp } of events) {
+      for (const { eventTimestamp, cpuTime, wallTime } of events) {
         if (eventTimestamp !== null && (!Number.isSafeInteger(eventTimestamp) || eventTimestamp < 0))
           throw new TypeError("Invalid tail event timestamp");
+        for (const time of [cpuTime, wallTime]) {
+          if (time !== undefined && (!Number.isInteger(time) || time < 0 || time > 4294967295))
+            throw new TypeError("Invalid tail execution time");
+        }
       }
       await runWithBytes(wasmModule, new Invocation(env), ctx, "wb_handle_tail", json(events));
     },
@@ -6808,6 +7318,7 @@ export {
   createDurableObjectAlarm,
   createDurableObjectFetch,
   createDurableObjectWebSocket,
+  createHonoMiddleware,
   createPagesFunction,
   createRpcHandler,
   createWorker,

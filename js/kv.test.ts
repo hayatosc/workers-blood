@@ -1,6 +1,16 @@
 import { describe, expect, it, vi } from 'vitest'
+import { WireReader, decodeWireText } from './abi.ts'
 import { Invocation, MissingBinding, json } from './invocation.ts'
 import { runKvCall } from './kv.ts'
+
+function readBatch(bytes: Uint8Array, count: number) {
+  const reader = new WireReader(bytes)
+  const size = reader.readU32()
+  const values = Array.from({ length: count }, () => (reader.readU8() ? reader.readStr() : null))
+  const tail = bytes.subarray(reader.pos)
+  const metadata: unknown = tail.length ? JSON.parse(decodeWireText(tail)) : undefined
+  return { size, values, metadata }
+}
 
 function namespace() {
   const kv = {
@@ -52,11 +62,11 @@ describe('KV namespace calls', () => {
     const { call, ctx, kv } = namespace()
     const value = new ReadableStream<Uint8Array>()
     kv.getWithMetadata
-      .mockResolvedValueOnce({ value, metadata: false })
+      .mockResolvedValueOnce({ value, metadata: false, cacheStatus: 'MISS' })
       .mockResolvedValueOnce({ value: null, metadata: null })
     const args = { key: 'raw', cache_ttl: 60 }
     expect(await call('kv.stream_metadata', args)).toEqual(
-      json({ value: { id: 1 }, metadata_json: 'false' }),
+      json({ value: { id: 1 }, metadata_json: 'false', cache_status: 'miss' }),
     )
     expect(kv.getWithMetadata).toHaveBeenCalledExactlyOnceWith('raw', {
       type: 'stream',
@@ -105,17 +115,65 @@ describe('KV namespace calls', () => {
       .mockResolvedValueOnce('\uFEFF\uFFFD')
       .mockResolvedValueOnce(null)
       .mockRejectedValueOnce(new Error('network failure'))
-    expect(await call('kv.text', { key: 'a', cache_ttl: 120 })).toEqual(json('\uFEFF\uFFFD'))
+    expect(await call('kv.text', { key: 'a', cache_ttl: 120 })).toEqual(
+      Uint8Array.of(239, 187, 191, 239, 191, 189, 6, 0, 0, 0),
+    )
     expect(kv.get).toHaveBeenCalledWith('a', { type: 'text', cacheTtl: 120 })
-    expect(await call('kv.text', { key: 'b' })).toEqual(json(null))
+    expect(await call('kv.text', { key: 'b' })).toEqual(new Uint8Array())
     expect(kv.get).toHaveBeenCalledWith('b', { type: 'text' })
     await expect(call('kv.text', { key: 'c' })).rejects.toThrow('network failure')
+  })
+
+  it('keeps single-key text raw and records its UTF-8 length after the optional metadata', async () => {
+    const { call, kv } = namespace()
+    const text = '\0'.repeat(16383) + '🍵茶'
+    const bytes = new TextEncoder().encode(text)
+    const metadata = { label: '茶', cache_status: 'mine' }
+    kv.get.mockResolvedValueOnce('')
+    kv.getWithMetadata
+      .mockResolvedValueOnce({ value: text, metadata })
+      .mockResolvedValueOnce({ value: '', metadata: null })
+      .mockResolvedValueOnce({ value: null, metadata: null })
+    const result = await call('kv.metadata', { key: 'a' })
+    expect(result.subarray(0, bytes.length)).toEqual(bytes)
+    expect(result.subarray(bytes.length, -4)).toEqual(json({ metadata }))
+    expect(new DataView(result.buffer).getUint32(result.length - 4, true)).toBe(bytes.length)
+    expect(await call('kv.text', { key: 'b' })).toEqual(new Uint8Array(4))
+    expect(await call('kv.metadata', { key: 'b' })).toEqual(
+      Uint8Array.of(...json({ metadata: null }), 0, 0, 0, 0),
+    )
+    expect(await call('kv.metadata', { key: 'c' })).toEqual(new Uint8Array())
+  })
+
+  it.each([
+    'hit',
+    'miss',
+    'expired',
+    'stale',
+    'bypass',
+    'revalidated',
+    'updating',
+    'dynamic',
+    'unknown',
+  ])('keeps the %s cache status on KV list pages', async (status) => {
+    const { call, kv } = namespace()
+    kv.list.mockResolvedValueOnce({
+      keys: [],
+      list_complete: true,
+      cacheStatus: status === 'unknown' ? 'FUTURE' : status.toUpperCase(),
+    })
+    expect(await call('kv.list')).toEqual(
+      json({ keys: [], list_complete: true, cursor: '', cache_status: status }),
+    )
   })
 
   it('passes raw put bytes, absolute and relative expiration, and omits zero options', async () => {
     const { call, kv } = namespace()
     const bytes = new Uint8Array([255, 0, 65])
-    await call('kv.put', { key: 'a', expiration: 2100000000, expiration_ttl: 120 }, bytes)
+    const view = Uint8Array.of(1, ...bytes, 2).subarray(1, -1)
+    const put = call('kv.put', { key: 'a', expiration: 2100000000, expiration_ttl: 120 }, view)
+    view.fill(0)
+    await put
     expect(kv.put).toHaveBeenCalledWith('a', bytes, { expiration: 2100000000, expirationTtl: 120 })
     await call('kv.put', { key: 'b', expiration: 0, expiration_ttl: 0 }, bytes)
     expect(kv.put).toHaveBeenCalledWith('b', bytes, {})
@@ -208,9 +266,8 @@ describe('KV namespace calls', () => {
       ]),
     )
     const args = { binding: 'KV', keys, cache_ttl: 30 }
-    expect(await runKvCall('kv.bulk_text', args, new Uint8Array(), ctx)).toEqual(
-      json({ size: 3, values: [null, '', '☕', ''] }),
-    )
+    const batch = await runKvCall('kv.bulk_text', args, new Uint8Array(), ctx)
+    expect(readBatch(batch, keys.length)).toEqual({ size: 3, values: [null, '', '☕', ''] })
     expect(kv.get).toHaveBeenCalledExactlyOnceWith(keys, { type: 'text', cacheTtl: 30 })
   })
 
@@ -221,11 +278,21 @@ describe('KV namespace calls', () => {
       const value = '雪'.repeat(88_000)
       kv.get.mockResolvedValueOnce(new Map([['x', value]]))
       kv.getWithMetadata.mockResolvedValueOnce(new Map([['x', { value, metadata: null }]]))
-      expect(await call(op, { keys: Array.from({ length: 100 }, () => 'x') })).toEqual(
-        json({ size: 26_400_000, values: [] }),
-      )
+      const reply = await call(op, { keys: Array.from({ length: 100 }, () => 'x') })
+      expect(reply.byteLength).toBe(4)
+      expect(readBatch(reply, 0)).toEqual({ size: 26_400_000, values: [] })
     },
   )
+
+  it('writes raw UTF-8 across a scratch buffer boundary without JSON expansion', async () => {
+    const { call, kv } = namespace()
+    const text = '\uFEFF' + '\0'.repeat(16380) + '🍵\r\n"\\'
+    const value = new TextEncoder().encode(text)
+    kv.get.mockResolvedValueOnce(new Map([['x', text]]))
+    const result = await call('kv.bulk_text', { keys: ['x'] })
+    expect(result.buffer.byteLength).toBe(9 + value.length)
+    expect(readBatch(result, 1)).toEqual({ size: value.length, values: [text] })
+  })
 
   it('rejects malformed plain batches and propagates binding failures', async () => {
     const { call, kv } = namespace()
@@ -244,11 +311,12 @@ describe('KV namespace calls', () => {
   it('dispatches a whole plain batch in order', async () => {
     const { call, kv } = namespace()
     const keys = Array.from({ length: 100 }, () => 'x')
-    expect(await call('kv.bulk_text', { keys: [] })).toEqual(json({ size: 0, values: [] }))
+    expect(readBatch(await call('kv.bulk_text', { keys: [] }), 0)).toEqual({ size: 0, values: [] })
     kv.get.mockResolvedValueOnce(new Map([['x', 'ok']]))
-    expect(await call('kv.bulk_text', { keys })).toEqual(
-      json({ size: 200, values: keys.map(() => 'ok') }),
-    )
+    expect(readBatch(await call('kv.bulk_text', { keys }), keys.length)).toEqual({
+      size: 200,
+      values: keys.map(() => 'ok'),
+    })
     expect(kv.get).toHaveBeenCalledExactlyOnceWith(keys, { type: 'text' })
   })
 
@@ -256,7 +324,6 @@ describe('KV namespace calls', () => {
     const { call, kv } = namespace()
     const empty = { value: '', metadata: null }
     const tagged = { value: 'hello', metadata: false }
-    const miss = { value: null, metadata: null }
     kv.getWithMetadata
       .mockResolvedValueOnce({ ...tagged, cacheStatus: 'HIT' })
       .mockResolvedValueOnce(
@@ -266,12 +333,29 @@ describe('KV namespace calls', () => {
           ['missing', null],
         ]),
       )
-    expect(await call('kv.metadata', { key: 'a', cache_ttl: 0 })).toEqual(json(tagged))
+    expect(await call('kv.metadata', { key: 'a', cache_ttl: 0 })).toEqual(
+      Uint8Array.of(
+        ...new TextEncoder().encode('hello'),
+        ...json({ metadata: false, cache_status: 'hit' }),
+        5,
+        0,
+        0,
+        0,
+      ),
+    )
     expect(kv.getWithMetadata).toHaveBeenCalledWith('a', { type: 'text' })
     const keys = ['missing', 'b', 'a', 'b']
-    expect(await call('kv.bulk_metadata', { keys, cache_ttl: 30 })).toEqual(
-      json({ size: 5, values: [miss, empty, tagged, empty] }),
-    )
+    const batch = await call('kv.bulk_metadata', { keys, cache_ttl: 30 })
+    expect(readBatch(batch, keys.length)).toEqual({
+      size: 5,
+      values: [null, '', 'hello', ''],
+      metadata: [
+        { metadata: null, missing: true },
+        { metadata: null },
+        { metadata: false },
+        { metadata: null },
+      ],
+    })
     expect(kv.getWithMetadata).toHaveBeenCalledWith(keys, { type: 'text', cacheTtl: 30 })
     expect(kv.getWithMetadata).toHaveBeenCalledTimes(2)
   })
@@ -281,10 +365,16 @@ describe('KV namespace calls', () => {
     const keys = Array.from({ length: 100 }, (_, i) => `key:${i}`)
     const miss = { value: null, metadata: null }
     kv.getWithMetadata.mockResolvedValueOnce(new Map(keys.map((key) => [key, miss])))
-    expect(await call('kv.bulk_metadata', { keys })).toEqual(
-      json({ size: 0, values: keys.map(() => miss) }),
-    )
-    expect(await call('kv.bulk_metadata', { keys: [] })).toEqual(json({ size: 0, values: [] }))
+    expect(readBatch(await call('kv.bulk_metadata', { keys }), keys.length)).toEqual({
+      size: 0,
+      values: keys.map(() => null),
+      metadata: keys.map(() => ({ metadata: null, missing: true })),
+    })
+    expect(readBatch(await call('kv.bulk_metadata', { keys: [] }), 0)).toEqual({
+      size: 0,
+      values: [],
+      metadata: [],
+    })
     expect(kv.getWithMetadata).toHaveBeenCalledTimes(1)
   })
 

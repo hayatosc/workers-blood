@@ -54,6 +54,42 @@ test "AI Search item filters leave absent pagination alone and encode every inde
     assert (try search_item_filters(SearchItemQuery { metadata_filter: .Some(move bad) })) is .Err(.Failed)
 }
 
+test "AI Search logs preserve opaque cursors and reject truncated pages without progress" (seed: u64) {
+    verify.property(seed: seed ^ 923u64, trials: 128) { mut t =>
+        let .Some(limit) = SearchItemLimit.check(t.uint_span(1, 100).to_u8()) else { return false }
+        let n = t.pick(103)
+        let count = if t.bool() { n } else { t.pick(103) }
+        let per_page = t.pick(103)
+        let truncated = t.bool()
+        let cursor: Option<str> = .Some("前のページ#&+opaque-key=1234/5678")
+        let choice = t.pick(4)
+        let next: Option<str> = match choice {
+            0 => .None, 1 => .Some(""), 2 => cursor.clone(), _ => .Some("次のページ#&+opaque-key=1234/5678"),
+        }
+        let info = SearchLogInfo { count: count.to_u32(), per_page: per_page.to_u8(), cursor: next, truncated }
+        let valid = count == n && per_page > 0u64 && per_page <= 100u64 && count <= per_page &&
+            count <= limit.to_u64() && (!truncated || choice == 3u64)
+        (try validate_item_logs(info, n, cursor, limit)).is_ok() == valid
+    }
+}
+
+test "AI Search chunk windows fit the requested offset, returned page and document" (seed: u64) {
+    verify.property(seed: seed ^ 924u64, trials: 128) { mut t =>
+        let .Some(requested) = SearchItemLimit.check(t.uint_span(1, 100).to_u8()) else { return false }
+        let offset = if t.bool() { std.u32.MAX } else { t.pick(100).to_u32() }
+        let start = if t.bool() { offset } else { t.pick(100).to_u32() }
+        let n = if t.bool() { 0u64 } else { t.pick(103) }
+        let count = if t.bool() { n } else { t.pick(103) }
+        let limit = t.pick(103)
+        let total = if t.bool() { t.pick(180) } else { offset.to_u64() + t.pick(103) }
+        let info = SearchChunkInfo { count: count.to_u32(), total, limit: limit.to_u8(), offset: start }
+        let remaining = total - std.num.min(total, offset.to_u64())
+        let valid = start == offset && limit > 0u64 && limit <= 100u64 && count == n &&
+            n <= limit && n <= requested.to_u64() && n <= remaining
+        (try validate_item_chunks(info, n, offset, requested)).is_ok() == valid
+    }
+}
+
 test "AI Search item page counts agree with the returned documents, page limit and total" (seed: u64) {
     verify.property(seed: seed ^ 791u64, trials: 128) { mut t =>
         let count = t.pick(54)

@@ -318,8 +318,7 @@ export async function runR2(
         const body = new Uint8Array(await obj.arrayBuffer())
         const w = responseHeader(R2_RES_OK_OBJECT)
         w.writeHead(toHead(obj))
-        w.writeBytes(body)
-        return w.finish()
+        return w.finishWithBytes(body)
       }
       case R2_OP_HEAD: {
         if (!bucket.head) return encodeR2Error(R2_RES_ERR_HOST, 'bucket.head unavailable')
@@ -734,7 +733,7 @@ export async function runR2Call(
     return putObject(ctx, args, ctx.streams.take(args.stream), op === 'r2.putStreamIf')
   }
   if (op === 'r2.put' || op === 'r2.putIf') {
-    return putObject(ctx, args, body, op === 'r2.putIf')
+    return putObject(ctx, args, new Uint8Array(body), op === 'r2.putIf')
   }
   const bucket = binding(ctx.env, args.binding)
   if (!isRecord(bucket)) throw new TypeError('Invalid R2 bucket')

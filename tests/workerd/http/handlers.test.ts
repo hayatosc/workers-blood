@@ -10,6 +10,7 @@ import worker from './worker.ts'
 import mod from './app.wasm'
 import { createPagesFunction } from '../../../js/worker.ts'
 import { upgradeWebSocket } from '../../../js/websocket.ts'
+import { Sockets } from '../../../js/sockets.ts'
 import { htmlAttribute, htmlText, rewriteHtml } from '../../../js/html.ts'
 import { Invocation, isRecord, json, Streams } from '../../../js/invocation.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -616,6 +617,16 @@ describe('HTMLRewriter streams on workerd', () => {
   it('returns an empty string for a matching element with no end tag', async () => {
     const response = await call('/excerpt?selector=img', { method: 'POST', body: '<img>other' })
     expect(await response.json()).toBe('')
+  })
+
+  it('counts complete UTF-8 characters across long HTML text nodes', async () => {
+    const first = '水'.repeat(1365) + '🍵'
+    const second = '茶'.repeat(8192)
+    const body = `<article>${first}<b>${second}</b></article>`
+    const limit = new TextEncoder().encode(first + second).length
+    const read = (size: number) => call(`/excerpt?limit=${size}`, { method: 'POST', body })
+    expect(await (await read(limit)).json()).toBe(first + second)
+    expect((await read(limit - 1)).status).toBe(413)
   })
 
   it.each([
@@ -1817,6 +1828,49 @@ describe('Inbound sockets through Blood on workerd', () => {
     expect(new TextDecoder().decode(bytes.subarray(data.length))).toBe(address)
   })
 
+  it('reads only the delimiter budget and one probe byte from a large TCP chunk', async () => {
+    const cancel = vi.fn<() => void>()
+    const readable = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(1024 * 1024).fill(65))
+      },
+      cancel,
+    })
+    const writes: Uint8Array[] = []
+    const writable = new WritableStream<Uint8Array>({
+      write(bytes) {
+        writes.push(bytes)
+      },
+    })
+    if (!worker.connect) throw new Error('Missing connect handler')
+    const dispatch = vi.spyOn(Sockets.prototype, 'run')
+    try {
+      await worker.connect(
+        {
+          protocol: 'tcp',
+          readable,
+          writable,
+          opened: Promise.resolve({ localAddress: 'frame.example:9000' }),
+          closed: Promise.resolve(),
+          close: () => Promise.resolve(),
+          startTls() {
+            throw new Error('Unexpected socket upgrade')
+          },
+        },
+        {},
+      )
+      const sizes = dispatch.mock.settledResults
+        .filter((_result, i) => dispatch.mock.calls[i][0].startsWith('socket.read'))
+        .map((result) => (result.type === 'fulfilled' ? result.value.byteLength : -1))
+      expect(sizes).toEqual([17])
+      expect(writes).toEqual([new TextEncoder().encode('long header')])
+      expect(cancel).toHaveBeenCalledOnce()
+      expect(readable.locked).toBe(false)
+    } finally {
+      dispatch.mockRestore()
+    }
+  })
+
   it('echoes separate UDP packets including an empty one until the flow ends', async () => {
     const packets = [Uint8Array.of(1, 255), new Uint8Array(), Uint8Array.of(0, 1)]
     const replies: Uint8Array[] = []
@@ -2342,38 +2396,81 @@ describe('Worker host calls on workerd', () => {
     expect(bytes.every((byte, i) => byte === (i & 255))).toBe(true)
   })
 
-  it('passes the request stream through Blood RPC before the upload ends', async () => {
-    const ready = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>()
-    const input = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(new Uint8Array(32768).fill(37))
-        ready.resolve(controller)
-      },
-    })
-    const req = new Request('https://app/rpc-stream', { method: 'POST', body: input })
-    const response = await worker.fetch(req, env, { exports })
-    expect(response.status).toBe(200)
-    if (!response.body) throw new Error('Expected an RPC stream')
-    const controller = await ready.promise
-    const data = new Uint8Array(32770)
-    let size = 0
-    await response.body.pipeTo(
-      new WritableStream<Uint8Array>({
-        write(chunk) {
-          if (size === 0) {
-            expect(chunk.length).toBeGreaterThan(0)
-            controller.enqueue(Uint8Array.of(0, 255))
-            controller.close()
-          }
-          data.set(chunk, size)
-          size += chunk.length
-        },
-      }),
-    )
-    expect(size).toBe(data.length)
-    expect(data.subarray(0, 32768).every((byte) => byte === 37)).toBe(true)
-    expect(data.subarray(32768)).toEqual(Uint8Array.of(0, 255))
+  it('preserves HTTP metadata and an absent or streaming body from Durable Object RPC', async () => {
+    const snapshot = await call('/rpc-stream?object&response')
+    expect(snapshot.status).toBe(200)
+    expect(snapshot.headers.get('x-snapshot-size')).toBe('196608')
+    const bytes = await snapshot.bytes()
+    expect(bytes.byteLength).toBe(196608)
+    expect(bytes.every((byte, i) => byte === (i & 255))).toBe(true)
+    const empty = await call('/rpc-stream?object&response&empty')
+    expect(empty.status).toBe(204)
+    expect(empty.headers.get('x-snapshot-size')).toBe('0')
+    expect(empty.body).toBeNull()
   })
+
+  it('invokes a Durable Object RPC method with a Request through FetchClient', async () => {
+    const response = await call('/rpc-client?object&item=%E8%8C%B6', {
+      headers: { 'x-label': 'tea' },
+    })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({
+      method: 'GET',
+      item: '茶',
+      label: 'tea',
+      object: exports.Echo.idFromName('example').toString(),
+    })
+  })
+
+  it('forwards a buffered HTTP response from a Blood RPC method', async () => {
+    const response = await call('/rpc-stream?response')
+    expect(response.status).toBe(201)
+    expect(response.statusText).toBe('Rendered')
+    expect(response.headers.get('x-rendered-by')).toBe('greeter')
+    expect(await response.text()).toBe('Welcome, 緑茶!')
+  })
+
+  it.each([
+    ['/rpc-stream', 200, new Response(null).statusText, null],
+    ['/rpc-stream?response', 201, 'Rendered', 'greeter'],
+    ['/rpc-client', 202, 'Relayed', 'POST'],
+  ] as const)(
+    'passes the request stream through Blood RPC before the upload ends on %s',
+    async (route, status, statusText, renderer) => {
+      const ready = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>()
+      const input = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array(32768).fill(37))
+          ready.resolve(controller)
+        },
+      })
+      const req = new Request('https://app' + route, { method: 'POST', body: input })
+      const response = await worker.fetch(req, env, { exports })
+      expect(response.status).toBe(status)
+      expect(response.statusText).toBe(statusText)
+      expect(response.headers.get('x-rendered-by')).toBe(renderer)
+      if (!response.body) throw new Error('Expected an RPC stream')
+      const controller = await ready.promise
+      const data = new Uint8Array(32770)
+      let size = 0
+      await response.body.pipeTo(
+        new WritableStream<Uint8Array>({
+          write(chunk) {
+            if (size === 0) {
+              expect(chunk.length).toBeGreaterThan(0)
+              controller.enqueue(Uint8Array.of(0, 255))
+              controller.close()
+            }
+            data.set(chunk, size)
+            size += chunk.length
+          },
+        }),
+      )
+      expect(size).toBe(data.length)
+      expect(data.subarray(0, 32768).every((byte) => byte === 37)).toBe(true)
+      expect(data.subarray(32768)).toEqual(Uint8Array.of(0, 255))
+    },
+  )
 
   it('sends a stream as the only argument of a Durable Object RPC returning JSON', async () => {
     const body = new Uint8Array(196608).fill(9)
@@ -2432,6 +2529,13 @@ describe('Worker host calls on workerd', () => {
       {
         scriptName: 'dispatch',
         eventTimestamp: 1700000000123,
+        cpuTime: 0,
+        wallTime: 15,
+        executionModel: 'stateless',
+        scriptVersion: { tag: 'edge' },
+        diagnosticsChannelEvents: [
+          { timestamp: 1700000000123, channel: 'orders', message: { size: 3 } },
+        ],
         outcome: 'ok',
         event: {
           request: { method: 'GET', url: 'https://app/REDACTED', getUnredacted },
@@ -2459,7 +2563,7 @@ describe('Worker host calls on workerd', () => {
     ]
     await worker.tail(events, { METRICS: { writeDataPoint } })
     expect(writeDataPoint.mock.calls).toEqual([
-      [{ indexes: ['tail'], blobs: ['dispatch', 'ok'], doubles: [503, 1, 0] }],
+      [{ indexes: ['tail'], blobs: ['dispatch', 'ok', 'edge'], doubles: [503, 1, 0, 0, 15, 1] }],
       [{ indexes: ['tail'], blobs: ['tenant', 'exception'], doubles: [200, 0, 1] }],
       [{ indexes: ['tail'], blobs: [null, 'unknown'], doubles: [0, 0, 0] }],
     ])
@@ -2494,6 +2598,12 @@ describe('Worker host calls on workerd', () => {
     await expect(
       worker.tail([item, { ...item, eventTimestamp: Number.NaN }], target),
     ).rejects.toThrow('Invalid tail event timestamp')
+    await expect(worker.tail([item, { ...item, cpuTime: Number.NaN }], target)).rejects.toThrow(
+      'Invalid tail execution time',
+    )
+    await expect(worker.tail([item, { ...item, wallTime: -1 }], target)).rejects.toThrow(
+      'Invalid tail execution time',
+    )
     expect(writeDataPoint).not.toHaveBeenCalled()
     const scriptName = 'é'.repeat(8191)
     await worker.tail([...Array.from({ length: 249 }, () => item), { ...item, scriptName }], target)
@@ -2597,6 +2707,67 @@ describe('Worker host calls on workerd', () => {
     expect(cancel).toHaveBeenCalledOnce()
     expect(oversized.locked).toBe(false)
     expect(await env.KV.get('last-task', 'arrayBuffer')).toStrictEqual(bytes.buffer)
+  })
+
+  it('reads typed request metadata without including unrelated properties', async () => {
+    const cf = {
+      colo: 'CDG',
+      country: 'FR',
+      isEUCountry: '1',
+      continent: 'EU',
+      region: 'Île-de-France',
+      regionCode: 'IDF',
+      city: 'Paris',
+      postalCode: '75001',
+      metroCode: '001',
+      latitude: '48.85660',
+      longitude: '2.35220',
+      timezone: 'Europe/Paris',
+      asn: 64512,
+      asOrganization: 'Example',
+      httpProtocol: 'HTTP/3',
+      requestPriority: 'weight=192',
+      clientAcceptEncoding: 'br, gzip',
+      clientQuicRtt: 17.5,
+      edgeL4: { deliveryRate: 123456 },
+      hostMetadata: { tenant: 'store' },
+    }
+    const init = { method: 'GET', cf }
+    const response = await worker.fetch(new Request('https://app/request-metadata', init), env)
+    expect(await response.json()).toEqual({
+      colo: 'CDG',
+      country: 'FR',
+      is_eu_country: true,
+      continent: 'EU',
+      region: 'Île-de-France',
+      region_code: 'IDF',
+      city: 'Paris',
+      postal_code: '75001',
+      metro_code: '001',
+      latitude: '48.85660',
+      longitude: '2.35220',
+      timezone: 'Europe/Paris',
+      asn: 64512,
+      as_organization: 'Example',
+      http_protocol: 'HTTP/3',
+      request_priority: 'weight=192',
+      client_accept_encoding: 'br, gzip',
+      client_quic_rtt_ms: 17.5,
+      delivery_rate_bytes_per_sec: 123456,
+    })
+  })
+
+  it('retains zero RTT and explicit false independently from missing request metadata', async () => {
+    const cf = { clientTcpRtt: 0, isEUCountry: false, country: null, edgeL4: { deliveryRate: 0 } }
+    const init = { method: 'GET', cf }
+    const response = await worker.fetch(new Request('https://app/request-metadata', init), env)
+    expect(await response.json()).toEqual({
+      client_tcp_rtt_ms: 0,
+      is_eu_country: false,
+      delivery_rate_bytes_per_sec: 0,
+    })
+    const local = await worker.fetch(new Request('https://app/request-metadata'), env)
+    expect(await local.json()).toBeNull()
   })
 
   it('reads incoming properties, invokes service bindings and addresses a real named object', async () => {

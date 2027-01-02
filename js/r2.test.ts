@@ -151,6 +151,26 @@ describe('WKR1 R2 wire protocol', () => {
     expect((await runR2({ head }, w.finish()))[4]).toBe(R2_RES_ERR_HOST)
   })
 
+  it('sizes the WKR1 reply to the actual object bytes plus its metadata', async () => {
+    const frame = new WireWriter()
+    frame.writeU32(R2_ABI_MAGIC)
+    frame.writeU8(R2_OP_GET)
+    frame.writeStr('茶')
+    frame.writeU8(R2_COND_NONE)
+    const data = new Uint8Array(65536).fill(161)
+    const get = (key: string) =>
+      Promise.resolve({
+        key,
+        size: data.length,
+        etag: 'tag',
+        arrayBuffer: () => Promise.resolve(data.buffer),
+      })
+    const out = await runR2({ get }, frame.finish())
+    expect(out[4]).toBe(R2_RES_OK_OBJECT)
+    expect(out.buffer.byteLength).toBe(out.byteLength)
+    expect(Buffer.compare(out.subarray(-data.length), data)).toBe(0)
+  })
+
   it('transfers a part stream exactly once without reading or replacing it', async () => {
     const { streams } = new Invocation({})
     const source = new ReadableStream<Uint8Array>({ start: (controller) => controller.close() })
@@ -230,6 +250,34 @@ describe('WKR1 R2 wire protocol', () => {
     expect(remove).not.toHaveBeenCalled()
     expect(create).not.toHaveBeenCalled()
   })
+
+  it.each([R2_OP_PUT, R2_OP_UPLOAD_PART])(
+    'owns the binary field of operation %i across Wasm memory growth',
+    (op) => {
+      const frame = new WireWriter()
+      frame.writeU32(R2_ABI_MAGIC)
+      frame.writeU8(op)
+      frame.writeStr('key')
+      if (op === R2_OP_PUT) {
+        frame.writeU8(0)
+        frame.writeU8(R2_COND_NONE)
+      } else {
+        frame.writeStr('id')
+        frame.writeU16(1)
+      }
+      frame.writeBytes(Uint8Array.of(0, 255))
+      const encoded = frame.finish()
+      const memory = new WebAssembly.Memory({ initial: 1 })
+      const bytes = new Uint8Array(memory.buffer, 17, encoded.length)
+      bytes.set(encoded)
+      const request = decodeR2Request(bytes)
+      bytes.fill(0)
+      memory.grow(1)
+      expect(request).toMatchObject({ op, key: 'key', body: Uint8Array.of(0, 255) })
+      if (!('body' in request)) throw new Error('Missing R2 body')
+      expect(request.body.buffer.byteLength).toBe(2)
+    },
+  )
 
   it('maps precondition failures from bucket.put returning null', async () => {
     const enc = new TextEncoder()
@@ -382,13 +430,14 @@ describe('R2Bucket host calls', () => {
     const body = new TextEncoder().encode('hello')
     const md5 = '5d41402abc4b2a76b9719d911017c592'
     bucket.put.mockResolvedValue(object)
-    expect(
-      await call(
-        'r2.put',
-        { http_metadata: metadata.http_metadata, custom_metadata: customMetadata, md5 },
-        body,
-      ),
-    ).toEqual(json(metadata))
+    const view = Uint8Array.of(1, ...body, 2).subarray(1, -1)
+    const put = call(
+      'r2.put',
+      { http_metadata: metadata.http_metadata, custom_metadata: customMetadata, md5 },
+      view,
+    )
+    view.fill(0)
+    expect(await put).toEqual(json(metadata))
     expect(bucket.put).toHaveBeenCalledWith(object.key, body, { httpMetadata, customMetadata, md5 })
     bucket.head.mockResolvedValue(object)
     expect(await call('r2.head')).toEqual(json(metadata))

@@ -6,9 +6,11 @@ import {
   extractEmbeddedJs,
   renderBridgeBlood,
 } from '../scripts/gen-bridge.ts'
+import { TraceSpans, type TracingLike } from './invocation.ts'
 import type {
   createDurableObjectAlarm,
   createDurableObjectFetch,
+  createHonoMiddleware,
   createPagesFunction,
   createRpcHandler,
   createWorkflow,
@@ -21,6 +23,7 @@ interface BridgeModule {
   createWorker: typeof createWorker
   createDurableObjectFetch: typeof createDurableObjectFetch
   createDurableObjectAlarm: typeof createDurableObjectAlarm
+  createHonoMiddleware: typeof createHonoMiddleware
   createPagesFunction: typeof createPagesFunction
   createRpcHandler: typeof createRpcHandler
   createWorkflow: typeof createWorkflow
@@ -37,6 +40,8 @@ function isBridgeModule(value: unknown): value is BridgeModule {
     typeof value.createDurableObjectAlarm === 'function' &&
     'createDurableObjectFetch' in value &&
     typeof value.createDurableObjectFetch === 'function' &&
+    'createHonoMiddleware' in value &&
+    typeof value.createHonoMiddleware === 'function' &&
     'createPagesFunction' in value &&
     typeof value.createPagesFunction === 'function' &&
     'createRpcHandler' in value &&
@@ -67,6 +72,48 @@ async function loadBridge(handler: keyof typeof wasmPaths = 'hello') {
   const wasmBytes = readFileSync(wasmPaths[handler])
   const wasmMod = await WebAssembly.compile(wasmBytes)
   return { loaded, wasmMod }
+}
+
+type Span = ReturnType<TracingLike['startSpan']>
+
+function traceSpan(spanId: string, isTraced = true) {
+  return {
+    isTraced,
+    spanContext: () => ({ traceId: 'a'.repeat(32), spanId, traceFlags: 1 }),
+    setAttribute: vi.fn<NonNullable<Span['setAttribute']>>(),
+    updateName: vi.fn<NonNullable<Span['updateName']>>(),
+    setStatus: vi.fn<NonNullable<Span['setStatus']>>(),
+    addLink: vi.fn<NonNullable<Span['addLink']>>(),
+    end: vi.fn<NonNullable<Span['end']>>(),
+  }
+}
+
+function traceProvider(...spans: ReturnType<typeof traceSpan>[]) {
+  let active: Span | undefined
+  const started: unknown[] = []
+  return {
+    started,
+    getActiveSpan: () => active,
+    startSpan(name: string) {
+      started.push([name, active?.spanContext()])
+      const span = spans.shift()
+      if (!span) throw new Error('tracing unavailable')
+      return span
+    },
+    withActiveSpan<T>(span: Span, run: () => T) {
+      const previous = active
+      active = span
+      try {
+        return run()
+      } finally {
+        active = previous
+      }
+    },
+  }
+}
+
+function written(bytes: Uint8Array) {
+  return bytes.length
 }
 
 describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
@@ -138,11 +185,223 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
     }
   })
 
+  it('reads active span IDs for log correlation and only annotates recorded spans', async () => {
+    const { loaded, wasmMod } = await loadBridge('http')
+    const worker = loaded.createWorker(wasmMod)
+    const traced = traceSpan('abc1234567890123')
+    const logs = traceSpan('def1234567890123', false)
+    const disabled = traceSpan('0000000000000000', false)
+    const results = await Promise.all(
+      [traced, logs, disabled, undefined].map(async (span) => {
+        const tracing = { ...traceProvider(), getActiveSpan: () => span }
+        const response = await worker.fetch(
+          new Request('https://app/span-context'),
+          {},
+          { tracing },
+        )
+        return [response.status, response.headers.get('x-span'), await response.text()]
+      }),
+    )
+    expect(results).toEqual([
+      [200, traced.spanContext().spanId, traced.spanContext().traceId],
+      [200, logs.spanContext().spanId, logs.spanContext().traceId],
+      [204, null, ''],
+      [204, null, ''],
+    ])
+    expect(traced.updateName).toHaveBeenCalledExactlyOnceWith('GET /catalog/:sku')
+    expect(traced.setAttribute).toHaveBeenCalledWith('shop', '茶')
+    expect(traced.setAttribute).toHaveBeenCalledWith('sku', '18446744073709551615')
+    expect(logs.updateName).not.toHaveBeenCalled()
+    expect(logs.setAttribute).not.toHaveBeenCalled()
+    expect(traced.end).not.toHaveBeenCalled()
+    expect(logs.end).not.toHaveBeenCalled()
+  })
+
+  it('correlates std.Log records with open Workers spans across a suspension', async () => {
+    const { loaded, wasmMod } = await loadBridge('http')
+    const outer = traceSpan('1111111111111111')
+    const inner = traceSpan('2222222222222222')
+    const tracing = traceProvider(outer, inner)
+    const observed: unknown[] = []
+    const info = vi.spyOn(console, 'info').mockImplementation((record: unknown) => {
+      observed.push([tracing.getActiveSpan()?.spanContext(), record])
+    })
+    try {
+      const worker = loaded.createWorker(wasmMod)
+      const response = await worker.fetch(new Request('https://app/spans'), {}, { tracing })
+      expect(await response.text()).toBe('traced')
+      expect(tracing.started).toEqual([
+        ['catalog', undefined],
+        ['lookup', outer.spanContext()],
+      ])
+      expect(tracing.getActiveSpan()).toBeUndefined()
+      expect(outer.setAttribute.mock.calls).toEqual([
+        ['item', '茶'],
+        ['id', '18446744073709551615'],
+        ['count', 1],
+      ])
+      expect(inner.setAttribute.mock.calls).toEqual([
+        ['blood.target', 'storage'],
+        ['attempt', 1],
+        ['cached', false],
+      ])
+      expect(inner.addLink).not.toHaveBeenCalled()
+      expect(observed).toEqual([
+        [
+          inner.spanContext(),
+          {
+            level: 'info',
+            target: 'storage',
+            message: 'read item',
+            span_id: inner.spanContext().spanId,
+            trace_id: inner.spanContext().traceId,
+          },
+        ],
+      ])
+      expect(outer.setStatus).toHaveBeenCalledExactlyOnceWith({ code: 'ok' })
+      expect(inner.setStatus).toHaveBeenCalledExactlyOnceWith({ code: 'error' })
+      expect(outer.end).toHaveBeenCalledTimes(1)
+      expect(inner.end).toHaveBeenCalledTimes(1)
+      expect(inner.end).toHaveBeenCalledBefore(outer.end)
+    } finally {
+      info.mockRestore()
+    }
+  })
+
+  it('keeps std.Log spans inactive when tracing is missing, disabled or unavailable', async () => {
+    const { loaded, wasmMod } = await loadBridge('http')
+    const worker = loaded.createWorker(wasmMod)
+    const first = traceSpan('1111111111111111', false)
+    const second = traceSpan('2222222222222222', false)
+    const results = await Promise.all(
+      [undefined, traceProvider(first, second), traceProvider()].map(async (tracing) => {
+        const response = await worker.fetch(new Request('https://app/spans'), {}, { tracing })
+        return response.text()
+      }),
+    )
+    expect(results).toEqual(['inactive', 'inactive', 'inactive'])
+    expect(first.end).toHaveBeenCalledTimes(1)
+    expect(second.end).toHaveBeenCalledTimes(1)
+    expect(first.setAttribute).not.toHaveBeenCalled()
+    expect(second.setStatus).not.toHaveBeenCalled()
+  })
+
+  it('links foreign parents and closes unfinished spans inside out even after a provider error', () => {
+    const first = traceSpan('1111111111111111')
+    const second = traceSpan('2222222222222222')
+    const last = traceSpan('3333333333333333')
+    const tracing = traceProvider(first, second, last)
+    const spans = new TraceSpans(tracing)
+    const remote = { ...first.spanContext(), traceId: 'b'.repeat(32) }
+    expect(spans.begin({ name: 'one', parent: null }, written)).toBeGreaterThan(0)
+    expect(spans.begin({ name: 'two', parent: remote }, written)).toBeGreaterThan(0)
+    expect(second.addLink).toHaveBeenCalledExactlyOnceWith({ context: remote })
+    expect(tracing.started).toEqual([
+      ['one', undefined],
+      ['two', undefined],
+    ])
+    expect(spans.begin({ name: 'three', parent: null }, () => -300)).toBe(-300)
+    expect(last.end).toHaveBeenCalledTimes(1)
+    second.end.mockImplementation(() => {
+      throw new Error('unavailable')
+    })
+    spans.dispose()
+    spans.dispose()
+    expect(second.end).toHaveBeenCalledBefore(first.end)
+    expect(second.end).toHaveBeenCalledTimes(1)
+    expect(first.end).toHaveBeenCalledTimes(1)
+  })
+
+  it('emits one record when span activation fails and never adopts foreign IDs', () => {
+    const local = traceSpan('1111111111111111')
+    const tracing = traceProvider(local)
+    const spans = new TraceSpans(tracing)
+    const write = vi.fn<() => void>()
+    const activate = vi.spyOn(tracing, 'withActiveSpan')
+    const { traceId, spanId } = local.spanContext()
+    expect(spans.begin({ name: 'fetch', parent: null }, written)).toBeGreaterThan(0)
+    spans.emit('b'.repeat(32), spanId, write)
+    expect(activate).not.toHaveBeenCalled()
+    activate.mockImplementationOnce(() => {
+      throw new Error('before')
+    })
+    spans.emit(traceId, spanId, write)
+    activate.mockImplementationOnce((_, run) => {
+      run()
+      throw new Error('after')
+    })
+    spans.emit(traceId, spanId, write)
+    spans.end({ span_id: spanId, status: 'unset' })
+    spans.emit(traceId, spanId, write)
+    expect(activate).toHaveBeenCalledTimes(2)
+    expect(write).toHaveBeenCalledTimes(4)
+    expect(local.setStatus).not.toHaveBeenCalled()
+    expect(local.end).toHaveBeenCalledTimes(1)
+  })
+
   it('exposes connect only for modules with a connection handler', async () => {
     const { loaded, wasmMod } = await loadBridge()
     expect(loaded.createWorker(wasmMod)).not.toHaveProperty('connect')
     const http = await loadBridge('http')
     expect(http.loaded.createWorker(http.wasmMod)).toHaveProperty('connect', expect.any(Function))
+  })
+
+  it('requires a dedicated Hono middleware export', async () => {
+    const { loaded, wasmMod } = await loadBridge()
+    expect(() => loaded.createHonoMiddleware(wasmMod)).toThrow('Missing wb_handle_hono export')
+  })
+
+  it('runs Blood before and after Hono next without reading either body', async () => {
+    const { loaded, wasmMod } = await loadBridge('http')
+    const middleware = loaded.createHonoMiddleware(wasmMod)
+    const variables = new Map<string, unknown>([['prefix', 'item']])
+    const raw = new Request('https://app/items/tea', { method: 'POST', body: 'upload' })
+    const context = {
+      req: { raw, param: () => ({ item: '緑茶' }) },
+      get: (name: string) => variables.get(name),
+      set: (name: string, value: unknown) => variables.set(name, value),
+      finalized: false,
+      res: new Response(),
+      header(name: string, value?: string, options?: { append?: boolean }) {
+        if (value === undefined) this.res.headers.delete(name)
+        else if (options?.append) this.res.headers.append(name, value)
+        else this.res.headers.set(name, value)
+      },
+    }
+    const started = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const next = vi.fn<() => Promise<void>>(async () => {
+      started.resolve()
+      await resume.promise
+      context.res = new Response(raw.body, {
+        status: 202,
+        headers: { 'x-source': 'store', 'x-chain': 'route' },
+      })
+      context.finalized = true
+    })
+    const pending = middleware(context, next)
+    await started.promise
+    expect(variables.get('label')).toBe('item:緑茶')
+    expect(raw.bodyUsed).toBe(false)
+    expect(context.res.headers.has('x-result')).toBe(false)
+    resume.resolve()
+    expect(await pending).toBeUndefined()
+    expect(next).toHaveBeenCalledOnce()
+    expect(context.res.bodyUsed).toBe(false)
+    expect(context.res.headers.get('x-result')).toBe('store:202')
+    expect(context.res.headers.has('x-source')).toBe(false)
+    expect(context.res.headers.get('x-chain')).toBe('route, blood')
+    expect(await context.res.text()).toBe('upload')
+
+    const local = {
+      ...context,
+      finalized: false,
+      env: { GREETING: 'welcome' },
+      req: { ...context.req, raw: new Request('https://app/local') },
+    }
+    const response = await middleware(local, next)
+    expect(await response?.text()).toBe('welcome')
+    expect(next).toHaveBeenCalledOnce()
   })
 
   it('requires an explicit RPC export before accepting calls', async () => {
@@ -171,6 +430,27 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
     expect(text).toBe('Hello, Blood!')
     if (!(body instanceof ReadableStream)) throw new Error('Expected an RPC stream')
     expect(await new Response(body).text()).toBe('Hello, 緑茶!')
+  })
+
+  it('returns buffered and streamed RPC responses from the embedded Blood bridge', async () => {
+    const { loaded, wasmMod } = await loadBridge('http')
+    const greet = loaded.createRpcHandler(wasmMod)
+    const ctx = { props: { prefix: 'Hello' } }
+    const cancel = vi.fn<(reason: unknown) => void>()
+    const input = new ReadableStream<Uint8Array>({ cancel })
+    const args = { name: '緑茶', response: true }
+    const [buffered, streamed] = await Promise.all([
+      greet(args, {}, ctx),
+      greet(args, {}, ctx, input),
+    ])
+    if (!(buffered instanceof Response) || !(streamed instanceof Response))
+      throw new Error('Expected RPC responses')
+    expect(buffered.status).toBe(201)
+    expect(buffered.statusText).toBe('Rendered')
+    expect(await buffered.text()).toBe('Hello, 緑茶!')
+    expect(streamed.headers.get('content-type')).toBe('application/octet-stream')
+    await streamed.body?.cancel('stop')
+    expect(cancel).toHaveBeenCalledExactlyOnceWith('stop')
   })
 
   it('lets a caller cancel a generated RPC stream without disturbing another reply', async () => {

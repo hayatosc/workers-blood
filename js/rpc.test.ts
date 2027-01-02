@@ -1,9 +1,26 @@
 import { describe, expect, it, vi } from 'vitest'
 import { Invocation, MissingBinding, json } from './invocation.ts'
-import { openService, RpcStub } from './rpc.ts'
+import { decodeRpcReply, openService, RpcStub } from './rpc.ts'
+import { encodeResponse } from './abi.ts'
 import { runDurableCall } from './durable.ts'
 
 describe('service bindings', () => {
+  it('releases the transferred stream if the RPC response cannot be constructed', async () => {
+    const ctx = new Invocation({})
+    const cancel = vi.fn<() => void>()
+    const invalid = [
+      [new Uint8Array(), 'truncated at offset 0'],
+      [await encodeResponse(new Response('duplicate')), 'Unexpected response stream'],
+      [await encodeResponse(new Response(null, { status: 204 })), 'Unexpected response stream'],
+    ] as const
+    for (const [head, reason] of invalid) {
+      const { id } = ctx.streams.add(new ReadableStream<Uint8Array>({ cancel }))
+      expect(() => decodeRpcReply({ id, head }, ctx.streams)).toThrow(reason)
+      expect(() => ctx.streams.take(id)).toThrow('Unknown stream')
+    }
+    expect(cancel).toHaveBeenCalledTimes(invalid.length)
+  })
+
   it('isolates handles, keeps the receiver and distinguishes services from object stubs', async () => {
     const service = {
       fetch: globalThis.fetch,
@@ -23,13 +40,52 @@ describe('service bindings', () => {
     ).rejects.toThrow('Invalid Durable Object stub')
     expect(() => new Invocation({}).value(1)).toThrow('Unknown value')
   })
+  it('binds a reusable HTTP client to one RPC method and preserves its receiver', async () => {
+    const requests = [
+      new Request('https://service.example/1'),
+      new Request('https://service.example/2'),
+    ]
+    const lookup = vi.fn<(request: Request) => Response>(function (
+      this: { label: string },
+      request,
+    ) {
+      return new Response(this.label + new URL(request.url).pathname)
+    })
+    const stub = new RpcStub({ fetch: globalThis.fetch, label: 'item', lookup }, 'Service')
+    const client = stub.requestClient('lookup')
+    expect(
+      await Promise.all(requests.map(async (request) => (await client.fetch(request)).text())),
+    ).toEqual(['item/1', 'item/2'])
+    expect(lookup.mock.calls).toEqual(requests.map((request) => [request]))
+    expect(() => stub.requestClient('fetch')).toThrow('Invalid Service method')
+    expect(() => stub.requestClient('missing')).toThrow('Missing Service method')
+  })
+
+  it('releases non-HTTP results from RPC request handlers', async () => {
+    const cancel = vi.fn<() => void>()
+    const dispose = vi.fn<() => void>()
+    const read = vi
+      .fn<() => unknown>()
+      .mockReturnValueOnce(new ReadableStream<Uint8Array>({ cancel }))
+      .mockReturnValueOnce({ [Symbol.dispose]: dispose })
+    const stub = new RpcStub({ fetch: globalThis.fetch, read }, 'Durable Object')
+    const client = stub.requestClient('read')
+    const request = new Request('https://service.example/')
+    await expect(client.fetch(request)).rejects.toThrow('Expected RPC response')
+    await expect(client.fetch(request)).rejects.toThrow('Expected RPC response')
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(dispose).toHaveBeenCalledOnce()
+  })
+
   it('passes the RPC stream through before any bytes are available', async () => {
     const cancel = vi.fn<(reason: unknown) => void>()
     const source = new ReadableStream<Uint8Array>({ cancel }, { highWaterMark: 0 })
     const download = vi.fn<() => ReadableStream<Uint8Array>>().mockReturnValue(source)
     const stub = new RpcStub({ fetch: globalThis.fetch, download }, 'Service')
     const ctx = new Invocation({})
-    expect(await stub.rpc('download', json(['part']), ctx.streams)).toEqual(json({ id: 1 }))
+    expect(
+      await stub.call({ method: 'download' }, json(['part']), ctx.streams, 'service.rpcStream'),
+    ).toEqual(json({ id: 1 }))
     expect(download).toHaveBeenCalledExactlyOnceWith('part')
     const body = ctx.streams.take(1)
     expect(body).toBe(source)
@@ -52,8 +108,44 @@ describe('service bindings', () => {
     const ctx = new Invocation({})
     await expect(stub.rpc('read', json([]))).rejects.toThrow(TypeError)
     expect(cancel).toHaveBeenCalledOnce()
-    await expect(stub.rpc('read', json([]), ctx.streams)).rejects.toThrow(TypeError)
+    await expect(
+      stub.call({ method: 'read' }, json([]), ctx.streams, 'service.rpcStream'),
+    ).rejects.toThrow(TypeError)
     expect(dispose).toHaveBeenCalledOnce()
+    expect(() => ctx.streams.take(1)).toThrow('Unknown stream')
+  })
+
+  it.each(['service.rpc', 'service.rpcStream'] as const)(
+    'cancels an unexpected response body from %s',
+    async (op) => {
+      const ctx = new Invocation({})
+      const cancel = vi.fn<() => void>()
+      const read = () => new Response(new ReadableStream<Uint8Array>({ cancel }))
+      const stub = new RpcStub({ fetch: globalThis.fetch, read }, 'Service')
+      await expect(stub.call({ method: 'read' }, json([]), ctx.streams, op)).rejects.toThrow(
+        'Unexpected RPC response',
+      )
+      expect(cancel).toHaveBeenCalledOnce()
+      expect(() => ctx.streams.take(1)).toThrow('Unknown stream')
+    },
+  )
+
+  it('accepts only unused Response objects for HTTP results and releases mismatched streams', async () => {
+    const ctx = new Invocation({})
+    const cancel = vi.fn<() => void>()
+    const used = new Response('finished')
+    await used.text()
+    const read = vi
+      .fn<() => unknown>()
+      .mockReturnValueOnce({ status: 200, body: null })
+      .mockReturnValueOnce(new ReadableStream<Uint8Array>({ cancel }))
+      .mockReturnValueOnce(used)
+    const stub = new RpcStub({ fetch: globalThis.fetch, read }, 'Service')
+    const call = () => stub.call({ method: 'read' }, json([]), ctx.streams, 'service.rpcResponse')
+    await expect(call()).rejects.toThrow('Expected RPC response')
+    await expect(call()).rejects.toThrow('Unexpected RPC stream')
+    expect(cancel).toHaveBeenCalledOnce()
+    await expect(call()).rejects.toThrow('Response body already consumed')
     expect(() => ctx.streams.take(1)).toThrow('Unknown stream')
   })
 
@@ -66,11 +158,13 @@ describe('service bindings', () => {
     >((_, value) => value)
     const stub = new RpcStub({ fetch: globalThis.fetch, relay }, 'Service')
     const args = { method: 'relay', stream: id }
-    expect(await stub.call(args, json(['notes']), ctx.streams, true)).toEqual(json({ id: 2 }))
-    expect(relay).toHaveBeenCalledExactlyOnceWith('notes', body)
-    await expect(stub.call(args, json(['notes']), ctx.streams, true)).rejects.toThrow(
-      'Unknown stream',
+    expect(await stub.call(args, json(['notes']), ctx.streams, 'service.rpcStream')).toEqual(
+      json({ id: 2 }),
     )
+    expect(relay).toHaveBeenCalledExactlyOnceWith('notes', body)
+    await expect(
+      stub.call(args, json(['notes']), ctx.streams, 'service.rpcStream'),
+    ).rejects.toThrow('Unknown stream')
     expect(await new Response(ctx.streams.take(2)).text()).toBe('hello')
   })
 
@@ -83,9 +177,9 @@ describe('service bindings', () => {
     const stub = new RpcStub({ fetch: globalThis.fetch, fail }, 'Service')
     const cancel = vi.fn<() => void>()
     const { id } = ctx.streams.add(new ReadableStream<Uint8Array>({ cancel }))
-    await expect(stub.call({ method, stream: id }, json([]), ctx.streams, false)).rejects.toThrow(
-      reason,
-    )
+    await expect(
+      stub.call({ method, stream: id }, json([]), ctx.streams, 'service.rpc'),
+    ).rejects.toThrow(reason)
     expect(cancel).toHaveBeenCalledOnce()
     expect(() => ctx.streams.take(id)).toThrow('Unknown stream')
     expect(fail).toHaveBeenCalledTimes(method === 'fail' ? 1 : 0)

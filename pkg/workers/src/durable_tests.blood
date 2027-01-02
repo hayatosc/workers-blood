@@ -864,6 +864,7 @@ enum StorageOp {
     Delete
     Exchange(StoredValue, StoredValue)
     ExchangePair(StorageState, StorageState)
+    WritePair(StoredValue, StoredValue)
 }
 
 @derive(Copy, Eq, Show)
@@ -878,6 +879,7 @@ enum StorageReply {
     Snapshot(StorageState)
     Written
     Deleted(bool)
+    BatchDeleted(u64)
     Matched(bool)
 }
 
@@ -904,7 +906,10 @@ impl verify.Model<StorageState, StorageAction> for StorageModel {
             out.push(StorageAction { slot, op: .Delete })
             for value in values {
                 if value != .Missing { out.push(StorageAction { slot, op: .Put(value) }) }
-                for next in values { out.push(StorageAction { slot, op: .Exchange(value, next) }) }
+                for next in values {
+                    out.push(StorageAction { slot, op: .Exchange(value, next) })
+                    out.push(StorageAction { slot, op: .WritePair(value, next) })
+                }
             }
         }
     }
@@ -916,6 +921,10 @@ impl verify.Model<StorageState, StorageAction> for StorageModel {
             .Delete => { next.values[a.slot] = .Missing }
             .Exchange(old, value) if old == s.values[a.slot] => { next.values[a.slot] = value }
             .ExchangePair(old, replacement) if old == s => { next = replacement }
+            .WritePair(first, second) => {
+                next.values[0] = first
+                next.values[a.slot] = second
+            }
             _ => (),
         }
         .Some(next)
@@ -975,9 +984,19 @@ enum StorageFault {
     ClaimDeleted
     DenyNoopExchange
     PartialCommit
+    LoseLastWrite
+    CountMissingDeletes
 }
 
-fn run_storage_op(a: StorageAction, fault: StorageFault) -> StorageReply needs { DurableStorage, DurableBatch } fails { DurableStorageError } {
+fn storage_write(slot: u64, value: StoredValue) -> DurableWrite {
+    let key = storage_key(slot)
+    match storage_bytes(value) {
+        .None => .Delete { key },
+        .Some(bytes) => .Put { key, value: bytes },
+    }
+}
+
+fn run_storage_op(a: StorageAction, fault: StorageFault) -> StorageReply needs { DurableStorage, DurableBatch, DurableWriteBatch } fails { DurableStorageError } {
     let key = storage_key(a.slot)
     match a.op {
         .Read => {
@@ -989,6 +1008,14 @@ fn run_storage_op(a: StorageAction, fault: StorageFault) -> StorageReply needs {
             let data = DurableBatch.get_many([storage_key(0), storage_key(1)])?
             if data.len() != 2 { fail .BadWire }
             .Snapshot(StorageState { values: [decode_storage_value(data[0])?, decode_storage_value(data[1])?] })
+        }
+        .WritePair(first, second) => {
+            let result = DurableWriteBatch.apply([storage_write(0, first), storage_write(a.slot, second)])?
+            if fault == .LoseLastWrite { write_storage_value(key, first)? }
+            if fault == .CountMissingDeletes && first == .Missing && second == .Missing {
+                return .BatchDeleted(2)
+            }
+            .BatchDeleted(result.deleted)
         }
         .ExchangePair(old, next) => {
             let changes = [storage_change(0, old, next), storage_change(1, old, next)]
@@ -1056,6 +1083,13 @@ fn expected_storage_reply(s: StorageState, a: StorageAction) -> StorageReply {
         .Read => .Read(old),
         .Snapshot => .Snapshot(s),
         .ExchangePair(expected, _) => .Matched(s == expected),
+        .WritePair(first, second) => {
+            let before_second = if a.slot == 0 { first } else { old }
+            let deleted = 0u64
+            if first == .Missing && s.values[0] != .Missing { deleted += 1u64 }
+            if second == .Missing && before_second != .Missing { deleted += 1u64 }
+            .BatchDeleted(deleted)
+        },
         .Put(_) => .Written,
         .Delete => .Deleted(old != .Missing),
         .Exchange(value, _) => .Matched(old == value),
@@ -1092,7 +1126,7 @@ test "DurableStorage refines two keys with missing, empty and competing binary v
     let spec = verify.spec<StorageModel, StorageState, StorageAction>(StorageModel {})
     let space = spec.explore(.{ name: "durable_storage", max_states: .Some(16u64), deadlock: true })
     assert space.states_len() == 16u64
-    assert space.generated_edges() == 4784u64
+    assert space.generated_edges() == 5296u64
     let sut = StorageSut {}
     spec.refine_out(space, mut sut, .{ name: "durable_memory" }, { state => state }, storage_reply_matches)
     let mutants: Vec<(str, StorageFault, verify.FailureKind)> = [
@@ -1102,6 +1136,8 @@ test "DurableStorage refines two keys with missing, empty and competing binary v
         ("report_missing_delete", .ClaimDeleted, .ConformOutput),
         ("reject_equal_exchange", .DenyNoopExchange, .ConformOutput),
         ("commit_first_key_on_mismatch", .PartialCommit, .ConformDrift),
+        ("lose_last_write", .LoseLastWrite, .ConformDrift),
+        ("count_missing_deletes", .CountMissingDeletes, .ConformOutput),
     ]
     for (name, fault, kind) in mutants {
         sut.fault = fault
@@ -1142,7 +1178,7 @@ impl verify.Named<StorageObservation> for StorageHistory {
     fn action_name(_m: StorageHistory, event: StorageObservation) -> str { std.text.show(event) }
 }
 
-fn storage_client(client: u16, round: u64, tick: std.sync.Atomic<u64>, gate: std.sync.Barrier) -> Vec<verify.Call<StorageObservation>> needs { DurableStorage, DurableBatch } fails { DurableStorageError } {
+fn storage_client(client: u16, round: u64, tick: std.sync.Atomic<u64>, gate: std.sync.Barrier) -> Vec<verify.Call<StorageObservation>> needs { DurableStorage, DurableBatch, DurableWriteBatch } fails { DurableStorageError } {
     let rng = std.rand.seeded(round * 4u64 + client.to_u64())
     let values = [StoredValue.Missing, .Empty, .A, .B]
     let log = Vec.with_capacity<verify.Call<StorageObservation>>(8u64)
@@ -1162,6 +1198,7 @@ fn storage_client(client: u16, round: u64, tick: std.sync.Atomic<u64>, gate: std
                     StorageState { values: [values[rng.below(4u64)], values[rng.below(4u64)]] },
                     StorageState { values: [values[rng.below(4u64)], values[rng.below(4u64)]] },
                 ),
+                5 => .WritePair(values[rng.below(4u64)], values[rng.below(4u64)]),
                 _ => .Exchange(values[rng.below(4u64)], values[rng.below(4u64)]),
             }
             StorageAction { slot: rng.below(2u64), op }

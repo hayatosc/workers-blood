@@ -64,6 +64,26 @@ function searchItems(ctx: Invocation, args: Record<string, unknown>) {
   return index.items
 }
 
+async function searchItemPage(items: unknown, input: unknown, logs: boolean) {
+  if (!hasMethod(items, 'get') || !isRecord(input) || Array.isArray(input))
+    throw new TypeError('Invalid AI Search item page')
+  const { id, limit, cursor, offset } = input
+  if (typeof id !== 'string' || typeof limit !== 'number')
+    throw new TypeError('Invalid AI Search item page')
+  if (logs) {
+    if (offset !== undefined || (cursor !== undefined && typeof cursor !== 'string'))
+      throw new TypeError('Invalid AI Search log cursor')
+    const item = items.get(id)
+    if (!hasMethod(item, 'logs')) throw new TypeError('Invalid AI Search log binding')
+    return encodePlainJson(await item.logs(cursor === undefined ? { limit } : { limit, cursor }))
+  }
+  if (cursor !== undefined || (offset !== undefined && typeof offset !== 'number'))
+    throw new TypeError('Invalid AI Search chunk offset')
+  const item = items.get(id)
+  if (!hasMethod(item, 'chunks')) throw new TypeError('Invalid AI Search chunk binding')
+  return encodePlainJson(await item.chunks({ limit, offset }))
+}
+
 async function runSearchItems(
   op: string,
   args: Record<string, unknown>,
@@ -79,8 +99,15 @@ async function runSearchItems(
       input.metadata_filter = JSON.stringify(input.metadata_filter)
     return encodePlainJson(await items.list(input))
   }
-  if (typeof input !== 'string' || !hasMethod(items, 'get'))
-    throw new TypeError('Invalid AI Search item')
+  if (op === 'ai.itemLogs' || op === 'ai.itemChunks')
+    return searchItemPage(items, input, op === 'ai.itemLogs')
+  if (typeof input !== 'string') throw new TypeError('Invalid AI Search item')
+  if (op === 'ai.deleteItem') {
+    if (!hasMethod(items, 'delete')) throw new TypeError('Invalid AI Search delete binding')
+    await items.delete(input)
+    return new Uint8Array()
+  }
+  if (!hasMethod(items, 'get')) throw new TypeError('Invalid AI Search item')
   const item = items.get(input)
   if (op === 'ai.itemInfo') {
     if (!hasMethod(item, 'info')) throw new TypeError('Invalid AI Search item')
@@ -291,7 +318,14 @@ export async function runAiCall(
   ctx: Invocation,
 ): Promise<Uint8Array> {
   if (op === 'ai.upload') return uploadSearchItem(args, body, ctx)
-  if (op === 'ai.items' || op === 'ai.itemInfo' || op === 'ai.download')
+  if (
+    op === 'ai.items' ||
+    op === 'ai.itemInfo' ||
+    op === 'ai.download' ||
+    op === 'ai.itemLogs' ||
+    op === 'ai.itemChunks' ||
+    op === 'ai.deleteItem'
+  )
     return runSearchItems(op, args, body, ctx)
   if (op === 'ai.search' || op === 'ai.searchChat' || op === 'ai.searchStream')
     return runSearch(op, args, body, ctx)

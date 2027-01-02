@@ -97,79 +97,98 @@ fn r2_write_condition(mut buf: std.bytes.Bytes, cond: R2Condition) {
     }
 }
 
-fn r2_start_req(op: u8) -> std.bytes.Bytes {
-    let buf = std.bytes.Bytes.new()
+fn r2_opt_str_size(value: Option<str>) -> u64 {
+    match value {
+        .None => 1u64,
+        .Some(s) => 5u64 + s.len(),
+    }
+}
+
+fn r2_condition_size(condition: R2Condition) -> u64 {
+    match condition {
+        .None => 1u64,
+        .EtagMatches { etag } => 5u64 + etag.len(),
+        .EtagDoesNotMatch { etag } => 5u64 + etag.len(),
+    }
+}
+
+fn r2_start_req(op: u8, key: str, extra: u64 = 0u64) -> std.bytes.Bytes {
+    let buf = std.bytes.Bytes.with_capacity(9u64 + key.len() + extra)
     buf.push_u32_le(R2_ABI_MAGIC)
     buf.push_byte(op)
+    write_str(mut buf, key)
     buf
 }
 
+@budget(max_heap_allocs: 1)
 pub fn encode_r2_get(key: R2Key, only_if: R2Condition) -> Vec<u8> {
-    let buf = r2_start_req(R2_OP_GET)
-    write_str(mut buf, key.raw)
+    let buf = r2_start_req(R2_OP_GET, key.raw, r2_condition_size(only_if))
     r2_write_condition(mut buf, only_if)
     std.bytes.Bytes.into_vec(move buf)
 }
 
+@budget(max_heap_allocs: 1)
 pub fn encode_r2_head(key: R2Key) -> Vec<u8> {
-    let buf = r2_start_req(R2_OP_HEAD)
-    write_str(mut buf, key.raw)
-    std.bytes.Bytes.into_vec(move buf)
+    std.bytes.Bytes.into_vec(r2_start_req(R2_OP_HEAD, key.raw))
 }
 
-pub fn encode_r2_put(key: R2Key, body: [u8], opts: R2PutOptions) -> Vec<u8> {
-    let buf = r2_start_req(R2_OP_PUT)
-    write_str(mut buf, key.raw)
+@budget(max_heap_allocs: 1)
+pub fn encode_r2_put(key: R2Key, body: [u8], opts: R2PutOptions) -> Vec<u8>
+    ensures { frame => frame.len() >= 15u64 + key.raw.len() + body.len() } {
+    let options = r2_opt_str_size(opts.content_type) + r2_condition_size(opts.only_if)
+    let buf = r2_start_req(R2_OP_PUT, key.raw, options + 4u64 + body.len())
     r2_write_opt_str(mut buf, opts.content_type)
     r2_write_condition(mut buf, opts.only_if)
     write_bytes(mut buf, body)
     std.bytes.Bytes.into_vec(move buf)
 }
 
+@budget(max_heap_allocs: 1)
 pub fn encode_r2_delete(key: R2Key) -> Vec<u8> {
-    let buf = r2_start_req(R2_OP_DELETE)
-    write_str(mut buf, key.raw)
-    std.bytes.Bytes.into_vec(move buf)
+    std.bytes.Bytes.into_vec(r2_start_req(R2_OP_DELETE, key.raw))
 }
 
+@budget(max_heap_allocs: 1)
 pub fn encode_r2_list(prefix: str) -> Vec<u8> {
-    let buf = r2_start_req(R2_OP_LIST)
-    write_str(mut buf, prefix)
-    std.bytes.Bytes.into_vec(move buf)
+    std.bytes.Bytes.into_vec(r2_start_req(R2_OP_LIST, prefix))
 }
 
+@budget(max_heap_allocs: 1)
 pub fn encode_r2_create_multipart(key: R2Key, content_type: Option<str>) -> Vec<u8> {
-    let buf = r2_start_req(R2_OP_CREATE_MULTIPART)
-    write_str(mut buf, key.raw)
+    let buf = r2_start_req(R2_OP_CREATE_MULTIPART, key.raw, r2_opt_str_size(content_type))
     r2_write_opt_str(mut buf, content_type)
     std.bytes.Bytes.into_vec(move buf)
 }
 
-fn r2_part_header(op: u8, key: R2Key, upload_id: str, part_number: u16) -> std.bytes.Bytes {
-    let buf = r2_start_req(op)
-    write_str(mut buf, key.raw)
+fn r2_upload_req(op: u8, key: R2Key, upload_id: str, extra: u64 = 0u64) -> std.bytes.Bytes {
+    let buf = r2_start_req(op, key.raw, 4u64 + upload_id.len() + extra)
     write_str(mut buf, upload_id)
-    buf.push_u16_le(part_number)
     buf
 }
 
-pub fn encode_r2_upload_part(key: R2Key, upload_id: str, part_number: u16, body: [u8]) -> Vec<u8> {
-    let buf = r2_part_header(R2_OP_UPLOAD_PART, key, upload_id, part_number)
+@budget(max_heap_allocs: 1)
+pub fn encode_r2_upload_part(key: R2Key, upload_id: str, part_number: u16, body: [u8]) -> Vec<u8>
+    ensures { frame => frame.len() == 19u64 + key.raw.len() + upload_id.len() + body.len() } {
+    let buf = r2_upload_req(R2_OP_UPLOAD_PART, key, upload_id, 6u64 + body.len())
+    buf.push_u16_le(part_number)
     write_bytes(mut buf, body)
     std.bytes.Bytes.into_vec(move buf)
 }
 
+@budget(max_heap_allocs: 1)
 pub fn encode_r2_upload_part_stream(key: R2Key, upload_id: str, part_number: u16, stream: u32) -> Vec<u8>
     ensures { frame => frame.len() == 19u64 + key.raw.len() + upload_id.len() } {
-    let buf = r2_part_header(R2_OP_UPLOAD_PART_STREAM, key, upload_id, part_number)
+    let buf = r2_upload_req(R2_OP_UPLOAD_PART_STREAM, key, upload_id, 6u64)
+    buf.push_u16_le(part_number)
     buf.push_u32_le(stream)
     std.bytes.Bytes.into_vec(move buf)
 }
 
+@budget(max_heap_allocs: 1)
 pub fn encode_r2_complete_multipart(key: R2Key, upload_id: str, parts: [R2UploadedPart]) -> Vec<u8> {
-    let buf = r2_start_req(R2_OP_COMPLETE_MULTIPART)
-    write_str(mut buf, key.raw)
-    write_str(mut buf, upload_id)
+    let size = 4u64 + 6u64 * parts.len()
+    for p in parts { size += p.etag.len() }
+    let buf = r2_upload_req(R2_OP_COMPLETE_MULTIPART, key, upload_id, size)
     buf.push_u32_le(parts.len().to_u32())
     for p in parts {
         buf.push_u16_le(p.part_number)
@@ -178,11 +197,9 @@ pub fn encode_r2_complete_multipart(key: R2Key, upload_id: str, parts: [R2Upload
     std.bytes.Bytes.into_vec(move buf)
 }
 
+@budget(max_heap_allocs: 1)
 pub fn encode_r2_abort_multipart(key: R2Key, upload_id: str) -> Vec<u8> {
-    let buf = r2_start_req(R2_OP_ABORT_MULTIPART)
-    write_str(mut buf, key.raw)
-    write_str(mut buf, upload_id)
-    std.bytes.Bytes.into_vec(move buf)
+    std.bytes.Bytes.into_vec(r2_upload_req(R2_OP_ABORT_MULTIPART, key, upload_id))
 }
 
 @derive(Eq, Show)

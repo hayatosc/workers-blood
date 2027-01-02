@@ -173,6 +173,22 @@ pub service DurableBatch {
     fn compare_exchange_many(changes: [DurableChange]) -> bool fails { DurableStorageError, DuplicateDurableKey }
 }
 
+@derive(std.Json, Eq, Show)
+@std.Json(tag: "op", rename_all: "camelCase", deny_unknown_fields: true)
+pub enum DurableWrite {
+    Put { key: str, value: Vec<u8> }
+    Delete { key: str }
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct DurableWriteResult {
+    pub deleted: u64
+}
+
+pub service DurableWriteBatch {
+    fn apply(writes: [DurableWrite]) -> DurableWriteResult fails { DurableStorageError }
+}
+
 pub service DurableStorage {
     fn list_keys(opts: DurableListOptions) -> Vec<str> fails { DurableStorageError }
     fn get(key: str) -> Option<Vec<u8>> fails { DurableStorageError }
@@ -311,7 +327,7 @@ fn durable_replace(mut store: Map<str, Vec<u8>>, key: str, replacement: Option<V
     }
 }
 
-pub layer DurableStorage.Memory: DurableStorage, DurableBatch {
+pub layer DurableStorage.Memory: DurableStorage, DurableBatch, DurableWriteBatch {
     let entries: std.sync.Shared<std.sync.Mutex<Map<str, Vec<u8>>>> = std.sync.Shared.new_mutex<Map<str, Vec<u8>>>(Map.new<str, Vec<u8>>())
 
     fn list_keys(opts: DurableListOptions) -> Vec<str> fails { DurableStorageError } {
@@ -328,6 +344,10 @@ pub layer DurableStorage.Memory: DurableStorage, DurableBatch {
 
     fn compare_exchange_many(changes: [DurableChange]) -> bool fails { DurableStorageError, DuplicateDurableKey } {
         provide { DurableStorage.SharedMemory(entries) } { DurableBatch.compare_exchange_many(changes)? }
+    }
+
+    fn apply(writes: [DurableWrite]) -> DurableWriteResult fails { DurableStorageError } {
+        provide { DurableStorage.SharedMemory(entries) } { DurableWriteBatch.apply(writes)? }
     }
 
     fn get(key: str) -> Option<Vec<u8>> fails { DurableStorageError } {
@@ -347,7 +367,22 @@ pub layer DurableStorage.Memory: DurableStorage, DurableBatch {
     }
 }
 
-pub layer DurableStorage.SharedMemory(entries: std.sync.Shared<std.sync.Mutex<Map<str, Vec<u8>>>>): DurableStorage, DurableBatch {
+pub layer DurableStorage.SharedMemory(entries: std.sync.Shared<std.sync.Mutex<Map<str, Vec<u8>>>>): DurableStorage, DurableBatch, DurableWriteBatch {
+    fn apply(writes: [DurableWrite]) -> DurableWriteResult fails { DurableStorageError } {
+        std.sync.Shared.with_mutex(entries) { mut store =>
+            let deleted = 0u64
+            for write in writes {
+                match write {
+                    .Put { key, value } => store.insert_str_view(key, value.clone()),
+                    .Delete { key } => {
+                        if store.remove(key).is_some() { deleted += 1u64 }
+                    },
+                }
+            }
+            DurableWriteResult { deleted }
+        }
+    }
+
     fn list_keys(opts: DurableListOptions) -> Vec<str> fails { DurableStorageError } {
         let page = std.sync.Shared.with_mutex(entries) { store => durable_keys(store, opts) }
         opts.validate_page(page.view_of())?

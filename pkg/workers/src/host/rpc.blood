@@ -48,6 +48,24 @@ pub fn RpcService.client(service: RpcService, redirect: Redirect = .Manual) -> F
     FetchClient.with_binding(service.handle, redirect)
 }
 
+@budget(max_heap_allocs: 0)
+fn checked_rpc_client(id: u32, value: JsValue, redirect: Redirect) -> FetchClient fails { CallError }
+    ensures { client => client.target == value.id && client.target != 0u32 && client.target != id }
+    ensures { client => client.redirect == redirect } {
+    if value.id == id { fail .BadWire }
+    bound_client(value, redirect)?
+}
+
+fn rpc_client(id: u32, method: str, redirect: Redirect) -> FetchClient needs { Host } fails { CallError } {
+    let target = rpc_args(id, method, .None)?
+    let value = call_json<JsValue>("rpc.client", std.json.encode(target), [])?
+    checked_rpc_client(id, value, redirect)?
+}
+
+pub fn RpcService.rpc_client(service: RpcService, method: str, redirect: Redirect = .Manual) -> FetchClient needs { Host } fails { CallError } {
+    rpc_client(service.handle.id, method, redirect)?
+}
+
 pub fn RpcService.rpc<A: std.Json, R: std.Json>(service: RpcService, method: str, args: Vec<A>, body: Option<BodyStream> = .None) -> R needs { Host } fails { CallError } {
     rpc_call<A, R>("service.rpc", service.handle.id, method, args, body)?
 }
@@ -69,6 +87,22 @@ pub fn RpcService.rpc_stream<A: std.Json>(service: RpcService, method: str, args
     checked_rpc_stream(output, body)?
 }
 
+fn decode_rpc_response(bytes: Vec<u8>, source: Option<BodyStream>) -> StreamingResponse fails { CallError } {
+    let response = decode_streaming_response(bytes)?
+    if response.body is .Some(output) { let _ = checked_rpc_stream(output, source)? }
+    move response
+}
+
+fn rpc_response<A: std.Json>(op: str, id: u32, method: str, args: Vec<A>, body: Option<BodyStream>) -> StreamingResponse needs { Host } fails { CallError } {
+    let target = rpc_args(id, method, body)?
+    let bytes = call(op, std.json.encode(target), encode_host_json(args))?
+    decode_rpc_response(bytes, body)?
+}
+
+pub fn RpcService.rpc_response<A: std.Json>(service: RpcService, method: str, args: Vec<A>, body: Option<BodyStream> = .None) -> StreamingResponse needs { Host } fails { CallError } {
+    rpc_response<A>("service.rpcResponse", service.handle.id, method, args, body)?
+}
+
 pub fn rpc_body() -> Option<BodyStream> needs { Host } fails { CallError } {
     let body = call_json<Option<BodyStream>>("rpc.body", "{}", [])?
     if body is .Some(input) { let _ = checked_rpc_stream(input)? }
@@ -83,6 +117,7 @@ pub fn context_props<T: std.Json>() -> Option<T> needs { Host } fails { CallErro
 enum RpcPayload {
     Json { encoded: str },
     Stream { body: BodyStream },
+    Response { wire: Vec<u8>, body: Option<BodyStream> },
 }
 
 pub linear struct RpcReply {
@@ -95,6 +130,11 @@ pub fn RpcReply.json<T: std.Json>(value: T) -> RpcReply {
 
 pub fn RpcReply.stream(body: BodyStream) -> RpcReply {
     RpcReply { payload: .Stream { body } }
+}
+
+@budget(max_heap_allocs: 1)
+pub fn RpcReply.response(response: StreamingResponse) -> RpcReply {
+    RpcReply { payload: .Response { wire: workers.encode_response(response.head), body: response.body } }
 }
 
 fn invoke_rpc<A: std.Json, R: ?Discard>(bytes: [u8], handler: A -> Result<R, str> from { handler }) -> Result<R, str> {
@@ -119,7 +159,10 @@ pub fn dispatch_rpc<A: std.Json, R: std.Json>(bytes: [u8], handler: A -> Result<
 @budget(max_heap_allocs: 0)
 fn rpc_payload(move reply: RpcReply) -> RpcPayload fails { CallError } {
     let RpcReply { payload } = reply
-    if payload is .Stream { body } { let _ = checked_rpc_stream(body)? }
+    match payload {
+        .Stream { body } | .Response { body: .Some(body), .. } => { let _ = checked_rpc_stream(body)? }
+        _ => {}
+    }
     move payload
 }
 
@@ -128,6 +171,10 @@ pub fn dispatch_rpc_reply<A: std.Json>(bytes: [u8], handler: A -> Result<RpcRepl
         .Ok(reply) => match move (try rpc_payload(move reply)) {
             .Ok(.Json { encoded }) => Host.write_response(encoded),
             .Ok(.Stream { body }) => Host.write_rpc_stream(body.id),
+            .Ok(.Response { wire, body }) => {
+                let id = match body { .Some(stream) => stream.id, .None => 0u32 }
+                Host.write_rpc_response(wire.view_of(), id)
+            }
             .Err(_) => fail_event("invalid RPC stream"),
         },
         .Err(message) => fail_event(message),

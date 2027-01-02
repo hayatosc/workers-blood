@@ -13,6 +13,21 @@ export const ABI_KIND_RESPONSE_MANUAL = 4
 const encoder = new TextEncoder()
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 
+export function utf8ByteLength(
+  value: string,
+  scratch = new Uint8Array(Math.min(16 * 1024, value.length * 3)),
+) {
+  let size = 0
+  let offset = 0
+  while (offset < value.length) {
+    const { read, written } = encoder.encodeInto(value.slice(offset), scratch)
+    if (!read) throw new RangeError('UTF-8 scratch buffer too small')
+    size += written
+    offset += read
+  }
+  return size
+}
+
 export function decodeWireText(bytes: Uint8Array): string {
   return decoder.decode(bytes)
 }
@@ -44,6 +59,10 @@ export class WireWriter {
     if (needed <= this.buf.byteLength) return
     let next = Math.max(1, this.buf.byteLength)
     while (next < needed) next *= 2
+    this.grow(next)
+  }
+
+  private grow(next: number): void {
     const grown = new Uint8Array(next)
     grown.set(this.buf.subarray(0, this.pos))
     this.buf = grown
@@ -84,11 +103,17 @@ export class WireWriter {
 
   writeBytes(bytes: Uint8Array): void {
     this.writeU32(bytes.byteLength)
-    this.appendBytes(bytes)
+    this.ensure(bytes.byteLength)
+    this.copyBytes(bytes)
   }
 
   appendBytes(bytes: Uint8Array): void {
-    this.ensure(bytes.byteLength)
+    const needed = this.pos + bytes.byteLength
+    if (needed > this.buf.byteLength) this.grow(Math.max(needed, this.buf.byteLength * 2))
+    this.copyBytes(bytes)
+  }
+
+  private copyBytes(bytes: Uint8Array): void {
     this.buf.set(bytes, this.pos)
     this.pos += bytes.byteLength
   }
@@ -118,6 +143,15 @@ export class WireWriter {
 
   finish(): Uint8Array {
     return this.buf.subarray(0, this.pos)
+  }
+
+  finishWithBytes(bytes: Uint8Array): Uint8Array {
+    checkUnsigned(bytes.byteLength, 0xffff_ffff)
+    const needed = this.pos + 4 + bytes.byteLength
+    if (needed > this.buf.byteLength) this.grow(needed)
+    this.writeU32(bytes.byteLength)
+    this.copyBytes(bytes)
+    return this.finish()
   }
 }
 
@@ -252,8 +286,9 @@ export async function encodeRequest(request: Request, headersOnly = false): Prom
   w.writeStr(url.pathname)
   w.writeStr(url.search)
   w.writeHeaders(request.headers)
-  if (!headersOnly && request.body) w.writeBytes(new Uint8Array(await request.arrayBuffer()))
-  else w.writeU32(0)
+  if (!headersOnly && request.body)
+    return w.finishWithBytes(new Uint8Array(await request.arrayBuffer()))
+  w.writeU32(0)
   return w.finish()
 }
 
@@ -436,7 +471,7 @@ export async function encodeResponse(
   else if (signal && response.body) {
     if (response.bodyUsed) throw new TypeError('Response body already consumed')
     await w.writeBody(response.body, signal)
-  } else if (response.body) w.writeBytes(new Uint8Array(await response.arrayBuffer()))
+  } else if (response.body) return w.finishWithBytes(new Uint8Array(await response.arrayBuffer()))
   else w.writeU32(0)
   return w.finish()
 }

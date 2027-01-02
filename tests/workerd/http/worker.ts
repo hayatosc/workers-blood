@@ -16,12 +16,28 @@ import {
 import mod from './app.wasm'
 
 export class Echo extends DurableObject {
+  describeRequest(request: Request) {
+    return Response.json({
+      method: request.method,
+      item: new URL(request.url).searchParams.get('item'),
+      label: request.headers.get('x-label'),
+      object: this.ctx.id.toString(),
+    })
+  }
+
   async measure(input: ReadableStream<Uint8Array>) {
     return (await new Response(input).bytes()).byteLength
   }
 
   download(size: number) {
     return new Blob([Uint8Array.from({ length: size }, (_, i) => i)]).stream()
+  }
+
+  snapshot(size: number) {
+    return new Response(size ? this.download(size) : null, {
+      status: size ? 200 : 204,
+      headers: { 'x-snapshot-size': String(size) },
+    })
   }
 
   fetch(req: Request): Response {
@@ -34,6 +50,20 @@ export class Echo extends DurableObject {
 const rpc = createRpcHandler(mod)
 
 export class Greeter extends WorkerEntrypoint<WorkerEnv> {
+  relayRequest(request: Request) {
+    return new Response(request.body, {
+      status: 202,
+      statusText: 'Relayed',
+      headers: { 'x-rendered-by': request.method },
+    })
+  }
+
+  async render(name: string, input?: ReadableStream<Uint8Array>) {
+    const response = await rpc({ name, response: true }, this.env, this.ctx, input)
+    if (!(response instanceof Response)) throw new TypeError('Expected a greeting response')
+    return response
+  }
+
   async download(name: string, input?: ReadableStream<Uint8Array>) {
     const body = await rpc({ name, stream: true }, this.env, this.ctx, input)
     if (!(body instanceof ReadableStream)) throw new TypeError('Expected a greeting stream')

@@ -1,5 +1,21 @@
 namespace workers.host
 
+test "stack-encoded socket handles match standard JSON for every decimal width" (seed: u64) {
+    verify.property(seed: seed ^ 653u64, trials: 128) { mut t =>
+        let limit = 1u64
+        for _ in 0..t.pick(10) { limit *= 10u64 }
+        let id = match t.pick(5) {
+            0 => (limit - 1u64).to_u32(),
+            1 => limit.to_u32(),
+            2 => std.u32.MAX,
+            _ => t.pick(4_294_967_296u64).to_u32(),
+        }
+        let (buf, size) = handle_args(id)
+        let expected = std.json.encode(Socket { id })
+        size == expected.len() && size <= buf.len() && std.bytes.eq(buf[0..size], expected)
+    }
+}
+
 @derive(Copy, Eq, Show)
 enum ReaderAction {
     Exact(u64)

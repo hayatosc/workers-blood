@@ -43,7 +43,7 @@ fn empty_reply(rc: i32) fails { CallError } {
 }
 
 @budget(max_heap_allocs: 0)
-fn call_empty(op: str, args: str, body: [u8] = []) needs { Host } fails { CallError } {
+fn call_empty(op: str, args: [u8], body: [u8] = []) needs { Host } fails { CallError } {
     let out: [u8; 0] = []
     empty_reply(Host.call(op, args, body, mut out))?
 }
@@ -58,7 +58,7 @@ fn bool_reply(rc: i32, buf: [u8]) -> bool fails { CallError } {
 }
 
 @budget(max_heap_allocs: 0)
-fn call_bool(op: str, args: str, body: [u8] = []) -> bool needs { Host } fails { CallError } {
+fn call_bool(op: str, args: [u8], body: [u8] = []) -> bool needs { Host } fails { CallError } {
     let out: [u8; 5] = [0u8, 0, 0, 0, 0]
     let rc = Host.call(op, args, body, mut out)
     bool_reply(rc, out)?
@@ -81,23 +81,44 @@ fn uint_reply(rc: i32, buf: [u8]) -> Option<u64> fails { CallError } {
 }
 
 @budget(max_heap_allocs: 0)
-fn call_optional_uint(op: str, args: str, body: [u8] = []) -> Option<u64> needs { Host } fails { CallError } {
+fn call_optional_uint(op: str, args: [u8], body: [u8] = []) -> Option<u64> needs { Host } fails { CallError } {
     let out: [u8; 16] = [0u8; 16]
     let rc = Host.call(op, args, body, mut out)
     uint_reply(rc, out)?
 }
 
 @budget(max_heap_allocs: 0)
-fn call_uint(op: str, args: str, body: [u8] = []) -> u64 needs { Host } fails { CallError }
+fn call_uint(op: str, args: [u8], body: [u8] = []) -> u64 needs { Host } fails { CallError }
     ensures { n => n <= 9_007_199_254_740_991u64 } {
     call_optional_uint(op, args, body)? ?? fail .BadWire
+}
+
+@budget(max_heap_allocs: 0)
+fn decimal_field(mut data: [u8], at: u64, prefix: str, value: u32) -> u64 {
+    for i in 0..prefix.len() { data[at + i] = prefix.byte(i) }
+    std.text.write_decimal(mut data, at + prefix.len(), value.to_u64())
+}
+
+@budget(max_heap_allocs: 0)
+fn handle_args(id: u32, timeout_ms: FetchTimeout = 0u32, size: Option<u32> = .None) -> ([u8; 59], u64)
+    ensures { result => result.1 >= 8u64 && result.1 <= result.0.len() } {
+    let data: [u8; 59] = [0u8; 59]
+    let end = decimal_field(mut data, 0u64, r#"{"id":"#, id)
+    if timeout_ms != 0u32 {
+        end = decimal_field(mut data, end, r#","timeout_ms":"#, timeout_ms)
+    }
+    if size is .Some(n) {
+        end = decimal_field(mut data, end, r#","size":"#, n)
+    }
+    data[end] = '}'
+    (data, end + 1u64)
 }
 
 pub fn call(op: str, args: str, body: Vec<u8>) -> Vec<u8> needs { Host } fails { CallError } {
     call_bytes(op, args, body.view_of())?
 }
 
-fn call_bytes(op: str, args: str, body: [u8]) -> Vec<u8> needs { Host } fails { CallError } {
+fn call_bytes(op: str, args: [u8], body: [u8]) -> Vec<u8> needs { Host } fails { CallError } {
     let buf = Vec.filled<u8>(4096, 0u8)
     let rc = Host.call(op, args, body, mut buf.items.slice_mut(0, buf.len()))
     receive_result(rc, move buf)?
@@ -127,7 +148,7 @@ pub fn call_json<T: std.Json>(op: str, args: str, body: Vec<u8>) -> T needs { Ho
     call_json_bytes<T>(op, args, body.view_of())?
 }
 
-fn call_json_bytes<T: std.Json>(op: str, args: str, body: [u8]) -> T needs { Host } fails { CallError } {
+fn call_json_bytes<T: std.Json>(op: str, args: [u8], body: [u8]) -> T needs { Host } fails { CallError } {
     let bytes = call_bytes(op, args, body)?
     decode_host_json<T>(bytes.view_of())?
 }
@@ -235,23 +256,15 @@ pub fn write_body_chunk(chunk: Vec<u8>) needs { Host } fails { CallError } {
     write_body_slice(chunk.view_of())?
 }
 
+@budget(max_heap_allocs: 0)
+fn call_stream_empty(op: str, stream: BodyStream) needs { Host } fails { CallError } {
+    let (args, size) = handle_args(stream.id)
+    call_empty(op, args[0..size])?
+}
+
+@budget(max_heap_allocs: 0)
 pub fn write_body_stream(body: BodyStream) needs { Host } fails { CallError } {
-    call_empty("body.writeStream", std.json.encode(body))?
-}
-
-@derive(std.Json, Copy)
-struct StreamReadArgs {
-    id: u32
-    @std.Json(omit_empty)
-    timeout_ms: Option<u32>
-    @std.Json(omit_empty)
-    size: Option<u32>
-}
-
-fn stream_read_args(stream: BodyStream, timeout_ms: FetchTimeout, size: Option<u32> = .None) -> str {
-    if timeout_ms == 0u32 && size.is_none() { return std.json.encode(stream) }
-    let timeout: Option<u32> = if timeout_ms == 0u32 { .None } else { .Some(timeout_ms) }
-    std.json.encode(StreamReadArgs { id: stream.id, timeout_ms: timeout, size })
+    call_stream_empty("body.writeStream", body)?
 }
 
 @derive(std.Json, Copy, Eq, Show)
@@ -274,23 +287,27 @@ fn checked_stream_part(source: BodyStream, capacity: std.NonZeroU32, reply: Opti
 }
 
 pub fn BodyStream.read_part(stream: BodyStream, size: std.NonZeroU32, timeout_ms: FetchTimeout = 0u32) -> Option<StreamPart> needs { Host } fails { CallError } {
-    let args = stream_read_args(stream, timeout_ms, .Some(size))
-    let reply = call_json<Option<StreamPart>>("stream.part", args, [])?
+    let (args, len) = handle_args(stream.id, timeout_ms, .Some(size))
+    let reply = call_json_bytes<Option<StreamPart>>("stream.part", args[0..len], [])?
     checked_stream_part(stream, size, reply)?
 }
 
 pub fn BodyStream.read(stream: BodyStream, timeout_ms: FetchTimeout = 0u32) -> Vec<u8> needs { Host } fails { CallError } {
-    call("stream.read", stream_read_args(stream, timeout_ms), [])?
+    let (args, size) = handle_args(stream.id, timeout_ms)
+    call_bytes("stream.read", args[0..size], [])?
 }
 
-fn read_stream_into(args: str, mut out: [u8]) -> i32 needs { Host } {
+@budget(max_heap_allocs: 0)
+fn read_stream_into(args: [u8], mut out: [u8]) -> i32 needs { Host } {
     Host.call("stream.readInto", args, [], mut out)
 }
 
+@budget(max_heap_allocs: 0)
 pub fn BodyStream.read_into(stream: BodyStream, mut out: [u8], timeout_ms: FetchTimeout = 0u32) -> u64 needs { Host } fails { CallError }
     ensures { n => n <= out.len } {
     if out.len == 0u64 { return 0u64 }
-    let rc = read_stream_into(stream_read_args(stream, timeout_ms), mut out)
+    let (args, size) = handle_args(stream.id, timeout_ms)
+    let rc = read_stream_into(args[0..size], mut out)
     inline_size(rc, out.len)?
 }
 
@@ -326,7 +343,8 @@ pub fn BodyStream.read_chunks(
     stream: BodyStream,
     on_chunk: |[u8]| -> bool from { on_chunk } fails E,
 ) -> bool needs { Host } fails { CallError, E } {
-    let args = std.json.encode(stream)
+    let (buf, size) = handle_args(stream.id)
+    let args = buf[0..size]
     consume_chunks(
         { mut out => read_stream_into(args, mut out) },
         { action =>
@@ -344,14 +362,11 @@ enum ByteSource {
 }
 
 fn ByteSource.append(source: ByteSource, mut bytes: Vec<u8>, capacity: u64) needs { Host } fails { CallError } {
-    match source {
-        .Body(stream) => {
-            let _ = bytes.write_zeroed_u8(capacity) { mut out => stream.read_into(mut out)? }
-        },
-        .Tcp(socket) => {
-            let chunk = socket.read()?
-            bytes.append_move(move chunk)
-        },
+    let _ = bytes.write_zeroed_u8(capacity) { mut out =>
+        match source {
+            .Body(stream) => stream.read_into(mut out)?,
+            .Tcp(socket) => socket.read_into(mut out)?,
+        }
     }
 }
 
@@ -559,14 +574,18 @@ pub fn BodyStream.read_json_values<T: std.Json + std.Storable>(
     feed_json_values<T>(mut framer, [], on_value)?
 }
 
+@budget(max_heap_allocs: 0)
 pub fn BodyStream.cancel(stream: BodyStream) needs { Host } fails { CallError } {
-    call_empty("stream.cancel", std.json.encode(stream))?
+    call_stream_empty("stream.cancel", stream)?
 }
 
+@budget(max_heap_allocs: 0)
 pub fn BodyStream.discard(stream: BodyStream) needs { Host } fails { CallError } {
-    call_empty("stream.discard", std.json.encode(stream))?
+    call_stream_empty("stream.discard", stream)?
 }
 
+@budget(max_heap_allocs: 0)
 pub fn BodyStream.used(stream: BodyStream) -> bool needs { Host } fails { CallError } {
-    call_bool("stream.used", std.json.encode(stream))?
+    let (args, size) = handle_args(stream.id)
+    call_bool("stream.used", args[0..size])?
 }

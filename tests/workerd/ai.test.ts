@@ -10,6 +10,79 @@ describe('AI Search on workerd with a local binding', () => {
   }
   const chunk = { id: 'found', type: 'text', score: 0.9, item }
 
+  it('paginates document processing logs with the exact cursor from a named instance', async () => {
+    const cursor = 'next=茶+/&'
+    const record = {
+      timestamp: '2026-11-05T10:24:00Z',
+      action: 'indexed',
+      message: '文書',
+      fileKey: item.key,
+      chunkCount: 0,
+      processingTimeMs: 2.5,
+      errorType: 'partial',
+    }
+    const first = {
+      result: [record],
+      result_info: { count: 1, per_page: 50, cursor, truncated: true },
+    }
+    const last = {
+      result: [],
+      result_info: { count: 0, per_page: 50, cursor: null, truncated: false },
+    }
+    const logs = vi
+      .fn<() => Promise<unknown>>()
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce(last)
+      .mockResolvedValueOnce(first)
+    const get = vi.fn<(id: string) => unknown>().mockReturnValue({ logs })
+    const instance = vi.fn<(name: string) => unknown>().mockReturnValue({ items: { get } })
+    const read = (suffix = '') =>
+      worker.fetch(new Request('https://app/ai/items?instance=docs&id=indexed&logs=1' + suffix), {
+        TEST_SEARCH: { get: instance },
+      })
+    expect(await (await read()).json()).toEqual(first)
+    const more = '&cursor=' + encodeURIComponent(cursor)
+    expect(await (await read(more)).json()).toEqual(last)
+    expect(logs.mock.calls).toEqual([[{ limit: 50 }], [{ limit: 50, cursor }]])
+    expect(instance.mock.calls).toEqual([['docs'], ['docs']])
+    expect(get.mock.calls).toEqual([['indexed'], ['indexed']])
+    expect(await (await read(more)).text()).toContain('BadWire')
+  })
+
+  it('reads typed indexed chunks by byte position and rejects reversed spans', async () => {
+    const first = { id: 'a', text: '茶', start_byte: 25, end_byte: 28, item }
+    const second = { id: 'b', text: '🍵', start_byte: 28, end_byte: 32 }
+    const result_info = { count: 2, limit: 2, offset: 5, total: 7 }
+    const page = { result: [first, second], result_info }
+    const chunks = vi
+      .fn<() => Promise<unknown>>()
+      .mockResolvedValueOnce(page)
+      .mockResolvedValueOnce({ result: [first, { ...second, end_byte: 27 }], result_info })
+    const get = vi.fn<(id: string) => unknown>().mockReturnValue({ chunks })
+    const read = () =>
+      worker.fetch(new Request('https://app/ai/items?id=source&chunks=5'), {
+        TEST_SEARCH: { items: { get } },
+      })
+    expect(await (await read()).json()).toEqual(page)
+    expect(get).toHaveBeenCalledExactlyOnceWith('source')
+    expect(chunks).toHaveBeenCalledExactlyOnceWith({ limit: 2, offset: 5 })
+    expect(await (await read()).text()).toContain('BadWire')
+  })
+
+  it('waits for the document deletion and surfaces a rejection from the binding', async () => {
+    const remove = vi
+      .fn<(id: string) => Promise<void>>()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('missing'))
+    const request = () =>
+      worker.fetch(new Request('https://app/ai/items?id=old', { method: 'DELETE' }), {
+        TEST_SEARCH: { items: { delete: remove } },
+      })
+    expect((await request()).status).toBe(204)
+    expect((await request()).status).toBe(500)
+    expect(remove.mock.calls).toEqual([['old'], ['old']])
+  })
+
   it('uploads text and hands a document stream directly to another upload', async () => {
     const receipt = { id: '1', key: 'notes.txt' }
     const bytes = new TextEncoder().encode('草稿'.repeat(4000))

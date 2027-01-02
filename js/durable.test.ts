@@ -528,13 +528,47 @@ describe('SQLite-backed Durable Object storage', () => {
     expect(await call('put')).toEqual(json(true))
     expect(await call('get')).toEqual(Uint8Array.of(1))
     const bytes = Uint8Array.of(0, 255, 1, 0)
-    expect(await call('put', {}, bytes)).toEqual(json(true))
+    const view = Uint8Array.of(1, ...bytes, 2).subarray(1, -1)
+    expect(await call('put', {}, view)).toEqual(json(true))
+    view.fill(0)
+    expect(values.get('job')).toHaveProperty('buffer.byteLength', bytes.length)
     expect(await call('get')).toEqual(Uint8Array.of(...bytes, 1))
     values.set('job/茶', bytes.buffer)
     expect(await call('get', { key: 'job/茶' })).toEqual(Uint8Array.of(...bytes, 1))
     expect(await call('delete')).toEqual(json(true))
     expect(await call('delete')).toEqual(json(false))
     expect(values.size).toBe(1)
+  })
+
+  it('applies mixed writes under one lock without retaining adjacent values', async () => {
+    const { call, values, trace } = storageFixture()
+    const writes = [
+      { key: 'a', value_len: 1 },
+      { key: 'a', value_len: null },
+      { key: 'a', value_len: null },
+      { key: 'b', value_len: 0 },
+      { key: 'a', value_len: 2 },
+    ]
+    expect(await call('writeMany', { writes }, Uint8Array.of(0, 1, 2))).toEqual(json(1))
+    expect(trace).toEqual(['begin', 'put', 'delete', 'delete', 'put', 'put', 'commit'])
+    expect(values.get('a')).toEqual(Uint8Array.of(1, 2))
+    expect(values.get('a')).toHaveProperty('buffer.byteLength', 2)
+    expect(values.get('b')).toEqual(new Uint8Array())
+    expect(values.get('b')).toHaveProperty('buffer.byteLength', 0)
+  })
+
+  it.each([
+    { writes: null },
+    { writes: {} },
+    { writes: [{ key: 4, value_len: 1 }] },
+    { writes: [{ key: 'a' }] },
+    { writes: [{ key: 'a', value_len: -1 }] },
+    { writes: [{ key: 'a', value_len: 0 }] },
+    { writes: [{ key: 'a', value_len: 2 }] },
+  ])('rejects malformed writes before entering a transaction %j', async ({ writes }) => {
+    const { call, trace } = storageFixture()
+    await expect(call('writeMany', { writes }, Uint8Array.of(1))).rejects.toThrow(TypeError)
+    expect(trace).toEqual([])
   })
 
   it('reads each distinct key once and frames every requested position', async () => {

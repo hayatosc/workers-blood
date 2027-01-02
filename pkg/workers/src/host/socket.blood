@@ -169,6 +169,15 @@ pub fn Socket.read(socket: Socket) -> Vec<u8> needs { Host } fails { CallError }
     call("socket.read", std.json.encode(socket), [])?
 }
 
+@budget(max_heap_allocs: 0)
+pub fn Socket.read_into(socket: Socket, mut out: [u8]) -> u64 needs { Host } fails { CallError }
+    ensures { n => n <= out.len } {
+    if out.len == 0 { return 0u64 }
+    let (args, size) = handle_args(socket.id)
+    let rc = Host.call("socket.readInto", args[0..size], [], mut out)
+    inline_size(rc, out.len)?
+}
+
 pub fn Socket.read_to_end(socket: Socket, limit: u64) -> Vec<u8> needs { Host } fails { CallError, BodyTooLarge }
     ensures { bytes => bytes.len() <= limit } {
     let args = std.json.encode(socket)
@@ -187,8 +196,15 @@ pub fn Socket.read_to_end(socket: Socket, limit: u64) -> Vec<u8> needs { Host } 
 /// Returns the byte count on success. A timed-out write may still reach the peer.
 pub fn Socket.write(socket: Socket, bytes: Vec<u8>) -> u64 needs { Host } fails { CallError }
     ensures { written => written == bytes.len() } {
-    let written = call_uint("socket.write", std.json.encode(socket), bytes.view_of())?
-    if written != bytes.len() { fail .BadWire }
+    socket.write_slice(bytes.view_of())?
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Socket.write_slice(socket: Socket, bytes: [u8]) -> u64 needs { Host } fails { CallError }
+    ensures { written => written == bytes.len } {
+    let (args, size) = handle_args(socket.id)
+    let written = call_uint("socket.write", args[0..size], bytes)?
+    if written != bytes.len { fail .BadWire }
     written
 }
 

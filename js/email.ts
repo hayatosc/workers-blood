@@ -1,3 +1,4 @@
+import { utf8ByteLength } from './abi.ts'
 import { binding, decodePlainJson, isRecord, json, type Invocation } from './invocation.ts'
 
 export interface EmailMessageLike {
@@ -167,11 +168,13 @@ function emailContent(value: unknown) {
     throw new TypeError('Invalid email attachments')
   const attachments = files.map(attachment)
   const remaining = attachments.reduce((limit, file) => limit - file.base64.length, maxMessageBytes)
-  if (((parts.text?.length ?? 0) + (parts.html?.length ?? 0)) * 3 > remaining) {
-    const encoder = new TextEncoder()
-    if (encoder.encode(parts.text).length + encoder.encode(parts.html).length > remaining)
-      throw new TypeError('Email body too large')
-  }
+  const length = (parts.text?.length ?? 0) + (parts.html?.length ?? 0)
+  if (
+    length > remaining ||
+    (length * 3 > remaining &&
+      utf8ByteLength(parts.text ?? '') + utf8ByteLength(parts.html ?? '') > remaining)
+  )
+    throw new TypeError('Email body too large')
   return {
     from: address(sender),
     subject,

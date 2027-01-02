@@ -283,6 +283,37 @@ describe('Durable Object storage and RPC', () => {
     })
   })
 
+  it('applies mixed writes in order and persists only the last value of each key', async () => {
+    const stub = exports.JobObject.getByName('writes')
+    const apply = async (writes: unknown[]) => {
+      const response = await stub.fetch('https://object/job/writes', {
+        method: 'POST',
+        body: JSON.stringify(writes),
+      })
+      expect(response.status).toBe(200)
+      const result: unknown = await response.json()
+      return result
+    }
+    expect(await apply([])).toEqual({ deleted: 0 })
+    expect(
+      await apply([
+        { op: 'put', key: '茶', value: [1] },
+        { op: 'put', key: 'empty', value: [] },
+        { op: 'delete', key: '茶' },
+        { op: 'delete', key: '茶' },
+        { op: 'put', key: '茶', value: [0, 255, 0] },
+        { op: 'put', key: 'remove', value: [2] },
+      ]),
+    ).toEqual({ deleted: 1 })
+    expect(await apply([{ op: 'delete', key: 'remove' }])).toEqual({ deleted: 1 })
+    await evictDurableObject(stub)
+    await runInDurableObject(stub, (_instance, state) => {
+      expect(state.storage.kv.get('茶')).toEqual(Uint8Array.of(0, 255, 0))
+      expect(state.storage.kv.get('empty')).toEqual(new Uint8Array())
+      expect(state.storage.kv.get('remove')).toBeUndefined()
+    })
+  })
+
   it('rolls back earlier writes when storage throws midway through a commit', async () => {
     await runInDurableObject(exports.JobObject.getByName('rollback'), async (_instance, state) => {
       const { kv } = state.storage
@@ -314,6 +345,18 @@ describe('Durable Object storage and RPC', () => {
           invocation,
         ),
       ).rejects.toThrow('second write failed')
+      expect(kv.get('first')).toBeUndefined()
+      expect(kv.get('second')).toBeUndefined()
+      kv.put('existing', Uint8Array.of(42))
+      const writes = [
+        { key: 'existing', value_len: null },
+        { key: 'first', value_len: 1 },
+        { key: 'second', value_len: 1 },
+      ]
+      await expect(
+        runDurableCall('durable.storage.writeMany', { writes }, Uint8Array.of(1, 2), invocation),
+      ).rejects.toThrow('second write failed')
+      expect(kv.get('existing')).toEqual(Uint8Array.of(42))
       expect(kv.get('first')).toBeUndefined()
       expect(kv.get('second')).toBeUndefined()
     })

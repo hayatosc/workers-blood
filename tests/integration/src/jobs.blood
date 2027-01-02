@@ -205,7 +205,16 @@ fn broadcast_job(req: workers.Request) -> workers.Response needs { workers.host.
     workers.Response.json(workers.status_ok(), result)
 }
 
-pub fn handle_job_object(req: workers.Request) -> workers.Response needs { workers.host.Host, workers.DurableStorage, workers.DurableBatch, workers.DurableAlarm, workers.host.WebSocketGroup } {
+pub fn handle_job_object(req: workers.Request) -> workers.Response needs { workers.host.Host, workers.DurableStorage, workers.DurableBatch, workers.DurableWriteBatch, workers.DurableAlarm, workers.host.WebSocketGroup } {
+    if req.path == "/job/writes" {
+        let writes = req.json<Vec<workers.DurableWrite>>() catch {
+            std.Malformed { .. } | std.json.Bad { .. } => return workers.Response.bad_request("expected writes")
+        }
+        let result = workers.DurableWriteBatch.apply(writes.view_of()) catch {
+            e => return workers.Response.internal_error("writes unavailable: $e")
+        }
+        return workers.Response.json(workers.status_ok(), result)
+    }
     if req.path == "/job/commit" {
         let changes = req.json<Vec<workers.DurableChange>>() catch {
             std.Malformed { .. } | std.json.Bad { .. } => return workers.Response.bad_request("expected changes")

@@ -91,15 +91,85 @@ fn console_value(field: std.log.Field) -> std.json.Value {
     }
 }
 
+fn console_fields(fields: [std.log.Field]) -> Map<str, std.json.Value> {
+    let values = Map.new<str, std.json.Value>()
+    for field in fields { values.insert(field.key().to_owned(), console_value(field)) }
+    values
+}
+
 fn console_record(level: std.log.Level, target: str, ctx: Option<std.log.SpanContext>, message: str, fields: [std.log.Field]) -> str {
-    let record = ConsoleRecord { level: level.as_str(), message: message.clone() }
+    let record = ConsoleRecord { level: level.as_str(), message: message.clone(), fields: console_fields(fields) }
     if !target.is_empty() { record.target = .Some(target.clone()) }
     if ctx is .Some(span) {
         record.trace_id = .Some(span.trace_id.to_hex())
         record.span_id = .Some(span.span_id.to_hex())
     }
-    for field in fields { record.fields.insert(field.key().to_owned(), console_value(field)) }
     std.json.encode(record)
+}
+
+@derive(std.Json)
+struct TraceIdentity {
+    @std.Json(rename: "traceId")
+    trace_id: str
+    @std.Json(rename: "spanId")
+    span_id: str
+    @std.Json(rename: "traceFlags")
+    flags: u8
+}
+
+fn trace_identity(ctx: std.log.SpanContext) -> TraceIdentity {
+    TraceIdentity { trace_id: ctx.trace_id.to_hex(), span_id: ctx.span_id.to_hex(), flags: ctx.flags }
+}
+
+fn local_span_context(identity: TraceIdentity) -> Option<std.log.SpanContext> {
+    let trace_id = std.log.TraceId.from_hex(identity.trace_id)?
+    let span_id = std.log.SpanId.from_hex(identity.span_id)?
+    .Some(std.log.SpanContext { trace_id, span_id, flags: identity.flags })
+}
+
+pub fn active_span_context() -> Option<std.log.SpanContext> needs { ConsoleHost } {
+    let bytes: [u8; 128] = [0u8; 128]
+    let n = ConsoleHost.span_context(mut bytes)
+    if n <= 0 || n > 128 { return .None }
+    let .Ok(identity) = (try decode_host_json<TraceIdentity>(bytes[0..n.to_u64()])) else { return .None }
+    local_span_context(identity)
+}
+
+pub fn annotate_active_span(fields: [std.log.Field], name: str = "") needs { ConsoleHost } {
+    ConsoleHost.annotate_span(name, std.json.encode(console_fields(fields)))
+}
+
+@derive(std.Json)
+struct SpanStart {
+    name: str
+    target: str
+    parent: Option<TraceIdentity>
+    fields: Map<str, std.json.Value>
+}
+
+@derive(std.Json)
+struct SpanStarted {
+    context: TraceIdentity
+    parent_id: Option<str>
+    started_ms: u64
+}
+
+@derive(std.Json)
+struct SpanEnd {
+    span_id: str
+    status: str
+    fields: Map<str, std.json.Value>
+}
+
+fn open_console_span(bytes: [u8]) -> Option<std.log.SpanOpen> {
+    let .Ok(open) = (try decode_host_json<SpanStarted>(bytes)) else { return .None }
+    let ctx = local_span_context(open.context)?
+    let parent: Option<std.log.SpanId> = match open.parent_id {
+        .Some(id) => .Some(std.log.SpanId.from_hex(id)?),
+        .None => .None,
+    }
+    if open.started_ms > std.u64.MAX / 1_000_000u64 { return .None }
+    .Some(std.log.SpanOpen.new(ctx, parent, open.started_ms * 1_000_000u64))
 }
 
 pub layer Console(min_level: std.log.Level): std.Log needs { ConsoleHost } {
@@ -109,13 +179,57 @@ pub layer Console(min_level: std.log.Level): std.Log needs { ConsoleHost } {
         if level >= min_level { ConsoleHost.write(console_record(level, target, ctx, msg, fields)) }
     }
 
-    fn begin_span(_level: std.log.Level, _target: str, _parent: Option<std.log.SpanContext>, _name: str, _fields: [std.log.Field]) -> Option<std.log.SpanOpen> {
-        .None
+    fn begin_span(level: std.log.Level, target: str, parent: Option<std.log.SpanContext>, name: str, fields: [std.log.Field]) -> Option<std.log.SpanOpen> {
+        if level < min_level { return .None }
+        let record = SpanStart {
+            name: name.clone(), target: target.clone(), fields: console_fields(fields),
+            parent: match parent { .Some(ctx) => .Some(trace_identity(ctx)), .None => .None },
+        }
+        let bytes: [u8; 256] = [0u8; 256]
+        let n = ConsoleHost.begin_span(std.json.encode(record), mut bytes)
+        if n <= 0 || n > 256 { return .None }
+        open_console_span(bytes[0..n.to_u64()])
     }
 
-    fn end_span(move open: std.log.SpanOpen, _status: std.log.SpanStatus, _fields: [std.log.Field]) {
-        let _ = std.log.SpanOpen.into_parts(move open)
+    fn end_span(move open: std.log.SpanOpen, status: std.log.SpanStatus, fields: [std.log.Field]) {
+        let (ctx, _, _) = std.log.SpanOpen.into_parts(move open)
+        let code = match status { .Unset => "unset", .Ok => "ok", .Error => "error" }
+        let record = SpanEnd { span_id: ctx.span_id.to_hex(), status: code, fields: console_fields(fields) }
+        ConsoleHost.end_span(std.json.encode(record))
     }
+}
+
+@derive(std.Json, Eq)
+pub struct TailScriptVersion {
+    @std.Json(omit_empty)
+    pub id: Option<str> = .None
+    @std.Json(omit_empty)
+    pub tag: Option<str> = .None
+    @std.Json(omit_empty)
+    pub message: Option<str> = .None
+}
+
+@derive(std.Json, Eq)
+pub struct TailPreview {
+    pub id: str
+    pub slug: str
+    pub name: str
+}
+
+@derive(std.Json, Eq)
+pub struct TailDiagnostic {
+    @std.Json(rename: "timestamp")
+    pub timestamp_ms: u64
+    pub channel: str
+    pub message: std.json.Value
+}
+
+@derive(std.Json, Eq)
+pub struct TailLogError {
+    pub name: str
+    pub message: str
+    @std.Json(omit_empty)
+    pub stack: Option<str> = .None
 }
 
 @derive(std.Json, Eq)
@@ -124,6 +238,8 @@ pub struct TailLog {
     pub timestamp_ms: u64
     pub level: str
     pub message: std.json.Value
+    @std.Json(rename: "errorInfo", omit_empty)
+    pub error_info: Vec<Option<TailLogError>> = []
 }
 
 @derive(std.Json, Eq)
@@ -146,6 +262,28 @@ pub struct TailItem<E> {
     pub logs: Vec<TailLog>
     pub exceptions: Vec<TailException>
     pub truncated: Option<bool> = .None
+    @std.Json(rename: "cpuTime", omit_empty)
+    pub cpu_time_ms: Option<u32> = .None
+    @std.Json(rename: "wallTime", omit_empty)
+    pub wall_time_ms: Option<u32> = .None
+    @std.Json(rename: "executionModel", omit_empty)
+    pub execution_model: Option<str> = .None
+    @std.Json(omit_empty)
+    pub entrypoint: Option<str> = .None
+    @std.Json(rename: "scriptVersion", omit_empty)
+    pub script_version: Option<TailScriptVersion> = .None
+    @std.Json(rename: "scriptTags", omit_empty)
+    pub script_tags: Vec<str> = []
+    @std.Json(rename: "dispatchNamespace", omit_empty)
+    pub dispatch_namespace: Option<str> = .None
+    @std.Json(rename: "durableObjectId", omit_empty)
+    pub durable_object_id: Option<str> = .None
+    @std.Json(omit_empty)
+    pub preview: Option<TailPreview> = .None
+    @std.Json(rename: "tailAttributes", omit_empty)
+    pub tail_attributes: Map<str, std.json.Value> = Map.new<str, std.json.Value>()
+    @std.Json(rename: "diagnosticsChannelEvents", omit_empty)
+    pub diagnostics_channel_events: Vec<TailDiagnostic> = []
 }
 
 pub fn decode_tail<E: std.Json>(bytes: [u8]) -> Vec<TailItem<E>> fails { CallError } {
@@ -160,6 +298,12 @@ pub fn decode_tail<E: std.Json>(bytes: [u8]) -> Vec<TailItem<E>> fails { CallErr
         }
         for exception in item.exceptions {
             if exception.timestamp_ms > 9_007_199_254_740_991u64 { fail .BadWire }
+        }
+        for diagnostic in item.diagnostics_channel_events {
+            if diagnostic.timestamp_ms > 9_007_199_254_740_991u64 { fail .BadWire }
+        }
+        for attribute in item.tail_attributes.values_view() {
+            if attribute is .Null || attribute is .List { .. } || attribute is .Object { .. } { fail .BadWire }
         }
     }
     items
@@ -364,8 +508,104 @@ pub fn pages_data<T: std.Json>(name: str) -> Option<T> needs { Host } fails { Ca
     call_json<Option<T>>("pages.data", std.json.encode(BindingName { name: name.clone() }), [])?
 }
 
+pub fn hono_params<P: std.Json>() -> P needs { Host } fails { CallError } {
+    call_json<P>("hono.params", "{}", [])?
+}
+
+pub fn hono_get<T: std.Json>(name: str) -> Option<T> needs { Host } fails { CallError } {
+    call_json<Option<T>>("hono.get", binding_name(name), [])?
+}
+
+pub fn hono_set<T: std.Json>(name: str, value: T) needs { Host } fails { CallError } {
+    call_empty("hono.set", binding_name(name), std.json.encode(value))?
+}
+
+@derive(std.Json)
+struct HonoHeader {
+    name: str
+    value: Option<str>
+    append: bool
+}
+
+fn hono_header_args(name: str, value: Option<str>, append: bool) -> HonoHeader fails { workers.HeaderError } {
+    let header = workers.HeaderName.parse(name)?
+    if value is .Some(text) { workers.HeaderValue.validate(text)? }
+    HonoHeader { name: header.as_str(), value: value.clone(), append }
+}
+
+pub fn hono_header(name: str, value: Option<str>, append: bool = false) needs { Host } fails { CallError, workers.HeaderError } {
+    let field = hono_header_args(name, value, append)?
+    call_empty("hono.header", std.json.encode(field))?
+}
+
+pub struct HonoResponseHead {
+    pub status: workers.StatusCode
+    pub status_text: str
+    pub headers: workers.Headers
+}
+
+fn hono_response_head(bytes: Vec<u8>) -> HonoResponseHead fails { CallError } {
+    let response = decode_streaming_response(bytes)?
+    if response.body.is_some() { fail .BadWire }
+    let workers.Response { status, status_text, headers, .. } = move response.head
+    HonoResponseHead { status, status_text, headers }
+}
+
+pub fn hono_next(move token: ResponseToken) -> HonoResponseHead needs { Host } fails { CallError } {
+    let ResponseToken { _sealed: _ } = token
+    hono_response_head(call("hono.next", "{}", [])?)?
+}
+
 pub fn incoming_properties<T: std.Json>() -> T needs { Host } fails { CallError } {
     call_json<T>("request.cf", "{}", [])?
+}
+
+@derive(std.Json)
+pub struct RequestMetadata {
+    @std.Json(omit_empty)
+    pub colo: Option<str> = .None
+    @std.Json(omit_empty)
+    pub country: Option<str> = .None
+    @std.Json(omit_empty)
+    pub is_eu_country: Option<bool> = .None
+    @std.Json(omit_empty)
+    pub continent: Option<str> = .None
+    @std.Json(rename: "region", omit_empty)
+    pub region_name: Option<str> = .None
+    @std.Json(omit_empty)
+    pub region_code: Option<str> = .None
+    @std.Json(omit_empty)
+    pub city: Option<str> = .None
+    @std.Json(omit_empty)
+    pub postal_code: Option<str> = .None
+    @std.Json(omit_empty)
+    pub metro_code: Option<str> = .None
+    @std.Json(omit_empty)
+    pub latitude: Option<str> = .None
+    @std.Json(omit_empty)
+    pub longitude: Option<str> = .None
+    @std.Json(omit_empty)
+    pub timezone: Option<str> = .None
+    @std.Json(omit_empty)
+    pub asn: Option<u32> = .None
+    @std.Json(omit_empty)
+    pub as_organization: Option<str> = .None
+    @std.Json(omit_empty)
+    pub http_protocol: Option<str> = .None
+    @std.Json(omit_empty)
+    pub request_priority: Option<str> = .None
+    @std.Json(omit_empty)
+    pub client_accept_encoding: Option<str> = .None
+    @std.Json(omit_empty)
+    pub client_tcp_rtt_ms: Option<f64> = .None
+    @std.Json(omit_empty)
+    pub client_quic_rtt_ms: Option<f64> = .None
+    @std.Json(omit_empty)
+    pub delivery_rate_bytes_per_sec: Option<u64> = .None
+}
+
+pub fn request_metadata() -> Option<RequestMetadata> needs { Host } fails { CallError } {
+    call_json<Option<RequestMetadata>>("request.metadata", "{}", [])?
 }
 
 pub fn request_body() -> Option<BodyStream> needs { Host } fails { CallError } {
@@ -386,7 +626,7 @@ pub fn dispatch_stream(bytes: [u8], handler: (workers.Request, move ResponseToke
 }
 
 pub fn finish_stream(move token: ResponseToken, head: workers.Response, stream: BodyStream) needs { Host } {
-    let result = try call_empty("response.body", std.json.encode(stream))
+    let result = try call_stream_empty("response.body", stream)
     if result.is_err() {
         finish_fetch(move token, workers.Response.internal_error("invalid body stream"))
         return
@@ -413,8 +653,9 @@ pub fn ResponseWriter.write(writer: ResponseWriter, chunk: Vec<u8>) needs { Host
     writer.write_slice(chunk.view_of())?
 }
 
+@budget(max_heap_allocs: 0)
 pub fn ResponseWriter.write_stream(_writer: ResponseWriter, body: BodyStream) needs { Host } fails { CallError } {
-    call_empty("response.writeStream", std.json.encode(body))?
+    call_stream_empty("response.writeStream", body)?
 }
 
 pub fn ResponseWriter.finish(move writer: ResponseWriter) {

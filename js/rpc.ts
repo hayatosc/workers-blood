@@ -1,4 +1,5 @@
 import type { Socket, connect as cloudflareConnect } from 'cloudflare:sockets'
+import { decodeResponse } from './abi.ts'
 import {
   binding,
   cancelUnused,
@@ -23,6 +24,22 @@ export function encodeRpcJson(value: unknown): Uint8Array {
   return encodePlainJson(value, 'RPC')
 }
 
+export interface RpcReply {
+  id: number
+  head?: Uint8Array
+}
+
+export function decodeRpcReply({ id, head }: RpcReply, streams: Streams) {
+  if (!head) return streams.take(id)
+  const body = id ? streams.take(id) : undefined
+  try {
+    return decodeResponse(head, body)
+  } catch (error) {
+    void cancelUnused(body)
+    throw error
+  }
+}
+
 const reserved = new Set([
   'prototype',
   'then',
@@ -40,6 +57,16 @@ const reserved = new Set([
 type Stub = Record<string, unknown> & {
   fetch(request: Request): Promise<Response>
   connect?: typeof cloudflareConnect
+}
+
+type RpcOperation = `${'service' | 'durable'}.rpc${'' | 'Stream' | 'Response'}`
+type RpcOutput = { kind: 'stream' | 'response'; streams: Streams }
+
+function rpcOutput(op: RpcOperation, streams: Streams): RpcOutput | undefined {
+  if (op === 'service.rpcStream' || op === 'durable.rpcStream') return { kind: 'stream', streams }
+  if (op === 'service.rpcResponse' || op === 'durable.rpcResponse')
+    return { kind: 'response', streams }
+  return undefined
 }
 
 function isStub(value: unknown): value is Stub {
@@ -70,30 +97,20 @@ export class RpcStub {
     return this.#stub.connect(...args)
   }
 
-  async call(
-    args: Record<string, unknown>,
-    body: Uint8Array,
-    streams: Streams,
-    streamResult: boolean,
-  ) {
+  async call(args: Record<string, unknown>, body: Uint8Array, streams: Streams, op: RpcOperation) {
     const { method, stream } = args
     if (stream !== undefined && typeof stream !== 'number')
       throw new TypeError('Invalid RPC stream')
     const input = stream === undefined ? undefined : streams.take(stream)
     try {
-      return await this.rpc(method, body, streamResult ? streams : undefined, input)
+      return await this.rpc(method, body, rpcOutput(op, streams), input)
     } catch (error) {
       void cancelUnused(input)
       throw error
     }
   }
 
-  async rpc(
-    method: unknown,
-    body: Uint8Array,
-    streams?: Streams,
-    input?: ReadableStream<Uint8Array>,
-  ): Promise<Uint8Array> {
+  private resolveMethod(method: unknown) {
     const proto: unknown = Object.getPrototypeOf(this.#stub)
     if (
       typeof method !== 'string' ||
@@ -103,18 +120,45 @@ export class RpcStub {
       (isRecord(proto) && method in proto)
     )
       throw new TypeError(`Invalid ${this.kind} method`)
-    const args = decodeRpcJson(body)
-    if (!Array.isArray(args)) throw new TypeError('Invalid RPC arguments')
     const fn = this.#stub[method]
     if (typeof fn !== 'function') throw new TypeError(`Missing ${this.kind} method`)
-    const result: unknown = await Reflect.apply(fn, this.#stub, input ? [...args, input] : args)
+    return (args: unknown[]): unknown => Reflect.apply(fn, this.#stub, args)
+  }
+
+  requestClient(method: unknown) {
+    const invoke = this.resolveMethod(method)
+    return {
+      async fetch(request: Request) {
+        const result = await invoke([request])
+        if (result instanceof Response) return result
+        if (isBodyStream(result)) void cancelUnused(result)
+        if (isDisposable(result)) result[Symbol.dispose]()
+        throw new TypeError('Expected RPC response')
+      },
+    }
+  }
+
+  async rpc(
+    method: unknown,
+    body: Uint8Array,
+    output?: RpcOutput,
+    input?: ReadableStream<Uint8Array>,
+  ): Promise<Uint8Array> {
+    const args = decodeRpcJson(body)
+    if (!Array.isArray(args)) throw new TypeError('Invalid RPC arguments')
+    const result = await this.resolveMethod(method)(input ? [...args, input] : args)
     try {
+      if (result instanceof Response) {
+        if (output?.kind === 'response') return await output.streams.encodeResponse(result)
+        void cancelUnused(result.body)
+        throw new TypeError('Unexpected RPC response')
+      }
       if (isBodyStream(result)) {
-        if (streams) return json(streams.add(result))
+        if (output?.kind === 'stream') return json(output.streams.add(result))
         void cancelUnused(result)
         throw new TypeError('Unexpected RPC stream')
       }
-      if (streams) throw new TypeError('Expected RPC stream')
+      if (output) throw new TypeError(`Expected RPC ${output.kind}`)
       return encodeRpcJson(result ?? null)
     } finally {
       if (isDisposable(result)) result[Symbol.dispose]()

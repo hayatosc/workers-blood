@@ -289,13 +289,15 @@ describe('runQueueCall', () => {
       { content_type: 'bytes', size: 2, delay_sec: 0 },
       { content_type: 'json', size: 4, delay_sec: 5 },
     ]
-    const body = new Uint8Array([...encoder.encode('é'), 0, 255, ...json(null)])
-    await runQueueCall(
+    const body = Buffer.from([...encoder.encode('é'), 0, 255, ...json(null)])
+    const pending = runQueueCall(
       'queue.sendBatch',
       { binding: 'JOBS', messages, delay_sec: 86400 },
       body,
       ctx,
     )
+    body.fill(0)
+    await pending
     expect(sendBatch).toHaveBeenCalledExactlyOnceWith(
       [
         { body: 'é', contentType: 'text' },

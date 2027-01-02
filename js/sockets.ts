@@ -141,12 +141,16 @@ class Connection {
     this.buffered = true
   }
 
-  read(): Promise<Uint8Array> {
+  read(capacity?: number): Promise<Uint8Array> {
     // Timing out cannot cancel a single stream read. Retain it for the next caller,
     // and serialize consumers so no byte is dropped or delivered twice.
     const result = this.readQueue.then(async () => {
       try {
         const bytes = await this.input.run(() => (this.reading ??= this.chunk()))
+        if (capacity !== undefined && bytes.length > capacity) {
+          this.reading = Promise.resolve(bytes.subarray(capacity))
+          return bytes.subarray(0, capacity)
+        }
         this.reading = undefined
         return bytes
       } catch (error) {
@@ -170,6 +174,7 @@ class Connection {
   async closeRead(): Promise<void> {
     if (this.input.closed) throw new Error('Socket read side closed')
     this.input.close()
+    this.reading = undefined
     try {
       await this.reader.cancel()
     } finally {
@@ -317,7 +322,12 @@ export class Sockets {
     return this.add(service.connect(...connectArgs(args)))
   }
 
-  async run(op: string, args: Record<string, unknown>, body: Uint8Array): Promise<Uint8Array> {
+  async run(
+    op: string,
+    args: Record<string, unknown>,
+    body: Uint8Array,
+    capacity = 0,
+  ): Promise<Uint8Array> {
     if (op === 'socket.connect') {
       const options = connectArgs(args)
       const { connect } = await import('cloudflare:sockets')
@@ -337,9 +347,15 @@ export class Sockets {
         break
       }
       case 'socket.read':
+      case 'socket.readInto':
       case 'socket.receive':
         if ((op === 'socket.receive') !== (connection.inbound === 'udp'))
           throw new TypeError('Socket read protocol mismatch')
+        if (op === 'socket.readInto') {
+          if (!Number.isSafeInteger(capacity) || capacity < 1 || capacity > 0x7fffffff)
+            throw new TypeError('Invalid socket read capacity')
+          return connection.read(capacity)
+        }
         return connection.read()
       case 'socket.write':
         return connection.write(body)

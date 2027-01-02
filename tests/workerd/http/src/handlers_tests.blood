@@ -69,11 +69,14 @@ fn sample_tail_item(mut t: std.Tape) -> workers.host.TailItem<TraceEvent> {
     }
     workers.host.TailItem {
         script_name: script, event_timestamp_ms: .None, event, logs, exceptions,
+        cpu_time_ms: if t.bool() { .Some(if t.bool() { 0u32 } else { t.pick(1000).to_u32() }) } else { .None },
+        wall_time_ms: if t.bool() { .Some(if t.bool() { 0u32 } else { t.pick(60000).to_u32() }) } else { .None },
+        script_version: if t.bool() { .Some(workers.host.TailScriptVersion { tag: .Some(t.utf8(16)) }) } else { .None },
         outcome: if t.bool() { "ok" } else { "exception" },
     }
 }
 
-test "Tail metrics keep producer order and only project status and counts from generated traces" (seed: u64) {
+test "Tail metrics keep producer order and separate missing timings from zero" (seed: u64) {
     verify.property(seed: seed ^ 982u64, trials: 100) { mut t =>
         let items = t.vec<workers.host.TailItem<TraceEvent>>(8, sample_tail_item)
         let state = std.sync.Shared.new_mutex<workers.host.MemAnalyticsLog>(workers.host.MemAnalyticsLog.new())
@@ -90,8 +93,18 @@ test "Tail metrics keep producer order and only project status and counts from g
                 _ => 0.0,
             }
             if writes[i].binding != "METRICS" || writes[i].point.index != .Some("tail") { return false }
-            if writes[i].point.blobs != [item.script_name.clone(), .Some(item.outcome.clone())] { return false }
-            if writes[i].point.doubles != [status, item.logs.len().to_f64(), item.exceptions.len().to_f64()] { return false }
+            let labels = writes[i].point.blobs
+            if labels.len() != (if item.script_version.is_some() { 3u64 } else { 2u64 }) { return false }
+            if labels[0] != item.script_name || labels[1] != .Some(item.outcome.clone()) { return false }
+            if item.script_version is .Some(version) && labels[2] != version.tag { return false }
+            let values = writes[i].point.doubles
+            if values.len() < 3 || values[0] != status || values[1] != item.logs.len().to_f64() || values[2] != item.exceptions.len().to_f64() { return false }
+            match (item.cpu_time_ms, item.wall_time_ms) {
+                (.Some(cpu), .Some(wall)) => {
+                    if values.len() != 6 || values[3] != cpu.to_f64() || values[4] != wall.to_f64() || values[5] != 0.0 { return false }
+                }
+                _ => if values.len() != 3 { return false },
+            }
         }
         true
     }

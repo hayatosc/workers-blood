@@ -104,12 +104,28 @@ pub struct KvListKey {
     pub expiration: u64
 }
 
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub enum KvCacheStatus {
+    Hit
+    Miss
+    Expired
+    Stale
+    Bypass
+    Revalidated
+    Updating
+    Dynamic
+    Unknown
+}
+
 @derive(std.Json, Eq, Show)
 pub struct KvListResult {
     pub keys: Vec<KvListKey>
     pub list_complete: bool
     /// Opaque continuation token. Check `list_complete` even on empty pages.
     pub cursor: str
+    @std.Json(omit_empty)
+    pub cache_status: Option<KvCacheStatus> = .None
 }
 
 pub service Kv {

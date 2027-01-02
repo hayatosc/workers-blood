@@ -15,14 +15,26 @@ import {
   streamWriter,
 } from './abi.ts'
 import {
+  encodeActiveSpanContext,
   encodePlainJson,
   Invocation,
+  TraceSpans,
+  type TracingLike,
   isBodyStream,
   isRecord,
   json,
   MissingBinding,
+  spanFields,
 } from './invocation.ts'
-import { RpcStub, decodeRpcJson, encodeRpcJson, openService, type JsonValue } from './rpc.ts'
+import {
+  RpcStub,
+  decodeRpcJson,
+  decodeRpcReply,
+  encodeRpcJson,
+  openService,
+  type JsonValue,
+  type RpcReply,
+} from './rpc.ts'
 import {
   encodeDurableAlarm,
   runDurableCall,
@@ -33,7 +45,7 @@ import { EmailDelivery, sendEmail, type EmailMessageLike } from './email.ts'
 import { runAiCall } from './ai.ts'
 import { runImagesCall, runVideoCall, transformMedia } from './images.ts'
 import { htmlAttribute, htmlText, rewriteHtml } from './html.ts'
-import { runFetchCall } from './fetch.ts'
+import { runFetchCall, runHonoCall } from './fetch.ts'
 import { runKvCall } from './kv.ts'
 import { runCacheCall } from './cache.ts'
 import {
@@ -74,10 +86,22 @@ import {
 export type WorkerEnv = Record<string, unknown>
 
 export interface ExecutionContextLike {
+  readonly tracing?: TracingLike
   readonly props?: unknown
   readonly exports?: unknown
   waitUntil?(promise: Promise<unknown>): void
   passThroughOnException?(): void
+}
+
+export interface HonoContextLike {
+  readonly req: { readonly raw: Request; param(): Record<string, string | undefined> }
+  readonly env?: object
+  readonly executionCtx?: ExecutionContextLike
+  readonly res: Response
+  readonly finalized: boolean
+  get(name: string): unknown
+  set(name: string, value: unknown): void
+  header(name: string, value?: string, options?: { append?: boolean }): void
 }
 
 export interface PagesContextLike extends ExecutionContextLike {
@@ -117,19 +141,40 @@ export interface ScheduledWorkerHandler extends WorkerHandler {
   scheduled(event: ScheduledEventLike, env: WorkerEnv, ctx?: ExecutionContextLike): Promise<void>
 }
 
+interface TailErrorLike {
+  readonly name: string
+  readonly message: string
+  readonly stack?: string
+}
+
 export interface TailItemLike {
   readonly scriptName: string | null
   readonly eventTimestamp: number | null
   readonly event: unknown
   readonly outcome: string
-  readonly logs: readonly { timestamp: number; level: string; message: unknown }[]
-  readonly exceptions: readonly {
+  readonly logs: readonly {
     timestamp: number
-    name: string
-    message: string
-    stack?: string
+    level: string
+    message: unknown
+    errorInfo?: readonly (TailErrorLike | null)[]
   }[]
+  readonly exceptions: readonly (TailErrorLike & { timestamp: number })[]
   readonly truncated?: boolean
+  readonly cpuTime?: number
+  readonly wallTime?: number
+  readonly executionModel?: string
+  readonly entrypoint?: string
+  readonly scriptVersion?: { id?: string; tag?: string; message?: string }
+  readonly scriptTags?: readonly string[]
+  readonly dispatchNamespace?: string
+  readonly durableObjectId?: string
+  readonly preview?: { id: string; slug: string; name: string }
+  readonly tailAttributes?: Record<string, boolean | number | string>
+  readonly diagnosticsChannelEvents?: readonly {
+    timestamp: number
+    channel: string
+    message: unknown
+  }[]
 }
 
 export interface TailWorkerHandler extends ScheduledWorkerHandler {
@@ -282,6 +327,22 @@ function writeOut(
   return data.byteLength
 }
 
+function writeConsole(record: Record<string, unknown>) {
+  switch (record.level) {
+    case 'trace':
+    case 'debug':
+      return console.debug(record)
+    case 'info':
+      return console.info(record)
+    case 'warn':
+      return console.warn(record)
+    case 'error':
+      return console.error(record)
+    default:
+      throw new TypeError('Invalid log level')
+  }
+}
+
 function requireExports(getExports: () => BloodWasmExports | null): BloodWasmExports {
   const exports = getExports()
   if (!exports) throw new Error('wasm exports accessed before instantiation')
@@ -289,6 +350,7 @@ function requireExports(getExports: () => BloodWasmExports | null): BloodWasmExp
 }
 
 interface EntryClients {
+  spans?: TraceSpans
   websockets?: WebSocketClients
   subscriptions?: WorkflowSubscriptions
 }
@@ -306,7 +368,7 @@ function createImports(
   background: boolean,
   producer: BodyProducer | undefined,
   getExports: () => BloodWasmExports | null,
-  onResponse: (response: Uint8Array | number) => void,
+  onResponse: (response: Uint8Array | RpcReply) => void,
   onQueueResult: (bytes: Uint8Array) => void,
 ): WebAssembly.JspiImports {
   const { env } = invocation
@@ -324,65 +386,76 @@ function createImports(
     capacity: number,
   ): Promise<Uint8Array> => {
     if (invocation.upgrade && op.startsWith('response.')) throw new Error('Already upgraded')
+    if (invocation.hono?.delegated && op.startsWith('response.'))
+      throw new Error('Response already delegated')
     if (background && (op.startsWith('response.') || op === 'context.pass'))
       throw new Error('Not a foreground fetch')
     const group = op.split('.', 1)[0]
-    if (group === 'fetch') return runFetchCall(op, args, wasmBody, invocation)
-    if (group === 'cache') return runCacheCall(op, args, wasmBody, invocation, defer)
-    if (op === 'email.send') return sendEmail(invocation, args.name, wasmBody)
-    const body = wasmBody.slice()
     switch (group) {
+      case 'hono':
+        if (background) throw new Error('Not a foreground middleware')
+        return runHonoCall(op, args, wasmBody, invocation)
+      case 'fetch':
+        return runFetchCall(op, args, wasmBody, invocation)
+      case 'cache':
+        return runCacheCall(op, args, wasmBody, invocation, defer)
+      case 'd1':
+        return runD1Call(op, args, wasmBody, invocation)
+      case 'queue':
+        return runQueueCall(op, args, wasmBody, invocation)
       case 'email':
+        if (op === 'email.send') return sendEmail(invocation, args.name, wasmBody)
         if (background || !invocation.email) throw new Error('No active email delivery')
         return invocation.email.run(op, args, invocation)
-      case 'd1':
-        return runD1Call(op, args, body, invocation)
       case 'ai':
-        return runAiCall(op, args, body, invocation)
+        return runAiCall(op, args, wasmBody, invocation)
       case 'images':
         return runImagesCall(op, args, invocation)
       case 'video':
         return runVideoCall(op, args, invocation)
       case 'kv':
-        return runKvCall(op, args, body, invocation)
+        return runKvCall(op, args, wasmBody, invocation)
       case 'r2':
-        return runR2Call(op, args, body, invocation)
-      case 'queue':
-        return runQueueCall(op, args, body, invocation)
+        return runR2Call(op, args, wasmBody, invocation)
       case 'durable':
-        return runDurableCall(op, args, body, invocation)
+        return runDurableCall(op, args, wasmBody, invocation)
       case 'analytics':
-        return runAnalyticsCall(op, args, invocation, body)
+        return runAnalyticsCall(op, args, invocation, wasmBody)
       case 'pipeline':
-        if (op === 'pipeline.send') return sendPipeline(invocation, args.name, body)
+        if (op === 'pipeline.send') return sendPipeline(invocation, args.name, wasmBody)
         throw new TypeError('Unknown Pipeline operation')
       case 'workflow':
         if (op.startsWith('workflow.subscription.'))
           return (clients.subscriptions ??= new WorkflowSubscriptions()).run(
             op,
             args,
-            body,
+            wasmBody,
             invocation,
           )
-        return runWorkflowCall(op, args, body, invocation)
+        return runWorkflowCall(op, args, wasmBody, invocation)
       case 'vectorize':
-        return runVectorizeCall(op, args, body, invocation)
+        return runVectorizeCall(op, args, wasmBody, invocation)
       case 'socket':
-        return (invocation.sockets ??= new Sockets()).run(op, args, body)
+        return (invocation.sockets ??= new Sockets()).run(
+          op,
+          args,
+          op === 'socket.write' ? wasmBody.slice() : wasmBody,
+          capacity,
+        )
       case 'hyperdrive':
         return (invocation.sockets ??= new Sockets()).hyperdrive(op, args, env)
       case 'websocket':
         if (op.startsWith('websocket.client.'))
-          return (clients.websockets ??= new WebSocketClients()).run(op, args, body, invocation)
+          return (clients.websockets ??= new WebSocketClients()).run(op, args, wasmBody, invocation)
         if (op === 'websocket.countOpen') {
-          if (body.length) throw new TypeError('Unexpected WebSocket count payload')
+          if (wasmBody.length) throw new TypeError('Unexpected WebSocket count payload')
           return json(countOpenWebSockets(invocation.durable, args.tag))
         }
         if (op === 'websocket.broadcastText' || op === 'websocket.broadcastBinary')
           return broadcastWebSockets(
             invocation.durable,
             args.tag,
-            op === 'websocket.broadcastText' ? decodeWireText(body) : body,
+            op === 'websocket.broadcastText' ? decodeWireText(wasmBody) : wasmBody.slice(),
           )
         if (
           op === 'websocket.upgrade' ||
@@ -406,6 +479,7 @@ function createImports(
           if (!isEntryFn(requireExports(getExports).rawExports.wb_handle_websocket))
             throw new Error('Missing WebSocket handler')
           const headers = websocketHeaders(invocation.request, args.protocol)
+          const body = wasmBody.slice()
           invocation.upgrade =
             op === 'websocket.hibernate'
               ? { response: hibernatingWebSocket(invocation.durable, headers, body, args.tags) }
@@ -413,7 +487,7 @@ function createImports(
           return new Uint8Array()
         }
         if (!invocation.websocket || background) throw new Error('Missing WebSocket connection')
-        return invocation.websocket.run(op, args, body)
+        return invocation.websocket.run(op, args, wasmBody)
       case 'stream': {
         let option = args.format
         if (op === 'stream.readInto') option = capacity
@@ -447,15 +521,20 @@ function createImports(
       case 'html.attribute':
         return htmlAttribute(args, invocation)
       case 'html.attributes':
-        return htmlAttribute(args, invocation, body)
+        return htmlAttribute(args, invocation, wasmBody)
       case 'html.rewrite':
-        return rewriteHtml(args.id, body, invocation)
+        return rewriteHtml(args.id, wasmBody, invocation)
       case 'scheduled.noRetry':
         if (!invocation.noRetry) throw new Error('Missing scheduled controller')
         invocation.noRetry()
         break
       case 'context.props':
         return encodeRpcJson(ctx?.props ?? null)
+      case 'rpc.client': {
+        const stub = invocation.value(args.id)
+        if (!(stub instanceof RpcStub)) throw new TypeError('Invalid RPC stub')
+        return json(invocation.save(stub.requestClient(args.method)))
+      }
       case 'rpc.body': {
         const input = invocation.rpcInput
         if (input === undefined) return json(null)
@@ -466,8 +545,9 @@ function createImports(
       case 'service.open':
         return openService(invocation, args.name)
       case 'service.loopback':
-        return openService(invocation, args.name, { exports: ctx?.exports, props: body })
+        return openService(invocation, args.name, { exports: ctx?.exports, props: wasmBody })
       case 'service.connect':
+      case 'service.rpcResponse':
       case 'service.rpcStream':
       case 'service.rpc': {
         const service = invocation.value(args.id)
@@ -475,7 +555,7 @@ function createImports(
           throw new TypeError('Invalid service stub')
         if (op === 'service.connect')
           return (invocation.sockets ??= new Sockets()).connectService(service, args)
-        return service.call(args, body, invocation.streams, op === 'service.rpcStream')
+        return service.call(args, wasmBody, invocation.streams, op)
       }
       case 'context.pass':
         if (!ctx?.passThroughOnException || !invocation.request)
@@ -486,6 +566,7 @@ function createImports(
       case 'body.generate': {
         if (!isEntryFn(requireExports(getExports).rawExports.wb_handle_body))
           throw new Error('Missing body producer')
+        const body = wasmBody.slice()
         const stream = generatedBodyStream(args.length)
         const failure = new AbortController()
         const writer = streamWriter(stream.writable, () =>
@@ -510,7 +591,7 @@ function createImports(
       }
       case 'body.write':
         if (!producer) throw new Error('Not a body producer')
-        if (body.length) await producer.writer.write(body)
+        if (wasmBody.length) await producer.writer.write(wasmBody.slice())
         break
       case 'body.writeStream':
         if (
@@ -521,12 +602,14 @@ function createImports(
           throw new Error('Invalid body stream write')
         await producer.writer.writeStream(invocation.streams.takeForTransform(args.id))
         break
-      case 'context.task':
+      case 'context.task': {
         if (!isEntryFn(requireExports(getExports).rawExports.wb_handle_task))
           throw new Error('Missing task handler')
+        const body = wasmBody.slice()
         if (defer(() => runWithBytes(wasmModule, invocation, ctx, 'wb_handle_task', body)) !== 0)
           throw new Error('Failed to register task')
         break
+      }
       case 'response.body':
         if (!invocation.request || invocation.responseBody || typeof args.id !== 'number')
           throw new Error('Invalid response stream')
@@ -534,14 +617,14 @@ function createImports(
         break
       case 'response.start': {
         if (!invocation.publish || invocation.writer) throw new Error('Invalid stream start')
-        const { response, writer } = startResponse(body, invocation.request?.method === 'HEAD')
+        const { response, writer } = startResponse(wasmBody, invocation.request?.method === 'HEAD')
         invocation.writer = writer
         invocation.publish(response)
         break
       }
       case 'response.write':
         if (!invocation.writer) throw new Error('Missing stream writer')
-        await invocation.writer.write(body)
+        await invocation.writer.write(wasmBody.slice())
         break
       case 'response.writeStream':
         if (!invocation.writer || typeof args.id !== 'number')
@@ -549,7 +632,7 @@ function createImports(
         await invocation.writer.writeStream(invocation.streams.takeForTransform(args.id))
         break
       default:
-        return runFetchCall(op, args, body, invocation)
+        return runFetchCall(op, args, wasmBody, invocation)
     }
     return new Uint8Array()
   }
@@ -628,23 +711,49 @@ function createImports(
       wb_sleep_ms: suspending(
         (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
       ),
+      wb_span_context(outPtr: number, outLen: number) {
+        try {
+          const data = encodeActiveSpanContext(ctx?.tracing)
+          return data ? writeOut(requireExports(getExports), outPtr, outLen, data) : 0
+        } catch {
+          return -1
+        }
+      },
+      wb_span_annotate(namePtr: number, nameLen: number, fieldsPtr: number, fieldsLen: number) {
+        try {
+          const span = ctx?.tracing?.getActiveSpan()
+          if (!span?.isTraced) return
+          const exports = requireExports(getExports)
+          if (nameLen) span.updateName?.(readStr(exports, namePtr, nameLen))
+          spanFields(span, JSON.parse(readStr(exports, fieldsPtr, fieldsLen)))
+        } catch {
+          return
+        }
+      },
+      wb_span_begin(ptr: number, len: number, outPtr: number, outLen: number) {
+        try {
+          if (!ctx?.tracing) return 0
+          const exports = requireExports(getExports)
+          const record: unknown = JSON.parse(readStr(exports, ptr, len))
+          const spans = (clients.spans ??= new TraceSpans(ctx.tracing))
+          return spans.begin(record, (bytes) => writeOut(exports, outPtr, outLen, bytes))
+        } catch {
+          return -1
+        }
+      },
+      wb_span_end(ptr: number, len: number) {
+        try {
+          clients.spans?.end(JSON.parse(readStr(requireExports(getExports), ptr, len)))
+        } catch {
+          return
+        }
+      },
       wb_console(ptr: number, len: number) {
         const record: unknown = JSON.parse(readStr(requireExports(getExports), ptr, len))
         if (!isRecord(record) || typeof record.message !== 'string')
           throw new TypeError('Invalid log record')
-        switch (record.level) {
-          case 'trace':
-          case 'debug':
-            return console.debug(record)
-          case 'info':
-            return console.info(record)
-          case 'warn':
-            return console.warn(record)
-          case 'error':
-            return console.error(record)
-          default:
-            throw new TypeError('Invalid log level')
-        }
+        if (!clients.spans || typeof record.span_id !== 'string') return writeConsole(record)
+        return clients.spans.emit(record.trace_id, record.span_id, () => writeConsole(record))
       },
       wb_write_response(ptr: number, len: number) {
         const exports = requireExports(getExports)
@@ -652,7 +761,12 @@ function createImports(
       },
 
       wb_write_rpc_stream(id: number) {
-        onResponse(id >>> 0)
+        onResponse({ id: id >>> 0 })
+      },
+
+      wb_write_rpc_response(ptr: number, len: number, id: number) {
+        const exports = requireExports(getExports)
+        onResponse({ id: id >>> 0, head: readBytes(exports, ptr, len).slice() })
       },
 
       wb_write_queue_result(ptr: number, len: number) {
@@ -755,10 +869,9 @@ function createImports(
         ) => {
           const exports = requireExports(getExports)
           const nsName = readStr(exports, nsPtr, nsLen)
-          const reqBytes = readBytes(exports, reqPtr, reqLen).slice()
           const db = getD1Database(env, nsName)
           if (!db) return -2
-          const out = await runD1(db, reqBytes)
+          const out = await runD1(db, readBytes(exports, reqPtr, reqLen))
           return sendResult(outPtr, outLen, out)
         },
       ),
@@ -862,10 +975,9 @@ function createImports(
         ) => {
           const exports = requireExports(getExports)
           const nsName = readStr(exports, nsPtr, nsLen)
-          const reqBytes = readBytes(exports, reqPtr, reqLen).slice()
           const bucket = getR2Bucket(env, nsName)
           if (!bucket) return -2
-          const out = await runR2(bucket, reqBytes, invocation.streams)
+          const out = await runR2(bucket, readBytes(exports, reqPtr, reqLen), invocation.streams)
           return sendResult(outPtr, outLen, out)
         },
       ),
@@ -883,11 +995,11 @@ function runWithBytes(
 ): Promise<{
   capturedResponse: Uint8Array | null
   capturedQueueResult: Uint8Array | null
-  rpcStream?: ReadableStream<Uint8Array>
+  rpcResult?: ReadableStream<Uint8Array> | Response
 }> {
   let instanceExports: BloodWasmExports | null = null
   let capturedResponse: Uint8Array | null = null
-  let rpcStreamId: number | undefined
+  let rpcReply: RpcReply | undefined
   let capturedQueueResult: Uint8Array | null = null
   const clients: EntryClients = {}
   const imports = createImports(
@@ -903,12 +1015,12 @@ function runWithBytes(
     producer,
     () => instanceExports,
     (response) => {
-      if (capturedResponse !== null || rpcStreamId !== undefined)
-        throw new Error('Multiple responses')
-      if (typeof response === 'number') {
+      if (capturedResponse !== null || rpcReply !== undefined) throw new Error('Multiple responses')
+      if (response instanceof Uint8Array) capturedResponse = response
+      else {
         if (exportName !== 'wb_handle_rpc') throw new Error('Not an RPC handler')
-        rpcStreamId = response
-      } else capturedResponse = response
+        rpcReply = response
+      }
     },
     (bytes) => {
       capturedQueueResult = bytes
@@ -942,6 +1054,7 @@ function runWithBytes(
     } catch (err) {
       failure = formatTrap(instanceExports, err)
     } finally {
+      clients.spans?.dispose()
       clients.websockets?.dispose()
       clients.subscriptions?.dispose()
       try {
@@ -952,11 +1065,11 @@ function runWithBytes(
     }
 
     if (failure) throw failure
-    if (rpcStreamId !== undefined)
+    if (rpcReply)
       return {
         capturedResponse,
         capturedQueueResult,
-        rpcStream: invocation.streams.take(rpcStreamId),
+        rpcResult: decodeRpcReply(rpcReply, invocation.streams),
       }
     return { capturedResponse, capturedQueueResult }
   }, producer?.signal)
@@ -984,16 +1097,48 @@ export function createPagesFunction(wasmModule: WebAssembly.Module) {
   }
 }
 
+function honoExecutionContext(context: HonoContextLike) {
+  try {
+    return context.executionCtx
+  } catch (error) {
+    if (error instanceof Error && error.message === 'This context has no ExecutionContext')
+      return undefined
+    throw error
+  }
+}
+
+export function createHonoMiddleware(wasmModule: WebAssembly.Module) {
+  if (!workerExports(wasmModule).has('wb_handle_hono'))
+    throw new Error('Missing wb_handle_hono export')
+  return async (context: HonoContextLike, next: () => Promise<void>): Promise<Response | void> => {
+    const env = context.env ?? {}
+    if (!isRecord(env)) throw new TypeError('Invalid Hono environment')
+    const invocation = new Invocation(env)
+    invocation.hono = { context, next, delegated: false }
+    const response = await dispatchFetch(
+      wasmModule,
+      context.req.raw,
+      invocation,
+      honoExecutionContext(context),
+      'wb_handle_hono',
+    )
+    return invocation.hono.delegated ? undefined : response
+  }
+}
+
 async function dispatchFetch(
   wasmModule: WebAssembly.Module,
   request: Request,
   invocation: Invocation,
   ctx: ExecutionContextLike | undefined,
-  entry: 'wb_handle_fetch' | 'wb_handle_stream' | 'wb_handle_durable',
+  entry: 'wb_handle_fetch' | 'wb_handle_stream' | 'wb_handle_durable' | 'wb_handle_hono',
 ): Promise<Response> {
   let reqBytes: Uint8Array
   try {
-    reqBytes = await encodeRequest(request, entry === 'wb_handle_stream')
+    reqBytes = await encodeRequest(
+      request,
+      entry === 'wb_handle_stream' || entry === 'wb_handle_hono',
+    )
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
     return new Response(request.method === 'HEAD' ? null : `failed to encode request: ${msg}`, {
@@ -1007,7 +1152,11 @@ async function dispatchFetch(
   async function finish(): Promise<void> {
     try {
       const { capturedResponse } = await run
-      if (invocation.upgrade) {
+      if (invocation.hono?.delegated) {
+        if (capturedResponse || invocation.upgrade || invocation.writer || invocation.responseBody)
+          throw new Error('Conflicting middleware response')
+        result.resolve(invocation.hono.context.res)
+      } else if (invocation.upgrade) {
         if (capturedResponse) throw new Error('Conflicting upgrade response')
         result.resolve(websocketResponse(wasmModule, invocation.env, invocation.upgrade))
       } else if (invocation.writer) await invocation.writer.close()
@@ -1019,7 +1168,7 @@ async function dispatchFetch(
     } catch (err) {
       if (invocation.responseBody) void invocation.responseBody.cancel(err).catch(() => undefined)
       if (invocation.writer) await invocation.writer.abort(err).catch(() => undefined)
-      else if (invocation.passThrough) result.reject(err)
+      else if (invocation.passThrough || invocation.hono) result.reject(err)
       else {
         console.error(err)
         result.resolve(
@@ -1130,14 +1279,14 @@ export function createRpcHandler(wasmModule: WebAssembly.Module) {
       invocation.streams.dispose()
       throw error
     }
-    const { capturedResponse, rpcStream } = await runWithBytes(
+    const { capturedResponse, rpcResult } = await runWithBytes(
       wasmModule,
       invocation,
       ctx,
       'wb_handle_rpc',
       payload,
     )
-    if (rpcStream) return rpcStream
+    if (rpcResult) return rpcResult
     if (!capturedResponse) throw new Error('Missing wb_handle_rpc result')
     return decodeRpcJson(capturedResponse)
   }
@@ -1243,12 +1392,16 @@ export function createWorker(wasmModule: WebAssembly.Module): EmailWorkerHandler
       await email.finish()
     },
     async tail(events, env, ctx) {
-      for (const { eventTimestamp } of events) {
+      for (const { eventTimestamp, cpuTime, wallTime } of events) {
         if (
           eventTimestamp !== null &&
           (!Number.isSafeInteger(eventTimestamp) || eventTimestamp < 0)
         )
           throw new TypeError('Invalid tail event timestamp')
+        for (const time of [cpuTime, wallTime]) {
+          if (time !== undefined && (!Number.isInteger(time) || time < 0 || time > 0xffff_ffff))
+            throw new TypeError('Invalid tail execution time')
+        }
       }
       await runWithBytes(wasmModule, new Invocation(env), ctx, 'wb_handle_tail', json(events))
     },

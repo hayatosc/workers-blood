@@ -252,6 +252,12 @@ pub fn record_tail(items: Vec<workers.host.TailItem<TraceEvent>>) needs { worker
             blobs: [item.script_name.clone(), .Some(item.outcome.clone())],
             doubles: [status.to_f64(), item.logs.len().to_f64(), item.exceptions.len().to_f64()],
         }
+        if item.cpu_time_ms is .Some(cpu) && item.wall_time_ms is .Some(wall) {
+            point.doubles.push(cpu.to_f64())
+            point.doubles.push(wall.to_f64())
+            point.doubles.push(item.diagnostics_channel_events.len().to_f64())
+        }
+        if item.script_version is .Some(version) { point.blobs.push(version.tag.clone()) }
         if !point.valid() { fail .Failed }
         points.push(point)
     }

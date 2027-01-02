@@ -8,9 +8,9 @@ import {
 } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { decodeRequest, decodeResponse, encodeRequest, encodeResponse } from './abi.ts'
-import { runFetchCall } from './fetch.ts'
+import { runFetchCall, runHonoCall } from './fetch.ts'
 import { binding, Invocation, json, MissingBinding, Streams } from './invocation.ts'
-import { WebSocketClients } from './websocket.ts'
+import { WebSocketClients, webSocketMessageFrame } from './websocket.ts'
 
 const empty = new Uint8Array()
 
@@ -360,6 +360,43 @@ describe('fetch timeouts', () => {
     expect(fetch).not.toHaveBeenCalled()
     expect(ctx.streams.take(stream)).toBe(source)
     expect(vi.getTimerCount()).toBe(0)
+  })
+})
+
+function middlewareFixture() {
+  const ctx = new Invocation({})
+  const raw = new Request('https://app/', { method: 'POST', body: 'upload' })
+  ctx.request = raw
+  const next = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+  const context = {
+    req: { raw, param: () => ({}) },
+    res: new Response('route'),
+    finalized: true,
+    get: vi.fn<() => unknown>(),
+    set: vi.fn<() => void>(),
+    header: vi.fn<() => void>(),
+  }
+  ctx.hono = { context, next, delegated: false }
+  const pass = () => runHonoCall('hono.next', {}, empty, ctx)
+  const input = () => runFetchCall('request.body', {}, empty, ctx)
+  return { pass, input, next, ctx }
+}
+
+describe('middleware delegation', () => {
+  it('allows the next handler to claim the upload only once', async () => {
+    const { pass, input, next } = middlewareFixture()
+    await pass()
+    await expect(pass()).rejects.toThrow('Invalid middleware delegation')
+    await expect(input()).rejects.toThrow('Request already delegated')
+    expect(next).toHaveBeenCalledOnce()
+  })
+
+  it('keeps a claimed request body with the current handler', async () => {
+    const { pass, input, next, ctx } = middlewareFixture()
+    expect(await input()).toEqual(json({ id: 1 }))
+    await expect(pass()).rejects.toThrow('Invalid middleware delegation')
+    expect(next).not.toHaveBeenCalled()
+    expect(await new Response(ctx.streams.take(1)).text()).toBe('upload')
   })
 })
 
@@ -768,7 +805,9 @@ describe('outbound WebSocket clients', () => {
     const bytes = Uint8Array.of(255, 0, 1)
     const text = new TextEncoder().encode('雪\0')
     await run('text', { id: 1 }, text)
-    await run('binary', { id: 1 }, bytes)
+    const view = Uint8Array.of(1, ...bytes, 2).subarray(1, -1)
+    await run('binary', { id: 1 }, view)
+    view.fill(0)
     expect(peer.send.mock.calls).toEqual([['雪\0'], [bytes]])
     const waiting = receive()
     peer.message('雪\0')
@@ -786,6 +825,25 @@ describe('outbound WebSocket clients', () => {
     await run('close', { id: 1, code: 1000 })
     expect(peer.close).not.toHaveBeenCalled()
     await expect(receive()).rejects.toThrow('Unknown WebSocket')
+  })
+
+  it('frames short and long WebSocket text identically for clients and hibernating objects', async () => {
+    const { clients, open, receive, peer } = websocketClient()
+    const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+    await open()
+    const messages = [4096, 4097, 16384, 65536].map(
+      (length) => '\uFEFF' + '\0'.repeat(length - 4) + '茶🍵',
+    )
+    for (const text of messages) {
+      peer.message(text)
+      const current = webSocketMessageFrame(text)
+      expect(current[0]).toBe(0)
+      expect(current.buffer.byteLength).toBe(1 + new TextEncoder().encode(text).length)
+      expect(decoder.decode(current.subarray(1))).toBe(text)
+    }
+    const frames = await Promise.all(messages.map(() => receive()))
+    expect(frames.map((bytes) => decoder.decode(bytes.subarray(1)))).toEqual(messages)
+    clients.dispose()
   })
 
   it('times out only the current receive and never loses the next message', async () => {
@@ -1478,6 +1536,21 @@ describe('invocation resources', () => {
     await expect(check(1)).rejects.toThrow('Invalid rate limit result')
     expect(await check(0xffffffff)).toEqual(json(true))
     expect(limit).toHaveBeenLastCalledWith({ key: 'account', delta: 0xffffffff })
+  })
+
+  it('reads request metadata without serializing unrelated binding data', async () => {
+    const ctx = new Invocation({})
+    const read = () => runFetchCall('request.metadata', {}, empty, ctx)
+    expect(await read()).toEqual(json(null))
+    const serialize = vi.fn<() => string>().mockReturnValue('custom data')
+    const cf = { colo: 'NRT', hostMetadata: { toJSON: serialize } }
+    ctx.request = Object.assign(new Request('https://example.org'), { cf })
+    expect(await read()).toEqual(json({ colo: 'NRT' }))
+    expect(serialize).not.toHaveBeenCalled()
+    expect(await runFetchCall('request.cf', {}, empty, ctx)).toEqual(
+      json({ colo: 'NRT', hostMetadata: 'custom data' }),
+    )
+    expect(serialize).toHaveBeenCalledOnce()
   })
 
   it('keeps typed bindings, arbitrary JSON and nested incoming properties local to the invocation', async () => {

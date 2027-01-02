@@ -50,6 +50,7 @@ Do not duplicate API behavior in this skill. Read the closest runnable surface f
 | --- | --- |
 | Minimal Worker and KV | `examples/hello-kv` |
 | Typed HTTP API | `examples/http-api` |
+| Hono middleware | `createHonoMiddleware` in `js/worker.ts` and `wb_handle_hono` in `tests/workerd/http/wasm/src/entry.blood` |
 | D1 batches and sessions | `examples/d1-todos` |
 | Queue delivery and backlog metrics | `examples/queue-fetch` |
 | R2 objects, multipart and conditional operations | `examples/r2-objects` |
