@@ -165,6 +165,22 @@ pub service QueueLog {
     fn sent() -> Vec<SentQueueMessage>
 }
 
+/// The bodies sent to one binding, in order.
+pub fn QueueLog.bodies(binding: str) -> Vec<Vec<u8>> needs { QueueLog } {
+    let bodies: Vec<Vec<u8>> = []
+    for message in QueueLog.sent() {
+        if message.binding == binding { bodies.push(message.body.clone()) }
+    }
+    bodies
+}
+
+/// The bodies sent to one binding as JSON, in order.
+pub fn QueueLog.sent_json<T: std.Json>(binding: str) -> Vec<T> needs { QueueLog } fails { std.json.Bad } {
+    let values: Vec<T> = []
+    for body in QueueLog.bodies(binding) { values.push(std.json.decode_bytes<T>(body.view_of())?) }
+    values
+}
+
 /// `Queue.Memory` with a log of its own, read through `QueueLog.sent()`.
 pub layer Queue.Recorded: Queue, QueueBatch, QueueLog {
     let state: std.sync.Shared<std.sync.Mutex<MemQueueLog>> = std.sync.Shared.new_mutex<MemQueueLog>(MemQueueLog.new())

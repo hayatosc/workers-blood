@@ -46,6 +46,16 @@ fn read_frame(mut reader: workers.host.StreamReader) -> workers.Response needs {
     workers.Response.bytes(200u16, "application/octet-stream", move data)
 }
 
+/// The promises that the host layers break.
+fn contract() -> workers.Response needs { workers.Kv, workers.KvNamespace, workers.R2, workers.Cache } {
+    let broken = workers.contract.kv("KV") catch { e => return workers.Response.internal_error("$e") }
+    broken.append_move(workers.contract.r2("BUCKET") catch { e => return workers.Response.internal_error("$e") })
+    for name in [Option<str>.None, .Some("contract")] {
+        broken.append_move(workers.contract.cache(name) catch { e => return workers.Response.internal_error("$e") })
+    }
+    workers.Response.json(200u16, broken)
+}
+
 /// Uses JavaScript that the SDK has no operation for.
 fn plain_javascript() -> workers.Response needs { workers.host.Host } fails { workers.host.CallError } {
     let encoder = workers.host.JsValue.global("TextEncoder")?.construct()?
@@ -715,6 +725,7 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
             workers.Response.internal_error("unexpected return")
         },
         "/js" => plain_javascript()?,
+        "/contract" => provide { workers.host.KvHost, workers.host.R2Host, workers.host.CacheHost } { contract() },
         "/abandoned" => {
             let target = (req.query_param_decoded("target") catch { std.Malformed { .. } => .None }) ?? ""
             provide { workers.host.CallsHost } { abandoned(target, req.query_param("mode") ?? "")? }

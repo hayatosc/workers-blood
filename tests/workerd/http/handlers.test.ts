@@ -601,6 +601,13 @@ describe('Stream video library on workerd', () => {
   })
 })
 
+describe('the host layers', () => {
+  it('keep the promises that the memory layers keep', async () => {
+    const response = await call('/contract')
+    expect(await response.text()).toBe('[]')
+  })
+})
+
 describe('what has no typed operation', () => {
   it('calls, constructs and reads any JavaScript value', async () => {
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('茶'))

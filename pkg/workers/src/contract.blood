@@ -1,0 +1,161 @@
+/// What each storage service promises, written once and run on every layer that claims to keep it:
+/// the memory layers in `blood test`, the host layers in workerd, and a layer of your own.
+///
+/// ```blood
+/// test "my Kv keeps its promises" {
+///     provide { MyKv } { assert workers.contract.kv("KV")?.is_empty() }
+/// }
+/// ```
+///
+/// Each function answers with the promises that did not hold. They use keys under `contract/` and
+/// remove them. What KV only promises eventually, such as other regions seeing a write, is left out.
+namespace workers.contract
+
+struct Broken { promises: Vec<str> = [] }
+
+fn Broken.unless(mut broken: Broken, holds: bool, promise: str) {
+    if !holds { broken.promises.push(promise.clone()) }
+}
+
+pub fn kv(binding: str) -> Vec<str> needs { workers.Kv, workers.KvNamespace } fails { workers.KvError } {
+    let broken = Broken {}
+    let a = workers.KvKey.parse("contract/a")?
+    let b = workers.KvKey.parse("contract/茶")?
+    workers.Kv.delete(binding, a)?
+    workers.Kv.delete(binding, b)?
+    broken.unless(workers.Kv.get(binding, a)?.is_none(), "a deleted key reads as absent")
+    workers.Kv.put(binding, a, [], .None)?
+    broken.unless(workers.Kv.get(binding, a)? == .Some([]), "an empty value is not an absent one")
+    workers.Kv.put(binding, a, [0u8, 255u8, 13u8, 10u8], .None)?
+    broken.unless(workers.Kv.get(binding, a)? == .Some([0u8, 255u8, 13u8, 10u8]), "bytes come back unchanged")
+    workers.Kv.put(binding, b, [1u8], .Some(3_600u64))?
+    broken.unless(workers.Kv.list_prefix(binding, "contract/")? == ["contract/a", "contract/茶"], "keys list in UTF-8 order")
+    broken.unless(workers.Kv.list_prefix(binding, "contract/b")?.is_empty(), "a prefix nothing has lists nothing")
+    let first = workers.KvNamespace.list(binding, workers.KvListOptions { prefix: "contract/", limit: .Some(1u64) })?
+    broken.unless(first.keys.len() == 1u64 && !first.list_complete && !first.cursor.is_empty(), "a full page says there is more")
+    let rest = workers.KvNamespace.list(binding, workers.KvListOptions { prefix: "contract/", cursor: first.cursor.clone() })?
+    broken.unless(rest.list_complete && rest.keys.len() == 1u64 && rest.keys[0].name == "contract/茶", "a cursor goes on where the page ended")
+    broken.unless(first.keys[0].expiration == 0u64 && rest.keys[0].expiration > 0u64, "only a key with a TTL has an expiration")
+    workers.Kv.delete(binding, a)?
+    workers.Kv.delete(binding, a)?
+    workers.Kv.delete(binding, b)?
+    broken.promises
+}
+
+pub fn r2(binding: str) -> Vec<str> needs { workers.R2 } fails { workers.R2Error } {
+    let broken = Broken {}
+    let key = workers.R2Key.parse("contract/a")?
+    workers.R2.delete(binding, key)?
+    broken.unless(workers.R2.get(binding, key, .None)?.is_none() && workers.R2.head(binding, key)?.is_none(), "a deleted object reads as absent")
+    let empty = workers.R2.put(binding, key, [], workers.R2PutOptions {})?
+    broken.unless(empty.size == 0u64 && workers.R2.get(binding, key, .None)?.is_some(), "an empty object is not an absent one")
+    let put = workers.R2.put(binding, key, [0u8, 255u8], workers.R2PutOptions { content_type: .Some("image/png") })?
+    broken.unless(put.key == "contract/a" && put.size == 2u64 && put.etag != empty.etag, "a put describes the new object")
+    let .Some(read) = workers.R2.get(binding, key, .None)? else { return ["an object that was put reads back"] }
+    broken.unless(read.body == [0u8, 255u8] && read.head == put, "an object reads back as the put described it")
+    broken.unless(read.head.content_type == .Some("image/png"), "the content type is kept")
+    broken.unless(workers.R2.head(binding, key)? == .Some(put.clone()), "a head equals the head of a get")
+    let same = try workers.R2.get(binding, key, .EtagDoesNotMatch { etag: put.etag.clone() })
+    broken.unless(same is .Err(.PreconditionFailed { .. }), "a read for a changed object fails when it has not changed")
+    broken.unless(workers.R2.get(binding, key, .EtagMatches { etag: put.etag.clone() })?.is_some(), "a read for this object succeeds")
+    let stale = try workers.R2.put(binding, key, [1u8], workers.R2PutOptions { only_if: .EtagMatches { etag: empty.etag.clone() } })
+    broken.unless(stale is .Err(.PreconditionFailed { .. }), "a write over an object that changed is refused")
+    broken.unless(workers.R2.head(binding, key)? == .Some(put.clone()), "a refused write changes nothing")
+    broken.unless(workers.R2.list_prefix(binding, "contract/")? == ["contract/a"], "a prefix lists its objects")
+    let upload = workers.R2.create_multipart(binding, key, .Some("text/plain"))?
+    let part = workers.R2.upload_part(binding, key, upload, 1u16, [7u8])?
+    broken.unless(workers.R2.head(binding, key)? == .Some(put.clone()), "parts stay out of sight until completion")
+    let whole = workers.R2.complete_multipart(binding, key, upload, [part])?
+    broken.unless(whole.size == 1u64 && whole.content_type == .Some("text/plain"), "completion describes the whole object")
+    let dropped = workers.R2.create_multipart(binding, key, .None)?
+    workers.R2.abort_multipart(binding, key, dropped)?
+    broken.unless((try workers.R2.upload_part(binding, key, dropped, 1u16, [1u8])).is_err(), "an aborted upload takes no more parts")
+    workers.R2.delete(binding, key)?
+    workers.R2.delete(binding, key)?
+    broken.promises
+}
+
+const A_KEY: str = "contract/a"
+const B_KEY: str = "contract/b"
+const C_KEY: str = "contract/茶"
+
+pub fn durable_storage() -> Vec<str>
+    needs { workers.DurableStorage, workers.DurableBatch, workers.DurableWriteBatch, workers.DurableTransactions }
+    fails { workers.DurableStorageError } {
+    let broken = Broken {}
+    workers.DurableStorage.put(A_KEY, [])?
+    broken.unless(workers.DurableStorage.get(A_KEY)? == .Some([]), "an empty value is not an absent one")
+    broken.unless(workers.DurableStorage.delete(A_KEY)? && !workers.DurableStorage.delete(A_KEY)?, "delete says whether the key was there")
+    let written = workers.DurableWriteBatch.apply([
+        .Put { key: C_KEY, value: [3u8] }, .Put { key: A_KEY, value: [1u8] }, .Put { key: B_KEY, value: [2u8] }, .Delete { key: B_KEY }, .Delete { key: "contract/none" },
+    ])?
+    broken.unless(written.deleted == 1u64, "a batch counts the keys it removed")
+    broken.unless(workers.DurableBatch.get_many([C_KEY, B_KEY, A_KEY])? == [.Some([3u8]), .None, .Some([1u8])], "values come in the order asked for")
+    workers.DurableStorage.put(B_KEY, [2u8])?
+    let all = workers.DurableListOptions { limit: 10u32, prefix: "contract/" }
+    broken.unless(workers.DurableStorage.list_keys(all)? == [A_KEY, B_KEY, C_KEY], "keys list in UTF-8 order")
+    let backward = workers.DurableListOptions { limit: 2u32, prefix: "contract/", reverse: true }
+    broken.unless(workers.DurableStorage.list_keys(backward)? == [C_KEY, B_KEY], "a reversed list starts at the end")
+    let between = workers.DurableListOptions { limit: 10u32, start: .After(A_KEY), end: .Some(C_KEY) }
+    broken.unless(workers.DurableStorage.list_keys(between)? == [B_KEY], "`After` and `end` leave their own key out")
+    broken.unless(workers.DurableBatch.list_entries(between)? == [workers.DurableEntry { key: B_KEY, value: [2u8] }], "entries carry their values")
+    broken.unless(!workers.DurableStorage.compare_exchange(A_KEY, .Some([9u8]), .Some([8u8]))?, "an exchange with the wrong value is refused")
+    broken.unless(workers.DurableStorage.compare_exchange(A_KEY, .Some([1u8]), .None)? && workers.DurableStorage.get(A_KEY)?.is_none(), "an exchange can remove the key")
+    let once = workers.DurableStorage.compare_exchange(A_KEY, .None, .Some([1u8]))? && !workers.DurableStorage.compare_exchange(A_KEY, .None, .Some([2u8]))?
+    broken.unless(once, "only the first of two creations wins")
+    let id = workers.DurableTransactions.begin()?
+    workers.DurableStorage.put(A_KEY, [7u8])?
+    broken.unless(workers.DurableStorage.get(A_KEY)? == .Some([7u8]), "a transaction sees its own writes")
+    let inner = workers.DurableTransactions.begin()?
+    workers.DurableStorage.put(B_KEY, [7u8])?
+    workers.DurableTransactions.commit(inner)?
+    workers.DurableTransactions.rollback(id)?
+    broken.unless(workers.DurableBatch.get_many([A_KEY, B_KEY])? == [.Some([1u8]), .Some([2u8])], "a rollback undoes the transactions inside it")
+    broken.unless((try workers.DurableTransactions.commit(id)).is_err(), "a transaction ends once")
+    workers.DurableWriteBatch.delete_all()?
+    broken.unless(workers.DurableStorage.list_keys(all)?.is_empty(), "delete_all leaves nothing")
+    broken.promises
+}
+
+fn alarm_is(time: workers.DurableAlarmTime) -> bool needs { workers.DurableAlarm } fails { workers.DurableStorageError } {
+    let .Some(set) = workers.DurableAlarm.get()? else { return false }
+    let actual: u64 = set
+    let expected: u64 = time
+    actual == expected
+}
+
+/// `later` is a time in milliseconds well after now.
+pub fn durable_alarm(later: workers.DurableAlarmTime) -> Vec<str> needs { workers.DurableAlarm } fails { workers.DurableStorageError } {
+    let broken = Broken {}
+    workers.DurableAlarm.delete()?
+    broken.unless(workers.DurableAlarm.get()?.is_none(), "a deleted alarm is gone")
+    workers.DurableAlarm.set(later)?
+    broken.unless(alarm_is(later)?, "an alarm reads back to the millisecond")
+    let again: u64 = later
+    let .Some(moved) = workers.DurableAlarmTime.check(again + 1u64) else { return broken.promises }
+    workers.DurableAlarm.set(moved)?
+    broken.unless(alarm_is(moved)?, "a second alarm replaces the first")
+    workers.DurableAlarm.delete()?
+    workers.DurableAlarm.delete()?
+    broken.promises
+}
+
+pub fn cache(name: Option<str>) -> Vec<str> needs { workers.Cache } fails { workers.CacheError } {
+    let broken = Broken {}
+    let .Ok(request) = (try workers.Request.new(.Get, "https://contract.example/a?q=1")) else { return ["a request can be made"] }
+    let options = workers.CacheQueryOptions {}
+    let _ = (try workers.Cache.delete(name, request, options)).ok()
+    broken.unless((try workers.Cache.match_request(name, request, options)) is .Err(.NotFound), "a miss is NotFound")
+    let page = workers.Response.bytes(404u16, "image/png", [0u8, 255u8]).with_header("cache-control", "max-age=60")
+    workers.Cache.put(name, request, page)?
+    let hit = workers.Cache.match_request(name, request, options)?
+    broken.unless(hit.status == 404u16 && hit.body == [0u8, 255u8], "a hit has the status and the bytes that were put")
+    broken.unless(hit.headers.get("content-type") == .Some("image/png"), "a hit has the headers that were put")
+    let .Ok(other) = (try workers.Request.new(.Get, "https://contract.example/a?q=2")) else { return ["a request can be made"] }
+    broken.unless((try workers.Cache.match_request(name, other, options)) is .Err(.NotFound), "the query is part of the key")
+    let .Ok(post) = (try workers.Request.new(.Post, "https://contract.example/a?q=1")) else { return ["a request can be made"] }
+    broken.unless((try workers.Cache.put(name, post, page)) == .Err(.InvalidMethod), "only GET requests can be stored")
+    workers.Cache.delete(name, request, options)?
+    broken.unless((try workers.Cache.delete(name, request, options)) == .Err(.NotFound), "deleting twice is NotFound")
+    broken.promises
+}

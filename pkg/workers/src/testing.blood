@@ -38,3 +38,36 @@ pub fn dispatch(req: workers.Request, handler: workers.Request -> workers.Respon
     let response = handler(workers.decode_request(input)?)
     workers.decode_response(workers.encode_response(response))?
 }
+
+@derive(Eq, Show)
+pub struct RetriedMessage {
+    pub id: str
+    /// `.None` leaves the wait to the queue's own setting.
+    pub delay_sec: Option<u64>
+}
+
+/// What a consumer did with the messages it got.
+@derive(Eq, Show)
+pub struct Consumed {
+    pub acked: Vec<str>
+    pub retried: Vec<RetriedMessage>
+}
+
+/// Hands `bodies` to a consumer as messages `"1"`, `"2"` and so on, and reports what became of
+/// each. Feed it `workers.QueueLog.bodies("JOBS")` to run a producer and its consumer together.
+pub fn consume(
+    bodies: Vec<Vec<u8>>, consumer: (str, move workers.QueueMessage<Vec<u8>>) -> workers.QueueDisposition from { consumer },
+    queue: str = "test-queue", attempts: u32 = 1u32,
+) -> Consumed
+    ensures { result => result.acked.len() + result.retried.len() == bodies.len() } {
+    let result = Consumed { acked: [], retried: [] }
+    for i in 0u64..bodies.len() {
+        let id = "${i + 1u64}"
+        match consumer(queue, workers.QueueMessage.with_meta<Vec<u8>>(id, 0u64, attempts, bodies[i].clone())) {
+            .Acked => result.acked.push(id),
+            .Retried { delay_sec } => result.retried.push(RetriedMessage { id, delay_sec: .Some(delay_sec) }),
+            .RetriedWithDefaultDelay => result.retried.push(RetriedMessage { id, delay_sec: .None }),
+        }
+    }
+    result
+}

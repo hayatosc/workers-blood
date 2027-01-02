@@ -209,6 +209,7 @@ declare module 'cloudflare:workers' {
         fill(count: number): Promise<number[]>
         trap_inside_transaction(): Promise<void>
         clear(): Promise<void>
+        broken_promises(): Promise<string[]>
       }
     }
     TodoObject: { getByName(name: string): DurableObjectStub }

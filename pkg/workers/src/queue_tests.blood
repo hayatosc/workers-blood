@@ -680,3 +680,26 @@ test "WKQ1 batch and results wire codecs round-trip and reject corruption" {
     assert (try decode_queue_batch(encoded_batch.view_of()[0..10])).is_err()
     assert (try decode_queue_results(encoded_batch.view_of())).is_err()
 }
+
+@derive(std.Json, Eq, Copy)
+struct Job { page: u32 }
+
+test "a consumer runs on exactly what its producer sent" {
+    provide { Queue.Recorded } {
+        for page in [1u32, 2u32, 3u32] { Queue.send("JOBS", std.bytes.of_str(std.json.encode(Job { page })), .None)? }
+        Queue.send("OTHER", [0u8], .None)?
+        assert QueueLog.sent_json<Job>("JOBS")? == [Job { page: 1u32 }, Job { page: 2u32 }, Job { page: 3u32 }]
+        let done = testing.consume(QueueLog.bodies("JOBS"), { _queue, move message =>
+            let job = QueueMessage.decode_json<Job>(move message)
+            match job.body {
+                .Ok(Job { page: 1u32 }) => job.ack(),
+                .Ok(Job { page: 2u32 }) => job.retry(30u64),
+                _ => job.retry_default(),
+            }
+        })
+        assert done == testing.Consumed { acked: ["1"], retried: [
+            testing.RetriedMessage { id: "2", delay_sec: .Some(30u64) },
+            testing.RetriedMessage { id: "3", delay_sec: .None },
+        ] }
+    }
+}

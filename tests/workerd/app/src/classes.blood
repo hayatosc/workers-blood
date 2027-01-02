@@ -107,6 +107,7 @@ pub service Ledger {
     fn fill(count: i64) -> Vec<u64> fails { workers.Failure }
     fn trap_inside_transaction() fails { workers.Failure }
     fn clear() fails { workers.Failure }
+    fn broken_promises() -> Vec<str> fails { workers.Failure }
 }
 
 fn sql_failure(error: sql.Error) -> workers.Failure {
@@ -120,7 +121,7 @@ fn credit(account: str, cents: i64) needs { sql.Db } fails { sql.Error } {
 @derive(sql.Row, Copy)
 struct Balance { cents: i64 }
 
-pub layer Ledger.Live: Ledger needs { workers.DurableStorage, workers.DurableTransactions, workers.DurableWriteBatch, sql.Db, workers.d1.DurablePages } {
+pub layer Ledger.Live: Ledger needs { workers.DurableAlarm, workers.DurableBatch, workers.DurableStorage, workers.DurableTransactions, workers.DurableWriteBatch, sql.Db, workers.d1.DurablePages } {
     fn init() fails { workers.Failure } {
         sql.Db.exec_script("CREATE TABLE IF NOT EXISTS accounts (name TEXT PRIMARY KEY, cents INTEGER NOT NULL CHECK (cents >= -100))") catch { e => fail sql_failure(e) }
     }
@@ -179,6 +180,14 @@ pub layer Ledger.Live: Ledger needs { workers.DurableStorage, workers.DurableTra
         workers.DurableStorage.put("name", std.bytes.of_str("half")) catch { e => fail storage_failure(e) }
         let nothing: Vec<u8> = []
         let _ = nothing[nothing.len()]
+    }
+
+    fn broken_promises() -> Vec<str> fails { workers.Failure } {
+        try {
+            let broken = workers.contract.durable_alarm(4_000_000_000_000u64)?
+            broken.append_move(workers.contract.durable_storage()?)
+            broken
+        } catch { e => fail storage_failure(e) }
     }
 
     fn clear() fails { workers.Failure } {
