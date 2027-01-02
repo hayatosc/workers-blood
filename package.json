@@ -28,7 +28,7 @@
     "provenance": true
   },
   "scripts": {
-    "build:cli": "bun build cli/main.ts --target=node --format=esm --outfile=cli/main.mjs",
+    "build:cli": "bun build cli/main.ts --target=node --format=esm --packages=external --outfile=cli/main.mjs",
     "prepack": "bun run build:cli",
     "build:examples": "for dir in examples/*/; do bun run --cwd \"$dir\" build || exit 1; done",
     "bench": "bun run bench/bench.ts",

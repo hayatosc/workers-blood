@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { gzipSync } from 'node:zlib'
+import { transform } from 'esbuild'
 import { check } from './check.ts'
 import { scriptEntry, wasmEntry, type Source } from './project.ts'
 import { addCpuSignal } from './wasm.ts'
@@ -31,10 +32,10 @@ const features = [
   'tail-call',
 ].map((feature) => `--enable-${feature}`)
 
-/** A command that the CLI brings along, as the Node.js script behind it. */
-function tool(name: string, script: string): string {
-  return join(dirname(createRequire(import.meta.url).resolve(`${name}/package.json`)), script)
-}
+const wasmOpt = join(
+  dirname(createRequire(import.meta.url).resolve('binaryen/package.json')),
+  'bin/wasm-opt',
+)
 
 function size(path: string): string {
   const bytes = readFileSync(path)
@@ -79,10 +80,11 @@ export async function build(
   run('blood', 'build', entry, ...target, '-o', wasm)
   const script = await checkProject(root, sources, options)
   if (options.optimize) {
-    run(process.execPath, tool('binaryen', 'bin/wasm-opt'), '-Oz', ...features, wasm, '-o', wasm)
-    const esbuild = [tool('esbuild', 'bin/esbuild'), '--minify', '--format=esm']
-    const replace = ['--allow-overwrite', `--outfile=${script}`, '--log-level=warning']
-    if (script) run(process.execPath, ...esbuild, script, ...replace)
+    run(process.execPath, wasmOpt, '-Oz', ...features, wasm, '-o', wasm)
+    if (script) {
+      const source = readFileSync(script, 'utf8')
+      writeFileSync(script, (await transform(source, { minify: true, format: 'esm' })).code)
+    }
   }
   writeFileSync(wasm, addCpuSignal(readFileSync(wasm)))
   console.log(size(wasm))

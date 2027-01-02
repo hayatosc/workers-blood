@@ -28,6 +28,7 @@ export default defineConfig({
       },
       { test: { name: 'cli', include: ['cli/**/*.test.ts'] } },
       { test: { name: 'refusals', include: ['tests/refusals/*.test.ts'] } },
+      { test: { name: 'docs', include: ['tests/docs/*.test.ts'] } },
       { test: { name: 'js-bridge', globalSetup, include: [bridgeTests] } },
       { test: { name: 'js-network', globalSetup, include: [networkTests] } },
       {

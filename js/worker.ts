@@ -1,7 +1,7 @@
 // Cloudflare Workers JSPI bridge for Blood `wasm32-unknown-unknown` modules.
 //
-// Each event instantiates a fresh Wasm instance so traps and JSPI suspension
-// frames never leak across invocations. Uses standardized JSPI (`WebAssembly.Suspending`
+// Each event has a Wasm instance to itself while it runs (`instance.ts`), so traps and JSPI
+// suspension frames never leak across invocations. Uses standardized JSPI (`WebAssembly.Suspending`
 // and `WebAssembly.promising`), supported by Cloudflare `workerd` and Node 24+.
 
 import {
