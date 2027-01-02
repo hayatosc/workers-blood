@@ -1,0 +1,9 @@
+/// Notes in Postgres behind Hyperdrive. The handler only asks for `sql.Db`.
+Package {
+    name: "postgres_notes"
+    caps: [.Clock]
+    deps: [
+        Dep { name: "workers", allow_ffi: true, caps: [] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+    ]
+}

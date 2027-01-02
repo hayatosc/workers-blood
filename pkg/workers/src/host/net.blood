@@ -1,0 +1,147 @@
+/// `std.sys.Net` and `std.sys.Dns` over `cloudflare:sockets`, so client libraries written against
+/// `std` (`pg`, `redis`) dial out of a Worker.
+namespace workers.host
+
+// Workers connect by name and never show an address. Each name gets one from 240.0.0.0/4, which
+// no host can have, and `connect` turns it back into the name.
+const NAMED: u32 = 0xf000_0000u32
+
+fn refuse(path: str) -> std.sys.IoError { std.sys.io_of(std.os.ENOTSUP, path) }
+
+fn socket_of(fd: std.os.Fd) -> Socket fails { std.sys.IoError } {
+    let .Some(id) = fd.borrow().virtual_id() else { fail std.sys.io_of(std.os.EBADF, "") }
+    Socket { id }
+}
+
+fn dial(address: str) -> std.os.Fd needs { Host } fails { std.sys.IoError } {
+    let socket = Socket.connect(address, workers.SocketOptions { allow_half_open: true, ..workers.SocketOptions.default() }) catch { _ => fail std.sys.io_of(std.os.ECONNREFUSED, address) }
+    std.os.Fd.virtual(socket.id) ?? fail std.sys.io_of(std.os.EMFILE, address)
+}
+
+fn dial_addr(addr: std.sys.SocketAddr, names: std.sync.Shared<std.sync.Mutex<Vec<str>>>) -> std.os.Fd needs { Host } fails { std.sys.IoError } {
+    match addr {
+        .V4 { ip, port } => {
+            let bits = ip.bits()
+            if bits < NAMED { return dial("${ip.text()}:$port")? }
+            let name = std.sync.Shared.with_mutex(names) { known =>
+                let index = (bits - NAMED).to_u64()
+                if index < known.len() { Option<str>.Some(known[index].clone()) } else { Option<str>.None }
+            }
+            let .Some(host) = name else { fail std.sys.io_of(std.os.EHOSTUNREACH, ip.text()) }
+            dial("$host:$port")?
+        },
+        .V6 { ip, port, .. } => dial("[${ip.text()}]:$port")?,
+    }
+}
+
+fn send_all(fd: std.os.Fd, bytes: [u8]) needs { Host } fails { std.sys.IoError } {
+    if bytes.len == 0u64 { return }
+    let _ = socket_of(fd)?.write_slice(bytes) catch { _ => fail std.sys.io_of(std.os.EPIPE, "") }
+}
+
+/// Streams only: a Worker can't listen or send datagrams, and those operations fail `ENOTSUP`.
+/// A read waits for bytes even after `set_nonblocking`, since waiting lets other events run. A
+/// deadline that a library keeps by polling is therefore not kept here.
+pub layer SocketNet: std.sys.Net, std.sys.Dns needs { Host } {
+    let names: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex<Vec<str>>([])
+
+    fn resolve(host: str) -> Vec<str> fails { std.sys.DnsError } {
+        if host.is_empty() || host.len() > 253u64 { fail .InvalidHost { host: host.clone() } }
+        let index = std.sync.Shared.with_mutex(names) { mut known =>
+            for i in 0u64..known.len() {
+                if known[i] == host { return i }
+            }
+            known.push(host.clone())
+            known.len() - 1u64
+        }
+        [std.sys.Ipv4Addr.from_bits(NAMED | index.to_u32()).text()]
+    }
+
+    fn connect(addr: std.sys.SocketAddr, _timeout: Option<std.os.Timespec>) -> std.os.Fd fails { std.sys.IoError } {
+        dial_addr(addr, names)?
+    }
+
+    fn connect_start(addr: std.sys.SocketAddr) -> std.os.TcpConnectStart fails { std.sys.IoError } {
+        .Connected { fd: dial_addr(addr, names)? }
+    }
+
+    fn connect_finish(_fd: std.os.Fd) fails { std.sys.IoError } {}
+
+    fn set_nonblocking(_fd: std.os.Fd, _on: bool) fails { std.sys.IoError } {}
+
+    fn send(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        send_all(fd, bytes)?
+    }
+
+    fn send_from(fd: std.os.Fd, tx: std.bytes.Bytes, from: u64) -> u64 fails { std.sys.IoError } {
+        let size = tx.len()
+        if from > size { fail std.sys.io_of(std.os.EINVAL, "") }
+        send_all(fd, tx.view_of()[from..size])?
+        size - from
+    }
+
+    fn send_vectored2(fd: std.os.Fd, a: [u8], b: [u8]) -> u64 fails { std.sys.IoError } {
+        send_all(fd, a)?
+        send_all(fd, b)?
+        a.len + b.len
+    }
+
+    fn recv_upto(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
+        if max_bytes == 0u64 { return 0u64 }
+        let chunk = Vec.filled<u8>(std.num.min(max_bytes, 16_384u64), 0u8)
+        let size = socket_of(fd)?.read_into(mut chunk.items.slice_mut(0, chunk.len())) catch { _ => fail std.sys.io_of(std.os.ECONNRESET, "") }
+        into.push_bytes(chunk.view_of()[0..size])
+        size
+    }
+
+    fn shutdown_write(fd: std.os.Fd) fails { std.sys.IoError } {
+        socket_of(fd)?.close_write() catch { _ => fail std.sys.io_of(std.os.ENOTCONN, "") }
+    }
+
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } {
+        let socket = try socket_of(fd)
+        let _ = std.os.into_raw(move fd)
+        socket?.close() catch { _ => fail std.sys.io_of(std.os.EBADF, "") }
+    }
+
+    fn native_fd(_fd: std.os.Fd) -> Option<std.sys.NativeSocketFd> { .None }
+
+    fn try_sendfile_os(_fd: std.os.Fd, _file: std.sys.NativeFileFd, _offset: u64, _len: u64) -> Option<u64> fails { std.sys.IoError } { .None }
+
+    /// `cloudflare:sockets` doesn't say what has arrived.
+    fn readable(_fd: std.os.Fd) -> u64 fails { std.sys.IoError } { 0u64 }
+
+    fn socket(_family: std.sys.IpFamily, _kind: std.sys.SockKind) -> std.os.Fd fails { std.sys.IoError } { fail refuse("socket") }
+
+    fn listen(_addr: std.sys.SocketAddr, _options: std.sys.ListenOptions) -> std.os.Fd fails { std.sys.IoError } { fail refuse("listen") }
+
+    fn accept(_listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } { fail refuse("accept") }
+
+    fn accept_nonblocking(_listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } { fail refuse("accept") }
+
+    fn local_port(_fd: std.os.Fd) -> u16 fails { std.sys.IoError } { fail refuse("local_port") }
+
+    fn bind(_fd: std.os.Fd, _addr: std.sys.SocketAddr) fails { std.sys.IoError } { fail refuse("bind") }
+
+    fn send_to(_fd: std.os.Fd, _addr: std.sys.SocketAddr, _bytes: [u8]) -> u64 fails { std.sys.IoError } { fail refuse("send_to") }
+
+    fn recv_from(_fd: std.os.Fd, mut _into: std.bytes.Bytes, _max: u64) -> std.sys.DatagramInfo fails { std.sys.IoError } { fail refuse("recv_from") }
+}
+
+/// There is nothing to poll for, since `SocketNet` waits where others would poll.
+pub layer SocketPoll: std.sys.Poll {
+    fn open() -> std.sys.Poller fails { std.sys.IoError } { fail refuse("poll") }
+
+    fn register(mut _p: std.sys.Poller, _fd: i32, _token: std.sys.Token, _interest: std.sys.Interest) fails { std.sys.IoError } { fail refuse("poll") }
+
+    fn modify(mut _p: std.sys.Poller, _fd: i32, _token: std.sys.Token, _interest: std.sys.Interest) fails { std.sys.IoError } { fail refuse("poll") }
+
+    fn deregister(mut _p: std.sys.Poller, _fd: i32) fails { std.sys.IoError } { fail refuse("poll") }
+
+    fn wait(mut _p: std.sys.Poller, mut _out: Vec<std.sys.PollEvent>, _timeout_ns: Option<u64>) -> u64 fails { std.sys.IoError } { fail refuse("poll") }
+
+    fn close(mut _p: std.sys.Poller) fails { std.sys.IoError } { fail refuse("poll") }
+}
+
+/// What a network client written against `std` asks for.
+pub layer Network = { SocketNet, SocketPoll }

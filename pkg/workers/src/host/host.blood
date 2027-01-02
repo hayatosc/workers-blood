@@ -13,7 +13,7 @@
 /// across the return boundary so the core runtime stays free of `std.Unsafe`.
 namespace workers.host
 
-pub extern service Host {
+pub shareable extern service Host {
     fn call(op: [u8], args: [u8], body: [u8], mut out: [u8]) -> i32 = "wb_call"
     fn take_result(mut out: [u8]) -> i32 = "wb_take_result"
     fn event_is(kind: [u8], class: [u8]) -> i32 = "wb_event_is"

@@ -216,12 +216,12 @@ var undone=Error("rolled back");class Transactions{open=[];last=0;storage;constr
 let{storage}=this;if(!storage.transaction)throw TypeError("No Durable Object transaction API");let begun=Promise.withResolvers(),
 end=Promise.withResolvers(),done=storage.transaction(()=>(begun.resolve(),end.promise));done.catch(()=>{return});let transaction={id:++this.
 last,savepoint,end,done};this.open.push(transaction);try{await Promise.race([begun.promise,done])}catch(error){throw this.
-open.splice(this.open.indexOf(transaction),1),error}return transaction.id}async commit(key){for(let{end,done}of this.close(key))
-end.resolve(),await done}async rollback(key){for(let transaction of this.close(key))await undo(transaction)}dispose(){for(let transaction of this.
-open.splice(0).toReversed())undo(transaction).catch(()=>{return})}close({id,savepoint}){let index=this.open.findLastIndex((item)=>savepoint===
+open.splice(this.open.indexOf(transaction),1),error}return transaction.id}commit(key){return inOrder(this.close(key),({end,
+done})=>(end.resolve(),done))}rollback(key){return inOrder(this.close(key),undo)}dispose(){for(let transaction of this.open.
+splice(0).toReversed())undo(transaction).catch(()=>{return})}close({id,savepoint}){let index=this.open.findLastIndex((item)=>savepoint===
 void 0?item.id===id:item.savepoint===savepoint);if(index<0)throw TypeError("No such open transaction");return this.open.
-splice(index).toReversed()}}async function undo({end,done}){end.reject(undone);try{await done}catch(error){if(error!==undone)
-throw error}}
+splice(index).toReversed()}}function inOrder(open,end){return open.reduce((ended,item)=>ended.then(()=>end(item)),Promise.
+resolve())}async function undo({end,done}){end.reject(undone);try{await done}catch(error){if(error!==undone)throw error}}
 function isNamespace(value){return isBindingTarget(value)&&"idFromName"in value&&typeof value.idFromName==="function"&&"\
 get"in value&&typeof value.get==="function"}function scopedNamespace(ctx,args){let ns=classBinding(ctx,args.binding);if(!isNamespace(ns))
 throw TypeError("Invalid Durable Object namespace");let scope=args.jurisdiction;if(scope===void 0||scope===null)return ns;

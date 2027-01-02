@@ -278,6 +278,11 @@ describe('generated bridge on local workerd', () => {
     expect(databaseConnections).toBe(1)
   })
 
+  it('carries std.sys.Net, by name and by half', async () => {
+    const response = await fetch(`${base}/std-socket`)
+    expect(await response.text()).toBe('4 std ping')
+  })
+
   it.each(['plain', 'tls', 'starttls', 'close-write', 'framed'])(
     'exchanges data over %s',
     async (mode) => {

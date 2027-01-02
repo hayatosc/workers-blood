@@ -48,15 +48,15 @@ export class Transactions {
   }
 
   /** Keeps what was written. As in SQLite, savepoints still open inside end with it. */
-  async commit(key: Key): Promise<void> {
-    for (const { end, done } of this.close(key)) {
+  commit(key: Key): Promise<void> {
+    return inOrder(this.close(key), ({ end, done }) => {
       end.resolve()
-      await done
-    }
+      return done
+    })
   }
 
-  async rollback(key: Key): Promise<void> {
-    for (const transaction of this.close(key)) await undo(transaction)
+  rollback(key: Key): Promise<void> {
+    return inOrder(this.close(key), undo)
   }
 
   /** What a trap leaves open would keep the object from taking any other event. */
@@ -73,6 +73,10 @@ export class Transactions {
     if (index < 0) throw new TypeError('No such open transaction')
     return this.open.splice(index).toReversed()
   }
+}
+
+function inOrder(open: Open[], end: (transaction: Open) => Promise<void>): Promise<void> {
+  return open.reduce((ended, item) => ended.then(() => end(item)), Promise.resolve())
 }
 
 async function undo({ end, done }: Open) {

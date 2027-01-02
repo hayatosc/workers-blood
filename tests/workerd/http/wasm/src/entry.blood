@@ -46,6 +46,22 @@ fn read_frame(mut reader: workers.host.StreamReader) -> workers.Response needs {
     workers.Response.bytes(200u16, "application/octet-stream", move data)
 }
 
+/// Echoes over `std.sys.Net` alone, as a client library written for `std` would.
+fn std_echo(address: str) -> str needs { std.sys.Net, std.sys.Dns } fails { std.sys.IoError } {
+    let .Ok(addr) = (try std.sys.SocketAddr.parse(address)) else { return "invalid address" }
+    let port = match addr { .V4 { port, .. } | .V6 { port, .. } => port }
+    let .Ok(hosts) = (try std.sys.Dns.resolve("localhost")) else { return "no address" }
+    let .Ok(ip) = (try std.sys.IpAddr.parse(hosts[0])) else { return "invalid address" }
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.from_ip(ip, port), .None)?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, std.bytes.of_str("std ").view_of())?
+    let sent = std.sys.Net.send_vectored2(fd, std.bytes.of_str("pi").view_of(), std.bytes.of_str("ng").view_of())?
+    std.sys.Net.shutdown_write(fd)?
+    let reply = std.bytes.Bytes.new()
+    while std.sys.Net.recv_upto(fd, mut reply, 3u64)? > 0u64 {}
+    "$sent ${std.text.from_utf8_lossy(reply.view_of())}"
+}
+
 fn socket_echo(req: workers.Request) -> workers.Response needs { workers.Env, workers.host.Host } fails { workers.host.CallError } {
     let mode = req.query_param("mode") ?? "plain"
     let transport: workers.SecureTransport = match mode {
@@ -661,6 +677,10 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
             workers.Response.internal_error("unexpected return")
         },
         "/socket" => socket_echo(req)?,
+        "/std-socket" => {
+            let address = workers.Env.get("ECHO_ADDRESS") ?? ""
+            provide { workers.host.Network } { workers.Response.ok_text(std_echo(address) catch { e => "failed: $e" }) }
+        },
         "/hyperdrive" => {
             if req.method != .Get && req.method != .Head { return workers.Response.method_not_allowed() }
             let drive = workers.host.Hyperdrive { binding: "HYPERDRIVE" }

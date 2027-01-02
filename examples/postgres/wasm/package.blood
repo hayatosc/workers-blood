@@ -1,0 +1,19 @@
+/// Freestanding wasm32-unknown-unknown cdylib entry for `postgres_notes`.
+Package {
+    name: "postgres_notes.wasm"
+    entry: "postgres_notes.wasm.wb_main"
+    caps: [.Clock, .Fs, .Net, .Random]
+    deps: [
+        Dep { name: "postgres_notes", caps: [.Clock] }
+        Dep { name: "workers", allow_ffi: true, caps: [] }
+        Dep { name: "sql.pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
+        Dep { name: "pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "crypto", source: .Blood, caps: [] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+    ]
+    ffi: Ffi {
+        symbols: ["wb_*"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}

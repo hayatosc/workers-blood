@@ -43,7 +43,7 @@ pub layer SystemEnv: std.sys.Env needs { Host } {
 /// `DurableAlarm` fail outside a Durable Object. Add `Console(level)` for `std.Log`.
 pub layer Live = {
     Host, ConsoleHost, ClockHost, RandomHost,
-    Clock, Random, SystemEnv,
+    Clock, Random, SystemEnv, SocketNet, SocketPoll,
     EnvHost, KvHost, R2Host, QueueHost, CacheHost, FetcherHost, ExecutionContextHost, CallsHost, RpcHost,
     DurableStorageHost, DurableAlarmHost,
     AnalyticsEngine.Live, EmailSender.Live, RateLimiter.Live, WorkflowSteps.Live,
