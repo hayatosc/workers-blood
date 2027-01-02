@@ -85,6 +85,21 @@ describe('typed batches on a D1 session', () => {
 })
 
 describe('typed inserts on D1 and Durable Object SQLite', () => {
+  it.each([
+    ['', 400],
+    ['?session', 400],
+    ['?list=large', 201],
+  ] as const)('uses the binding-specific text limit for imports %s', async (query, expected) => {
+    expect((await call('/init' + query, { method: 'POST' })).status).toBe(200)
+    const label = '茶'.repeat(666_667)
+    const result = await call('/todos/import' + query, {
+      method: 'POST',
+      body: JSON.stringify([{ id: 1, label, done: 0 }]),
+    })
+    expect(result.status).toBe(expected)
+    expect(await result.text()).toBe(expected === 201 ? '1' : 'invalid insert')
+  })
+
   it.each(['?returning', '?returning&session', '?returning&list=generated'])(
     'returns generated ids and defaults from every statement %s',
     async (query) => {

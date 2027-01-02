@@ -719,6 +719,39 @@ test "WKD1 prepared frames preserve every parameter and exact byte count" (seed:
     }
 }
 
+test "WKD1 limits each bound string and BLOB in bytes for the selected database" {
+    let text = std.text.repeat("é", 1_000_000u64)
+    let bytes = Vec.filled<u8>(2_000_000u64, 0u8)
+    let params: Vec<sql.Val> = [.Text(text), .Bytes(bytes)]
+    assert statement_size("SELECT ?,?", params.view_of())? == 4_000_028u64
+
+    let large = std.text.repeat("茶", 666_667u64)
+    let blob = Vec.filled<u8>(2_000_001u64, 0u8)
+    let ops = [
+        sql.BatchOp { kind: .Query, sql: "SELECT ?", params: [.Text(large)] },
+        sql.BatchOp { kind: .Query, sql: "SELECT ?", params: [.Bytes(blob)] },
+    ]
+    for op in ops {
+        let before = std.perf.heap_allocs()
+        assert (try encode_d1_request(op.kind, op.sql, op.params.view_of())).err() == .Some(.Usage)
+        assert std.perf.heap_allocs() == before
+    }
+    assert (try encode_d1_ops(.Auto, ops)).err() == .Some(.Usage)
+    assert (try encode_d1_ops(.Auto, ops, .Durable)).is_ok()
+    assert bound_value_size(8_388_608u64, .Durable)? == 8_388_613u64
+    assert (try bound_value_size(8_388_609u64, .Durable)).err() == .Some(.Usage)
+}
+
+test "WKD1 applies binding limits to stats requests and each statement in a query batch" {
+    let value = std.text.repeat("x", 2_000_001u64)
+    let statement = sql"SELECT $value"
+    assert (try encode_stats_request(statement)).err() == .Some(.Usage)
+    assert (try encode_stats_request(statement, .Durable)).is_ok()
+    let batch = [sql"SELECT 1", statement]
+    assert (try encode_d1_batch(batch, .Stats)).err() == .Some(.Usage)
+    assert (try encode_d1_batch(batch, .Stats, .Durable)).is_ok()
+}
+
 test "WKD1 bind values stay inside D1 number precision" {
     for n in [-9_007_199_254_740_991i64, 9_007_199_254_740_991i64] {
         assert (try encode_d1_request(.Query, "SELECT ?", [.Int(n)])).is_ok()
@@ -727,7 +760,9 @@ test "WKD1 bind values stay inside D1 number precision" {
         assert (try encode_d1_request(.Query, "SELECT ?", [.Int(n)])).err() == .Some(sql.Error.Usage)
     }
     let infinity = std.f64.from_bits(0x7ff0_0000_0000_0000u64)
+    let before = std.perf.heap_allocs()
     assert (try encode_d1_request(.Exec, "INSERT INTO t VALUES (?)", [.Real(infinity)])).err() == .Some(sql.Error.Usage)
+    assert std.perf.heap_allocs() == before
 }
 
 test "WKD1 rejects malformed frames" {

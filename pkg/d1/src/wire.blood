@@ -4,6 +4,8 @@ namespace workers.d1
 pub const WKD1_MAGIC: u32 = 0x3144_4B57u32
 pub const D1_MAX_SQL_BYTES: u64 = 100000u64
 pub const D1_MAX_PARAMS: u64 = 100u64
+pub const D1_MAX_VALUE_BYTES: u64 = 2_000_000u64
+const DURABLE_SQL_MAX_VALUE_BYTES: u64 = 8u64 * 1024u64 * 1024u64
 
 pub const D1_KIND_EXEC: u8 = 0u8
 pub const D1_KIND_QUERY: u8 = 1u8
@@ -80,12 +82,29 @@ fn push_val(mut buf: std.bytes.Bytes, v: sql.Val) fails { sql.Error } {
 
 @budget(max_heap_allocs: 1)
 pub fn encode_d1_request(kind: sql.BatchKind, query_sql: str, params: [sql.Val]) -> Vec<u8> fails { sql.Error } {
-    let kbyte: u8 = match kind {
+    encode_d1_kind(statement_tag(kind), query_sql, params)?
+}
+
+fn statement_tag(kind: sql.BatchKind) -> u8 {
+    match kind {
         .Exec => D1_KIND_EXEC,
         .Query => D1_KIND_QUERY,
         .Returning => D1_KIND_RETURNING,
     }
-    encode_d1_kind(kbyte, query_sql, params)?
+}
+
+@derive(Copy)
+enum SqlStore {
+    D1,
+    Durable,
+}
+
+@budget(max_heap_allocs: 0)
+fn bound_value_size(length: u64, store: SqlStore) -> u64 fails { sql.Error }
+    ensures { bytes => bytes == 5u64 + length } {
+    let limit = match store { .D1 => D1_MAX_VALUE_BYTES, .Durable => DURABLE_SQL_MAX_VALUE_BYTES }
+    if length > limit { fail .Usage }
+    5u64 + length
 }
 
 fn validate_d1_statement(sql_bytes: u64, param_count: u64) fails { sql.Error }
@@ -94,7 +113,7 @@ fn validate_d1_statement(sql_bytes: u64, param_count: u64) fails { sql.Error }
 }
 
 @budget(max_heap_allocs: 0)
-fn statement_size(query_sql: str, params: [sql.Val]) -> u64 fails { sql.Error } {
+fn statement_size(query_sql: str, params: [sql.Val], store: SqlStore = .D1) -> u64 fails { sql.Error } {
     validate_d1_statement(query_sql.len(), params.len())?
     let size = 8u64 + query_sql.len()
     for param in params {
@@ -105,9 +124,12 @@ fn statement_size(query_sql: str, params: [sql.Val]) -> u64 fails { sql.Error } 
                 if n < -9_007_199_254_740_991i64 || n > 9_007_199_254_740_991i64 { fail .Usage }
                 9u64
             }
-            .Real(_) => 9u64,
-            .Text(text) => 5u64 + text.len(),
-            .Bytes(bytes) => 5u64 + bytes.len(),
+            .Real(value) => {
+                if !std.f64.is_finite(value) { fail .Usage }
+                9u64
+            }
+            .Text(text) => bound_value_size(text.len(), store)?,
+            .Bytes(bytes) => bound_value_size(bytes.len(), store)?,
             .Ext { .. } => fail .Usage,
         }
     }
@@ -121,8 +143,8 @@ fn push_statement(mut buf: std.bytes.Bytes, query_sql: str, params: [sql.Val]) f
 }
 
 @budget(max_heap_allocs: 1)
-fn encode_d1_kind(kind: u8, query_sql: str, params: [sql.Val]) -> Vec<u8> fails { sql.Error } {
-    let size = statement_size(query_sql, params)?
+fn encode_d1_kind(kind: u8, query_sql: str, params: [sql.Val], store: SqlStore = .D1) -> Vec<u8> fails { sql.Error } {
+    let size = statement_size(query_sql, params, store)?
     let buf = std.bytes.Bytes.with_capacity(5u64 + size)
     buf.push_u32_le(WKD1_MAGIC)
     buf.push_byte(kind)
@@ -154,21 +176,21 @@ fn sql_batch_output(ops: [sql.BatchOp]) -> BatchOutput {
 }
 
 @budget(max_heap_allocs: 1)
-fn encode_d1_ops(tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<u8> fails { sql.Error } {
+fn encode_d1_ops(tx: sql.TxScope, ops: [sql.BatchOp], store: SqlStore = .D1) -> Vec<u8> fails { sql.Error } {
     if !(tx is .Auto) { fail .Usage }
     if ops.len() == 0u64 { return [] }
     let size = 0u64
-    for op in ops { size += statement_size(op.sql, op.params.view_of())? }
+    for op in ops { size += statement_size(op.sql, op.params.view_of(), store)? }
     let buf = start_d1_batch(ops.len(), sql_batch_output(ops), size)?
     for op in ops { push_statement(mut buf, op.sql, op.params.view_of())? }
     std.bytes.Bytes.into_vec(move buf)
 }
 
-fn encode_d1_batch(queries: [sql.Query], output: BatchOutput = .Metadata) -> Vec<u8> fails { sql.Error } {
+fn encode_d1_batch(queries: [sql.Query], output: BatchOutput = .Metadata, store: SqlStore = .D1) -> Vec<u8> fails { sql.Error } {
     let buf = start_d1_batch(queries.len(), output)?
     for i in 0u64..queries.len() {
         let (s, params) = queries[i].build(.Sqlite)?
-        buf.reserve(statement_size(s, params.view_of())?)
+        buf.reserve(statement_size(s, params.view_of(), store)?)
         push_statement(mut buf, s, params.view_of())?
     }
     std.bytes.Bytes.into_vec(move buf)

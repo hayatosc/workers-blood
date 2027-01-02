@@ -74,9 +74,9 @@ pub fn BatchResult.rows_as<T: sql.Row>(result: BatchResult) -> Option<Vec<T>> fa
     decode_statement_rows<T>(result.rows)?
 }
 
-fn encode_stats_request(query: sql.Query) -> Vec<u8> fails { sql.Error } {
+fn encode_stats_request(query: sql.Query, store: SqlStore = .D1) -> Vec<u8> fails { sql.Error } {
     let (s, params) = query.build(.Sqlite)?
-    encode_d1_kind(D1_KIND_RUN_STATS, s, params.view_of())?
+    encode_d1_kind(D1_KIND_RUN_STATS, s, params.view_of(), store)?
 }
 
 pub fn run_with_stats(binding: str, query: sql.Query) -> StatementResult needs { workers.host.Host } fails { sql.Error } {
@@ -274,19 +274,19 @@ fn durable_sql(req: Vec<u8>) -> Vec<u8> needs { workers.host.Host } fails { sql.
 }
 
 pub fn durable_run_with_stats(query: sql.Query) -> StatementResult needs { workers.host.Host } fails { sql.Error } {
-    let resp = durable_sql(encode_stats_request(query)?)?
+    let resp = durable_sql(encode_stats_request(query, .Durable)?)?
     decode_d1_stats(resp.view_of())?
 }
 
 pub fn durable_batch_with_stats(queries: [sql.Query]) -> Vec<StatementResult> needs { workers.host.Host } fails { sql.Error }
     ensures { results => results.len() == queries.len() } {
     if queries.is_empty() { return [] }
-    let resp = durable_sql(encode_d1_batch(queries, .Stats)?)?
+    let resp = durable_sql(encode_d1_batch(queries, .Stats, .Durable)?)?
     decode_d1_batch_stats(resp.view_of(), queries.len())?
 }
 
 fn durable_statement(kind: sql.BatchKind, s: str, params: [sql.Val]) -> sql.BatchOut needs { workers.host.Host } fails { sql.Error } {
-    let resp = durable_sql(encode_d1_request(kind, s, params)?)?
+    let resp = durable_sql(encode_d1_kind(statement_tag(kind), s, params, .Durable)?)?
     decode_d1_response(kind, resp.view_of())?
 }
 
@@ -301,7 +301,7 @@ pub layer DurableLive: sql.Db needs { workers.host.Host } {
     }
 
     fn run_batch(tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } {
-        let req = encode_d1_ops(tx, ops)?
+        let req = encode_d1_ops(tx, ops, .Durable)?
         if req.is_empty() { return [] }
         let resp = durable_sql(req)?
         decode_d1_ops(resp.view_of(), ops)?
