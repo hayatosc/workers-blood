@@ -411,6 +411,8 @@ export async function runFetchCall(
         throw new TypeError('Invalid rate limit result')
       return json(result.success)
     }
+    case 'browser.content':
+    case 'browser.markdown':
     case 'browser.pdf':
     case 'browser.screenshot': {
       const browser = binding(ctx.env, args.binding)

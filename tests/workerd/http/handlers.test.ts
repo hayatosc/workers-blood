@@ -667,6 +667,65 @@ describe('Stream video library on workerd', () => {
 })
 
 describe('Browser Run on workerd', () => {
+  const page = '<article>茶と🍵</article>'
+  const readText = (format: string, quickAction: () => Promise<Response>) =>
+    worker.fetch(new Request('https://app/render?text=' + format, { method: 'POST', body: page }), {
+      BROWSER: { quickAction },
+    })
+
+  it.each([
+    ['content', page],
+    ['markdown', '# 茶と🍵'],
+    ['markdown', ''],
+  ])(
+    'reads %s text without treating the origin status as a binding failure %#',
+    async (format, text) => {
+      const meta = { status: 404, title: 'Moved', finalUrl: 'https://example.org/page' }
+      const quickAction = vi.fn<() => Promise<Response>>().mockResolvedValue(
+        Response.json({
+          success: true,
+          result: text,
+          meta: { ...meta, headers: { foo: 'bar' } },
+        }),
+      )
+      const result = await readText(format, quickAction)
+      expect(quickAction).toHaveBeenCalledExactlyOnceWith(format, { html: page })
+      expect(result.status).toBe(200)
+      expect(await result.json()).toEqual({ text, meta })
+    },
+  )
+
+  it('preserves the Browser Run status and error list without requiring a JSON error page', async () => {
+    const errors = [{ code: 2012, message: 'Conversion failed' }]
+    const invalid = await readText('markdown', () =>
+      Promise.resolve(Response.json({ success: false, errors }, { status: 422 })),
+    )
+    expect(invalid.status).toBe(422)
+    expect(await invalid.json()).toEqual(errors)
+    const offline = await readText('content', () =>
+      Promise.resolve(new Response('offline', { status: 503 })),
+    )
+    expect(offline.status).toBe(503)
+    expect(await offline.json()).toEqual([])
+  })
+
+  it.each([
+    [8193, 413],
+    [1, 504],
+  ])('cancels a browser response after %i bytes with status %i', async (count, status) => {
+    const cancel = vi.fn<() => void>()
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(count))
+      },
+      cancel,
+    })
+    const result = await readText('markdown', () => Promise.resolve(new Response(body)))
+    expect(result.status).toBe(status)
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(body.locked).toBe(false)
+  })
+
   it.each([
     ['viewport', { screenshotOptions: { type: 'png' } }],
     ['card', { selector: '#card', screenshotOptions: { type: 'webp', quality: 93 } }],

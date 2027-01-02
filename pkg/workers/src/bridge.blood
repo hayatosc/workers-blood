@@ -520,30 +520,30 @@ delivery_rate_bytes_per_sec:w(t.edgeL4)?t.edgeL4.deliveryRate:void 0})}async fun
 env,t.binding),{key:o,delta:s}=t;if(!go(i))throw TypeError("Invalid rate limiter");if(typeof o!=="string"||typeof s!=="n\
 umber"||!Number.isInteger(s)||s<1||s>4294967295)throw TypeError("Invalid rate limit arguments");let a=await i.limit({key:o,
 delta:s});if(!w(a)||typeof a.success!=="boolean")throw TypeError("Invalid rate limit result");return l(a.success)}case"b\
-rowser.pdf":case"browser.screenshot":{let i=T(r.env,t.binding),{source:o,options:s}=t;if(o!=="html"&&o!=="url")throw TypeError("\
-Invalid page source");if(!U(i,"quickAction")||!w(s))throw TypeError("Invalid Browser Run request");let a={...s,[o]:L(n)},
-u=await i.quickAction(e.slice(8),a);if(!(u instanceof Response))throw TypeError("Invalid Browser Run response");return r.
-streams.encodeResponse(u)}case"binding.dispatch":{let i=T(r.env,t.binding);if(!U(i,"get"))throw TypeError("Invalid dispa\
-tch namespace");if(typeof t.script!=="string")throw TypeError("Invalid script name");let o=i.get(t.script,{},bo(t.options));
-if(!Le(o))throw TypeError("Invalid dispatched Worker");return l(r.save(o))}case"binding.get":return l(r.save(T(r.env,t.name)));case"\
-binding.json":return W(T(r.env,t.name));case"value.field":case"value.get":{let i=r.value(t.id),o=t.key;if(!z(i)||typeof o!==
-"string"||!Object.hasOwn(i,o))throw TypeError("Missing value property");return e==="value.field"?W(i[o]):l(r.save(i[o]))}case"\
-value.json":return W(r.value(t.id));case"value.parse":return l(r.save(H(n)));case"request.metadata":return Ao(r.request);case"\
-request.cf":{let i=r.request;if(!i||!("cf"in i)||!i.cf)throw Error("Missing incoming properties");return l(i.cf)}case"re\
-quest.formData":return l(await Hn(r,t.content_type,ne(n)));case"request.formStream":return Io(r,t);case"request.aborted":
-return l(Fn(r).aborted);case"request.body":{if(r.hono?.delegated)throw Error("Request already delegated");let i=r.request?.
-body;if(!i)return l(null);if(r.request?.bodyUsed||r.requestStream)throw Error("Body already consumed");return r.requestStream=
-r.streams.add(i),l(r.requestStream)}case"fetch.send":case"fetch.stream":{let i=Tt(r,t.target),o=At(t),s=t.encode_response_body;
-if(s!==void 0&&s!=="automatic"&&s!=="manual")throw TypeError("Invalid response body encoding");let a=St(r,t),u=Y(n,"stri\
-ct"),c,d,{stream:f,form:m}=t,b=f!==void 0&&f!==0;if(b||m!==void 0){if(u.method==="GET"||u.method==="HEAD")throw TypeError(`${u.
-method} cannot have a body`);if(u.body||b&&m!==void 0)throw Error("Duplicate request body");if(m!==void 0){let k=Eo(r,m);
-c=k.input,d=k.signal;let I=new Headers(u.headers);I.set("content-type",k.contentType),I.delete("content-length"),o.headers=
-I}else{if(!J(f))throw TypeError("Invalid fetch stream");d=r.streams.signal(f),c=r.streams.take(f)}o.body=c,o.duplex="hal\
-f"}let g;try{return await Rt(a,d,async(k)=>{let I=new Request(u,{...o,signal:k});if(c)c=I.body??c;if(g=s==="manual"?await i.
-fetch(I,{encodeResponseBody:s}):await i.fetch(I),k?.aborted)S(g.body),k.throwIfAborted();if(t.redirect==="error"&&[301,302,
-303,307,308].includes(g.status))throw Error("Unexpected redirect");if(e==="fetch.stream")return r.streams.encodeResponse(g,
-s);return oe(g,void 0,g.statusText,s,a.timeout||a.client?k:void 0)})}catch(k){throw S(g?g.body:c),k}}default:throw Error("\
-Unknown host operation")}}
+rowser.content":case"browser.markdown":case"browser.pdf":case"browser.screenshot":{let i=T(r.env,t.binding),{source:o,options:s}=t;
+if(o!=="html"&&o!=="url")throw TypeError("Invalid page source");if(!U(i,"quickAction")||!w(s))throw TypeError("Invalid B\
+rowser Run request");let a={...s,[o]:L(n)},u=await i.quickAction(e.slice(8),a);if(!(u instanceof Response))throw TypeError("\
+Invalid Browser Run response");return r.streams.encodeResponse(u)}case"binding.dispatch":{let i=T(r.env,t.binding);if(!U(i,
+"get"))throw TypeError("Invalid dispatch namespace");if(typeof t.script!=="string")throw TypeError("Invalid script name");
+let o=i.get(t.script,{},bo(t.options));if(!Le(o))throw TypeError("Invalid dispatched Worker");return l(r.save(o))}case"b\
+inding.get":return l(r.save(T(r.env,t.name)));case"binding.json":return W(T(r.env,t.name));case"value.field":case"value.\
+get":{let i=r.value(t.id),o=t.key;if(!z(i)||typeof o!=="string"||!Object.hasOwn(i,o))throw TypeError("Missing value prop\
+erty");return e==="value.field"?W(i[o]):l(r.save(i[o]))}case"value.json":return W(r.value(t.id));case"value.parse":return l(r.
+save(H(n)));case"request.metadata":return Ao(r.request);case"request.cf":{let i=r.request;if(!i||!("cf"in i)||!i.cf)throw Error("\
+Missing incoming properties");return l(i.cf)}case"request.formData":return l(await Hn(r,t.content_type,ne(n)));case"requ\
+est.formStream":return Io(r,t);case"request.aborted":return l(Fn(r).aborted);case"request.body":{if(r.hono?.delegated)throw Error("\
+Request already delegated");let i=r.request?.body;if(!i)return l(null);if(r.request?.bodyUsed||r.requestStream)throw Error("\
+Body already consumed");return r.requestStream=r.streams.add(i),l(r.requestStream)}case"fetch.send":case"fetch.stream":{
+let i=Tt(r,t.target),o=At(t),s=t.encode_response_body;if(s!==void 0&&s!=="automatic"&&s!=="manual")throw TypeError("Inva\
+lid response body encoding");let a=St(r,t),u=Y(n,"strict"),c,d,{stream:f,form:m}=t,b=f!==void 0&&f!==0;if(b||m!==void 0){
+if(u.method==="GET"||u.method==="HEAD")throw TypeError(`${u.method} cannot have a body`);if(u.body||b&&m!==void 0)throw Error("\
+Duplicate request body");if(m!==void 0){let k=Eo(r,m);c=k.input,d=k.signal;let I=new Headers(u.headers);I.set("content-t\
+ype",k.contentType),I.delete("content-length"),o.headers=I}else{if(!J(f))throw TypeError("Invalid fetch stream");d=r.streams.
+signal(f),c=r.streams.take(f)}o.body=c,o.duplex="half"}let g;try{return await Rt(a,d,async(k)=>{let I=new Request(u,{...o,
+signal:k});if(c)c=I.body??c;if(g=s==="manual"?await i.fetch(I,{encodeResponseBody:s}):await i.fetch(I),k?.aborted)S(g.body),
+k.throwIfAborted();if(t.redirect==="error"&&[301,302,303,307,308].includes(g.status))throw Error("Unexpected redirect");
+if(e==="fetch.stream")return r.streams.encodeResponse(g,s);return oe(g,void 0,g.statusText,s,a.timeout||a.client?k:void 0)})}catch(k){
+throw S(g?g.body:c),k}}default:throw Error("Unknown host operation")}}
 var Qn=26214400;function Te(e){return w(e)&&["get","put","list","delete"].every((t)=>typeof e[t]==="function")}function Xe(e,
 t){if(t===void 0)return{type:e};if(typeof t!=="number"||!t)throw TypeError("Invalid KV cacheTtl");return{type:e,cacheTtl:t}}
 function Ye(e){if(typeof e!=="string")throw TypeError("Invalid KV key");return e}function Gn(e){if(e!==null&&typeof e!==

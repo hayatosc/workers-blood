@@ -297,3 +297,73 @@ pub fn BrowserRun.screenshot(browser: BrowserRun, page: BrowserPage, options: Sc
     let args = browser_screenshot_args(browser.binding, source, options)?
     call_decoded<StreamingResponse>("browser.screenshot", args, value, decode_streaming_response)?
 }
+
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct BrowserPageInfo {
+    @std.Json(omit_empty)
+    pub status: Option<u16> = .None
+    @std.Json(omit_empty)
+    pub title: Option<str> = .None
+    @std.Json(omit_empty)
+    pub final_url: Option<str> = .None
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BrowserText {
+    pub text: str
+    pub meta: Option<BrowserPageInfo>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BrowserIssue {
+    pub code: Option<u32> = .None
+    pub message: str
+}
+
+@derive(Eq, Show)
+pub struct BrowserRunError {
+    pub status: workers.StatusCode
+    pub errors: Vec<BrowserIssue>
+}
+
+@derive(std.Json)
+struct BrowserTextReply {
+    success: bool
+    result: Option<str> = .None
+    meta: Option<BrowserPageInfo> = .None
+    errors: Vec<BrowserIssue> = []
+}
+
+fn browser_text_result(response: workers.Response) -> BrowserText fails { CallError, BrowserRunError }
+    ensures { value => value.text.len() <= response.body.len() } {
+    let reply = response.decode_json<BrowserTextReply>() catch { _ => {
+        if !response.is_ok() { fail BrowserRunError { status: response.status, errors: [] } }
+        fail CallError.BadWire
+    } }
+    if !response.is_ok() || !reply.success {
+        fail BrowserRunError { status: response.status, errors: move reply.errors }
+    }
+    let .Some(text) = move reply.result else { fail CallError.BadWire }
+    if !reply.errors.is_empty() || text.len() > response.body.len() { fail CallError.BadWire }
+    BrowserText { text, meta: move reply.meta }
+}
+
+fn browser_text(browser: BrowserRun, op: str, page: BrowserPage, response_limit: u64, read_timeout_ms: FetchTimeout) -> BrowserText needs { Host } fails { CallError, BodyTooLarge, BrowserRunError }
+    ensures { value => value.text.len() <= response_limit } {
+    let (source, value) = browser_source(page)?
+    let args = browser_args(browser.binding, source, 0u64) { mut _fields => () }
+    let output = call_decoded<StreamingResponse>(op, args, value, decode_streaming_response)?
+    let response = output.collect(response_limit, read_timeout_ms)?
+    browser_text_result(response)?
+}
+
+pub fn BrowserRun.content(browser: BrowserRun, page: BrowserPage, response_limit: u64, read_timeout_ms: FetchTimeout = 0u32) -> BrowserText needs { Host } fails { CallError, BodyTooLarge, BrowserRunError }
+    ensures { value => value.text.len() <= response_limit } {
+    browser_text(browser, "browser.content", page, response_limit, read_timeout_ms)?
+}
+
+pub fn BrowserRun.markdown(browser: BrowserRun, page: BrowserPage, response_limit: u64, read_timeout_ms: FetchTimeout = 0u32) -> BrowserText needs { Host } fails { CallError, BodyTooLarge, BrowserRunError }
+    ensures { value => value.text.len() <= response_limit } {
+    browser_text(browser, "browser.markdown", page, response_limit, read_timeout_ms)?
+}

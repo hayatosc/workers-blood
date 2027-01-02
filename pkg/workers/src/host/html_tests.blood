@@ -296,3 +296,40 @@ test "Browser Run screenshot options bind image quality to JPEG and WebP" (seed:
         args == "{\"binding\":\"B\",\"source\":\"url\",\"options\":{\"selector\":$name,\"viewport\":{\"width\":800,\"height\":600},\"screenshotOptions\":{\"type\":\"$kind\",\"quality\":$quality}}}"
     }
 }
+
+test "Browser Run text preserves the page result separately from its HTTP metadata" (seed: u64) {
+    verify.property(seed: seed ^ 425u64, trials: 96) { mut t =>
+        let text = t.utf8(256)
+        let title = t.utf8(80)
+        let status = t.uint_span(100, 599).to_u16()
+        let meta = BrowserPageInfo { title: .Some(title), status: .Some(status), final_url: .Some("https://example.com/tea") }
+        let present: Option<BrowserPageInfo> = if t.bool() { .Some(meta) } else { .None }
+        let reply = BrowserTextReply { success: true, result: .Some(text.clone()), meta: present.clone() }
+        let response = workers.Response.json(workers.status_ok(), reply)
+        let output: Option<BrowserText> = try browser_text_result(response)
+        output == .Some(BrowserText { text, meta: present })
+    }
+}
+
+test "Browser Run rejects inconsistent success replies and keeps binding failure details" {
+    for raw in [
+        "{}", r#"{"success":true}"#, r#"{"success":true,"result":null}"#,
+        r#"{"success":true,"result":"ok","errors":[{"code":2012,"message":"failed"}]}"#,
+        r#"{"success":true,"result":false}"#,
+    ] {
+        let _ = browser_text_result(workers.Response.ok_text(raw)) catch {
+            CallError.BadWire => continue,
+            _ => { assert false; continue },
+        }
+        assert false
+    }
+    let failed = workers.Response.text(422u16, r#"{"success":false,"errors":[{"code":2012,"message":"failed","detail":"input"}]}"#)
+    let _ = browser_text_result(failed) catch {
+        BrowserRunError { status, errors } => {
+            assert status == 422u16 && errors == [BrowserIssue { code: .Some(2012u32), message: "failed" }]
+            return
+        },
+        _ => { assert false; return },
+    }
+    assert false
+}
