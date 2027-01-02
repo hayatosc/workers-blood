@@ -292,6 +292,45 @@ test "Cache.Memory respects validators before byte ranges and keeps the original
     }
 }
 
+test "Cache.TimedMemory only allocates the selected response bytes" {
+    provide { std.sys.Clock.Test, Cache.TimedMemory } {
+        let req = cache_request(.Get)
+        let size = 1_048_576u64
+        let bytes = Vec.filled<u8>(size, 3u8)
+        bytes[33] = 77u8
+        let stored = Response.bytes(200u16, "application/octet-stream", move bytes)
+            .with_header("content-length", "$size")
+            .with_header("cache-control", "public, max-age=60")
+            .with_header("etag", "\"v1\"")
+        stored.status_text = "Current"
+        stored.encode_body = .Manual
+        Cache.put(.None, req, stored)?
+        std.sys.Clock.Test.advance(std.time.seconds(2i64))
+        for status in [304u16, 206u16, 416u16] {
+            let selected = req.clone()
+            if status == 304u16 { selected.headers.set("if-none-match", "W/\"v1\"") }
+            let range = if status == 206u16 { "bytes=32-35" } else { "bytes=$size-" }
+            selected.headers.set("range", range)
+            let before = std.perf.heap_bytes()
+            let response = Cache.match_request(.None, selected, CacheQueryOptions {})?
+            let allocated = std.perf.heap_bytes() - before
+            assert allocated < 16_384u64
+            assert response.status == status && response.status_text.is_empty()
+            if status == 206u16 {
+                assert response.body == [3u8, 77u8, 3u8, 3u8] && response.encode_body == .Manual
+                assert response.headers.get("content-range") == .Some("bytes 32-35/$size")
+            } else { assert response.body.is_empty() }
+            if status != 416u16 {
+                assert response.headers.get("age") == .Some("2")
+                assert response.headers.get("etag") == .Some("\"v1\"")
+            }
+        }
+        let full = Cache.match_request(.None, req, CacheQueryOptions {})?
+        stored.headers.set("age", "2")
+        assert_complete_hit(full, stored)
+    }
+}
+
 test "Cache.Memory only slices a response with a matching content length" {
     provide { Cache.Memory } {
         let req = cache_request(.Get)
@@ -347,7 +386,7 @@ fn run_cache_range(input: CacheRangeCase) -> (u16, Vec<u8>) {
     req.headers.set("range", input.range)
     let stored = Response.bytes(200u16, "application/octet-stream", input.body.clone())
         .with_header("content-length", "${input.body.len()}")
-    let result = cache_response(req, move stored)
+    let result = cache_response(req, stored)
     let status: u16 = result.status
     (status, result.body)
 }

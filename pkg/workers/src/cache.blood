@@ -104,28 +104,36 @@ fn cache_range(header: str, size: u64) -> CacheRange fails { CacheRangeError }
     CacheRange { start, end }
 }
 
-fn cache_response(req: Request, move resp: Response) -> Response {
-    if resp.status != 200u16 { return resp }
-    if cache_not_modified(req.headers, resp.headers) {
-        return Response.new(304u16, resp.headers, [])
+@budget(max_heap_allocs: 0)
+fn selected_cache_range(request: Headers, stored: Response) -> CacheRange fails { CacheRangeError }
+    ensures { part => part.start < part.end && part.end <= stored.body.len() } {
+    let .Some(ranges) = request.get_all_view("range") else { fail .Ignore }
+    if ranges.len() != 1u64 || stored.headers.content_length() != .Some(stored.body.len()) { fail .Ignore }
+    cache_range(ranges[0], stored.body.len())?
+}
+
+fn cache_response(req: Request, stored: Response, age: Option<u64> = .None) -> Response {
+    let size = stored.body.len()
+    let response = if stored.status != 200u16 {
+        stored.clone()
+    } else if cache_not_modified(req.headers, stored.headers) {
+        Response.new(304u16, stored.headers, [])
+    } else {
+        match try selected_cache_range(req.headers, stored) {
+            .Err(.Ignore) => stored.clone(),
+            .Err(.Unsatisfiable) => return Response.new(416u16, Headers.new(), []).with_header("content-range", "bytes */$size"),
+            .Ok(part) => {
+                let start = part.start
+                let end = part.end
+                let headers = stored.headers.clone()
+                headers.set("content-range", "bytes ${start}-${end - 1u64}/$size")
+                headers.set("content-length", "${end - start}")
+                Response { status: 206u16, headers, body: stored.body.slice(start, end), encode_body: stored.encode_body }
+            },
+        }
     }
-    let .Some(ranges) = req.headers.get_all_view("range") else { return resp }
-    if ranges.len() != 1u64 { return resp }
-    let size = resp.body.len()
-    if resp.headers.content_length() != .Some(size) { return resp }
-    let selected = cache_range(ranges[0], size) catch {
-        CacheRangeError.Ignore => return resp,
-        CacheRangeError.Unsatisfiable => return Response.new(416u16, Headers.new(), []).with_header("content-range", "bytes */$size"),
-    }
-    let start = selected.start
-    let end = selected.end
-    let partial: StatusCode = 206u16
-    resp.status = partial
-    resp.status_text = ""
-    resp.body = resp.body.slice(start, end)
-    resp.headers.set("content-range", "bytes ${start}-${end - 1u64}/$size")
-    resp.headers.set("content-length", "${end - start}")
-    resp
+    if age is .Some(seconds) { response.headers.set("age", "$seconds") }
+    response
 }
 
 @derive(Copy)
@@ -266,17 +274,15 @@ fn match_cached(
     let key = cache_lookup_key(name, req, opts)?
     let hit: Option<Response> = std.sync.Shared.with_mutex(entries) { mut store =>
         let .Some(record) = store.get_view(key) else { return .None }
-        let .Some(fresh) = record.freshness else { return .Some(record.response.clone()) }
+        let .Some(fresh) = record.freshness else { return .Some(cache_response(req, record.response)) }
         let .Some(age) = fresh.age(now) else {
             let _ = store.remove(key)
             return .None
         }
-        let response = record.response.clone()
-        response.headers.set("age", "$age")
-        .Some(response)
+        .Some(cache_response(req, record.response, .Some(age)))
     }
     let .Some(resp) = hit else { fail .NotFound }
-    cache_response(req, move resp)
+    resp
 }
 
 fn delete_cached(
