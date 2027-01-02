@@ -9,6 +9,13 @@ pub enum HtmlAction {
     BeforeText { text: str }
     AfterText { text: str }
     ReplaceText { text: str }
+    /// The `Html` actions insert markup as it is. Put other people's text through the `Text` ones.
+    SetHtml { html: str }
+    PrependHtml { html: str }
+    AppendHtml { html: str }
+    BeforeHtml { html: str }
+    AfterHtml { html: str }
+    ReplaceHtml { html: str }
     SetAttribute { name: str, value: str }
     RemoveAttribute { name: str }
     Remove
@@ -148,4 +155,59 @@ pub fn BodyStream.rewrite_html(stream: BodyStream, rules: Vec<HtmlRule>) -> Body
     let (args, size) = handle_args(stream.id)
     let output = call_stream("html.rewrite", args[0..size], encode_host_json(rules).view_of())?
     transformed_stream(stream, output)?
+}
+
+@derive(std.Json, Eq, Show)
+pub struct HtmlAttributeValue {
+    pub name: str
+    pub value: str
+}
+
+/// An element that matched, as `ResponseWriter.each_element` hands it over.
+@derive(std.Json)
+pub struct HtmlElement {
+    /// Index of the selector that matched.
+    pub selector: u32
+    pub tag: str
+    pub attributes: Vec<HtmlAttributeValue>
+    priv actions: Vec<HtmlAction> = []
+}
+
+pub fn HtmlElement.attribute(element: HtmlElement, name: str) -> Option<str> {
+    for entry in element.attributes {
+        if std.text.eq_ignore_ascii_case(entry.name, name) { return .Some(entry.value.clone()) }
+    }
+    .None
+}
+
+/// Changes the element once the callback returns. Actions apply in order.
+pub fn HtmlElement.apply(mut element: HtmlElement, action: HtmlAction) {
+    element.actions.push(action.clone())
+}
+
+/// Sends `source` as the response while `on_element` sees each element that matches one of
+/// `selectors`, in document order, and decides what becomes of it. The callback may call
+/// bindings; the page waits for it.
+pub fn ResponseWriter.each_element(
+    _writer: ResponseWriter, source: BodyStream, selectors: Vec<str>,
+    on_element: |mut HtmlElement| -> () from { on_element },
+) needs { Host } fails { CallError } {
+    for selector in selectors {
+        if is_js_blank(selector) {
+            source.discard() ?? ()
+            fail .Invalid
+        }
+    }
+    let (open, open_size) = handle_args(source.id)
+    let visits = call_handle("html.visit", open[0..open_size], encode_host_json(selectors).view_of())?
+    let (next, next_size) = handle_args(visits.id)
+    let actions: Vec<u8> = []
+    loop {
+        let .Some(element) = call_json_bytes<Option<HtmlElement>>("html.next", next[0..next_size], actions.view_of())? else { return }
+        on_element(mut element)
+        for action in element.actions {
+            if !valid_html_rule(HtmlRule { selector: "*", action: action.clone() }) { fail .Invalid }
+        }
+        actions = encode_host_json(element.actions)
+    }
 }

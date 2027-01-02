@@ -537,35 +537,38 @@ stream))throw TypeError("Invalid caption stream");stream=args.stream}return awai
 typeof error.name!=="string"||typeof error.message!=="string"||!Number.isSafeInteger(error.code)||!Number.isSafeInteger(error.
 statusCode))throw error;let{name,code,statusCode,message}=error;return json({result:null,error:{name,code,statusCode,message}})}}
 var textOps=new Map([["setText","setInnerContent"],["prependText","prepend"],["appendText","append"],["beforeText","befo\
-re"],["afterText","after"],["replaceText","replace"]]);function attribute(name){if(typeof name!=="string"||!name||/[\p{Cc}\p{Noncharacter_Code_Point} "'/>=]/u.
-test(name))throw TypeError("Invalid HTML attribute name");return name}function handler(action){if(!isRecord(action)||typeof action.
-op!=="string")throw TypeError("Invalid HTML action");let fields=Object.keys(action).length,op=textOps.get(action.op);if(op){
-let text=action.text;if(fields!==2||typeof text!=="string")throw TypeError("Invalid HTML text");return(element)=>element[op](text,
-{html:!1})}if(action.op==="setAttribute"&&fields===3&&typeof action.value==="string"){let name=attribute(action.name),value=action.
-value;return(element)=>element.setAttribute(name,value)}if(action.op==="removeAttribute"&&fields===2){let name=attribute(action.
-name);return(element)=>element.removeAttribute(name)}if(action.op==="remove"&&fields===1)return(element)=>element.remove();
-if(action.op==="unwrap"&&fields===1)return(element)=>element.removeAndKeepContent();throw TypeError("Invalid HTML action")}
-function htmlStreamId(id){if(!positiveU32(id))throw TypeError("Invalid HTML stream");return id}function transform(source,
-rewriter){let response=new Response(source,{headers:{"Content-Type":"text/html; charset=utf-8"}}),output=rewriter.transform(response).
-body;if(!output)throw TypeError("Missing HTML transform output");return output}function attributeQueries(queries){let groups=new Map;
-for(let[index,query]of queries.entries()){if(!isRecord(query)||Object.keys(query).length!==2)throw TypeError("Invalid HT\
-ML attribute query");let{selector}=query;if(typeof selector!=="string"||!selector.trim())throw TypeError("Invalid HTML s\
-elector");let name=attribute(query.name),names=groups.get(selector);if(!names)names=new Map,groups.set(selector,names);let indexes=names.
-get(name);if(indexes)indexes.push(index);else names.set(name,[index])}return groups}async function inspectHtml(ctx,id,register){
-let reader=ctx.streams.take(htmlStreamId(id)).getReader(),source=readerStream(reader);try{let rewriter=new HTMLRewriter;
-register(rewriter,()=>void reader.cancel().catch(()=>{return})),await transform(source,rewriter).pipeTo(new WritableStream)}catch(error){
-throw cancelUnused(source),error}}async function htmlText(args,ctx){let{selector,limit}=args,matched=!1,done=!1,size=0,overflow,
-text="";if(await inspectHtml(ctx,args.id,(rewriter,stop)=>{if(typeof selector!=="string"||!selector.trim())throw TypeError("\
-Invalid HTML selector");if(!isUnsigned(limit))throw TypeError("Invalid HTML text limit");let scratch=new Uint8Array(Math.
-max(4,Math.min(limit,4096))),finish=()=>{if(done)return;done=!0,stop()};rewriter.on(selector,{element(element){if(matched)
-return;matched=!0;try{element.onEndTag(finish)}catch(error){if(!(error instanceof TypeError)||!error.message.endsWith("N\
-o end tag."))throw error;finish()}},text(chunk){if(!matched||done||!chunk.text)return;let remaining=limit-size,bytes=chunk.
-text.length>remaining?remaining+1:utf8ByteLength(chunk.text,scratch);if(bytes>remaining){overflow=limit+1,finish();return}
-text+=chunk.text,size+=bytes}})}),overflow!==void 0)return json({kind:"tooLarge",size:overflow});return json(matched?{kind:"\
-found",text}:null)}async function htmlAttribute(args,ctx,body){let values=[];return await inspectHtml(ctx,args.id,(rewriter,
-stop)=>{let queries=body?JSON.parse(decodeWireText(body)):[{selector:args.selector,name:args.name}];if(!Array.isArray(queries))
-throw TypeError("Invalid HTML attribute queries");if(!queries.length){stop();return}values=Array.from(queries,()=>null);
-let remaining=queries.length;for(let[selector,names]of attributeQueries(queries))rewriter.on(selector,{element(element){
+re"],["afterText","after"],["replaceText","replace"]]),htmlOps=new Map([["setHtml","setInnerContent"],["prependHtml","pr\
+epend"],["appendHtml","append"],["beforeHtml","before"],["afterHtml","after"],["replaceHtml","replace"]]);function attribute(name){
+if(typeof name!=="string"||!name||/[\p{Cc}\p{Noncharacter_Code_Point} "'/>=]/u.test(name))throw TypeError("Invalid HTML \
+attribute name");return name}function handler(action){if(!isRecord(action)||typeof action.op!=="string")throw TypeError("\
+Invalid HTML action");let fields=Object.keys(action).length,op=textOps.get(action.op);if(op){let text=action.text;if(fields!==
+2||typeof text!=="string")throw TypeError("Invalid HTML text");return(element)=>element[op](text,{html:!1})}let rawOp=htmlOps.
+get(action.op);if(rawOp){let html=action.html;if(fields!==2||typeof html!=="string")throw TypeError("Invalid HTML markup");
+return(element)=>element[rawOp](html,{html:!0})}if(action.op==="setAttribute"&&fields===3&&typeof action.value==="string"){
+let name=attribute(action.name),value=action.value;return(element)=>element.setAttribute(name,value)}if(action.op==="rem\
+oveAttribute"&&fields===2){let name=attribute(action.name);return(element)=>element.removeAttribute(name)}if(action.op===
+"remove"&&fields===1)return(element)=>element.remove();if(action.op==="unwrap"&&fields===1)return(element)=>element.removeAndKeepContent();
+throw TypeError("Invalid HTML action")}function htmlStreamId(id){if(!positiveU32(id))throw TypeError("Invalid HTML strea\
+m");return id}function transform(source,rewriter){let response=new Response(source,{headers:{"Content-Type":"text/html; \
+charset=utf-8"}}),output=rewriter.transform(response).body;if(!output)throw TypeError("Missing HTML transform output");return output}
+function attributeQueries(queries){let groups=new Map;for(let[index,query]of queries.entries()){if(!isRecord(query)||Object.
+keys(query).length!==2)throw TypeError("Invalid HTML attribute query");let{selector}=query;if(typeof selector!=="string"||
+!selector.trim())throw TypeError("Invalid HTML selector");let name=attribute(query.name),names=groups.get(selector);if(!names)
+names=new Map,groups.set(selector,names);let indexes=names.get(name);if(indexes)indexes.push(index);else names.set(name,
+[index])}return groups}async function inspectHtml(ctx,id,register){let reader=ctx.streams.take(htmlStreamId(id)).getReader(),
+source=readerStream(reader);try{let rewriter=new HTMLRewriter;register(rewriter,()=>void reader.cancel().catch(()=>{return})),
+await transform(source,rewriter).pipeTo(new WritableStream)}catch(error){throw cancelUnused(source),error}}async function htmlText(args,
+ctx){let{selector,limit}=args,matched=!1,done=!1,size=0,overflow,text="";if(await inspectHtml(ctx,args.id,(rewriter,stop)=>{
+if(typeof selector!=="string"||!selector.trim())throw TypeError("Invalid HTML selector");if(!isUnsigned(limit))throw TypeError("\
+Invalid HTML text limit");let scratch=new Uint8Array(Math.max(4,Math.min(limit,4096))),finish=()=>{if(done)return;done=!0,
+stop()};rewriter.on(selector,{element(element){if(matched)return;matched=!0;try{element.onEndTag(finish)}catch(error){if(!(error instanceof
+TypeError)||!error.message.endsWith("No end tag."))throw error;finish()}},text(chunk){if(!matched||done||!chunk.text)return;
+let remaining=limit-size,bytes=chunk.text.length>remaining?remaining+1:utf8ByteLength(chunk.text,scratch);if(bytes>remaining){
+overflow=limit+1,finish();return}text+=chunk.text,size+=bytes}})}),overflow!==void 0)return json({kind:"tooLarge",size:overflow});
+return json(matched?{kind:"found",text}:null)}async function htmlAttribute(args,ctx,body){let values=[];return await inspectHtml(ctx,
+args.id,(rewriter,stop)=>{let queries=body?JSON.parse(decodeWireText(body)):[{selector:args.selector,name:args.name}];if(!Array.
+isArray(queries))throw TypeError("Invalid HTML attribute queries");if(!queries.length){stop();return}values=Array.from(queries,
+()=>null);let remaining=queries.length;for(let[selector,names]of attributeQueries(queries))rewriter.on(selector,{element(element){
 for(let[name,indexes]of names){let value=element.getAttribute(name);if(value===null)continue;for(let index of indexes)values[index]=
 value;if(names.delete(name),remaining-=indexes.length,!remaining)stop()}}})}),json(body?values:values[0])}function rewriteHtml(stream,
 body,ctx){let id=htmlStreamId(stream),signal=ctx.streams.signal(id),source=ctx.streams.takeForTransform(id);try{let rules=JSON.
@@ -573,7 +576,16 @@ parse(decodeWireText(body));if(!Array.isArray(rules))throw TypeError("Invalid HT
 streams.add(source,signal));let rewriter=new HTMLRewriter;for(let rule of rules){if(!isRecord(rule)||Object.keys(rule).length!==
 2||typeof rule.selector!=="string"||!rule.selector.trim())throw TypeError("Invalid HTML rule");rewriter.on(rule.selector,
 {element:handler(rule.action)})}let output=transform(source,rewriter);return json(ctx.streams.add(output,signal))}catch(error){
-throw cancelUnused(source),error}}
+throw cancelUnused(source),error}}class HtmlVisits{arrival=Promise.withResolvers();current;constructor(source,selectors,
+write){if(!Array.isArray(selectors)||!selectors.length)throw TypeError("Missing HTML selector");let rewriter=new HTMLRewriter;
+for(let[index,selector]of selectors.entries()){if(typeof selector!=="string"||!selector.trim())throw TypeError("Invalid \
+HTML selector");rewriter.on(selector,{element:(element)=>this.visit(index,element)})}write(transform(source,rewriter)).then(()=>this.
+arrival.resolve(void 0),(error)=>this.arrival.reject(error)),this.arrival.promise.catch(()=>{return})}async visit(selector,
+element){let answer=Promise.withResolvers(),attributes=Array.from(element.attributes,([name,value])=>({name,value})),info=json({selector,
+tag:element.tagName,attributes});this.arrival.resolve({info,settle:answer.resolve});for(let apply of await answer.promise)
+apply(element)}async next(actions){if(this.current){let list=JSON.parse(decodeWireText(actions));if(!Array.isArray(list))
+throw TypeError("Invalid HTML actions");let apply=list.map(handler);this.arrival=Promise.withResolvers(),this.arrival.promise.
+catch(()=>{return}),this.current.settle(apply)}return this.current=await this.arrival.promise,this.current?.info??json(null)}}
 var encoder3=new TextEncoder;function dispatchOptions(value){if(!isRecord(value)||Object.keys(value).some((key)=>key!=="\
 limits"&&key!=="outbound"))throw TypeError("Invalid dispatch options");let{limits,outbound}=value;if(outbound!==void 0&&
 !isRecord(outbound))throw TypeError("Invalid outbound parameters");if(limits!==void 0&&(!isRecord(limits)||!optionalU32(limits.
@@ -1373,15 +1385,19 @@ params});if(op==="pages.data"){let{data}=ctx,{name}=args;if(typeof name!=="strin
 return encodePlainJson(isObject(data)&&Object.hasOwn(data,name)?data[name]??null:null)}if(op==="pages.next"&&!background)
 return json(invocation.save({fetch:ctx.next.bind(ctx)}));throw Error("Invalid Pages operation")}}switch(op){case"media.t\
 ransform":return transformMedia(args,invocation);case"html.text":return htmlText(args,invocation);case"html.attribute":return htmlAttribute(args,
-invocation);case"html.attributes":return htmlAttribute(args,invocation,wasmBody);case"html.rewrite":return rewriteHtml(args.
-id,wasmBody,invocation);case"scheduled.noRetry":if(!invocation.noRetry)throw Error("Missing scheduled controller");invocation.
-noRetry();break;case"context.props":return encodeRpcJson(ctx?.props??null);case"rpc.client":{let stub=invocation.value(args.
-id);if(!(stub instanceof RpcStub))throw TypeError("Invalid RPC stub");return json(invocation.save(stub.requestClient(args.
-method)))}case"rpc.body":{let input=invocation.rpcInput;if(input===void 0)return json(null);if(input===null)throw Error("\
-RPC stream already consumed");return invocation.rpcInput=null,json(input)}case"service.open":return openService(invocation,
-args.name);case"service.call":return callService(invocation,args,wasmBody.slice());case"service.loopback":return openService(invocation,
-args.name,{exports:ctx?.exports,props:wasmBody});case"service.connect":case"service.rpcResponse":case"service.rpcStream":case"\
-service.rpc":{let service=invocation.value(args.id);if(!(service instanceof RpcStub)||service.kind!=="Service")throw TypeError("\
+invocation);case"html.attributes":return htmlAttribute(args,invocation,wasmBody);case"html.visit":{let{writer}=invocation;
+if(!writer||typeof args.id!=="number")throw Error("Invalid HTML visit");let source=invocation.streams.takeForTransform(args.
+id),selectors=JSON.parse(decodeWireText(wasmBody));return json(invocation.save(new HtmlVisits(source,selectors,(output)=>writer.
+writeStream(output))))}case"html.next":{let visits=invocation.value(args.id);if(!(visits instanceof HtmlVisits))throw TypeError("\
+Invalid HTML visit");return visits.next(wasmBody.slice())}case"html.rewrite":return rewriteHtml(args.id,wasmBody,invocation);case"\
+scheduled.noRetry":if(!invocation.noRetry)throw Error("Missing scheduled controller");invocation.noRetry();break;case"co\
+ntext.props":return encodeRpcJson(ctx?.props??null);case"rpc.client":{let stub=invocation.value(args.id);if(!(stub instanceof
+RpcStub))throw TypeError("Invalid RPC stub");return json(invocation.save(stub.requestClient(args.method)))}case"rpc.body":{
+let input=invocation.rpcInput;if(input===void 0)return json(null);if(input===null)throw Error("RPC stream already consum\
+ed");return invocation.rpcInput=null,json(input)}case"service.open":return openService(invocation,args.name);case"servic\
+e.call":return callService(invocation,args,wasmBody.slice());case"service.loopback":return openService(invocation,args.name,
+{exports:ctx?.exports,props:wasmBody});case"service.connect":case"service.rpcResponse":case"service.rpcStream":case"serv\
+ice.rpc":{let service=invocation.value(args.id);if(!(service instanceof RpcStub)||service.kind!=="Service")throw TypeError("\
 Invalid service stub");if(op==="service.connect")return(invocation.sockets??=new Sockets).connectService(service,args);return service.
 call(args,wasmBody,invocation.streams,op)}case"context.pass":if(background||!ctx?.passThroughOnException||!invocation.request)
 throw Error("Missing fetch context");ctx.passThroughOnException(),invocation.passThrough=!0;break;case"body.generate":{if(!handles(workerExports(wasmModule),

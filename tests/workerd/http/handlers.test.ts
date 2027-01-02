@@ -602,6 +602,18 @@ describe('Stream video library on workerd', () => {
 })
 
 describe('HTMLRewriter streams on workerd', () => {
+  it('lets a handler look each element up while the page waits', async () => {
+    await env.KV.put('/tea', 'Tea <b>')
+    const body = '<p>x<a href="/tea">old</a><img src=a><a href="/none">n</a></p>'.repeat(3)
+    const page = await call('/visited-page', { method: 'POST', body })
+    expect(page.headers.get('content-type')).toBe('text/html; charset=utf-8')
+    expect(await page.text()).toBe(
+      '<p>x<a href="/tea" rel="nofollow">Tea &lt;b&gt;</a><a href="/none" rel="nofollow">n</a><i>?</i></p>'.repeat(
+        3,
+      ),
+    )
+  })
+
   it.each([
     ['<p>other</p>', null],
     ['<article></article><article>later</article>', ''],

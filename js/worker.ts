@@ -51,7 +51,7 @@ import { decodeFailure, encodeFailure, internalErrorResponse } from './failure.t
 import { EmailDelivery, sendEmail, type EmailMessageLike } from './email.ts'
 import { runAiCall } from './ai.ts'
 import { runImagesCall, runVideoCall, transformMedia } from './images.ts'
-import { htmlAttribute, htmlText, rewriteHtml } from './html.ts'
+import { htmlAttribute, htmlText, HtmlVisits, rewriteHtml } from './html.ts'
 import { runFetchCall, runHonoCall } from './fetch.ts'
 import { isKvNamespace, runKvCall } from './kv.ts'
 import { runCacheCall } from './cache.ts'
@@ -520,6 +520,22 @@ function createImports(
         return htmlAttribute(args, invocation)
       case 'html.attributes':
         return htmlAttribute(args, invocation, wasmBody)
+      case 'html.visit': {
+        const { writer } = invocation
+        if (!writer || typeof args.id !== 'number') throw new Error('Invalid HTML visit')
+        const source = invocation.streams.takeForTransform(args.id)
+        const selectors: unknown = JSON.parse(decodeWireText(wasmBody))
+        return json(
+          invocation.save(
+            new HtmlVisits(source, selectors, (output) => writer.writeStream(output)),
+          ),
+        )
+      }
+      case 'html.next': {
+        const visits = invocation.value(args.id)
+        if (!(visits instanceof HtmlVisits)) throw new TypeError('Invalid HTML visit')
+        return visits.next(wasmBody.slice())
+      }
       case 'html.rewrite':
         return rewriteHtml(args.id, wasmBody, invocation)
       case 'scheduled.noRetry':

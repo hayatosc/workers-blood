@@ -1159,6 +1159,24 @@ fn service_body(skip: bool) -> workers.host.BodyStream needs { workers.host.Host
     source
 }
 
+/// Labels each link with what KV knows about it.
+fn visit_page(writer: workers.host.ResponseWriter) needs { workers.host.Host } fails { workers.host.CallError } {
+    let .Some(body) = workers.host.request_body()? else { return }
+    writer.each_element(workers.host.Body.into_stream(move body), ["a[href]", "img"]) { mut element =>
+        if element.selector == 1u32 {
+            element.apply(.Remove)
+            return
+        }
+        let href = element.attribute("HREF") ?? ""
+        let key = workers.KvKey.parse(href) catch { _ => return }
+        match (try workers.host.kv_get_string("KV", key)).ok() {
+            .Some(.Some(title)) => element.apply(.SetText { text: title }),
+            _ => element.apply(.AfterHtml { html: "<i>?</i>" }),
+        }
+        element.apply(.SetAttribute { name: "rel", value: "nofollow" })
+    }?
+}
+
 fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs { workers.Env, workers.Cache, workers.host.Host, workers.host.ConsoleHost, std.sys.Clock } {
     if req.path == "/bucket" || req.path.starts_with("/bucket/") {
         workers.host.finish_fetch(move token, handle_bucket(req))
@@ -1281,6 +1299,12 @@ fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs {
             if source is .Some(input) { writer.write_stream(input)? }
             writer.write(std.bytes.of_str("second"))?
         } catch { e => workers.host.fail_event("write failed: $e") }
+        writer.finish()
+        return
+    }
+    if req.path == "/visited-page" {
+        let writer = workers.host.start_response(move token, workers.Response.html(200u16, ""))
+        visit_page(writer) catch { e => workers.host.fail_event("visit failed: $e") }
         writer.finish()
         return
     }
