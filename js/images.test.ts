@@ -435,7 +435,7 @@ describe('composed images', () => {
     const { id: b } = ctx.streams.add(mark)
     const reply = await call('images.compose', {
       transforms: [
-        { op: 'draw', stream: a, transforms: [], options: { repeat: 'both', opacity: 0 } },
+        { op: 'draw', stream: a, transforms: [], options: { repeat: true, opacity: 0 } },
         {
           op: 'draw',
           stream: b,
@@ -537,7 +537,7 @@ describe('streamed image transforms', () => {
   })
 
   it.each([0, 128, 255])(
-    'passes alpha byte %i as a CSS fraction and preserves explicit zero filters',
+    'unpacks RGBA with alpha byte %i and preserves explicit zero filters',
     async (alpha) => {
       const output = vi.fn<(options: unknown) => Promise<unknown>>().mockResolvedValue({
         contentType: () => 'image/png',
@@ -549,7 +549,7 @@ describe('streamed image transforms', () => {
       const step = { gravity: 'auto', flip: 'hv', rotate: 0, blur: 250, sharpen: 0 }
       await call('images.transform', {
         format: 'image/png',
-        transforms: [{ ...step, background: { red: 0, green: 83, blue: 255, alpha } }],
+        transforms: [{ ...step, background: 0x0053ff00 + alpha }],
       })
       expect(transform).toHaveBeenCalledExactlyOnceWith({
         ...step,
@@ -578,6 +578,10 @@ describe('streamed image transforms', () => {
     { transforms: null },
     { transforms: [null] },
     { transforms: [{ sharpen: null }] },
+    { transforms: [{ width: '32' }] },
+    { transforms: [{ fit: 1 }] },
+    { transforms: [{ background: 0x100000000 }] },
+    { transforms: [{ background: -1 }] },
     { transforms: [{ background: { red: 1, green: 2, blue: 3 } }] },
     { anim: 'false' },
   ])('rejects malformed transform input %j before starting', async (invalid) => {

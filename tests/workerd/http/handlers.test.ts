@@ -1521,11 +1521,18 @@ describe('Images through Blood on workerd', () => {
     expect(await new Response(input.mock.calls[0]?.[0]).text()).toBe('photo')
     expect(await new Response(input.mock.calls[1]?.[0]).text()).toBe('watermark')
     expect(resize).toHaveBeenCalledExactlyOnceWith({ width: 16, fit: 'contain' })
-    expect(scale).toHaveBeenCalledExactlyOnceWith({ width: 4, flip: 'h', blur: 0, sharpen: 1.25 })
+    expect(scale).toHaveBeenCalledExactlyOnceWith({
+      width: 4,
+      flip: 'h',
+      blur: 0,
+      sharpen: 1.25,
+      background: `rgba(255,34,12,${127 / 255})`,
+    })
     expect(draw).toHaveBeenCalledExactlyOnceWith(layer, {
       right: 1,
       bottom: 0,
       opacity: 0.75,
+      repeat: true,
       composite: 'over',
     })
     expect(rotate).toHaveBeenCalledExactlyOnceWith({ rotate: 90 })

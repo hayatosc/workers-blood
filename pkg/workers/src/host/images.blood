@@ -150,14 +150,14 @@ struct ImageStep {
     @std.Json(omit_empty)
     flip: Option<ImageFlip> = .None
     @std.Json(omit_empty)
-    background: Option<ImageBackground> = .None
+    background: Option<u32> = .None
     @std.Json(omit_empty)
     blur: Option<u8> = .None
     @std.Json(omit_empty)
     sharpen: Option<f64> = .None
 }
 
-@derive(std.Json, Copy)
+@derive(std.Json)
 struct ImageDrawOptions {
     @std.Json(omit_empty)
     left: Option<i32>
@@ -170,7 +170,7 @@ struct ImageDrawOptions {
     @std.Json(omit_empty)
     opacity: Option<f64>
     @std.Json(omit_empty)
-    repeat: Option<ImageRepeat>
+    repeat: Option<std.json.Value>
     @std.Json(omit_empty)
     composite: Option<ImageComposite>
 }
@@ -183,30 +183,23 @@ enum ImageCommand {
 }
 
 @derive(std.Json)
-struct ImageTransformArgs<T> {
-    binding: str
-    stream: u32
-    transforms: Vec<T>
-    format: ImageFormat
-    @std.Json(omit_empty)
-    quality: Option<u8>
-    @std.Json(omit_empty)
-    anim: Option<bool>
-}
-
-@derive(std.Json)
 struct ImageResult {
     content_type: str
     body: BodyStream
 }
 
+@budget(max_heap_allocs: 0)
 fn image_step(step: ImageTransform) -> ImageStep {
     ImageStep {
         width: match step.width { .Some(n) => .Some(n), .None => .None },
         height: match step.height { .Some(n) => .Some(n), .None => .None },
         fit: step.fit,
         rotate: match step.rotate { .Some(n) => .Some(n), .None => .None },
-        gravity: step.gravity, flip: step.flip, background: step.background,
+        gravity: step.gravity, flip: step.flip,
+        background: match step.background {
+            .Some(c) => .Some(std.bytes.load_u32_be([c.red, c.green, c.blue, c.alpha], 0u64)),
+            .None => .None,
+        },
         blur: match step.blur { .Some(n) => .Some(n), .None => .None },
         sharpen: match step.sharpen { .Some(n) => .Some(n), .None => .None },
     }
@@ -225,7 +218,13 @@ fn image_draw_options(layer: ImageOverlay) -> ImageDrawOptions {
         top: match layer.vertical { .Top(n) => .Some(n), _ => .None },
         bottom: match layer.vertical { .Bottom(n) => .Some(n), _ => .None },
         opacity: match layer.opacity { .Some(n) => .Some(n), .None => .None },
-        repeat: layer.repeat, composite: layer.composite,
+        repeat: match layer.repeat {
+            .Some(.Both) => .Some(.Bool { value: true }),
+            .Some(.X) => .Some(.Str { value: "x" }),
+            .Some(.Y) => .Some(.Str { value: "y" }),
+            .None => .None,
+        },
+        composite: layer.composite,
     }
 }
 
@@ -242,12 +241,49 @@ fn image_commands(operations: [ImageOperation]) -> Vec<ImageCommand> {
     commands
 }
 
-fn image_transform_args<T: std.Json>(images: Images, source: BodyStream, move steps: Vec<T>, output: ImageOutput) -> str {
-    std.json.encode(ImageTransformArgs<T> {
-        binding: images.binding.clone(), stream: source.id, transforms: move steps,
-        format: output.format, anim: output.anim,
-        quality: match output.quality { .Some(n) => .Some(n), .None => .None },
-    })
+@budget(max_heap_allocs: 0)
+fn image_json_size<T: std.Json>(input: T) -> u64 {
+    let scratch: [u8; 1] = [0u8]
+    let size = 0u64
+    std.Json.to_json(input, mut scratch, mut size)
+    size
+}
+
+fn image_args(images: Images, source: BodyStream, output: ImageOutput, step_bytes: u64, emit: |mut std.json.Writer| -> () from { emit }) -> str {
+    let capacity = 72u64 + std.json.str_encoded_len(images.binding) + step_bytes
+    if output.quality.is_some() { capacity += 14u64 }
+    if output.anim.is_some() { capacity += 13u64 }
+    let writer = std.json.Writer.with_capacity(capacity)
+    writer.begin_object()
+    writer.field("binding", images.binding)
+    writer.field("stream", source.id)
+    writer.key("transforms")
+    writer.begin_array()
+    emit(mut writer)
+    writer.end_array()
+    writer.field("format", output.format)
+    if output.quality is .Some(q) { let value: u8 = q; writer.field("quality", value) }
+    if output.anim is .Some(anim) { writer.field_bool("anim", anim) }
+    writer.end_object()
+    writer.finish()
+}
+
+@budget(max_heap_allocs: 1)
+fn image_transform_args(images: Images, source: BodyStream, transforms: [ImageTransform], output: ImageOutput) -> str {
+    let size = transforms.len()
+    for step in transforms { size += image_json_size(image_step(step)) }
+    image_args(images, source, output, size) { mut writer =>
+        for step in transforms { writer.value(image_step(step)) }
+    }
+}
+
+fn image_compose_args(images: Images, source: BodyStream, operations: [ImageOperation], output: ImageOutput) -> str {
+    let commands = image_commands(operations)
+    let size = commands.len()
+    for cmd in commands { size += image_json_size(cmd) }
+    image_args(images, source, output, size) { mut writer =>
+        for cmd in commands { writer.value(cmd) }
+    }
 }
 
 fn image_output(op: str, args: str) -> StreamingResponse needs { Host } fails { CallError, ImagesError } {
@@ -259,11 +295,11 @@ fn image_output(op: str, args: str) -> StreamingResponse needs { Host } fails { 
 }
 
 pub fn Images.transform(images: Images, source: BodyStream, transforms: [ImageTransform], output: ImageOutput) -> StreamingResponse needs { Host } fails { CallError, ImagesError } {
-    image_output("images.transform", image_transform_args<ImageStep>(images, source, image_steps(transforms), output))?
+    image_output("images.transform", image_transform_args(images, source, transforms, output))?
 }
 
 pub fn Images.compose(images: Images, source: BodyStream, operations: [ImageOperation], output: ImageOutput) -> StreamingResponse needs { Host } fails { CallError, ImagesError } {
-    image_output("images.compose", image_transform_args<ImageCommand>(images, source, image_commands(operations), output))?
+    image_output("images.compose", image_compose_args(images, source, operations, output))?
 }
 
 pub struct Media {

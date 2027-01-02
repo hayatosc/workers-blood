@@ -1014,10 +1014,11 @@ fn image_response(req: workers.Request) -> workers.host.StreamingResponse needs 
             .Draw(.{
                 source: overlay, transforms: [workers.host.ImageTransform {
                     width: .Some(4u32), flip: .Some(.Horizontal), blur: .Some(0u8),
+                    background: .Some(.{ red: 255u8, green: 34u8, blue: 12u8, alpha: 127u8 }),
                     sharpen: .Some(workers.host.ImageSharpen(1.25)),
                 }],
                 horizontal: .Right(1i32), vertical: .Bottom(0i32), opacity: .Some(workers.host.ImageOpacity(0.75)),
-                composite: .Some(.Over),
+                repeat: .Some(.Both), composite: .Some(.Over),
             }),
             .Transform(.{ rotate: .Some(workers.host.ImageRotation(90u16)) }),
         ]

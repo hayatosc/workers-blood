@@ -421,8 +421,48 @@ test "Images retains explicit zero filters, transparency and orientation through
             blur: ImageBlur.check(blur), sharpen: ImageSharpen.check(amount),
         }
         let .Ok(saved) = (try std.json.decode<ImageStep>(std.json.encode(image_step(step)))) else { return false }
-        saved.gravity == .Some(position) && saved.flip == .Some(flip) && saved.background == .Some(color) &&
+        let expected = color.red.to_u32() << 24u32 | color.green.to_u32() << 16u32 |
+            color.blue.to_u32() << 8u32 | color.alpha.to_u32()
+        saved.gravity == .Some(position) && saved.flip == .Some(flip) && saved.background == .Some(expected) &&
             saved.blur == .Some(blur) && saved.sharpen == .Some(amount)
+    }
+}
+
+@derive(std.Json)
+struct ImageTransformArgs<T> {
+    binding: str
+    stream: u32
+    transforms: Vec<T>
+    format: ImageFormat
+    @std.Json(omit_empty)
+    quality: Option<u8>
+    @std.Json(omit_empty)
+    anim: Option<bool>
+}
+
+test "image background channels stay in RGBA order on the wire" {
+    let step = ImageTransform { background: .Some(.{ red: 0u8, green: 83u8, blue: 255u8, alpha: 128u8 }) }
+    assert std.json.encode(image_step(step)) == r#"{"background":5504896}"#
+}
+
+test "image transform chains write the typed request into one allocation" {
+    let images = Images { binding: std.text.repeat("雪\n\"", 35u64) }
+    let stream = BodyStream { id: 4294967295u32 }
+    let output = ImageOutput { format: .Jpeg, quality: .Some(100u8), anim: .Some(false) }
+    for alpha in [0u8, 127u8, 255u8] {
+        let step = ImageTransform {
+            width: .Some(400u32), height: .Some(300u32), rotate: .Some(ImageRotation(90u16)),
+            background: .Some(.{ red: 255u8, green: 34u8, blue: 12u8, alpha }),
+        }
+        let transforms = Vec.filled<ImageTransform>(64u64, step)
+        let before = std.perf.heap_allocs()
+        let request = image_transform_args(images, stream, transforms, output)
+        assert std.perf.heap_allocs() - before == 1u64
+        let reference = ImageTransformArgs<ImageStep> {
+            binding: images.binding.clone(), stream: stream.id, transforms: image_steps(transforms),
+            format: .Jpeg, quality: .Some(100u8), anim: .Some(false),
+        }
+        assert request == std.json.encode(reference)
     }
 }
 
@@ -431,6 +471,10 @@ test "image draw options encode zero offsets, centered axes and opacity without 
     assert std.json.encode(image_draw_options(layer)) == "{}"
     let repeats: Vec<ImageRepeat> = [.Both, .X, .Y]
     assert std.json.encode(repeats) == r#"["both","x","y"]"#
+    for (repeat, wire) in [(ImageRepeat.Both, r#"{"repeat":true}"#), (.X, r#"{"repeat":"x"}"#), (.Y, r#"{"repeat":"y"}"#)] {
+        layer.repeat = .Some(repeat)
+        assert std.json.encode(image_draw_options(layer)) == wire
+    }
     let modes: Vec<ImageComposite> = [.Over, .In, .Atop, .Out, .Xor, .Lighter]
     assert std.json.encode(modes) == r#"["over","in","atop","out","xor","lighter"]"#
     verify.property(seed: seed ^ 604u64, trials: 100) { mut t =>
@@ -446,8 +490,8 @@ test "image draw options encode zero offsets, centered axes and opacity without 
             opacity: ImageOpacity.check(opacity),
         }
         let steps: Vec<ImageOperation> = [.Draw(overlay)]
-        let raw = image_transform_args<ImageCommand>(
-            Images { binding: "IMAGES" }, BodyStream { id: 1u32 }, image_commands(steps), ImageOutput { format: .Png },
+        let raw = image_compose_args(
+            Images { binding: "IMAGES" }, BodyStream { id: 1u32 }, steps, ImageOutput { format: .Png },
         )
         let .Ok(args) = (try std.json.decode<ImageTransformArgs<ImageCommand>>(raw)) else { return false }
         if args.transforms.len() != 1u64 { return false }
@@ -475,7 +519,7 @@ test "Images sends native MIME types and ordered transformation options" (seed: 
         let source = BodyStream { id }
         let steps = [ImageTransform { rotate: ImageRotation.check(90u16) }, ImageTransform { width: .Some(width), fit: .Some(.ScaleDown) }]
         let output = ImageOutput { format: .Webp, quality: .Some(quality), anim: .Some(false) }
-        let raw = image_transform_args<ImageStep>(images, source, image_steps(steps), output)
+        let raw = image_transform_args(images, source, steps, output)
         let .Ok(args) = (try std.json.decode<ImageTransformArgs<ImageStep>>(raw)) else { return false }
         args.binding == images.binding && args.stream == id && args.format == .Webp &&
             args.quality == .Some(q) && args.anim == .Some(false) && args.transforms == [

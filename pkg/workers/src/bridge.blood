@@ -2160,54 +2160,30 @@ function imageInfo(value) {
   }
   return { format, file_size: fileSize, width, height };
 }
-function imageBackground(value) {
-  if (!isRecord(value))
-    throw new TypeError("Invalid image background");
-  const { red, green, blue, alpha } = value;
-  if (typeof red !== "number" || typeof green !== "number" || typeof blue !== "number" || typeof alpha !== "number")
-    throw new TypeError("Invalid image background");
-  return `rgba(${red},${green},${blue},${alpha / 255})`;
+function imageOptions(value, numbers, strings) {
+  if (!isRecord(value) || Array.isArray(value))
+    throw new TypeError("Invalid image options");
+  for (const [name, field] of Object.entries(value)) {
+    if (numbers.includes(name) && typeof field === "number")
+      continue;
+    if (strings.includes(name) && (typeof field === "string" || name === "repeat" && field === true))
+      continue;
+    throw new TypeError("Invalid image option");
+  }
+  return value;
 }
 function imageStep(value) {
-  if (!isRecord(value) || Array.isArray(value))
-    throw new TypeError("Invalid image transform");
-  const { width, height, fit, rotate, gravity, flip, background, blur, sharpen } = value;
-  if (width !== undefined && typeof width !== "number" || height !== undefined && typeof height !== "number" || fit !== undefined && typeof fit !== "string" || gravity !== undefined && typeof gravity !== "string" || flip !== undefined && typeof flip !== "string" || blur !== undefined && typeof blur !== "number" || sharpen !== undefined && typeof sharpen !== "number" || rotate !== undefined && typeof rotate !== "number") {
-    throw new TypeError("Invalid image transform");
-  }
-  return {
-    ...width !== undefined && { width },
-    ...height !== undefined && { height },
-    ...fit !== undefined && { fit },
-    ...rotate !== undefined && { rotate },
-    ...gravity !== undefined && { gravity },
-    ...flip !== undefined && { flip },
-    ...background !== undefined && { background: imageBackground(background) },
-    ...blur !== undefined && { blur },
-    ...sharpen !== undefined && { sharpen }
-  };
+  const step = imageOptions(value, ["width", "height", "rotate", "blur", "sharpen", "background"], ["fit", "gravity", "flip"]);
+  const rgba = step.background;
+  if (rgba === undefined)
+    return step;
+  if (typeof rgba !== "number" || !Number.isInteger(rgba) || rgba < 0 || rgba > 4294967295)
+    throw new TypeError("Invalid image background");
+  const background = `rgba(${rgba >>> 24},${rgba >>> 16 & 255},${rgba >>> 8 & 255},${(rgba & 255) / 255})`;
+  return { ...step, background };
 }
 function drawOptions(value) {
-  if (!isRecord(value) || Array.isArray(value))
-    throw new TypeError("Invalid image placement");
-  const { left, right, top, bottom, opacity, repeat, composite } = value;
-  if (opacity !== undefined && typeof opacity !== "number" || repeat !== undefined && typeof repeat !== "string" || composite !== undefined && typeof composite !== "string") {
-    throw new TypeError("Invalid image placement");
-  }
-  const offsets = {};
-  for (const [edge, pixels] of Object.entries({ left, right, top, bottom })) {
-    if (pixels === undefined)
-      continue;
-    if (typeof pixels !== "number")
-      throw new TypeError("Invalid image offset");
-    offsets[edge] = pixels;
-  }
-  return {
-    ...offsets,
-    ...opacity !== undefined && { opacity },
-    ...repeat !== undefined && { repeat: repeat === "both" ? true : repeat },
-    ...composite !== undefined && { composite }
-  };
+  return imageOptions(value, ["left", "right", "top", "bottom", "opacity"], ["repeat", "composite"]);
 }
 function composition(steps, ctx, overlays) {
   if (!Array.isArray(steps))
