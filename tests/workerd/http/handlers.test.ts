@@ -3019,7 +3019,11 @@ describe('Worker host calls on workerd', () => {
       .mockImplementationOnce(
         () =>
           new Response(content, {
-            headers: { 'cache-control': 'public, max-age=60', 'x-origin': 'first' },
+            headers: {
+              'cache-control': 'public, max-age=60',
+              'x-origin': 'first',
+              'cache-tag': 'assets',
+            },
           }),
       )
       .mockImplementation(
@@ -3033,10 +3037,12 @@ describe('Worker host calls on workerd', () => {
     const response = await worker.fetch(new Request(url), bindings, ctx)
     expect(response.status).toBe(200)
     expect(response.headers.get('x-origin')).toBe('first')
+    expect(response.headers.get('cache-tag')).toBe('assets')
     expect(await response.text()).toBe(content)
     await waitOnExecutionContext(ctx)
     const hit = await worker.fetch(new Request(url), bindings)
     expect(hit.headers.get('x-origin')).toBe('first')
+    expect(hit.headers.has('cache-tag')).toBe(false)
     expect(await hit.text()).toBe(content)
     expect(fetch).toHaveBeenCalledOnce()
     await Promise.all(
@@ -3233,7 +3239,9 @@ describe('Worker host calls on workerd', () => {
   })
 
   it.each(['/cache', '/cache?name=photos'])('uses the Workers cache at %s', async (path) => {
-    expect(await (await call(path)).text()).toBe('cached')
+    const hit = await call(path)
+    expect(hit.headers.has('cache-tag')).toBe(false)
+    expect(await hit.text()).toBe('cached')
     expect(await (await call(path, { method: 'POST' })).text()).toBe('cached')
     expect((await call(path, { method: 'DELETE' })).status).toBe(204)
     expect((await call(path, { method: 'POST' })).status).toBe(404)

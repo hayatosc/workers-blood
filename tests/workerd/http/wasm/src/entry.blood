@@ -20,7 +20,9 @@ fn cache(req: workers.Request) -> workers.Response needs { workers.Cache } fails
         return workers.Response.no_content()
     }
     if req.method == .Get {
-        let resp = workers.Response.ok_text("cached").with_header("cache-control", "public, max-age=60")
+        let resp = workers.Response.ok_text("cached")
+            .with_header("cache-control", "public, max-age=60")
+            .with_header("Cache-Tag", "assets")
         workers.Cache.put(name, req, resp)?
     }
     workers.Cache.match_request(name, req, opts)?

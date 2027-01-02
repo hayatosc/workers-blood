@@ -275,6 +275,7 @@ fn store_response(
         }
     }
     let response = resp.clone()
+    let _ = response.headers.delete("cache-tag")
     if freshness.is_some() { let _ = response.headers.delete("set-cookie") }
     std.sync.Shared.with_mutex(entries) { mut store =>
         store.insert(key, CachedResponse { response, freshness })

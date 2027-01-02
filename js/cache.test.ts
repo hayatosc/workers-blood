@@ -25,7 +25,10 @@ function stubCaches() {
 async function putBody(value = Uint8Array.of(0, 255)) {
   const request = await encodeRequest(new Request(url, { headers: { 'x-key': 'abc' } }))
   const response = await encodeResponse(
-    new Response(value, { status: 201, headers: { 'cache-control': 'public' } }),
+    new Response(value, {
+      status: 201,
+      headers: { 'cache-control': 'public', 'Cache-Tag': 'assets' },
+    }),
   )
   const body = new Uint8Array(request.length + response.length)
   body.set(request)
@@ -90,6 +93,7 @@ describe('runCacheCall', () => {
     expect(key).toMatchObject({ url, method: 'GET' })
     expect(stored.status).toBe(201)
     expect(stored.headers.get('cache-control')).toBe('public')
+    expect(stored.headers.get('cache-tag')).toBe('assets')
     expect(await stored.bytes()).toEqual(data)
   })
 
@@ -156,6 +160,7 @@ describe('runCacheCall', () => {
     expect(new Request(key).headers.get('x-key')).toBe('abc')
     expect(response.status).toBe(201)
     expect(response.headers.get('cache-control')).toBe('public')
+    expect(response.headers.get('cache-tag')).toBe('assets')
     expect(new Uint8Array(await response.arrayBuffer())).toEqual(new Uint8Array([0, 255]))
   })
 

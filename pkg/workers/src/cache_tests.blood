@@ -33,15 +33,21 @@ test "Cache.TimedMemory expires before validation or byte selection without tick
             .with_header("etag", "W/\"v1\"")
             .with_header("content-length", "5")
             .with_header("cache-control", "public, max-age=60")
+            .with_header("Cache-Tag", "assets,photo")
             .with_header("age", "20")
         Cache.put(.None, req, resp)?
+        assert resp.headers.get("cache-tag") == .Some("assets,photo")
         let check = req.clone()
         check.headers.set("if-none-match", "\"v1\"")
         let range = req.clone()
         range.headers.set("range", "bytes=1-2")
         std.sys.Clock.Test.advance(std.time.millis(39_999i64))
-        assert Cache.match_request(.None, check, opts)?.status == 304u16
-        assert Cache.match_request(.None, range, opts)?.status == 206u16
+        let validated = Cache.match_request(.None, check, opts)?
+        let partial = Cache.match_request(.None, range, opts)?
+        assert validated.status == 304u16
+        assert !validated.headers.has("cache-tag")
+        assert partial.status == 206u16
+        assert !partial.headers.has("cache-tag")
         assert Cache.match_request(.None, req, opts)?.headers.get("age") == .Some("59")
         assert std.sys.Clock.Test.reading() == 39_999_000_000u64
         std.sys.Clock.Test.advance(std.time.millis(1i64))
@@ -371,9 +377,14 @@ test "Cache.Memory isolates named caches, replaces entries and reports misses" {
         assert (try Cache.match_request(.None, req, opts)).err() == .Some(.NotFound)
         Cache.put(.None, req, Response.ok_text("default"))?
         Cache.put(named, req, Response.ok_text("old"))?
-        Cache.put(named, req, Response.bytes(201u16, "application/octet-stream", [0u8, 255u8]))?
+        let asset = Response.bytes(201u16, "application/octet-stream", [0u8, 255u8])
+            .with_header("Cache-Tag", "assets")
+            .with_header("x-cache-tag", "assets")
+        Cache.put(named, req, asset)?
         let hit = Cache.match_request(named, req, opts)?
         assert hit.status == 201u16
+        assert !hit.headers.has("cache-tag")
+        assert hit.headers.get("x-cache-tag") == .Some("assets")
         assert hit.headers.get("content-type") == .Some("application/octet-stream")
         assert hit.body == [0u8, 255u8]
         Cache.delete(named, req, opts)?
