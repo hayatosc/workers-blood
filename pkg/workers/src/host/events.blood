@@ -626,7 +626,7 @@ pub fn dispatch_stream(bytes: [u8], handler: (workers.Request, move ResponseToke
 }
 
 pub fn finish_stream(move token: ResponseToken, head: workers.Response, stream: BodyStream) needs { Host } {
-    let result = try call_empty("response.body", std.json.encode(stream))
+    let result = try call_stream_empty("response.body", stream)
     if result.is_err() {
         finish_fetch(move token, workers.Response.internal_error("invalid body stream"))
         return
@@ -653,8 +653,9 @@ pub fn ResponseWriter.write(writer: ResponseWriter, chunk: Vec<u8>) needs { Host
     writer.write_slice(chunk.view_of())?
 }
 
+@budget(max_heap_allocs: 0)
 pub fn ResponseWriter.write_stream(_writer: ResponseWriter, body: BodyStream) needs { Host } fails { CallError } {
-    call_empty("response.writeStream", std.json.encode(body))?
+    call_stream_empty("response.writeStream", body)?
 }
 
 pub fn ResponseWriter.finish(move writer: ResponseWriter) {

@@ -2121,6 +2121,37 @@ test "generated body lengths detect omitted zeros and truncated byte counts" {
     }
 }
 
+@derive(std.Json, Copy)
+struct StreamReadArgs {
+    id: u32
+    @std.Json(omit_empty)
+    timeout_ms: Option<u32>
+    @std.Json(omit_empty)
+    size: Option<u32>
+}
+
+test "stream handle fields match standard JSON across decimal widths and optional deadlines" (seed: u64) {
+    verify.property(seed: seed ^ 918u64, trials: 128) { mut t =>
+        let id = if t.bool() { std.u32.MAX } else { t.pick(4_294_967_296u64).to_u32() }
+        let deadline = match t.pick(4) {
+            0 => 0u32,
+            1 => 1u32,
+            2 => 2_147_483_647u32,
+            _ => t.pick(2_147_483_648u64).to_u32(),
+        }
+        let .Some(timeout) = FetchTimeout.check(deadline) else { return false }
+        let size: Option<u32> = match t.pick(3) {
+            0 => .None,
+            1 => .Some(std.u32.MAX),
+            _ => .Some(t.uint_span(1, 4_294_967_295).to_u32()),
+        }
+        let timeout_ms: Option<u32> = if deadline == 0u32 { .None } else { .Some(deadline) }
+        let expected = std.json.encode(StreamReadArgs { id, timeout_ms, size })
+        let (buf, len) = handle_args(id, timeout, size)
+        len == expected.len() && len <= buf.len() && std.bytes.eq(buf[0..len], expected)
+    }
+}
+
 test "stream parts preserve independent size and timeout fields" (seed: u64) {
     verify.property(seed: seed ^ 812u64, trials: 128) { mut t =>
         let id = t.uint_span(1, 4_294_967_294).to_u32()
@@ -2129,8 +2160,8 @@ test "stream parts preserve independent size and timeout fields" (seed: u64) {
         let .Some(size) = std.NonZeroU32.new(raw) else { return false }
         let deadline = if t.bool() { 0u32 } else { t.uint_span(1, 2_147_483_647).to_u32() }
         let .Some(timeout) = FetchTimeout.check(deadline) else { return false }
-        let args = stream_read_args(source, timeout, .Some(size))
-        let .Ok(decoded) = (try std.json.decode<StreamReadArgs>(args)) else { return false }
+        let (args, len) = handle_args(source.id, timeout, .Some(size))
+        let .Ok(decoded) = (try std.json.decode_bytes<StreamReadArgs>(args[0..len])) else { return false }
         if decoded.id != id || decoded.size != .Some(raw) { return false }
         if deadline == 0u32 && decoded.timeout_ms.is_some() { return false }
         if deadline != 0u32 && decoded.timeout_ms != .Some(deadline) { return false }
