@@ -1,6 +1,26 @@
 namespace r2_objects
 
 pub fn handle_with_bucket(req: workers.Request) -> workers.Response needs { workers.host.Host, workers.R2 } {
+    read_request(req) catch {
+        workers.host.BodyTooLarge { .. } => workers.Response.text(413, "request body too large"),
+        workers.host.CallError.Failed => workers.Response.bad_request("invalid body"),
+        e => workers.Response.internal_error("cannot read request body: $e"),
+    }
+}
+
+fn read_request(req: workers.Request) -> workers.Response needs { workers.host.Host, workers.R2 } fails { workers.host.CallError, workers.host.BodyTooLarge } {
+    let put = req.method == .Put && (req.path.starts_with("/objects/") || req.path.starts_with("/bucket/"))
+    let bulk_delete = req.method == .Delete && req.path == "/bucket"
+    if !put && !bulk_delete && !is_multipart(req) { return buffered(req) }
+    let .Some(body) = workers.host.request_body()? else { return buffered(req) }
+    if is_multipart(req) {
+        return multipart(req) { move upload => try workers.R2Multipart.complete_stream(move upload, body) }
+    }
+    let data = body.collect(std.u64.MAX)?
+    buffered(req.clone().with_body(move data))
+}
+
+fn buffered(req: workers.Request) -> workers.Response needs { workers.host.Host, workers.R2 } {
     if req.path != "/bucket" && !req.path.starts_with("/bucket/") { return handle(req) }
     bucket_request(req) catch {
         workers.DuplicateQueryParam { key } => workers.Response.bad_request("expected one $key"),

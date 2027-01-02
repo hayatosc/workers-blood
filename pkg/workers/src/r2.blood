@@ -159,6 +159,74 @@ fn r2_finish_part(move upload: R2Multipart, move res: Result<R2UploadedPart, R2E
     }
 }
 
+fn collect_r2_parts(
+    upload: R2Multipart,
+    next: |R2Multipart, u16| -> Result<Option<R2UploadedPart>, R2Error> from { next },
+) -> Vec<R2UploadedPart> needs { R2 } fails { R2Error }
+    ensures { parts => !parts.is_empty() && parts.len() <= R2_MAX_PART_NUMBER.to_u64() } {
+    let parts: Vec<R2UploadedPart> = []
+    loop {
+        let number = (parts.len() + 1u64).to_u16()
+        let reply = next(upload, number)
+        let ended = reply is .Ok(.None)
+        let part = match move reply {
+            .Err(err) => fail err,
+            .Ok(.Some(receipt)) => receipt,
+            .Ok(.None) if parts.is_empty() => R2.upload_part(upload.binding, upload.key, upload.upload_id, 1u16, [])?,
+            .Ok(.None) => return parts,
+        }
+        validate_part_number(number)?
+        if part.part_number != number || part.etag.is_empty() { fail .BadWire { reason: "invalid R2 part receipt" } }
+        parts.push(part)
+        if ended { return parts }
+    }
+}
+
+fn complete_r2_parts(
+    move upload: R2Multipart,
+    next: |R2Multipart, u16| -> Result<Option<R2UploadedPart>, R2Error> from { next },
+) -> R2Head needs { R2 } fails { R2Error } {
+    let parts = collect_r2_parts(upload, next) catch { err => {
+        R2Multipart.abort(move upload) catch { _ => fail err }
+        fail err
+    } }
+    R2Multipart.complete(move upload, parts)?
+}
+
+fn upload_bytes_part(upload: R2Multipart, number: u16, bytes: [u8]) -> Option<R2UploadedPart> needs { R2 } fails { R2Error } {
+    let start = (number.to_u64() - 1u64) * R2_MIN_PART_BYTES
+    if start >= bytes.len() { return .None }
+    validate_part_number(number)?
+    let end = std.num.min(start + R2_MIN_PART_BYTES, bytes.len())
+    .Some(R2.upload_part(upload.binding, upload.key, upload.upload_id, number, bytes[start..end].to_vec())?)
+}
+
+pub fn R2Multipart.complete_bytes(move upload: R2Multipart, bytes: [u8]) -> R2Head needs { R2 } fails { R2Error } {
+    complete_r2_parts(move upload) { current, number => try upload_bytes_part(current, number, bytes) }?
+}
+
+fn upload_stream_part(upload: R2Multipart, number: u16, body: workers.host.BodyStream) -> Option<R2UploadedPart> needs { workers.host.Host } fails { R2Error } {
+    let capacity = if number > R2_MAX_PART_NUMBER { 1u32 } else { R2_MIN_PART_BYTES.to_u32() }
+    let .Some(size) = std.NonZeroU32.new(capacity) else { fail .BadWire { reason: "invalid R2 part size" } }
+    let chunk = body.read_part(size) catch {
+        workers.host.CallError.BadWire => fail .BadWire { reason: "invalid R2 stream part" },
+        _ => fail .HostFailure { code: -1 },
+    }
+    let .Some(part) = chunk else { return .None }
+    .Some(workers.host.r2_upload_part_stream(upload.binding, upload.key, upload.upload_id, number, part.body)?)
+}
+
+pub fn R2Multipart.complete_stream(move upload: R2Multipart, body: workers.host.BodyStream) -> R2Head needs { R2, workers.host.Host } fails { R2Error } {
+    let result = try complete_r2_parts(move upload) { current, number => try upload_stream_part(current, number, body) }
+    match move result {
+        .Ok(head) => head,
+        .Err(err) => {
+            body.discard() ?? ()
+            fail err
+        },
+    }
+}
+
 pub fn R2Multipart.complete(move upload: R2Multipart, parts: Vec<R2UploadedPart>) -> R2Head needs { R2 } fails { R2Error } {
     let R2Multipart { binding, key, upload_id, _sealed: _ } = upload
     R2.complete_multipart(binding, key, upload_id, parts) catch { err => {

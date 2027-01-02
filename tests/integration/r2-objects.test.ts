@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ABI_KIND_RESPONSE_MANUAL, decodeResponse, encodeRequest } from '../../js/abi.ts'
 import { runFetchCall } from '../../js/fetch.ts'
 import { Invocation } from '../../js/invocation.ts'
+import type { R2MultipartUploadLike } from '../../js/r2.ts'
 import worker from '../../examples/r2-objects/worker.ts'
 
 afterEach(reset)
@@ -1014,24 +1015,111 @@ it('collects all R2 prefix pages across empty pages and rejects missing or cycli
   expect(list).toHaveBeenCalledTimes(3)
 })
 
-it('aborts a failed multipart completion and reports the original failure', async () => {
-  const abort = vi.fn<() => Promise<void>>().mockRejectedValue(new Error('abort failed'))
-  const upload = {
-    uploadId: 'upload',
-    uploadPart: (partNumber: number) => Promise.resolve({ partNumber, etag: `part-${partNumber}` }),
-    complete: () => Promise.reject(new Error('precondition failed')),
-    abort,
-  }
-  const bucket = {
+function multipartTarget() {
+  const uploadPart = vi.fn<R2MultipartUploadLike['uploadPart']>()
+  const complete = vi.fn<R2MultipartUploadLike['complete']>()
+  const abort = vi.fn<R2MultipartUploadLike['abort']>()
+  const upload = { uploadId: 'upload', uploadPart, complete, abort }
+  const BUCKET = {
     get: () => Promise.resolve(null),
     createMultipartUpload: () => Promise.resolve(upload),
     resumeMultipartUpload: () => upload,
   }
+  return { BUCKET, uploadPart, complete, abort }
+}
+
+it('uploads consecutive 5 MiB streams without waiting for the last part', async () => {
+  const { BUCKET, uploadPart, complete, abort } = multipartTarget()
+  const size = 5 * 1024 * 1024
+  const bytes = new Uint8Array(size * 2 + 3)
+  bytes.set([1, 2, 3], size - 1)
+  bytes.set([4, 5, 6], size * 2)
+  const started = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>()
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(bytes.subarray(0, size))
+      started.resolve(controller)
+    },
+  })
+  const received: number[][] = []
+  uploadPart.mockImplementation(async (partNumber, value) => {
+    const part =
+      value instanceof Uint8Array ? value : new Uint8Array(await new Response(value).arrayBuffer())
+    received.push([partNumber, part.length, part[0], part[part.length - 1]])
+    if (partNumber === 1) {
+      const controller = await started.promise
+      controller.enqueue(bytes.subarray(size))
+      controller.close()
+    }
+    return { partNumber, etag: `part-${partNumber}` }
+  })
+  complete.mockResolvedValue({
+    key: 'parts',
+    size: bytes.byteLength,
+    etag: 'joined',
+  })
+  const response = await worker.fetch(
+    new Request('https://app/multipart/parts', { method: 'POST', body }),
+    { BUCKET },
+  )
+  expect(response.status).toBe(200)
+  expect(response.headers.get('etag')).toBe('"joined"')
+  expect(received).toEqual([
+    [1, size, 0, 1],
+    [2, size, 2, 0],
+    [3, 3, 4, 6],
+  ])
+  expect(uploadPart.mock.calls.every(([, part]) => part instanceof ReadableStream)).toBe(true)
+  expect(complete).toHaveBeenCalledExactlyOnceWith([
+    { partNumber: 1, etag: 'part-1' },
+    { partNumber: 2, etag: 'part-2' },
+    { partNumber: 3, etag: 'part-3' },
+  ])
+  expect(abort).not.toHaveBeenCalled()
+})
+
+it.each(['read', 'send'])('aborts a multipart %s failure and releases the input', async (stage) => {
+  const { BUCKET, uploadPart, complete, abort } = multipartTarget()
+  const cancel = vi.fn<() => void>()
+  const started = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>()
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new Uint8Array(5 * 1024 * 1024))
+      started.resolve(controller)
+    },
+    cancel,
+  })
+  uploadPart.mockImplementation(async (partNumber, part) => {
+    if (stage === 'send') throw new Error('No such upload')
+    if (part instanceof ReadableStream) await part.pipeTo(new WritableStream())
+    const controller = await started.promise
+    controller.error(new Error('source failed'))
+    return { partNumber, etag: 'saved' }
+  })
+  abort.mockRejectedValue(new Error('abort failed'))
+  const response = await worker.fetch(
+    new Request('https://app/multipart/failure', { method: 'POST', body }),
+    { BUCKET },
+  )
+  expect(response.status).toBe(stage === 'read' ? 500 : 404)
+  expect(uploadPart).toHaveBeenCalledOnce()
+  expect(complete).not.toHaveBeenCalled()
+  expect(abort).toHaveBeenCalledOnce()
+  expect(cancel).toHaveBeenCalledTimes(stage === 'read' ? 0 : 1)
+})
+
+it('aborts a failed multipart completion and reports the original failure', async () => {
+  const { BUCKET, uploadPart, complete, abort } = multipartTarget()
+  uploadPart.mockImplementation((partNumber) =>
+    Promise.resolve({ partNumber, etag: `part-${partNumber}` }),
+  )
+  complete.mockRejectedValue(new Error('precondition failed'))
+  abort.mockRejectedValue(new Error('abort failed'))
   const req = new Request('https://app/multipart/failure', {
     method: 'POST',
     body: new Uint8Array(5 * 1024 * 1024 + 1),
   })
-  const response = await worker.fetch(req, { BUCKET: bucket })
+  const response = await worker.fetch(req, { BUCKET })
   expect(response.status).toBe(412)
   expect(await response.text()).toBe('precondition failed')
   expect(abort).toHaveBeenCalledOnce()

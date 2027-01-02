@@ -44,6 +44,68 @@ test "R2Key.from_path decodes once before applying UTF-8 length limits" {
     assert (try R2Key.from_path(encoded)).is_err()
 }
 
+test "multipart byte uploads keep empty, full and short final parts in byte order" {
+    provide { R2.Memory } {
+        let key = R2Key.parse("joined")?
+        for size in [0u64, 1u64, R2_MIN_PART_BYTES, 2u64 * R2_MIN_PART_BYTES + 3u64] {
+            let bytes = Vec.filled<u8>(size, 17u8)
+            if size > R2_MIN_PART_BYTES { bytes[R2_MIN_PART_BYTES] = 42u8 }
+            if size > 0u64 { bytes[size - 1u64] = 201u8 }
+            let upload = r2_begin_multipart("bucket", key, .Some("application/octet-stream"))?
+            let head = R2Multipart.complete_bytes(move upload, bytes.view_of())?
+            assert head.size == size && head.content_type == .Some("application/octet-stream")
+            let .Some(object) = R2.get("bucket", key, .None)? else { assert false; return }
+            assert object.head == head && object.body == bytes
+        }
+    }
+}
+
+test "automatic multipart uploads abort bad receipts and preserve the first failure" {
+    provide { R2.Memory } {
+        let key = R2Key.parse("unchanged")?
+        let original = R2.put("b", key, [77u8], R2PutOptions.default())?
+        for fault in ["read", "order", "etag", "abort"] {
+            let id = R2.create_multipart("b", key, .None)?
+            if fault == "abort" { R2.abort_multipart("b", key, id)? }
+            let upload = r2_resume_multipart("b", key, id)?
+            let calls = 0u16
+            let result = try complete_r2_parts(move upload) { _, number =>
+                calls += 1u16
+                assert calls == number
+                if number == 1u16 { return .Ok(.Some(R2UploadedPart { part_number: number, etag: "first" })) }
+                if fault == "order" { return .Ok(.Some(R2UploadedPart { part_number: 1u16, etag: "again" })) }
+                if fault == "etag" { return .Ok(.Some(R2UploadedPart { part_number: number, etag: "" })) }
+                .Err(.HostFailure { code: -9 })
+            }
+            assert calls == 2u16
+            if fault == "read" || fault == "abort" { assert result == .Err(.HostFailure { code: -9 }) }
+            else { assert result is .Err(.BadWire { .. }) }
+            assert R2.head("b", key)? == .Some(original.clone())
+            assert (try R2.abort_multipart("b", key, id)) == .Err(.UploadNotFound { upload_id: id })
+        }
+    }
+}
+
+test "the multipart collector stops at the R2 part limit and accepts EOF at exactly the limit" {
+    provide { R2.Memory } {
+        let key = R2Key.parse("large")?
+        let upload = r2_begin_multipart("b", key, .None)?
+        for more in [false, true] {
+            let result = try collect_r2_parts(upload) { _, number =>
+                if number == 10001u16 && !more { return .Ok(.None) }
+                .Ok(.Some(R2UploadedPart { part_number: number, etag: "saved" }))
+            }
+            if more { assert result == .Err(.InvalidPartNumber { part_number: 10001u16 }) }
+            else {
+                let .Ok(parts) = move result else { assert false; continue }
+                assert parts.len() == 10_000u64
+                assert parts[0].part_number == 1u16 && parts[9999].part_number == 10000u16
+            }
+        }
+        R2Multipart.abort(move upload)?
+    }
+}
+
 test "failed multipart completion consumes the upload without replacing the object" {
     provide { R2.Memory } {
         let key = R2Key.parse("saved")?

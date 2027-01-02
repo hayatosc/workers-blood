@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "mkdir -p dist && blood build r2_objects.wasm.wb_handle_fetch --target wasm32-unknown-unknown --emit cdylib -o dist/app.wasm",
+    "build": "mkdir -p dist && blood build r2_objects.wasm.wb_handle_stream --target wasm32-unknown-unknown --emit cdylib -o dist/app.wasm",
     "dev": "bun run build && bunx cf dev",
     "deploy": "bun run build && bunx cf deploy"
   }

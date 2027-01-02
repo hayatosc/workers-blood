@@ -12,8 +12,8 @@ fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs {
     workers.host.finish_fetch(move token, r2_objects.handle_with_bucket(req))
 }
 
-@export("wb_handle_fetch")
-pub fn wb_handle_fetch(req_bytes: [u8]) {
+@export("wb_handle_stream")
+pub fn wb_handle_stream(req_bytes: [u8]) {
     provide { workers.host.Host, workers.host.R2Host } {
         workers.host.dispatch_stream(req_bytes, respond)
     }

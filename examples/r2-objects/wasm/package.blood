@@ -1,7 +1,7 @@
 /// Freestanding wasm32-unknown-unknown cdylib entry for `r2_objects`.
 Package {
     name: "r2_objects.wasm"
-    entry: "r2_objects.wasm.wb_handle_fetch"
+    entry: "r2_objects.wasm.wb_handle_stream"
     caps: []
     deps: [
         Dep { name: "r2_objects", caps: [] }

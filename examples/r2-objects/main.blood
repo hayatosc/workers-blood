@@ -129,28 +129,26 @@ pub fn handle(req: workers.Request) -> workers.Response needs { workers.R2 } {
         return workers.Response.method_not_allowed()
     }
 
-    if req.method == .Post && req.path.starts_with("/multipart/") {
-        if has_write_precondition(req.headers) { return workers.Response.bad_request("R2 does not support conditional multipart uploads") }
-        let key = workers.R2Key.from_path(req.path[11..req.path.len()].clone()) catch { e => return r2_err_response(e) }
-        let min_part = workers.R2_MIN_PART_BYTES
-        let size = req.body.len()
-        let content_type = req.header("content-type")
-        return try {
-            let head = if size <= min_part {
-                workers.R2.put("BUCKET", key, req.body, workers.R2PutOptions { content_type, only_if: .None })?
-            } else {
-                let mid = std.num.max(min_part, (size + 1u64) / 2u64)
-                let mp = workers.r2_begin_multipart("BUCKET", key, content_type)?
-                let (mp, p1) = workers.R2Multipart.upload_part(move mp, 1u16, req.body[0..mid].to_vec())?
-                let (mp, p2) = workers.R2Multipart.upload_part(move mp, 2u16, req.body[mid..size].to_vec())?
-                workers.R2Multipart.complete(move mp, [p1, p2])?
-            }
-            let resp = workers.Response.ok_text(head.etag)
-            workers.Response.with_header(move resp, "etag", head.http_etag())
-        } catch {
-            e => r2_err_response(e),
-        }
+    if is_multipart(req) {
+        return multipart(req) { move upload => try workers.R2Multipart.complete_bytes(move upload, req.body.view_of()) }
     }
 
     workers.Response.not_found("not found")
+}
+
+fn is_multipart(req: workers.Request) -> bool {
+    req.method == .Post && req.path.starts_with("/multipart/")
+}
+
+fn multipart(
+    req: workers.Request,
+    finish: (move workers.R2Multipart) -> Result<workers.R2Head, workers.R2Error> from { finish },
+) -> workers.Response needs { workers.R2 } {
+    if has_write_precondition(req.headers) { return workers.Response.bad_request("R2 does not support conditional multipart uploads") }
+    let key = workers.R2Key.from_path(req.path[11..]) catch { e => return r2_err_response(e) }
+    let upload = workers.r2_begin_multipart("BUCKET", key, req.header("content-type")) catch { e => return r2_err_response(e) }
+    match finish(move upload) {
+        .Ok(head) => workers.Response.ok_text(head.etag).with_header("etag", head.http_etag()),
+        .Err(e) => r2_err_response(e),
+    }
 }
