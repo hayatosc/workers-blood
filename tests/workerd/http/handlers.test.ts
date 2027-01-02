@@ -2432,6 +2432,13 @@ describe('Worker host calls on workerd', () => {
       {
         scriptName: 'dispatch',
         eventTimestamp: 1700000000123,
+        cpuTime: 0,
+        wallTime: 15,
+        executionModel: 'stateless',
+        scriptVersion: { tag: 'edge' },
+        diagnosticsChannelEvents: [
+          { timestamp: 1700000000123, channel: 'orders', message: { size: 3 } },
+        ],
         outcome: 'ok',
         event: {
           request: { method: 'GET', url: 'https://app/REDACTED', getUnredacted },
@@ -2459,7 +2466,7 @@ describe('Worker host calls on workerd', () => {
     ]
     await worker.tail(events, { METRICS: { writeDataPoint } })
     expect(writeDataPoint.mock.calls).toEqual([
-      [{ indexes: ['tail'], blobs: ['dispatch', 'ok'], doubles: [503, 1, 0] }],
+      [{ indexes: ['tail'], blobs: ['dispatch', 'ok', 'edge'], doubles: [503, 1, 0, 0, 15, 1] }],
       [{ indexes: ['tail'], blobs: ['tenant', 'exception'], doubles: [200, 0, 1] }],
       [{ indexes: ['tail'], blobs: [null, 'unknown'], doubles: [0, 0, 0] }],
     ])
@@ -2494,6 +2501,12 @@ describe('Worker host calls on workerd', () => {
     await expect(
       worker.tail([item, { ...item, eventTimestamp: Number.NaN }], target),
     ).rejects.toThrow('Invalid tail event timestamp')
+    await expect(worker.tail([item, { ...item, cpuTime: Number.NaN }], target)).rejects.toThrow(
+      'Invalid tail execution time',
+    )
+    await expect(worker.tail([item, { ...item, wallTime: -1 }], target)).rejects.toThrow(
+      'Invalid tail execution time',
+    )
     expect(writeDataPoint).not.toHaveBeenCalled()
     const scriptName = 'é'.repeat(8191)
     await worker.tail([...Array.from({ length: 249 }, () => item), { ...item, scriptName }], target)

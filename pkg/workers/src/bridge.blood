@@ -7145,9 +7145,13 @@ function createWorker(wasmModule) {
       await email.finish();
     },
     async tail(events, env, ctx) {
-      for (const { eventTimestamp } of events) {
+      for (const { eventTimestamp, cpuTime, wallTime } of events) {
         if (eventTimestamp !== null && (!Number.isSafeInteger(eventTimestamp) || eventTimestamp < 0))
           throw new TypeError("Invalid tail event timestamp");
+        for (const time of [cpuTime, wallTime]) {
+          if (time !== undefined && (!Number.isInteger(time) || time < 0 || time > 4294967295))
+            throw new TypeError("Invalid tail execution time");
+        }
       }
       await runWithBytes(wasmModule, new Invocation(env), ctx, "wb_handle_tail", json(events));
     },

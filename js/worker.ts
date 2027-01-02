@@ -119,19 +119,40 @@ export interface ScheduledWorkerHandler extends WorkerHandler {
   scheduled(event: ScheduledEventLike, env: WorkerEnv, ctx?: ExecutionContextLike): Promise<void>
 }
 
+interface TailErrorLike {
+  readonly name: string
+  readonly message: string
+  readonly stack?: string
+}
+
 export interface TailItemLike {
   readonly scriptName: string | null
   readonly eventTimestamp: number | null
   readonly event: unknown
   readonly outcome: string
-  readonly logs: readonly { timestamp: number; level: string; message: unknown }[]
-  readonly exceptions: readonly {
+  readonly logs: readonly {
     timestamp: number
-    name: string
-    message: string
-    stack?: string
+    level: string
+    message: unknown
+    errorInfo?: readonly (TailErrorLike | null)[]
   }[]
+  readonly exceptions: readonly (TailErrorLike & { timestamp: number })[]
   readonly truncated?: boolean
+  readonly cpuTime?: number
+  readonly wallTime?: number
+  readonly executionModel?: string
+  readonly entrypoint?: string
+  readonly scriptVersion?: { id?: string; tag?: string; message?: string }
+  readonly scriptTags?: readonly string[]
+  readonly dispatchNamespace?: string
+  readonly durableObjectId?: string
+  readonly preview?: { id: string; slug: string; name: string }
+  readonly tailAttributes?: Record<string, boolean | number | string>
+  readonly diagnosticsChannelEvents?: readonly {
+    timestamp: number
+    channel: string
+    message: unknown
+  }[]
 }
 
 export interface TailWorkerHandler extends ScheduledWorkerHandler {
@@ -1248,12 +1269,16 @@ export function createWorker(wasmModule: WebAssembly.Module): EmailWorkerHandler
       await email.finish()
     },
     async tail(events, env, ctx) {
-      for (const { eventTimestamp } of events) {
+      for (const { eventTimestamp, cpuTime, wallTime } of events) {
         if (
           eventTimestamp !== null &&
           (!Number.isSafeInteger(eventTimestamp) || eventTimestamp < 0)
         )
           throw new TypeError('Invalid tail event timestamp')
+        for (const time of [cpuTime, wallTime]) {
+          if (time !== undefined && (!Number.isInteger(time) || time < 0 || time > 0xffff_ffff))
+            throw new TypeError('Invalid tail execution time')
+        }
       }
       await runWithBytes(wasmModule, new Invocation(env), ctx, 'wb_handle_tail', json(events))
     },

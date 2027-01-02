@@ -2159,6 +2159,39 @@ test "Tail decodes a typed projection and preserves mixed console arguments" {
     assert decode_tail<TailTrigger>("[]")?.is_empty()
 }
 
+test "Tail decodes runtime metadata and keeps log errors aligned with console arguments" {
+    let batch = decode_tail<TailTrigger>(r#"[{
+        "scriptName": "tenant", "entrypoint": "Store", "executionModel": "durableObject",
+        "scriptVersion": {"id": "version", "tag": "v1", "message": "ship"},
+        "dispatchNamespace": "apps", "scriptTags": ["edge", "茶"], "durableObjectId": "obj",
+        "preview": {"id": "preview", "name": "Example", "slug": "example"},
+        "tailAttributes": {"region": "east", "ok": true, "items": 3.5},
+        "cpuTime": 0, "wallTime": 17, "outcome": "ok", "exceptions": [],
+        "logs": [{"timestamp": 35, "level": "error", "message": ["job", {}],
+            "errorInfo": [null, {"name": "Error", "message": "late", "stack": "at job"}]}],
+        "diagnosticsChannelEvents": [{"timestamp": 36, "channel": "orders", "message": {"id": 42}}]
+    }, {"outcome": "ok", "logs": [], "exceptions": []}]"#)?
+    assert batch.len() == 2
+    let item: view TailItem<TailTrigger> = batch[0]
+    assert item.entrypoint == .Some("Store") && item.execution_model == .Some("durableObject")
+    assert item.script_version == .Some(TailScriptVersion { id: .Some("version"), tag: .Some("v1"), message: .Some("ship") })
+    assert item.script_tags == ["edge", "茶"] && item.dispatch_namespace == .Some("apps")
+    assert item.durable_object_id == .Some("obj")
+    assert item.preview == .Some(TailPreview { id: "preview", name: "Example", slug: "example" })
+    assert item.tail_attributes.get("ok")? == .Bool { value: true }
+    assert item.tail_attributes.get("region")? == .Str { value: "east" }
+    assert std.json.encode(item.tail_attributes.get("items")?) == "3.5"
+    assert item.cpu_time_ms == .Some(0u32) && item.wall_time_ms == .Some(17u32)
+    let errors = item.logs[0].error_info
+    assert errors.len() == 2 && errors[0].is_none()
+    assert errors[1] == .Some(TailLogError { name: "Error", message: "late", stack: .Some("at job") })
+    let diagnostic = item.diagnostics_channel_events[0]
+    assert diagnostic.channel == "orders" && diagnostic.timestamp_ms == 36
+    assert std.json.encode(diagnostic.message) == r#"{"id":42}"#
+    assert batch[1].cpu_time_ms.is_none() && batch[1].wall_time_ms.is_none()
+    assert batch[1].diagnostics_channel_events.is_empty() && batch[1].script_version.is_none()
+}
+
 test "Tail preserves producer order and keeps HTTP status independent of outcome" (seed: u64) {
     verify.property(seed: seed ^ 519u64, trials: 100) { mut t =>
         let input = t.vec<TailItem<TailTrigger>>(8) { mut sample =>
@@ -2169,6 +2202,12 @@ test "Tail preserves producer order and keeps HTTP status independent of outcome
             let message = sample.utf8(32)
             TailItem {
                 script_name: .Some(sample.utf8(24)), event_timestamp_ms: .Some(time), event,
+                cpu_time_ms: if sample.bool() { .Some(sample.uint_span(0, 4_294_967_295).to_u32()) } else { .None },
+                wall_time_ms: if sample.bool() { .Some(sample.uint_span(0, 4_294_967_295).to_u32()) } else { .None },
+                script_version: .Some(TailScriptVersion { tag: .Some(sample.utf8(16)) }),
+                diagnostics_channel_events: [TailDiagnostic {
+                    timestamp_ms: time, channel: "items", message: .Bool { value: sample.bool() },
+                }],
                 outcome: if sample.bool() { "ok" } else { "exceededCpu" },
                 logs: [TailLog { timestamp_ms: time, level: "log", message: .Str { value: message } }],
                 exceptions: [], truncated: .Some(sample.bool()),
@@ -2181,6 +2220,8 @@ test "Tail preserves producer order and keeps HTTP status independent of outcome
             if items[i].outcome != input[i].outcome || items[i].event != input[i].event || items[i].logs != input[i].logs { return false }
             if items[i].script_name != input[i].script_name || items[i].event_timestamp_ms != input[i].event_timestamp_ms { return false }
             if items[i].truncated != input[i].truncated { return false }
+            if items[i].cpu_time_ms != input[i].cpu_time_ms || items[i].wall_time_ms != input[i].wall_time_ms { return false }
+            if items[i].script_version != input[i].script_version || items[i].diagnostics_channel_events != input[i].diagnostics_channel_events { return false }
         }
         (try decode_tail<TailTrigger>(bytes.view_of()[0..t.pick(bytes.len())])).is_err()
     }
@@ -2192,6 +2233,10 @@ test "Tail rejects a malformed later item before dispatch" {
         r#"{"outcome":" ","logs":[],"exceptions":[]}"#,
         r#"{"outcome":"\ufeff\u2028","logs":[],"exceptions":[]}"#,
         r#"{"outcome":"ok","logs":[],"exceptions":[],"eventTimestamp":9007199254740992}"#,
+        r#"{"outcome":"ok","logs":[],"exceptions":[],"cpuTime":4294967296}"#,
+        r#"{"outcome":"ok","logs":[],"exceptions":[],"wallTime":-1}"#,
+        r#"{"outcome":"ok","logs":[],"exceptions":[],"tailAttributes":{"extra":[]}}"#,
+        r#"{"outcome":"ok","logs":[],"exceptions":[],"diagnosticsChannelEvents":[{"timestamp":9007199254740992,"channel":"jobs","message":1}]}"#,
         r#"{"outcome":"ok","logs":[{"level":"log","timestamp":9007199254740992,"message":[]}],"exceptions":[]}"#,
         r#"{"outcome":"ok","logs":[],"exceptions":[{"timestamp":9007199254740992,"message":"err","name":"Error"}]}"#,
         r#"{"outcome":"ok","logs":[],"exceptions":[],"event":{"response":{"status":"200"}}}"#,

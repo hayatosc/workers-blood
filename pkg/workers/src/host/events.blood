@@ -119,11 +119,46 @@ pub layer Console(min_level: std.log.Level): std.Log needs { ConsoleHost } {
 }
 
 @derive(std.Json, Eq)
+pub struct TailScriptVersion {
+    @std.Json(omit_empty)
+    pub id: Option<str> = .None
+    @std.Json(omit_empty)
+    pub tag: Option<str> = .None
+    @std.Json(omit_empty)
+    pub message: Option<str> = .None
+}
+
+@derive(std.Json, Eq)
+pub struct TailPreview {
+    pub id: str
+    pub slug: str
+    pub name: str
+}
+
+@derive(std.Json, Eq)
+pub struct TailDiagnostic {
+    @std.Json(rename: "timestamp")
+    pub timestamp_ms: u64
+    pub channel: str
+    pub message: std.json.Value
+}
+
+@derive(std.Json, Eq)
+pub struct TailLogError {
+    pub name: str
+    pub message: str
+    @std.Json(omit_empty)
+    pub stack: Option<str> = .None
+}
+
+@derive(std.Json, Eq)
 pub struct TailLog {
     @std.Json(rename: "timestamp")
     pub timestamp_ms: u64
     pub level: str
     pub message: std.json.Value
+    @std.Json(rename: "errorInfo", omit_empty)
+    pub error_info: Vec<Option<TailLogError>> = []
 }
 
 @derive(std.Json, Eq)
@@ -146,6 +181,28 @@ pub struct TailItem<E> {
     pub logs: Vec<TailLog>
     pub exceptions: Vec<TailException>
     pub truncated: Option<bool> = .None
+    @std.Json(rename: "cpuTime", omit_empty)
+    pub cpu_time_ms: Option<u32> = .None
+    @std.Json(rename: "wallTime", omit_empty)
+    pub wall_time_ms: Option<u32> = .None
+    @std.Json(rename: "executionModel", omit_empty)
+    pub execution_model: Option<str> = .None
+    @std.Json(omit_empty)
+    pub entrypoint: Option<str> = .None
+    @std.Json(rename: "scriptVersion", omit_empty)
+    pub script_version: Option<TailScriptVersion> = .None
+    @std.Json(rename: "scriptTags", omit_empty)
+    pub script_tags: Vec<str> = []
+    @std.Json(rename: "dispatchNamespace", omit_empty)
+    pub dispatch_namespace: Option<str> = .None
+    @std.Json(rename: "durableObjectId", omit_empty)
+    pub durable_object_id: Option<str> = .None
+    @std.Json(omit_empty)
+    pub preview: Option<TailPreview> = .None
+    @std.Json(rename: "tailAttributes", omit_empty)
+    pub tail_attributes: Map<str, std.json.Value> = Map.new<str, std.json.Value>()
+    @std.Json(rename: "diagnosticsChannelEvents", omit_empty)
+    pub diagnostics_channel_events: Vec<TailDiagnostic> = []
 }
 
 pub fn decode_tail<E: std.Json>(bytes: [u8]) -> Vec<TailItem<E>> fails { CallError } {
@@ -160,6 +217,12 @@ pub fn decode_tail<E: std.Json>(bytes: [u8]) -> Vec<TailItem<E>> fails { CallErr
         }
         for exception in item.exceptions {
             if exception.timestamp_ms > 9_007_199_254_740_991u64 { fail .BadWire }
+        }
+        for diagnostic in item.diagnostics_channel_events {
+            if diagnostic.timestamp_ms > 9_007_199_254_740_991u64 { fail .BadWire }
+        }
+        for attribute in item.tail_attributes.values_view() {
+            if attribute is .Null || attribute is .List { .. } || attribute is .Object { .. } { fail .BadWire }
         }
     }
     items
