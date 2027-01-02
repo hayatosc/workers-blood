@@ -267,6 +267,72 @@ test "Vectorize filter paths count Unicode scalars independently of compact JSON
     }
 }
 
+test "Vectorize getByIds accepts any permutation of a requested subset including repeated IDs" (seed: u64) {
+    verify.property(seed: seed ^ 1045u64, trials: 96) { mut t =>
+        let requested: Vec<str> = []
+        let returned: Vec<VectorizeVector<str>> = []
+        let count = t.uint_span(1u64, 48u64)
+        for _ in 0u64..count {
+            let id = "茶-${t.pick(8u64)}"
+            if t.bool() { returned.push(.{ id: id.clone(), values: [0.0] }) }
+            requested.push(id)
+        }
+        if t.bool() { returned.push(.{ id: "茶-${t.pick(9u64)}", values: [1.0] }) }
+        for i in 0u64..returned.len() { returned.swap(i, t.pick(i + 1u64)) }
+        let valid = true
+        for item in returned {
+            let available = std.slice.count(requested.view_of()) { id => id == item.id }
+            let seen = std.slice.count(returned.view_of()) { vector => vector.id == item.id }
+            if seen > available { valid = false; break }
+        }
+        vectorize_requested_ids(requested.view_of(), returned.view_of()) == valid
+    }
+}
+
+test "Vectorize getByIds checks ordered subsets without allocating or copying vector data" {
+    let requested: Vec<str> = []
+    let returned: Vec<VectorizeVector<str>> = []
+    for i in 0u64..1000u64 {
+        requested.push("id-$i")
+        if i % 2u64 == 0u64 { returned.push(.{ id: "id-$i", values: [1.0] }) }
+    }
+    let before = std.perf.heap_allocs()
+    validate_returned_vectors(requested.view_of(), returned)?
+    assert std.perf.heap_allocs() == before
+    returned.reverse()
+    let start = std.perf.heap_allocs()
+    validate_returned_vectors(requested.view_of(), returned)?
+    assert std.perf.heap_allocs() - start <= 2u64
+    assert returned[0].id == "id-998" && returned[499].id == "id-0"
+}
+
+test "Vectorize queries use one dimension and honor the requested namespace when present" (seed: u64) {
+    verify.property(seed: seed ^ 1046u64, trials: 96) { mut t =>
+        let query = VectorizeQuery<str> { top_k: 10u32 }
+        if t.bool() { query.r#namespace = .Some("docs") }
+        let width: Option<u64> = if t.bool() { .Some(2u64) } else { .None }
+        let page = VectorizeMatches<str> { count: t.pick(12), matches: [] }
+        let valid = page.count <= 10u64
+        let expected = width
+        for i in 0u64..page.count {
+            let item = VectorizeMatch<str> { id: "v-$i", score: 0.5, r#namespace: .None, metadata: .None, values: .None }
+            if t.bool() {
+                let n = if t.pick(5) == 0 { 3u64 } else { 2u64 }
+                item.values = .Some(Vec.filled<f64>(n, 0.1))
+                if (expected ?? n) != n { valid = false }
+                expected = .Some(n)
+            }
+            if t.bool() {
+                let name = if t.pick(5) == 0 { "other" } else { "docs" }
+                if query.r#namespace.is_some() && name != "docs" { valid = false }
+                item.r#namespace = .Some(name)
+            }
+            page.matches.push(item)
+        }
+        (try validate_returned_matches(move page, query, width)).is_ok() == valid
+    }
+}
+
 test "VectorizeMatches decodes omitted values and rejects mismatched metadata" {
     let text = r#"{"count":1,"matches":[{"id":"a","score":0.25}]}"#
     let result = std.json.decode<VectorizeMatches<VectorizeTestMetadata>>(text)?
