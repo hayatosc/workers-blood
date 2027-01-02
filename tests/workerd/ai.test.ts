@@ -708,7 +708,7 @@ describe('Workers AI with a local binding on workerd', () => {
     expect(run).toHaveBeenCalledWith(
       'test/text',
       { prompt },
-      { gateway: { id: 'test', skipCache: false, cacheTtl: 60 } },
+      { gateway: { id: 'test', skipCache: false, cacheTtl: 60 }, tags: ['team:docs', 'v1.2'] },
     )
   })
 

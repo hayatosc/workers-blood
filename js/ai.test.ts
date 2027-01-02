@@ -448,6 +448,22 @@ describe('Workers AI document conversion', () => {
 })
 
 describe('Workers AI binding', () => {
+  it('passes inference tags independently of gateway and batch settings', async () => {
+    const { call, run } = mockAi()
+    const tags = ['app:news', 'v1.3', 'team@eu']
+    run.mockResolvedValueOnce({ response: 'ok' }).mockResolvedValueOnce({ request_id: 'job' })
+    await call('ai.run', { options: { tags } })
+    expect(run).toHaveBeenCalledExactlyOnceWith('test/model', { prompt: 'hi' }, { tags })
+    const options = { tags, gateway: { id: 'main' }, queueRequest: true }
+    const inputs = { requests: [{ prompt: 'tea' }] }
+    await call('ai.run', { options }, json(inputs))
+    expect(run).toHaveBeenLastCalledWith('test/model', inputs, options)
+    await expect(call('ai.run', { options: { tags: ['a', false] } })).rejects.toThrow(
+      'Invalid AI tags',
+    )
+    expect(run).toHaveBeenCalledTimes(2)
+  })
+
   it('queues only requested AI batches and preserves gateway settings', async () => {
     const { call, run } = mockAi()
     const requests = [{ prompt: 'first', external_reference: 'a' }, { prompt: 'second' }]

@@ -188,25 +188,10 @@ pub fn WebSocketEvent.decode(bytes: [u8]) -> WebSocketEvent fails { CallError } 
     }
 }
 
-@budget(max_heap_allocs: 0)
-fn index_hibernation_tags(tags: [str], mut indices: [u64]) -> u64 fails { CallError }
-    requires indices.len() == WEBSOCKET_MAX_TAGS
-    ensures { count => count <= WEBSOCKET_MAX_TAGS && count <= tags.len() } {
-    let count = 0u64
-    for i in 0..tags.len() {
-        if tags[i].len() > WEBSOCKET_MAX_TAG_BYTES { fail .Invalid }
-        if std.slice.any(indices[0..count], { j => tags[j] == tags[i] }) { continue }
-        if count == WEBSOCKET_MAX_TAGS { fail .Invalid }
-        indices[count] = i
-        count += 1u64
-    }
-    count
-}
-
 fn hibernation_tags(tags: [str]) -> Vec<str> fails { CallError }
     ensures { out => out.len() <= WEBSOCKET_MAX_TAGS && out.len() <= tags.len() } {
     let indices = [0u64; 10]
-    let count = index_hibernation_tags(tags, mut indices)?
+    let count = index_distinct_tags(tags, mut indices, WEBSOCKET_MAX_TAGS, WEBSOCKET_MAX_TAG_BYTES)?
     let out: Vec<str> = Vec.with_capacity(count)
     for i in indices[0..count] { out.push(tags[i].clone()) }
     out
@@ -215,7 +200,7 @@ fn hibernation_tags(tags: [str]) -> Vec<str> fails { CallError }
 @budget(max_heap_allocs: 1)
 fn hibernation_args(protocol: Option<str>, tags: [str]) -> str fails { CallError } {
     let indices = [0u64; 10]
-    let count = index_hibernation_tags(tags, mut indices)?
+    let count = index_distinct_tags(tags, mut indices, WEBSOCKET_MAX_TAGS, WEBSOCKET_MAX_TAG_BYTES)?
     let size = 24u64 + host_json_size(protocol) + count
     for i in indices[0..count] { size += std.json.str_encoded_len(tags[i]) }
     let writer = std.json.Writer.with_capacity(size)

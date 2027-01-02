@@ -1046,8 +1046,7 @@ function honoExecutionContext(context: HonoContextLike) {
 }
 
 export function createHonoMiddleware(wasmModule: WebAssembly.Module) {
-  if (!handles(workerExports(wasmModule), 'wb_handle_hono'))
-    throw new Error('Missing wb_handle_hono export')
+  workerExports(wasmModule, 'wb_handle_hono')
   return async (context: HonoContextLike, next: () => Promise<void>): Promise<Response | void> => {
     const env = context.env ?? {}
     if (!isRecord(env)) throw new TypeError('Invalid Hono environment')
@@ -1174,14 +1173,12 @@ function workflowStepEntry(
 }
 
 export function createWorkflowStep(wasmModule: WebAssembly.Module) {
-  if (!handles(workerExports(wasmModule), 'wb_handle_workflow_step'))
-    throw new Error('Missing wb_handle_workflow_step export')
+  workerExports(wasmModule, 'wb_handle_workflow_step')
   return workflowStepEntry(wasmModule, 'wb_handle_workflow_step')
 }
 
 export function createWorkflow(wasmModule: WebAssembly.Module, className?: string) {
-  const names = workerExports(wasmModule)
-  if (!handles(names, 'wb_handle_workflow')) throw new Error('Missing wb_handle_workflow export')
+  const names = workerExports(wasmModule, 'wb_handle_workflow')
   const execute = handles(names, 'wb_handle_workflow_step')
     ? workflowStepEntry(wasmModule, 'wb_handle_workflow_step', className)
     : undefined
@@ -1205,8 +1202,7 @@ export function createWorkflow(wasmModule: WebAssembly.Module, className?: strin
 }
 
 export function createRpcHandler(wasmModule: WebAssembly.Module) {
-  if (!handles(workerExports(wasmModule), 'wb_handle_rpc'))
-    throw new Error('Missing wb_handle_rpc export')
+  workerExports(wasmModule, 'wb_handle_rpc')
   return async (
     input: unknown,
     env: WorkerEnv,
@@ -1240,8 +1236,7 @@ export function createRpcHandler(wasmModule: WebAssembly.Module) {
 }
 
 export function createDurableObjectWebSocket(wasmModule: WebAssembly.Module, className?: string) {
-  if (!handles(workerExports(wasmModule), 'wb_handle_websocket'))
-    throw new Error('Missing wb_handle_websocket export')
+  workerExports(wasmModule, 'wb_handle_websocket')
   const dispatch = async (
     socket: WebSocket,
     bytes: Uint8Array,
@@ -1279,8 +1274,7 @@ export function createDurableObjectWebSocket(wasmModule: WebAssembly.Module, cla
 }
 
 export function createDurableObjectAlarm(wasmModule: WebAssembly.Module) {
-  if (!handles(workerExports(wasmModule), 'wb_handle_alarm'))
-    throw new Error('Missing wb_handle_alarm export')
+  workerExports(wasmModule, 'wb_handle_alarm')
   return async (
     info: DurableAlarmInfoLike | undefined,
     env: WorkerEnv,
@@ -1298,8 +1292,7 @@ export function createDurableObjectFetch(
   className?: string,
   { requestHeaders }: WorkerOptions = {},
 ) {
-  if (!handles(workerExports(wasmModule), 'wb_handle_durable'))
-    throw new Error('Missing wb_handle_durable export')
+  workerExports(wasmModule, 'wb_handle_durable')
   return (request: Request, env: WorkerEnv, state: DurableObjectStateLike): Promise<Response> => {
     const invocation = new Invocation(env, className)
     invocation.durable = state
@@ -1430,18 +1423,28 @@ function handles(names: ReadonlySet<string>, name: string) {
   return names.has(name) || names.has('wb_main')
 }
 
-function workerExports(wasmModule: WebAssembly.Module) {
-  if (typeof WebAssembly.Suspending !== 'function' || typeof WebAssembly.promising !== 'function') {
-    throw new Error(
-      'JSPI (WebAssembly.Suspending / WebAssembly.promising) is required. Use Cloudflare Workers (workerd) or Node.js 24+.',
-    )
-  }
+const exported = new WeakMap<WebAssembly.Module, ReadonlySet<string>>()
 
-  return new Set(
-    WebAssembly.Module.exports(wasmModule)
-      .filter((item) => item.kind === 'function')
-      .map(({ name }) => name),
-  )
+/** The functions that the module exports, looked up once. Without the `required` one it throws. */
+function workerExports(wasmModule: WebAssembly.Module, required?: string) {
+  let names = exported.get(wasmModule)
+  if (!names) {
+    if (
+      typeof WebAssembly.Suspending !== 'function' ||
+      typeof WebAssembly.promising !== 'function'
+    ) {
+      throw new Error(
+        'JSPI (WebAssembly.Suspending / WebAssembly.promising) is required. Use Cloudflare Workers (workerd) or Node.js 24+.',
+      )
+    }
+    const functions = WebAssembly.Module.exports(wasmModule).filter(
+      ({ kind }) => kind === 'function',
+    )
+    names = new Set(functions.map(({ name }) => name))
+    exported.set(wasmModule, names)
+  }
+  if (required && !handles(names, required)) throw new Error(`Missing ${required} export`)
+  return names
 }
 
 export interface WorkerOptions {

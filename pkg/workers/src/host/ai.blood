@@ -891,6 +891,20 @@ pub struct AiGatewayOptions {
 pub struct AiRunOptions {
     @std.Json(omit_empty)
     pub gateway: Option<AiGatewayOptions> = .None
+    @std.Json(omit_empty)
+    pub tags: Vec<str> = []
+}
+
+const AI_TAG_MAX_CHARS: u64 = 50u64
+
+@budget(max_heap_allocs: 0)
+fn validate_ai_tag(tag: str) fails { CallError } {
+    if tag.is_empty() || std.text.char_count(tag) > AI_TAG_MAX_CHARS { fail .Invalid }
+    for c in tag.chars() {
+        if !std.text.is_alphanumeric(c) && c != ':' && c != '-' && c != '.' && c != '/' && c != '@' {
+            fail .Invalid
+        }
+    }
 }
 
 fn validate_ai_gateway(gateway: Option<AiGatewayOptions>) fails { CallError } {
@@ -914,16 +928,28 @@ fn write_ai_gateway(mut writer: std.json.Writer, gateway: Option<AiGatewayOption
 fn ai_args(ai: Ai, model: str, options: AiRunOptions, queue_request: bool = false) -> str fails { CallError } {
     if is_js_blank(model) { fail .Invalid }
     validate_ai_gateway(options.gateway)?
-    let capacity = 40u64 + std.json.str_encoded_len(ai.binding) + std.json.str_encoded_len(model) + host_json_size(options)
+    let indices = [0u64; 5]
+    let tags = options.tags.view_of()
+    let count = index_distinct_tags(tags, mut indices, 5u64, 4u64 * AI_TAG_MAX_CHARS)?
+    let capacity = 60u64 + std.json.str_encoded_len(ai.binding) + std.json.str_encoded_len(model) + host_json_size(options.gateway)
     if queue_request { capacity += 20u64 }
+    for i in indices[0..count] {
+        validate_ai_tag(tags[i])?
+        capacity += 1u64 + std.json.str_encoded_len(tags[i])
+    }
     let writer = std.json.Writer.with_capacity(capacity)
     writer.begin_object()
     writer.field("binding", ai.binding)
     writer.field("model", model)
-    if queue_request || options.gateway.is_some() {
+    if queue_request || options.gateway.is_some() || count > 0u64 {
         writer.field_object("options") { mut opts =>
             if queue_request { opts.field("queueRequest", true) }
             write_ai_gateway(mut opts, options.gateway)
+            if count > 0u64 {
+                opts.field_array("tags") { mut names =>
+                    for i in indices[0..count] { names.str(tags[i]) }
+                }
+            }
         }
     }
     writer.end_object()

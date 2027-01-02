@@ -9,7 +9,7 @@ import { env } from 'cloudflare:workers'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as queueWire from '../../js/queue.ts'
 import { createWorker } from '../../js/worker.ts'
-import mod from './app.wasm'
+import mod from './legacy.wasm'
 import worker from './worker.ts'
 
 afterEach(reset)
@@ -235,6 +235,7 @@ async function forward(bodies: unknown[]) {
   return getQueueResult(batch, ctx)
 }
 
+/** On a module of its own, since what a module exports is looked up once. */
 function legacyWorker() {
   const legacyExports = WebAssembly.Module.exports(mod).filter(
     ({ name }) => name !== 'wb_handle_queue_v8',

@@ -551,6 +551,60 @@ test "AI conversions omit unused groups and use the same gateway policy as model
     assert (try ai_args(ai, "test/model", AiRunOptions { gateway: .Some(blank) })) is .Err(.Invalid)
 }
 
+@derive(std.Json)
+struct TaggedRequest {
+    options: Option<AiRunOptions> = .None
+}
+
+fn draw_ai_tags(mut t: std.Tape) -> Vec<str> {
+    let out: Vec<str> = []
+    let alphabet = ["team:a", "team:A", "v1.2", "app/1", "team@eu", "demo-0", "tea"]
+    for _ in 0u64..t.pick(18) {
+        out.push(alphabet[t.pick(7)].clone())
+    }
+    out
+}
+
+fn expected_ai_tags(tags: Vec<str>) -> Option<Vec<str>> {
+    let names: Vec<str> = []
+    for name in tags {
+        if names.find_index({ entry => entry == name }).is_none() { names.push(name.clone()) }
+    }
+    if names.len() > 5 { .None } else { .Some(names) }
+}
+
+fn encoded_ai_tags(tags: Vec<str>) -> Option<Vec<str>> {
+    let options = AiRunOptions { tags: tags.clone() }
+    let .Ok(body) = (try ai_args(Ai { binding: "AI" }, "model", options)) else { return .None }
+    let .Ok(result) = (try std.json.decode<TaggedRequest>(body)) else { assert false; return .None }
+    match result.options {
+        .None => .Some([]),
+        .Some(run) => .Some(run.tags),
+    }
+}
+
+test "AI request tags preserve first occurrence and limit distinct labels" (seed: u64) {
+    verify.compare<Vec<str>, Option<Vec<str>>>(
+        .{ name: "inference tags", seed: seed ^ 1917u64, trials: 96 },
+        draw_ai_tags, encoded_ai_tags, expected_ai_tags,
+    )
+}
+
+test "AI tags validate characters and enforce the length limit before inference" {
+    let ai = Ai { binding: "AI" }
+    for bad in ["", "space here", "x_y", "a+1", "a\nb", "🍵", std.text.repeat("a", 51), std.text.repeat("茶", 51)] {
+        assert (try ai_args(ai, "model", AiRunOptions { tags: [bad.clone()] })) is .Err(.Invalid)
+    }
+    let full = std.text.repeat("茶", 50)
+    let gateway = AiGatewayOptions { id: "g", collect_log: .Some(false) }
+    let options = AiRunOptions { tags: ["team:one", full.clone(), "team:one"], gateway: .Some(gateway) }
+    let body = ai_args(ai, "model", options, true)?
+    assert body.contains(r#""queueRequest":true"#)
+    assert body.contains(r#""gateway":{"id":"g","collectLog":false}"#)
+    let expected: Vec<str> = ["team:one", full]
+    assert body.contains(std.json.encode(expected))
+}
+
 test "Ai.run omits unset gateway options and preserves explicit false and zero" {
     let ai = Ai { binding: "AI" }
     let defaults = ai_args(ai, "test/model", AiRunOptions {})?

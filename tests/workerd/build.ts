@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { copyFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type { TestProject } from 'vitest/node'
 
@@ -18,7 +19,11 @@ function build(entry: string, output: string) {
 }
 
 function buildFixture(target: string) {
-  if (target === 'workerd') return build('workerd_test.wb_handle_fetch', 'tests/workerd/app.wasm')
+  if (target === 'workerd') {
+    const wasm = build('workerd_test.wb_handle_fetch', 'tests/workerd/app.wasm')
+    copyFileSync(wasm, 'tests/workerd/legacy.wasm')
+    return wasm
+  }
   if (target === 'http-host')
     return build('http_fixture.wasm.wb_handle_stream', 'tests/workerd/http/app.wasm')
   if (target === 'app') {

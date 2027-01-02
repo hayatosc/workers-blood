@@ -342,16 +342,22 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
     expect(local.end).toHaveBeenCalledTimes(1)
   })
 
-  it('exposes connect only for modules with a connection handler', async () => {
+  it('inspects each Wasm module once across handler factories and checks every required export', async () => {
     const { loaded, wasmMod } = await loadBridge()
-    expect(loaded.createWorker(wasmMod)).not.toHaveProperty('connect')
-    const http = await loadBridge('http')
-    expect(http.loaded.createWorker(http.wasmMod)).toHaveProperty('connect', expect.any(Function))
-  })
-
-  it('requires a dedicated Hono middleware export', async () => {
-    const { loaded, wasmMod } = await loadBridge()
-    expect(() => loaded.createHonoMiddleware(wasmMod)).toThrow('Missing wb_handle_hono export')
+    const { wasmMod: http } = await loadBridge('http')
+    const inspect = vi.spyOn(WebAssembly.Module, 'exports')
+    try {
+      expect(loaded.createWorker(wasmMod)).not.toHaveProperty('connect')
+      loaded.createPagesFunction(wasmMod)
+      expect(() => loaded.createHonoMiddleware(wasmMod)).toThrow('Missing wb_handle_hono export')
+      loaded.createHonoMiddleware(http)
+      expect(loaded.createWorker(http)).toHaveProperty('connect', expect.any(Function))
+      expect(inspect).toHaveBeenCalledTimes(2)
+      expect(inspect.mock.calls[0]?.[0]).toBe(wasmMod)
+      expect(inspect.mock.calls[1]?.[0]).toBe(http)
+    } finally {
+      inspect.mockRestore()
+    }
   })
 
   it('runs Blood before and after Hono next without reading either body', async () => {
@@ -765,6 +771,7 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
     const { loaded, wasmMod } = await loadBridge()
     const worker = loaded.createWorker(wasmMod)
     const imports = new Set(WebAssembly.Module.imports(wasmMod).map(({ name }) => name))
+    const inspect = vi.spyOn(WebAssembly.Module, 'imports')
     const instantiate = vi.spyOn(WebAssembly, 'instantiate')
     try {
       await Promise.all(
@@ -776,6 +783,7 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
       const links = instantiate.mock.calls.map(([, args]) =>
         Object.entries(args?.env ?? {}).filter(([, fn]) => fn instanceof WebAssembly.Suspending),
       )
+      expect(inspect).toHaveBeenCalledExactlyOnceWith(wasmMod)
       expect(links).toHaveLength(2)
       for (const entries of links) {
         expect(entries.length).toBeGreaterThan(0)
@@ -784,6 +792,7 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
       expect(links[0][0][1]).not.toBe(links[1][0][1])
     } finally {
       instantiate.mockRestore()
+      inspect.mockRestore()
     }
   })
 
