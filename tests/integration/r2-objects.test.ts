@@ -1118,11 +1118,13 @@ it('collects all R2 prefix pages across empty pages and rejects missing or cycli
   const bucket = { get: () => Promise.resolve(null), list }
   const request = () =>
     worker.fetch(new Request('https://app/objects?prefix=notes%2F'), { BUCKET: bucket })
+  const objects = Array.from({ length: 128 }, (_, i) => ({ key: `notes/${i}-${'雪'.repeat(12)}` }))
   list
-    .mockResolvedValueOnce({ objects: [{ key: 'notes/a' }], truncated: true, cursor: 'a+/=' })
+    .mockResolvedValueOnce({ objects: objects.slice(0, 48), truncated: true, cursor: 'a+/=' })
     .mockResolvedValueOnce({ objects: [], truncated: true, cursor: 'next' })
-    .mockResolvedValueOnce({ objects: [{ key: 'notes/b' }], truncated: false })
-  expect(await (await request()).text()).toBe('notes/a\nnotes/b')
+    .mockResolvedValueOnce({ objects: objects.slice(48), truncated: false })
+  expect(await (await request()).text()).toBe(objects.map(({ key }) => key).join('\n'))
+  expect(list.mock.contexts.every((target) => target === bucket)).toBe(true)
   expect(list.mock.calls).toEqual([
     [{ prefix: 'notes/' }],
     [{ prefix: 'notes/', cursor: 'a+/=' }],

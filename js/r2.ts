@@ -2,6 +2,7 @@ import { WireReader, WireWriter } from './abi.ts'
 import {
   binding,
   cancelUnused,
+  hasMethod,
   isRecord,
   json,
   type Invocation,
@@ -132,6 +133,29 @@ interface EncodedHead {
 }
 
 class R2Writer extends WireWriter {
+  async writeKeys(bucket: R2BucketLike, prefix: string): Promise<void> {
+    const offset = this.pos
+    this.writeU32(0)
+    const seen = new Set<string>()
+    let count = 0
+    const readPage = async (cursor?: string): Promise<void> => {
+      if (!bucket.list) throw new Error('bucket.list unavailable')
+      const page = await bucket.list({ ...(prefix && { prefix }), ...(cursor && { cursor }) })
+      if (!Array.isArray(page.objects) || typeof page.truncated !== 'boolean')
+        throw new TypeError('Invalid R2 list response')
+      for (const object of page.objects) this.writeStr(objectKey(object.key))
+      count += page.objects.length
+      if (!page.truncated) return
+      const next = page.cursor
+      if (typeof next !== 'string' || !next || seen.has(next))
+        throw new TypeError('Missing or repeated R2 list cursor')
+      seen.add(next)
+      return readPage(next)
+    }
+    await readPage()
+    this.view.setUint32(offset, count, true)
+  }
+
   writeOptStr(s: string | null | undefined): void {
     if (s === null || s === undefined) {
       this.writeU8(0)
@@ -150,14 +174,6 @@ class R2Writer extends WireWriter {
 }
 
 class R2Reader extends WireReader {
-  readUploadId(): string {
-    return this.readStr()
-  }
-
-  readPartNumber(): number {
-    return this.readU16()
-  }
-
   readOptStr(): string | null {
     const tag = this.readU8()
     if (tag === 0) return null
@@ -244,8 +260,8 @@ function readR2Request(r: R2Reader): R2Request {
     case R2_OP_UPLOAD_PART:
     case R2_OP_UPLOAD_PART_STREAM: {
       const key = objectKey(r.readStr())
-      const uploadId = r.readUploadId()
-      const partNumber = r.readPartNumber()
+      const uploadId = r.readStr()
+      const partNumber = r.readU16()
       if (op === R2_OP_UPLOAD_PART) return { op, key, uploadId, partNumber, body: r.readBytes() }
       const stream = r.readU32()
       if (!stream) throw new Error('Missing WKR1 upload stream')
@@ -253,43 +269,19 @@ function readR2Request(r: R2Reader): R2Request {
     }
     case R2_OP_COMPLETE_MULTIPART: {
       const key = objectKey(r.readStr())
-      const uploadId = r.readUploadId()
+      const uploadId = r.readStr()
       const count = r.readU32()
       const parts: Array<{ partNumber: number; etag: string }> = []
       for (let i = 0; i < count; i++) {
-        parts.push({ partNumber: r.readPartNumber(), etag: r.readStr() })
+        parts.push({ partNumber: r.readU16(), etag: r.readStr() })
       }
       return { op, key, uploadId, parts }
     }
     case R2_OP_ABORT_MULTIPART:
-      return { op, key: objectKey(r.readStr()), uploadId: r.readUploadId() }
+      return { op, key: objectKey(r.readStr()), uploadId: r.readStr() }
     default:
       throw new Error(`WKR1 unknown op: ${op}`)
   }
-}
-
-async function listKeys(
-  list: NonNullable<R2BucketLike['list']>,
-  prefix: string,
-): Promise<string[]> {
-  const keys: string[] = []
-  const seen = new Set<string>()
-  const readPage = async (cursor?: string): Promise<void> => {
-    const page = await list({ ...(prefix && { prefix }), ...(cursor && { cursor }) })
-    if (!Array.isArray(page.objects) || typeof page.truncated !== 'boolean') {
-      throw new TypeError('Invalid R2 list response')
-    }
-    for (const object of page.objects) keys.push(objectKey(object.key))
-    if (!page.truncated) return
-    const next = page.cursor
-    if (typeof next !== 'string' || !next || seen.has(next)) {
-      throw new TypeError('Missing or repeated R2 list cursor')
-    }
-    seen.add(next)
-    return readPage(next)
-  }
-  await readPage()
-  return keys
 }
 
 export async function runR2(
@@ -352,11 +344,8 @@ export async function runR2(
         return responseHeader(R2_RES_OK_EMPTY).finish()
       }
       case R2_OP_LIST: {
-        if (!bucket.list) return encodeR2Error(R2_RES_ERR_HOST, 'bucket.list unavailable')
-        const keys = await listKeys(bucket.list.bind(bucket), req.prefix)
         const w = responseHeader(R2_RES_OK_KEYS)
-        w.writeU32(keys.length)
-        for (const k of keys) w.writeStr(k)
+        await w.writeKeys(bucket, req.prefix)
         return w.finish()
       }
       case R2_OP_CREATE_MULTIPART: {
@@ -426,10 +415,6 @@ export async function runR2(
   }
 }
 
-function isBucketMethod(value: unknown): value is (...args: unknown[]) => Promise<unknown> {
-  return typeof value === 'function'
-}
-
 function isObjectBody(
   value: unknown,
 ): value is { body: ReadableStream<Uint8Array>; range?: unknown } {
@@ -463,25 +448,15 @@ function milliseconds(value: unknown) {
   return value.getTime()
 }
 
-const checksumLengths: Readonly<Record<string, number>> = {
-  md5: 32,
-  sha1: 40,
-  sha256: 64,
-  sha384: 96,
-  sha512: 128,
-}
-
-function hasChecksumJson(value: unknown): value is { toJSON(): unknown } {
-  return isRecord(value) && typeof value.toJSON === 'function'
-}
+const checksumNames = ['md5', 'sha1', 'sha256', 'sha384', 'sha512']
 
 function storedChecksums(value: unknown) {
   if (value === undefined) return {}
-  if (!hasChecksumJson(value)) throw new TypeError('Invalid R2 checksums')
+  if (!hasMethod(value, 'toJSON')) throw new TypeError('Invalid R2 checksums')
   const fields = value.toJSON()
   if (!isRecord(fields)) throw new TypeError('Invalid R2 checksums')
   const checksums: Record<string, string> = {}
-  for (const name of Object.keys(checksumLengths)) {
+  for (const name of checksumNames) {
     const hex = fields[name]
     if (hex === undefined) continue
     if (typeof hex !== 'string' || hex.length % 2 || !/^[0-9a-f]+$/iu.test(hex))
@@ -610,8 +585,7 @@ function writeOptions(options: unknown, mode: 'put' | 'multipart') {
   if (
     keys.length > 1 ||
     keys.some(
-      (key) =>
-        mode !== 'put' || !Object.hasOwn(checksumLengths, key) || typeof digest[key] !== 'string',
+      (key) => mode !== 'put' || !checksumNames.includes(key) || typeof digest[key] !== 'string',
     )
   )
     throw new TypeError('Invalid R2 checksum')
@@ -663,7 +637,7 @@ async function putObject(
   let stored = false
   try {
     const bucket = binding(ctx.env, args.binding)
-    if (!isRecord(bucket) || !isBucketMethod(bucket.put)) throw new TypeError('Invalid R2 bucket')
+    if (!isRecord(bucket) || !hasMethod(bucket, 'put')) throw new TypeError('Invalid R2 bucket')
     const key = objectKey(args.key)
     const options = writeOptions(args.options, 'put')
     const onlyIf = guarded ? conditional(args.onlyIf) : undefined
@@ -695,11 +669,11 @@ export async function runR2Call(
   const bucket = binding(ctx.env, args.binding)
   if (!isRecord(bucket)) throw new TypeError('Invalid R2 bucket')
   if (op === 'r2.open') {
-    if (!isBucketMethod(bucket.head)) throw new TypeError('Invalid R2 bucket')
+    if (!hasMethod(bucket, 'head')) throw new TypeError('Invalid R2 bucket')
     return json(true)
   }
   if (op === 'r2.list') {
-    if (!isBucketMethod(bucket.list)) throw new TypeError('Invalid R2 bucket')
+    if (!hasMethod(bucket, 'list')) throw new TypeError('Invalid R2 bucket')
     const { options } = args
     checkListOptions(options)
     const page = await bucket.list(options)
@@ -714,7 +688,7 @@ export async function runR2Call(
   }
   if (op === 'r2.deleteMany') {
     if (!Array.isArray(args.keys)) throw new TypeError('Invalid R2 delete batch')
-    if (!isBucketMethod(bucket.delete)) throw new TypeError('Invalid R2 bucket')
+    if (!hasMethod(bucket, 'delete')) throw new TypeError('Invalid R2 bucket')
     const keys = args.keys.map(objectKey)
     if (keys.length) await bucket.delete(keys)
     return json(true)
@@ -722,7 +696,7 @@ export async function runR2Call(
   const key = objectKey(args.key)
   switch (op) {
     case 'r2.createMultipart': {
-      if (!isBucketMethod(bucket.createMultipartUpload)) throw new TypeError('Invalid R2 bucket')
+      if (!hasMethod(bucket, 'createMultipartUpload')) throw new TypeError('Invalid R2 bucket')
       const upload = await bucket.createMultipartUpload(
         key,
         writeOptions(args.options, 'multipart'),
@@ -732,12 +706,12 @@ export async function runR2Call(
       return json(upload.uploadId)
     }
     case 'r2.head': {
-      if (!isBucketMethod(bucket.head)) throw new TypeError('Invalid R2 bucket')
+      if (!hasMethod(bucket, 'head')) throw new TypeError('Invalid R2 bucket')
       const head = await bucket.head(key)
       return json(head === null ? null : objectMetadata(head))
     }
     case 'r2.get': {
-      if (!isBucketMethod(bucket.get)) throw new TypeError('Invalid R2 bucket')
+      if (!hasMethod(bucket, 'get')) throw new TypeError('Invalid R2 bucket')
       const options = args.options
       if (options !== undefined && !isRecord(options)) throw new TypeError('Invalid R2 get options')
       const onlyIf = options?.onlyIf === undefined ? undefined : conditional(options.onlyIf)
@@ -772,7 +746,7 @@ export async function runR2Call(
       }
     }
     case 'r2.delete':
-      if (!isBucketMethod(bucket.delete)) throw new TypeError('Invalid R2 bucket')
+      if (!hasMethod(bucket, 'delete')) throw new TypeError('Invalid R2 bucket')
       await bucket.delete(key)
       return json(true)
     default:
