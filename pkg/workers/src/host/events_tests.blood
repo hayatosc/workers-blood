@@ -2250,6 +2250,32 @@ test "stream handle fields match standard JSON across decimal widths and optiona
     }
 }
 
+fn env_from_bytes(data: [u8]) -> Option<str> {
+    if data.len <= 256u64 { return env_result(data.len.to_i32(), data) { mut _ => -1i32 } }
+    env_result(-3i32 - data.len.to_i32(), data[0..256]) { mut out =>
+        if data.len != out.len() { return -1i32 }
+        for i in 0u64..data.len { out[i] = data[i] }
+        data.len.to_i32()
+    }
+}
+
+test "environment reads validate UTF-8 on both sides of the inline capacity" {
+    for length in [0u64, 1u64, 253u64, 254u64, 255u64, 256u64, 257u64, 4096u64] {
+        let value = std.text.repeat("a", length)
+        let unicode = "${value}茶"
+        assert env_from_bytes(value) == .Some(value)
+        assert env_from_bytes(unicode) == .Some(unicode)
+        let invalid = Vec.filled<u8>(length + 1u64, 0x61u8)
+        invalid[length] = 0xffu8
+        assert env_from_bytes(invalid.view_of()).is_none()
+    }
+    let before = std.perf.heap_allocs()
+    let absent = env_result(-1i32, []) { mut _ => 0i32 }
+    assert std.perf.heap_allocs() == before
+    assert absent.is_none()
+    assert env_result(-260i32, [], { mut _ => 256i32 }).is_none()
+}
+
 @budget(max_heap_allocs: 0)
 fn inline_number(rc: i32, bytes: [u8]) -> u64 fails { CallError } {
     receive_json<u64>(rc, bytes) { mut _ => -1 }?

@@ -1,4 +1,5 @@
 import {
+  encoder,
   positiveInteger,
   isUnsigned,
   bodyBytes,
@@ -22,8 +23,6 @@ import {
   timeoutMs,
   type Invocation,
 } from './invocation.ts'
-
-const encoder = new TextEncoder()
 
 function dispatchOptions(value: unknown) {
   if (!isRecord(value) || Object.keys(value).some((key) => key !== 'limits' && key !== 'outbound'))

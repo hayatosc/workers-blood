@@ -1,4 +1,5 @@
 import {
+  encoder,
   positiveInteger,
   isUnsigned,
   bodyBytes,
@@ -15,8 +16,6 @@ import type { QueueDelivery } from './queue.ts'
 import type { DurableObjectStateLike, HonoContextLike } from './worker.ts'
 import type { EmailDelivery } from './email.ts'
 import type { WorkflowRun } from './workflow.ts'
-
-const encoder = new TextEncoder()
 
 export function json(value: unknown): Uint8Array {
   const text = JSON.stringify(value)

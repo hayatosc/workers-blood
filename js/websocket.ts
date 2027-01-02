@@ -1,4 +1,4 @@
-import { isUnsigned, decodeRequest, decodeWireText, utf8ByteLength } from './abi.ts'
+import { encoder, isUnsigned, decodeRequest, decodeWireText, utf8ByteLength } from './abi.ts'
 import { fetchCancellation, fetchRequestInit, fetchTarget, withFetchSignal } from './fetch.ts'
 import {
   isStringArray,
@@ -13,7 +13,6 @@ import type { DurableObjectStateLike } from './worker.ts'
 
 declare const WebSocketPair: new () => { 0: WebSocket; 1: WebSocket }
 
-const encoder = new TextEncoder()
 export const WEBSOCKET_MAX_PENDING_BYTES = 33_554_432
 export const WEBSOCKET_MAX_PENDING_MESSAGES = 128
 

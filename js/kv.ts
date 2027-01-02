@@ -1,4 +1,4 @@
-import { utf8ByteLength, WireWriter } from './abi.ts'
+import { encoder, utf8ByteLength, WireWriter } from './abi.ts'
 import {
   isStringArray,
   binding,
@@ -11,7 +11,6 @@ import {
 } from './invocation.ts'
 
 const KV_MAX_BYTES = 25 * 1024 * 1024
-const encoder = new TextEncoder()
 
 interface KvNamespace {
   get(

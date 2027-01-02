@@ -2,7 +2,7 @@
 //
 // Magic: 0x31514B57 ("WKQ1") little-endian u32.
 
-import { isUnsigned, decodeWireText, positiveU32, WireReader, WireWriter } from './abi.ts'
+import { encoder, isUnsigned, decodeWireText, positiveU32, WireReader, WireWriter } from './abi.ts'
 import {
   binding,
   decodePlainJson,
@@ -39,8 +39,6 @@ export interface QueueBatchLike {
 
 export type QueueDisposition =
   { kind: 'ack' } | { kind: 'retry'; delaySeconds: number } | { kind: 'retryDefault' }
-
-const encoder = new TextEncoder()
 
 function messageBytes(body: unknown): Uint8Array | undefined {
   if (body instanceof Uint8Array) return body

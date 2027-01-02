@@ -80,45 +80,45 @@ streamId,statusText=response.statusText,encodeBody="automatic",signal){let w=new
 writeHeaders(response.headers),streamId!==void 0)w.writeStr(String(streamId));else if(signal&&response.body){if(response.
 bodyUsed)throw TypeError("Response body already consumed");await w.writeBody(response.body,signal)}else if(response.body)
 return w.finishWithBytes(new Uint8Array(await response.arrayBuffer()));else w.writeU32(0);return w.finish()}
-var encoder2=new TextEncoder;function json(value){let text=JSON.stringify(value);if(text===void 0)throw TypeError("Not a\
- JSON value");return encoder2.encode(text)}function isObject(value){return typeof value==="object"&&value!==null}function isRecord(value){
-return isObject(value)&&!Array.isArray(value)}function isStringArray(value){if(!Array.isArray(value))return!1;for(let item of value)
-if(typeof item!=="string")return!1;return!0}function isBindingTarget(value){return isObject(value)||typeof value==="func\
-tion"}function isFetcher(value){return isBindingTarget(value)&&"fetch"in value&&typeof value.fetch==="function"}function isBodyStream(value){
-return value instanceof ReadableStream}function hasMethod(value,key){return isBindingTarget(value)&&typeof value[key]===
-"function"}function plainJson(value,kind="JSON"){return checkJson(value,kind,new Set),value}function decodePlainJson(bytes,
-kind="JSON"){return plainJson(JSON.parse(decodeWireText(bytes)),kind)}function isDisposable(value){return isBindingTarget(value)&&
-Symbol.dispose in value&&typeof value[Symbol.dispose]==="function"}function checkJson(value,kind,parents){if(value===null||
-typeof value==="string"||typeof value==="boolean")return value;if(typeof value==="number"){if(!Number.isFinite(value)||Number.
-isInteger(value)&&!Number.isSafeInteger(value))throw TypeError(`Invalid ${kind==="RPC"?"RPC":"JSON"} number`);return value}
-if(kind==="host"&&ArrayBuffer.isView(value)){if(value instanceof Int8Array||value instanceof Uint8Array||value instanceof
-Uint8ClampedArray||value instanceof Int16Array||value instanceof Uint16Array||value instanceof Int32Array||value instanceof
-Uint32Array||value instanceof Float32Array||value instanceof Float64Array){let numbers=Array(value.length);for(let i=0;i<
-value.length;i++){if(!Number.isFinite(value[i]))throw TypeError("Invalid host number");numbers[i]=value[i]}return numbers}
-throw TypeError("Invalid host bytes")}if(!isObject(value)||parents.has(value))throw TypeError(`Invalid ${kind} value`);let proto=Object.
-getPrototypeOf(value),array=Array.isArray(value);if(array?proto!==Array.prototype:proto!==Object.prototype&&proto!==null)
-throw TypeError(`Invalid ${kind} object`);if(parents.add(value),kind==="host"&&array){if(Object.keys(value).length!==value.
-length)throw TypeError("Invalid host array");let items=Array(value.length);for(let i=0;i<value.length;i++)items[i]=checkJson(value[i],
-"host",parents);return parents.delete(value),items}let out=kind==="host"?{}:void 0,index=0;for(let key of Reflect.ownKeys(value)){
-if(kind==="RPC"&&key===Symbol.dispose&&isDisposable(value))continue;if(array&&key==="length")continue;if(array&&key!==String(index++))
-throw TypeError(`Invalid ${kind} index`);let property=Object.getOwnPropertyDescriptor(value,key);if(typeof key!=="string"||
-!property?.enumerable||!("value"in property))throw TypeError(`Invalid ${kind} property`);if(kind!=="host")checkJson(property.
-value,kind,parents);else if(out&&property.value!==void 0)Object.defineProperty(out,key,{value:checkJson(property.value,"\
-host",parents),enumerable:!0})}if(array&&index!==value.length)throw TypeError(`Invalid ${kind} array`);return parents.delete(value),
-out}function encodePlainJson(value,kind="JSON"){return json(plainJson(value,kind))}function encodeHostJson(value){return json(checkJson(value,
-"host",new Set))}function bindingMethod(value,key){let method=isBindingTarget(value)&&value[key];if(typeof method!=="fun\
-ction")throw TypeError(`Invalid ${key} binding`);return(...args)=>Reflect.apply(method,value,args)}class MissingBinding extends Error{}
-function lookupBinding(env,name){return typeof name==="string"&&Object.hasOwn(env,name)?env[name]:void 0}function binding(env,
-name){let value=lookupBinding(env,name);if(value===void 0)throw new MissingBinding("Binding not found");return value}async function cancelUnused(stream){
-if(stream&&!stream.locked)await stream.cancel().catch(()=>{return})}function timeoutMs(value,operation){if(value===void 0)
-return;if(!isUnsigned(value,2147483647))throw TypeError(`Invalid ${operation} timeout`);return value}function takeChunk(source,
-bytes,capacity){return source.pending=bytes.byteLength>capacity?bytes.subarray(capacity):void 0,source.pending?bytes.subarray(0,
-capacity):bytes}function appendChunk(part,chunk){let offset=part.byteLength;part.buffer.resize(offset+chunk.byteLength),
-part.set(chunk,offset)}function readerStream(reader,teeBranch=!1,prefix){let cancelled=!1,pending=prefix;return new ReadableStream({async pull(controller){
-try{if(pending){controller.enqueue(pending),pending=void 0;return}let chunk=await reader.read();if(cancelled)return;if(chunk.
-done)reader.releaseLock(),controller.close();else controller.enqueue(chunk.value)}catch(error){if(cancelled)return;throw reader.
-releaseLock(),error}},cancel(reason){cancelled=!0;try{let cancellation=reader.cancel(reason);if(!teeBranch)return cancellation;
-cancellation.catch(()=>{return});return}finally{reader.releaseLock()}}},{highWaterMark:0})}class Streams{sources=new Map;transferred;nextId=1;dispose(preserve,
+function json(value){let text=JSON.stringify(value);if(text===void 0)throw TypeError("Not a JSON value");return encoder.
+encode(text)}function isObject(value){return typeof value==="object"&&value!==null}function isRecord(value){return isObject(value)&&
+!Array.isArray(value)}function isStringArray(value){if(!Array.isArray(value))return!1;for(let item of value)if(typeof item!==
+"string")return!1;return!0}function isBindingTarget(value){return isObject(value)||typeof value==="function"}function isFetcher(value){
+return isBindingTarget(value)&&"fetch"in value&&typeof value.fetch==="function"}function isBodyStream(value){return value instanceof
+ReadableStream}function hasMethod(value,key){return isBindingTarget(value)&&typeof value[key]==="function"}function plainJson(value,
+kind="JSON"){return checkJson(value,kind,new Set),value}function decodePlainJson(bytes,kind="JSON"){return plainJson(JSON.
+parse(decodeWireText(bytes)),kind)}function isDisposable(value){return isBindingTarget(value)&&Symbol.dispose in value&&
+typeof value[Symbol.dispose]==="function"}function checkJson(value,kind,parents){if(value===null||typeof value==="string"||
+typeof value==="boolean")return value;if(typeof value==="number"){if(!Number.isFinite(value)||Number.isInteger(value)&&!Number.
+isSafeInteger(value))throw TypeError(`Invalid ${kind==="RPC"?"RPC":"JSON"} number`);return value}if(kind==="host"&&ArrayBuffer.
+isView(value)){if(value instanceof Int8Array||value instanceof Uint8Array||value instanceof Uint8ClampedArray||value instanceof
+Int16Array||value instanceof Uint16Array||value instanceof Int32Array||value instanceof Uint32Array||value instanceof Float32Array||
+value instanceof Float64Array){let numbers=Array(value.length);for(let i=0;i<value.length;i++){if(!Number.isFinite(value[i]))
+throw TypeError("Invalid host number");numbers[i]=value[i]}return numbers}throw TypeError("Invalid host bytes")}if(!isObject(value)||
+parents.has(value))throw TypeError(`Invalid ${kind} value`);let proto=Object.getPrototypeOf(value),array=Array.isArray(value);
+if(array?proto!==Array.prototype:proto!==Object.prototype&&proto!==null)throw TypeError(`Invalid ${kind} object`);if(parents.
+add(value),kind==="host"&&array){if(Object.keys(value).length!==value.length)throw TypeError("Invalid host array");let items=Array(value.
+length);for(let i=0;i<value.length;i++)items[i]=checkJson(value[i],"host",parents);return parents.delete(value),items}let out=kind===
+"host"?{}:void 0,index=0;for(let key of Reflect.ownKeys(value)){if(kind==="RPC"&&key===Symbol.dispose&&isDisposable(value))
+continue;if(array&&key==="length")continue;if(array&&key!==String(index++))throw TypeError(`Invalid ${kind} index`);let property=Object.
+getOwnPropertyDescriptor(value,key);if(typeof key!=="string"||!property?.enumerable||!("value"in property))throw TypeError(`\
+Invalid ${kind} property`);if(kind!=="host")checkJson(property.value,kind,parents);else if(out&&property.value!==void 0)
+Object.defineProperty(out,key,{value:checkJson(property.value,"host",parents),enumerable:!0})}if(array&&index!==value.length)
+throw TypeError(`Invalid ${kind} array`);return parents.delete(value),out}function encodePlainJson(value,kind="JSON"){return json(plainJson(value,
+kind))}function encodeHostJson(value){return json(checkJson(value,"host",new Set))}function bindingMethod(value,key){let method=isBindingTarget(value)&&
+value[key];if(typeof method!=="function")throw TypeError(`Invalid ${key} binding`);return(...args)=>Reflect.apply(method,
+value,args)}class MissingBinding extends Error{}function lookupBinding(env,name){return typeof name==="string"&&Object.hasOwn(env,
+name)?env[name]:void 0}function binding(env,name){let value=lookupBinding(env,name);if(value===void 0)throw new MissingBinding("\
+Binding not found");return value}async function cancelUnused(stream){if(stream&&!stream.locked)await stream.cancel().catch(()=>{
+return})}function timeoutMs(value,operation){if(value===void 0)return;if(!isUnsigned(value,2147483647))throw TypeError(`\
+Invalid ${operation} timeout`);return value}function takeChunk(source,bytes,capacity){return source.pending=bytes.byteLength>
+capacity?bytes.subarray(capacity):void 0,source.pending?bytes.subarray(0,capacity):bytes}function appendChunk(part,chunk){
+let offset=part.byteLength;part.buffer.resize(offset+chunk.byteLength),part.set(chunk,offset)}function readerStream(reader,
+teeBranch=!1,prefix){let cancelled=!1,pending=prefix;return new ReadableStream({async pull(controller){try{if(pending){controller.
+enqueue(pending),pending=void 0;return}let chunk=await reader.read();if(cancelled)return;if(chunk.done)reader.releaseLock(),
+controller.close();else controller.enqueue(chunk.value)}catch(error){if(cancelled)return;throw reader.releaseLock(),error}},
+cancel(reason){cancelled=!0;try{let cancellation=reader.cancel(reason);if(!teeBranch)return cancellation;cancellation.catch(()=>{
+return});return}finally{reader.releaseLock()}}},{highWaterMark:0})}class Streams{sources=new Map;transferred;nextId=1;dispose(preserve,
 producers){if(producers&&this.transferred){for(let signal of producers)if(this.transferred.has(signal))return}for(let source of this.
 sources.values()){if(source.ended)continue;if(source.reading&&source.reader&&source.stream!==preserve){source.reader.cancel().
 catch(()=>{return});continue}if(source.reader?.releaseLock(),source.stream!==preserve)cancelUnused(source.stream)}this.sources.
@@ -556,17 +556,16 @@ streams.add(source,signal));let rewriter=new HTMLRewriter;for(let rule of rules)
 2||typeof rule.selector!=="string"||!rule.selector.trim())throw TypeError("Invalid HTML rule");rewriter.on(rule.selector,
 {element:handler(rule.action)})}let output=transform(source,rewriter);return json(ctx.streams.add(output,signal))}catch(error){
 throw cancelUnused(source),error}}
-var encoder3=new TextEncoder;function dispatchOptions(value){if(!isRecord(value)||Object.keys(value).some((key)=>key!=="\
-limits"&&key!=="outbound"))throw TypeError("Invalid dispatch options");let{limits,outbound}=value;if(outbound!==void 0&&
-!isRecord(outbound))throw TypeError("Invalid outbound parameters");if(limits!==void 0&&(!isRecord(limits)||!optionalU32(limits.
-cpuMs)||!optionalU32(limits.subRequests)||Object.keys(limits).some((key)=>key!=="cpuMs"&&key!=="subRequests")))throw TypeError("\
-Invalid dispatch limits");return value}function isRateLimiter(value){return isRecord(value)&&typeof value.limit==="funct\
-ion"}function isCfField(key,value){if(typeof value==="boolean")return key==="cacheEverything"||key==="webp"||key==="scra\
-peShield"||key==="apps";if(typeof value==="string")return key==="cacheKey"||key==="originRangeRequests"||key==="grpcWeb"||
-key==="polish"||key==="resolveOverride";if(key==="image")return isRecord(value);if(key==="vary")return isRecord(value)&&
-isRecord(value.default)&&(value.headers===void 0||isRecord(value.headers));if(key==="cacheTtl")return optionalU32(value);
-if(key==="cacheTags")return isStringArray(value);return key==="cacheTtlByStatus"&&isRecord(value)&&Object.values(value).
-every((ttl)=>typeof ttl==="number"&&Number.isInteger(ttl)&&ttl>=-2147483648&&ttl<=2147483647)}function fetchRequestInit({redirect,
+function dispatchOptions(value){if(!isRecord(value)||Object.keys(value).some((key)=>key!=="limits"&&key!=="outbound"))throw TypeError("\
+Invalid dispatch options");let{limits,outbound}=value;if(outbound!==void 0&&!isRecord(outbound))throw TypeError("Invalid\
+ outbound parameters");if(limits!==void 0&&(!isRecord(limits)||!optionalU32(limits.cpuMs)||!optionalU32(limits.subRequests)||
+Object.keys(limits).some((key)=>key!=="cpuMs"&&key!=="subRequests")))throw TypeError("Invalid dispatch limits");return value}
+function isRateLimiter(value){return isRecord(value)&&typeof value.limit==="function"}function isCfField(key,value){if(typeof value===
+"boolean")return key==="cacheEverything"||key==="webp"||key==="scrapeShield"||key==="apps";if(typeof value==="string")return key===
+"cacheKey"||key==="originRangeRequests"||key==="grpcWeb"||key==="polish"||key==="resolveOverride";if(key==="image")return isRecord(value);
+if(key==="vary")return isRecord(value)&&isRecord(value.default)&&(value.headers===void 0||isRecord(value.headers));if(key===
+"cacheTtl")return optionalU32(value);if(key==="cacheTags")return isStringArray(value);return key==="cacheTtlByStatus"&&isRecord(value)&&
+Object.values(value).every((ttl)=>typeof ttl==="number"&&Number.isInteger(ttl)&&ttl>=-2147483648&&ttl<=2147483647)}function fetchRequestInit({redirect,
 cache,cf}){if(redirect!=="error"&&redirect!=="follow"&&redirect!=="manual")throw TypeError("Invalid redirect");if(cache!==
 void 0&&cache!=="no-store"&&cache!=="no-cache")throw TypeError("Invalid fetch cache mode");if(cf!==void 0&&(!isRecord(cf)||
 !Object.keys(cf).every((key)=>isCfField(key,cf[key]))))throw TypeError("Invalid fetch properties");return{redirect:redirect===
@@ -581,12 +580,12 @@ size:value.size,body:ctx.streams.add(value.stream())}}))}}function formLineBreak
 `,"%0A").replaceAll('"',"%22")}function multipartBody(parts,files){let pos=0,reader,stopped=!1;async function stop(reason){
 stopped=!0;let current=reader,pending=Array.from(files.values(),cancelUnused);if(files.clear(),current)pending.push(current.
 cancel(reason).catch(()=>{return})),current.releaseLock();await Promise.all(pending)}return new ReadableStream({async pull(controller){
-try{let part=parts[pos];if(typeof part==="string"){if(pos++,controller.enqueue(encoder3.encode(part)),pos===parts.length)
+try{let part=parts[pos];if(typeof part==="string"){if(pos++,controller.enqueue(encoder.encode(part)),pos===parts.length)
 controller.close();return}if(!reader){let file=files.get(part.id);if(!file)throw TypeError("Missing form stream");reader=
 file.getReader(),files.delete(part.id)}for await(let chunk of readerChunks(reader)){if(stopped)return;if(!chunk.byteLength)
 continue;if(chunk.byteLength>part.size)throw TypeError("Oversized form file");part.size-=chunk.byteLength,controller.enqueue(chunk);
 return}if(stopped)return;if(reader.releaseLock(),reader=void 0,part.size!==0)throw TypeError("Short form file");pos++,controller.
-enqueue(encoder3.encode(`\r
+enqueue(encoder.encode(`\r
 `))}catch(error){if(stopped)return;controller.error(error),await stop(error)}},cancel:stop},{highWaterMark:0})}function encodeForm(ctx,
 form){if(!isRecord(form)||!Array.isArray(form.entries))throw TypeError("Invalid form entries");let boundary="----workers\
 -blood-"+crypto.randomUUID(),parts=[],ids=new Set,signals=[];for(let entry of form.entries){if(!isRecord(entry)||typeof entry.
@@ -637,7 +636,7 @@ httpProtocol,request_priority:cf.requestPriority,client_accept_encoding:cf.clien
 client_quic_rtt_ms:cf.clientQuicRtt,delivery_rate_bytes_per_sec:isRecord(cf.edgeL4)?cf.edgeL4.deliveryRate:void 0})}async function runFetchCall(op,
 args,body,ctx){switch(op){case"binding.secret":{let secret=binding(ctx.env,args.name);if(!hasMethod(secret,"get"))throw TypeError("\
 Invalid Secrets Store binding");let value=await secret.get();if(typeof value!=="string"||!value.isWellFormed())throw TypeError("\
-Invalid Secrets Store result");return encoder3.encode(value)}case"binding.limit":{let limiter=binding(ctx.env,args.binding),
+Invalid Secrets Store result");return encoder.encode(value)}case"binding.limit":{let limiter=binding(ctx.env,args.binding),
 {key,delta}=args;if(!isRateLimiter(limiter))throw TypeError("Invalid rate limiter");if(typeof key!=="string"||typeof delta!==
 "number"||!Number.isInteger(delta)||delta<1||delta>4294967295)throw TypeError("Invalid rate limit arguments");let result=await limiter.
 limit({key,delta});if(!isRecord(result)||typeof result.success!=="boolean")throw TypeError("Invalid rate limit result");
@@ -669,17 +668,17 @@ body),signal.throwIfAborted();if(args.redirect==="error"&&[301,302,303,307,308].
 nexpected redirect");if(op==="fetch.stream")return ctx.streams.encodeResponse(response,encoding);return encodeResponse(response,
 void 0,response.statusText,encoding,cancellation.timeout||cancellation.client?signal:void 0)})}catch(error){throw cancelUnused(response?
 response.body:input),error}}default:throw Error("Unknown host operation")}}
-var KV_MAX_BYTES=26214400,encoder4=new TextEncoder;function isKvNamespace(value){return isRecord(value)&&["get","put","l\
-ist","delete"].every((method)=>typeof value[method]==="function")}function readOptions(type,cacheTtl){if(cacheTtl===void 0)
-return{type};if(typeof cacheTtl!=="number"||!cacheTtl)throw TypeError("Invalid KV cacheTtl");return{type,cacheTtl}}function kvKey(key){
-if(typeof key!=="string")throw TypeError("Invalid KV key");return key}function textResult(value){if(value!==null&&typeof value!==
-"string")throw TypeError("Invalid KV text");return value}function cacheStatus(raw){if(raw===null||raw===void 0)return;if(typeof raw!==
-"string")throw TypeError("Invalid KV cache status");return raw}function metadataResult(entry){if(!isRecord(entry)||entry.
-value!==null&&typeof entry.value!=="string"||entry.metadata===void 0||entry.value===null&&entry.metadata!==null)throw TypeError("\
-Invalid KV metadata result");return{value:entry.value,tag:{metadata:plainJson(entry.metadata),cache_status:cacheStatus(entry.
-cacheStatus),...entry.value===null&&{missing:!0}}}}function bulkMetadataResult(entry){return entry===null?{value:null,tag:{metadata:null,
+var KV_MAX_BYTES=26214400;function isKvNamespace(value){return isRecord(value)&&["get","put","list","delete"].every((method)=>typeof value[method]===
+"function")}function readOptions(type,cacheTtl){if(cacheTtl===void 0)return{type};if(typeof cacheTtl!=="number"||!cacheTtl)
+throw TypeError("Invalid KV cacheTtl");return{type,cacheTtl}}function kvKey(key){if(typeof key!=="string")throw TypeError("\
+Invalid KV key");return key}function textResult(value){if(value!==null&&typeof value!=="string")throw TypeError("Invalid\
+ KV text");return value}function cacheStatus(raw){if(raw===null||raw===void 0)return;if(typeof raw!=="string")throw TypeError("\
+Invalid KV cache status");return raw}function metadataResult(entry){if(!isRecord(entry)||entry.value!==null&&typeof entry.
+value!=="string"||entry.metadata===void 0||entry.value===null&&entry.metadata!==null)throw TypeError("Invalid KV metadat\
+a result");return{value:entry.value,tag:{metadata:plainJson(entry.metadata),cache_status:cacheStatus(entry.cacheStatus),
+...entry.value===null&&{missing:!0}}}}function bulkMetadataResult(entry){return entry===null?{value:null,tag:{metadata:null,
 missing:!0}}:metadataResult(entry)}function singleResult(value,metadata){if(value===null)return new Uint8Array;let size=utf8ByteLength(value),
-tag=metadata===void 0?void 0:json(metadata),bytes=new Uint8Array(size+(tag?.length??0)+4);if(encoder4.encodeInto(value,bytes),
+tag=metadata===void 0?void 0:json(metadata),bytes=new Uint8Array(size+(tag?.length??0)+4);if(encoder.encodeInto(value,bytes),
 tag)bytes.set(tag,size);return new DataView(bytes.buffer).setUint32(bytes.length-4,size,!0),bytes}function bulkResult(keys,
 entries,includeMetadata){let scratch=new Uint8Array(16384),values=[],metadata=[],size=0,overhead=4+keys.length;for(let key of keys){
 let entry=entries.get(key),row=includeMetadata?bulkMetadataResult(entry):void 0,value=row?row.value:textResult(entry);if(value!==
@@ -981,12 +980,11 @@ return w.writeU8(D1_ERR_OK),writeExecResult(w,res.meta),writeStats(w,res.meta),w
 return decoded.kind===D1_KIND_EXEC_RESULT?encodeD1ExecResult(res.meta):encodeD1ExecOk(res.meta?.changes)}let raw=await stmt.
 raw({columnNames:!0});if(!Array.isArray(raw))return encodeD1Error(D1_ERR_INTERNAL);let rows=raw.values(),header=rows.next();
 return encodeD1RowsOk(header.done?[]:header.value,rows)}catch(err){return encodeD1Error(classifyD1Error(err))}}
-var QUEUE_ABI_MAGIC=827411287,QUEUE_ABI_KIND_BATCH=1,QUEUE_ABI_KIND_RESULTS=2,QUEUE_DISP_ACK=0,QUEUE_DISP_RETRY=1,QUEUE_DISP_RETRY_DEFAULT=2,
-encoder5=new TextEncoder;function messageBytes(body){if(body instanceof Uint8Array)return body;if(body instanceof Uint8ClampedArray)
-return new Uint8Array(body.buffer,body.byteOffset,body.byteLength);if(body instanceof ArrayBuffer)return new Uint8Array(body);
-return}function encodeMessageBody(body){if(typeof body==="string")return encoder5.encode(body);return messageBytes(body)??
-encodePlainJson(body??null)}function prepareQueueBatch(batch,referencesOnly){let{bytes,byId}=queueFrame(batch,referencesOnly);
-return{bytes,delivery:{batch,byId,disposed:new Set,handled:!1}}}
+var QUEUE_ABI_MAGIC=827411287,QUEUE_ABI_KIND_BATCH=1,QUEUE_ABI_KIND_RESULTS=2,QUEUE_DISP_ACK=0,QUEUE_DISP_RETRY=1,QUEUE_DISP_RETRY_DEFAULT=2;
+function messageBytes(body){if(body instanceof Uint8Array)return body;if(body instanceof Uint8ClampedArray)return new Uint8Array(body.
+buffer,body.byteOffset,body.byteLength);if(body instanceof ArrayBuffer)return new Uint8Array(body);return}function encodeMessageBody(body){
+if(typeof body==="string")return encoder.encode(body);return messageBytes(body)??encodePlainJson(body??null)}function prepareQueueBatch(batch,
+referencesOnly){let{bytes,byId}=queueFrame(batch,referencesOnly);return{bytes,delivery:{batch,byId,disposed:new Set,handled:!1}}}
 function queueFrame(batch,referencesOnly){let byId=new Map,w=new WireWriter;w.writeU32(QUEUE_ABI_MAGIC),w.writeU8(QUEUE_ABI_KIND_BATCH),
 w.writeStr(batch.queue??"");let messages=batch.messages??[];w.writeU32(messages.length);for(let msg of messages){let{id,
 timestamp,attempts=1}=msg;if(typeof id!=="string"||!id||byId.has(id))throw TypeError("Invalid queue message ID");byId.set(id,
@@ -1203,14 +1201,14 @@ decoder2.decode(new Uint8Array(buf,fnWord,fnLen));return{kind,exprId,fnWord,fnLe
 if(!trap||!trap.kind&&!trap.exprId&&!trap.fnWord&&!trap.fnLen)return err instanceof Error?err:new Error(String(err));let where=trap.
 fn?` in ${trap.fn}`:trap.fnWord?` (fn #${trap.fnWord})`:"";return new Error(`Blood Wasm trap kind=${trap.kind} expr=${trap.
 exprId}${where}`)}
-var encoder6=new TextEncoder,WEBSOCKET_MAX_PENDING_BYTES=33554432,WEBSOCKET_MAX_PENDING_MESSAGES=128;function frame(tag,
-body){let bytes=new Uint8Array(1+body.length);return bytes[0]=tag,bytes.set(body,1),bytes}function validCloseCode(code){
-return typeof code==="number"&&Number.isInteger(code)&&code>=1e3&&code<5e3&&![1004,1005,1006,1015].includes(code)}function messageFrame(data,
-remaining){if(typeof data==="string"){if(data.length>remaining)return;if(data.length<=4096){let bytes=encoder6.encode("\x00"+
-data);return bytes.length-1<=remaining?bytes:void 0}let size=utf8ByteLength(data);if(size>remaining)return;let bytes=new Uint8Array(size+
-1);return encoder6.encodeInto(data,bytes.subarray(1)),bytes}if(data instanceof ArrayBuffer&&data.byteLength<=remaining)return frame(1,
-new Uint8Array(data));return}function webSocketMessageFrame(data){let bytes=messageFrame(data,Number.POSITIVE_INFINITY);
-if(!bytes)throw TypeError("Invalid WebSocket message");return bytes}function pendingMessage(data,count,used){if(count>=WEBSOCKET_MAX_PENDING_MESSAGES)
+var WEBSOCKET_MAX_PENDING_BYTES=33554432,WEBSOCKET_MAX_PENDING_MESSAGES=128;function frame(tag,body){let bytes=new Uint8Array(1+
+body.length);return bytes[0]=tag,bytes.set(body,1),bytes}function validCloseCode(code){return typeof code==="number"&&Number.
+isInteger(code)&&code>=1e3&&code<5e3&&![1004,1005,1006,1015].includes(code)}function messageFrame(data,remaining){if(typeof data===
+"string"){if(data.length>remaining)return;if(data.length<=4096){let bytes=encoder.encode("\x00"+data);return bytes.length-
+1<=remaining?bytes:void 0}let size=utf8ByteLength(data);if(size>remaining)return;let bytes=new Uint8Array(size+1);return encoder.
+encodeInto(data,bytes.subarray(1)),bytes}if(data instanceof ArrayBuffer&&data.byteLength<=remaining)return frame(1,new Uint8Array(data));
+return}function webSocketMessageFrame(data){let bytes=messageFrame(data,Number.POSITIVE_INFINITY);if(!bytes)throw TypeError("\
+Invalid WebSocket message");return bytes}function pendingMessage(data,count,used){if(count>=WEBSOCKET_MAX_PENDING_MESSAGES)
 return;return messageFrame(data,WEBSOCKET_MAX_PENDING_BYTES-used)}function webSocketCloseFrame(socket,code,reason,wasClean){
 if(socket.readyState===WebSocket.CLOSING&&code!==1006)if(validCloseCode(code))socket.close(code,reason);else socket.close();
 return frame(2,json({code,reason,was_clean:wasClean}))}function groupMembers(state,tag){if(!state?.getWebSockets)throw new MissingBinding("\
@@ -1294,12 +1292,12 @@ return isRecord(value)&&typeof value.prepare==="function"}function isR2Bucket(va
 get==="function"}var asyncImports=new WeakMap;function linkImports(module,env,handlers){let names=asyncImports.get(module);
 if(!names)names=WebAssembly.Module.imports(module).filter((item)=>item.module==="env"&&item.kind==="function"&&Object.hasOwn(handlers,
 item.name)).map((item)=>item.name),asyncImports.set(module,names);for(let name of names)env[name]=new WebAssembly.Suspending(handlers[name]);
-return{env}}var encoder7=new TextEncoder;function readBytes(exports,ptr,len){let p=ptr>>>0,n=len>>>0;return new Uint8Array(exports.
-memory.buffer,p,n)}function readStr(exports,ptr,len){return decodeWireText(readBytes(exports,ptr,len))}function writeOut(exports,
-outPtr,outLen,data){let cap=outLen>>>0;if(data.byteLength>cap)return-(data.byteLength+3);return new Uint8Array(exports.memory.
-buffer,outPtr>>>0,data.byteLength).set(data),data.byteLength}function writeConsole(record){switch(record.level){case"tra\
-ce":case"debug":return console.debug(record);case"info":return console.info(record);case"warn":return console.warn(record);case"\
-error":return console.error(record);default:throw TypeError("Invalid log level")}}function requireExports(getExports){let exports=getExports();
+return{env}}function readBytes(exports,ptr,len){let p=ptr>>>0,n=len>>>0;return new Uint8Array(exports.memory.buffer,p,n)}
+function readStr(exports,ptr,len){return decodeWireText(readBytes(exports,ptr,len))}function writeOut(exports,outPtr,outLen,
+data){let cap=outLen>>>0;if(data.byteLength>cap)return-(data.byteLength+3);return new Uint8Array(exports.memory.buffer,outPtr>>>
+0,data.byteLength).set(data),data.byteLength}function writeConsole(record){switch(record.level){case"trace":case"debug":
+return console.debug(record);case"info":return console.info(record);case"warn":return console.warn(record);case"error":return console.
+error(record);default:throw TypeError("Invalid log level")}}function requireExports(getExports){let exports=getExports();
 if(!exports)throw Error("wasm exports accessed before instantiation");return exports}async function runKvWrite(write){if(!write)
 return-2;return await write(),0}function createImports(wasmModule,invocation,clients,ctx,background,producer,getExports,
 onResponse,onQueueResult){let{env}=invocation,pending,lastTimeNs=0n,copyResult=(outPtr,outLen,data)=>writeOut(requireExports(getExports),
@@ -1394,10 +1392,11 @@ len){let exports=requireExports(getExports);onResponse(readBytes(exports,ptr,len
 0})},wb_write_rpc_response(ptr,len,id){let exports=requireExports(getExports);onResponse({id:id>>>0,head:readBytes(exports,
 ptr,len).slice()})},wb_write_queue_result(ptr,len){let exports=requireExports(getExports);onQueueResult(readBytes(exports,
 ptr,len).slice())},wb_env_get(keyPtr,keyLen,outPtr,outLen){let exports=requireExports(getExports),key=readStr(exports,keyPtr,
-keyLen),val=env?lookupBinding(env,key):void 0;if(typeof val!=="string")return-1;return sendResult(outPtr,outLen,encoder7.
-encode(val))},wb_ctx_wait_until_fetch(reqPtr,reqLen){let exports=requireExports(getExports),reqBytes=readBytes(exports,reqPtr,
-reqLen);try{let req=decodeRequest(reqBytes);return defer(async()=>{await(await globalThis.fetch(req)).body?.cancel()})}catch{
-return-1}},wb_ctx_wait_until_kv_put:(...args)=>deferKvWrite(kvPut(...args)),wb_ctx_wait_until_kv_delete:(...args)=>deferKvWrite(kvDelete(...args))},
+keyLen),val=env?lookupBinding(env,key):void 0;if(typeof val!=="string")return-1;if(val.length*3<=outLen>>>0)return pending=
+void 0,encoder.encodeInto(val,readBytes(exports,outPtr,outLen)).written;return sendResult(outPtr,outLen,encoder.encode(val))},
+wb_ctx_wait_until_fetch(reqPtr,reqLen){let exports=requireExports(getExports),reqBytes=readBytes(exports,reqPtr,reqLen);
+try{let req=decodeRequest(reqBytes);return defer(async()=>{await(await globalThis.fetch(req)).body?.cancel()})}catch{return-1}},
+wb_ctx_wait_until_kv_put:(...args)=>deferKvWrite(kvPut(...args)),wb_ctx_wait_until_kv_delete:(...args)=>deferKvWrite(kvDelete(...args))},
 {async wb_call(opPtr,opLen,argsPtr,argsLen,bodyPtr,bodyLen,outPtr,outLen){let exports=requireExports(getExports);try{let op=readStr(exports,
 opPtr,opLen),args=JSON.parse(readStr(exports,argsPtr,argsLen));if(!isRecord(args))return-1;let result=await call(op,args,
 readBytes(exports,bodyPtr,bodyLen),outLen>>>0);return sendResult(outPtr,outLen,result)}catch(error){if(error instanceof MissingBinding)
@@ -1405,7 +1404,7 @@ return-2;if(error instanceof DOMException&&error.name==="TimeoutError")return-3;
 ms)),wb_kv_get:bindingImport(isKvNamespace,async(ns,key)=>{let value=await ns.get(decodeWireText(key),{type:"arrayBuffer"});
 if(value===null||value===void 0)return;return value instanceof Uint8Array?value:new Uint8Array(value)},copyResult),wb_kv_put:(...args)=>runKvWrite(kvPut(...args)),
 wb_kv_delete:(...args)=>runKvWrite(kvDelete(...args)),wb_kv_list:bindingImport(isKvNamespace,async(ns,bytes)=>{let prefix=decodeWireText(bytes),
-result=await ns.list(prefix?{prefix}:void 0);return encoder7.encode((result?.keys??[]).map((key)=>key.name).join(`
+result=await ns.list(prefix?{prefix}:void 0);return encoder.encode((result?.keys??[]).map((key)=>key.name).join(`
 `))},copyResult),wb_d1_run:bindingImport(isD1Database,runD1,sendResult),async wb_d1_exec_script(nsPtr,nsLen,scriptPtr,scriptLen){
 let exports=requireExports(getExports),script=readStr(exports,scriptPtr,scriptLen),db=readBinding(exports,nsPtr,nsLen,isD1Database);
 if(!db||typeof db.exec!=="function")return-2;try{return await db.exec(script),0}catch(err){return-10-classifyD1Error(err)}},

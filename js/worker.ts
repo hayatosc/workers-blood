@@ -5,6 +5,7 @@
 // and `WebAssembly.promising`), supported by Cloudflare `workerd` and Node 24+.
 
 import {
+  encoder,
   isUnsigned,
   encodeRequest,
   decodeResponse,
@@ -238,8 +239,6 @@ function linkImports(
   for (const name of names) env[name] = new WebAssembly.Suspending(handlers[name])
   return { env }
 }
-
-const encoder = new TextEncoder()
 
 function readBytes(exports: BloodWasmExports, ptr: number, len: number): Uint8Array {
   const p = ptr >>> 0
@@ -756,6 +755,10 @@ function createImports(
         const key = readStr(exports, keyPtr, keyLen)
         const val = env ? lookupBinding(env, key) : undefined
         if (typeof val !== 'string') return -1
+        if (val.length * 3 <= outLen >>> 0) {
+          pending = undefined
+          return encoder.encodeInto(val, readBytes(exports, outPtr, outLen)).written
+        }
         return sendResult(outPtr, outLen, encoder.encode(val))
       },
       wb_ctx_wait_until_fetch(reqPtr: number, reqLen: number) {
