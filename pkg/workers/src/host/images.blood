@@ -547,9 +547,9 @@ fn media_args(media: Media, source: BodyStream, output: MediaOutput, transform: 
     }
 }
 
-fn media_result(source: BodyStream, move bytes: Vec<u8>) -> StreamingResponse fails { CallError, MediaError } {
+fn media_result(source: BodyStream, bytes: [u8]) -> StreamingResponse fails { CallError, MediaError } {
     if source.id == 0u32 { fail .BadWire }
-    if !bytes.is_empty() && bytes[0] == '{' { fail decode_host_json<MediaError>(bytes.view_of())? }
+    if !bytes.is_empty() && bytes[0] == '{' { fail decode_host_json<MediaError>(bytes)? }
     let response = decode_streaming_response(bytes)?
     if response.body is .Some(body) && body.id <= source.id { fail .BadWire }
     response
@@ -557,7 +557,9 @@ fn media_result(source: BodyStream, move bytes: Vec<u8>) -> StreamingResponse fa
 
 pub fn Media.transform(media: Media, source: BodyStream, output: MediaOutput, transform: MediaTransform = MediaTransform {}) -> StreamingResponse needs { Host } fails { CallError, MediaError } {
     let args = media_args(media, source, output, transform)
-    media_result(source, call("media.transform", std.json.encode(args), [])?)?
+    call_decoded<StreamingResponse>("media.transform", std.json.encode(args), []) { bytes =>
+        media_result(source, bytes)?
+    }?
 }
 
 @derive(std.Json)

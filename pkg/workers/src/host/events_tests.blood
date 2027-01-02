@@ -2278,7 +2278,7 @@ test "environment reads validate UTF-8 on both sides of the inline capacity" {
 
 @budget(max_heap_allocs: 0)
 fn inline_number(rc: i32, bytes: [u8]) -> u64 fails { CallError } {
-    receive_json<u64>(rc, bytes) { mut _ => -1 }?
+    receive_decoded<u64>(rc, bytes, decode_host_json<u64>) { mut _ => -1 }?
 }
 
 test "inline JSON reads only the reported bytes and keeps scalar replies on the stack" {
@@ -2299,7 +2299,7 @@ test "JSON replies consume the retained buffer once only when the value overflow
         let retained = size > capacity
         let rc = if retained { -3i32 - size.to_i32() } else { size.to_i32() }
         let calls = 0u64
-        let decoded = try receive_json<u64>(rc, buf[0..capacity]) { mut out =>
+        let decoded = try receive_decoded<u64>(rc, buf[0..capacity], decode_host_json<u64>) { mut out =>
             calls += 1u64
             if out.len() != size { return -1i32 }
             std.text.write_decimal(mut out, 0u64, value).to_i32()
@@ -2310,7 +2310,7 @@ test "JSON replies consume the retained buffer once only when the value overflow
 
 test "a retained JSON reply must fill exactly the advertised capacity" {
     for count in [-3i32, 0i32, 2i32, 4i32] {
-        let reply = try receive_json<u64>(-6i32, "12") { mut out =>
+        let reply = try receive_decoded<u64>(-6i32, "12", decode_host_json<u64>) { mut out =>
             let _ = std.text.write_decimal(mut out, 0u64, 123u64)
             count
         }
@@ -2480,10 +2480,25 @@ test "streaming response separates handle and HTTP payload for every status" (se
         let .Some(status) = workers.StatusCode.check(t.uint_span(100, 599).to_u16()) else { return false }
         let id = if t.pick(2) == 0 { 0u32 } else { t.uint_span(1, 4294967295).to_u32() }
         let response = workers.Response.text(status, "$id")
+        response.status_text = t.ascii(24)
+        if t.bool() { response.encode_body = .Manual }
         let bytes = workers.encode_response(response)
-        let .Ok(decoded) = (try decode_streaming_response(bytes)) else { return false }
+        let capacity = t.uint_span(0u64, bytes.len() + 12u64)
+        let inline = Vec.filled<u8>(capacity, 255u8)
+        let retained = bytes.len() > capacity
+        let rc = if retained { -3i32 - bytes.len().to_i32() } else {
+            std.slice.copy_bytes(mut inline.items.slice_mut(0, capacity), bytes.view_of()).to_i32()
+        }
+        let calls = 0u64
+        let reply = try receive_decoded<StreamingResponse>(rc, inline.view_of(), decode_streaming_response) { mut out =>
+            calls += 1u64
+            std.slice.copy_bytes(mut out, bytes.view_of()).to_i32()
+        }
+        let .Ok(decoded) = move reply else { return false }
         let valid = match decoded.body { .Some(stream) => stream.id == id && id > 0, .None => id == 0 }
         valid && decoded.head.status == status && decoded.head.body.is_empty()
+            && decoded.head.status_text == response.status_text && decoded.head.encode_body == response.encode_body
+            && decoded.head.headers.entries() == response.headers.entries() && calls == (if retained { 1u64 } else { 0u64 })
     }
     for invalid in ["", "-1", "1e9", "4294967296", "null"] {
         let bytes = workers.encode_response(workers.Response.ok_text(invalid))

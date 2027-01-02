@@ -182,15 +182,19 @@ pub fn call_json<T: std.Json>(op: str, args: str, body: Vec<u8>) -> T needs { Ho
 }
 
 fn call_json_bytes<T: std.Json>(op: str, args: [u8], body: [u8]) -> T needs { Host } fails { CallError } {
-    let buf: [u8; 4096] = [0u8; 4096]
-    let rc = Host.call(op, args, body, mut buf)
-    receive_json<T>(rc, buf) { mut out => Host.take_result(mut out) }?
+    call_decoded<T>(op, args, body, decode_host_json<T>)?
 }
 
-fn receive_json<T: std.Json>(rc: i32, buf: [u8], take: (mut [u8]) -> i32 from { take }) -> T fails { CallError } {
+fn call_decoded<T>(op: str, args: [u8], body: [u8], decode: |[u8]| -> T from {} fails E) -> T needs { Host } fails { CallError, E } {
+    let buf: [u8; 4096] = [0u8; 4096]
+    let rc = Host.call(op, args, body, mut buf)
+    receive_decoded<T>(rc, buf, decode) { mut out => Host.take_result(mut out) }?
+}
+
+fn receive_decoded<T>(rc: i32, buf: [u8], decode: |[u8]| -> T from {} fails E, take: (mut [u8]) -> i32 from { take }) -> T fails { CallError, E } {
     let retained: Vec<u8> = []
     let bytes = reply_bytes(rc, buf, mut retained, take)?
-    decode_host_json<T>(bytes)?
+    decode(bytes)?
 }
 
 fn reply_bytes(rc: i32, buf: [u8], mut retained: Vec<u8>, take: (mut [u8]) -> i32 from { take }) -> [u8] from { buf, retained } fails { CallError } {

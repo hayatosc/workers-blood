@@ -68,9 +68,11 @@ pub fn cache_put_stream(name: Option<str>, req: workers.Request, resp: Streaming
 
 pub fn cache_match_stream(name: Option<str>, req: workers.Request, opts: workers.CacheQueryOptions = workers.CacheQueryOptions {}) -> StreamingResponse needs { Host } fails { workers.CacheError } {
     let args = CacheArgs { name: name.clone(), ignore_method: opts.ignore_method }
-    let result = call("cache.stream", std.json.encode(args), workers.encode_request(req)) catch { e => fail cache_error(e) }
-    if std.bytes.eq(result, "false") { fail .NotFound }
-    let hit = decode_streaming_response(result) catch { _ => fail .BadWire }
+    let reply = call_decoded<Option<StreamingResponse>>("cache.stream", std.json.encode(args), workers.encode_request(req)) { bytes =>
+        if std.bytes.eq(bytes, "false") { return .None }
+        .Some(decode_streaming_response(bytes)?)
+    } catch { e => fail cache_error(e) }
+    let hit = reply ?? fail .NotFound
     let _ = hit.head.headers.delete("cache-tag")
     hit
 }

@@ -354,7 +354,7 @@ test "Media results keep service errors distinct from stale body handles and inv
     let input = BodyStream { id: 3u32 }
     for id in 0u32..8u32 {
         let reply = workers.encode_response(workers.Response.ok_text("$id"))
-        let result = media_result(input, move reply) catch {
+        let result = media_result(input, reply) catch {
             CallError.BadWire => { assert id > 0u32 && id <= 3u32; continue },
             err => fail err,
         }
