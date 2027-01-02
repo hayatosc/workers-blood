@@ -163,10 +163,15 @@ fn insert_ops<T: sql.Row + sql.Params>(table: str, rows: [T], returning: [str] =
         for i in start..start + count {
             let values = sql.Params.encode_params<T>(rows[i])?
             if values.len() != width { fail .Usage }
-            params.append_move(move values)
+            for value in move values { params.push(move value) }
         }
-        let rest = std.text.repeat(", $group", count - 1u64)
-        ops.push(sql.BatchOp { kind, sql: "$prefix$group$rest$suffix", params })
+        let statement = if count == capacity && !ops.is_empty() {
+            ops[0].sql.clone()
+        } else {
+            let rest = std.text.repeat(", $group", count - 1u64)
+            "$prefix$group$rest$suffix"
+        }
+        ops.push(sql.BatchOp { kind, sql: statement, params })
         start += count
     }
     ops

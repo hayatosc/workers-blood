@@ -58,6 +58,21 @@ test "D1 inserts match the standard SQLite bulk encoder across statement boundar
     )
 }
 
+test "D1 full insert chunks reserve parameters and reuse the first SQL shape" {
+    let rows = Vec.filled<ImportRow>(99u64, ImportRow { id: 1i64, label: "茶", count: .None })
+    let per_chunk = insert_capacity(sql.Params.param_count<ImportRow>())?
+    let start = std.perf.heap_allocs()
+    let first = insert_ops<ImportRow>("order", rows.view_of()[0..per_chunk])?
+    let single = std.perf.heap_allocs() - start
+    let before = std.perf.heap_allocs()
+    let ops = insert_ops<ImportRow>("order", rows.view_of())?
+    let allocated = std.perf.heap_allocs() - before
+    assert ops.len() == 3u64
+    let extra_chunks = ops.len() - first.len()
+    assert allocated <= single + extra_chunks * (per_chunk + 2u64)
+    for op in ops { assert op == first[0] }
+}
+
 test "D1 inserts detect a lost statement, missing parameter and changed target" {
     for name in ["lose_tail", "lose_value", "wrong_column"] {
         let verdict = verify.check_compare<Vec<ImportRow>, Result<Vec<sql.BatchOp>, sql.Error>>(
