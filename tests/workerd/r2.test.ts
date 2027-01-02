@@ -21,6 +21,16 @@ it('reads object names and grouped prefixes across R2 pages in Wasm', async () =
   expect(await response.json()).toEqual(['logs/a', 'logs/b/', 'logs/c'])
 })
 
+it('does not take the failure of an earlier D1 call for its own', async () => {
+  const exec = vi.fn<() => Promise<unknown>>().mockRejectedValue(new Error('D1_ERROR: no'))
+  const response = await worker.fetch(new Request('https://app/failure-after-d1'), {
+    BUCKET: { get: () => null },
+    DB: { prepare: () => null, batch: () => null, exec },
+  })
+  expect(exec).toHaveBeenCalledOnce()
+  expect(await response.text()).toBe('bucket.head unavailable')
+})
+
 it('resumes from an opaque cursor and stops without reading ahead', async () => {
   const list = vi.fn<(options: unknown) => Promise<unknown>>().mockResolvedValue({
     objects: [],

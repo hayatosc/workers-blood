@@ -74,6 +74,15 @@ fn r2_request(req: workers.Request) -> workers.Response needs { workers.host.Hos
     workers.Response.bytes(workers.status_ok(), "application/octet-stream", bytes).with_header("x-body-used", "$before,$after")
 }
 
+/// Nothing reads why D1 refused the statement before the next call goes out.
+fn failure_after_d1() -> workers.Response needs { sql.Db, workers.R2 } {
+    let .Ok(key) = try workers.R2Key.parse("key") else { return workers.Response.bad_request("invalid key") }
+    sql.Db.exec_script("not sql") ?? ()
+    let result = try workers.R2.head("BUCKET", key)
+    let .Err(.Host { failure, .. }) = result else { return workers.Response.no_content() }
+    workers.Response.text(502u16, failure.message)
+}
+
 fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs { workers.host.Host, sql.Db } {
     if req.path == "/namespace" || req.path.starts_with("/namespace/") {
         let response = provide { workers.host.KvHost } { namespace_response(req) }
@@ -85,6 +94,11 @@ fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs {
             e => workers.host.StreamingResponse.buffered(workers.Response.internal_error("KV download failed: $e")),
         }
         response.finish(move token)
+        return
+    }
+    if req.path == "/failure-after-d1" {
+        let response = provide { workers.host.R2Host } { failure_after_d1() }
+        workers.host.finish_fetch(move token, response)
         return
     }
     if req.path.starts_with("/r2/") {

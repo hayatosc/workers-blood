@@ -18,6 +18,7 @@ jobs:
     timeout-minutes: 15
     environment: npm
     permissions:
+      checks: read
       contents: write
       id-token: write
     steps:
@@ -37,6 +38,13 @@ jobs:
           test "$(jq -r .version package.json)" = "$version"
           bun run scripts/release-notes.ts "$version" > "$RUNNER_TEMP/notes.md"
 
+      - name: Check that CI passed for this commit
+        run: |
+          runs="repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?check_name=ci&filter=latest"
+          test "$(gh api "$runs" --jq '.check_runs[0].conclusion')" = success
+        env:
+          GH_TOKEN: ${{ github.token }}
+
       - name: Install JavaScript dependencies
         run: bun install --frozen-lockfile
 
@@ -48,6 +56,8 @@ jobs:
           npm view "@hayatosc/workers-blood@$version" version || npm publish
 
       - name: Create the GitHub release
-        run: gh release create "$GITHUB_REF_NAME" --verify-tag --notes-file "$RUNNER_TEMP/notes.md"
+        run: |
+          gh release view "$GITHUB_REF_NAME" ||
+            gh release create "$GITHUB_REF_NAME" --verify-tag --notes-file "$RUNNER_TEMP/notes.md"
         env:
           GH_TOKEN: ${{ github.token }}

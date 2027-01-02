@@ -188,6 +188,7 @@ pub struct DurableWriteResult {
 pub service DurableWriteBatch {
     fn apply(writes: [DurableWrite]) -> DurableWriteResult fails { DurableStorageError }
     /// Empties the object: every key, every SQL table and, on current compatibility dates, its alarm.
+    /// The memory layers empty the keys only.
     fn delete_all() fails { DurableStorageError }
 }
 

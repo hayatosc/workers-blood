@@ -31,8 +31,11 @@ interface Instance {
 
 /** How many idle instances one module keeps in one isolate. */
 const MAX_IDLE = 16
-/** Linear memory never shrinks, so an instance that grew past this is not kept. */
+/** What those may hold together. Linear memory never shrinks, and an isolate has 128 MB in all. */
 const MAX_IDLE_MEMORY = 32 * 1024 * 1024
+
+const memoryBytes = ({ exports: { memory } }: Instance) =>
+  memory instanceof WebAssembly.Memory ? memory.buffer.byteLength : Infinity
 
 /**
  * Hands each event a Wasm instance that no other event uses, and keeps finished ones for the next.
@@ -75,9 +78,9 @@ export class InstancePool {
   }
 
   private keep(instance: Instance) {
-    const { memory } = instance.exports
-    if (!(memory instanceof WebAssembly.Memory) || this.idle.length >= MAX_IDLE) return
-    if (memory.buffer.byteLength <= MAX_IDLE_MEMORY) this.idle.push(instance)
+    if (this.idle.length >= MAX_IDLE) return
+    const held = this.idle.reduce((sum, item) => sum + memoryBytes(item), memoryBytes(instance))
+    if (held <= MAX_IDLE_MEMORY) this.idle.push(instance)
   }
 
   private async create(imports: HostImports): Promise<Instance> {

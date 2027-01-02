@@ -323,6 +323,7 @@ function createImports(
       outPtr: number,
       outLen: number,
     ) => {
+      lastFailure = undefined
       const target = readBinding(nsPtr, nsLen, check)
       if (!target) return -2
       const result = await read(target, entry.bytes(ptr, len))
@@ -631,6 +632,7 @@ function createImports(
   const fetchImport =
     (withStatus: boolean) =>
     async (reqPtr: number, reqLen: number, outPtr: number, outLen: number) => {
+      lastFailure = undefined
       const reqBytes = entry.bytes(reqPtr, reqLen)
       try {
         const resp = await globalThis.fetch(decodeRequest(reqBytes))
@@ -874,6 +876,7 @@ function createImports(
         sendResult,
       ),
       async wb_d1_exec_script(nsPtr: number, nsLen: number, scriptPtr: number, scriptLen: number) {
+        lastFailure = undefined
         const script = entry.text(scriptPtr, scriptLen)
         const db = readBinding(nsPtr, nsLen, isD1Database)
         if (!db || typeof db.exec !== 'function') return -2
@@ -894,6 +897,7 @@ function createImports(
         bodyLen: number,
         delaySec: number | bigint,
       ) {
+        lastFailure = undefined
         const queue = readBinding(nsPtr, nsLen, isRecord)
         if (!hasMethod(queue, 'send')) return -2
         const delay = Number(delaySec)
