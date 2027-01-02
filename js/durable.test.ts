@@ -634,10 +634,11 @@ describe('SQLite-backed Durable Object storage', () => {
   })
 
   it('exchanges absence and zero-length values independently', async () => {
-    const { call, values } = storageFixture()
+    const { call, values, trace } = storageFixture()
     const exchange = (expected_len: number | null, replacement_len: number | null) =>
       call('exchange', { expected_len, replacement_len })
     expect(await exchange(null, null)).toEqual(json(true))
+    expect(trace).toEqual(['begin', 'get', 'commit'])
     expect(await exchange(0, null)).toEqual(json(false))
     expect(await exchange(null, 0)).toEqual(json(true))
     expect(await exchange(null, 0)).toEqual(json(false))

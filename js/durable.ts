@@ -270,87 +270,60 @@ function getMany(
   return out.finish()
 }
 
-function storagePayload(body: Uint8Array) {
-  let offset = 0
-  return {
-    read(length: unknown) {
-      if (length === null) return undefined
-      const start = offset
-      offset += valueSize(length)
-      if (offset > body.length) throw new TypeError('Truncated Durable Object storage payload')
-      return body.subarray(start, offset)
-    },
-    finish() {
-      if (offset !== body.length) throw new TypeError('Unexpected Durable Object storage payload')
-    },
+function sameStoredValue(current: Uint8Array | undefined, expected: Uint8Array | undefined) {
+  if (current === undefined || expected === undefined) return current === expected
+  if (current.length !== expected.length) return false
+  for (let i = 0; i < current.length; i++) {
+    if (current[i] !== expected[i]) return false
   }
+  return true
 }
 
-function writeMany(storage: DurableStorageLike, writes: unknown, body: Uint8Array) {
-  if (!Array.isArray(writes)) throw new TypeError('Invalid Durable Object writes')
-  const payload = storagePayload(body)
-  const operations: { key: string; value: Uint8Array | undefined }[] = []
-  for (const write of writes) {
-    if (!isRecord(write) || typeof write.key !== 'string')
-      throw new TypeError('Invalid Durable Object write')
-    operations.push({ key: write.key, value: payload.read(write.value_len) })
+function storageBatch(
+  storage: DurableStorageLike,
+  entries: unknown,
+  body: Uint8Array,
+  mode: 'write' | 'exchange',
+) {
+  if (!Array.isArray(entries)) throw new TypeError('Invalid Durable Object batch')
+  const checks = mode === 'exchange' ? new Map<string, Uint8Array | undefined>() : undefined
+  const writes: { key: string; value: Uint8Array | undefined }[] = []
+  let offset = 0
+  function read(length: unknown) {
+    if (length === null) return undefined
+    const start = offset
+    offset += valueSize(length)
+    if (offset > body.length) throw new TypeError('Truncated Durable Object storage payload')
+    return body.subarray(start, offset)
   }
-  payload.finish()
+  for (const entry of entries) {
+    if (!isRecord(entry) || typeof entry.key !== 'string' || checks?.has(entry.key))
+      throw new TypeError('Invalid or duplicate Durable Object key')
+    const { key } = entry
+    const expected = checks && read(entry.expected_len)
+    checks?.set(key, expected)
+    const value = read(checks ? entry.replacement_len : entry.value_len)
+    if (!checks || expected !== undefined || value !== undefined) writes.push({ key, value })
+  }
+  if (offset !== body.length) throw new TypeError('Unexpected Durable Object storage payload')
   const { kv } = storage
   if (!kv || !storage.transactionSync)
     throw new MissingBinding('No Durable Object transaction support')
   return json(
     storage.transactionSync(() => {
+      if (checks) {
+        for (const [key, expected] of checks) {
+          if (!sameStoredValue(storedBytes(kv.get(key)), expected)) return false
+        }
+      }
       let deleted = 0
-      for (const { key, value } of operations) {
+      for (const { key, value } of writes) {
         if (value !== undefined) kv.put(key, new Uint8Array(value))
         else if (kv.delete(key)) deleted++
       }
-      return deleted
+      return checks ? true : deleted
     }),
   )
-}
-
-interface Exchange {
-  expected: Uint8Array | undefined
-  replacement: Uint8Array | undefined
-}
-
-function exchange(storage: DurableStorageLike, changes: unknown, body: Uint8Array): Uint8Array {
-  if (!Array.isArray(changes)) throw new TypeError('Invalid Durable Object exchange batch')
-  const operations = new Map<string, Exchange>()
-  const payload = storagePayload(body)
-  for (const change of changes) {
-    if (!isRecord(change) || typeof change.key !== 'string' || operations.has(change.key))
-      throw new TypeError('Invalid or duplicate Durable Object exchange key')
-    operations.set(change.key, {
-      expected: payload.read(change.expected_len),
-      replacement: payload.read(change.replacement_len),
-    })
-  }
-  payload.finish()
-  const { kv } = storage
-  if (!kv || !storage.transactionSync)
-    throw new MissingBinding('No Durable Object transaction support')
-  const matched = storage.transactionSync(() => {
-    for (const [key, { expected }] of operations) {
-      const current = storedBytes(kv.get(key))
-      if (current === undefined || expected === undefined) {
-        if (current !== expected) return false
-        continue
-      }
-      if (current.length !== expected.length) return false
-      for (let i = 0; i < current.length; i++) {
-        if (current[i] !== expected[i]) return false
-      }
-    }
-    for (const [key, { expected, replacement }] of operations) {
-      if (replacement !== undefined) kv.put(key, new Uint8Array(replacement))
-      else if (expected !== undefined) kv.delete(key)
-    }
-    return true
-  })
-  return json(matched)
 }
 
 function runStorageCall(
@@ -369,8 +342,9 @@ function runStorageCall(
   if (!storage?.kv) throw new MissingBinding('No active SQLite-backed Durable Object')
   if (op === 'durable.storage.listKeys' || op === 'durable.storage.listEntries')
     return listStorage(storage.kv, args, body, op === 'durable.storage.listEntries')
-  if (op === 'durable.storage.writeMany') return writeMany(storage, args.writes, body)
-  if (op === 'durable.storage.exchangeMany') return exchange(storage, args.changes, body)
+  if (op === 'durable.storage.writeMany') return storageBatch(storage, args.writes, body, 'write')
+  if (op === 'durable.storage.exchangeMany')
+    return storageBatch(storage, args.changes, body, 'exchange')
   if (op === 'durable.storage.getMany') return getMany(storage.kv, args.keys, body)
   const { key } = args
   if (typeof key !== 'string') throw new TypeError('Invalid Durable Object storage key')
@@ -392,7 +366,7 @@ function runStorageCall(
       if (body.length) throw new TypeError('Unexpected Durable Object delete payload')
       return json(kv.delete(key))
     case 'durable.storage.exchange':
-      return exchange(storage, [args], body)
+      return storageBatch(storage, [args], body, 'exchange')
     default:
       throw new Error('Unknown Durable Object storage operation')
   }
