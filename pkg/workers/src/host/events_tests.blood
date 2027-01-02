@@ -1996,6 +1996,20 @@ test "fetch cache options omit defaults and preserve explicit zeroes" {
     assert std.json.encode(cf) == r#"{"cacheEverything":false,"cacheTtl":0,"cacheTtlByStatus":{"500-599":-1}}"#
 }
 
+test "fetch properties preserve explicit off and reject unknown platform modes" {
+    let cf = FetchCfProperties.new()
+    cf.origin_range_requests = .Some(.Off)
+    cf.grpc_web = .Some(.Passthrough)
+    cf.polish = .Some(.Off)
+    cf.webp = .Some(false)
+    cf.scrape_shield = .Some(false)
+    cf.apps = .Some(false)
+    assert std.json.encode(cf) == r#"{"originRangeRequests":"off","grpcWeb":"passthrough","polish":"off","webp":false,"scrapeShield":false,"apps":false}"#
+    for value in [r#"{"grpcWeb":"auto"}"#, r#"{"originRangeRequests":true}"#, r#"{"polish":"on"}"#] {
+        assert (try std.json.decode<FetchCfProperties>(value)).is_err()
+    }
+}
+
 @derive(Copy, Eq, Show)
 struct CacheTtlCase {
     first: u16

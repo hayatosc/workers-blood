@@ -2625,26 +2625,28 @@ function dispatchOptions(value) {
 function isRateLimiter(value) {
   return isRecord(value) && typeof value.limit === "function";
 }
-function statusTtls(value) {
-  return isRecord(value) && Object.values(value).every((ttl) => typeof ttl === "number" && Number.isInteger(ttl) && ttl >= -2147483648 && ttl <= 2147483647);
-}
-function fetchCfProperties(cf) {
-  if (!isRecord(cf))
-    throw new TypeError("Invalid fetch properties");
-  const { cacheEverything, cacheKey, cacheTags, cacheTtl, cacheTtlByStatus } = cf;
-  if (cacheEverything !== undefined && typeof cacheEverything !== "boolean" || cacheKey !== undefined && typeof cacheKey !== "string" || cacheTags !== undefined && (!Array.isArray(cacheTags) || !cacheTags.every((tag) => typeof tag === "string")) || !optionalU32(cacheTtl) || cacheTtlByStatus !== undefined && !statusTtls(cacheTtlByStatus) || Object.keys(cf).some((key) => !["cacheEverything", "cacheKey", "cacheTags", "cacheTtl", "cacheTtlByStatus"].includes(key)))
-    throw new TypeError("Invalid fetch properties");
-  return cf;
+function isCfField(key, value) {
+  if (typeof value === "boolean")
+    return key === "cacheEverything" || key === "webp" || key === "scrapeShield" || key === "apps";
+  if (typeof value === "string")
+    return key === "cacheKey" || key === "originRangeRequests" || key === "grpcWeb" || key === "polish" || key === "resolveOverride";
+  if (key === "cacheTtl")
+    return optionalU32(value);
+  if (key === "cacheTags")
+    return Array.isArray(value) && value.every((tag) => typeof tag === "string");
+  return key === "cacheTtlByStatus" && isRecord(value) && Object.values(value).every((ttl) => typeof ttl === "number" && Number.isInteger(ttl) && ttl >= -2147483648 && ttl <= 2147483647);
 }
 function fetchRequestInit({ redirect, cache, cf }) {
   if (redirect !== "error" && redirect !== "follow" && redirect !== "manual")
     throw new TypeError("Invalid redirect");
   if (cache !== undefined && cache !== "no-store" && cache !== "no-cache")
     throw new TypeError("Invalid fetch cache mode");
+  if (cf !== undefined && (!isRecord(cf) || !Object.keys(cf).every((key) => isCfField(key, cf[key]))))
+    throw new TypeError("Invalid fetch properties");
   return {
     redirect: redirect === "error" ? "manual" : redirect,
     ...cache !== undefined && { cache },
-    ...cf !== undefined && { cf: fetchCfProperties(cf) }
+    ...cf !== undefined && { cf }
   };
 }
 function fetchTarget(ctx, id) {

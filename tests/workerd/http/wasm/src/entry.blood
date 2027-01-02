@@ -347,6 +347,12 @@ fn asset_policy() -> workers.host.FetchCfProperties fails { workers.host.CallErr
     let cf = workers.host.FetchCfProperties.new()
     cf.cache_everything = .Some(true)
     cf.cache_ttl = .Some(60u32)
+    cf.origin_range_requests = .Some(.On)
+    cf.polish = .Some(.Lossless)
+    cf.webp = .Some(true)
+    cf.resolve_override = .Some("origin.example")
+    cf.scrape_shield = .Some(false)
+    cf.apps = .Some(false)
     cf.cache_key = .Some("https://assets.example/site.css")
     cf.cache_tags = .Some(["assets", "css"])
     cf.set_status_ttl(.Range(200u16, 299u16), 3600i32)?
@@ -895,6 +901,11 @@ fn stream(req: workers.Request) -> workers.host.StreamingResponse needs { worker
     let client = workers.host.FetchClient.service("SERVICE", .Follow)?
     if mode == .Some("no-cache") { client.cache = .Some(.NoCache) }
     if mode == .Some("asset") { return client.stream(req, source, .Some(asset_policy()?))? }
+    if req.query_param("grpc").is_some() {
+        let cf = workers.host.FetchCfProperties.new()
+        cf.grpc_web = .Some(.Convert)
+        return client.stream(req, source, .Some(cf))?
+    }
     if req.query_param("preview") is .Some(mode) {
         let reply = if mode == "buffered" { buffered(client.fetch(req)?) } else { client.stream(req, source)? }
         return buffered(workers.host.StreamingResponse.collect(move reply, 4u64) catch {

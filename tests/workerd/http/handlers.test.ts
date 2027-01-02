@@ -2923,10 +2923,32 @@ describe('Worker host calls on workerd', () => {
       cacheTags: ['assets', 'css'],
       cacheTtl: 60,
       cacheTtlByStatus: { '200-299': 3600, 404: 0, '500-599': -1 },
+      originRangeRequests: 'on',
+      polish: 'lossless',
+      webp: true,
+      resolveOverride: 'origin.example',
+      scrapeShield: false,
+      apps: false,
     })
     const plain = await worker.fetch(new Request(`https://app${path}`), bindings)
     expect(await plain.json()).toEqual({})
     expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('requests gRPC-Web conversion without changing the streaming frame', async () => {
+    const frame = Uint8Array.of(0, 0, 0, 0, 3, 10, 1, 65)
+    const req = new Request('https://app/stream?grpc', {
+      method: 'POST',
+      headers: { 'content-type': 'application/grpc-web+proto' },
+      body: frame,
+    })
+    const fetch = vi.fn<(input: Request) => Response>((input) => new Response(input.body))
+    const result = await worker.fetch(req, { SERVICE: { fetch } })
+    expect(new Uint8Array(await result.arrayBuffer())).toEqual(frame)
+    expect(fetch).toHaveBeenCalledOnce()
+    const [input] = fetch.mock.calls[0]
+    expect(input.headers.get('content-type')).toBe('application/grpc-web+proto')
+    expect(input).toHaveProperty('cf', { grpcWeb: 'convert' })
   })
 
   it.each([

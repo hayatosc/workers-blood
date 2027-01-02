@@ -13,6 +13,18 @@ pub type FetchTimeout = u32 where self <= 2_147_483_647u32
 @std.Json(rename_all: "kebab-case")
 pub enum FetchCacheMode { NoStore, NoCache }
 
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "kebab-case")
+pub enum FetchGrpcWeb { Passthrough, Convert }
+
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "kebab-case")
+pub enum FetchOriginRangeRequests { On, Off }
+
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "kebab-case")
+pub enum FetchPolish { Lossy, Lossless, Off }
+
 @derive(Copy, Eq)
 pub enum FetchCacheStatus {
     Code(workers.StatusCode)
@@ -32,6 +44,20 @@ pub struct FetchCfProperties {
     pub cache_ttl: Option<u32> = .None
     @std.Json(omit_empty)
     priv cache_ttl_by_status: Map<str, i32> = Map.new<str, i32>()
+    @std.Json(omit_empty)
+    pub origin_range_requests: Option<FetchOriginRangeRequests> = .None
+    @std.Json(omit_empty)
+    pub grpc_web: Option<FetchGrpcWeb> = .None
+    @std.Json(omit_empty)
+    pub polish: Option<FetchPolish> = .None
+    @std.Json(omit_empty)
+    pub webp: Option<bool> = .None
+    @std.Json(omit_empty)
+    pub resolve_override: Option<str> = .None
+    @std.Json(omit_empty)
+    pub scrape_shield: Option<bool> = .None
+    @std.Json(omit_empty)
+    pub apps: Option<bool> = .None
 }
 
 pub fn FetchCfProperties.new() -> FetchCfProperties {
