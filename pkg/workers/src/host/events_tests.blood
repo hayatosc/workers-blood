@@ -2250,6 +2250,48 @@ test "stream handle fields match standard JSON across decimal widths and optiona
     }
 }
 
+@budget(max_heap_allocs: 0)
+fn inline_number(rc: i32, bytes: [u8]) -> u64 fails { CallError } {
+    receive_json<u64>(rc, bytes) { mut _ => -1 }?
+}
+
+test "inline JSON reads only the reported bytes and keeps scalar replies on the stack" {
+    assert inline_number(2i32, "42stale")? == 42u64
+    assert inline_number(20i32, "18446744073709551615")? == std.u64.MAX
+    for rc in [-1i32, -2i32, -3i32, -4i32, 0i32, 3i32] {
+        let reply = try inline_number(rc, "42")
+        assert reply == .Err(expected_empty_reply(rc) ?? CallError.BadWire)
+    }
+}
+
+test "JSON replies consume the retained buffer once only when the value overflows" (seed: u64) {
+    verify.property(.{ name: "json_reply", seed, trials: 64 }) { mut t =>
+        let value = t.uint_span(0u64, std.u64.MAX)
+        let capacity = t.pick(21u64)
+        let buf: [u8; 20] = [0u8; 20]
+        let size = std.text.write_decimal(mut buf, 0u64, value)
+        let retained = size > capacity
+        let rc = if retained { -3i32 - size.to_i32() } else { size.to_i32() }
+        let calls = 0u64
+        let decoded = try receive_json<u64>(rc, buf[0..capacity]) { mut out =>
+            calls += 1u64
+            if out.len() != size { return -1i32 }
+            std.text.write_decimal(mut out, 0u64, value).to_i32()
+        }
+        decoded == .Ok(value) && calls == (if retained { 1u64 } else { 0u64 })
+    }
+}
+
+test "a retained JSON reply must fill exactly the advertised capacity" {
+    for count in [-3i32, 0i32, 2i32, 4i32] {
+        let reply = try receive_json<u64>(-6i32, "12") { mut out =>
+            let _ = std.text.write_decimal(mut out, 0u64, 123u64)
+            count
+        }
+        assert reply == .Err(.BadWire)
+    }
+}
+
 fn round_trip_handle<T: std.Json>(value: T) -> T fails { CallError } {
     receive_handle<T> { mut out =>
         let size = 0u64

@@ -444,6 +444,20 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
     await expect(greet({ name: 'B' }, {}, ctx)).resolves.toBe('Hello, B!')
   })
 
+  it('returns complete UTF-8 context props across the inline reply boundary', async () => {
+    const { loaded, wasmMod } = await loadBridge('http')
+    const greet = loaded.createRpcHandler(wasmMod)
+    const overhead = JSON.stringify({ prefix: '' }).length
+    await Promise.all(
+      [4095, 4096, 4097, 4099, 16384].map(async (size) => {
+        const prefix = 'a'.repeat(size - overhead - 3) + '茶'
+        const props = { prefix }
+        expect(new TextEncoder().encode(JSON.stringify(props))).toHaveLength(size)
+        await expect(greet({ name: 'Bob' }, {}, { props })).resolves.toBe(`${prefix}, Bob!`)
+      }),
+    )
+  })
+
   it('returns live RPC bodies from Blood alongside ordinary JSON replies', async () => {
     const { loaded, wasmMod } = await loadBridge('http')
     const greet = loaded.createRpcHandler(wasmMod)
