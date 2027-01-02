@@ -818,6 +818,9 @@ fn stream(req: workers.Request) -> workers.host.StreamingResponse needs { worker
             let response = try {
                 let ok = workers.status_ok()
                 match format {
+                    "accessibility" => workers.Response.json(ok, browser.accessibility_tree(.Html(html), 8192u64, .{
+                        root: .Some("#tea"), interesting_only: .Some(true),
+                    })?),
                     "json" => workers.Response.json(ok, browser.json<TeaProduct>(.Html(html), 8192u64, .Some("Read the product"))?),
                     "snapshot" => workers.Response.json(ok, browser.snapshot(.Html(html), [
                         .Content, .Markdown, .AccessibilityTree,

@@ -503,3 +503,26 @@ test "Browser Run rejects blank prompts and values outside the requested type" {
     let value: Option<(Map<str, u32>, Option<BrowserPageInfo>)> = try browser_result<Map<str, u32>>(page)
     assert value.is_none()
 }
+
+test "Browser Run accessibility queries leave the default filter up to the binding" (seed: u64) {
+    verify.property(seed: seed ^ 430u64, trials: 64) { mut t =>
+        let selector = "#${t.utf8(96)}"
+        let filter: Option<bool> = if t.bool() { .Some(t.bool()) } else { .None }
+        let before = std.perf.heap_allocs()
+        let .Ok(args) = (try accessibility_args("B", "html", .{ root: .Some(selector), interesting_only: filter })) else { return false }
+        if std.perf.heap_allocs() - before != 1u64 { return false }
+        let option = match filter { .Some(value) => ",\"interestingOnly\":$value", .None => "" }
+        args == "{\"binding\":\"B\",\"source\":\"html\",\"options\":{\"root\":${std.json.encode(selector)}$option}}"
+    }
+}
+
+test "Browser Run distinguishes a missing accessibility root from an incomplete response" {
+    let page = workers.Response.ok_text(r#"{"success":true,"result":{"accessibilityTree":null},"meta":{"title":"Tea"}}"#)
+    let result: Option<BrowserAccessibilityTree> = try accessibility_result(page)
+    assert result == .Some(BrowserAccessibilityTree { root: .None, meta: .Some(.{ title: .Some("Tea") }) })
+    assert (try accessibility_args("B", "html", .{ root: .Some("  ") })).err() == .Some(.Failed)
+    for raw in [r#"{"success":true,"result":{}}"#, r#"{"success":true,"result":{"accessibilityTree":[]}}"#] {
+        let invalid: Option<BrowserAccessibilityTree> = try accessibility_result(workers.Response.ok_text(raw))
+        assert invalid.is_none()
+    }
+}

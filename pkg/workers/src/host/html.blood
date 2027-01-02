@@ -702,3 +702,54 @@ pub fn BrowserRun.json<T: std.Json + std.JsonSchema>(
     let (value, meta) = browser_result<T>(response)?
     BrowserExtraction<T> { value, meta }
 }
+
+@derive(Copy)
+pub struct AccessibilityOptions {
+    pub root: Option<view str> = .None
+    pub interesting_only: Option<bool> = .None
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BrowserAccessibilityTree {
+    pub root: Option<std.json.Value>
+    pub meta: Option<BrowserPageInfo>
+}
+
+@derive(std.Json)
+struct AccessibilityReply {
+    @std.Json(rename: "accessibilityTree")
+    root: std.json.Value
+}
+
+@budget(max_heap_allocs: 1)
+fn accessibility_args(binding: str, source: str, options: AccessibilityOptions) -> str fails { CallError } {
+    let extra = 36u64
+    if options.root is .Some(root) {
+        if is_js_blank(root) { fail .Failed }
+        extra += std.json.str_encoded_len(root)
+    }
+    browser_args(binding, source, extra) { mut fields =>
+        if options.root is .Some(root) { fields.field_str("root", root) }
+        fields.field_opt("interestingOnly", options.interesting_only)
+    }
+}
+
+fn accessibility_result(response: workers.Response) -> BrowserAccessibilityTree fails { CallError, BrowserRunError } {
+    let (reply, meta) = browser_result<AccessibilityReply>(response)?
+    let root: Option<std.json.Value> = match move reply.root {
+        .Null => .None,
+        value if value.is_object() => .Some(value),
+        _ => fail CallError.BadWire,
+    }
+    BrowserAccessibilityTree { root, meta }
+}
+
+pub fn BrowserRun.accessibility_tree(
+    browser: BrowserRun, page: BrowserPage, response_limit: u64,
+    options: AccessibilityOptions = AccessibilityOptions {}, read_timeout_ms: FetchTimeout = 0u32,
+) -> BrowserAccessibilityTree needs { Host } fails { CallError, BodyTooLarge, BrowserRunError } {
+    let (source, input) = browser_source(page)?
+    let args = accessibility_args(browser.binding, source, options)?
+    let response = browser_response("browser.accessibilityTree", args, input, response_limit, read_timeout_ms)?
+    accessibility_result(response)?
+}

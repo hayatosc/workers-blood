@@ -411,6 +411,7 @@ export async function runFetchCall(
         throw new TypeError('Invalid rate limit result')
       return json(result.success)
     }
+    case 'browser.accessibilityTree':
     case 'browser.content':
     case 'browser.json':
     case 'browser.links':

@@ -695,6 +695,25 @@ describe('Browser Run on workerd', () => {
     },
   )
 
+  it.each([{ role: 'heading', name: '緑茶', level: 1 }, null])(
+    'retains the browser accessibility subtree including an unmatched root %#',
+    async (root) => {
+      const meta = { title: 'Tea shop' }
+      const quickAction = vi
+        .fn<() => Promise<Response>>()
+        .mockResolvedValue(
+          Response.json({ success: true, result: { accessibilityTree: root }, meta }),
+        )
+      const response = await readPage('accessibility', quickAction)
+      expect(quickAction).toHaveBeenCalledExactlyOnceWith('accessibilityTree', {
+        html: page,
+        root: '#tea',
+        interestingOnly: true,
+      })
+      expect(await response.json()).toEqual({ root, meta })
+    },
+  )
+
   it('requests structured data using the same Blood type that decodes the result', async () => {
     const value = { name: '緑茶', priceYen: 480, tags: ['茶', '新茶'] }
     const meta = { title: 'Tea shop' }
