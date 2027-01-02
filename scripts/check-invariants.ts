@@ -45,6 +45,7 @@ const HTTP_LINEAR_STRUCTS = ['SseWriter'] as const
 const VALIDATED_KEYS = ['KvKey', 'R2Key'] as const
 
 const BLOOD_REPO_URL = /^https:\/\/github\.com\/anomalyco\/blood(?:\.git)?$/i
+const BLOOD_SKILL_SOURCE = /^github:anomalyco\/blood$/i
 
 type Token =
   | { kind: 'ident'; text: string }
@@ -54,6 +55,17 @@ type Token =
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function toTableList(value: unknown): Record<string, unknown>[] {
+  if (Array.isArray(value)) {
+    return value.filter(isRecord)
+  }
+  return isRecord(value) ? [value] : []
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim().length > 0 ? value : undefined
 }
 
 function isValidUnicodeScalar(code: number): boolean {
@@ -440,7 +452,7 @@ function extractStructBodiesFromMasked(
   text: string,
   structName: string,
 ): { bodies: string[]; unterminated: boolean } {
-  const re = new RegExp(`\\bpub\\s+struct\\s+${structName}\\b`, 'g')
+  const re = new RegExp(`\\b(?:(?:pub|priv)\\s+)?(?:linear\\s+)?struct\\s+${structName}\\b`, 'g')
   const bodies: string[] = []
   let unterminated = false
   for (const match of text.matchAll(re)) {
@@ -466,7 +478,7 @@ function extractStructBodiesFromMasked(
         i += 1
       }
     }
-    if (text.slice(i).startsWith('where') && /\s/.test(text[i + 5] ?? '')) {
+    if (text.slice(i, i + 5) === 'where' && /\s/.test(text[i + 5] ?? '')) {
       while (i < text.length && text[i] !== '{' && text[i] !== ';') {
         i += 1
       }
@@ -671,10 +683,11 @@ function extractWorkspaceToolchains(workspaceText: string, errors: string[]): st
       const fieldIndices = findTopLevelFields(tokens, i + 2, closeIdx, 'toolchain')
       for (const valIdx of fieldIndices) {
         const valTok = tokens[valIdx]
-        if (valTok?.kind === 'string') {
-          versions.push(valTok.value)
+        const version = valTok?.kind === 'string' ? nonEmptyString(valTok.value) : undefined
+        if (version !== undefined) {
+          versions.push(version)
         } else {
-          errors.push('workspace.blood: toolchain field must be a string')
+          errors.push('workspace.blood: toolchain field must be a non-empty string')
         }
       }
     }
@@ -707,23 +720,25 @@ function checkToolchainAlignment(rootDir: string, errors: string[]): void {
   const skillCommits: string[] = []
   if (miseLockText !== undefined) {
     let parsed: unknown
+    let parsedOk = false
     try {
       parsed = Bun.TOML.parse(miseLockText)
+      parsedOk = true
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err)
       errors.push(`mise.lock: invalid TOML (${reason})`)
     }
 
-    if (isRecord(parsed)) {
+    if (parsedOk && !isRecord(parsed)) {
+      errors.push('mise.lock: invalid TOML (root must be a table)')
+    } else if (isRecord(parsed)) {
       const toolsSection = isRecord(parsed.tools) ? parsed.tools : undefined
-      const bloodToolsRaw = toolsSection?.['github:anomalyco/blood']
-      const bloodTools = Array.isArray(bloodToolsRaw) ? bloodToolsRaw : []
+      const bloodTools = toTableList(toolsSection?.['github:anomalyco/blood'])
       if (bloodTools.length === 0) {
         errors.push('mise.lock: missing github:anomalyco/blood tool version')
       } else {
         for (const entry of bloodTools) {
-          const miseVersion =
-            isRecord(entry) && typeof entry.version === 'string' ? entry.version : undefined
+          const miseVersion = nonEmptyString(entry.version)
           if (miseVersion === undefined) {
             errors.push('mise.lock: missing github:anomalyco/blood tool version')
           } else {
@@ -739,17 +754,17 @@ function checkToolchainAlignment(rootDir: string, errors: string[]): void {
       }
 
       const skillsSection = isRecord(parsed.skills) ? parsed.skills : undefined
-      const bloodSkillsRaw = skillsSection?.blood
-      const bloodSkills = Array.isArray(bloodSkillsRaw)
-        ? bloodSkillsRaw.filter((e) => isRecord(e) && e.source === 'github:anomalyco/blood')
-        : []
+      const allBloodSkills = toTableList(skillsSection?.blood)
+      const bloodSkills = allBloodSkills.filter(
+        (entry) => typeof entry.source === 'string' && BLOOD_SKILL_SOURCE.test(entry.source),
+      )
       if (bloodSkills.length === 0) {
         errors.push(
           'mise.lock: missing skills.blood entry for source "github:anomalyco/blood" with commit',
         )
       } else {
         for (const entry of bloodSkills) {
-          const commit = typeof entry.commit === 'string' ? entry.commit : undefined
+          const commit = nonEmptyString(entry.commit)
           if (commit === undefined) {
             errors.push(
               'mise.lock: missing skills.blood entry for source "github:anomalyco/blood" with commit',
@@ -797,10 +812,11 @@ function checkToolchainAlignment(rootDir: string, errors: string[]): void {
       } else {
         for (const idx of commitIndices) {
           const commitTok = tokens[idx]
-          if (commitTok?.kind !== 'string') {
+          const commit = commitTok?.kind === 'string' ? nonEmptyString(commitTok.value) : undefined
+          if (commit === undefined) {
             errors.push('package.lock: Blood LockedDep entry is missing commit')
           } else {
-            bloodDepCommits.push(commitTok.value)
+            bloodDepCommits.push(commit)
           }
         }
       }
@@ -835,8 +851,7 @@ function checkCoreWorkersManifest(rootDir: string, errors: string[]): void {
     return
   }
   const tokens = tokenizeBlood(raw)
-  let pkgOpenIdx: number | undefined
-  let pkgCloseIdx: number | undefined
+  const pkgRanges: Array<{ open: number; close: number }> = []
   for (let i = 0; i + 1 < tokens.length; i += 1) {
     const tok = tokens[i]
     const next = tokens[i + 1]
@@ -847,71 +862,77 @@ function checkCoreWorkersManifest(rootDir: string, errors: string[]): void {
       next.text === '{'
     ) {
       const closeIdx = findMatchingClose(tokens, i + 1, '{', '}')
-      if (closeIdx !== undefined) {
-        pkgOpenIdx = i + 1
-        pkgCloseIdx = closeIdx
-        break
+      if (closeIdx === undefined) {
+        errors.push(`${relPath}: unterminated Package block`)
+        return
       }
+      pkgRanges.push({ open: i + 1, close: closeIdx })
+      i = closeIdx
     }
   }
 
-  if (pkgOpenIdx === undefined || pkgCloseIdx === undefined) {
+  if (pkgRanges.length === 0) {
     errors.push(`${relPath}: missing Package { ... } block`)
     return
   }
 
-  const capsIndices = findTopLevelFields(tokens, pkgOpenIdx + 1, pkgCloseIdx, 'caps')
-  const hasEmptyCapsOnly =
-    capsIndices.length > 0 &&
-    capsIndices.every((valIdx) => {
-      const open = tokens[valIdx]
-      const close = tokens[valIdx + 1]
-      return (
-        open?.kind === 'punct' && open.text === '[' && close?.kind === 'punct' && close.text === ']'
+  for (const { open, close } of pkgRanges) {
+    const capsIndices = findTopLevelFields(tokens, open + 1, close, 'caps')
+    const hasEmptyCapsOnly =
+      capsIndices.length > 0 &&
+      capsIndices.every((valIdx) => {
+        const openBracket = tokens[valIdx]
+        const closeBracket = tokens[valIdx + 1]
+        return (
+          openBracket?.kind === 'punct' &&
+          openBracket.text === '[' &&
+          closeBracket?.kind === 'punct' &&
+          closeBracket.text === ']'
+        )
+      })
+    if (!hasEmptyCapsOnly) {
+      errors.push(`${relPath}: core workers package must keep top-level caps: []`)
+    }
+
+    const depsIndices = findTopLevelFields(tokens, open + 1, close, 'deps')
+    if (depsIndices.length > 0) {
+      errors.push(
+        `${relPath}: core workers package must have zero external runtime dependencies (remove deps:; use test_deps: for tests only)`,
       )
-    })
-  if (!hasEmptyCapsOnly) {
-    errors.push(`${relPath}: core workers package must keep top-level caps: []`)
-  }
+    }
 
-  const depsIndices = findTopLevelFields(tokens, pkgOpenIdx + 1, pkgCloseIdx, 'deps')
-  if (depsIndices.length > 0) {
-    errors.push(
-      `${relPath}: core workers package must have zero external runtime dependencies (remove deps:; use test_deps: for tests only)`,
-    )
-  }
-
-  const ffiIndices = findTopLevelFields(tokens, pkgOpenIdx + 1, pkgCloseIdx, 'ffi')
-  let hasWbWildcard = false
-  for (const valIdx of ffiIndices) {
-    const ffiIdent = tokens[valIdx]
-    const ffiOpen = tokens[valIdx + 1]
-    if (
-      ffiIdent?.kind !== 'ident' ||
-      ffiIdent.text !== 'Ffi' ||
-      ffiOpen?.kind !== 'punct' ||
-      ffiOpen.text !== '{'
-    ) {
-      continue
+    const ffiIndices = findTopLevelFields(tokens, open + 1, close, 'ffi')
+    const allFfiHaveWbWildcard =
+      ffiIndices.length > 0 &&
+      ffiIndices.every((valIdx) => {
+        const ffiIdent = tokens[valIdx]
+        const ffiOpen = tokens[valIdx + 1]
+        if (
+          ffiIdent?.kind !== 'ident' ||
+          ffiIdent.text !== 'Ffi' ||
+          ffiOpen?.kind !== 'punct' ||
+          ffiOpen.text !== '{'
+        ) {
+          return false
+        }
+        const ffiClose = findMatchingClose(tokens, valIdx + 1, '{', '}')
+        if (ffiClose === undefined) {
+          return false
+        }
+        const symIndices = findTopLevelFields(tokens, valIdx + 2, ffiClose, 'symbols')
+        return (
+          symIndices.length > 0 &&
+          symIndices.every((symValIdx) => {
+            const list = readStringListAt(tokens, symValIdx)
+            return list !== undefined && list.includes('wb_*')
+          })
+        )
+      })
+    if (!allFfiHaveWbWildcard) {
+      errors.push(
+        `${relPath}: core workers package must declare ffi: Ffi { symbols: ["wb_*", ...] }`,
+      )
     }
-    const ffiClose = findMatchingClose(tokens, valIdx + 1, '{', '}')
-    if (ffiClose === undefined) {
-      continue
-    }
-    const symIndices = findTopLevelFields(tokens, valIdx + 2, ffiClose, 'symbols')
-    for (const symValIdx of symIndices) {
-      const list = readStringListAt(tokens, symValIdx)
-      if (list !== undefined && list.includes('wb_*')) {
-        hasWbWildcard = true
-        break
-      }
-    }
-    if (hasWbWildcard) {
-      break
-    }
-  }
-  if (!hasWbWildcard) {
-    errors.push(`${relPath}: core workers package must declare ffi: Ffi { symbols: ["wb_*", ...] }`)
   }
 }
 
@@ -931,11 +952,21 @@ function checkAllowUndefinedScope(rootDir: string, errors: string[]): void {
     const tokens = tokenizeBlood(raw)
     let hasAllowUndefined = false
     let unterminatedLdFlags = false
+    let bracketDepth = 0
     for (let i = 0; i + 2 < tokens.length; i += 1) {
       const tok = tokens[i]
+      if (tok.kind === 'punct') {
+        if (tok.text === '[') {
+          bracketDepth += 1
+        } else if (tok.text === ']') {
+          bracketDepth = Math.max(0, bracketDepth - 1)
+        }
+        continue
+      }
       const colon = tokens[i + 1]
       const open = tokens[i + 2]
       if (
+        bracketDepth === 0 &&
         tok.kind === 'ident' &&
         tok.text === 'ld_flags' &&
         colon.kind === 'punct' &&
@@ -1021,16 +1052,16 @@ function stripOuterParens(expr: string): string {
 }
 
 const DECL_STOP_RE =
-  /[;}@]|\b(?:pub|priv|fn|struct|linear|type|const|enum|trait|impl|mod|use|test|service|layer|namespace)\b/
+  /[;}@]|\b(?:pub|priv|fn|struct|linear|type|const|enum|trait|impl|mod|use|test|service|layer|namespace)\b/g
 
 function extractDeclBodies(source: string, headerRe: RegExp): string[] {
   const decls: string[] = []
   for (const match of source.matchAll(headerRe)) {
     const start = match.index + match[0].length
-    const rest = source.slice(start)
-    const stopMatch = DECL_STOP_RE.exec(rest)
-    const body = (stopMatch !== null ? rest.slice(0, stopMatch.index) : rest).trim()
-    decls.push(body)
+    DECL_STOP_RE.lastIndex = start
+    const stopMatch = DECL_STOP_RE.exec(source)
+    const end = stopMatch !== null ? stopMatch.index : source.length
+    decls.push(source.slice(start, end).trim())
   }
   return decls
 }
@@ -1113,11 +1144,13 @@ function hasUpperBoundRefinement(
   })
 }
 
-function allStructDeclsAreLinear(source: string, name: string): boolean {
+function allStructDeclsArePubLinear(source: string, name: string): boolean {
   const matches = [
-    ...source.matchAll(new RegExp(`\\bpub\\s+(?:linear\\s+)?struct\\s+${name}\\b`, 'g')),
+    ...source.matchAll(
+      new RegExp(`\\b(?:(?:pub|priv)\\s+)?(?:linear\\s+)?struct\\s+${name}\\b`, 'g'),
+    ),
   ]
-  return matches.length > 0 && matches.every((m) => /\blinear\b/.test(m[0]))
+  return matches.length > 0 && matches.every((m) => /\bpub\s+linear\s+struct\b/.test(m[0]))
 }
 
 function hasOnlyPrivateFields(body: string): boolean {
@@ -1128,9 +1161,9 @@ function hasOnlyPrivateFields(body: string): boolean {
 
 function hasSecureMapHeadersBody(body: string): boolean {
   const topLevel = stripNestedBraces(body)
-  const hasSecureMapField = /[A-Za-z_][A-Za-z0-9_]*\s*:\s*std\.SecureMap</.test(topLevel)
+  const hasPrivateSecureMap = /\bpriv\s+[A-Za-z_][A-Za-z0-9_]*\s*:\s*std\.SecureMap</.test(topLevel)
   const hasPlaintextStorage = /:\s*(?:std\.)?Map<|:\s*Vec\s*<\s*\(/.test(topLevel)
-  return hasSecureMapField && !hasPlaintextStorage
+  return hasPrivateSecureMap && !hasPlaintextStorage
 }
 
 function checkCoreWorkersSources(rootDir: string, errors: string[]): void {
@@ -1151,7 +1184,7 @@ function checkCoreWorkersSources(rootDir: string, errors: string[]): void {
   const normalizedInts = normalizeIntLiteral(allSource)
 
   for (const name of CORE_LINEAR_STRUCTS) {
-    if (!allStructDeclsAreLinear(allSource, name)) {
+    if (!allStructDeclsArePubLinear(allSource, name)) {
       errors.push(`pkg/workers/src: linear struct \`pub linear struct ${name}\` must be preserved`)
     }
   }
@@ -1208,7 +1241,7 @@ function checkHttpPackageSources(rootDir: string, errors: string[]): void {
   }
   const allSource = entries.map((e) => e.masked).join('\n')
   for (const name of HTTP_LINEAR_STRUCTS) {
-    if (!allStructDeclsAreLinear(allSource, name)) {
+    if (!allStructDeclsArePubLinear(allSource, name)) {
       errors.push(`pkg/http/src: linear struct \`pub linear struct ${name}\` must be preserved`)
     }
   }

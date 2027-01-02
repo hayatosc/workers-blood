@@ -270,7 +270,7 @@ describe('checkInvariants', () => {
 
     const rawFlag = makeFixture({
       'pkg/d1/package.blood':
-        'Package {\n    ffi: Ffi { common: Link { ld_flags: [r#"-Wl,"x",--allow-undefined"#] } }\n}\n',
+        'Package {\n    ffi: Ffi { common: Link { ld_flags: [r#"-Wl," --allow-undefined"#] } }\n}\n',
     })
     expect(checkInvariants(rawFlag)).toEqual([expect.stringContaining('pkg/d1/package.blood')])
 
@@ -286,7 +286,7 @@ describe('checkInvariants', () => {
       'pkg/d1/package.blood': [
         '/// never add --allow-undefined here',
         'Package {',
-        '    name: r#"d1 " // ld_flags: ["--allow-undefined"]"#',
+        '    name: r#"d1 " ld_flags: ["--allow-undefined"]"#',
         '    ffi: Ffi { common: Link { ld_flags: [Extra { arg: "--allow-undefined" }, flag("--allow-undefined")] } }',
         '}',
         '',
