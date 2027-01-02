@@ -342,19 +342,100 @@ fn rejects_malformed_r2_object(frame: [u8]) -> bool {
     (try decode_r2_response(frame)) is .Err(.BadWire { .. })
 }
 
-test "WKR1 streamed parts carry only the upload coordinates and stream handle" (seed: u64) {
+test "WKR1 requests preserve keys, optional metadata, conditions and binary payloads" (seed: u64) {
+    verify.property(seed: seed ^ 614u64, trials: 96) { mut t =>
+        let name = "objects/${t.utf8(56)}"
+        let .Ok(key) = (try R2Key.parse(name)) else { return false }
+        let etag = "tag-${t.utf8(40)}"
+        let tag = t.pick(3u64).to_u8()
+        let condition: R2Condition = match tag {
+            0u8 => .None,
+            1u8 => .EtagMatches { etag: etag.clone() },
+            _ => .EtagDoesNotMatch { etag: etag.clone() },
+        }
+        let content: Option<str> = if t.bool() { .Some(t.utf8(48)) } else { .None }
+        let opts = R2PutOptions { content_type: content.clone(), only_if: condition.clone() }
+        let body = t.bytes(384)
+        let requests = [
+            (R2_OP_GET, encode_r2_get(key, condition)),
+            (R2_OP_HEAD, encode_r2_head(key)),
+            (R2_OP_PUT, encode_r2_put(key, body.view_of(), opts)),
+            (R2_OP_DELETE, encode_r2_delete(key)),
+            (R2_OP_LIST, encode_r2_list(name)),
+            (R2_OP_CREATE_MULTIPART, encode_r2_create_multipart(key, content)),
+        ]
+        for (op, frame) in requests {
+            let r = std.bytes.Reader.new(frame.view_of())
+            if r.u32_le() != .Some(R2_ABI_MAGIC) || r.u8() != .Some(op) { return false }
+            let .Ok(got) = (try r2_read_str(mut r)) else { return false }
+            if got != name { return false }
+            if op == R2_OP_PUT || op == R2_OP_CREATE_MULTIPART {
+                let .Ok(value) = (try r2_read_opt_str(mut r)) else { return false }
+                if value != content { return false }
+            }
+            if op == R2_OP_GET || op == R2_OP_PUT {
+                if r.u8() != .Some(tag) { return false }
+                if tag != 0 {
+                    let .Ok(value) = (try r2_read_str(mut r)) else { return false }
+                    if value != etag { return false }
+                }
+            }
+            if op == R2_OP_PUT {
+                let .Ok(bytes) = (try r2_read_bytes(mut r)) else { return false }
+                if !std.bytes.eq(bytes, body.view_of()) { return false }
+            }
+            if !r.is_empty() { return false }
+        }
+        true
+    }
+}
+
+test "WKR1 completion encodes every ETag through the maximum part count" {
+    let key = R2Key.parse("大型.bin")?
+    let id = std.text.repeat("id-", 32u64)
+    let parts = Vec.with_capacity<R2UploadedPart>(R2_MAX_PART_NUMBER.to_u64())
+    for i in 1u64..(R2_MAX_PART_NUMBER.to_u64() + 1u64) {
+        parts.push(R2UploadedPart { part_number: i.to_u16(), etag: "part-$i" })
+    }
+    let frame = encode_r2_complete_multipart(key, id, parts.view_of())
+    let r = std.bytes.Reader.new(frame.view_of())
+    assert r.u32_le() == .Some(R2_ABI_MAGIC) && r.u8() == .Some(R2_OP_COMPLETE_MULTIPART)
+    assert r2_read_str(mut r)? == key.as_str() && r2_read_str(mut r)? == id
+    assert r.u32_le() == .Some(parts.len().to_u32())
+    for part in parts {
+        assert r.u16_le() == .Some(part.part_number) && r2_read_str(mut r)? == part.etag
+    }
+    assert r.is_empty()
+}
+
+test "WKR1 multipart requests carry the upload coordinates and only the selected payload" (seed: u64) {
     verify.property(seed: seed ^ 916u64, trials: 128) { mut t =>
         let name = "part/${t.utf8(48)}"
         let .Ok(key) = (try R2Key.parse(name)) else { return false }
         let id = "upload-${t.utf8(32)}"
         let number = t.uint_span(1, 10_000).to_u16()
         let stream = t.uint_span(1, 4_294_967_295u64).to_u32()
-        let frame = encode_r2_upload_part_stream(key, id, number, stream)
-        let r = std.bytes.Reader.new(frame.view_of())
-        frame.len() == 19u64 + name.len() + id.len()
-            && r.u32_le() == .Some(R2_ABI_MAGIC) && r.u8() == .Some(R2_OP_UPLOAD_PART_STREAM)
-            && (try r2_read_str(mut r)) == .Ok(name) && (try r2_read_str(mut r)) == .Ok(id)
-            && r.u16_le() == .Some(number) && r.u32_le() == .Some(stream) && r.is_empty()
+        let body = t.bytes(256)
+        let requests = [
+            (R2_OP_UPLOAD_PART, encode_r2_upload_part(key, id, number, body.view_of())),
+            (R2_OP_UPLOAD_PART_STREAM, encode_r2_upload_part_stream(key, id, number, stream)),
+            (R2_OP_ABORT_MULTIPART, encode_r2_abort_multipart(key, id)),
+        ]
+        for (op, frame) in requests {
+            let r = std.bytes.Reader.new(frame.view_of())
+            if r.u32_le() != .Some(R2_ABI_MAGIC) || r.u8() != .Some(op) { return false }
+            let .Ok(got) = (try r2_read_str(mut r)) else { return false }
+            let .Ok(upload) = (try r2_read_str(mut r)) else { return false }
+            if got != name || upload != id { return false }
+            if op != R2_OP_ABORT_MULTIPART && r.u16_le() != .Some(number) { return false }
+            if op == R2_OP_UPLOAD_PART_STREAM && r.u32_le() != .Some(stream) { return false }
+            if op == R2_OP_UPLOAD_PART {
+                let .Ok(bytes) = (try r2_read_bytes(mut r)) else { return false }
+                if !std.bytes.eq(bytes, body.view_of()) { return false }
+            }
+            if !r.is_empty() { return false }
+        }
+        true
     }
 }
 
