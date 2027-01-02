@@ -35,7 +35,15 @@
 
 import { WireReader, WireWriter } from './abi.ts'
 import type { DurableSqlLike, DurableStorageLike } from './durable.ts'
-import { binding, isRecord, json, MissingBinding, type Invocation } from './invocation.ts'
+import {
+  binding,
+  hasMethod,
+  isObject,
+  isRecord,
+  json,
+  MissingBinding,
+  type Invocation,
+} from './invocation.ts'
 
 export const WKD1_MAGIC = 0x31444b57
 export const D1_KIND_EXEC = 0
@@ -108,10 +116,6 @@ interface D1SessionLike extends D1DatabaseLike {
   getBookmark(): string | null
 }
 
-function supportsSessions(value: unknown): value is Required<Pick<D1DatabaseLike, 'withSession'>> {
-  return isRecord(value) && typeof value.withSession === 'function'
-}
-
 function isD1Session(value: unknown): value is D1SessionLike {
   return (
     isRecord(value) &&
@@ -129,7 +133,7 @@ export async function runD1Call(
   if (op === 'd1.durable') return runDurableSql(invocation.durable?.storage, body)
   if (op === 'd1.withSession') {
     const db = binding(invocation.env, args.binding)
-    if (!supportsSessions(db)) throw new MissingBinding('Missing D1 session binding')
+    if (!hasMethod(db, 'withSession')) throw new MissingBinding('Missing D1 session binding')
     if (typeof args.constraint !== 'string') throw new TypeError('Invalid D1 session constraint')
     const session = db.withSession(args.constraint)
     if (!isD1Session(session)) throw new TypeError('Invalid D1 session')
@@ -235,21 +239,11 @@ class D1Reader extends WireReader {
 }
 
 function extractErrorMessage(err: unknown): string {
-  if (typeof err === 'object' && err !== null) {
-    if (
-      'cause' in err &&
-      typeof err.cause === 'object' &&
-      err.cause !== null &&
-      'message' in err.cause &&
-      typeof err.cause.message === 'string'
-    ) {
-      return err.cause.message
-    }
-    if ('message' in err && typeof err.message === 'string') {
-      return err.message
-    }
+  if (isObject(err)) {
+    if (isObject(err.cause) && typeof err.cause.message === 'string') return err.cause.message
+    if (typeof err.message === 'string') return err.message
   }
-  return err instanceof Error ? err.message : String(err)
+  return String(err)
 }
 
 export function classifyD1Error(err: unknown): number {

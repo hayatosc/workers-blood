@@ -11,32 +11,53 @@ pub struct Session {
     priv handle: workers.host.JsValue
 }
 
-@derive(std.Json)
-struct SessionArgs {
-    binding: str
-    constraint: str
+@budget(max_heap_allocs: 0)
+fn valid_bookmark(value: str) -> bool {
+    !workers.host.is_js_blank(value) && value != "first-primary" && value != "first-unconstrained"
 }
 
+@budget(max_heap_allocs: 1)
+fn session_json(binding: str, constraint: str) -> str {
+    let size = 26u64 + std.json.str_encoded_len(binding) + std.json.str_encoded_len(constraint)
+    let writer = std.json.Writer.with_capacity(size)
+    writer.begin_object()
+    writer.field_str("binding", binding)
+    writer.field_str("constraint", constraint)
+    writer.end_object()
+    writer.finish()
+}
+
+@budget(max_heap_allocs: 1)
 fn session_args(binding: str, start: SessionConstraint) -> str fails { sql.Error } {
-    let constraint = match start {
-        .FirstPrimary => "first-primary",
-        .FirstUnconstrained => "first-unconstrained",
+    match start {
+        .FirstPrimary => session_json(binding, "first-primary"),
+        .FirstUnconstrained => session_json(binding, "first-unconstrained"),
         .Bookmark(value) => {
-            if workers.host.is_js_blank(value) || value == "first-primary" || value == "first-unconstrained" { fail .Usage }
-            value.clone()
+            if !valid_bookmark(value) { fail .Usage }
+            session_json(binding, value)
         }
     }
-    std.json.encode(SessionArgs { binding: binding.clone(), constraint })
+}
+
+@budget(max_heap_allocs: 0)
+fn session_from_handle(handle: workers.host.JsValue) -> Session fails { sql.Error }
+    ensures { session => session.handle.id != 0u32 && session.handle.id == handle.id } {
+    if handle.id == 0u32 { fail .Decode }
+    Session { handle }
 }
 
 pub fn with_session(binding: str, start: SessionConstraint) -> Session needs { workers.host.Host } fails { sql.Error } {
     let args = session_args(binding, start)?
     let handle = workers.host.call_json<workers.host.JsValue>("d1.withSession", args, []) catch { e => fail sql_call_error(e) }
-    Session { handle }
+    session_from_handle(handle)?
 }
 
 pub fn Session.get_bookmark(session: Session) -> Option<str> needs { workers.host.Host } fails { sql.Error } {
-    workers.host.call_json<Option<str>>("d1.getBookmark", std.json.encode(session.handle), []) catch { e => fail sql_call_error(e) }
+    let bookmark = workers.host.call_json<Option<str>>("d1.getBookmark", std.json.encode(session.handle), []) catch { e => fail sql_call_error(e) }
+    if bookmark is .Some(value) {
+        if !valid_bookmark(value) { fail .Decode }
+    }
+    bookmark
 }
 
 fn run_session(session: Session, req: Vec<u8>) -> Vec<u8> needs { workers.host.Host } fails { sql.Error } {

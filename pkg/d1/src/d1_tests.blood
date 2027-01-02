@@ -173,7 +173,14 @@ test "D1 inserts distinguish projection errors, database errors and row decoding
     }
 }
 
+@derive(std.Json)
+struct SessionArgs {
+    binding: str
+    constraint: str
+}
+
 test "D1 sessions preserve explicit constraints and opaque bookmarks" (seed: u64) {
+    assert (try session_from_handle(workers.host.JsValue { id: 0u32 })) is .Err(.Decode)
     let primary = std.json.decode<SessionArgs>(session_args("DB", .FirstPrimary)?)?
     assert primary.constraint == "first-primary"
     let any = std.json.decode<SessionArgs>(session_args("DB", .FirstUnconstrained)?)?
@@ -182,8 +189,11 @@ test "D1 sessions preserve explicit constraints and opaque bookmarks" (seed: u64
         assert (try session_args("DB", .Bookmark(invalid.clone()))).err() == .Some(sql.Error.Usage)
     }
     verify.property(seed: seed ^ 508u64, trials: 100) { mut t =>
-        let binding = t.ascii(24)
-        let value = "bookmark:${t.ascii(96)}"
+        let id = t.pick(4_294_967_296u64).to_u32()
+        let .Ok(session) = (try session_from_handle(workers.host.JsValue { id })) else { return id == 0u32 }
+        if id == 0u32 || session.handle.id != id { return false }
+        let binding = t.utf8(24)
+        let value = "bookmark:${t.utf8(96)}"
         let .Ok(args) = (try session_args(binding, .Bookmark(value.clone()))) else { return false }
         let .Ok(out) = (try std.json.decode<SessionArgs>(args)) else { return false }
         out.binding == binding && out.constraint == value
