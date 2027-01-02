@@ -463,8 +463,8 @@ export async function runFetchCall(
       return json(ctx.requestStream)
     }
     case 'fetch.discard': {
-      const response = await globalThis.fetch(decodeRequest(body))
-      await response.body?.cancel()
+      const response = await globalThis.fetch(decodeRequest(body, 'strict'))
+      await cancelUnused(response.body)
       return json(true)
     }
     case 'fetch.send':

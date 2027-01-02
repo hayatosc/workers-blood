@@ -107,6 +107,10 @@ fn sql_failure(error: sql.Error) -> workers.Failure {
     workers.Failure.new("SqlError", "$error")
 }
 
+fn create_accounts() needs { sql.Db } fails { sql.Error } {
+    sql.Db.exec_script("CREATE TABLE IF NOT EXISTS accounts (name TEXT PRIMARY KEY, cents INTEGER NOT NULL CHECK (cents >= -100))")?
+}
+
 fn credit(account: str, cents: i64) needs { sql.Db } fails { sql.Error } {
     let _ = sql"INSERT INTO accounts (name, cents) VALUES ($account, $cents) ON CONFLICT (name) DO UPDATE SET cents = cents + excluded.cents".exec()?
 }
@@ -116,7 +120,7 @@ struct Balance { cents: i64 }
 
 pub layer Ledger.Live: Ledger needs { workers.DurableAlarm, workers.DurableBatch, workers.DurableStorage, workers.DurableTransactions, workers.DurableWriteBatch, sql.Db, workers.d1.DurablePages } {
     fn init() fails { workers.Failure } {
-        sql.Db.exec_script("CREATE TABLE IF NOT EXISTS accounts (name TEXT PRIMARY KEY, cents INTEGER NOT NULL CHECK (cents >= -100))") catch { e => fail sql_failure(e) }
+        create_accounts() catch { e => fail sql_failure(e) }
     }
 
     fn move_cents(from: str, into: str, cents: i64) fails { workers.Failure } {
@@ -185,5 +189,7 @@ pub layer Ledger.Live: Ledger needs { workers.DurableAlarm, workers.DurableBatch
 
     fn clear() fails { workers.Failure } {
         workers.DurableWriteBatch.delete_all() catch { e => fail e.failure() }
+        // The tables went with the rows.
+        create_accounts() catch { e => fail sql_failure(e) }
     }
 }

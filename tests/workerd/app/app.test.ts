@@ -88,10 +88,10 @@ describe('the storage of a derived object', () => {
 
   it('empties itself', async () => {
     await ledger().rename('a', 'b', false)
+    await ledger().move_cents('a', 'b', 5)
     await ledger().clear()
     expect(await ledger().called()).toBe('')
-    // The tables went with the rows.
-    await expect(failing(() => ledger().balances())).rejects.toThrow('Error.Internal')
+    expect(await ledger().balances()).toEqual([])
   })
 })
 

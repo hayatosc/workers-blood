@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { decodeResponse, encodeRequest, encodeResponse } from './abi.ts'
-import { runCacheCall } from './cache.ts'
-import { Invocation, json } from './invocation.ts'
+import { runCacheCall, runEdgeCacheCall } from './cache.ts'
+import { Invocation, json, MissingBinding } from './invocation.ts'
 
 const url = 'https://example.com/item?id=2'
 const ctx = new Invocation({})
@@ -268,5 +268,29 @@ describe('runCacheCall', () => {
     expect(cache.put).not.toHaveBeenCalled()
     expect(cache.match).not.toHaveBeenCalled()
     expect(cache.delete).not.toHaveBeenCalled()
+  })
+})
+
+describe('runEdgeCacheCall', () => {
+  const body = new TextEncoder().encode('{"tags":["tea"]}')
+
+  it('sends each operation to its own method', async () => {
+    const purge = vi.fn<(options: unknown) => Promise<unknown>>()
+    const invalidate = vi.fn<(options: unknown) => Promise<unknown>>()
+    purge.mockResolvedValue({ success: true })
+    invalidate.mockResolvedValue({ success: false, errors: [{ message: 'no' }, { code: 1 }] })
+    const cache = { purge, invalidate }
+    expect(await runEdgeCacheCall('edgeCache.purge', cache, body)).toEqual(json(true))
+    expect(purge).toHaveBeenCalledExactlyOnceWith({ tags: ['tea'] })
+    expect(invalidate).not.toHaveBeenCalled()
+    await expect(runEdgeCacheCall('edgeCache.invalidate', cache, body)).rejects.toThrow(/^no$/)
+  })
+
+  it('says so when it has no reason or no cache', async () => {
+    const purge = vi.fn<() => Promise<unknown>>().mockResolvedValue({ success: false })
+    await expect(runEdgeCacheCall('edgeCache.purge', { purge }, body)).rejects.toThrow('refused')
+    await expect(runEdgeCacheCall('edgeCache.purge', undefined, body)).rejects.toThrow(
+      MissingBinding,
+    )
   })
 })

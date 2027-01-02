@@ -27,7 +27,9 @@ fn buffered_request(bytes: [u8], max_body: u64) -> workers.Request needs { Host 
         req.body = Body.bytes(move input, max_body) catch {
             BodyTooLarge { .. } => fail workers.Response.text(413u16, "request body too large"),
             CallError.Timeout => fail workers.Response.text(408u16, "request body timed out"),
-            CallError.Failed | CallError.BadWire | CallError.Invalid | CallError.MissingBinding => fail workers.Response.bad_request("request body could not be read"),
+            // The client broke off.
+            CallError.Failed => fail workers.Response.bad_request("request body could not be read"),
+            CallError.BadWire | CallError.Invalid | CallError.MissingBinding => fail workers.Response.internal_error("request body unavailable"),
         }
     }
     req

@@ -493,8 +493,8 @@ r)).then(()=>{return})}catch(r){throw R(e),r}this.sent.catch(()=>{return})}async
 r=Array.from(t.attributes,([i,s])=>({name:i,value:s})),o=l({selector:e,tag:t.tagName,attributes:r});this.arrival.resolve({info:o,
 settle:n.resolve});for(let i of await n.promise)i(t)}async next(e){let{current:t}=this;if(t)try{let n=JSON.parse(W(e));if(!Array.
 isArray(n))throw TypeError("Invalid HTML actions");let r=n.map(nr);this.arrival=Promise.withResolvers(),t.settle(r)}catch(n){
-throw await this.writer.abort(n).catch(()=>{return}),n}return this.current=await Promise.race([this.arrival.promise,this.
-sent]),this.current?.info??l(null)}stop(e){return this.writer.abort(e)}}
+throw await this.stop(n),n}return this.current=await Promise.race([this.arrival.promise,this.sent]),this.current?.info??
+l(null)}async stop(e){await this.writer.abort(e).catch(()=>{return}),this.current?.settle([])}}
 function nt(e,t){let n=e.value(t);if(n instanceof AbortController)return n.signal;if(!(n instanceof AbortSignal))throw TypeError("\
 Invalid abort signal");return n}function ar(e,t,n){switch(e){case"abort.request":{let r=n.request?.signal;if(!r)throw new A("\
 Missing incoming request signal");return l(n.save(r))}case"abort.timeout":{let r=ce(t.timeout_ms,"signal");if(r===void 0)
@@ -609,17 +609,17 @@ request.cf":{let o=r.request;if(!o||!("cf"in o)||!o.cf)throw Error("Missing inco
 quest.formData":return l(await fr(r,t.content_type,ie(n)));case"request.formStream":return ss(r,t);case"request.aborted":
 return l(pr(r).aborted);case"request.body":{if(r.hono?.delegated)throw Error("Request already delegated");let o=r.request?.
 body;if(!o)return l(null);if(r.request?.bodyUsed||r.requestStream)throw Error("Body already consumed");return r.requestStream=
-r.streams.add(o),l(r.requestStream)}case"fetch.discard":return await(await globalThis.fetch(te(n))).body?.cancel(),l(!0);case"\
-fetch.send":case"fetch.stream":{let o=Mt(r,t.target),i=Ct(t),s=t.encode_response_body;if(s!==void 0&&s!=="automatic"&&s!==
-"manual")throw TypeError("Invalid response body encoding");let a=Nt(r,t),u=te(n,"strict"),c,d,{stream:y,form:m}=t,b=y!==
-void 0&&y!==0;if(b||m!==void 0){if(u.method==="GET"||u.method==="HEAD")throw TypeError(`${u.method} cannot have a body`);
-if(u.body||b&&m!==void 0)throw Error("Duplicate request body");if(m!==void 0){let E=is(r,m);c=E.input,d=E.signal;let v=new Headers(u.
-headers);v.set("content-type",E.contentType),v.delete("content-length"),i.headers=v}else{if(!z(y))throw TypeError("Inval\
-id fetch stream");d=r.streams.signal(y),c=r.streams.take(y)}i.body=c,i.duplex="half"}let k;try{return await Bt(a,d,async(E)=>{
-let v=new Request(u,{...i,signal:E});if(c)c=v.body??c;if(k=s==="manual"?await o.fetch(v,{encodeResponseBody:s}):await o.
-fetch(v),E?.aborted)R(k.body),E.throwIfAborted();if(t.redirect==="error"&&[301,302,303,307,308].includes(k.status))throw Error("\
-Unexpected redirect");if(e==="fetch.stream")return r.streams.encodeResponse(k,s);return ue(k,void 0,k.statusText,s,a.timeout||
-a.client?E:void 0)})}catch(E){throw R(k?k.body:c),E}}default:throw Error("Unknown host operation")}}
+r.streams.add(o),l(r.requestStream)}case"fetch.discard":{let o=await globalThis.fetch(te(n,"strict"));return await R(o.body),
+l(!0)}case"fetch.send":case"fetch.stream":{let o=Mt(r,t.target),i=Ct(t),s=t.encode_response_body;if(s!==void 0&&s!=="aut\
+omatic"&&s!=="manual")throw TypeError("Invalid response body encoding");let a=Nt(r,t),u=te(n,"strict"),c,d,{stream:y,form:m}=t,
+b=y!==void 0&&y!==0;if(b||m!==void 0){if(u.method==="GET"||u.method==="HEAD")throw TypeError(`${u.method} cannot have a \
+body`);if(u.body||b&&m!==void 0)throw Error("Duplicate request body");if(m!==void 0){let E=is(r,m);c=E.input,d=E.signal;
+let v=new Headers(u.headers);v.set("content-type",E.contentType),v.delete("content-length"),i.headers=v}else{if(!z(y))throw TypeError("\
+Invalid fetch stream");d=r.streams.signal(y),c=r.streams.take(y)}i.body=c,i.duplex="half"}let k;try{return await Bt(a,d,
+async(E)=>{let v=new Request(u,{...i,signal:E});if(c)c=v.body??c;if(k=s==="manual"?await o.fetch(v,{encodeResponseBody:s}):
+await o.fetch(v),E?.aborted)R(k.body),E.throwIfAborted();if(t.redirect==="error"&&[301,302,303,307,308].includes(k.status))
+throw Error("Unexpected redirect");if(e==="fetch.stream")return r.streams.encodeResponse(k,s);return ue(k,void 0,k.statusText,
+s,a.timeout||a.client?E:void 0)})}catch(E){throw R(k?k.body:c),E}}default:throw Error("Unknown host operation")}}
 var gr=26214400;function De(e){return f(e)&&["get","put","list","delete"].every((t)=>typeof e[t]==="function")}function Je(e,
 t){if(t===void 0)return{type:e};if(typeof t!=="number"||!t)throw TypeError("Invalid KV cacheTtl");return{type:e,cacheTtl:t}}
 function ot(e){if(typeof e!=="string")throw TypeError("Invalid KV key");return e}function kr(e){if(e!==null&&typeof e!==

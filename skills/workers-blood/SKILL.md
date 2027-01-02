@@ -34,7 +34,10 @@ pub fn handle(req: workers.Request) -> workers.Response needs { Sessions } {
     try {
         Sessions.delete(workers.KvKey.from_path(req.path[1..])?)?
         workers.Response.no_content()
-    } catch { e => workers.Response.from_failure(e.failure()) }
+    } catch {
+        workers.KvError.InvalidKey { reason } => workers.Response.bad_request(reason),
+        e => workers.Response.from_failure(e.failure()),
+    }
 }
 
 @export("wb_main")

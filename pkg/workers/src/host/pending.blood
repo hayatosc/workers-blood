@@ -42,6 +42,10 @@ pub layer CallsHost: workers.Calls needs { Host } {
     }
 
     fn defer(id: u32) fails { workers.Failure } {
-        if Host.defer(id) != 0 { fail workers.Failure.new("TypeError", "this event has no waitUntil") }
+        match Host.defer(id) {
+            0 => (),
+            -2 => fail CallError.MissingBinding.failure(),
+            _ => fail workers.Failure.new("TypeError", "this event has no waitUntil"),
+        }
     }
 }

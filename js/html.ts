@@ -294,7 +294,7 @@ export class HtmlVisits {
         this.arrival = Promise.withResolvers()
         current.settle(apply)
       } catch (error) {
-        await this.writer.abort(error).catch(() => undefined)
+        await this.stop(error)
         throw error
       }
     }
@@ -303,7 +303,8 @@ export class HtmlVisits {
   }
 
   /** Breaks the page off, since the element handed out last gets no answer. */
-  stop(reason: unknown): Promise<void> {
-    return this.writer.abort(reason)
+  async stop(reason: unknown): Promise<void> {
+    await this.writer.abort(reason).catch(() => undefined)
+    this.current?.settle([])
   }
 }
