@@ -82,8 +82,22 @@ struct VectorizeIndexInfoWire {
     dimensions: u32
     vector_count: u64
     metric: Option<str> = .None
-    processed_up_to_datetime: Option<str> = .None
-    processed_up_to_mutation: Option<str> = .None
+    processed_up_to_datetime: Option<std.json.Value> = .None
+    processed_up_to_mutation: Option<std.json.Value> = .None
+}
+
+@budget(max_heap_allocs: 0)
+fn vectorize_progress(move marker: Option<std.json.Value>) -> Option<str> fails { CallError } {
+    match move marker {
+        .None => .None,
+        .Some(.Str { value }) => .Some(value),
+        .Some(.Number { value }) => {
+            let .Ok(n) = (try std.json.decode<u64>(value.text)) else { fail .BadWire }
+            if n > 9_007_199_254_740_991u64 { fail .BadWire }
+            .Some(value.text)
+        }
+        _ => fail .BadWire,
+    }
 }
 
 fn decode_vectorize_info(bytes: [u8]) -> VectorizeIndexInfo fails { CallError }
@@ -94,8 +108,8 @@ fn decode_vectorize_info(bytes: [u8]) -> VectorizeIndexInfo fails { CallError }
         dimensions: wire.dimensions,
         vector_count: wire.vector_count,
         metric: wire.metric,
-        processed_up_to_datetime: wire.processed_up_to_datetime,
-        processed_up_to_mutation: wire.processed_up_to_mutation,
+        processed_up_to_datetime: vectorize_progress(move wire.processed_up_to_datetime)?,
+        processed_up_to_mutation: vectorize_progress(move wire.processed_up_to_mutation)?,
     }
 }
 

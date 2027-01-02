@@ -13,6 +13,12 @@ it('reads Vectorize index progress through Blood without sending a vector', asyn
       processedUpToDatetime: '2024-07-22T18:25:44.442097Z',
       processedUpToMutation: '0000aaaa-11bb-22cc-33dd-444444eeeeee',
     })
+    .mockResolvedValueOnce({
+      dimensions: 1536,
+      vectorCount: 1,
+      processedUpToDatetime: 0,
+      processedUpToMutation: Number.MAX_SAFE_INTEGER,
+    })
     .mockResolvedValueOnce({ dimensions: 1537, vectorCount: 2 })
     .mockRejectedValueOnce(new Error('index unavailable'))
   const bindings = { INDEX: { describe: describeIndex } }
@@ -34,9 +40,17 @@ it('reads Vectorize index progress through Blood without sending a vector', asyn
     processed_up_to_datetime: '2024-07-22T18:25:44.442097Z',
     processed_up_to_mutation: '0000aaaa-11bb-22cc-33dd-444444eeeeee',
   })
+  expect(await (await get()).json()).toEqual({
+    dimensions: 1536,
+    vector_count: 1,
+    metric: null,
+    processed_up_to_datetime: '0',
+    processed_up_to_mutation: String(Number.MAX_SAFE_INTEGER),
+  })
   expect((await get()).status).toBe(500)
   expect((await get()).status).toBe(500)
-  expect(describeIndex).toHaveBeenCalledTimes(4)
+  expect(describeIndex).toHaveBeenCalledTimes(5)
+  expect(describeIndex).toHaveBeenCalledWith()
 })
 
 it('round-trips Vectorize V2 through Wasm with an invocation-local binding', async () => {

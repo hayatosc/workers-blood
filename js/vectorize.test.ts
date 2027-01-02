@@ -41,31 +41,6 @@ function setup() {
 }
 
 describe('runVectorizeCall', () => {
-  it('normalizes numeric describe progress without renaming platform fields', async () => {
-    const describeIndex = vi.fn<() => Promise<unknown>>().mockResolvedValue({
-      dimensions: 1536,
-      vectorCount: 0,
-      metric: 'cosine',
-      processedUpToDatetime: 0,
-      processedUpToMutation: Number.MAX_SAFE_INTEGER,
-    })
-    const ctx = new Invocation({ INDEX: { describe: describeIndex } })
-    const raw = await runVectorizeCall(
-      'vectorize.describe',
-      { binding: 'INDEX' },
-      new Uint8Array(),
-      ctx,
-    )
-    expect(JSON.parse(new TextDecoder().decode(raw))).toEqual({
-      dimensions: 1536,
-      vectorCount: 0,
-      metric: 'cosine',
-      processedUpToDatetime: '0',
-      processedUpToMutation: String(Number.MAX_SAFE_INTEGER),
-    })
-    expect(describeIndex).toHaveBeenCalledExactlyOnceWith()
-  })
-
   it('passes vectors, identifiers and query options through with binding receivers', async () => {
     const { index, run } = setup()
     const metadata = { title: 'Book', data: { tags: ['red', 'blue'] }, count: 2, valid: true }

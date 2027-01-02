@@ -3704,17 +3704,6 @@ async function runWorkflowCall(op, args, body, ctx) {
 }
 
 // js/vectorize.ts
-function progressFields(value) {
-  if (!isRecord(value))
-    return value;
-  const copy = { ...value };
-  for (const key of ["processedUpToDatetime", "processedUpToMutation"]) {
-    const item = copy[key];
-    if (typeof item === "number" && Number.isSafeInteger(item) && item >= 0)
-      copy[key] = String(item);
-  }
-  return copy;
-}
 function queryOptions(args) {
   const { binding: _, ...options } = args;
   return options;
@@ -3722,7 +3711,7 @@ function queryOptions(args) {
 async function runVectorizeCall(op, args, body, ctx) {
   const index = binding(ctx.env, args.binding);
   if (op === "vectorize.describe") {
-    return encodeHostJson(progressFields(await bindingMethod(index, "describe")()));
+    return encodeHostJson(await bindingMethod(index, "describe")());
   }
   const payload = JSON.parse(decodeWireText(body));
   switch (op) {

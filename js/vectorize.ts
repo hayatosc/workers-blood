@@ -1,16 +1,5 @@
 import { decodeWireText } from './abi.ts'
-import { binding, bindingMethod, encodeHostJson, isRecord, type Invocation } from './invocation.ts'
-
-function progressFields(value: unknown) {
-  if (!isRecord(value)) return value
-  const copy = { ...value }
-  for (const key of ['processedUpToDatetime', 'processedUpToMutation']) {
-    const item = copy[key]
-    if (typeof item === 'number' && Number.isSafeInteger(item) && item >= 0)
-      copy[key] = String(item)
-  }
-  return copy
-}
+import { binding, bindingMethod, encodeHostJson, type Invocation } from './invocation.ts'
 
 function queryOptions(args: Record<string, unknown>) {
   const { binding: _, ...options } = args
@@ -25,7 +14,7 @@ export async function runVectorizeCall(
 ): Promise<Uint8Array> {
   const index = binding(ctx.env, args.binding)
   if (op === 'vectorize.describe') {
-    return encodeHostJson(progressFields(await bindingMethod(index, 'describe')()))
+    return encodeHostJson(await bindingMethod(index, 'describe')())
   }
   const payload: unknown = JSON.parse(decodeWireText(body))
   switch (op) {

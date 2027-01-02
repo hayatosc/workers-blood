@@ -13,17 +13,19 @@ test "Vectorize describe checks dimensions and exact counts while retaining prog
         let vector_count: u64 = match t.pick(5) {
             0 => 0u64, 1 => 9_007_199_254_740_991u64, 2 => 9_007_199_254_740_992u64, _ => t.pick_any(),
         }
+        let stamp = t.uint_span(0u64, 9_007_199_254_740_991u64)
+        let mutation = t.utf8(80)
         let info = VectorizeIndexInfo {
             dimensions, vector_count,
             metric: if t.bool() { .Some("cosine") } else { .None },
-            processed_up_to_datetime: if t.bool() { .Some("2024-07-22T18:25:44.442097Z") } else { .None },
-            processed_up_to_mutation: if t.bool() { .Some(t.utf8(80)) } else { .None },
+            processed_up_to_datetime: if t.bool() { .Some("$stamp") } else { .None },
+            processed_up_to_mutation: if t.bool() { .Some(mutation.clone()) } else { .None },
         }
         let wire = VectorizeIndexInfoWire {
             dimensions, vector_count,
             metric: info.metric.clone(),
-            processed_up_to_datetime: info.processed_up_to_datetime.clone(),
-            processed_up_to_mutation: info.processed_up_to_mutation.clone(),
+            processed_up_to_datetime: if info.processed_up_to_datetime.is_some() { .Some(std.json.Value.from_u64(stamp)) } else { .None },
+            processed_up_to_mutation: if info.processed_up_to_mutation.is_some() { .Some(.Str { value: mutation }) } else { .None },
         }
         let result = try decode_vectorize_info(std.json.encode(wire))
         if dimensions < 1u32 || dimensions > 1536u32 || vector_count >= 9_007_199_254_740_992u64 { return result is .Err(.BadWire) }
@@ -35,6 +37,10 @@ test "Vectorize describe requires counts but accepts a fresh index without any m
     let fresh = decode_vectorize_info(r#"{"vectorCount":0,"dimensions":768}"#)?
     assert fresh.vector_count == 0u64 && fresh.dimensions == 768u32
     assert fresh.processed_up_to_mutation.is_none() && fresh.processed_up_to_datetime.is_none()
+    for marker in ["-1", "3.25", "9007199254740992", "false", "[]", "{}"] {
+        let frame = "{\"dimensions\":2,\"vectorCount\":0,\"processedUpToMutation\":$marker}"
+        assert (try decode_vectorize_info(frame)) is .Err(.BadWire)
+    }
     for invalid in [r#"{"dimensions":10}"#, r#"{"vectorCount":1}"#, r#"{"dimensions":8,"vectorCount":-1}"#, r#"{"dimensions":1,"vectorCount":1.5}"#] {
         assert (try decode_vectorize_info(invalid)) is .Err(.BadWire)
     }
