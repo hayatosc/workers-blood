@@ -929,6 +929,12 @@ fn stream(req: workers.Request) -> workers.host.StreamingResponse needs { worker
         return client.stream(out, .Some(body))?
     }
     let client = workers.host.FetchClient.service("SERVICE", .Follow)?
+    if req.query_param("stream") == .Some("0") {
+        return client.stream(req, .Some(workers.host.BodyStream { id: 0u32 })) catch {
+            workers.host.CallError.Failed => buffered(workers.Response.bad_request("invalid stream")),
+            e => fail e,
+        }
+    }
     if mode == .Some("no-cache") { client.cache = .Some(.NoCache) }
     if mode == .Some("asset") { return client.stream(req, source, .Some(asset_policy()?))? }
     if req.query_param("grpc").is_some() {

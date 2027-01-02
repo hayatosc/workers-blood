@@ -2200,6 +2200,26 @@ test "fetch cache TTLs detect swapped endpoints and clamped negative lifetimes" 
     }
 }
 
+test "fetch accepts at most one body source and never sends a GET or HEAD payload" {
+    for raw in ["GET", "HEAD", "get", "hEaD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "PROPFIND"] {
+        let accepts = raw != "GET" && raw != "HEAD" && raw != "get" && raw != "hEaD"
+        let req = workers.Request.new(workers.Method.parse(raw), "https://service/")?
+        for buffered in [false, true] {
+            if buffered { req.body.push(1u8) }
+            let plain = accepts || !buffered
+            let separate = accepts && !buffered
+            let before = std.perf.heap_allocs()
+            assert (try validate_fetch_body(req, .Buffered)).is_ok() == plain
+            assert (try validate_fetch_body(req, .Slice(0u64))).is_ok() == !buffered
+            assert (try validate_fetch_body(req, .Slice(1u64))).is_ok() == separate
+            assert (try validate_fetch_body(req, .Stream(BodyStream { id: 0u32 }))) == .Err(.Failed)
+            assert (try validate_fetch_body(req, .Stream(BodyStream { id: 1u32 }))).is_ok() == separate
+            assert (try validate_fetch_body(req, .Form)).is_ok() == separate
+            assert std.perf.heap_allocs() == before
+        }
+    }
+}
+
 test "manual fetch preserves target, redirect, stream and response encoding independently" (seed: u64) {
     assert FetchTimeout.check(2_147_483_648u32).is_none()
     assert FetchTimeout.check(2_147_483_647u32).is_some()

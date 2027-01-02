@@ -3272,6 +3272,19 @@ describe('Worker host calls on workerd', () => {
     },
   )
 
+  it('rejects a zero stream handle before sending a bodyless request', async () => {
+    const fetch = vi.fn<(req: Request) => Response>(() => new Response(null, { status: 204 }))
+    const service = { SERVICE: { fetch } }
+    const post = (query: string) =>
+      worker.fetch(new Request('https://app/stream' + query, { method: 'POST' }), service)
+    const invalid = await post('?stream=0')
+    expect(invalid.status).toBe(400)
+    expect(await invalid.text()).toBe('invalid stream')
+    expect(fetch).not.toHaveBeenCalled()
+    expect((await post('')).status).toBe(204)
+    expect(fetch).toHaveBeenCalledOnce()
+  })
+
   it.each(['GET', 'HEAD'])(
     'rejects a buffered %s body before calling the destination',
     async (method) => {

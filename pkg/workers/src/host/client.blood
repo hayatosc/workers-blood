@@ -274,7 +274,38 @@ fn fetch_args(client: FetchClient, stream: Option<BodyStream>, move cf: Option<F
     })
 }
 
+@derive(Copy)
+enum FetchBody {
+    Buffered
+    Slice(u64)
+    Stream(BodyStream)
+    Form
+}
+
+@budget(max_heap_allocs: 0)
+fn validate_fetch_body(req: workers.Request, source: FetchBody) fails { CallError } {
+    let present = match source {
+        .Buffered => !req.body.is_empty(),
+        _ if !req.body.is_empty() => fail .Failed,
+        .Slice(size) => size != 0u64,
+        .Stream(stream) => {
+            if stream.id == 0u32 { fail .Failed }
+            true
+        },
+        .Form => true,
+    }
+    if !present { return }
+    match req.method {
+        .Get | .Head => fail .Failed,
+        .Custom { name } => {
+            if std.text.eq_ignore_ascii_case(name, "GET") || std.text.eq_ignore_ascii_case(name, "HEAD") { fail .Failed }
+        },
+        _ => (),
+    }
+}
+
 pub fn FetchClient.fetch(client: FetchClient, req: workers.Request, move cf: Option<FetchCfProperties> = .None) -> workers.Response needs { Host } fails { CallError } {
+    validate_fetch_body(req, .Buffered)?
     let args = fetch_args(client, .None, move cf)?
     let buf: [u8; 4096] = [0u8; 4096]
     let rc = Host.call("fetch.send", args, workers.encode_request(req), mut buf)
@@ -336,16 +367,17 @@ fn stream_request(args: str, head: workers.Request, body: [u8]) -> StreamingResp
 }
 
 pub fn FetchClient.stream(client: FetchClient, req: workers.Request, body: Option<BodyStream> = .None, move cf: Option<FetchCfProperties> = .None) -> StreamingResponse needs { Host } fails { CallError } {
+    validate_fetch_body(req, match body { .Some(stream) => .Stream(stream), .None => .Buffered })?
     stream_request(fetch_args(client, body, move cf)?, req, req.body.view_of())?
 }
 
 pub fn FetchClient.stream_slice(client: FetchClient, head: workers.Request, body: [u8], move cf: Option<FetchCfProperties> = .None) -> StreamingResponse needs { Host } fails { CallError } {
-    if !head.body.is_empty() || ((head.method == .Get || head.method == .Head) && !body.is_empty()) { fail .Failed }
+    validate_fetch_body(head, .Slice(body.len()))?
     stream_request(fetch_args(client, .None, move cf)?, head, body)?
 }
 
 pub fn FetchClient.send_form(client: FetchClient, req: workers.Request, move form: FormData, move cf: Option<FetchCfProperties> = .None) -> StreamingResponse needs { Host } fails { CallError } {
-    if req.method == .Get || req.method == .Head || !req.body.is_empty() { fail .Failed }
+    validate_fetch_body(req, .Form)?
     let args = fetch_args(client, .None, move cf, .Some(move form))?
     stream_request(args, req, req.body.view_of())?
 }
