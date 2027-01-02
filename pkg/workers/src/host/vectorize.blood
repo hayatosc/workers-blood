@@ -348,14 +348,48 @@ fn vectorize_query_args<F: std.Json>(binding: str, query: VectorizeQuery<F>) -> 
     writer.finish()
 }
 
+@budget(max_heap_allocs: 0)
+fn write_vectorize_payload<T: std.Json>(mut out: [u8], vectors: Vec<VectorizeVector<T>>) -> u64 {
+    let at = 0u64
+    std.json.put(mut out, mut at, "[")
+    for vector in vectors {
+        if at > 1u64 { std.json.put(mut out, mut at, ",") }
+        std.json.put(mut out, mut at, r#"{"id":"#)
+        std.json.put_str(mut out, mut at, vector.id)
+        std.json.put(mut out, mut at, r#","values":"#)
+        std.Json.to_json(vector.values, mut out, mut at)
+        if vector.r#namespace is .Some(name) {
+            std.json.put(mut out, mut at, r#","namespace":"#)
+            std.json.put_str(mut out, mut at, name)
+        }
+        if vector.metadata is .Some(data) {
+            std.json.put(mut out, mut at, r#","metadata":"#)
+            std.Json.to_json(data, mut out, mut at)
+        }
+        std.json.put(mut out, mut at, "}")
+    }
+    std.json.put(mut out, mut at, "]")
+    at
+}
+
+@budget(max_heap_allocs: 1)
+fn vectorize_payload<T: std.Json>(vectors: Vec<VectorizeVector<T>>) -> Vec<u8> fails { VectorizeInvalid } {
+    let scratch: [u8; 256] = [0u8; 256]
+    let size = write_vectorize_payload(mut scratch, vectors)
+    if size <= scratch.len() { return scratch[0..size].to_vec() }
+    let body = Vec.filled<u8>(size, 0u8)
+    if write_vectorize_payload(mut body.items.slice_mut(0, size), vectors) != size { fail .Metadata }
+    body
+}
+
 pub fn vectorize_insert<T: std.Json>(binding: str, vectors: Vec<VectorizeVector<T>>) -> VectorizeMutation needs { Host } fails { CallError, VectorizeInvalid } {
     vectorize_vectors(vectors)?
-    call_decoded<VectorizeMutation>("vectorize.insert", binding_args(binding), encode_host_json(vectors), decode_vectorize_mutation)?
+    call_decoded<VectorizeMutation>("vectorize.insert", binding_args(binding), vectorize_payload(vectors)?, decode_vectorize_mutation)?
 }
 
 pub fn vectorize_upsert<T: std.Json>(binding: str, vectors: Vec<VectorizeVector<T>>) -> VectorizeMutation needs { Host } fails { CallError, VectorizeInvalid } {
     vectorize_vectors(vectors)?
-    call_decoded<VectorizeMutation>("vectorize.upsert", binding_args(binding), encode_host_json(vectors), decode_vectorize_mutation)?
+    call_decoded<VectorizeMutation>("vectorize.upsert", binding_args(binding), vectorize_payload(vectors)?, decode_vectorize_mutation)?
 }
 
 pub fn vectorize_get_by_ids<T: std.Json>(binding: str, ids: Vec<str>) -> Vec<VectorizeVector<T>> needs { Host } fails { CallError, VectorizeInvalid } {

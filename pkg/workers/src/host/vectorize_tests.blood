@@ -63,6 +63,11 @@ test "Vectorize validates a full batch of nested metadata with reusable buffers"
     let before = std.perf.heap_allocs()
     vectorize_vectors(vectors)?
     assert std.perf.heap_allocs() - before <= 2u64
+    let body = vectorize_payload(vectors)?
+    assert std.perf.heap_allocs() - before <= 3u64
+    assert body.len() == body.cap()
+    let decoded = std.json.decode_bytes<Vec<VectorizeVector<std.json.Value>>>(body.view_of())?
+    assert decoded.len() == 1000u64 && decoded[999].id == "v-999"
 }
 
 test "Vectorize checks duplicate decoded keys in small and wide metadata objects" {
@@ -79,6 +84,35 @@ test "Vectorize checks duplicate decoded keys in small and wide metadata objects
         duplicate.push(r#","\u00660":false}"#)
         vector.metadata = .Some(std.json.decode<std.json.Value>(duplicate)?)
         assert (try vector.validate()) is .Err(.Metadata)
+    }
+}
+
+@derive(std.Json)
+struct VectorizeInputWire {
+    id: str
+    values: Vec<f64>
+    @std.Json(omit_empty)
+    r#namespace: Option<str>
+    @std.Json(omit_empty)
+    metadata: Option<VectorizeTestMetadata>
+}
+
+test "Vectorize writes omit only absent fields and size escaped UTF-8 batches exactly" (seed: u64) {
+    verify.property(seed: seed ^ 1048u64, trials: 80) { mut t =>
+        let vectors: Vec<VectorizeVector<VectorizeTestMetadata>> = []
+        let expected: Vec<VectorizeInputWire> = []
+        let width = t.uint_span(1, 20)
+        for _ in 0u64..t.uint_span(1, 9) {
+            let id = t.utf8(40)
+            let values: Vec<f64> = []
+            for _ in 0u64..width { values.push((t.pick(1000).to_f64() - 500.0) / 123.0) }
+            let scope: Option<str> = if t.bool() { .Some(t.utf8(24)) } else { .None }
+            let data: Option<VectorizeTestMetadata> = if t.bool() { .Some(.{ label: t.utf8(40) }) } else { .None }
+            expected.push(.{ id: id.clone(), values: values.clone(), r#namespace: scope.clone(), metadata: data.clone() })
+            vectors.push(.{ id, values, r#namespace: scope, metadata: data })
+        }
+        let .Ok(body) = (try vectorize_payload(vectors)) else { return false }
+        std.bytes.eq(body, std.json.encode(expected))
     }
 }
 
