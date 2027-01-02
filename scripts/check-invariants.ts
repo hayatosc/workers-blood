@@ -50,7 +50,7 @@ function isValidUnicodeScalar(code: number): boolean {
   return code <= 0x10ffff && (code < 0xd800 || code > 0xdfff)
 }
 
-function decodeEscape(text: string, pos: number): { char: string; next: number } {
+function decodeBloodEscape(text: string, pos: number): { char: string; next: number } {
   if (pos >= text.length) {
     return { char: '', next: pos }
   }
@@ -100,6 +100,43 @@ function decodeEscape(text: string, pos: number): { char: string; next: number }
       }
       return { char: 'u', next: pos + 1 }
     }
+    default:
+      return { char: ch, next: pos + 1 }
+  }
+}
+
+function decodeTomlEscape(text: string, pos: number): { char: string; next: number } | null {
+  if (pos >= text.length) {
+    return null
+  }
+  const ch = text[pos]
+  switch (ch) {
+    case 'b':
+      return { char: '\b', next: pos + 1 }
+    case 't':
+      return { char: '\t', next: pos + 1 }
+    case 'n':
+      return { char: '\n', next: pos + 1 }
+    case 'f':
+      return { char: '\f', next: pos + 1 }
+    case 'r':
+      return { char: '\r', next: pos + 1 }
+    case 'e':
+      return { char: '\u001b', next: pos + 1 }
+    case '"':
+      return { char: '"', next: pos + 1 }
+    case '\\':
+      return { char: '\\', next: pos + 1 }
+    case 'u': {
+      const hex4 = text.slice(pos + 1, pos + 5)
+      if (/^[0-9a-fA-F]{4}$/.test(hex4)) {
+        const code = Number.parseInt(hex4, 16)
+        if (isValidUnicodeScalar(code)) {
+          return { char: String.fromCodePoint(code), next: pos + 5 }
+        }
+      }
+      return null
+    }
     case 'U': {
       const hex8 = text.slice(pos + 1, pos + 9)
       if (/^[0-9a-fA-F]{8}$/.test(hex8)) {
@@ -108,10 +145,10 @@ function decodeEscape(text: string, pos: number): { char: string; next: number }
           return { char: String.fromCodePoint(code), next: pos + 9 }
         }
       }
-      return { char: 'U', next: pos + 1 }
+      return null
     }
     default:
-      return { char: ch, next: pos + 1 }
+      return null
   }
 }
 
@@ -120,7 +157,7 @@ function tryMatchCharLiteral(text: string, start: number): number | null {
     return null
   }
   if (text[start + 1] === '\\') {
-    const decoded = decodeEscape(text, start + 2)
+    const decoded = decodeBloodEscape(text, start + 2)
     if (text[decoded.next] === "'") {
       return decoded.next + 1
     }
@@ -195,7 +232,7 @@ function tokenizeBlood(text: string): Token[] {
       while (i < len) {
         const c = text[i]
         if (c === '\\') {
-          const decoded = decodeEscape(text, i + 1)
+          const decoded = decodeBloodEscape(text, i + 1)
           value += decoded.char
           i = decoded.next
         } else if (c === '"') {
@@ -456,6 +493,11 @@ function extractStructBodiesFromMasked(text: string, structName: string): string
         i += 1
       }
     }
+    if (text.slice(i).startsWith('where') && /\s/.test(text[i + 5] ?? '')) {
+      while (i < text.length && text[i] !== '{' && text[i] !== ';') {
+        i += 1
+      }
+    }
     if (text[i] === '{') {
       const body = extractBraceBlockFromMasked(text, i)
       if (body !== undefined) {
@@ -488,6 +530,11 @@ interface TomlTable {
   fields: Record<string, string>
 }
 
+interface TomlParseResult {
+  tables: TomlTable[]
+  parseErrors: string[]
+}
+
 function readTomlString(text: string, start: number): { value: string; next: number } | null {
   if (text.startsWith('"""', start)) {
     let i = start + 3
@@ -502,7 +549,10 @@ function readTomlString(text: string, start: number): { value: string; next: num
         return { value, next: i + 3 }
       }
       if (text[i] === '\\') {
-        const decoded = decodeEscape(text, i + 1)
+        const decoded = decodeTomlEscape(text, i + 1)
+        if (decoded === null) {
+          return null
+        }
         value += decoded.char
         i = decoded.next
       } else {
@@ -510,7 +560,7 @@ function readTomlString(text: string, start: number): { value: string; next: num
         i += 1
       }
     }
-    return { value, next: text.length }
+    return null
   }
   if (text.startsWith("'''", start)) {
     let i = start + 3
@@ -521,7 +571,7 @@ function readTomlString(text: string, start: number): { value: string; next: num
     }
     const endIdx = text.indexOf("'''", i)
     if (endIdx === -1) {
-      return { value: text.slice(i), next: text.length }
+      return null
     }
     return { value: text.slice(i, endIdx), next: endIdx + 3 }
   }
@@ -530,7 +580,10 @@ function readTomlString(text: string, start: number): { value: string; next: num
     let value = ''
     while (i < text.length && text[i] !== '\n') {
       if (text[i] === '\\') {
-        const decoded = decodeEscape(text, i + 1)
+        const decoded = decodeTomlEscape(text, i + 1)
+        if (decoded === null) {
+          return null
+        }
         value += decoded.char
         i = decoded.next
       } else if (text[i] === '"') {
@@ -540,46 +593,64 @@ function readTomlString(text: string, start: number): { value: string; next: num
         i += 1
       }
     }
-    return { value, next: i }
+    return null
   }
   if (text[start] === "'") {
     const endIdx = text.indexOf("'", start + 1)
-    if (endIdx === -1) {
-      return { value: text.slice(start + 1), next: text.length }
+    if (endIdx === -1 || text.slice(start + 1, endIdx).includes('\n')) {
+      return null
     }
     return { value: text.slice(start + 1, endIdx), next: endIdx + 1 }
   }
   return null
 }
 
-function parseTomlKeyPath(raw: string): string[] {
+function parseTomlKeyPath(raw: string): string[] | null {
   const parts: string[] = []
   let i = 0
   const len = raw.length
   while (i < len) {
-    while (i < len && (raw[i] === ' ' || raw[i] === '\t' || raw[i] === '.')) {
+    while (i < len && (raw[i] === ' ' || raw[i] === '\t')) {
+      i += 1
+    }
+    if (i >= len) {
+      return null
+    }
+    if (raw[i] === '"' || raw[i] === "'") {
+      const str = readTomlString(raw, i)
+      if (str === null) {
+        return null
+      }
+      parts.push(str.value)
+      i = str.next
+    } else {
+      const start = i
+      while (i < len && /[A-Za-z0-9_-]/.test(raw[i])) {
+        i += 1
+      }
+      if (i === start) {
+        return null
+      }
+      parts.push(raw.slice(start, i))
+    }
+    while (i < len && (raw[i] === ' ' || raw[i] === '\t')) {
       i += 1
     }
     if (i >= len) {
       break
     }
-    if (raw[i] === '"' || raw[i] === "'") {
-      const str = readTomlString(raw, i)
-      if (str !== null) {
-        parts.push(str.value)
-        i = str.next
-        continue
-      }
+    if (raw[i] !== '.') {
+      return null
     }
-    const start = i
-    while (i < len && raw[i] !== '.' && raw[i] !== ' ' && raw[i] !== '\t') {
+    i += 1
+    while (i < len && (raw[i] === ' ' || raw[i] === '\t')) {
       i += 1
     }
-    if (i > start) {
-      parts.push(raw.slice(start, i))
+    if (i >= len) {
+      return null
     }
   }
-  return parts
+  return parts.length > 0 ? parts : null
 }
 
 function skipTomlBalancedValue(text: string, start: number): number {
@@ -614,8 +685,9 @@ function skipTomlBalancedValue(text: string, start: number): number {
   return text.length
 }
 
-function parseTomlTables(text: string): TomlTable[] {
+function parseTomlTables(text: string): TomlParseResult {
   const tables: TomlTable[] = []
+  const parseErrors: string[] = []
   let current: TomlTable = { path: [], isArray: false, fields: {} }
   let i = 0
   const len = text.length
@@ -656,13 +728,17 @@ function parseTomlTables(text: string): TomlTable[] {
         j += 1
       }
       if (closeIdx === -1) {
+        parseErrors.push('mise.lock: malformed or unterminated TOML table header')
         break
       }
-      current = {
-        path: parseTomlKeyPath(text.slice(headerStart, closeIdx)),
-        isArray,
-        fields: {},
+      const path = parseTomlKeyPath(text.slice(headerStart, closeIdx))
+      if (path === null) {
+        parseErrors.push('mise.lock: invalid TOML table header key path')
+        const nl = text.indexOf('\n', closeIdx + closeToken.length)
+        i = nl === -1 ? len : nl + 1
+        continue
       }
+      current = { path, isArray, fields: {} }
       tables.push(current)
       const nl = text.indexOf('\n', closeIdx + closeToken.length)
       i = nl === -1 ? len : nl + 1
@@ -695,13 +771,17 @@ function parseTomlTables(text: string): TomlTable[] {
     while (valPos < len && (text[valPos] === ' ' || text[valPos] === '\t')) {
       valPos += 1
     }
-    const strVal = readTomlString(text, valPos)
-    if (strVal !== null) {
-      if (keyParts.length === 1) {
-        current.fields[keyParts[0]] = strVal.value
+    if (text[valPos] === '"' || text[valPos] === "'") {
+      const strVal = readTomlString(text, valPos)
+      if (strVal !== null) {
+        if (keyParts !== null && keyParts.length === 1) {
+          current.fields[keyParts[0]] = strVal.value
+        }
+        const nl = text.indexOf('\n', strVal.next)
+        i = nl === -1 ? len : nl + 1
+      } else {
+        i = nlIdx === -1 ? len : nlIdx + 1
       }
-      const nl = text.indexOf('\n', strVal.next)
-      i = nl === -1 ? len : nl + 1
     } else if (text[valPos] === '[' || text[valPos] === '{') {
       const endVal = skipTomlBalancedValue(text, valPos)
       const nl = text.indexOf('\n', endVal)
@@ -711,7 +791,7 @@ function parseTomlTables(text: string): TomlTable[] {
     }
   }
 
-  return tables
+  return { tables, parseErrors }
 }
 
 function readTextSafe(
@@ -742,7 +822,7 @@ function shouldSkipDir(relPath: string, entryName: string, rootScan: boolean): b
   if (!rootScan) {
     return false
   }
-  if (!relPath.includes('/') && ROOT_SKIP_DIRS.has(entryName)) {
+  if (ROOT_SKIP_DIRS.has(entryName)) {
     return true
   }
   return /^examples\/[^/]+\/dist$/.test(relPath)
@@ -789,9 +869,6 @@ function walk(
   if (ancestors.has(realDir) || visitedBuckets.has(bucketKey)) {
     return out
   }
-  visitedBuckets.add(bucketKey)
-  const nextAncestors = new Set(ancestors)
-  nextAncestors.add(realDir)
 
   let entries: Dirent[]
   try {
@@ -802,6 +879,11 @@ function walk(
     errors.push(`${rel}: unreadable directory (${reason})`)
     return out
   }
+
+  visitedBuckets.add(bucketKey)
+  const nextAncestors = new Set(ancestors)
+  nextAncestors.add(realDir)
+
   for (const entry of entries) {
     const fullPath = resolve(dir, entry.name)
     const relPath = relative(rootDir, fullPath).replaceAll('\\', '/')
@@ -826,10 +908,10 @@ function walk(
       }
       if (targetStat.isDirectory()) {
         walk(rootDir, fullPath, predicate, errors, rootScan, out, nextAncestors, visitedBuckets)
-      } else if (predicate(relPath)) {
+      } else if (targetStat.isFile() && predicate(relPath)) {
         out.push(relPath)
       }
-    } else if (predicate(relPath)) {
+    } else if (entry.isFile() && predicate(relPath)) {
       out.push(relPath)
     }
   }
@@ -903,26 +985,34 @@ function checkToolchainAlignment(rootDir: string, errors: string[]): void {
     }
   }
 
-  let skillCommit: string | undefined
+  const skillCommits: string[] = []
   if (miseLockText !== undefined) {
-    const tables = parseTomlTables(miseLockText)
-    const toolTable = tables.find(
+    const { tables, parseErrors } = parseTomlTables(miseLockText)
+    errors.push(...parseErrors)
+
+    const toolTables = tables.filter(
       (t) =>
         t.isArray &&
         t.path.length === 2 &&
         t.path[0] === 'tools' &&
         t.path[1] === 'github:anomalyco/blood',
     )
-    const miseVersion = toolTable?.fields.version
-    if (miseVersion === undefined) {
+    if (toolTables.length === 0) {
       errors.push('mise.lock: missing github:anomalyco/blood tool version')
-    } else if (wsVersion !== undefined && miseVersion !== wsVersion) {
-      errors.push(
-        `toolchain mismatch: workspace.blood pins "${wsVersion}" but mise.lock pins github:anomalyco/blood "${miseVersion}"`,
-      )
+    } else {
+      for (const toolTable of toolTables) {
+        const miseVersion = toolTable.fields.version
+        if (miseVersion === undefined) {
+          errors.push('mise.lock: missing github:anomalyco/blood tool version')
+        } else if (wsVersion !== undefined && miseVersion !== wsVersion) {
+          errors.push(
+            `toolchain mismatch: workspace.blood pins "${wsVersion}" but mise.lock pins github:anomalyco/blood "${miseVersion}"`,
+          )
+        }
+      }
     }
 
-    const bloodSkillTable = tables.find(
+    const bloodSkillTables = tables.filter(
       (t) =>
         t.isArray &&
         t.path.length === 2 &&
@@ -930,11 +1020,21 @@ function checkToolchainAlignment(rootDir: string, errors: string[]): void {
         t.path[1] === 'blood' &&
         t.fields.source === 'github:anomalyco/blood',
     )
-    skillCommit = bloodSkillTable?.fields.commit
-    if (skillCommit === undefined) {
+    if (bloodSkillTables.length === 0) {
       errors.push(
         'mise.lock: missing skills.blood entry for source "github:anomalyco/blood" with commit',
       )
+    } else {
+      for (const skillTable of bloodSkillTables) {
+        const commit = skillTable.fields.commit
+        if (commit === undefined) {
+          errors.push(
+            'mise.lock: missing skills.blood entry for source "github:anomalyco/blood" with commit',
+          )
+        } else {
+          skillCommits.push(commit)
+        }
+      }
     }
   }
 
@@ -974,12 +1074,19 @@ function checkToolchainAlignment(rootDir: string, errors: string[]): void {
 
     if (!sawBloodDep) {
       errors.push('package.lock: no github.com/anomalyco/blood dependency commits found')
-    } else if (skillCommit !== undefined) {
-      for (const depCommit of bloodDepCommits) {
-        if (depCommit !== skillCommit) {
-          errors.push(
-            `Blood commit mismatch: mise.lock skills.blood pins "${skillCommit}" but package.lock has "${depCommit}"`,
-          )
+    } else if (skillCommits.length > 0) {
+      let reportedMismatch = false
+      for (const skillCommit of skillCommits) {
+        for (const depCommit of bloodDepCommits) {
+          if (depCommit !== skillCommit) {
+            errors.push(
+              `Blood commit mismatch: mise.lock skills.blood pins "${skillCommit}" but package.lock has "${depCommit}"`,
+            )
+            reportedMismatch = true
+            break
+          }
+        }
+        if (reportedMismatch) {
           break
         }
       }
@@ -1172,19 +1279,25 @@ function stripOuterParens(expr: string): string {
   return s
 }
 
-function extractWhereClauses(source: string, typeName: string, baseType: string): string[] {
-  const headerRe = new RegExp(`\\bpub\\s+type\\s+${typeName}\\s*=\\s*${baseType}\\s+where\\b`, 'g')
-  const stopRe =
-    /[;}@]|\b(?:pub|priv|fn|struct|linear|type|const|enum|trait|impl|mod|use|test|service|layer|namespace)\b/
-  const clauses: string[] = []
+const DECL_STOP_RE =
+  /[;}@]|\b(?:pub|priv|fn|struct|linear|type|const|enum|trait|impl|mod|use|test|service|layer|namespace)\b/
+
+function extractTypeDeclarations(source: string, typeName: string): string[] {
+  const headerRe = new RegExp(`\\bpub\\s+type\\s+${typeName}\\b`, 'g')
+  const decls: string[] = []
   for (const match of source.matchAll(headerRe)) {
     const start = match.index + match[0].length
     const rest = source.slice(start)
-    const stopMatch = stopRe.exec(rest)
-    const clause = (stopMatch !== null ? rest.slice(0, stopMatch.index) : rest).trim()
-    clauses.push(clause)
+    const stopMatch = DECL_STOP_RE.exec(rest)
+    const body = (stopMatch !== null ? rest.slice(0, stopMatch.index) : rest).trim()
+    decls.push(body)
   }
-  return clauses
+  return decls
+}
+
+function extractWhereClauseFromDecl(declBody: string, baseType: string): string | null {
+  const match = new RegExp(`^=\\s*${baseType}\\s+where\\b([\\s\\S]*)$`).exec(declBody)
+  return match !== null ? match[1].trim() : null
 }
 
 function splitTopLevelConjuncts(clause: string): string[] | null {
@@ -1217,9 +1330,17 @@ function hasClosedRangeRefinement(
   minLit: string,
   maxLit: string,
 ): boolean {
+  const decls = extractTypeDeclarations(source, typeName)
+  if (decls.length === 0) {
+    return false
+  }
   const lowerRe = new RegExp(`^(?:self\\s*>=\\s*${minLit}|${minLit}\\s*<=\\s*self)$`)
   const upperRe = new RegExp(`^(?:self\\s*<=\\s*${maxLit}|${maxLit}\\s*>=\\s*self)$`)
-  return extractWhereClauses(source, typeName, baseType).some((clause) => {
+  return decls.every((decl) => {
+    const clause = extractWhereClauseFromDecl(decl, baseType)
+    if (clause === null) {
+      return false
+    }
     const conjuncts = splitTopLevelConjuncts(clause)
     if (conjuncts === null) {
       return false
@@ -1234,8 +1355,16 @@ function hasUpperBoundRefinement(
   baseType: string,
   maxIdent: string,
 ): boolean {
+  const decls = extractTypeDeclarations(source, typeName)
+  if (decls.length === 0) {
+    return false
+  }
   const upperRe = new RegExp(`^(?:self\\s*<=\\s*${maxIdent}|${maxIdent}\\s*>=\\s*self)$`)
-  return extractWhereClauses(source, typeName, baseType).some((clause) => {
+  return decls.every((decl) => {
+    const clause = extractWhereClauseFromDecl(decl, baseType)
+    if (clause === null) {
+      return false
+    }
     const conjuncts = splitTopLevelConjuncts(clause)
     if (conjuncts === null) {
       return false
@@ -1289,7 +1418,15 @@ function checkCoreWorkersSources(rootDir: string, errors: string[]): void {
     )
   }
 
-  if (!/\bpub\s+const\s+QUEUE_MAX_DELAY_SEC\s*:\s*u64\s*=\s*86400u64\b/.test(normalizedInts)) {
+  const queueMaxConstDecls = [
+    ...normalizedInts.matchAll(/\bpub\s+const\s+QUEUE_MAX_DELAY_SEC\b[^\n;{}]*/g),
+  ].map((m) => m[0])
+  if (
+    queueMaxConstDecls.length === 0 ||
+    !queueMaxConstDecls.every((decl) =>
+      /\bpub\s+const\s+QUEUE_MAX_DELAY_SEC\s*:\s*u64\s*=\s*86400u64\b/.test(decl),
+    )
+  ) {
     errors.push(
       'pkg/workers/src: constant `pub const QUEUE_MAX_DELAY_SEC: u64 = 86400u64` must be preserved',
     )
@@ -1302,8 +1439,8 @@ function checkCoreWorkersSources(rootDir: string, errors: string[]): void {
   }
 
   for (const name of VALIDATED_KEYS) {
-    const pattern = new RegExp(`\\bpub\\s+struct\\s+${name}\\b`)
-    if (!pattern.test(allSource)) {
+    const bodies = extractStructBodiesFromMasked(allSource, name)
+    if (bodies.length === 0 || !bodies.every((body) => /\bpriv\b/.test(stripNestedBraces(body)))) {
       errors.push(`pkg/workers/src: validated key \`pub struct ${name}\` must be preserved`)
     }
   }

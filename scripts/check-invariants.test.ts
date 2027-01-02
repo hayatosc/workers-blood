@@ -58,8 +58,8 @@ function makeFixture(overrides: Record<string, string | null> = {}): string {
       'pub type StatusCode = u16 where self >= 100u16 && self <= 599u16',
       'pub type KvTtl = u64 where self >= 60u64 && self <= 9_007_199_254_740_991u64',
       'pub type QueueDelay = u64 where self <= QUEUE_MAX_DELAY_SEC',
-      'pub struct KvKey {}',
-      'pub struct R2Key {}',
+      'pub struct KvKey { priv raw: str }',
+      'pub struct R2Key { priv raw: str }',
       'pub struct Headers {',
       '    priv items: std.SecureMap<str, Vec<str>>',
       '}',
@@ -94,7 +94,7 @@ describe('checkInvariants', () => {
     expect(checkInvariants(defaultRepoRoot)).toEqual([])
   })
 
-  it('passes on valid variations (parenthesized/suffix-underscore bounds, char literals, nested-generic Headers, TOML forms, URL without .git)', () => {
+  it('passes on valid variations (parenthesized/suffix-underscore bounds, char literals, nested-generic/where Headers, TOML forms, URL without .git)', () => {
     const root = makeFixture({
       'mise.lock': [
         '[[skills . blood]]',
@@ -123,8 +123,8 @@ describe('checkInvariants', () => {
         'pub type StatusCode = u16\n    where (self <= 599_u16) && (self >= 100_u16)',
         'pub type KvTtl = u64\n    where (9007199254740991_u64 >= self && 60_u64 <= self)',
         'pub type QueueDelay = u64 where (QUEUE_MAX_DELAY_SEC >= self)',
-        'pub struct KvKey {} pub struct R2Key {}',
-        'pub struct Headers<Vec<V>> {',
+        'pub struct KvKey { priv raw: str } pub struct R2Key { priv raw: str }',
+        'pub struct Headers<Vec<V>> where V: Clone {',
         '    priv items: std.SecureMap<str, Vec<V>>',
         '}',
         '',
@@ -154,7 +154,7 @@ describe('checkInvariants', () => {
     ])
   })
 
-  it('follows symlinked directories without looping and flags disallowed aliases regardless of walk order', () => {
+  it('follows symlinked directories without looping and flags disallowed aliases in both sort orders', () => {
     const root = makeFixture({ 'pkg/http/src/adapter.blood': null })
     const externalDir = join(root, 'external-http')
     mkdirSync(externalDir, { recursive: true })
@@ -171,11 +171,21 @@ describe('checkInvariants', () => {
       'Package { ffi: Ffi { common: Link { ld_flags: ["--allow-undefined"] } } }\n',
       'utf8',
     )
-    mkdirSync(join(root, 'examples/demo'), { recursive: true })
-    symlinkSync(sharedWasm, join(root, 'examples/demo/wasm'), 'junction')
-    symlinkSync(sharedWasm, join(root, 'examples/demo/lib-bad'), 'junction')
-    expect(checkInvariants(root)).toEqual([
-      expect.stringContaining('examples/demo/lib-bad/package.blood'),
+
+    const allowedFirst = makeFixture()
+    mkdirSync(join(allowedFirst, 'examples/demo'), { recursive: true })
+    symlinkSync(sharedWasm, join(allowedFirst, 'examples/demo/wasm'), 'junction')
+    symlinkSync(sharedWasm, join(allowedFirst, 'pkg/zzz-bad'), 'junction')
+    expect(checkInvariants(allowedFirst)).toEqual([
+      expect.stringContaining('pkg/zzz-bad/package.blood'),
+    ])
+
+    const disallowedFirst = makeFixture()
+    mkdirSync(join(disallowedFirst, 'examples/demo'), { recursive: true })
+    symlinkSync(sharedWasm, join(disallowedFirst, 'aaa-bad'), 'junction')
+    symlinkSync(sharedWasm, join(disallowedFirst, 'examples/demo/wasm'), 'junction')
+    expect(checkInvariants(disallowedFirst)).toEqual([
+      expect.stringContaining('aaa-bad/package.blood'),
     ])
   })
 
@@ -256,7 +266,7 @@ describe('checkInvariants', () => {
     expect(checkInvariants(nestedInCall)).toEqual([expect.stringContaining('ffi: Ffi { symbols:')])
   })
 
-  it('catches --allow-undefined across escapes, raw strings, and -Wl, forms while ignoring nested values', () => {
+  it('catches --allow-undefined across escapes, raw strings, and -Wl, forms while skipping nested cache dirs', () => {
     const escapedUnicode = makeFixture({
       'pkg/d1/package.blood':
         'Package {\n    ffi: Ffi { common: Link { ld_flags: ["--allow\\u002dundefined"] } }\n}\n',
@@ -286,7 +296,7 @@ describe('checkInvariants', () => {
         '}',
         '',
       ].join('\n'),
-      '.blood/deps/foo/package.blood':
+      'pkg/.blood/deps/foo/package.blood':
         'Package { ffi: Ffi { common: Link { ld_flags: ["--allow-undefined"] } } }\n',
     })
     expect(checkInvariants(ok)).toEqual([])
@@ -321,8 +331,8 @@ describe('checkInvariants', () => {
         'pub type StatusCode = u16 where self >= 100u16 && self <= 599u16',
         'pub type KvTtl = u64 where self >= 60u64 && self <= 9_007_199_254_740_991u64',
         'pub type QueueDelay = u64 where self <= QUEUE_MAX_DELAY_SEC',
-        'pub struct KvKey {}',
-        'pub struct R2Key {}',
+        'pub struct KvKey { priv raw: str }',
+        'pub struct R2Key { priv raw: str }',
         'pub struct Headers { priv items: std.SecureMap<str, Vec<str>> }',
         '',
       ].join('\n'),
@@ -342,7 +352,7 @@ describe('checkInvariants', () => {
     expect(checkInvariants(emptyDir)).toEqual([expect.stringContaining('SseWriter')])
   })
 
-  it('rejects widened constants/bounds (including disjunctions), removed linear structs, and decoy Headers', () => {
+  it('rejects widened constants/bounds/keys even when compliant decoys exist in another file', () => {
     const root = makeFixture({
       'pkg/workers/src/core.blood': [
         'pub const QUEUE_MAX_DELAY_SEC: u64 = 999999u64',
@@ -356,13 +366,19 @@ describe('checkInvariants', () => {
         'pub type StatusCode = u16 where self >= 100u16 && self <= 599u16 || self == 0u16',
         'pub type KvTtl = u64 where self >= 0u64',
         'pub type QueueDelay = u64 where self <= QUEUE_MAX_DELAY_SEC || self <= 999999u64',
-        'pub struct KvKey {}',
-        'pub struct R2Key {}',
+        'pub struct KvKey { pub raw: str }',
+        'pub struct R2Key { priv raw: str }',
         'pub struct Headers { priv items: Map<str, Vec<str>> }',
         '',
       ].join('\n'),
-      'pkg/workers/src/decoy.blood':
-        'pub struct Headers { priv items: std.SecureMap<str, Vec<str>> }\n',
+      'pkg/workers/src/decoy.blood': [
+        'pub const QUEUE_MAX_DELAY_SEC: u64 = 86400u64',
+        'pub type StatusCode = u16 where self >= 100u16 && self <= 599u16',
+        'pub type QueueDelay = u64 where self <= QUEUE_MAX_DELAY_SEC',
+        'pub struct KvKey { priv raw: str }',
+        'pub struct Headers { priv items: std.SecureMap<str, Vec<str>> }',
+        '',
+      ].join('\n'),
       'pkg/http/src/adapter.blood': 'pub struct SseWriter {}\n',
     })
     expect(checkInvariants(root)).toEqual([
@@ -371,12 +387,13 @@ describe('checkInvariants', () => {
       expect.stringContaining('KvTtl'),
       expect.stringContaining('QUEUE_MAX_DELAY_SEC'),
       expect.stringContaining('QueueDelay'),
+      expect.stringContaining('KvKey'),
       expect.stringContaining('std.SecureMap'),
       expect.stringContaining('SseWriter'),
     ])
   })
 
-  it('fails closed on missing lockfiles, missing tables/commits, and commit drift', () => {
+  it('fails closed on missing/malformed lockfiles, duplicate drifted TOML tables, and missing commits', () => {
     const missingFiles = makeFixture({ 'mise.lock': null, 'package.lock': null })
     expect(checkInvariants(missingFiles)).toEqual([
       expect.stringContaining('mise.lock: missing'),
@@ -387,6 +404,41 @@ describe('checkInvariants', () => {
     expect(checkInvariants(emptyMiseLock)).toEqual([
       expect.stringContaining('missing github:anomalyco/blood tool version'),
       expect.stringContaining('missing skills.blood entry for source "github:anomalyco/blood"'),
+    ])
+
+    const malformedMise = makeFixture({
+      'mise.lock': [
+        '[[skills.blood]]',
+        'source = "github:anomalyco/blood"',
+        'commit = "abc123"',
+        '[[tools."github:anomalyco/blood"]]',
+        'version = "0.0.29"',
+        '[[unterminated',
+        '',
+      ].join('\n'),
+    })
+    expect(checkInvariants(malformedMise)).toEqual([
+      expect.stringContaining('malformed or unterminated TOML table header'),
+    ])
+
+    const duplicateDriftedToml = makeFixture({
+      'mise.lock': [
+        '[[skills.blood]]',
+        'source = "github:anomalyco/blood"',
+        'commit = "abc123"',
+        '[[skills.blood]]',
+        'source = "github:anomalyco/blood"',
+        'commit = "drifted"',
+        '[[tools."github:anomalyco/blood"]]',
+        'version = "0.0.29"',
+        '[[tools."github:anomalyco/blood"]]',
+        'version = "0.0.30"',
+        '',
+      ].join('\n'),
+    })
+    expect(checkInvariants(duplicateDriftedToml)).toEqual([
+      expect.stringContaining('toolchain mismatch'),
+      expect.stringContaining('Blood commit mismatch'),
     ])
 
     const missingFieldsAllReported = makeFixture({
