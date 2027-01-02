@@ -88,29 +88,36 @@ pub fn decode_queue_batch(data: [u8]) -> RawQueueBatch fails { AbiError }
     RawQueueBatch { queue, messages }
 }
 
+@budget(max_heap_allocs: 0)
+fn write_queue_results(mut out: [u8], results: [QueueDisposition]) -> u64
+    requires out.len >= 9u64 + results.len * 9u64
+    ensures { n => n == 9u64 + results.len * 9u64 && n <= out.len } {
+    std.bytes.store_u32_le_slice(mut out, 0u64, QUEUE_ABI_MAGIC)
+    out[4] = QUEUE_ABI_KIND_RESULTS
+    std.bytes.store_u32_le_slice(mut out, 5u64, results.len.to_u32())
+    let at = 9u64
+    for d in results {
+        let (tag, seconds) = match d {
+            .Acked => (QUEUE_DISP_ACK, 0u64),
+            .Retried { delay_sec } => {
+                let seconds: u64 = delay_sec
+                (QUEUE_DISP_RETRY, seconds)
+            },
+            .RetriedWithDefaultDelay => (QUEUE_DISP_RETRY_DEFAULT, 0u64),
+        }
+        out[at] = tag
+        std.bytes.store_u64_le_slice(mut out, at + 1u64, seconds)
+        at += 9u64
+    }
+    at
+}
+
 @budget(max_heap_allocs: 1)
 pub fn encode_queue_results(results: [QueueDisposition]) -> Vec<u8> {
-    let buf = std.bytes.Bytes.with_capacity(9u64 + results.len() * 9u64)
-    buf.push_u32_le(QUEUE_ABI_MAGIC)
-    buf.push_byte(QUEUE_ABI_KIND_RESULTS)
-    buf.push_u32_le(results.len().to_u32())
-    for d in results {
-        match d {
-            .Acked => {
-                buf.push_byte(QUEUE_DISP_ACK)
-                buf.push_u64_le(0u64)
-            }
-            .Retried { delay_sec } => {
-                buf.push_byte(QUEUE_DISP_RETRY)
-                buf.push_u64_le(delay_sec)
-            }
-            .RetriedWithDefaultDelay => {
-                buf.push_byte(QUEUE_DISP_RETRY_DEFAULT)
-                buf.push_u64_le(0u64)
-            }
-        }
-    }
-    std.bytes.Bytes.into_vec(move buf)
+    let size = 9u64 + results.len * 9u64
+    let out = Vec.filled<u8>(size, 0u8)
+    let _ = write_queue_results(mut out.items.slice_mut(0, size), results)
+    out
 }
 
 @budget(max_heap_allocs: 1)
