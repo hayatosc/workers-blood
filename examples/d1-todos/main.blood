@@ -43,14 +43,15 @@ fn parse_todo_id(raw: str) -> i64 fails { std.Malformed } {
 fn delete_batch(req: workers.Request) -> workers.Response needs { sql.Db } {
     let raw = req.query_params_decoded("id") catch { std.Malformed { .. } => return workers.Response.bad_request("invalid query") }
     if raw.is_empty() { return workers.Response.bad_request("missing id") }
-    let ids = Vec.with_capacity<i64>(raw.len())
+    let batch = sql.Batch.with_capacity(raw.len())
+    let slots = Vec.with_capacity<sql.OptSlot<Todo>>(raw.len())
     for value in raw {
-        let id = parse_todo_id(value) catch { std.Malformed { .. } => return workers.Response.bad_request("invalid id") }
-        ids.push(id)
-    }
-    let batch = sql.Batch.with_capacity(ids.len())
-    let slots = Vec.with_capacity<sql.OptSlot<Todo>>(ids.len())
-    for id in ids {
+        let id = parse_todo_id(value) catch {
+            std.Malformed { .. } => {
+                batch.discard()
+                return workers.Response.bad_request("invalid id")
+            }
+        }
         slots.push(batch.returning_opt<Todo>(sql"DELETE FROM todos WHERE id = $id RETURNING id, title, done"))
     }
     try {
@@ -99,37 +100,25 @@ pub fn handle(req: workers.Request) -> workers.Response needs { sql.Db } {
     }
     if req.path == "/todos" { return collection(req) }
     if req.path.starts_with("/todos/") {
-        let rest = req.path[7..req.path.len()].clone()
-        if rest.ends_with("/done") {
-            if !(req.method is .Post) { return workers.Response.method_not_allowed() }
-            let id_str = rest[0..(rest.len() - 5u64)].clone()
-            let id = parse_todo_id(id_str) catch { std.Malformed { .. } => return workers.Response.bad_request("invalid id") }
-            return try {
-                let changed = sql"UPDATE todos SET done = 1 WHERE id = $id".exec()?
-                if changed == 0i64 {
-                    workers.Response.not_found("todo not found")
-                } else {
-                    workers.Response.ok_text("done")
-                }
-            } catch {
-                e => workers.Response.internal_error("update failed: $e")
+        let rest: view str = req.path[7..]
+        let done = rest.ends_with("/done")
+        let method: workers.Method = if done { .Post } else { .Delete }
+        if req.method != method { return workers.Response.method_not_allowed() }
+        let end = if done { rest.len() - 5u64 } else { rest.len() }
+        let id = parse_todo_id(rest[..end]) catch { std.Malformed { .. } => return workers.Response.bad_request("invalid id") }
+        return try {
+            let changed = if done {
+                sql"UPDATE todos SET done = 1 WHERE id = $id".exec()?
+            } else {
+                sql"DELETE FROM todos WHERE id = $id".exec()?
             }
-        }
-        match req.method {
-            .Delete => {
-                let id = parse_todo_id(rest) catch { std.Malformed { .. } => return workers.Response.bad_request("invalid id") }
-                return try {
-                    let changed = sql"DELETE FROM todos WHERE id = $id".exec()?
-                    if changed == 0i64 {
-                        workers.Response.not_found("todo not found")
-                    } else {
-                        workers.Response.no_content()
-                    }
-                } catch {
-                    e => workers.Response.internal_error("delete failed: $e")
-                }
+            if changed == 0i64 { return workers.Response.not_found("todo not found") }
+            if done { workers.Response.ok_text("done") } else { workers.Response.no_content() }
+        } catch {
+            e => {
+                let action = if done { "update" } else { "delete" }
+                workers.Response.internal_error("$action failed: $e")
             }
-            _ => return workers.Response.method_not_allowed(),
         }
     }
     workers.Response.not_found("route not found")

@@ -11,7 +11,7 @@ fn import_todos(req: workers.Request) -> workers.Response needs { workers.host.H
     let todos = req.json<Vec<ImportTodo>>() catch {
         std.Malformed { .. } | std.json.Bad { .. } => return workers.Response.bad_request("invalid todos"),
     }
-    let queries: Vec<sql.Query> = []
+    let queries = Vec.with_capacity<sql.Query>(todos.len())
     for todo in todos {
         if d1_todos.TodoId.check(todo.id).is_none() { return workers.Response.bad_request("id must be an integer from 1 to 9007199254740991") }
         if todo.title.trim().is_empty() { return workers.Response.bad_request("title must not be empty") }

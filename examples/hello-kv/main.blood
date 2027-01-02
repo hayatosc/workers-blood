@@ -17,23 +17,16 @@ pub struct StoredResponse {
 }
 
 fn parse_ttl_param(req: workers.Request) -> Option<workers.KvTtl> fails { workers.KvError } {
-    let input = req.query_param_decoded("ttl") catch {
-        std.Malformed { .. } => fail workers.KvError.InvalidTtl { ttl: 0u64 }
+    let seconds = try {
+        let .Some(raw) = req.query_param_decoded("ttl")? else { return .None }
+        std.num.parse_u64(raw)?
+    } catch {
+        _ => fail workers.KvError.InvalidTtl { ttl: 0u64 }
     }
-    match input {
-        .Some(raw) => {
-            let n = try {
-                std.num.parse_u64(raw)?
-            } catch {
-                _ => fail workers.KvError.InvalidTtl { ttl: 0u64 }
-            }
-            match workers.KvTtl.check(n) {
-                .Some(ttl) => .Some(ttl),
-                .None => fail workers.KvError.InvalidTtl { ttl: n },
-            }
-        }
-        .None => .None,
+    let .Some(ttl) = workers.KvTtl.check(seconds) else {
+        fail workers.KvError.InvalidTtl { ttl: seconds }
     }
+    .Some(ttl)
 }
 
 fn kv_error_response(error: workers.KvError) -> workers.Response {
@@ -78,7 +71,7 @@ fn read_keys(req: workers.Request) -> workers.Response needs { workers.Kv, worke
         let keys = workers.Kv.list_prefix("KV", prefix)?
         return workers.Response.json(workers.status_ok(), KeyListResponse { keys })
     }
-    let keys: Vec<workers.KvKey> = []
+    let keys = Vec.with_capacity<workers.KvKey>(names.len())
     for name in names { keys.push(workers.KvKey.parse(name)?) }
     let values = workers.KvBulk.get_text("KV", keys, workers.KvGetOptions {})?
     workers.Response.json(workers.status_ok(), values)
