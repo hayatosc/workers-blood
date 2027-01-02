@@ -734,6 +734,14 @@ class TestPeer extends EventTarget {
     this.readyState = WebSocket.CLOSING
   })
 
+  rejectCloseCode() {
+    const failure = new DOMException('Invalid WebSocket close code', 'InvalidAccessError')
+    this.close.mockImplementationOnce(() => {
+      throw failure
+    })
+    return failure
+  }
+
   message(data: unknown) {
     this.dispatchEvent(new MessageEvent('message', { data }))
   }
@@ -950,6 +958,38 @@ describe('outbound WebSocket clients', () => {
     await expect(waiting).rejects.toThrow('closed')
     clients.dispose()
     expect(other.close).toHaveBeenCalledExactlyOnceWith(1000, '')
+  })
+
+  it('finishes an automatic close when the runtime forbids the error code', async () => {
+    const { open, peer, receive, clients } = websocketClient()
+    await open()
+    peer.rejectCloseCode()
+    const result = receive()
+    peer.dispatchEvent(new Event('error'))
+    expect(await result).toStrictEqual(Uint8Array.of(3))
+    expect(peer.close.mock.calls).toEqual([[1011], []])
+    clients.dispose()
+    expect(peer.close).toHaveBeenCalledTimes(2)
+  })
+
+  it('delivers the original close event even when its code cannot be echoed', async () => {
+    const { open, peer, receive } = websocketClient()
+    await open()
+    peer.readyState = WebSocket.CLOSING
+    peer.rejectCloseCode()
+    peer.dispatchEvent(new CloseEvent('close', { code: 1001, reason: 'away', wasClean: true }))
+    expect(peer.close.mock.calls).toEqual([[1001, 'away'], []])
+    const info = json({ code: 1001, reason: 'away', was_clean: true })
+    expect(await receive()).toStrictEqual(Uint8Array.of(2, ...info))
+  })
+
+  it('propagates a rejected explicit close code to the caller', async () => {
+    const { open, peer, run, clients } = websocketClient()
+    await open()
+    const failure = peer.rejectCloseCode()
+    await expect(run('close', { id: 1, code: 1011 })).rejects.toBe(failure)
+    expect(peer.close).toHaveBeenCalledExactlyOnceWith(1011, '')
+    clients.dispose()
   })
 
   it('counts UTF-8 bytes, returns capacity after a receive and closes one byte over budget', async () => {

@@ -26,13 +26,16 @@ function frame(tag: number, body: Uint8Array): Uint8Array {
 }
 
 function validCloseCode(code: unknown): code is number {
-  return (
-    typeof code === 'number' &&
-    Number.isInteger(code) &&
-    code >= 1000 &&
-    code < 5000 &&
-    ![1004, 1005, 1006, 1015].includes(code)
-  )
+  return isUnsigned(code, 4999) && code >= 1000 && ![1004, 1005, 1006, 1015].includes(code)
+}
+
+function closeAutomatically(socket: WebSocket, ...args: [code: number, reason?: string]) {
+  try {
+    if (validCloseCode(args[0])) return socket.close(...args)
+  } catch (error) {
+    if (!(error instanceof DOMException && error.name === 'InvalidAccessError')) throw error
+  }
+  return socket.close()
 }
 
 function messageFrame(data: string | ArrayBuffer, remaining: number) {
@@ -70,10 +73,8 @@ export function webSocketCloseFrame(
   reason: string,
   wasClean: boolean,
 ): Uint8Array {
-  if (socket.readyState === WebSocket.CLOSING && code !== 1006) {
-    if (validCloseCode(code)) socket.close(code, reason)
-    else socket.close()
-  }
+  if (socket.readyState === WebSocket.CLOSING && code !== 1006)
+    closeAutomatically(socket, code, reason)
   return frame(2, json({ code, reason, was_clean: wasClean }))
 }
 
@@ -196,7 +197,7 @@ class ClientConnection {
 
   private fail(code: number) {
     this.finish(Uint8Array.of(3))
-    if (this.socket.readyState === WebSocket.OPEN) this.socket.close(code)
+    if (this.socket.readyState === WebSocket.OPEN) closeAutomatically(this.socket, code)
   }
 
   async receive(wait: unknown): Promise<Uint8Array> {
@@ -363,7 +364,7 @@ export class WebSocketConnection {
 
   private stop(code: number, reason: string): void {
     this.stopped = true
-    if (this.socket.readyState === WebSocket.OPEN) this.socket.close(code, reason)
+    if (this.socket.readyState === WebSocket.OPEN) closeAutomatically(this.socket, code, reason)
   }
 
   private enqueue(dispatch: Dispatch, bytes: Uint8Array): void {
