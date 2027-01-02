@@ -54,6 +54,34 @@ test "vectorize_vectors checks IDs, dimensions and batch limits" {
     assert (try vectorize_ids(["a", ""])).is_err()
 }
 
+test "Vectorize validates a full batch of nested metadata with reusable buffers" {
+    let metadata = std.json.decode<std.json.Value>(r#"{"label":"tea","category":{"name":"茶","available":true},"tags":["green","japan"]}"#)?
+    let vectors: Vec<VectorizeVector<std.json.Value>> = []
+    for i in 0u64..1000u64 {
+        vectors.push(.{ id: "v-$i", values: [0.25, -1.0, 1.5], metadata: .Some(metadata.clone()) })
+    }
+    let before = std.perf.heap_allocs()
+    vectorize_vectors(vectors)?
+    assert std.perf.heap_allocs() - before <= 2u64
+}
+
+test "Vectorize checks duplicate decoded keys in small and wide metadata objects" {
+    for n in [1u64, 7u64, 8u64, 9u64, 64u64] {
+        let fields = std.json.Writer.new()
+        fields.begin_object()
+        for i in 0u64..n { fields.field_u64("f$i", i) }
+        fields.end_object()
+        let encoded = fields.finish()
+        let valid = std.json.decode<std.json.Value>(encoded)?
+        let vector = VectorizeVector<std.json.Value> { id: "a", values: [1.0], metadata: .Some(valid) }
+        vector.validate()?
+        let duplicate = std.text.strip_suffix(encoded, "}")?
+        duplicate.push(r#","\u00660":false}"#)
+        vector.metadata = .Some(std.json.decode<std.json.Value>(duplicate)?)
+        assert (try vector.validate()) is .Err(.Metadata)
+    }
+}
+
 test "VectorizeVector.validate accepts nested fields but rejects lossy or ambiguous metadata" {
     let vector = VectorizeVector<std.json.Value> { id: "a", values: [0.5] }
     for valid in [
