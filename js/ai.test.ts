@@ -411,6 +411,18 @@ describe('Workers AI document conversion', () => {
 })
 
 describe('Workers AI binding', () => {
+  it('queues only requested AI batches and preserves gateway settings', async () => {
+    const { call, run } = mockAi()
+    const requests = [{ prompt: 'first', external_reference: 'a' }, { prompt: 'second' }]
+    const options = { queueRequest: true, gateway: { id: 'proxy', skipCache: false } }
+    const receipt = { request_id: 'one' }
+    run.mockResolvedValueOnce(receipt)
+    expect(await call('ai.run', { options }, json({ requests }))).toEqual(json(receipt))
+    expect(run).toHaveBeenCalledExactlyOnceWith('test/model', { requests }, options)
+    await expect(call('ai.stream', { options })).rejects.toThrow('Invalid AI batch option')
+    expect(run).toHaveBeenCalledTimes(1)
+  })
+
   it('passes model-specific JSON directly and only sets requested gateway options', async () => {
     const { run, call } = mockAi()
     const input = { messages: [{ role: 'user', content: 'こんにちは' }], max_tokens: 32 }

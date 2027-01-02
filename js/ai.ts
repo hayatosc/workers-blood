@@ -165,7 +165,7 @@ function registerAiStream(stream: ReadableStream<Uint8Array>, expected: boolean,
 }
 
 function aiOptions(value: unknown, op: string) {
-  const { gateway, conversionOptions } = value === undefined ? {} : aiRecord(value)
+  const { gateway, conversionOptions, queueRequest } = value === undefined ? {} : aiRecord(value)
   if (gateway !== undefined && (!isRecord(gateway) || typeof gateway.id !== 'string'))
     throw new TypeError('Invalid AI gateway')
   if (conversionOptions !== undefined) {
@@ -173,9 +173,13 @@ function aiOptions(value: unknown, op: string) {
       throw new TypeError('Unexpected AI conversion options')
     aiRecord(conversionOptions)
   }
-  if (gateway === undefined && conversionOptions === undefined && op !== 'ai.raw') return undefined
+  if (queueRequest !== undefined && (op !== 'ai.run' || queueRequest !== true))
+    throw new TypeError('Invalid AI batch option')
+  if (!queueRequest && gateway === undefined && conversionOptions === undefined && op !== 'ai.raw')
+    return undefined
   return {
     ...(gateway !== undefined && { gateway }),
+    ...(queueRequest && { queueRequest }),
     ...(conversionOptions !== undefined && { conversionOptions }),
     ...(op === 'ai.raw' && { returnRawResponse: true }),
   }
