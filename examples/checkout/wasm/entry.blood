@@ -1,0 +1,46 @@
+namespace checkout.wasm
+
+const ORDERS: workers.host.Workflow = workers.host.Workflow { binding: "ORDERS" }
+
+fn place(req: workers.Request) -> workers.Response needs { workers.host.Host, checkout.Prices } {
+    let order = req.json<checkout.Order>() catch {
+        std.Malformed { .. } | std.json.Bad { .. } => return workers.Response.bad_request("expected an item and a count")
+    }
+    let quote = checkout.Prices.quote(order.item, order.count) catch { failure => return workers.Response.from_failure(failure) }
+    let .Some(cents) = quote else { return workers.Response.bad_request("not for sale") }
+    let run = ORDERS.create(workers.host.WorkflowCreate<checkout.Order> { params: order }) catch {
+        e => return workers.Response.from_failure(e.failure())
+    }
+    let placed = workers.Response.json(202u16, cents)
+    placed.headers.set("location", "/orders/${run.id}")
+    placed
+}
+
+fn status(id: str) -> workers.Response needs { workers.host.Host } {
+    try {
+        let current = ORDERS.get(id)?.status<str>()?
+        workers.Response.json(200u16, current.output)
+    } catch { e => workers.Response.from_failure(e.failure()) }
+}
+
+fn handle(req: workers.Request) -> workers.Response needs { workers.host.Host, checkout.Prices } {
+    if req.method == .Post && req.path == "/orders" { return place(req) }
+    let .Ok(id) = (try req.path.strip_prefix("/orders/")) else { return workers.Response.not_found("not found") }
+    status(id)
+}
+
+@export("wb_main")
+pub fn wb_main(event: [u8]) {
+    provide { workers.host.Live } {
+        workers.host.on_fetch(event) { req => provide { checkout.Prices.Remote } { handle(req) } }
+        workers.host.on_object(event) { mut call =>
+            provide { checkout.Prices.Live } { try checkout.Prices.dispatch(mut call) }
+        }
+        workers.host.on_workflow<checkout.Order, str>(event, "Checkout") { order =>
+            provide { checkout.Prices.Remote, checkout.Checkout.Steps } { try checkout.run(order.payload) }
+        }
+        workers.host.on_steps(event, "Checkout") { mut call =>
+            provide { checkout.Checkout.Live } { try checkout.Checkout.dispatch(mut call) }
+        }
+    }
+}

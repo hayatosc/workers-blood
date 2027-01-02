@@ -1,0 +1,9 @@
+Package {
+    name: "chat.entrypoint"
+    entry: "chat.entrypoint.main"
+    caps: [.Fs]
+    deps: [
+        Dep { name: "chat", caps: [] }
+        Dep { name: "workers", allow_ffi: true, caps: [] }
+    ]
+}

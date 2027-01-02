@@ -3,6 +3,14 @@ declare module '*.wasm' {
   export default mod
 }
 
+declare module '*/dist/worker.mjs' {
+  const worker: {
+    scheduled(event: object, env: object, ctx: object): Promise<void>
+    email(message: object, env: object): Promise<void>
+  }
+  export default worker
+}
+
 interface WebSocket {
   accept(): void
   serializeAttachment(value: unknown): void
@@ -173,6 +181,8 @@ declare module 'cloudflare:workers' {
     }
     KV: KvNamespaceTest
     INBOX: KvNamespaceTest
+    DAYS: KvNamespaceTest
+    ORDERS: TestEnv['TEST_CHECKOUT']
     DB: D1Test
     JOBS: QueueTest
     NAMES: QueueTest
@@ -234,6 +244,7 @@ declare module 'cloudflare:workers' {
       ): DurableObjectStub
       getByName(name: string): DurableObjectStub
     }
+    Room: { getByName(name: string): DurableObjectStub }
     Echo: { idFromName(name: string): { toString(): string } }
     default: {
       connect(address: string, options?: { allowHalfOpen: boolean }): Socket

@@ -1,0 +1,13 @@
+Package {
+    name: "visits.wasm"
+    entry: "visits.wasm.wb_main"
+    caps: []
+    deps: [
+        Dep { name: "visits", caps: [] }
+        Dep { name: "workers", allow_ffi: true, caps: [] }
+    ]
+    ffi: Ffi {
+        symbols: ["wb_*"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}

@@ -1,0 +1,9 @@
+Package {
+    name: "checkout.entrypoint"
+    entry: "checkout.entrypoint.main"
+    caps: [.Fs]
+    deps: [
+        Dep { name: "checkout", caps: [] }
+        Dep { name: "workers", allow_ffi: true, caps: [] }
+    ]
+}

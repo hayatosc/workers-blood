@@ -4,7 +4,17 @@ import { defineConfig } from 'vitest/config'
 const globalSetup = './tests/workerd/build.ts'
 const bridgeTests = 'js/bridge.test.ts'
 const networkTests = 'js/network.test.ts'
-const examples = ['hello-kv', 'http-api', 'd1-todos', 'queue-fetch', 'r2-objects']
+const examples = [
+  'chat',
+  'checkout',
+  'd1-todos',
+  'hello-kv',
+  'http-api',
+  'inbox',
+  'queue-fetch',
+  'r2-objects',
+  'visits',
+]
 
 export default defineConfig({
   test: {

@@ -20,6 +20,18 @@ Workspace {
         "examples/queue-fetch/wasm"
         "examples/r2-objects"
         "examples/r2-objects/wasm"
+        "examples/chat"
+        "examples/chat/wasm"
+        "examples/chat/entrypoint"
+        "examples/checkout"
+        "examples/checkout/wasm"
+        "examples/checkout/entrypoint"
+        "examples/inbox"
+        "examples/inbox/wasm"
+        "examples/inbox/entrypoint"
+        "examples/visits"
+        "examples/visits/wasm"
+        "examples/visits/entrypoint"
     ]
     toolchain: "0.0.29"
     grants: [

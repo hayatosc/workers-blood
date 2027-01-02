@@ -1,0 +1,41 @@
+namespace chat.wasm
+
+/// `GET /rooms/{room}` lists who is there, and with `?name=` joins over a WebSocket.
+fn route(req: workers.Request, move token: workers.host.ResponseToken) needs { workers.host.Host, workers.Rpc } {
+    let .Ok(room) = (try req.path.strip_prefix("/rooms/")) else {
+        workers.host.finish_fetch(move token, workers.Response.not_found("not found"))
+        return
+    }
+    if req.query_param("name").is_some() {
+        let stub = workers.host.DurableObjectStub.get_by_name("Room", room) catch { e => {
+            workers.host.finish_fetch(move token, workers.Response.from_failure(e.failure()))
+            return
+        } }
+        stub.forward_websocket(move token)
+        return
+    }
+    let response = provide { chat.Room.Remote(room) } {
+        match try chat.Room.people() {
+            .Ok(people) => workers.Response.json(200u16, people),
+            .Err(failure) => workers.Response.from_failure(failure),
+        }
+    }
+    workers.host.finish_fetch(move token, response)
+}
+
+@export("wb_main")
+pub fn wb_main(event: [u8]) {
+    provide { workers.host.Live, workers.host.WebSocket.Live, workers.host.WebSocketPeers.Live } {
+        workers.host.on_stream(event, route)
+        workers.host.on_object_fetch(event, "Room") { req, move token =>
+            let name = (try req.query_param_decoded("name")).ok() ?? .None
+            workers.host.upgrade_hibernating_websocket(move token, chat.Person { name: name ?? "someone" })
+        }
+        workers.host.on_websocket(event, "Room") { message =>
+            chat.on_event(message) catch { e => workers.host.fail_with(e.failure()) }
+        }
+        workers.host.on_object(event) { mut call =>
+            provide { chat.Room.Live } { try chat.Room.dispatch(mut call) }
+        }
+    }
+}

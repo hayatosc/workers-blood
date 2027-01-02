@@ -1,0 +1,52 @@
+/// Orders that a Workflow carries through, priced by an entrypoint that other Workers can call too.
+namespace checkout
+
+/// Cents for each item that is for sale.
+fn price_of(item: str) -> Option<u64> {
+    match item {
+        "tea" => .Some(450u64),
+        "teapot" => .Some(3_200u64),
+        _ => .None,
+    }
+}
+
+@workers.binding("Prices")
+@derive(workers.Entrypoint)
+pub service Prices {
+    /// What `count` of `item` costs in cents, or `None` for what is not for sale.
+    fn quote(item: str, count: u32) -> Option<u64> fails { workers.Failure }
+}
+
+pub layer Prices.Live: Prices {
+    fn quote(item: str, count: u32) -> Option<u64> fails { workers.Failure } {
+        let .Some(price) = price_of(item) else { return .None }
+        .Some(price * count.to_u64())
+    }
+}
+
+/// Each operation is one durable step: it is retried until it succeeds, and never runs again after.
+@derive(workers.Workflow)
+pub service Checkout {
+    fn reserve(item: str, count: u32) -> str fails { workers.Failure }
+    fn charge(reservation: str, cents: u64) -> str fails { workers.Failure }
+}
+
+/// Stands in for the warehouse and the payment service.
+pub layer Checkout.Live: Checkout {
+    fn reserve(item: str, count: u32) -> str fails { workers.Failure } { "$count-$item" }
+    fn charge(reservation: str, cents: u64) -> str fails { workers.Failure } { "paid $cents for $reservation" }
+}
+
+pub fn classes() -> Vec<workers.JsClass> { [Prices.js_class(), Checkout.js_class()] }
+
+@derive(std.Json, Eq, Show)
+pub struct Order {
+    pub item: str
+    pub count: u32
+}
+
+pub fn run(order: Order) -> str needs { Prices, Checkout } fails { workers.Failure } {
+    let cents = Prices.quote(order.item, order.count)? ?? fail workers.Failure.new("Error", "`${order.item}` is not for sale")
+    let reservation = Checkout.reserve(order.item, order.count)?
+    Checkout.charge(reservation, cents)?
+}

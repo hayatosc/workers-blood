@@ -1,0 +1,52 @@
+/// Counts visits to a site in one Durable Object, and files each day's count in KV at midnight.
+namespace visits
+
+@workers.binding("Visits")
+@derive(workers.DurableObject)
+pub service Visits {
+    fn hit() -> i64 fails { workers.Failure }
+    /// Returns the count and starts again from zero.
+    fn close_day() -> i64 fails { workers.Failure }
+}
+
+pub fn classes() -> Vec<workers.JsClass> { [Visits.js_class()] }
+
+fn read_count() -> i64 needs { workers.DurableStorage } fails { workers.Failure } {
+    let stored = workers.DurableStorage.get("count") catch { e => fail e.failure() }
+    let .Some(bytes) = stored else { return 0i64 }
+    std.num.parse_i64(std.text.from_utf8_lossy(bytes.view_of())) catch {
+        _ => fail workers.Failure.new("Error", "the stored count is not a number")
+    }
+}
+
+fn write_count(count: i64) needs { workers.DurableStorage } fails { workers.Failure } {
+    workers.DurableStorage.put("count", std.bytes.of_str("$count")) catch { e => fail e.failure() }
+}
+
+pub layer Visits.Live: Visits needs { workers.DurableStorage } {
+    fn hit() -> i64 fails { workers.Failure } {
+        let count = read_count()? + 1i64
+        write_count(count)?
+        count
+    }
+
+    fn close_day() -> i64 fails { workers.Failure } {
+        let count = read_count()?
+        write_count(0i64)?
+        count
+    }
+}
+
+pub fn handle(req: workers.Request) -> workers.Response needs { Visits } {
+    if req.path != "/" { return workers.Response.not_found("not found") }
+    let count = Visits.hit() catch { failure => return workers.Response.from_failure(failure) }
+    workers.Response.ok_text("Visit $count today")
+}
+
+/// `day` is when the day that ends now began, in milliseconds since 1970.
+pub fn close_day(day_ms: u64) needs { Visits, workers.Kv } fails { workers.Failure } {
+    let started = std.time.format_rfc3339(std.time.Timestamp { ns: day_ms.to_i64() * 1_000_000 })
+    let key = workers.KvKey.parse("visits:${started[..10]}") catch { _ => fail workers.Failure.new("Error", "invalid key") }
+    let count = Visits.close_day()?
+    workers.Kv.put("DAYS", key, std.bytes.of_str("$count"), .None) catch { e => fail e.failure() }
+}

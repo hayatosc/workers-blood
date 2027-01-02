@@ -25,6 +25,31 @@ fn Failure.timeout() -> Failure {
     Failure { name: "TimeoutError", message: "the operation timed out", retryable: true }
 }
 
+/// The error of a service as a `Failure`, for operations that report nothing else.
+pub fn KvError.failure(error: KvError) -> Failure {
+    match error { .Host { failure, .. } => failure.clone(), e => Failure.new("KvError", "$e") }
+}
+
+pub fn R2Error.failure(error: R2Error) -> Failure {
+    match error { .Host { failure, .. } => failure.clone(), e => Failure.new("R2Error", "$e") }
+}
+
+pub fn QueueError.failure(error: QueueError) -> Failure {
+    match error { .Host { failure, .. } => failure.clone(), e => Failure.new("QueueError", "$e") }
+}
+
+pub fn CacheError.failure(error: CacheError) -> Failure {
+    match error { .Host { failure, .. } => failure.clone(), e => Failure.new("CacheError", "$e") }
+}
+
+pub fn FetchError.failure(error: FetchError) -> Failure {
+    match error { .Host { failure, .. } => failure.clone(), e => Failure.new("FetchError", "$e") }
+}
+
+pub fn DurableStorageError.failure(error: DurableStorageError) -> Failure {
+    match error { .Host { failure, .. } => failure.clone(), e => Failure.new("DurableStorageError", "$e") }
+}
+
 /// Answers without the reason, which belongs in the log: 503 when trying again may work, else 500.
 pub fn Response.from_failure(failure: Failure) -> Response {
     if failure.retryable { return Response.text(503u16, "Service Unavailable") }

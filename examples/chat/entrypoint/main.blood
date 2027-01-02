@@ -1,0 +1,8 @@
+namespace chat.entrypoint
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        std.sys.write_text("dist/worker.mjs", workers.module_js("./app.wasm", chat.classes()))?
+    }
+    0
+}

@@ -1,0 +1,38 @@
+/// Chat rooms on hibernating WebSockets: each room is a Durable Object that can leave memory while
+/// its sockets stay open.
+namespace chat
+
+@workers.binding("Room")
+@derive(workers.DurableObject)
+pub service Room {
+    fn people() -> Vec<str> fails { workers.Failure }
+}
+
+pub fn classes() -> Vec<workers.JsClass> { [Room.js_class()] }
+
+/// What each socket remembers through hibernation.
+@derive(std.Json, Eq, Show)
+pub struct Person { pub name: str }
+
+fn names() -> Vec<str> needs { workers.host.WebSocketPeers } fails { workers.host.CallError } {
+    let names: Vec<str> = []
+    for peer in workers.host.WebSocketPeers.list(.None)? { names.push(peer.state<Person>()?.name.clone()) }
+    names
+}
+
+fn say(text: str) needs { workers.host.WebSocketPeers } fails { workers.host.CallError } {
+    let _ = workers.host.WebSocketPeers.send_to_others(.Text(text.clone()), .None)?
+}
+
+pub fn on_event(event: workers.host.WebSocketEvent) needs { workers.host.WebSocket, workers.host.WebSocketPeers } fails { workers.host.CallError } {
+    let person = workers.host.WebSocket.state<Person>()?
+    match event {
+        .Text { text } => say("${person.name}: $text")?,
+        .Close { .. } | .Error => say("${person.name} left")?,
+        .Binary { .. } => workers.host.WebSocket.close(workers.host.WebSocketCloseCode(1003u16), "text only")?,
+    }
+}
+
+pub layer Room.Live: Room needs { workers.host.WebSocketPeers } {
+    fn people() -> Vec<str> fails { workers.Failure } { names() catch { e => fail workers.Failure.new("Error", "the sockets are unavailable: $e") } }
+}

@@ -30,7 +30,7 @@
   "scripts": {
     "build:cli": "bun build cli/main.ts --target=node --format=esm --outfile=cli/main.mjs",
     "prepack": "bun run build:cli",
-    "build:examples": "bun run --cwd examples/hello-kv build && bun run --cwd examples/http-api build && bun run --cwd examples/d1-todos build && bun run --cwd examples/postgres build && bun run --cwd examples/queue-fetch build && bun run --cwd examples/r2-objects build",
+    "build:examples": "for dir in examples/*/; do bun run --cwd \"$dir\" build || exit 1; done",
     "bench": "bun run bench/bench.ts",
     "gen:bridge": "bun run scripts/gen-bridge.ts",
     "typecheck": "bun check",
