@@ -1,0 +1,65 @@
+namespace workers
+
+@binding("TODOS")
+@derive(KvBinding)
+service BoundTodos {
+    fn get(key: KvKey) -> Option<Vec<u8>> fails { KvError }
+    fn put(key: KvKey, value: Vec<u8>, ttl: Option<KvTtl>) fails { KvError }
+    fn list(opts: KvListOptions) -> KvListResult fails { KvError }
+    fn get_text(keys: Vec<KvKey>, opts: KvGetOptions) -> Vec<Option<str>> fails { KvError, workers.host.KvTooManyKeys }
+}
+
+@binding("CACHE")
+@derive(KvBinding)
+service BoundCache {
+    fn get(key: KvKey) -> Option<Vec<u8>> fails { KvError }
+    fn delete(key: KvKey) fails { KvError }
+}
+
+@binding("FILES")
+@derive(R2Binding)
+service BoundFiles {
+    fn put(key: R2Key, body: Vec<u8>, opts: R2PutOptions) -> R2Head fails { R2Error }
+    fn get(key: R2Key, only_if: R2Condition) -> Option<R2Object> fails { R2Error }
+}
+
+@binding("JOBS")
+@derive(QueueBinding)
+service BoundJobs {
+    fn send(body: Vec<u8>, delay: Option<QueueDelay>) fails { QueueError }
+    fn send_bytes(items: [QueueBatchItem], delay: Option<QueueDelay>) fails { QueueError }
+}
+
+test "a bound service reaches only its own namespace of the shared store" {
+    provide { std.sys.Clock.Test, Kv.Memory, BoundTodos.Bound, BoundCache.Bound } {
+        let key = KvKey.parse("a")?
+        BoundTodos.put(key, std.bytes.of_str("milk"), .None)?
+        assert BoundTodos.get(key)? == Kv.get("TODOS", key)?
+        assert BoundTodos.list(.{})?.keys.len() == 1u64
+        assert BoundTodos.get_text([key.clone()], .{})? == [.Some("milk")]
+        assert BoundCache.get(key)?.is_none()
+        BoundCache.delete(key)?
+        assert BoundTodos.get(key)?.is_some()
+    }
+}
+
+test "bound buckets and queues pass their arguments in order" {
+    let log = std.sync.Shared.new_mutex<MemQueueLog>(MemQueueLog.new())
+    defer std.sync.Shared.release_mutex(move log)
+    provide { Queue.Memory(log), BoundJobs.Bound } {
+        BoundJobs.send([1u8], .None)?
+        BoundJobs.send_bytes([QueueBatchItem { body: [2u8] }], .None)?
+    }
+    let sent = std.sync.Shared.with_mutex(log) { l => l.messages() }
+    assert sent.len() == 2u64 && sent[0].binding == "JOBS" && sent[1].body == [2u8]
+}
+
+test "a bound bucket stores under its own name" {
+    provide { R2.Memory, BoundFiles.Bound } {
+        let key = R2Key.parse("a/b")?
+        let head = BoundFiles.put(key, [1u8, 2], .{})?
+        assert head.size == 2u64
+        assert BoundFiles.get(key, .None)? == R2.get("FILES", key, .None)?
+        assert R2.head("OTHER", key)?.is_none()
+    }
+}

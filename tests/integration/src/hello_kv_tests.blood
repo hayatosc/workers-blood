@@ -15,7 +15,7 @@ test "hello-kv handles routes, env greeting, KV CRUD, and TTL expiry without JS"
     let entries: Map<str, str> = Map.new<str, str>()
     entries.insert("GREETING", "Hello from pure Blood test!")
 
-    provide { std.sys.Clock.Test, workers.Env.Memory(entries), workers.Kv.Memory } {
+    provide { std.sys.Clock.Test, workers.Env.Memory(entries), workers.Kv.Memory, hello_kv.Pages.Bound } {
         let root = hello_kv.handle(kv_request(.Get, "/", "", ""))
         assert root.status == 200u16
         let welcome = std.json.decode<hello_kv.WelcomeResponse>(std.text.from_utf8(root.body)?)?
@@ -57,7 +57,7 @@ test "hello-kv handles routes, env greeting, KV CRUD, and TTL expiry without JS"
 test "the greeting accepts only GET across generated wire requests" (seed: u64) {
     verify.property(seed: seed ^ 702u64, trials: 128) { mut tape =>
         let .Ok(req) = (try workers.testing.request(mut tape, "https://example.com/")) else { return false }
-        provide { std.sys.Clock.Test, workers.Env.Memory(Map.new<str, str>()), workers.Kv.Memory } {
+        provide { std.sys.Clock.Test, workers.Env.Memory(Map.new<str, str>()), workers.Kv.Memory, hello_kv.Pages.Bound } {
             let .Ok(resp) = (try workers.testing.dispatch(req, hello_kv.handle)) else { return false }
             if req.method != .Get { return resp.status == 405 }
             let .Ok(welcome) = (try std.json.decode_bytes<hello_kv.WelcomeResponse>(resp.body.view_of())) else { return false }
@@ -67,7 +67,7 @@ test "the greeting accepts only GET across generated wire requests" (seed: u64) 
 }
 
 test "hello-kv rejects invalid KV keys and wrong methods" {
-    provide { std.sys.Clock.Test, workers.Env.Memory(Map.new<str, str>()), workers.Kv.Memory } {
+    provide { std.sys.Clock.Test, workers.Env.Memory(Map.new<str, str>()), workers.Kv.Memory, hello_kv.Pages.Bound } {
         assert hello_kv.handle(kv_request(.Put, "/kv/..", "", "x")).status == 400u16
         assert hello_kv.handle(kv_request(.Post, "/", "", "")).status == 405u16
         assert hello_kv.handle(kv_request(.Get, "/missing", "", "")).status == 404u16

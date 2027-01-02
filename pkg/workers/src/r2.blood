@@ -104,8 +104,8 @@ pub fn R2Condition.from_headers(headers: Headers) -> R2Condition fails { workers
 
 @derive(Eq, Show)
 pub struct R2PutOptions {
-    pub content_type: Option<str>
-    pub only_if: R2Condition
+    pub content_type: Option<str> = .None
+    pub only_if: R2Condition = .None
 }
 
 pub fn R2PutOptions.default() -> R2PutOptions {

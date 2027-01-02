@@ -1,0 +1,24 @@
+namespace integration
+
+@workers.binding("USERS")
+@derive(workers.d1.Binding)
+service UsersDb {
+    fn exec(query: sql.Query) -> workers.d1.ExecResult fails { sql.Error }
+    fn rows(query: sql.Query) -> sql.Rows fails { sql.Error }
+    fn batch(queries: [sql.Query]) -> Vec<workers.d1.ExecResult> fails { sql.Error }
+}
+
+@derive(sql.Row, Eq)
+struct UserName { name: str }
+
+test "a bound D1 database keeps its queries typed over SQLite" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, workers.d1.Database.Shared, UsersDb.Bound } {
+        let _ = UsersDb.exec(sql"CREATE TABLE users (name TEXT NOT NULL)")?
+        let (a, b) = ("Ada", "茶")
+        let stored = UsersDb.batch([sql"INSERT INTO users (name) VALUES ($a)", sql"INSERT INTO users (name) VALUES ($b)"])?
+        assert stored.len() == 2u64 && stored[1].changes == .Some(1i64)
+        let names = workers.d1.rows_as<UserName>(UsersDb.rows(sql"SELECT name FROM users ORDER BY rowid")?)?
+        assert names == [UserName { name: "Ada" }, UserName { name: "茶" }]
+        assert workers.d1.rows_as<UserName>(UsersDb.rows(sql"SELECT name FROM users WHERE 0")?)?.is_empty()
+    }
+}
