@@ -208,15 +208,13 @@ export function encodeR2Error(status: number, message: unknown): Uint8Array {
 
 export function decodeR2Request(bytes: Uint8Array): R2Request {
   const r = new R2Reader(bytes, 'WKR1')
-  const magic = r.readU32()
-  if (magic !== R2_ABI_MAGIC) throw new Error(`WKR1 bad magic: 0x${magic.toString(16)}`)
   const request = readR2Request(r)
-  if (r.pos !== bytes.byteLength) throw new Error('Trailing WKR1 bytes')
+  r.expectEnd()
   return request
 }
 
 function readR2Request(r: R2Reader): R2Request {
-  const op = r.readU8()
+  const op = r.readKind(R2_ABI_MAGIC)
   switch (op) {
     case R2_OP_GET:
       return { op, key: r.readStr(), onlyIf: r.readCondition() }

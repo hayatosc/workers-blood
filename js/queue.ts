@@ -112,11 +112,7 @@ function queueFrame<T extends QueueInput>(
 
 export function decodeQueueResults(bytes: Uint8Array): QueueDisposition[] {
   const r = new WireReader(bytes, 'WKQ1')
-  const magic = r.readU32()
-  if (magic !== QUEUE_ABI_MAGIC) {
-    throw new Error(`WKQ1 bad magic: 0x${magic.toString(16)}`)
-  }
-  const kind = r.readU8()
+  const kind = r.readKind(QUEUE_ABI_MAGIC)
   if (kind !== QUEUE_ABI_KIND_RESULTS) {
     throw new Error(`WKQ1 bad kind: ${kind}`)
   }
@@ -137,9 +133,7 @@ export function decodeQueueResults(bytes: Uint8Array): QueueDisposition[] {
       throw new Error(`WKQ1 bad disposition tag: ${tag}`)
     }
   }
-  if (r.pos !== bytes.byteLength) {
-    throw new Error(`WKQ1 trailing bytes: ${bytes.byteLength - r.pos}`)
-  }
+  r.expectEnd()
   return out
 }
 

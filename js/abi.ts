@@ -203,6 +203,18 @@ export class WireReader {
     return this.view.getBigUint64(this.advance(8), true)
   }
 
+  readKind(expectedMagic: number): number {
+    const magic = this.readU32()
+    if (magic !== expectedMagic)
+      throw new Error(`${this.protocol} bad magic: 0x${magic.toString(16)}`)
+    return this.readU8()
+  }
+
+  expectEnd(): void {
+    const remaining = this.bytes.byteLength - this.pos
+    if (remaining) throw new Error(`${this.protocol} trailing bytes: ${remaining}`)
+  }
+
   readView(limit?: number): Uint8Array {
     const n = this.readU32()
     if (limit !== undefined && n > limit) throw new Error(`${this.protocol} field too large`)
@@ -293,11 +305,7 @@ export async function encodeRequest(request: Request, headersOnly = false): Prom
 
 function readResponse(bytes: Uint8Array) {
   const r = new WireReader(bytes)
-  const magic = r.readU32()
-  if (magic !== ABI_MAGIC) {
-    throw new Error(`ABI bad magic: 0x${magic.toString(16)}`)
-  }
-  const kind = r.readU8()
+  const kind = r.readKind(ABI_MAGIC)
   if (
     kind !== ABI_KIND_RESPONSE &&
     kind !== ABI_KIND_RESPONSE_TEXT &&
@@ -312,9 +320,7 @@ function readResponse(bytes: Uint8Array) {
   const statusText = kind === ABI_KIND_RESPONSE ? undefined : r.readStr()
   const headers = readHeaders(r)
   const body = r.readView()
-  if (r.pos !== bytes.byteLength) {
-    throw new Error(`ABI trailing bytes: ${bytes.byteLength - r.pos}`)
-  }
+  r.expectEnd()
   // Status codes 204, 205, and 304 must not carry a body per the Fetch specification.
   const nullBody = status === 204 || status === 205 || status === 304
   const init = {
@@ -425,11 +431,7 @@ export function startResponse(bytes: Uint8Array, headOnly = false) {
 
 export function decodeRequest(bytes: Uint8Array, mode: 'legacy' | 'strict' = 'legacy'): Request {
   const r = new WireReader(bytes)
-  const magic = r.readU32()
-  if (magic !== ABI_MAGIC) {
-    throw new Error(`ABI bad magic: 0x${magic.toString(16)}`)
-  }
-  const kind = r.readU8()
+  const kind = r.readKind(ABI_MAGIC)
   if (kind !== ABI_KIND_REQUEST) {
     throw new Error(`ABI bad kind: ${kind}`)
   }
@@ -439,9 +441,7 @@ export function decodeRequest(bytes: Uint8Array, mode: 'legacy' | 'strict' = 'le
   r.readStr() // query (derived from url)
   const headers = readHeaders(r)
   const body = r.readView()
-  if (r.pos !== bytes.byteLength) {
-    throw new Error(`ABI trailing bytes: ${bytes.byteLength - r.pos}`)
-  }
+  r.expectEnd()
   const omitBody = mode === 'legacy' && (method === 'GET' || method === 'HEAD')
   return new Request(url, {
     method,

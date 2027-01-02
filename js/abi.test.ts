@@ -2,6 +2,9 @@ import { readFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
+import { decodeD1Request, D1_KIND_QUERY } from './d1.ts'
+import { decodeR2Request, R2_OP_HEAD } from './r2.ts'
+import { decodeQueueResults, QUEUE_ABI_KIND_RESULTS } from './queue.ts'
 import {
   ABI_KIND_REQUEST,
   ABI_KIND_RESPONSE,
@@ -27,6 +30,10 @@ function parseBloodConst(src: string, name: string): number {
   const m = src.match(re)
   if (!m) throw new Error(`Missing constant ${name} in abi.blood`)
   return Number(m[1].replaceAll('_', ''))
+}
+
+function buildFrameBytes(magic: string, kind: number, ...data: number[]) {
+  return Uint8Array.of(...new TextEncoder().encode(magic), kind, ...data)
 }
 
 function buildResponseBytes(
@@ -191,6 +198,27 @@ describe('shared binary fields', () => {
       '雪',
       Uint8Array.of(0, 255),
     ])
+  })
+
+  it('checks the exact frame boundaries of HTTP, D1, Queue and R2 messages', async () => {
+    const frames = [
+      ['ABI', decodeRequest, await encodeRequest(new Request('https://app/'))],
+      ['ABI', decodeResponse, buildResponseBytes(204)],
+      ['WKD1', decodeD1Request, buildFrameBytes('WKD1', D1_KIND_QUERY, 0, 0, 0, 0, 0, 0, 0, 0)],
+      ['WKQ1', decodeQueueResults, buildFrameBytes('WKQ1', QUEUE_ABI_KIND_RESULTS, 0, 0, 0, 0)],
+      ['WKR1', decodeR2Request, buildFrameBytes('WKR1', R2_OP_HEAD, 1, 0, 0, 0, 97)],
+    ] as const
+    for (const [protocol, decode, bytes] of frames) {
+      const padded = Uint8Array.of(0, ...bytes, 1, 2)
+      const view = padded.subarray(1, -2)
+      expect(() => decode(view)).not.toThrow()
+      expect(() => decode(padded.subarray(1))).toThrow(`${protocol} trailing bytes: 2`)
+      for (let n = 0; n < view.length; n++) {
+        expect(() => decode(view.subarray(0, n))).toThrow(`${protocol} truncated`)
+      }
+      view[0] = 0
+      expect(() => decode(view)).toThrow(`${protocol} bad magic`)
+    }
   })
 
   it('rejects every truncated prefix even when the backing store contains the missing bytes', () => {

@@ -296,11 +296,7 @@ function readStatement(r: D1Reader): D1Statement {
 
 function decodeD1Frame(bytes: Uint8Array): DecodedD1Request | D1BatchRequest {
   const r = new D1Reader(bytes, 'WKD1')
-  const magic = r.readU32()
-  if (magic !== WKD1_MAGIC) {
-    throw new Error(`WKD1 bad magic: 0x${magic.toString(16)}`)
-  }
-  const kind = r.readU8()
+  const kind = r.readKind(WKD1_MAGIC)
   let request: DecodedD1Request | D1BatchRequest
   if (kind === D1_KIND_BATCH || kind === D1_KIND_BATCH_RESULTS || kind === D1_KIND_BATCH_STATS) {
     const count = r.readU32()
@@ -313,9 +309,7 @@ function decodeD1Frame(bytes: Uint8Array): DecodedD1Request | D1BatchRequest {
       throw new Error(`WKD1 unknown kind: ${kind}`)
     request = { kind, ...readStatement(r) }
   }
-  if (r.pos !== bytes.byteLength) {
-    throw new Error(`WKD1 trailing bytes: ${bytes.byteLength - r.pos}`)
-  }
+  r.expectEnd()
   return request
 }
 
