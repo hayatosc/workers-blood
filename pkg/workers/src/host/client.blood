@@ -119,6 +119,8 @@ pub struct FetchCfProperties {
     @std.Json(omit_empty)
     pub grpc_web: Option<FetchGrpcWeb> = .None
     @std.Json(omit_empty)
+    priv image: Option<FetchImage> = .None
+    @std.Json(omit_empty)
     pub polish: Option<FetchPolish> = .None
     @std.Json(omit_empty)
     pub webp: Option<bool> = .None
@@ -251,6 +253,7 @@ struct FetchArgs {
 fn fetch_args(client: FetchClient, stream: Option<BodyStream>, move cf: Option<FetchCfProperties> = .None, move form: Option<FormData> = .None) -> str fails { CallError } {
     if cf is .Some(options) {
         if options.vary is .Some(vary) { validate_vary(vary)? }
+        if options.image is .Some(image) { validate_fetch_image(image)? }
         for key in options.cache_ttl_by_status.keys_view() { validate_status_key(key)? }
     }
     let redirect = match client.redirect {

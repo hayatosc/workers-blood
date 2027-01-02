@@ -179,6 +179,7 @@ describe('fetch cache modes', () => {
     { cacheKey: 0 },
     { originRangeRequests: false },
     { grpcWeb: 1 },
+    { image: [] },
     { vary: [] },
     { vary: {} },
     { vary: { default: { action: 'bypass' }, headers: [] } },

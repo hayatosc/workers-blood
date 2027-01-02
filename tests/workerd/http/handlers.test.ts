@@ -2943,6 +2943,26 @@ describe('Worker host calls on workerd', () => {
     expect(fetch).toHaveBeenCalledTimes(2)
   })
 
+  it('sends fetch image settings without requiring an Images binding', async () => {
+    const fetch = vi.fn<(input: Request) => Response>(() => new Response('resized'))
+    const req = new Request('https://app/service?resize')
+    const result = await worker.fetch(req, { SERVICE: { fetch } })
+    expect(await result.text()).toBe('resized')
+    expect(fetch).toHaveBeenCalledOnce()
+    expect(fetch.mock.calls[0][0]).toHaveProperty('cf', {
+      image: {
+        width: 320,
+        height: 180,
+        fit: 'pad',
+        background: 'rgba(20,40,60,0.4980392156862745)',
+        format: 'webp',
+        quality: 85,
+        anim: false,
+        metadata: 'none',
+      },
+    })
+  })
+
   it('requests gRPC-Web conversion without changing the streaming frame', async () => {
     const frame = Uint8Array.of(0, 0, 0, 0, 3, 10, 1, 65)
     const req = new Request('https://app/stream?grpc', {

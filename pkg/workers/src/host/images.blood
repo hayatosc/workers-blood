@@ -144,7 +144,7 @@ pub enum ImageOperation {
 }
 
 @derive(std.Json, Copy, Eq, Show)
-struct ImageStep {
+struct ImageStep<B = u32> {
     @std.Json(omit_empty)
     width: Option<u32>
     @std.Json(omit_empty)
@@ -158,7 +158,7 @@ struct ImageStep {
     @std.Json(omit_empty)
     flip: Option<ImageFlip> = .None
     @std.Json(omit_empty)
-    background: Option<u32> = .None
+    background: Option<B> = .None
     @std.Json(omit_empty)
     blur: Option<u8> = .None
     @std.Json(omit_empty)
@@ -227,9 +227,9 @@ enum ImageBase {
 @derive(std.Json)
 @std.Json(tag: "op", rename_all: "camelCase")
 enum ImageCommand {
-    Transform { step: ImageStep }
-    Draw { stream: u32, transforms: Vec<ImageStep>, options: ImageDrawOptions }
-    DrawText { text: ImageTextInput, transforms: Vec<ImageStep>, options: ImageDrawOptions }
+    Transform { step: ImageStep<u32> }
+    Draw { stream: u32, transforms: Vec<ImageStep<u32>>, options: ImageDrawOptions }
+    DrawText { text: ImageTextInput, transforms: Vec<ImageStep<u32>>, options: ImageDrawOptions }
 }
 
 @derive(std.Json)
@@ -239,20 +239,89 @@ struct ImageResult {
 }
 
 @budget(max_heap_allocs: 0)
-fn image_step(step: ImageTransform) -> ImageStep {
-    ImageStep {
+fn transform_fields<B>(step: ImageTransform, move background: Option<B>) -> ImageStep<B> {
+    ImageStep<B> {
         width: match step.width { .Some(n) => .Some(n), .None => .None },
         height: match step.height { .Some(n) => .Some(n), .None => .None },
         fit: step.fit,
         rotate: match step.rotate { .Some(n) => .Some(n), .None => .None },
         gravity: step.gravity, flip: step.flip,
-        background: match step.background {
-            .Some(c) => .Some(std.bytes.load_u32_be([c.red, c.green, c.blue, c.alpha], 0u64)),
-            .None => .None,
-        },
+        background,
         blur: match step.blur { .Some(n) => .Some(n), .None => .None },
         sharpen: match step.sharpen { .Some(n) => .Some(n), .None => .None },
     }
+}
+
+@budget(max_heap_allocs: 0)
+fn image_step(step: ImageTransform) -> ImageStep {
+    let background: Option<u32> = match step.background {
+        .Some(c) => .Some(std.bytes.load_u32_be([c.red, c.green, c.blue, c.alpha], 0u64)),
+        .None => .None,
+    }
+    transform_fields(step, move background)
+}
+
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "kebab-case")
+pub enum FetchImageFormat { Avif, Webp, Jpeg, BaselineJpeg, Json, Png, PngForce, Svg }
+
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub enum FetchImageMetadata {
+    Keep,
+    Copyright,
+    @std.Json(rename: "none") Strip,
+}
+
+@derive(Copy)
+pub struct FetchImageOutput {
+    pub format: Option<FetchImageFormat> = .None
+    pub quality: Option<ImageQuality> = .None
+    pub anim: Option<bool> = .None
+    pub metadata: Option<FetchImageMetadata> = .None
+}
+
+@derive(std.Json)
+struct FetchImage {
+    @std.Json(flatten)
+    step: ImageStep<str>
+    @std.Json(omit_empty)
+    format: Option<FetchImageFormat>
+    @std.Json(omit_empty)
+    quality: Option<u8>
+    @std.Json(omit_empty)
+    anim: Option<bool>
+    @std.Json(omit_empty)
+    metadata: Option<FetchImageMetadata>
+}
+
+@budget(max_heap_allocs: 1)
+pub fn FetchCfProperties.set_image(mut cf: FetchCfProperties, transform: ImageTransform, output: FetchImageOutput = FetchImageOutput {}) {
+    let background: Option<str> = match transform.background {
+        .Some(c) => {
+            let alpha = c.alpha.to_f64() / 255.0
+            .Some("rgba(${c.red},${c.green},${c.blue},$alpha)")
+        },
+        .None => .None,
+    }
+    cf.image = .Some(FetchImage {
+        step: transform_fields(transform, move background),
+        format: output.format,
+        quality: match output.quality { .Some(n) => .Some(n), .None => .None },
+        anim: output.anim,
+        metadata: output.metadata,
+    })
+}
+
+@budget(max_heap_allocs: 0)
+fn validate_fetch_image(image: FetchImage) fails { CallError } {
+    if image.step.width is .Some(n) && ImageDimension.check(n).is_none() { fail .Failed }
+    if image.step.height is .Some(n) && ImageDimension.check(n).is_none() { fail .Failed }
+    if image.step.rotate is .Some(n) && ImageRotation.check(n).is_none() { fail .Failed }
+    if image.step.blur is .Some(n) && ImageBlur.check(n).is_none() { fail .Failed }
+    if image.step.sharpen is .Some(n) && ImageSharpen.check(n).is_none() { fail .Failed }
+    if image.step.background is .Some(color) && is_js_blank(color) { fail .Failed }
+    if image.quality is .Some(n) && ImageQuality.check(n).is_none() { fail .Failed }
 }
 
 fn image_steps(transforms: [ImageTransform]) -> Vec<ImageStep> {

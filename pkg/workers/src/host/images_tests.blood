@@ -440,6 +440,37 @@ struct ImageTransformArgs<T> {
     anim: Option<bool>
 }
 
+test "fetch image transforms keep the original format unless explicitly set" {
+    let formats: Vec<FetchImageFormat> = [.Avif, .Webp, .Jpeg, .BaselineJpeg, .Json, .Png, .PngForce, .Svg]
+    assert std.json.encode(formats) == r#"["avif","webp","jpeg","baseline-jpeg","json","png","png-force","svg"]"#
+    let cf = FetchCfProperties.new()
+    let before = std.perf.heap_allocs()
+    cf.set_image(.{ width: .Some(512u32), fit: .Some(.ScaleDown) })
+    assert std.perf.heap_allocs() == before
+    assert std.json.encode(cf) == r#"{"image":{"width":512,"fit":"scale-down"}}"#
+    cf.set_image(.{ flip: .Some(.Vertical) }, .{ format: .Some(.BaselineJpeg), quality: .Some(100u8), anim: .Some(false), metadata: .Some(.Strip) })
+    let raw = std.json.encode(cf)
+    assert raw == r#"{"image":{"flip":"v","format":"baseline-jpeg","quality":100,"anim":false,"metadata":"none"}}"#
+    let decoded = std.json.decode<FetchCfProperties>(raw)?
+    assert std.json.encode(decoded) == raw
+}
+
+test "fetch image options retain the numeric bounds of typed transformations after JSON decoding" (seed: u64) {
+    for invalid in [r#"{"width":0}"#, r#"{"height":0}"#, r#"{"rotate":45}"#, r#"{"blur":251}"#, r#"{"sharpen":10.01}"#, r#"{"background":" "}"#] {
+        let options = std.json.decode<FetchCfProperties>("{\"image\":$invalid}")?
+        assert (try fetch_args(FetchClient.global(.Manual), .None, .Some(options))) == .Err(.Failed)
+    }
+    verify.property(seed: seed ^ 802u64, trials: 96) { mut t =>
+        let quality = t.uint_span(0, 110)
+        let width = t.uint_span(0, 4)
+        let rotation = t.pick(6) * 90u64
+        let raw = "{\"image\":{\"quality\":$quality,\"width\":$width,\"rotate\":$rotation}}"
+        let .Ok(cf) = (try std.json.decode<FetchCfProperties>(raw)) else { return false }
+        let result = try fetch_args(FetchClient.global(.Manual), .None, .Some(cf))
+        result.is_ok() == (quality > 0 && quality <= 100 && width > 0 && rotation <= 270)
+    }
+}
+
 test "image background channels stay in RGBA order on the wire" {
     let step = ImageTransform { background: .Some(.{ red: 0u8, green: 83u8, blue: 255u8, alpha: 128u8 }) }
     assert std.json.encode(image_step(step)) == r#"{"background":5504896}"#

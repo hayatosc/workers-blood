@@ -703,6 +703,14 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
         "/service" => {
             let client = workers.host.FetchClient.service("SERVICE")?
             if req.query_param("cache") == .Some("no-store") { client.cache = .Some(.NoStore) }
+            if req.query_param("resize").is_some() {
+                let cf = workers.host.FetchCfProperties.new()
+                cf.set_image(.{
+                    width: .Some(320u32), height: .Some(180u32), fit: .Some(.Pad),
+                    background: .Some(.{ red: 20u8, green: 40u8, blue: 60u8, alpha: 127u8 }),
+                }, .{ format: .Some(.Webp), quality: .Some(85u8), anim: .Some(false), metadata: .Some(.Strip) })
+                return client.fetch(req, .Some(cf))?
+            }
             if req.query_param("cache") == .Some("asset") { return client.fetch(req, .Some(asset_policy()?))? }
             if req.query_param("body") is .Some(text) {
                 return client.fetch(req.clone().with_body(std.bytes.of_str(text))) catch {

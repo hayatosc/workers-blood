@@ -50,6 +50,7 @@ function isCfField(key: string, value: unknown) {
       key === 'polish' ||
       key === 'resolveOverride'
     )
+  if (key === 'image') return isRecord(value)
   if (key === 'vary')
     return (
       isRecord(value) &&

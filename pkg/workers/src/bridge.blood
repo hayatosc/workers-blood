@@ -2630,6 +2630,8 @@ function isCfField(key, value) {
     return key === "cacheEverything" || key === "webp" || key === "scrapeShield" || key === "apps";
   if (typeof value === "string")
     return key === "cacheKey" || key === "originRangeRequests" || key === "grpcWeb" || key === "polish" || key === "resolveOverride";
+  if (key === "image")
+    return isRecord(value);
   if (key === "vary")
     return isRecord(value) && isRecord(value.default) && (value.headers === undefined || isRecord(value.headers));
   if (key === "cacheTtl")
