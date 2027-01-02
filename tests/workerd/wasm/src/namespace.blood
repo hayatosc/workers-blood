@@ -1,11 +1,11 @@
-namespace hello_kv
+namespace workerd_test
 
 @derive(std.Json)
 struct LabelMetadata {
     label: str
 }
 
-pub fn download(encoded_key: str) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.KvError } {
+fn labeled_download(encoded_key: str) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.KvError } {
     let key = workers.KvKey.from_path(encoded_key)?
     let .Some(entry) = workers.host.kv_get_reader_with_metadata<LabelMetadata>("KV", key)? else {
         return workers.host.StreamingResponse.buffered(workers.Response.not_found("key not found"))
@@ -19,8 +19,7 @@ pub fn download(encoded_key: str) -> workers.host.StreamingResponse needs { work
     workers.host.StreamingResponse { head, body: .Some(entry.value) }
 }
 
-pub fn handle_with_namespace(req: workers.Request) -> workers.Response needs { workers.Env, workers.Kv, workers.KvNamespace, workers.KvBulk, workers.host.Host } {
-    if req.path != "/namespace" && !req.path.starts_with("/namespace/") { return handle(req) }
+fn namespace_response(req: workers.Request) -> workers.Response needs { workers.KvNamespace, workers.KvBulk, workers.host.Host } {
     namespace_request(req) catch {
         workers.host.KvMetadataTooLarge { .. } => workers.Response.bad_request("KV metadata exceeds 1024 bytes"),
         workers.host.KvTooManyKeys { .. } => workers.Response.bad_request("KV bulk reads accept at most 100 keys"),
@@ -111,7 +110,16 @@ fn namespace_request(req: workers.Request) -> workers.Response needs { workers.K
     let expiration = std.num.parse_u64(expiration_input) catch {
         std.Malformed { .. } | std.Overflow { .. } => return workers.Response.bad_request("invalid expiration")
     }
-    let expiration_ttl = parse_ttl_param(req) catch { e => return kv_error_response(e) }
+    let expiration_ttl: Option<workers.KvTtl> = match req.query_param_decoded("ttl")? {
+        .None => .None,
+        .Some(text) => {
+            let n = std.num.parse_u64(text) catch {
+                std.Malformed { .. } | std.Overflow { .. } => return workers.Response.bad_request("invalid ttl"),
+            }
+            let .Some(ttl) = workers.KvTtl.check(n) else { return workers.Response.bad_request("invalid ttl") }
+            .Some(ttl)
+        },
+    }
     let put = workers.KvPutOptions { expiration, expiration_ttl }
     let _ = put.checked_expiration()?
     let metadata = req.query_param_decoded("label")?

@@ -75,6 +75,18 @@ fn r2_request(req: workers.Request) -> workers.Response needs { workers.host.Hos
 }
 
 fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs { workers.host.Host, sql.Db } {
+    if req.path == "/namespace" || req.path.starts_with("/namespace/") {
+        let response = provide { workers.host.KvHost } { namespace_response(req) }
+        workers.host.finish_fetch(move token, response)
+        return
+    }
+    if req.path.starts_with("/labeled/") {
+        let response = labeled_download(req.path[9..]) catch {
+            e => workers.host.StreamingResponse.buffered(workers.Response.internal_error("KV download failed: $e")),
+        }
+        response.finish(move token)
+        return
+    }
     if req.path.starts_with("/r2/") {
         let response = provide { workers.host.R2Host } {
             r2_request(req) catch {

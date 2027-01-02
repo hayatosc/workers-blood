@@ -65,7 +65,7 @@ export default defineConfig({
         })
         const example = `examples/${app}/worker.test.ts`
         const integration = `tests/integration/${app}.test.ts`
-        return app === 'r2-objects'
+        return app === 'r2-objects' || app === 'hello-kv'
           ? [project(app, example), project(`${app}-integration`, integration)]
           : [project(app, example, integration)]
       }),

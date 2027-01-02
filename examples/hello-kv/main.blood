@@ -71,22 +71,43 @@ fn greeting() -> str needs { workers.Env } {
     workers.Env.get("GREETING") ?? "Hello from workers-blood!"
 }
 
-pub fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers.Kv } {
+fn read_keys(req: workers.Request) -> workers.Response needs { workers.Kv, workers.KvBulk } fails { workers.KvError, workers.host.KvTooManyKeys, std.Malformed } {
+    let names = req.query_params_decoded("key")?
+    if names.is_empty() {
+        let prefix = req.query_param_decoded("prefix")? ?? ""
+        let keys = workers.Kv.list_prefix("KV", prefix)?
+        return workers.Response.json(workers.status_ok(), KeyListResponse { keys })
+    }
+    let keys: Vec<workers.KvKey> = []
+    for name in names { keys.push(workers.KvKey.parse(name)?) }
+    let values = workers.KvBulk.get_text("KV", keys, workers.KvGetOptions {})?
+    workers.Response.json(workers.status_ok(), values)
+}
+
+pub fn download(path: str) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.KvError } {
+    let key = workers.KvKey.from_path(path)?
+    let .Some(body) = workers.host.kv_get_reader("KV", key, workers.KvGetOptions {})? else {
+        return workers.host.StreamingResponse.buffered(workers.Response.not_found("key not found"))
+    }
+    let head = workers.Response.bytes(workers.status_ok(), "application/octet-stream", [])
+    workers.host.StreamingResponse { head, body: .Some(body) }
+}
+
+pub fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers.Kv, workers.KvBulk } {
     if req.path == "/" {
         if !(req.method is .Get) { return workers.Response.method_not_allowed() }
         return workers.Response.json(workers.status_ok(), WelcomeResponse { message: greeting() })
     }
     if req.path == "/kv" {
         if !(req.method is .Get) { return workers.Response.method_not_allowed() }
-        let prefix = req.query_param_decoded("prefix") catch {
-            std.Malformed { .. } => return workers.Response.bad_request("invalid URL encoding in query")
+        return read_keys(req) catch {
+            std.Malformed { .. } => workers.Response.bad_request("invalid URL encoding in query"),
+            workers.host.KvTooManyKeys { .. } => workers.Response.bad_request("expected at most 100 keys"),
+            e => kv_error_response(e),
         }
-        let keys = workers.Kv.list_prefix("KV", prefix ?? "") catch { e => return kv_error_response(e) }
-        return workers.Response.json(workers.status_ok(), KeyListResponse { keys })
     }
     if req.path.starts_with("/kv/") {
-        let raw_key = req.path[4..req.path.len()].clone()
-        return handle_kv_item(req, raw_key) catch { e => kv_error_response(e) }
+        return handle_kv_item(req, req.path[4..]) catch { e => kv_error_response(e) }
     }
     workers.Response.not_found("route not found")
 }

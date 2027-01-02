@@ -2,11 +2,19 @@ import { reset } from 'cloudflare:test'
 import { env, exports } from 'cloudflare:workers'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import worker from '../../examples/hello-kv/worker.ts'
+import { createWorker } from '../../js/worker.ts'
+import fixture from '../workerd/app.wasm'
 
 afterEach(reset)
 
-const call = (path: string, init?: RequestInit) =>
-  exports.default.fetch(`http://example.com${path}`, init)
+const namespaceWorker = createWorker(fixture)
+
+const call = (path: string, init?: RequestInit) => {
+  const url = `http://example.com${path}`
+  return path.startsWith('/namespace') || path.startsWith('/labeled/')
+    ? namespaceWorker.fetch(new Request(url, init), env)
+    : exports.default.fetch(url, init)
+}
 
 function unavailable() {
   throw new Error('network failure')
@@ -68,6 +76,8 @@ describe('hello-kv Worker on workerd (Vitest)', () => {
     const put = await call(`/kv/${encoded.replace('%2B', '+')}`, { method: 'PUT', body: 'green' })
     expect(await put.json()).toEqual({ key: name, status: 'stored' })
     expect(await env.KV.get(name)).toBe('green')
+    const bulk = await call(`/kv?key=${encoded}&key=missing&key=${encoded}`)
+    expect(await bulk.json()).toEqual(['green', null, 'green'])
     expect(await (await call('/kv?prefix=%E9%9B%AA%2B+')).json()).toEqual({ keys: [name] })
     expect(await (await call(`/namespace/${encoded}`)).text()).toBe('green')
     expect(await (await call(`/namespace?keys=${encoded}`)).json()).toEqual([
@@ -202,7 +212,9 @@ describe('hello-kv Worker on workerd (Vitest)', () => {
       put: unavailable,
       delete: unavailable,
     }
-    const response = await worker.fetch(new Request(`https://app/namespace?${query}`), { KV })
+    const response = await namespaceWorker.fetch(new Request(`https://app/namespace?${query}`), {
+      KV,
+    })
     expect(response.status).toBe(400)
     expect(read).not.toHaveBeenCalled()
   })
@@ -243,7 +255,7 @@ describe('hello-kv Worker on workerd (Vitest)', () => {
       .mockResolvedValue(new Map([['x', value]]))
     const KV = { get, list: unavailable, put: unavailable, delete: unavailable }
     const keys = Array.from({ length: 100 }, () => 'x').join(',')
-    const response = await worker.fetch(
+    const response = await namespaceWorker.fetch(
       new Request(`https://app/namespace?keys=${keys}&type=text`),
       { KV },
     )
@@ -315,28 +327,39 @@ describe('hello-kv Worker on workerd (Vitest)', () => {
     expect((await call(`/namespace?keys=${Array(101).fill('key').join(',')}`)).status).toBe(400)
   })
 
-  it('streams binary downloads with typed labels and distinguishes empty values from misses', async () => {
+  it('streams stored binary data and distinguishes empty values from misses', async () => {
     const bytes = new Uint8Array(65537).fill(255)
     bytes[4096] = 0
-    const label = 'ice/tea\r\n'
-    await env.KV.put('downloads/tea', bytes, { metadata: { label } })
+    await env.KV.put('downloads/tea', bytes)
     const path = '/download/downloads%2Ftea'
     const response = await call(path)
     expect(response.status).toBe(200)
     expect(response.headers.get('content-type')).toBe('application/octet-stream')
-    expect(response.headers.get('x-label')).toBe(encodeURIComponent(label))
     expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes)
     const head = await call(path, { method: 'HEAD' })
-    expect(head.headers.get('x-label')).toBe(encodeURIComponent(label))
     expect(head.body).toBeNull()
     await env.KV.put('downloads/empty', '')
     const empty = await call('/download/downloads/empty')
     expect(empty.status).toBe(200)
-    expect(empty.headers.has('x-label')).toBe(false)
     expect((await empty.arrayBuffer()).byteLength).toBe(0)
     expect((await call('/download/downloads/missing')).status).toBe(404)
     expect((await call('/download/%FF')).status).toBe(400)
     expect((await call(path, { method: 'POST' })).status).toBe(405)
+  })
+
+  it('preserves typed labels in binary GET and HEAD replies', async () => {
+    const label = 'ice/tea\r\n'
+    const bytes = Uint8Array.of(0, 255)
+    await env.KV.put('downloads/tea', bytes, { metadata: { label } })
+    const path = '/labeled/downloads%2Ftea'
+    const get = await call(path)
+    expect(get.headers.get('x-label')).toBe(encodeURIComponent(label))
+    expect(await get.bytes()).toEqual(bytes)
+    const head = await call(path, { method: 'HEAD' })
+    expect(head.headers.get('x-label')).toBe(encodeURIComponent(label))
+    expect(head.body).toBeNull()
+    await env.KV.put('downloads/empty', '')
+    expect((await call('/labeled/downloads/empty')).headers.has('x-label')).toBe(false)
   })
 
   it('cancels a download if Blood rejects its metadata schema', async () => {
@@ -353,7 +376,7 @@ describe('hello-kv Worker on workerd (Vitest)', () => {
       list: unavailable,
       getWithMetadata,
     }
-    const response = await worker.fetch(new Request('https://app/download/bad'), { KV })
+    const response = await namespaceWorker.fetch(new Request('https://app/labeled/bad'), { KV })
     expect(response.status).toBe(500)
     expect(getWithMetadata).toHaveBeenCalledExactlyOnceWith('bad', { type: 'stream' })
     expect(cancel).toHaveBeenCalledOnce()
@@ -378,10 +401,10 @@ describe('hello-kv Worker on workerd (Vitest)', () => {
     await env.KV.put('original', bytes, { metadata: { label: 'original' } })
     const path = `/namespace/labeled?from=original&label=${encodeURIComponent(label)}&ttl=120`
     expect((await call(path, { method: 'PUT' })).status).toBe(204)
-    const stored = await call('/download/labeled')
+    const stored = await call('/labeled/labeled')
     expect(stored.headers.get('x-label')).toBe(encodeURIComponent(label))
     expect(new Uint8Array(await stored.arrayBuffer())).toEqual(bytes)
-    const source = await call('/download/original')
+    const source = await call('/labeled/original')
     expect(source.headers.get('x-label')).toBe('original')
     expect(new Uint8Array(await source.arrayBuffer())).toEqual(bytes)
     const list = await call('/namespace?prefix=labeled')
@@ -396,7 +419,7 @@ describe('hello-kv Worker on workerd (Vitest)', () => {
     const put = vi.fn<() => void>(unavailable)
     const KV = { get, put, delete: unavailable, list: unavailable }
     const path = `https://app/namespace/copy?from=source&label=${'a'.repeat(1024)}`
-    const response = await worker.fetch(new Request(path, { method: 'PUT' }), { KV })
+    const response = await namespaceWorker.fetch(new Request(path, { method: 'PUT' }), { KV })
     expect(response.status).toBe(400)
     expect(await response.text()).toContain('metadata exceeds 1024 bytes')
     expect(get).toHaveBeenCalledExactlyOnceWith('source', { type: 'stream' })
@@ -407,10 +430,10 @@ describe('hello-kv Worker on workerd (Vitest)', () => {
 
   it('maps missing bindings and host failures to errors rather than KV misses', async () => {
     const request = new Request('https://example.com/namespace/key')
-    const missing = await worker.fetch(request.clone(), {})
+    const missing = await namespaceWorker.fetch(request.clone(), {})
     expect(missing.status).toBe(500)
     expect(await missing.text()).toBe('KV binding not found')
-    const failed = await worker.fetch(request, {
+    const failed = await namespaceWorker.fetch(request, {
       KV: { get: unavailable, put: unavailable, delete: unavailable, list: unavailable },
     })
     expect(failed.status).toBe(500)
