@@ -120,15 +120,10 @@ fn bucket_request(req: workers.Request) -> workers.Response needs { workers.host
         let saved: Option<workers.host.R2Metadata> = if source is .Some(name) {
             if !req.body.is_empty() { return workers.Response.bad_request("copy requests cannot include a body") }
             let source_key = workers.R2Key.parse(name) catch { e => return r2_err_response(e) }
-            let .Some(obj) = bucket.get(source_key)? else { return workers.Response.not_found("source not found") }
-            let options = workers.host.R2BucketPutOptions {
-                http_metadata: obj.metadata.http_metadata.clone(),
-                custom_metadata: obj.metadata.custom_metadata.clone(),
-                checksum,
-            }
-            match only_if {
-                .None => .Some(bucket.put_stream(key, obj.body, options)?),
-                .Some(condition) => bucket.put_stream_if(key, obj.body, condition, options)?,
+            match bucket.copy_from(key, bucket, source_key, only_if, move checksum)? {
+                .SourceNotFound => return workers.Response.not_found("source not found"),
+                .PreconditionFailed => .None,
+                .Copied { metadata } => .Some(metadata),
             }
         } else {
             let expiry: Option<i64> = match req.header("x-cache-expiry-ms") {

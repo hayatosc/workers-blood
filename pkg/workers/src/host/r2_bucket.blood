@@ -275,6 +275,35 @@ pub fn R2Bucket.put_stream_if(bucket: R2Bucket, key: workers.R2Key, body: BodySt
     call_json<Option<R2Metadata>>("r2.putStreamIf", std.json.encode(args), [])?
 }
 
+pub enum R2CopyResult {
+    SourceNotFound
+    PreconditionFailed
+    Copied { metadata: R2Metadata }
+}
+
+@budget(max_heap_allocs: 0)
+fn r2_copy_options(move metadata: R2Metadata, move checksum: Option<R2Checksum>) -> R2BucketPutOptions {
+    let R2Metadata { http_metadata, custom_metadata, storage_class, .. } = metadata
+    R2BucketPutOptions { http_metadata, custom_metadata, storage_class, checksum }
+}
+
+pub fn R2Bucket.copy_from(
+    bucket: R2Bucket, key: workers.R2Key, source: R2Bucket, source_key: workers.R2Key,
+    only_if: Option<R2Conditional> = .None, move checksum: Option<R2Checksum> = .None,
+) -> R2CopyResult needs { Host } fails { CallError } {
+    let .Some(object) = source.get(source_key)? else { return .SourceNotFound }
+    let R2ObjectBody { metadata, body } = object
+    let options = r2_copy_options(move metadata, move checksum)
+    let saved = match only_if {
+        .None => bucket.put_stream(key, body, options)?,
+        .Some(condition) => {
+            let .Some(head) = bucket.put_stream_if(key, body, condition, options)? else { return .PreconditionFailed }
+            head
+        },
+    }
+    .Copied { metadata: saved }
+}
+
 pub fn R2Bucket.delete(bucket: R2Bucket, key: workers.R2Key) needs { Host } fails { CallError } {
     call_ack("r2.delete", r2_key_args(bucket, key))?
 }

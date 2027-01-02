@@ -42,6 +42,15 @@ fn r2_request(req: workers.Request) -> workers.Response needs { workers.host.Hos
     let bucket = workers.host.R2Bucket.open("BUCKET")?
     if req.method == .Put {
         let source = workers.R2Key.parse(req.header("x-copy-source") ?? "")?
+        if req.query_param("archive").is_some() {
+            let archive = workers.host.R2Bucket.open("ARCHIVE")?
+            let condition = workers.host.R2Conditional { etag_does_not_match: .Some("*") }
+            return match archive.copy_from(key, bucket, source, .Some(condition))? {
+                .SourceNotFound => workers.Response.not_found("missing source"),
+                .PreconditionFailed => workers.Response.text(412u16, "already archived"),
+                .Copied { metadata } => workers.Response.json(workers.status_ok(), metadata),
+            }
+        }
         let .Some(object) = bucket.get(source)? else { return workers.Response.not_found("source not found") }
         let options = workers.host.R2MultipartOptions {
             http_metadata: workers.host.R2HttpMetadata { content_type: .Some("text/plain"), cache_control: .Some("private") },

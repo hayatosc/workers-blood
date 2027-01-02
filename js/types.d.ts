@@ -162,7 +162,7 @@ declare module 'cloudflare:workers' {
     put(
       key: string,
       value: string,
-      options?: Pick<R2TestObject, 'httpMetadata'>,
+      options?: Pick<R2TestObject, 'httpMetadata' | 'customMetadata'>,
     ): Promise<{ readonly version: string; readonly httpEtag: string; readonly uploaded: Date }>
     head(key: string): Promise<{ readonly version: string } | null>
   }
@@ -174,6 +174,7 @@ declare module 'cloudflare:workers' {
     JOBS: QueueTest
     NAMES: QueueTest
     BUCKET: R2Test
+    ARCHIVE: R2Test
     STREAM: {
       upload(
         body: ReadableStream<Uint8Array>,

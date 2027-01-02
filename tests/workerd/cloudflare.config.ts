@@ -11,6 +11,7 @@ export default defineConfig({
     },
     env: {
       BUCKET: bindings.r2(),
+      ARCHIVE: bindings.r2(),
       DB: bindings.d1(),
       KV: bindings.kv(),
       MAIL_RECIPIENT: bindings.text('inbox@example.com'),

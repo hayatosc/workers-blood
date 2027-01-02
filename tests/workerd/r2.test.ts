@@ -80,6 +80,77 @@ it('passes file content from a multipart form to R2 and preserves repeated field
   expect(object?.customMetadata).toEqual({ filename: 'snack.bin' })
 })
 
+it('streams a copy between buckets and checks the destination independently', async () => {
+  const source = 'notes/latest'
+  const key = 'snapshot'
+  const archive = () =>
+    exports.default.fetch(`https://app/r2/${key}?archive`, {
+      method: 'PUT',
+      headers: { 'x-copy-source': source },
+    })
+  expect((await archive()).status).toBe(404)
+  expect(await env.ARCHIVE.head(key)).toBeNull()
+  const bytes = 'a'.repeat(1024 * 1024) + '雪'
+  const options = {
+    httpMetadata: { contentType: 'text/plain', cacheControl: 'private' },
+    customMetadata: { edition: '2' },
+  }
+  await env.BUCKET.put(source, bytes, options)
+  await env.BUCKET.put(key, 'local')
+  const saved = await archive()
+  expect(saved.status).toBe(200)
+  expect(await saved.json()).toMatchObject({ key, size: 1024 * 1024 + 3 })
+  const stored = await env.ARCHIVE.get(key)
+  expect(stored).toMatchObject(options)
+  expect(await stored?.text()).toBe(bytes)
+  expect(await (await env.BUCKET.get(key))?.text()).toBe('local')
+  expect(await env.ARCHIVE.head(source)).toBeNull()
+  await env.BUCKET.put(source, 'newer')
+  expect((await archive()).status).toBe(412)
+  expect(await (await env.ARCHIVE.get(key))?.text()).toBe(bytes)
+})
+
+it('forwards the original R2 body and cancels it when the archive declines the copy', async () => {
+  const cancel = vi.fn<() => void>()
+  const body = new ReadableStream<Uint8Array>({ cancel }, { highWaterMark: 0 })
+  const httpMetadata = { contentType: 'text/plain', cacheExpiry: new Date(2000) }
+  const customMetadata = { language: 'ja' }
+  const get = vi.fn<(key: string) => Promise<unknown>>().mockResolvedValue({
+    key: 'draft',
+    version: 'v1',
+    size: 400,
+    etag: 'source',
+    httpEtag: '"source"',
+    uploaded: new Date(1000),
+    storageClass: 'InfrequentAccess',
+    httpMetadata,
+    customMetadata,
+    body,
+  })
+  const put = vi
+    .fn<(key: string, stream: ReadableStream<Uint8Array>, options: unknown) => Promise<null>>()
+    .mockResolvedValue(null)
+  const head = vi.fn<(key: string) => Promise<null>>()
+  const response = await worker.fetch(
+    new Request('https://app/r2/copy?archive', {
+      method: 'PUT',
+      headers: { 'x-copy-source': 'draft' },
+    }),
+    { BUCKET: { head, get }, ARCHIVE: { head, put } },
+  )
+  expect(response.status).toBe(412)
+  expect(head).not.toHaveBeenCalled()
+  expect(get).toHaveBeenCalledExactlyOnceWith('draft')
+  expect(put).toHaveBeenCalledExactlyOnceWith('copy', body, {
+    onlyIf: { etagDoesNotMatch: '*' },
+    storageClass: 'InfrequentAccess',
+    httpMetadata,
+    customMetadata,
+  })
+  expect(put.mock.calls[0][1]).toBe(body)
+  expect(cancel).toHaveBeenCalledOnce()
+})
+
 it('combines a streamed R2 object and a buffered final part in one upload', async () => {
   const source = 'x'.repeat(5 * 1024 * 1024)
   const suffix = '茶🍵'

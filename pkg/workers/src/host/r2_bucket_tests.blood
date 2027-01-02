@@ -152,6 +152,21 @@ test "R2 storage classes use the Workers spelling and omit unspecified bucket de
     }
 }
 
+test "R2 copies retain source metadata and use only the destination checksum" (seed: u64) {
+    verify.property(seed: seed ^ 735u64, trials: 128) { mut t =>
+        let source = draw_r2_metadata(mut t)
+        source.checksums.md5 = .Some("0123456789abcdef0123456789abcdef")
+        let other = source.clone()
+        let checksum: Option<R2Checksum> = if t.bool() {
+            let digest = draw_checksum(mut t)
+            .Some(R2Checksum { algorithm: digest.algorithm, hex: digest.hex })
+        } else { .None }
+        let options = r2_copy_options(move other, checksum.clone())
+        options.http_metadata == source.http_metadata && options.custom_metadata == source.custom_metadata
+            && options.storage_class == source.storage_class && options.md5.is_none() && options.checksum == checksum
+    }
+}
+
 test "R2 multipart metadata agrees with a single PUT without checksums" (seed: u64) {
     verify.property(seed: seed ^ 928u64, trials: 128) { mut t =>
         let source = draw_r2_metadata(mut t)
