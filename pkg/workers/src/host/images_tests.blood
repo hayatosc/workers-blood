@@ -429,6 +429,45 @@ test "Images retains explicit zero filters, transparency and orientation through
 }
 
 @derive(std.Json)
+struct ImageFont {
+    url: str
+}
+
+@derive(std.Json)
+struct ImageTextOptions {
+    font: ImageFont
+    @std.Json(omit_empty)
+    size: Option<u32>
+    @std.Json(omit_empty)
+    color: Option<str>
+}
+
+@derive(std.Json)
+struct ImageTextRequest {
+    text: ImageTextInput
+}
+
+@derive(std.Json)
+struct ImageTextInput {
+    content: str
+    options: ImageTextOptions
+}
+
+@derive(std.Json)
+@std.Json(tag: "op", rename_all: "camelCase")
+enum ImageCommand {
+    Transform { step: ImageStep<u32> }
+    Draw { stream: u32, transforms: Vec<ImageStep<u32>>, options: ImageDrawOptions }
+    DrawText { text: ImageTextInput, transforms: Vec<ImageStep<u32>>, options: ImageDrawOptions }
+}
+
+fn image_steps(transforms: [ImageTransform]) -> Vec<ImageStep> {
+    let steps = Vec.with_capacity<ImageStep>(transforms.len())
+    for step in transforms { steps.push(image_step(step)) }
+    steps
+}
+
+@derive(std.Json)
 struct ImageTransformArgs<T> {
     binding: str
     stream: u32
@@ -554,13 +593,45 @@ test "image transform chains write the typed request into one allocation" {
         }
         let transforms = Vec.filled<ImageTransform>(64u64, step)
         let before = std.perf.heap_allocs()
-        let request = image_transform_args(images, .Stream(stream), transforms, output)
+        let request = image_transform_args(images, stream, transforms, output)
         assert std.perf.heap_allocs() - before == 1u64
         let reference = ImageTransformArgs<ImageStep> {
             binding: images.binding.clone(), stream: stream.id, transforms: image_steps(transforms),
             format: .Jpeg, quality: .Some(100u8), anim: .Some(false),
         }
         assert request == std.json.encode(reference)
+    }
+}
+
+test "image composition writes ordered layers and escaped text into one allocation" {
+    let images = Images { binding: std.text.repeat("雪\n\"", 35u64) }
+    let output = ImageOutput { format: .Jpeg, quality: .Some(100u8), anim: .Some(false) }
+    let operations = Vec.new<ImageOperation>()
+    let resize = ImageTransform { width: .Some(90u32), fit: .Some(.ScaleDown) }
+    for i in 0..64u64 {
+        let text = ImageText {
+            content: std.text.repeat("☕\n\"", 40u64), font_url: "https://assets.example/cafe-$i.ttf",
+            size: .Some(4294967295u32), color: .Some("#302010"),
+        }
+        operations.push(.DrawText(.{ source: text, transforms: [resize], repeat: .Some(.Both) }))
+        operations.push(.Draw(.{ source: .{ id: 4294967295u32 - i.to_u32() }, transforms: [resize], repeat: .Some(.X) }))
+        operations.push(.Transform(resize))
+    }
+    let before = std.perf.heap_allocs()
+    let request = image_compose_args(images, BodyStream { id: 1u32 }, operations, output)?
+    assert std.perf.heap_allocs() - before == 1u64
+    let decoded = std.json.decode<ImageTransformArgs<ImageCommand>>(request)?
+    assert request == std.json.encode(decoded) && decoded.transforms.len() == operations.len()
+    for i in 0..64u64 {
+        let .DrawText { text, transforms, options } = decoded.transforms[3u64 * i] else { assert false; return }
+        assert text.options.font.url == "https://assets.example/cafe-$i.ttf"
+        assert text.options.size == .Some(4294967295u32) && text.options.color == .Some("#302010")
+        assert transforms == [image_step(resize)] && options.repeat == .Some(.Bool { value: true })
+        let .Draw { stream, transforms: steps, options: draw } = decoded.transforms[3u64 * i + 1u64] else { assert false; return }
+        assert stream == 4294967295u32 - i.to_u32() && steps == [image_step(resize)]
+        assert draw.repeat == .Some(.Str { value: "x" })
+        let .Transform { step } = decoded.transforms[3u64 * i + 2u64] else { assert false; return }
+        assert step == image_step(resize)
     }
 }
 
@@ -574,9 +645,13 @@ test "Images text accepts up to a thousand Unicode characters without trimming t
         let color: Option<str> = match t.pick(3) { 0 => .Some(" "), 1 => .Some("#00ff00"), _ => .None }
         let expected = count >= 1u64 && count <= 1000u64 && font != "　" && color != .Some(" ")
         let request = ImageText { content: text.clone(), font_url: font, color: color.clone() }
-        match (try image_text_input(request)) {
-            .Ok(input) => expected && input.content == text && input.options.font.url == request.font_url &&
-                input.options.size.is_none() && input.options.color == color,
+        let images = Images { binding: "IMAGES" }
+        match (try image_text_args(images, request, [], ImageOutput { format: .Png })) {
+            .Ok(raw) => {
+                let .Ok(input) = (try std.json.decode<ImageTextRequest>(raw)) else { return false }
+                expected && input.text.content == text && input.text.options.font.url == request.font_url &&
+                    input.text.options.size.is_none() && input.text.options.color == color
+            }
             .Err(.Failed) => !expected,
             .Err(_) => false,
         }
@@ -586,8 +661,7 @@ test "Images text accepts up to a thousand Unicode characters without trimming t
 test "Images text keeps the font separate from draw options and never claims a body handle" {
     let images = Images { binding: "IMAGES" }
     let text = ImageText { content: "  雪  ", font_url: "https://assets.example/雪.woff2" }
-    let input = image_text_input(text)?
-    let args = image_transform_args(images, .Text(move input), [], ImageOutput { format: .Png })
+    let args = image_text_args(images, text, [], ImageOutput { format: .Png })?
     assert args == r#"{"binding":"IMAGES","text":{"content":"  雪  ","options":{"font":{"url":"https://assets.example/雪.woff2"}}},"transforms":[],"format":"image/png"}"#
     let overlay = ImageOverlay<ImageText> {
         source: ImageText { content: "☕", font_url: "https://assets.example/cafe.ttf", size: .Some(24u32), color: .Some("#302010") },
@@ -655,7 +729,7 @@ test "Images sends native MIME types and ordered transformation options" (seed: 
         let source = BodyStream { id }
         let steps = [ImageTransform { rotate: ImageRotation.check(90u16) }, ImageTransform { width: .Some(width), fit: .Some(.ScaleDown) }]
         let output = ImageOutput { format: .Webp, quality: .Some(quality), anim: .Some(false) }
-        let raw = image_transform_args(images, .Stream(source), steps, output)
+        let raw = image_transform_args(images, source, steps, output)
         let .Ok(args) = (try std.json.decode<ImageTransformArgs<ImageStep>>(raw)) else { return false }
         args.binding == images.binding && args.stream == id && args.format == .Webp &&
             args.quality == .Some(q) && args.anim == .Some(false) && args.transforms == [
