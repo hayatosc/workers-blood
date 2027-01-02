@@ -2943,7 +2943,7 @@ describe('Worker host calls on workerd', () => {
     expect(fetch).toHaveBeenCalledTimes(2)
   })
 
-  it('sends fetch image settings without requiring an Images binding', async () => {
+  it('sends a resized image and its overlay without requiring an Images binding', async () => {
     const fetch = vi.fn<(input: Request) => Response>(() => new Response('resized'))
     const req = new Request('https://app/service?resize')
     const result = await worker.fetch(req, { SERVICE: { fetch } })
@@ -2960,6 +2960,17 @@ describe('Worker host calls on workerd', () => {
         quality: 85,
         anim: false,
         metadata: 'none',
+        draw: [
+          {
+            url: 'https://assets.example/logo.png',
+            width: 48,
+            right: 0,
+            bottom: 8,
+            opacity: 0.75,
+            repeat: 'x',
+            composite: 'over',
+          },
+        ],
       },
     })
   })

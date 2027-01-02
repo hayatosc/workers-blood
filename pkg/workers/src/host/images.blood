@@ -285,6 +285,15 @@ pub struct FetchImageOutput {
 }
 
 @derive(std.Json)
+struct FetchImageDraw {
+    url: str
+    @std.Json(flatten)
+    step: ImageStep<str>
+    @std.Json(flatten)
+    options: ImageDrawOptions
+}
+
+@derive(std.Json)
 struct FetchImage {
     @std.Json(flatten)
     step: ImageStep<str>
@@ -298,10 +307,12 @@ struct FetchImage {
     anim: Option<bool>
     @std.Json(omit_empty)
     metadata: Option<FetchImageMetadata>
+    @std.Json(omit_empty)
+    draw: Vec<FetchImageDraw> = []
 }
 
 @budget(max_heap_allocs: 1)
-pub fn FetchCfProperties.set_image(mut cf: FetchCfProperties, transform: ImageTransform, output: FetchImageOutput = FetchImageOutput {}) {
+fn fetch_image_step(transform: ImageTransform) -> ImageStep<str> {
     let background: Option<str> = match transform.background {
         .Some(c) => {
             let alpha = c.alpha.to_f64() / 255.0
@@ -309,26 +320,73 @@ pub fn FetchCfProperties.set_image(mut cf: FetchCfProperties, transform: ImageTr
         },
         .None => .None,
     }
-    cf.image = .Some(FetchImage {
-        step: transform_fields(transform, move background),
+    transform_fields(transform, move background)
+}
+
+@budget(max_heap_allocs: 1)
+fn fetch_image(transform: ImageTransform, output: FetchImageOutput) -> FetchImage {
+    FetchImage {
+        step: fetch_image_step(transform),
         dpr: match output.dpr { .Some(n) => .Some(n), .None => .None },
         format: output.format,
         quality: match output.quality { .Some(n) => .Some(n), .None => .None },
         anim: output.anim,
         metadata: output.metadata,
-    })
+    }
+}
+
+@budget(max_heap_allocs: 1)
+pub fn FetchCfProperties.set_image(mut cf: FetchCfProperties, transform: ImageTransform, output: FetchImageOutput = FetchImageOutput {}) {
+    let image = fetch_image(transform, output)
+    if std.mem.take(mut cf.image) is .Some(previous) { image.draw = move previous.draw }
+    cf.image = .Some(move image)
+}
+
+pub fn FetchCfProperties.add_image_overlay(mut cf: FetchCfProperties, move layer: ImageOverlay<str>) fails { CallError } {
+    if layer.transforms.len() > 1u64 { fail .Failed }
+    workers.validate_fetch_url(layer.source) catch { _ => fail .Failed }
+    let transform = if layer.transforms.is_empty() { ImageTransform {} } else { layer.transforms[0] }
+    let options = image_draw_options(layer)
+    let overlay = FetchImageDraw { url: layer.source, step: fetch_image_step(transform), options }
+    let image = std.mem.take(mut cf.image) ?? fetch_image(ImageTransform {}, FetchImageOutput {})
+    image.draw.push(move overlay)
+    cf.image = .Some(move image)
 }
 
 @budget(max_heap_allocs: 0)
-fn validate_fetch_image(image: FetchImage) fails { CallError } {
-    if image.step.width is .Some(n) && ImageDimension.check(n).is_none() { fail .Failed }
-    if image.step.height is .Some(n) && ImageDimension.check(n).is_none() { fail .Failed }
-    if image.step.rotate is .Some(n) && ImageRotation.check(n).is_none() { fail .Failed }
-    if image.step.blur is .Some(n) && ImageBlur.check(n).is_none() { fail .Failed }
-    if image.step.sharpen is .Some(n) && ImageSharpen.check(n).is_none() { fail .Failed }
-    if image.step.background is .Some(color) && is_js_blank(color) { fail .Failed }
+fn validate_image_step(step: ImageStep<str>) fails { CallError } {
+    if step.width is .Some(n) && ImageDimension.check(n).is_none() { fail .Failed }
+    if step.height is .Some(n) && ImageDimension.check(n).is_none() { fail .Failed }
+    if step.rotate is .Some(n) && ImageRotation.check(n).is_none() { fail .Failed }
+    if step.blur is .Some(n) && ImageBlur.check(n).is_none() { fail .Failed }
+    if step.sharpen is .Some(n) && ImageSharpen.check(n).is_none() { fail .Failed }
+    if step.background is .Some(color) && is_js_blank(color) { fail .Failed }
+}
+
+@budget(max_heap_allocs: 0)
+fn validate_fetch_image_fields(image: FetchImage) fails { CallError } {
+    validate_image_step(image.step)?
+    for layer in image.draw {
+        validate_image_step(layer.step)?
+        let options = layer.options
+        if options.left.is_some() && options.right.is_some() { fail .Failed }
+        if options.top.is_some() && options.bottom.is_some() { fail .Failed }
+        if options.opacity is .Some(n) && ImageOpacity.check(n).is_none() { fail .Failed }
+        if options.repeat is .Some(repeat) {
+            match repeat {
+                .Bool { value } if value => (),
+                .Str { value } if value == "x" || value == "y" => (),
+                _ => fail .Failed,
+            }
+        }
+    }
     if image.dpr is .Some(n) && ImageDpr.check(n).is_none() { fail .Failed }
     if image.quality is .Some(n) && ImageQuality.check(n).is_none() { fail .Failed }
+}
+
+fn validate_fetch_image(image: FetchImage) fails { CallError } {
+    validate_fetch_image_fields(image)?
+    for layer in image.draw { workers.validate_fetch_url(layer.url) catch { _ => fail .Failed } }
 }
 
 fn image_steps(transforms: [ImageTransform]) -> Vec<ImageStep> {

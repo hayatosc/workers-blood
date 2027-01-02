@@ -472,6 +472,56 @@ test "fetch image pixel ratios preserve fractional scaling without changing CSS 
     }
 }
 
+test "fetch image layers preserve draw order and offsets when the base changes" (seed: u64) {
+    verify.property(seed: seed ^ 2191u64, trials: 64) { mut t =>
+        let cf = FetchCfProperties.new()
+        let count = t.uint_span(1, 6)
+        let parts: Vec<str> = []
+        let change = t.pick(count)
+        for i in 0..count {
+            let url = "https://assets.example/logo-$i.png"
+            let offset = t.draw<i32>()
+            let layer = ImageOverlay<str> {
+                source: url.clone(), transforms: [ImageTransform { width: .Some(48u32) }],
+                horizontal: .Right(offset), vertical: .Bottom(0i32),
+                opacity: ImageOpacity.check(0.5), repeat: .Some(.X), composite: .Some(.Over),
+            }
+            if (try cf.add_image_overlay(move layer)).is_err() { return false }
+            parts.push("{\"url\":\"$url\",\"width\":48,\"right\":$offset,\"bottom\":0,\"opacity\":0.5,\"repeat\":\"x\",\"composite\":\"over\"}")
+            if i == change { cf.set_image(.{ width: .Some(320u32) }) }
+        }
+        let draws = std.text.join(parts, ",")
+        let expected = "{\"image\":{\"width\":320,\"draw\":[$draws]}}"
+        if std.json.encode(cf) != expected { return false }
+        let .Ok(decoded) = (try std.json.decode<FetchCfProperties>(expected)) else { return false }
+        std.json.encode(decoded) == expected && (try fetch_args(FetchClient.global(.Manual), .None, .Some(decoded))).is_ok()
+    }
+}
+
+test "a failed fetch overlay leaves the previous configuration intact" {
+    let cf = FetchCfProperties.new()
+    cf.add_image_overlay(.{ source: "https://assets.example/logo", repeat: .Some(.Both) })?
+    let before = std.json.encode(cf)
+    assert before == r#"{"image":{"draw":[{"url":"https://assets.example/logo","repeat":true}]}}"#
+    assert (try cf.add_image_overlay(.{ source: "/relative" })) == .Err(.Failed)
+    assert (try cf.add_image_overlay(.{ source: "https://assets.example/second", transforms: [.{}, .{}] })) == .Err(.Failed)
+    assert std.json.encode(cf) == before
+}
+
+test "fetch dispatch checks overlay sources, transforms and positioning from JSON" {
+    for bad in [
+        r#""url":"relative""#,
+        r#""url":"https://assets.example/1","width":0"#,
+        r#""url":"https://assets.example/2","opacity":1.1"#,
+        r#""url":"https://assets.example/3","left":0,"right":0"#,
+        r#""url":"https://assets.example/4","top":1,"bottom":2"#,
+        r#""url":"https://assets.example/5","repeat":"z""#,
+    ] {
+        let cf = std.json.decode<FetchCfProperties>("{\"image\":{\"draw\":[{$bad}]}}")?
+        assert (try fetch_args(FetchClient.global(.Manual), .None, .Some(cf))) == .Err(.Failed)
+    }
+}
+
 test "fetch image options retain the numeric bounds of typed transformations after JSON decoding" (seed: u64) {
     for invalid in [r#"{"width":0}"#, r#"{"height":0}"#, r#"{"rotate":45}"#, r#"{"blur":251}"#, r#"{"sharpen":10.01}"#, r#"{"background":" "}"#] {
         let options = std.json.decode<FetchCfProperties>("{\"image\":$invalid}")?

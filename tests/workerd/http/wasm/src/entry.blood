@@ -709,6 +709,11 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
                     width: .Some(320u32), height: .Some(180u32), fit: .Some(.Pad),
                     background: .Some(.{ red: 20u8, green: 40u8, blue: 60u8, alpha: 127u8 }),
                 }, .{ dpr: workers.host.ImageDpr.check(1.5), format: .Some(.Webp), quality: .Some(85u8), anim: .Some(false), metadata: .Some(.Strip) })
+                cf.add_image_overlay(.{
+                    source: "https://assets.example/logo.png", transforms: [.{ width: .Some(48u32) }],
+                    horizontal: .Right(0i32), vertical: .Bottom(8i32), opacity: workers.host.ImageOpacity.check(0.75),
+                    repeat: .Some(.X), composite: .Some(.Over),
+                })?
                 return client.fetch(req, .Some(cf))?
             }
             if req.query_param("cache") == .Some("asset") { return client.fetch(req, .Some(asset_policy()?))? }
