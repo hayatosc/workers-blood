@@ -4,6 +4,7 @@ import {
   isUnsigned,
   bodyBytes,
   decodeRequest,
+  decodeWireText,
   encodeResponse,
   optionalU32,
   readerChunks,
@@ -409,6 +410,17 @@ export async function runFetchCall(
       if (!isRecord(result) || typeof result.success !== 'boolean')
         throw new TypeError('Invalid rate limit result')
       return json(result.success)
+    }
+    case 'browser.pdf': {
+      const browser = binding(ctx.env, args.binding)
+      const { source, options } = args
+      if (source !== 'html' && source !== 'url') throw new TypeError('Invalid page source')
+      if (!hasMethod(browser, 'quickAction') || !isRecord(options))
+        throw new TypeError('Invalid Browser Run request')
+      const input = { ...options, [source]: decodeWireText(body) }
+      const response = await browser.quickAction('pdf', input)
+      if (!(response instanceof Response)) throw new TypeError('Invalid Browser Run response')
+      return ctx.streams.encodeResponse(response)
     }
     case 'binding.dispatch': {
       const namespace = binding(ctx.env, args.binding)

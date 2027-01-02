@@ -798,6 +798,18 @@ fn shared_asset(req: workers.Request) -> workers.host.StreamingResponse needs { 
 }
 
 fn stream(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host, workers.Env } fails { workers.host.CallError } {
+    if req.path == "/render" {
+        let browser = workers.host.BrowserRun { binding: "BROWSER" }
+        let link = req.query_param_unique("url") catch { _ => fail .Failed }
+        if link is .Some(url) {
+            return browser.pdf(.Url(url))?
+        }
+        let .Some(input) = workers.host.request_body()? else { fail .Failed }
+        let html = input.text(2_097_152u64) catch { _ => fail .Failed }
+        return browser.pdf(.Html(html), .{
+            format: .Some(.A4), landscape: .Some(false), print_background: .Some(true), scale: .Some(workers.host.PdfScale(0.75)),
+        })?
+    }
     if req.path == "/rpc-client" {
         if req.query_param("object").is_some() {
             let stub = workers.host.DurableObjectStub.get_by_name("ECHO", "example")?
@@ -1326,7 +1338,7 @@ fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs {
         workers.host.upgrade_websocket<u64>(move token, 0u64, protocol)
         return
     }
-    if req.path == "/stream" || req.path == "/upload" || req.path == "/dispatch" || req.path == "/tee" || req.path == "/framed-payload" || req.path == "/rpc-stream" || req.path == "/rpc-client" {
+    if req.path == "/stream" || req.path == "/render" || req.path == "/upload" || req.path == "/dispatch" || req.path == "/tee" || req.path == "/framed-payload" || req.path == "/rpc-stream" || req.path == "/rpc-client" {
         let response = stream(req) catch { e => {
             workers.host.finish_fetch(move token, workers.Response.internal_error("upstream error: $e"))
             return

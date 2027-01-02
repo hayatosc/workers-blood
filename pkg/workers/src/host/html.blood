@@ -170,3 +170,65 @@ pub fn BodyStream.rewrite_html(stream: BodyStream, rules: Vec<HtmlRule>) -> Body
     let output = call_stream("html.rewrite", args[0..size], encode_host_json(rules).view_of())?
     transformed_stream(stream, output)?
 }
+
+pub struct BrowserRun {
+    pub binding: str
+}
+
+@derive(Copy)
+pub enum BrowserPage {
+    Html(view str)
+    Url(view str)
+}
+
+fn browser_source(page: BrowserPage) -> (str, view str) from { page } fails { CallError } {
+    match page {
+        .Html(html) => ("html", html),
+        .Url(url) => {
+            workers.validate_fetch_url(url.to_owned()) catch { _ => fail .Failed }
+            ("url", url)
+        },
+    }
+}
+
+fn browser_args(binding: str, source: str, spare: u64, write: (mut std.json.Writer) -> ()) -> str {
+    let writer = binding_writer(binding, 32u64 + std.json.str_encoded_len(source) + spare)
+    writer.field_str("source", source)
+    writer.field_object("options", write)
+    writer.end_object()
+    writer.finish()
+}
+
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub enum PaperFormat { Letter, Legal, Tabloid, Ledger, A0, A1, A2, A3, A4, A5, A6 }
+
+pub type PdfScale = f64 where self >= 0.1 && self <= 2.0
+
+@derive(Copy)
+pub struct PdfOptions {
+    pub format: Option<PaperFormat> = .None
+    pub scale: Option<PdfScale> = .None
+    pub landscape: Option<bool> = .None
+    pub print_background: Option<bool> = .None
+    pub prefer_css_page_size: Option<bool> = .None
+}
+
+@budget(max_heap_allocs: 1)
+fn browser_pdf_args(binding: str, source: str, options: PdfOptions) -> str {
+    browser_args(binding, source, 176u64) { mut fields =>
+        fields.field_object("pdfOptions") { mut pdf =>
+            pdf.field_opt("format", options.format)
+            if options.scale is .Some(scale) { let n: f64 = scale; pdf.field("scale", n) }
+            pdf.field_opt("landscape", options.landscape)
+            pdf.field_opt("printBackground", options.print_background)
+            pdf.field_opt("preferCSSPageSize", options.prefer_css_page_size)
+        }
+    }
+}
+
+pub fn BrowserRun.pdf(browser: BrowserRun, page: BrowserPage, options: PdfOptions = PdfOptions {}) -> StreamingResponse needs { Host } fails { CallError } {
+    let (source, value) = browser_source(page)?
+    let args = browser_pdf_args(browser.binding, source, options)
+    call_decoded<StreamingResponse>("browser.pdf", args, value, decode_streaming_response)?
+}

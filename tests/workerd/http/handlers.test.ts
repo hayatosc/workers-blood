@@ -666,6 +666,55 @@ describe('Stream video library on workerd', () => {
   })
 })
 
+describe('Browser Run on workerd', () => {
+  it('streams a rendered PDF before the browser finishes producing the document', async () => {
+    const html = '\uFEFF<h1>茶と🍵</h1><div title="x\ny">' + 'a'.repeat(8192) + '</div>'
+    const output = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>()
+    const stream = new ReadableStream<Uint8Array>({ start: output.resolve })
+    const quickAction = vi
+      .fn<() => Promise<Response>>()
+      .mockResolvedValue(new Response(stream, { headers: { 'content-type': 'application/pdf' } }))
+    const response = await worker.fetch(
+      new Request('https://app/render', { method: 'POST', body: html }),
+      {
+        BROWSER: { quickAction },
+      },
+    )
+    expect(quickAction).toHaveBeenCalledExactlyOnceWith('pdf', {
+      html,
+      pdfOptions: { format: 'a4', landscape: false, printBackground: true, scale: 0.75 },
+    })
+    expect(response.headers.get('content-type')).toBe('application/pdf')
+    const controller = await output.promise
+    controller.enqueue(Uint8Array.of(37, 80, 68, 70))
+    controller.enqueue(Uint8Array.of(255, 0))
+    controller.close()
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(
+      Uint8Array.of(37, 80, 68, 70, 255, 0),
+    )
+  })
+
+  it('validates page URLs in Blood and forwards the binding response unchanged', async () => {
+    const quickAction = vi
+      .fn<() => Promise<Response>>()
+      .mockResolvedValue(
+        Response.json({ success: false }, { status: 429, headers: { 'retry-after': '12' } }),
+      )
+    const render = (url: string) =>
+      worker.fetch(new Request('https://app/render?url=' + encodeURIComponent(url)), {
+        BROWSER: { quickAction },
+      })
+    expect((await render('/relative')).status).toBe(500)
+    expect(quickAction).not.toHaveBeenCalled()
+    const url = 'https://example.com/report?q=茶&name=1'
+    const response = await render(url)
+    expect(quickAction).toHaveBeenCalledExactlyOnceWith('pdf', { url, pdfOptions: {} })
+    expect(response.status).toBe(429)
+    expect(response.headers.get('retry-after')).toBe('12')
+    expect(await response.json()).toEqual({ success: false })
+  })
+})
+
 describe('HTMLRewriter streams on workerd', () => {
   it.each([
     ['<p>other</p>', null],

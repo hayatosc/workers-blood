@@ -235,3 +235,38 @@ test "HTMLRewriter rejects malformed actions and attribute names without mutatin
         assert valid_html_rule(HtmlRule { selector: "*", action: .SetAttribute { name: name.clone(), value: " >/'\"=" } })
     }
 }
+
+test "Browser Run keeps the page out of PDF options and preserves explicit print settings" (seed: u64) {
+    assert browser_pdf_args("BROWSER", "url", .{}) == r#"{"binding":"BROWSER","source":"url","options":{"pdfOptions":{}}}"#
+    for value in ["", "/report", "file:///report", "https://"] {
+        assert (try browser_source(.Url(value))).is_err()
+    }
+    let url = "https://example.org/report?q=茶"
+    let (key, address) = browser_source(.Url(url))?
+    assert key == "url" && address == url
+    verify.property(seed: seed ^ 421u64, trials: 96) { mut t =>
+        let html = t.utf8(512)
+        let binding = t.utf8(64)
+        let landscape = t.bool()
+        let background = t.bool()
+        let css = t.bool()
+        let before = std.perf.heap_allocs()
+        let .Ok((source, input)) = (try browser_source(.Html(html))) else { return false }
+        let args = browser_pdf_args(binding, source, .{
+            format: .Some(.A4), landscape: .Some(landscape), scale: .Some(PdfScale(1.25)),
+            print_background: .Some(background), prefer_css_page_size: .Some(css),
+        })
+        if std.perf.heap_allocs() - before != 1u64 || source != "html" || input != html { return false }
+        let name = std.json.encode(binding)
+        args == "{\"binding\":$name,\"source\":\"html\",\"options\":{\"pdfOptions\":{\"format\":\"a4\",\"scale\":1.25,\"landscape\":$landscape,\"printBackground\":$background,\"preferCSSPageSize\":$css}}}"
+    }
+}
+
+test "Browser Run paper and scale settings match the PDF binding" {
+    for format in ["letter", "legal", "tabloid", "ledger", "a0", "a1", "a2", "a3", "a4", "a5", "a6"] {
+        let value = std.json.encode(format)
+        assert std.json.encode(std.json.decode<PaperFormat>(value)?) == value
+    }
+    assert PdfScale.check(0.1).is_some() && PdfScale.check(2.0).is_some()
+    assert PdfScale.check(0.09).is_none() && PdfScale.check(2.01).is_none()
+}

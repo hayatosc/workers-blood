@@ -213,6 +213,19 @@ describe('multipart fetch', () => {
   })
 })
 
+it('checks Browser Run wire values and requires a Response from the binding', async () => {
+  const quickAction = vi.fn<() => Promise<unknown>>().mockResolvedValue({ status: 200 })
+  const ctx = new Invocation({ BROWSER: { quickAction } })
+  const render = (source: string, options: unknown, body = empty) =>
+    runFetchCall('browser.pdf', { binding: 'BROWSER', source, options }, body, ctx)
+  await expect(render('text', {})).rejects.toThrow('page source')
+  await expect(render('html', [])).rejects.toThrow('Browser Run request')
+  await expect(render('html', {}, Uint8Array.of(255))).rejects.toThrow(TypeError)
+  expect(quickAction).not.toHaveBeenCalled()
+  await expect(render('html', {})).rejects.toThrow('Browser Run response')
+  expect(quickAction).toHaveBeenCalledExactlyOnceWith('pdf', { html: '' })
+})
+
 describe('fetch cache modes', () => {
   const invalidCf = [
     null,
