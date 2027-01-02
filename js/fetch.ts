@@ -47,18 +47,13 @@ function isRateLimiter(
 }
 
 function statusTtls(value: unknown) {
-  if (!isRecord(value)) return false
-  return Object.entries(value).every(([key, ttl]) => {
-    const status = /^([1-5]\d\d)(?:-([1-5]\d\d))?$/.exec(key)
-    return (
-      status !== null &&
-      (status[2] === undefined || status[1] <= status[2]) &&
-      typeof ttl === 'number' &&
-      Number.isInteger(ttl) &&
-      ttl >= -0x80000000 &&
-      ttl <= 0x7fffffff
+  return (
+    isRecord(value) &&
+    Object.values(value).every(
+      (ttl) =>
+        typeof ttl === 'number' && Number.isInteger(ttl) && ttl >= -0x80000000 && ttl <= 0x7fffffff,
     )
-  })
+  )
 }
 
 function fetchCfProperties(cf: unknown) {

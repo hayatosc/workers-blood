@@ -105,7 +105,7 @@ fn websocket_request(req: workers.Request) -> Vec<u8> fails { CallError } {
 }
 
 pub fn FetchClient.connect_websocket(client: FetchClient, req: workers.Request) -> WebSocketClient needs { Host } fails { CallError } {
-    let opened = call_json<WebSocketHandshake>("websocket.client.open", fetch_args(client, .None), websocket_request(req)?)?
+    let opened = call_json<WebSocketHandshake>("websocket.client.open", fetch_args(client, .None)?, websocket_request(req)?)?
     if opened.id == 0u32 { fail .BadWire }
     WebSocketClient { id: opened.id, protocol: opened.protocol }
 }

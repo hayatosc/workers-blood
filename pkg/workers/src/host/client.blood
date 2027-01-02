@@ -50,6 +50,21 @@ pub fn FetchCfProperties.set_status_ttl(mut cf: FetchCfProperties, status: Fetch
     cf.cache_ttl_by_status.insert(key, seconds)
 }
 
+@budget(max_heap_allocs: 0)
+fn fetch_status_code(bytes: [u8]) -> workers.StatusCode fails { CallError }
+    requires bytes.len() == 3 {
+    let value = std.num.parse_u64_bytes(bytes) catch { _ => fail .Failed }
+    let .Some(code) = workers.StatusCode.check(value.to_u16()) else { fail .Failed }
+    code
+}
+
+@budget(max_heap_allocs: 0)
+fn validate_status_key(key: [u8]) fails { CallError } {
+    if key.len() != 3 && (key.len() != 7 || key[3] != '-') { fail .Failed }
+    let first = fetch_status_code(key[0..3])?
+    if key.len() == 7 && first > fetch_status_code(key[4..7])? { fail .Failed }
+}
+
 @derive(Copy)
 pub struct FetchClient {
     priv target: u32
@@ -137,7 +152,10 @@ struct FetchArgs {
     form: Option<FormData> = .None
 }
 
-fn fetch_args(client: FetchClient, stream: Option<BodyStream>, move cf: Option<FetchCfProperties> = .None, move form: Option<FormData> = .None) -> str {
+fn fetch_args(client: FetchClient, stream: Option<BodyStream>, move cf: Option<FetchCfProperties> = .None, move form: Option<FormData> = .None) -> str fails { CallError } {
+    if cf is .Some(options) {
+        for key in options.cache_ttl_by_status.keys_view() { validate_status_key(key)? }
+    }
     let redirect = match client.redirect {
         .Follow => "follow",
         .Manual => "manual",
@@ -157,7 +175,7 @@ fn fetch_args(client: FetchClient, stream: Option<BodyStream>, move cf: Option<F
 }
 
 pub fn FetchClient.fetch(client: FetchClient, req: workers.Request, move cf: Option<FetchCfProperties> = .None) -> workers.Response needs { Host } fails { CallError } {
-    let bytes = call("fetch.send", fetch_args(client, .None, move cf), workers.encode_request(req))?
+    let bytes = call("fetch.send", fetch_args(client, .None, move cf)?, workers.encode_request(req))?
     workers.decode_response(bytes) catch { _ => fail .BadWire }
 }
 
@@ -213,16 +231,16 @@ fn stream_request(args: str, head: workers.Request, body: [u8]) -> StreamingResp
 }
 
 pub fn FetchClient.stream(client: FetchClient, req: workers.Request, body: Option<BodyStream> = .None, move cf: Option<FetchCfProperties> = .None) -> StreamingResponse needs { Host } fails { CallError } {
-    stream_request(fetch_args(client, body, move cf), req, req.body.view_of())?
+    stream_request(fetch_args(client, body, move cf)?, req, req.body.view_of())?
 }
 
 pub fn FetchClient.stream_slice(client: FetchClient, head: workers.Request, body: [u8], move cf: Option<FetchCfProperties> = .None) -> StreamingResponse needs { Host } fails { CallError } {
     if !head.body.is_empty() || ((head.method == .Get || head.method == .Head) && !body.is_empty()) { fail .Failed }
-    stream_request(fetch_args(client, .None, move cf), head, body)?
+    stream_request(fetch_args(client, .None, move cf)?, head, body)?
 }
 
 pub fn FetchClient.send_form(client: FetchClient, req: workers.Request, move form: FormData, move cf: Option<FetchCfProperties> = .None) -> StreamingResponse needs { Host } fails { CallError } {
     if req.method == .Get || req.method == .Head || !req.body.is_empty() { fail .Failed }
-    let args = fetch_args(client, .None, move cf, .Some(move form))
+    let args = fetch_args(client, .None, move cf, .Some(move form))?
     stream_request(args, req, req.body.view_of())?
 }

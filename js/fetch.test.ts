@@ -183,9 +183,6 @@ describe('fetch cache modes', () => {
     { cacheTtl: 0x100000000 },
     { cacheTTL: 10 },
     { cacheTtlByStatus: [] },
-    ...['99', '099', '600', '400-399', '200-30', '2xx'].map((key) => ({
-      cacheTtlByStatus: { [key]: 1 },
-    })),
     ...[false, 1.5, 0x80000000, -0x80000001].map((ttl) => ({
       cacheTtlByStatus: { 404: ttl },
     })),

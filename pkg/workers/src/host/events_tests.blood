@@ -214,7 +214,7 @@ test "multipart fetch preserves ordered field data without assigning a second re
     verify.property(seed: seed ^ 795u64, trials: 128) { mut t =>
         let form = draw_form(mut t)
         let client = FetchClient.with_binding(JsValue { id: 7u32 }, .Manual)
-        let wire = fetch_args(client, .None, .None, .Some(form.clone()))
+        let .Ok(wire) = (try fetch_args(client, .None, .None, .Some(form.clone()))) else { return false }
         let .Ok(args) = (try std.json.decode<FetchArgs>(wire)) else { return false }
         args.stream == 0u32 && args.target == 7u32 && args.redirect == "manual" && args.form == .Some(form)
     }
@@ -319,7 +319,8 @@ test "RPC clients cannot target global fetch or the stub's default fetch method"
         let invalid = target == 0 || target == id
         match try checked_rpc_client(id, JsValue { id: target }, redirect) {
             .Ok(client) => {
-                let .Ok(wire) = (try std.json.decode<FetchArgs>(fetch_args(client, .None))) else { return false }
+                let .Ok(raw) = (try fetch_args(client, .None)) else { return false }
+                let .Ok(wire) = (try std.json.decode<FetchArgs>(raw)) else { return false }
                 !invalid && wire.target == target && wire.stream == 0 && client.redirect == redirect
             }
             .Err(error) => invalid && error == .BadWire,
@@ -588,7 +589,7 @@ test "dispatch keeps outbound arguments separate and refuses global fetch handle
     let .Err(err) = (try bound_client(JsValue { id: 0 }, .Manual)) else { assert false; return }
     assert err == .BadWire
     let client = bound_client(JsValue { id: 17 }, .Error)?
-    assert fetch_args(client, .None) == r#"{"target":17,"redirect":"error","stream":0}"#
+    assert fetch_args(client, .None)? == r#"{"target":17,"redirect":"error","stream":0}"#
 }
 
 fn draw_dispatch_limit(mut t: std.Tape) -> Option<u32> {
@@ -2037,6 +2038,27 @@ test "fetch cache TTLs keep signed seconds and replace equivalent status keys" (
     )
 }
 
+fn check_status_ttl_key(key: str) -> bool {
+    let encoded = "{\"cacheTtlByStatus\":{${std.json.encode(key)}:-1}}"
+    let .Ok(cf) = (try std.json.decode<FetchCfProperties>(encoded)) else { return false }
+    let client = FetchClient.global(.Manual)
+    let .Ok(wire) = (try fetch_args(client, .None, .Some(cf))) else { return false }
+    wire.contains(encoded)
+}
+
+test "deserialized fetch cache TTLs accept only HTTP codes and ordered ranges" (seed: u64) {
+    for key in ["", "99", "099", "600", "400-399", "200-30", "2xx", "200-200\n", "+100", "200:204", "200–204", "二百", "200-雪"] {
+        assert !check_status_ttl_key(key)
+    }
+    for key in ["100", "599", "100-599", "304-304"] { assert check_status_ttl_key(key) }
+    verify.property(seed: seed ^ 989u64, trials: 96) { mut t =>
+        let start = t.uint_span(0, 999)
+        let end = if t.bool() { start } else { t.uint_span(0, 999) }
+        let key = if start == end && t.bool() { "$start" } else { "$start-$end" }
+        check_status_ttl_key(key) == (start >= 100 && start <= end && end <= 599)
+    }
+}
+
 test "fetch cache TTLs detect swapped endpoints and clamped negative lifetimes" {
     for name in ["swap_endpoints", "clamp_negative"] {
         let proof = verify.check_compare<CacheTtlCase, Option<str>>(
@@ -2063,7 +2085,7 @@ test "manual fetch preserves target, redirect, stream and response encoding inde
         let stream = t.uint_span(0u64, 4294967295u64).to_u32()
         let client = if target == 0u32 { FetchClient.global(redirect) } else { FetchClient.with_binding(JsValue { id: target }, redirect) }
         let source: Option<BodyStream> = if stream == 0u32 { .None } else { .Some(BodyStream { id: stream }) }
-        let automatic = fetch_args(client, source)
+        let .Ok(automatic) = (try fetch_args(client, source)) else { return false }
         if automatic.contains("encode_response_body") || automatic.contains("timeout_ms") || automatic.contains("cancel_on_disconnect") || automatic.contains("cache") { return false }
         let ms = t.uint_span(1u64, 2147483647u64).to_u32()
         let .Some(timeout) = FetchTimeout.check(ms) else { return false }
@@ -2071,7 +2093,7 @@ test "manual fetch preserves target, redirect, stream and response encoding inde
         client.cancel_on_disconnect = t.bool()
         client.cache = if t.bool() { .Some(.NoCache) } else { .Some(.NoStore) }
         client.encode_response_body = .Manual
-        let manual = fetch_args(client, source)
+        let .Ok(manual) = (try fetch_args(client, source)) else { return false }
         if !manual.contains("\"encode_response_body\":\"manual\"") { return false }
         let cache = if client.cache == .Some(.NoCache) { "no-cache" } else { "no-store" }
         if !manual.contains("\"cache\":\"$cache\"") { return false }
