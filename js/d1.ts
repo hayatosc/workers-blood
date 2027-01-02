@@ -38,8 +38,6 @@ import type { DurableSqlLike, DurableStorageLike } from './durable.ts'
 import { binding, isRecord, json, MissingBinding, type Invocation } from './invocation.ts'
 
 export const WKD1_MAGIC = 0x31444b57
-export const D1_MAX_SQL_BYTES = 100_000
-export const D1_MAX_PARAMS = 100
 export const D1_KIND_EXEC = 0
 export const D1_KIND_QUERY = 1
 export const D1_KIND_RETURNING = 2
@@ -132,8 +130,7 @@ export async function runD1Call(
   if (op === 'd1.withSession') {
     const db = binding(invocation.env, args.binding)
     if (!supportsSessions(db)) throw new MissingBinding('Missing D1 session binding')
-    if (typeof args.constraint !== 'string' || !args.constraint.trim())
-      throw new TypeError('Invalid D1 session constraint')
+    if (typeof args.constraint !== 'string') throw new TypeError('Invalid D1 session constraint')
     const session = db.withSession(args.constraint)
     if (!isD1Session(session)) throw new TypeError('Invalid D1 session')
     return json(invocation.save(session))
@@ -279,9 +276,8 @@ export function classifyD1Error(err: unknown): number {
 }
 
 function readStatement(r: D1Reader): D1Statement {
-  const sql = r.readStr(D1_MAX_SQL_BYTES)
+  const sql = r.readStr()
   const paramCount = r.readU32()
-  if (paramCount > D1_MAX_PARAMS) throw new Error('WKD1 too many parameters')
   const params: D1Param[] = []
   for (let i = 0; i < paramCount; i++) {
     const tag = r.readU8()
@@ -293,14 +289,9 @@ function readStatement(r: D1Reader): D1Statement {
       params.push(value)
     } else if (tag === 2) {
       const bi = r.readI64()
-      if (bi > BigInt(Number.MAX_SAFE_INTEGER) || bi < BigInt(Number.MIN_SAFE_INTEGER)) {
-        throw new Error(`WKD1 integer outside JS safe range: ${bi}`)
-      }
       params.push(Number(bi))
     } else if (tag === 3) {
-      const value = r.readF64()
-      if (!Number.isFinite(value)) throw new Error('WKD1 non-finite parameter')
-      params.push(value)
+      params.push(r.readF64())
     } else if (tag === 4) {
       params.push(r.readStr())
     } else if (tag === 5) {

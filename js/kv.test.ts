@@ -148,16 +148,9 @@ describe('KV namespace calls', () => {
     expect(kv.put).toHaveBeenCalledWith('key', bytes, { metadata, expirationTtl: 60 })
     await call('kv.put', { key: 'key', expiration: 2100000000, metadata_json: 'false' }, bytes)
     expect(kv.put).toHaveBeenCalledWith('key', bytes, { metadata: false, expiration: 2100000000 })
-    const oversized = JSON.stringify({ label: `${metadata.label}a` })
-    await expect(call('kv.put', { ...args, metadata_json: oversized })).rejects.toThrow(
-      'KV metadata too large',
-    )
     await expect(call('kv.put', { ...args, metadata_json: '{' })).rejects.toThrow(SyntaxError)
     await expect(call('kv.put', { ...args, metadata_json: 5 })).rejects.toThrow(
       'Invalid KV metadata',
-    )
-    await expect(call('kv.put', { ...args, expiration_ttl: 59 }, bytes)).rejects.toThrow(
-      'expirationTtl',
     )
     expect(kv.put).toHaveBeenCalledTimes(2)
   })
@@ -248,17 +241,10 @@ describe('KV namespace calls', () => {
     await expect(call('kv.bulk_text', args)).rejects.toThrow('read failed')
   })
 
-  it('validates the entire plain batch before dispatch', async () => {
+  it('dispatches a whole plain batch in order', async () => {
     const { call, kv } = namespace()
     const keys = Array.from({ length: 100 }, () => 'x')
     expect(await call('kv.bulk_text', { keys: [] })).toEqual(json({ size: 0, values: [] }))
-    await expect(call('kv.bulk_text', { keys: [...keys, 'x'] })).rejects.toThrow(
-      'Invalid KV bulk keys',
-    )
-    await expect(call('kv.bulk_text', { keys: ['x', '.'] })).rejects.toThrow('Invalid KV key')
-    await expect(call('kv.bulk_text', { keys, cache_ttl: 29 })).rejects.toThrow(
-      'Invalid KV cacheTtl',
-    )
     kv.get.mockResolvedValueOnce(new Map([['x', 'ok']]))
     expect(await call('kv.bulk_text', { keys })).toEqual(
       json({ size: 200, values: keys.map(() => 'ok') }),
@@ -290,7 +276,7 @@ describe('KV namespace calls', () => {
     expect(kv.getWithMetadata).toHaveBeenCalledTimes(2)
   })
 
-  it('validates batch size, keys and cache TTL before reading', async () => {
+  it('reads metadata batches in key order', async () => {
     const { call, kv } = namespace()
     const keys = Array.from({ length: 100 }, (_, i) => `key:${i}`)
     const miss = { value: null, metadata: null }
@@ -299,26 +285,8 @@ describe('KV namespace calls', () => {
       json({ size: 0, values: keys.map(() => miss) }),
     )
     expect(await call('kv.bulk_metadata', { keys: [] })).toEqual(json({ size: 0, values: [] }))
-    await expect(call('kv.bulk_metadata', { keys: [...keys, 'extra'] })).rejects.toThrow(
-      'Invalid KV bulk keys',
-    )
     expect(kv.getWithMetadata).toHaveBeenCalledTimes(1)
   })
-
-  it.each(['', '..', 'é'.repeat(257), 1])('rejects invalid key %# in a batch', async (key) => {
-    const { call, kv } = namespace()
-    await expect(call('kv.bulk_metadata', { keys: ['ok', key] })).rejects.toThrow('Invalid KV key')
-    expect(kv.getWithMetadata).not.toHaveBeenCalled()
-  })
-
-  it.each([29, 30.1, Number.MAX_SAFE_INTEGER + 1])(
-    'rejects cache TTL %i before reading',
-    async (cache_ttl) => {
-      const { call, kv } = namespace()
-      await expect(call('kv.metadata', { key: 'a', cache_ttl })).rejects.toThrow('cacheTtl')
-      expect(kv.getWithMetadata).not.toHaveBeenCalled()
-    },
-  )
 
   it.each([null, { value: 1, metadata: null }, { value: null, metadata: {} }, { value: '' }])(
     'rejects malformed metadata result %#',
@@ -402,7 +370,6 @@ describe('KV namespace calls', () => {
     const { kv, call } = namespace()
     expect(await call('kv.check')).toEqual(json(true))
     await expect(call('kv.check', { binding: 'unknown' })).rejects.toBeInstanceOf(MissingBinding)
-    await expect(call('kv.list', { limit: 1001 })).rejects.toThrow('Invalid KV list options')
     kv.list.mockResolvedValueOnce({ keys: [], list_complete: false })
     await expect(call('kv.list')).rejects.toThrow('Invalid KV list result')
   })

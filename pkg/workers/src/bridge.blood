@@ -482,6 +482,55 @@ function checkJson(value, kind, parents) {
 function encodePlainJson(value, kind = "JSON") {
   return json(plainJson(value, kind));
 }
+function hostJsonValue(value, parents) {
+  if (value === null || typeof value === "string" || typeof value === "boolean")
+    return value;
+  if (typeof value === "number") {
+    checkNumber(value, "JSON");
+    return value;
+  }
+  if (ArrayBuffer.isView(value)) {
+    if (value instanceof Int8Array || value instanceof Uint8Array || value instanceof Uint8ClampedArray || value instanceof Int16Array || value instanceof Uint16Array || value instanceof Int32Array || value instanceof Uint32Array || value instanceof Float32Array || value instanceof Float64Array)
+      return Array.from(value, (item) => {
+        if (!Number.isFinite(item))
+          throw new TypeError("Invalid host number");
+        return item;
+      });
+    throw new TypeError("Invalid host bytes");
+  }
+  if (!isRecord(value) || parents.has(value))
+    throw new TypeError("Invalid host value");
+  const proto = Object.getPrototypeOf(value);
+  const array = Array.isArray(value);
+  if (array ? proto !== Array.prototype : proto !== Object.prototype && proto !== null)
+    throw new TypeError("Invalid host object");
+  parents.add(value);
+  if (array) {
+    if (Object.keys(value).length !== value.length)
+      throw new TypeError("Invalid host array");
+    const items = value.map((item) => hostJsonValue(item, parents));
+    parents.delete(value);
+    return items;
+  }
+  const out = {};
+  for (const key of Reflect.ownKeys(value)) {
+    const property = Object.getOwnPropertyDescriptor(value, key);
+    if (typeof key !== "string" || !property?.enumerable || !("value" in property))
+      throw new TypeError("Invalid host property");
+    if (property.value !== undefined)
+      out[key] = hostJsonValue(property.value, parents);
+  }
+  parents.delete(value);
+  return out;
+}
+function encodeHostJson(value) {
+  return json(hostJsonValue(value, new Set));
+}
+function bindingMethod(value, key) {
+  if (!hasMethod(value, key))
+    throw new TypeError(`Invalid ${key} binding`);
+  return value[key].bind(value);
+}
 
 class MissingBinding extends Error {
 }
@@ -1657,71 +1706,21 @@ function searchInstance(ctx, args) {
   const source = binding(ctx.env, args.binding);
   if (args.instance === undefined)
     return source;
-  if (typeof args.instance !== "string" || !args.instance.trim() || !hasMethod(source, "get"))
+  if (typeof args.instance !== "string" || !hasMethod(source, "get"))
     throw new TypeError("Invalid AI Search namespace");
   return source.get(args.instance);
-}
-function validMessages(messages) {
-  if (!Array.isArray(messages))
-    return false;
-  let user = false;
-  for (const message of messages) {
-    if (!isRecord(message) || typeof message.role !== "string" || !["system", "developer", "user", "assistant", "tool"].includes(message.role) || typeof message.content !== "string")
-      return false;
-    if (message.role === "user" && message.content.trim())
-      user = true;
-  }
-  return user;
 }
 function integerInRange(value, min, max) {
   return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max;
 }
-function retrievalField([key, value]) {
-  switch (key) {
-    case "retrieval_type":
-      return value === "hybrid" || value === "vector" || value === "keyword";
-    case "fusion_method":
-      return value === "max" || value === "rrf";
-    case "keyword_match_mode":
-      return value === "and" || value === "or";
-    case "max_num_results":
-      return integerInRange(value, 1, 50);
-    case "context_expansion":
-      return integerInRange(value, 0, 3);
-    case "match_threshold":
-      return typeof value === "number" && value >= 0 && value <= 1;
-    case "metadata_only":
-    case "return_on_failure":
-      return typeof value === "boolean";
-    case "filters":
-      return isRecord(value) && !Array.isArray(value);
-    default:
-      return false;
-  }
-}
-function searchInput(body, chat, named) {
+function searchInput(body) {
   const input = decodePlainJson(body);
   if (!isRecord(input) || Array.isArray(input))
     throw new TypeError("Invalid AI Search input");
-  const { query, messages, model, ai_search_options: options } = input;
-  const valid = query === undefined ? validMessages(messages) : !chat && typeof query === "string" && query.trim() && messages === undefined;
-  if (!valid)
-    throw new TypeError("Invalid AI Search query");
-  if (input.stream !== undefined || model !== undefined && (!chat || typeof model !== "string" || !model.trim()))
-    throw new TypeError("Invalid AI Search chat options");
-  if (options !== undefined) {
-    if (!isRecord(options) || Array.isArray(options))
-      throw new TypeError("Invalid AI Search options");
-    const { retrieval, instance_ids: ids } = options;
-    if (ids !== undefined && (named || !Array.isArray(ids) || !ids.length || ids.length > 10 || ids.some((id) => typeof id !== "string" || !id.trim())))
-      throw new TypeError("Invalid AI Search instances");
-    if (retrieval !== undefined && (!isRecord(retrieval) || Array.isArray(retrieval) || !Object.entries(retrieval).every(retrievalField)))
-      throw new TypeError("Invalid AI Search retrieval");
-  }
   return input;
 }
 async function runSearch(op, args, body, ctx) {
-  const input = searchInput(body, op !== "ai.search", args.instance !== undefined);
+  const input = searchInput(body);
   const index = searchInstance(ctx, args);
   if (op === "ai.search") {
     if (!hasMethod(index, "search"))
@@ -1738,27 +1737,6 @@ async function runSearch(op, args, body, ctx) {
     throw new TypeError("Expected AI Search stream");
   return encodePlainJson(result);
 }
-function searchItemFilter([key, value]) {
-  switch (key) {
-    case "search":
-    case "source":
-    case "key":
-    case "item_id":
-      return typeof value === "string";
-    case "page":
-      return integerInRange(value, 1, 4294967295);
-    case "per_page":
-      return integerInRange(value, 1, 50);
-    case "metadata_filter":
-      return isRecord(value) && !Array.isArray(value);
-    case "sort_by":
-      return value === "modified_at" || value === "status";
-    case "status":
-      return typeof value === "string" && ["queued", "running", "completed", "error", "skipped", "outdated"].includes(value);
-    default:
-      return false;
-  }
-}
 function searchItems(ctx, args) {
   const index = searchInstance(ctx, args);
   if (!isRecord(index))
@@ -1769,13 +1747,13 @@ async function runSearchItems(op, args, body, ctx) {
   const input = decodePlainJson(body);
   const items = searchItems(ctx, args);
   if (op === "ai.items") {
-    if (!hasMethod(items, "list") || !isRecord(input) || Array.isArray(input) || !Object.entries(input).every(searchItemFilter))
+    if (!hasMethod(items, "list") || !isRecord(input) || Array.isArray(input))
       throw new TypeError("Invalid AI Search item query");
     if (input.metadata_filter !== undefined)
       input.metadata_filter = JSON.stringify(input.metadata_filter);
     return encodePlainJson(await items.list(input));
   }
-  if (typeof input !== "string" || !input.trim() || !hasMethod(items, "get"))
+  if (typeof input !== "string" || !hasMethod(items, "get"))
     throw new TypeError("Invalid AI Search item");
   const item = items.get(input);
   if (op === "ai.itemInfo") {
@@ -1798,7 +1776,7 @@ async function runSearchItems(op, args, body, ctx) {
   return json({ filename, mime_type: contentType, size, body: ctx.streams.add(stream) });
 }
 function uploadOptions(metadata, poll) {
-  if (metadata !== undefined && (!isRecord(metadata) || Array.isArray(metadata) || Object.keys(metadata).length > 5 || Object.values(metadata).some((value) => typeof value !== "string")))
+  if (metadata !== undefined && (!isRecord(metadata) || Array.isArray(metadata)))
     throw new TypeError("Invalid AI Search metadata");
   const options = metadata === undefined ? {} : { metadata };
   if (poll === undefined)
@@ -1806,7 +1784,7 @@ function uploadOptions(metadata, poll) {
   if (!isRecord(poll) || Array.isArray(poll))
     throw new TypeError("Invalid AI Search polling options");
   const { interval_ms, timeout_ms } = poll;
-  if (interval_ms !== undefined && !integerInRange(interval_ms, 1, 4294967295) || timeout_ms !== undefined && !integerInRange(timeout_ms, 1, 300000))
+  if (interval_ms !== undefined && typeof interval_ms !== "number" || timeout_ms !== undefined && typeof timeout_ms !== "number")
     throw new TypeError("Invalid AI Search polling time");
   return {
     ...options,
@@ -1820,7 +1798,7 @@ async function uploadSearchItem(args, body, ctx) {
     throw new TypeError("Invalid AI Search stream");
   const source = stream === undefined ? undefined : ctx.streams.take(stream);
   try {
-    if (typeof name !== "string" || !name.trim() || Array.from(name).length > 128 || body.byteLength > 10 * 1024 * 1024 || mime_type !== undefined && typeof mime_type !== "string" || source && (mime_type !== undefined || body.length))
+    if (typeof name !== "string" || mime_type !== undefined && typeof mime_type !== "string" || source && (mime_type !== undefined || body.length))
       throw new TypeError("Invalid AI Search upload");
     const options = uploadOptions(metadata, poll);
     const items = searchItems(ctx, args);
@@ -1832,22 +1810,6 @@ async function uploadSearchItem(args, body, ctx) {
     return encodePlainJson(result);
   } finally {
     cancelUnused(source);
-  }
-}
-function modelFilter([key, value]) {
-  switch (key) {
-    case "author":
-    case "search":
-    case "task":
-      return typeof value === "string";
-    case "hide_experimental":
-      return typeof value === "boolean";
-    case "source":
-    case "page":
-    case "per_page":
-      return integerInRange(value, key === "source" ? 0 : 1, 4294967295);
-    default:
-      return false;
   }
 }
 function registerAiStream(stream, expected, ctx) {
@@ -1868,7 +1830,7 @@ function aiOptions(options, raw) {
   if (!isRecord(gateway))
     throw new TypeError("Invalid AI gateway");
   const { id, skip_cache, cache_ttl, cache_key, collect_log, metadata } = gateway;
-  if (typeof id !== "string" || !id.trim() || skip_cache !== undefined && typeof skip_cache !== "boolean" || cache_ttl !== undefined && (typeof cache_ttl !== "number" || !Number.isSafeInteger(cache_ttl) || cache_ttl < 0) || cache_key !== undefined && typeof cache_key !== "string" || collect_log !== undefined && typeof collect_log !== "boolean" || metadata !== undefined && (!isRecord(metadata) || Array.isArray(metadata) || Object.values(metadata).some((v) => typeof v !== "string")))
+  if (typeof id !== "string")
     throw new TypeError("Invalid AI gateway options");
   return {
     ...base,
@@ -1886,8 +1848,6 @@ function markdownOptions(value = {}) {
   if (!isRecord(value) || Array.isArray(value))
     throw new TypeError("Invalid conversion options");
   const { format, pdf_metadata, html_base_url, html_css_selector, image_language } = value;
-  if (format !== undefined && format !== "markdown" && format !== "text" || pdf_metadata !== undefined && typeof pdf_metadata !== "boolean" || html_base_url !== undefined && (typeof html_base_url !== "string" || !URL.canParse(html_base_url)) || html_css_selector !== undefined && typeof html_css_selector !== "string" || image_language !== undefined && (typeof image_language !== "string" || !["en", "es", "fr", "it", "pt", "de"].includes(image_language)))
-    throw new TypeError("Invalid conversion options");
   const gateway = aiOptions(value, false);
   const html = {
     ...html_base_url !== undefined && { hostname: html_base_url },
@@ -1969,7 +1929,7 @@ async function runAiCall(op, args, body, ctx) {
     if (!hasMethod(ai, "models"))
       throw new TypeError("Invalid AI models binding");
     const query = decodePlainJson(body);
-    if (!isRecord(query) || Array.isArray(query) || !Object.entries(query).every(modelFilter))
+    if (!isRecord(query) || Array.isArray(query))
       throw new TypeError("Invalid AI model query");
     const models = await ai.models(query);
     if (!Array.isArray(models))
@@ -1983,7 +1943,7 @@ async function runAiCall(op, args, body, ctx) {
   if (!isAi(ai))
     throw new TypeError("Invalid AI binding");
   const { model } = args;
-  if (typeof model !== "string" || !model.trim())
+  if (typeof model !== "string")
     throw new TypeError("Invalid AI model");
   const input = decodePlainJson(body);
   if (!isRecord(input) || Array.isArray(input))
@@ -2045,18 +2005,11 @@ function imageInfo(value) {
   }
   return { format, file_size: fileSize, width, height };
 }
-var fits = new Set(["scale-down", "contain", "cover", "crop", "pad", "squeeze"]);
-var gravities = new Set(["center", "left", "right", "top", "bottom", "auto", "face", "entropy"]);
-var formats = new Set(["image/avif", "image/webp", "image/png", "image/jpeg", "image/gif"]);
-var composites = new Set(["over", "in", "atop", "out", "xor", "lighter"]);
-function isByte(value) {
-  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 255;
-}
 function imageBackground(value) {
   if (!isRecord(value))
     throw new TypeError("Invalid image background");
   const { red, green, blue, alpha } = value;
-  if (!isByte(red) || !isByte(green) || !isByte(blue) || !isByte(alpha))
+  if (typeof red !== "number" || typeof green !== "number" || typeof blue !== "number" || typeof alpha !== "number")
     throw new TypeError("Invalid image background");
   return `rgba(${red},${green},${blue},${alpha / 255})`;
 }
@@ -2064,7 +2017,7 @@ function imageStep(value) {
   if (!isRecord(value) || Array.isArray(value))
     throw new TypeError("Invalid image transform");
   const { width, height, fit, rotate, gravity, flip, background, blur, sharpen } = value;
-  if (width !== undefined && !positiveU32(width) || height !== undefined && !positiveU32(height) || fit !== undefined && (typeof fit !== "string" || !fits.has(fit)) || gravity !== undefined && (typeof gravity !== "string" || !gravities.has(gravity)) || flip !== undefined && flip !== "h" && flip !== "v" && flip !== "hv" || blur !== undefined && (!isByte(blur) || blur > 250) || sharpen !== undefined && (typeof sharpen !== "number" || !Number.isFinite(sharpen) || sharpen < 0 || sharpen > 10) || rotate !== undefined && (typeof rotate !== "number" || ![0, 90, 180, 270].includes(rotate))) {
+  if (width !== undefined && typeof width !== "number" || height !== undefined && typeof height !== "number" || fit !== undefined && typeof fit !== "string" || gravity !== undefined && typeof gravity !== "string" || flip !== undefined && typeof flip !== "string" || blur !== undefined && typeof blur !== "number" || sharpen !== undefined && typeof sharpen !== "number" || rotate !== undefined && typeof rotate !== "number") {
     throw new TypeError("Invalid image transform");
   }
   return {
@@ -2079,21 +2032,18 @@ function imageStep(value) {
     ...sharpen !== undefined && { sharpen }
   };
 }
-function isFraction(value) {
-  return typeof value === "number" && value >= 0 && value <= 1;
-}
 function drawOptions(value) {
   if (!isRecord(value) || Array.isArray(value))
     throw new TypeError("Invalid image placement");
   const { left, right, top, bottom, opacity, repeat, composite } = value;
-  if (left !== undefined && right !== undefined || top !== undefined && bottom !== undefined || opacity !== undefined && !isFraction(opacity) || repeat !== undefined && repeat !== "both" && repeat !== "x" && repeat !== "y" || composite !== undefined && (typeof composite !== "string" || !composites.has(composite))) {
+  if (opacity !== undefined && typeof opacity !== "number" || repeat !== undefined && typeof repeat !== "string" || composite !== undefined && typeof composite !== "string") {
     throw new TypeError("Invalid image placement");
   }
   const offsets = {};
   for (const [edge, pixels] of Object.entries({ left, right, top, bottom })) {
     if (pixels === undefined)
       continue;
-    if (typeof pixels !== "number" || !Number.isInteger(pixels) || pixels < -2147483648 || pixels > 2147483647)
+    if (typeof pixels !== "number")
       throw new TypeError("Invalid image offset");
     offsets[edge] = pixels;
   }
@@ -2125,7 +2075,7 @@ function composition(steps, ctx, overlays) {
 }
 function outputOptions(args) {
   const { format, quality, anim } = args;
-  if (typeof format !== "string" || !formats.has(format) || quality !== undefined && (!positiveInteger(quality) || quality > 100) || anim !== undefined && typeof anim !== "boolean") {
+  if (typeof format !== "string" || quality !== undefined && typeof quality !== "number" || anim !== undefined && typeof anim !== "boolean") {
     throw new TypeError("Invalid image output");
   }
   return {
@@ -2194,11 +2144,8 @@ async function runImagesCall(op, args, ctx) {
     throw error;
   }
 }
-function mediaDimension(value) {
-  return positiveInteger(value) && value >= 10 && value <= 2000;
-}
 function mediaTransform({ width, height, fit }) {
-  if (width !== undefined && !mediaDimension(width) || height !== undefined && !mediaDimension(height) || fit !== undefined && fit !== "contain" && fit !== "cover" && fit !== "scale-down")
+  if (width !== undefined && typeof width !== "number" || height !== undefined && typeof height !== "number" || fit !== undefined && typeof fit !== "string")
     throw new TypeError("Invalid media dimensions or fit");
   if (width === undefined && height === undefined && fit === undefined)
     return;
@@ -2209,14 +2156,14 @@ function mediaTransform({ width, height, fit }) {
   };
 }
 function mediaOutput(output, start) {
-  if (!isRecord(output) || typeof start !== "number" || !Number.isInteger(start) || start < 0 || start > 600)
+  if (!isRecord(output) || typeof start !== "number")
     throw new TypeError("Invalid media output");
   const { mode, duration, audio, format, count } = output;
   const time = `${start}s`;
   const fields = Object.keys(output).length;
   if (mode === "frame" && fields === 2 && (format === "jpg" || format === "png"))
     return { mode, time, format };
-  if (duration !== null && (!positiveInteger(duration) || duration > 60))
+  if (duration !== null && typeof duration !== "number")
     throw new TypeError("Invalid media duration");
   const range = { time, ...duration !== null && { duration: `${duration}s` } };
   if (mode === "video" && fields === 3 && typeof audio === "boolean")
@@ -2264,17 +2211,6 @@ async function transformMedia(args, ctx) {
 function videoQuery(input) {
   if (!isRecord(input) || Array.isArray(input))
     throw new TypeError("Invalid Stream query");
-  for (const [key, value] of Object.entries(input)) {
-    if (key === "limit" && positiveU32(value))
-      continue;
-    if (typeof value !== "string")
-      throw new TypeError("Invalid Stream query");
-    if ((key === "before" || key === "after") && value.trim())
-      continue;
-    if ((key === "beforeComp" && input.before !== undefined || key === "afterComp" && input.after !== undefined) && ["eq", "gt", "gte", "lt", "lte"].includes(value))
-      continue;
-    throw new TypeError("Invalid Stream filter");
-  }
   return input;
 }
 async function withVideoHandle(handle, run) {
@@ -2291,7 +2227,7 @@ async function withVideoHandle(handle, run) {
 function captionLanguage(value, required) {
   if (value === undefined && !required)
     return;
-  if (typeof value !== "string" || !value.trim())
+  if (typeof value !== "string")
     throw new TypeError("Invalid caption language");
   return value;
 }
@@ -2355,39 +2291,13 @@ function videoCaptions(op, video, language, stream, ctx) {
 function videoPatch(patch) {
   if (!isRecord(patch) || Array.isArray(patch))
     throw new TypeError("Invalid Stream update");
-  for (const [key, value] of Object.entries(patch)) {
-    if (key === "creator" && typeof value === "string")
-      continue;
-    if (key === "thumbnailTimestampPct" && isFraction(value))
-      continue;
-    if (key === "maxDurationSeconds" && (value === 0 || positiveU32(value)))
-      continue;
-    if (key === "requireSignedURLs" && typeof value === "boolean")
-      continue;
-    if (key === "scheduledDeletion" && (value === null || typeof value === "string" && value.trim()))
-      continue;
-    if (key === "allowedOrigins" && Array.isArray(value) && value.every((origin) => typeof origin === "string"))
-      continue;
-    if (key === "meta" && isRecord(value) && !Array.isArray(value) && Object.values(value).every((item) => typeof item === "string"))
-      continue;
-    throw new TypeError("Invalid Stream update");
-  }
   return patch;
 }
-var watermarkPositions = new Set(["upperRight", "upperLeft", "lowerLeft", "lowerRight", "center"]);
 function watermarkOptions(args) {
   const options = {};
   for (const [key, value] of Object.entries(args)) {
-    if (key === "binding" || key === "stream")
-      continue;
-    if (key === "name" && typeof value === "string")
-      options.name = value;
-    else if (key === "position" && typeof value === "string" && watermarkPositions.has(value))
-      options.position = value;
-    else if ((key === "opacity" || key === "padding" || key === "scale") && isFraction(value))
+    if (key !== "binding" && key !== "stream")
       options[key] = value;
-    else
-      throw new TypeError("Invalid Stream watermark options");
   }
   return options;
 }
@@ -2410,7 +2320,7 @@ function videoWatermarks(op, handle, args, ctx) {
         cancelUnused(input);
       }
     }
-    if (typeof args.id !== "string" || !args.id.trim())
+    if (typeof args.id !== "string")
       throw new TypeError("Invalid Stream watermark id");
     if (op === "video.watermark.get" && hasMethod(watermarks, "get"))
       return json({ result: await watermarks.get(args.id), error: null });
@@ -2439,11 +2349,11 @@ async function runVideoCall(op, args, ctx) {
         return json({ result, error: null });
       });
     }
-    if (typeof args.id !== "string" || !args.id.trim())
+    if (typeof args.id !== "string")
       throw new TypeError("Invalid Stream video request");
     if (op === "video.clip") {
       const { startTimeSeconds, endTimeSeconds } = args;
-      if (!hasMethod(library, "clip") || !(startTimeSeconds === 0 || positiveU32(startTimeSeconds)) || !positiveU32(endTimeSeconds) || startTimeSeconds >= endTimeSeconds)
+      if (!hasMethod(library, "clip") || typeof startTimeSeconds !== "number" || typeof endTimeSeconds !== "number")
         throw new TypeError("Invalid Stream clip");
       const result = await library.clip(args.id, { startTimeSeconds, endTimeSeconds });
       return json({ result, error: null });
@@ -2468,7 +2378,7 @@ async function runVideoCall(op, args, ctx) {
     }
     if (op === "video.downloads" || op === "video.download.generate" || op === "video.download.delete") {
       const { kind } = args;
-      if (op !== "video.downloads" && kind !== "default" && kind !== "audio")
+      if (op !== "video.downloads" && typeof kind !== "string")
         throw new TypeError("Invalid Stream download type");
       return await withVideoHandle(library.video(args.id), (video) => videoDownloads(op, video, kind));
     }
@@ -3107,9 +3017,7 @@ async function runFetchCall(op, args, body, ctx) {
 }
 
 // js/kv.ts
-var KV_BULK_MAX_KEYS = 100;
 var KV_BULK_MAX_BYTES = 25 * 1024 * 1024;
-var KV_METADATA_MAX_BYTES = 1024;
 var encoder4 = new TextEncoder;
 function isKvNamespace(value) {
   return isRecord(value) && ["get", "put", "list", "delete"].every((method) => typeof value[method] === "function");
@@ -3117,21 +3025,17 @@ function isKvNamespace(value) {
 function numberOption(value, name) {
   if (value === undefined || value === 0)
     return;
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+  if (typeof value !== "number")
     throw new TypeError(`Invalid KV ${name}`);
-  }
   return value;
 }
 function cacheOptions(args) {
   const cacheTtl = numberOption(args.cache_ttl, "cacheTtl");
-  if (cacheTtl && cacheTtl < 30)
-    throw new TypeError("Invalid KV cacheTtl");
   return cacheTtl ? { cacheTtl } : {};
 }
 function kvKey(key) {
-  if (typeof key !== "string" || !key || key === "." || key === ".." || encoder4.encode(key).length > 512) {
+  if (typeof key !== "string")
     throw new TypeError("Invalid KV key");
-  }
   return key;
 }
 function metadataOptions(encoded) {
@@ -3139,10 +3043,7 @@ function metadataOptions(encoded) {
     return {};
   if (typeof encoded !== "string")
     throw new TypeError("Invalid KV metadata");
-  const metadata = plainJson(JSON.parse(encoded));
-  if (json(metadata).length > KV_METADATA_MAX_BYTES)
-    throw new TypeError("KV metadata too large");
-  return { metadata };
+  return { metadata: plainJson(JSON.parse(encoded)) };
 }
 function textResult(value) {
   if (value !== null && typeof value !== "string")
@@ -3176,7 +3077,7 @@ async function runKvCall(op, args, body, ctx) {
   if (op === "kv.list" || op === "kv.list_metadata") {
     const { prefix = "", cursor = "" } = args;
     const limit = numberOption(args.limit, "limit");
-    if (typeof prefix !== "string" || typeof cursor !== "string" || limit && limit > 1000) {
+    if (typeof prefix !== "string" || typeof cursor !== "string") {
       throw new TypeError("Invalid KV list options");
     }
     const page = await ns.list({
@@ -3223,9 +3124,8 @@ async function runKvCall(op, args, body, ctx) {
         throw new TypeError("Invalid KV namespace");
       return json(metadataResult(await ns.getWithMetadata(kvKey(args.key), options)));
     }
-    if (!Array.isArray(args.keys) || args.keys.length > KV_BULK_MAX_KEYS) {
+    if (!Array.isArray(args.keys))
       throw new TypeError("Invalid KV bulk keys");
-    }
     const keys = args.keys.map(kvKey);
     if (!keys.length)
       return json({ size: 0, values: [] });
@@ -3265,8 +3165,6 @@ async function runKvCall(op, args, body, ctx) {
     case "kv.put": {
       const expiration = numberOption(args.expiration, "expiration");
       const expirationTtl = numberOption(args.expiration_ttl, "expirationTtl");
-      if (expirationTtl && expirationTtl < 60)
-        throw new TypeError("Invalid KV expirationTtl");
       if (expiration && !expirationTtl && expiration < Math.floor(Date.now() / 1000) + 60) {
         return json(false);
       }
@@ -3359,10 +3257,6 @@ async function runCacheCall(op, args, body, ctx, defer) {
 }
 
 // js/workflow.ts
-var WORKFLOW_MAX_WAIT_MS = 157788000000;
-var WORKFLOW_MAX_RETRIES = 1e4;
-var WORKFLOW_MAX_RETENTION_MS = 2592000000;
-var WORKFLOW_MAX_BATCH = 100;
 function workflowEvent(event) {
   const schedule = event.schedule;
   return {
@@ -3374,16 +3268,13 @@ function workflowEvent(event) {
   };
 }
 function workflowName(value) {
-  if (typeof value !== "string" || !/^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,99}$/u.test(value))
+  if (typeof value !== "string")
     throw new TypeError("Invalid workflow instance ID or event type");
   return value;
 }
 function stepName(name) {
-  if (typeof name !== "string" || name.length > 256)
+  if (typeof name !== "string")
     throw new TypeError("Invalid Workflow step name");
-  for (const char of name)
-    if (char.charCodeAt(0) < 32)
-      throw new TypeError("Invalid Workflow step name");
   return name;
 }
 function retentionOptions(value) {
@@ -3393,7 +3284,7 @@ function retentionOptions(value) {
     throw new TypeError("Invalid workflow retention");
   const { success_ms: successRetention, error_ms: errorRetention } = value;
   for (const duration of [successRetention, errorRetention]) {
-    if (duration !== undefined && (typeof duration !== "number" || !Number.isInteger(duration) || duration < 0 || duration > WORKFLOW_MAX_RETENTION_MS))
+    if (duration !== undefined && typeof duration !== "number")
       throw new TypeError("Invalid workflow retention duration");
   }
   if (successRetention === undefined && errorRetention === undefined)
@@ -3416,15 +3307,12 @@ function createOptions(value) {
 }
 function batchOptions(value) {
   if (Array.isArray(value)) {
-    const count = value.length;
-    if (count < 1 || count > WORKFLOW_MAX_BATCH)
-      throw new TypeError("Invalid workflow batch");
-    return { count, request: { instances: value.map(createOptions) } };
+    return { count: value.length, request: { instances: value.map(createOptions) } };
   }
   if (!isRecord(value) || value.id !== undefined || value.instances !== undefined)
     throw new TypeError("Invalid workflow batch");
   const { count } = value;
-  if (typeof count !== "number" || !Number.isInteger(count) || count < 1 || count > WORKFLOW_MAX_BATCH)
+  if (typeof count !== "number" || !Number.isInteger(count))
     throw new TypeError("Invalid workflow batch size");
   return { count, request: { count, ...createOptions(value) } };
 }
@@ -3459,12 +3347,12 @@ function stepConfig({
     if (!isRecord(retries))
       throw new TypeError("Invalid Workflow retries");
     const { limit, delay, backoff } = retries;
-    if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 0 || limit > WORKFLOW_MAX_RETRIES || typeof delay !== "number" || !Number.isSafeInteger(delay) || delay < 0 || backoff !== undefined && backoff !== "constant" && backoff !== "linear" && backoff !== "exponential")
+    if (typeof limit !== "number" || !Number.isInteger(limit) || typeof delay !== "number" || !Number.isSafeInteger(delay) || backoff !== undefined && backoff !== "constant" && backoff !== "linear" && backoff !== "exponential")
       throw new TypeError("Invalid Workflow retries");
     config.retries = { limit, delay, ...backoff !== undefined && { backoff } };
   }
   if (timeout !== undefined) {
-    if (typeof timeout !== "number" || !Number.isSafeInteger(timeout) || timeout < 1)
+    if (typeof timeout !== "number" || !Number.isSafeInteger(timeout))
       throw new TypeError("Invalid Workflow step timeout");
     config.timeout = timeout;
   }
@@ -3482,7 +3370,7 @@ async function waitForEvent(step, name, request) {
     throw new TypeError("Invalid event wait");
   const type = workflowName(request.event_type);
   const timeout = request.timeout_ms;
-  if (timeout !== undefined && (typeof timeout !== "number" || !Number.isInteger(timeout) || timeout < 1000 || timeout > WORKFLOW_MAX_WAIT_MS))
+  if (timeout !== undefined && (typeof timeout !== "number" || !Number.isInteger(timeout)))
     throw new TypeError("Invalid event timeout");
   const event = await step.waitForEvent(name, { type, ...timeout !== undefined && { timeout } }).catch((error) => {
     if (error instanceof Error && error.name === "WorkflowTimeoutError")
@@ -3603,8 +3491,7 @@ async function runWorkflowCall(op, args, body, ctx) {
       const method = relative ? "sleep" : "sleepUntil";
       if (!workflow.step[method])
         throw new MissingBinding("No Workflow sleep API");
-      const max = relative ? WORKFLOW_MAX_WAIT_MS : 8640000000000000;
-      if (typeof input !== "number" || !Number.isInteger(input) || input < 0 || input > max)
+      if (typeof input !== "number" || !Number.isInteger(input))
         throw new TypeError("Invalid Workflow sleep time");
       await workflow.step[method](name, input);
       return new Uint8Array;
@@ -3680,7 +3567,7 @@ async function runWorkflowCall(op, args, body, ctx) {
         throw new TypeError("Invalid workflow instance");
       const name = stepName(args.name);
       const { count, step_type: type } = args;
-      if (typeof count !== "number" || !Number.isInteger(count) || count < 1 || count > 4294967295 || type !== "do" && type !== "sleep" && type !== "waitForEvent")
+      if (typeof count !== "number" || !Number.isInteger(count) || type !== "do" && type !== "sleep" && type !== "waitForEvent")
         throw new TypeError("Invalid Workflow restart target");
       await instance.restart({ from: { name, count, type } });
       break;
@@ -3708,215 +3595,40 @@ async function runWorkflowCall(op, args, body, ctx) {
 }
 
 // js/vectorize.ts
-function isVectorize(value) {
-  return isRecord(value) && ["insert", "upsert", "getByIds", "deleteByIds", "query", "queryById"].every((method) => typeof value[method] === "function");
-}
-function object(value) {
-  return isRecord(value) && !Array.isArray(value);
-}
-function invalid(field) {
-  throw new TypeError(`Invalid Vectorize ${field}`);
-}
-var encoder5 = new TextEncoder;
-function name(value, field) {
-  if (typeof value !== "string" || field === "id" && !value || encoder5.encode(value).length > 64)
-    invalid(field);
-  return value;
-}
-function values(value) {
-  if (!(Array.isArray(value) || value instanceof Float32Array || value instanceof Float64Array) || !value.length || value.length > 1536)
-    invalid("dimensions");
-  return Array.from(value, (n) => {
-    if (typeof n !== "number" || !Number.isFinite(Math.fround(n)))
-      invalid("value");
-    return n;
-  });
-}
-function scalar(value) {
-  return typeof value === "string" || Number.isFinite(value) || typeof value === "boolean" || value === null;
-}
-function condition(value) {
-  if (scalar(value))
-    return true;
-  if (!object(value))
-    return false;
-  const ops = Object.entries(value);
-  if (ops.length === 1) {
-    const [[op, operand]] = ops;
-    if (op === "$eq" || op === "$ne")
-      return scalar(operand);
-    if (op === "$in" || op === "$nin")
-      return Array.isArray(operand) && operand.every(scalar);
+function progressFields(value) {
+  if (!isRecord(value) || Array.isArray(value))
+    return value;
+  const copy = { ...value };
+  for (const key of ["processedUpToDatetime", "processedUpToMutation"]) {
+    const item = copy[key];
+    if (typeof item === "number" && Number.isSafeInteger(item) && item >= 0)
+      copy[key] = String(item);
   }
-  if (!ops.length || ops.length > 2)
-    return false;
-  const bounds = new Set;
-  for (const [op, operand] of ops) {
-    if (!["$lt", "$lte", "$gt", "$gte"].includes(op) || !(typeof operand === "string" || Number.isFinite(operand)))
-      return false;
-    bounds.add(op.slice(0, 3));
-  }
-  return bounds.size === ops.length;
-}
-function validKey(key) {
-  return key.length > 0 && !key.startsWith("$") && !key.includes('"') && !key.includes(".");
-}
-function metadataValue(value) {
-  return value !== null && scalar(value) || Array.isArray(value) && value.every((item) => typeof item === "string");
-}
-function vectorFields(value) {
-  const fields = { id: name(value.id, "id") };
-  if (value.namespace !== null && value.namespace !== undefined)
-    fields.namespace = name(value.namespace, "namespace");
-  const data = value.metadata;
-  if (data !== null && data !== undefined) {
-    if (!object(data) || encodePlainJson(data).length > 10240)
-      invalid("metadata");
-    for (const [key, item] of Object.entries(data)) {
-      if (!validKey(key) || !(metadataValue(item) || object(item) && Object.entries(item).every(([k, v]) => validKey(k) && metadataValue(v))))
-        invalid("metadata");
-    }
-    fields.metadata = data;
-  }
-  return fields;
-}
-function vector(value) {
-  if (!object(value))
-    invalid("vector");
-  return { ...vectorFields(value), values: values(value.values) };
+  return copy;
 }
 function queryOptions(args) {
-  const { top_k: topK, return_values: returnValues, return_metadata: returnMetadata, filter } = args;
-  if (typeof returnValues !== "boolean" || returnMetadata !== "none" && returnMetadata !== "indexed" && returnMetadata !== "all")
-    invalid("query options");
-  const limit = returnValues || returnMetadata === "all" ? 50 : 100;
-  if (typeof topK !== "number" || !Number.isInteger(topK) || topK < 1 || topK > limit)
-    invalid("topK");
-  const options = { topK, returnValues, returnMetadata };
-  if (args.namespace !== null && args.namespace !== undefined)
-    options.namespace = name(args.namespace, "namespace");
-  if (filter !== null && filter !== undefined) {
-    if (!object(filter) || !Object.keys(filter).length || encodePlainJson(filter).length >= 2048)
-      invalid("filter");
-    for (const [key, value] of Object.entries(filter)) {
-      if (Array.from(key).length > 512 || key.includes("|") || !key.split(".").every(validKey) || !condition(value))
-        invalid("filter");
-    }
-    options.filter = filter;
-  }
+  const { binding: _, ...options } = args;
   return options;
-}
-function canDescribe(value) {
-  return isRecord(value) && typeof value.describe === "function";
-}
-function progress(value) {
-  if (value === undefined || value === null)
-    return null;
-  if (typeof value === "string")
-    return value;
-  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0)
-    return String(value);
-  return invalid("progress");
-}
-function indexInfo(value) {
-  if (!object(value))
-    invalid("index info");
-  const { dimensions, vectorCount, metric, processedUpToDatetime, processedUpToMutation } = value;
-  if (typeof dimensions !== "number" || !Number.isInteger(dimensions) || dimensions < 1 || dimensions > 1536 || typeof vectorCount !== "number" || !Number.isSafeInteger(vectorCount) || vectorCount < 0 || metric !== undefined && metric !== null && typeof metric !== "string")
-    invalid("index info");
-  return json({
-    dimensions,
-    vector_count: vectorCount,
-    metric: metric ?? null,
-    processed_up_to_datetime: progress(processedUpToDatetime),
-    processed_up_to_mutation: progress(processedUpToMutation)
-  });
-}
-function mutation(value) {
-  if (!object(value) || typeof value.mutationId !== "string" || !value.mutationId)
-    invalid("mutation");
-  return json({ mutation_id: value.mutationId });
-}
-function matches(value, limit, dimensions) {
-  if (!object(value) || !Array.isArray(value.matches) || value.count !== value.matches.length || value.matches.length > limit)
-    invalid("matches");
-  return json({
-    count: value.count,
-    matches: Array.from(value.matches, (item) => {
-      if (!object(item) || !Number.isFinite(item.score))
-        invalid("match");
-      const coordinates = item.values === null || item.values === undefined ? null : values(item.values);
-      if (coordinates) {
-        dimensions ??= coordinates.length;
-        if (coordinates.length !== dimensions)
-          invalid("dimensions");
-      }
-      return {
-        ...vectorFields(item),
-        score: item.score,
-        values: coordinates
-      };
-    })
-  });
 }
 async function runVectorizeCall(op, args, body, ctx) {
   const index = binding(ctx.env, args.binding);
   if (op === "vectorize.describe") {
-    if (!canDescribe(index))
-      invalid("binding");
-    if (body.byteLength)
-      invalid("describe body");
-    return indexInfo(await index.describe());
+    return encodeHostJson(progressFields(await bindingMethod(index, "describe")()));
   }
-  if (!isVectorize(index))
-    invalid("binding");
   const payload = JSON.parse(decodeWireText(body));
   switch (op) {
     case "vectorize.insert":
-    case "vectorize.upsert": {
-      if (!Array.isArray(payload) || !payload.length || payload.length > 1000)
-        invalid("batch");
-      const vectors = payload.map(vector);
-      if (vectors.some((v) => v.values.length !== vectors[0].values.length))
-        invalid("dimensions");
-      return mutation(op === "vectorize.insert" ? await index.insert(vectors) : await index.upsert(vectors));
-    }
+      return encodeHostJson(await bindingMethod(index, "insert")(payload));
+    case "vectorize.upsert":
+      return encodeHostJson(await bindingMethod(index, "upsert")(payload));
     case "vectorize.get_by_ids":
-    case "vectorize.delete_by_ids": {
-      if (!Array.isArray(payload) || !payload.length)
-        invalid("ids");
-      const ids = payload.map((id) => name(id, "id"));
-      if (op === "vectorize.delete_by_ids")
-        return mutation(await index.deleteByIds(ids));
-      const requested = new Map;
-      for (const id of ids)
-        requested.set(id, (requested.get(id) ?? 0) + 1);
-      const result = await index.getByIds(ids);
-      if (!Array.isArray(result))
-        invalid("vectors");
-      let dimensions;
-      return json(Array.from(result, (item) => {
-        const entry = vector(item);
-        const remaining = requested.get(entry.id);
-        if (!remaining)
-          invalid("id");
-        requested.set(entry.id, remaining - 1);
-        dimensions ??= entry.values.length;
-        if (entry.values.length !== dimensions)
-          invalid("dimensions");
-        return entry;
-      }));
-    }
+      return encodeHostJson(await bindingMethod(index, "getByIds")(payload));
+    case "vectorize.delete_by_ids":
+      return encodeHostJson(await bindingMethod(index, "deleteByIds")(payload));
     case "vectorize.query":
-    case "vectorize.query_by_id": {
-      const options = queryOptions(args);
-      const { topK } = options;
-      if (op === "vectorize.query_by_id")
-        return matches(await index.queryById(name(payload, "id"), options), topK);
-      const coordinates = values(payload);
-      const dimensions = coordinates.length;
-      return matches(await index.query(coordinates, options), topK, dimensions);
-    }
+      return encodeHostJson(await bindingMethod(index, "query")(payload, queryOptions(args)));
+    case "vectorize.query_by_id":
+      return encodeHostJson(await bindingMethod(index, "queryById")(payload, queryOptions(args)));
     default:
       throw new Error("Unknown Vectorize operation");
   }
@@ -4270,8 +3982,6 @@ class Sockets {
 
 // js/d1.ts
 var WKD1_MAGIC = 826559319;
-var D1_MAX_SQL_BYTES = 1e5;
-var D1_MAX_PARAMS = 100;
 var D1_KIND_EXEC = 0;
 var D1_KIND_EXEC_RESULT = 3;
 var D1_KIND_BATCH = 4;
@@ -4301,7 +4011,7 @@ async function runD1Call(op, args, body, invocation) {
     const db = binding(invocation.env, args.binding);
     if (!supportsSessions(db))
       throw new MissingBinding("Missing D1 session binding");
-    if (typeof args.constraint !== "string" || !args.constraint.trim())
+    if (typeof args.constraint !== "string")
       throw new TypeError("Invalid D1 session constraint");
     const session = db.withSession(args.constraint);
     if (!isD1Session(session))
@@ -4448,10 +4158,8 @@ function classifyD1Error(err) {
   return D1_ERR_INTERNAL;
 }
 function readStatement(r) {
-  const sql = r.readStr(D1_MAX_SQL_BYTES);
+  const sql = r.readStr();
   const paramCount = r.readU32();
-  if (paramCount > D1_MAX_PARAMS)
-    throw new Error("WKD1 too many parameters");
   const params = [];
   for (let i = 0;i < paramCount; i++) {
     const tag = r.readU8();
@@ -4464,15 +4172,9 @@ function readStatement(r) {
       params.push(value);
     } else if (tag === 2) {
       const bi = r.readI64();
-      if (bi > BigInt(Number.MAX_SAFE_INTEGER) || bi < BigInt(Number.MIN_SAFE_INTEGER)) {
-        throw new Error(`WKD1 integer outside JS safe range: ${bi}`);
-      }
       params.push(Number(bi));
     } else if (tag === 3) {
-      const value = r.readF64();
-      if (!Number.isFinite(value))
-        throw new Error("WKD1 non-finite parameter");
-      params.push(value);
+      params.push(r.readF64());
     } else if (tag === 4) {
       params.push(r.readStr());
     } else if (tag === 5) {
@@ -4751,11 +4453,7 @@ var QUEUE_ABI_KIND_RESULTS = 2;
 var QUEUE_DISP_ACK = 0;
 var QUEUE_DISP_RETRY = 1;
 var QUEUE_DISP_RETRY_DEFAULT = 2;
-var QUEUE_MAX_DELAY_SEC = 86400;
-var QUEUE_BATCH_MAX_MESSAGES = 100;
-var QUEUE_MESSAGE_MAX_BYTES = 128000;
-var QUEUE_BATCH_MAX_BYTES = 256000;
-var encoder6 = new TextEncoder;
+var encoder5 = new TextEncoder;
 function messageBytes(body) {
   if (body instanceof Uint8Array)
     return body;
@@ -4771,7 +4469,7 @@ function encodeMessageBody(body) {
   if (bytes)
     return bytes;
   if (typeof body === "string")
-    return encoder6.encode(body);
+    return encoder5.encode(body);
   return encodePlainJson(body ?? null);
 }
 function prepareQueueBatch(batch, referencesOnly) {
@@ -4786,8 +4484,6 @@ function queueFrame(batch, referencesOnly) {
   w.writeU8(QUEUE_ABI_KIND_BATCH);
   w.writeStr(batch.queue ?? "");
   const messages = batch.messages ?? [];
-  if (messages.length > QUEUE_BATCH_MAX_MESSAGES)
-    throw new Error("invalid queue batch size");
   w.writeU32(messages.length);
   for (const msg of messages) {
     const { id, attempts = 1 } = msg;
@@ -4821,8 +4517,6 @@ function decodeQueueResults(bytes) {
     throw new Error(`WKQ1 bad kind: ${kind}`);
   }
   const count = r.readU32();
-  if (count > QUEUE_BATCH_MAX_MESSAGES)
-    throw new Error("invalid queue result count");
   const out = [];
   for (let i = 0;i < count; i++) {
     const tag = r.readU8();
@@ -4832,7 +4526,7 @@ function decodeQueueResults(bytes) {
         throw new Error("invalid queue delay on acknowledgement");
       out.push({ kind: "ack" });
     } else if (tag === QUEUE_DISP_RETRY) {
-      out.push({ kind: "retry", delaySeconds: checkedDelay(delaySec) });
+      out.push({ kind: "retry", delaySeconds: delaySec });
     } else if (tag === QUEUE_DISP_RETRY_DEFAULT) {
       if (delaySec !== 0)
         throw new Error("invalid queue delay on default retry");
@@ -4850,10 +4544,6 @@ function applyQueueDispositions(batch, dispositions) {
   if (dispositions.length !== batch.messages.length) {
     throw new Error(`queue disposition count mismatch: got ${dispositions.length}, expected ${batch.messages.length}`);
   }
-  for (const disp of dispositions) {
-    if (disp.kind === "retry")
-      checkedDelay(disp.delaySeconds);
-  }
   for (let i = 0;i < batch.messages.length; i++) {
     const msg = batch.messages[i];
     const disp = dispositions[i];
@@ -4866,16 +4556,12 @@ function applyQueueDispositions(batch, dispositions) {
     }
   }
 }
-function checkedDelay(seconds) {
-  if (typeof seconds !== "number" || !Number.isInteger(seconds) || seconds < 0 || seconds > QUEUE_MAX_DELAY_SEC) {
-    throw new Error("invalid queue delay");
-  }
-  return seconds;
-}
 function delayOptions(seconds) {
   if (seconds === null || seconds === undefined)
     return {};
-  return { delaySeconds: checkedDelay(seconds) };
+  if (typeof seconds !== "number")
+    throw new TypeError("invalid queue delay");
+  return { delaySeconds: seconds };
 }
 function sendBody(contentType, bytes, ctx) {
   switch (contentType) {
@@ -4896,22 +4582,17 @@ function sendBody(contentType, bytes, ctx) {
   }
 }
 function sendRequests(items, body, ctx) {
-  if (!Array.isArray(items) || items.length === 0 || items.length > QUEUE_BATCH_MAX_MESSAGES)
-    throw new Error("invalid queue batch size");
+  if (!Array.isArray(items))
+    throw new Error("invalid queue batch");
   let offset = 0;
-  let payloadBytes = 0;
   const requests = items.map((item) => {
     if (!isRecord(item))
       throw new Error("invalid queue message");
     const size = item.size;
-    if (typeof size !== "number" || !Number.isInteger(size) || size < 0 || size > QUEUE_MESSAGE_MAX_BYTES || size > body.length - offset) {
+    if (typeof size !== "number" || !Number.isInteger(size) || size < 0 || size > body.length - offset) {
       throw new Error("invalid queue message size");
     }
     const contentType = item.content_type;
-    if (contentType !== "v8")
-      payloadBytes += size;
-    if (payloadBytes > QUEUE_BATCH_MAX_BYTES)
-      throw new Error("queue batch too large");
     const value = sendBody(contentType, body.subarray(offset, offset + size), ctx);
     offset += size;
     return { body: value, contentType, ...delayOptions(item.delay_sec) };
@@ -5060,8 +4741,6 @@ async function runQueueCall(op, args, body, ctx) {
 
 // js/r2.ts
 var R2_ABI_MAGIC = 827476823;
-var R2_KEY_MAX_BYTES = 1024;
-var R2_MAX_PART_NUMBER = 1e4;
 var R2_OP_GET = 1;
 var R2_OP_HEAD = 2;
 var R2_OP_PUT = 3;
@@ -5085,7 +4764,6 @@ var R2_RES_OK_PART = 6;
 var R2_RES_ERR_PRECONDITION_FAILED = 10;
 var R2_RES_ERR_UPLOAD_NOT_FOUND = 11;
 var R2_RES_ERR_HOST = 12;
-var encoder7 = new TextEncoder;
 
 class R2Writer extends WireWriter {
   writeOptStr(s) {
@@ -5106,16 +4784,10 @@ class R2Writer extends WireWriter {
 
 class R2Reader extends WireReader {
   readUploadId() {
-    const id = this.readStr();
-    if (!id)
-      throw new Error("Missing WKR1 upload ID");
-    return id;
+    return this.readStr();
   }
-  readPartNumber(previous = 0) {
-    const part = this.readU16();
-    if (part <= previous || part > R2_MAX_PART_NUMBER)
-      throw new Error("Invalid WKR1 part number");
-    return part;
+  readPartNumber() {
+    return this.readU16();
   }
   readOptStr() {
     const tag = this.readU8();
@@ -5210,17 +4882,9 @@ function readR2Request(r) {
       const key = objectKey(r.readStr());
       const uploadId = r.readUploadId();
       const count = r.readU32();
-      if (count < 1 || count > R2_MAX_PART_NUMBER)
-        throw new Error("Invalid WKR1 part count");
       const parts = [];
-      let previous = 0;
       for (let i = 0;i < count; i++) {
-        const partNumber = r.readPartNumber(previous);
-        const etag = r.readStr();
-        if (!etag)
-          throw new Error("Missing WKR1 part ETag");
-        parts.push({ partNumber, etag });
-        previous = partNumber;
+        parts.push({ partNumber: r.readPartNumber(), etag: r.readStr() });
       }
       return { op, key, uploadId, parts };
     }
@@ -5405,7 +5069,7 @@ function r2StorageClass(value) {
 function customMetadata(value) {
   if (value === null || value === undefined)
     return {};
-  if (!isRecord(value) || Array.isArray(value) || Object.values(value).some((v) => typeof v !== "string")) {
+  if (!isRecord(value) || Array.isArray(value)) {
     throw new TypeError("Invalid R2 custom metadata");
   }
   return value;
@@ -5429,10 +5093,10 @@ function checksumOption(options) {
   const digest = checksum ?? legacy;
   if (digest === undefined)
     return {};
-  if (!isRecord(digest) || legacy && checksum !== undefined && checksum !== null)
+  if (!isRecord(digest))
     throw new TypeError("Invalid R2 checksum");
   const { algorithm, hex } = digest;
-  if (typeof algorithm !== "string" || !Object.hasOwn(checksumLengths, algorithm) || typeof hex !== "string" || hex.length !== checksumLengths[algorithm] || !/^[0-9a-f]+$/iu.test(hex))
+  if (typeof algorithm !== "string" || typeof hex !== "string")
     throw new TypeError("Invalid R2 checksum");
   return { [algorithm]: hex };
 }
@@ -5489,7 +5153,7 @@ function objectMetadata(value, include) {
   };
 }
 function r2Date(value) {
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value > 9223372036854) {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
     throw new TypeError("Invalid R2 date");
   }
   return new Date(value);
@@ -5504,12 +5168,6 @@ function conditional(value) {
   const seconds = value.seconds_granularity;
   if (seconds !== undefined && typeof seconds !== "boolean")
     throw new TypeError("Invalid R2 timestamp precision");
-  if (seconds && before === null && after === null)
-    throw new TypeError("Missing R2 timestamp");
-  for (const tag of [etagMatches, etagDoesNotMatch]) {
-    if (tag?.startsWith('"') && tag.endsWith('"'))
-      throw new TypeError("Quoted R2 ETag");
-  }
   const options = {
     ...etagMatches !== null && { etagMatches },
     ...etagDoesNotMatch !== null && { etagDoesNotMatch },
@@ -5518,24 +5176,17 @@ function conditional(value) {
     ...seconds && { secondsGranularity: true }
   };
   const fields = value.etag_headers;
-  if (fields === undefined || fields === null) {
-    if (!Object.keys(options).length)
-      throw new TypeError("Empty R2 condition");
+  if (fields === undefined || fields === null)
     return options;
-  }
-  if (!isRecord(fields) || Object.keys(options).length)
+  if (!isRecord(fields))
     throw new TypeError("Invalid R2 condition");
   const match = optionalString(fields.if_match);
   const excluded = optionalString(fields.if_none_match);
-  if (match === null && excluded === null)
-    throw new TypeError("Empty R2 condition");
   const headers = new Headers;
   if (match !== null)
     headers.set("if-match", match);
   if (excluded !== null)
     headers.set("if-none-match", excluded);
-  if (headers.get("if-match") === "" || headers.get("if-none-match") === "")
-    throw new TypeError("Invalid R2 condition");
   return headers;
 }
 function byteCount(value) {
@@ -5551,13 +5202,13 @@ function requestedRange(value) {
     return new Headers({ range: header });
   }
   if (suffix !== null) {
-    if (offset !== null || length !== null || !byteCount(suffix) || !suffix)
+    if (offset !== null || length !== null || typeof suffix !== "number")
       return null;
     return { suffix };
   }
-  if (offset !== null && !byteCount(offset))
+  if (offset !== null && typeof offset !== "number")
     return null;
-  if (length !== null && (!byteCount(length) || !length))
+  if (length !== null && typeof length !== "number")
     return null;
   if (length === null && offset === null)
     return null;
@@ -5581,8 +5232,6 @@ function returnedRange(value, size) {
 function writeOptions(options, mode) {
   if (!isRecord(options) || !isRecord(options.http_metadata))
     throw new TypeError("Invalid R2 write options");
-  if (mode === "multipart" && (("md5" in options) || ("checksum" in options)))
-    throw new TypeError("Invalid R2 multipart checksum");
   const http = options.http_metadata;
   const fields = {
     contentType: optionalString(http.content_type),
@@ -5631,7 +5280,7 @@ function listOptions(options) {
   const cursor = optionalString(options.cursor);
   const startAfter = optionalString(options.start_after);
   const { limit } = options;
-  if (limit !== null && limit !== undefined && (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 1000)) {
+  if (limit !== null && limit !== undefined && typeof limit !== "number") {
     throw new TypeError("Invalid R2 list limit");
   }
   return {
@@ -5644,7 +5293,7 @@ function listOptions(options) {
   };
 }
 function objectKey(key) {
-  if (typeof key !== "string" || !key || encoder7.encode(key).length > R2_KEY_MAX_BYTES)
+  if (typeof key !== "string")
     throw new TypeError("Invalid R2 key");
   return key;
 }
@@ -5706,7 +5355,7 @@ async function runR2Call(op, args, body, ctx) {
     });
   }
   if (op === "r2.deleteMany") {
-    if (!Array.isArray(args.keys) || args.keys.length > 1000)
+    if (!Array.isArray(args.keys))
       throw new TypeError("Invalid R2 delete batch");
     if (!isBucketMethod(bucket.delete))
       throw new TypeError("Invalid R2 bucket");
@@ -5780,12 +5429,7 @@ async function runR2Call(op, args, body, ctx) {
 }
 
 // js/analytics.ts
-var ANALYTICS_MAX_COLUMNS = 20;
-var ANALYTICS_MAX_INDEX_BYTES = 96;
-var ANALYTICS_MAX_BLOB_BYTES = 16384;
 var ANALYTICS_MAX_WRITES = 250;
-var PIPELINE_MAX_BYTES = 5000000;
-var encoder8 = new TextEncoder;
 function isDataset(value) {
   return isRecord(value) && typeof value.writeDataPoint === "function";
 }
@@ -5805,15 +5449,15 @@ async function runAnalyticsCall(op, args, ctx, body) {
     if (!isDataset(target) || !isRecord(point))
       throw new TypeError("Invalid Analytics Engine dataset or point");
     const { index, blobs, doubles } = point;
-    if (!Array.isArray(blobs) || blobs.length > ANALYTICS_MAX_COLUMNS || !Array.isArray(doubles) || doubles.length > ANALYTICS_MAX_COLUMNS)
+    if (!Array.isArray(blobs) || !Array.isArray(doubles))
       throw new TypeError("Invalid Analytics Engine columns");
     const binary = op === "analytics.writeBytes";
     if (binary ? !body : body?.length)
       throw new TypeError("Invalid Analytics Engine body");
     let offset = 0;
-    const field = (value, limit, label) => {
+    const field = (value, label) => {
       if (binary && body) {
-        if (!count(value) || value > limit || value > body.length - offset)
+        if (!count(value) || value > body.length - offset)
           throw new TypeError(`Invalid Analytics Engine ${label}`);
         const start = offset;
         offset += value;
@@ -5821,19 +5465,14 @@ async function runAnalyticsCall(op, args, ctx, body) {
       }
       if (typeof value !== "string")
         throw new TypeError(`Invalid Analytics Engine ${label}`);
-      const size = encoder8.encode(value).length;
-      if (size > limit)
-        throw new TypeError(`Invalid Analytics Engine ${label}`);
-      offset += size;
       return value;
     };
-    const indexes = index === null ? [] : [field(index, ANALYTICS_MAX_INDEX_BYTES, "index")];
-    const end = offset + ANALYTICS_MAX_BLOB_BYTES;
-    const values = blobs.map((v) => v === null ? null : field(v, end - offset, "blob payload"));
+    const indexes = index === null ? [] : [field(index, "index")];
+    const values = blobs.map((v) => v === null ? null : field(v, "blob payload"));
     if (binary && body?.length !== offset)
       throw new TypeError("Invalid Analytics Engine body");
     const numbers = doubles.map((value) => {
-      if (typeof value !== "number" || !Number.isFinite(value))
+      if (typeof value !== "number")
         throw new TypeError("Invalid Analytics Engine double");
       return value;
     });
@@ -5867,10 +5506,8 @@ function isPipeline(value) {
   return isRecord(value) && typeof value.send === "function";
 }
 async function sendPipeline(ctx, name, body) {
-  if (body.byteLength > PIPELINE_MAX_BYTES)
-    throw new RangeError("Pipeline batch too large");
-  const records = decodePlainJson(body);
-  if (!Array.isArray(records) || !records.every((item) => isRecord(item) && !Array.isArray(item)))
+  const records = JSON.parse(decodeWireText(body));
+  if (!Array.isArray(records))
     throw new TypeError("Expected Pipeline records");
   if (records.length) {
     const stream = binding(ctx.env, name);
@@ -5912,13 +5549,13 @@ function formatTrap(exports, err) {
 }
 
 // js/websocket.ts
-var encoder9 = new TextEncoder;
+var encoder6 = new TextEncoder;
 var WEBSOCKET_MAX_PENDING_BYTES = 33554432;
 var WEBSOCKET_MAX_PENDING_MESSAGES = 128;
 var WEBSOCKET_MAX_TAGS = 10;
 var WEBSOCKET_MAX_TAG_BYTES = 256;
 function validTag(tag) {
-  return typeof tag === "string" && encoder9.encode(tag).length <= WEBSOCKET_MAX_TAG_BYTES;
+  return typeof tag === "string" && encoder6.encode(tag).length <= WEBSOCKET_MAX_TAG_BYTES;
 }
 function frame(tag, body) {
   const bytes = new Uint8Array(1 + body.length);
@@ -5931,7 +5568,7 @@ function validCloseCode(code) {
 }
 function webSocketMessageFrame(data) {
   if (typeof data === "string")
-    return frame(0, encoder9.encode(data));
+    return frame(0, encoder6.encode(data));
   if (data instanceof ArrayBuffer)
     return frame(1, new Uint8Array(data));
   throw new TypeError("Invalid WebSocket message");
@@ -6015,7 +5652,7 @@ class ClientConnection {
         this.fail(1003);
         return;
       }
-      const bytes = typeof data === "string" ? encoder9.encode(data) : new Uint8Array(data);
+      const bytes = typeof data === "string" ? encoder6.encode(data) : new Uint8Array(data);
       if (this.events.length >= WEBSOCKET_MAX_PENDING_MESSAGES || this.pendingBytes + bytes.length > WEBSOCKET_MAX_PENDING_BYTES) {
         this.fail(1013);
         return;
@@ -6194,7 +5831,7 @@ class WebSocketConnection {
         this.stop(1003, "Unsupported message");
         return;
       }
-      const bytes = typeof data === "string" ? encoder9.encode(data) : new Uint8Array(data);
+      const bytes = typeof data === "string" ? encoder6.encode(data) : new Uint8Array(data);
       if (this.pendingCount >= WEBSOCKET_MAX_PENDING_MESSAGES || this.pendingBytes + bytes.length > WEBSOCKET_MAX_PENDING_BYTES) {
         this.stop(1013, "Message backlog exceeded");
         return;
@@ -6388,7 +6025,7 @@ function getR2Bucket(env, name) {
 function suspending(fn) {
   return new WebAssembly.Suspending(fn);
 }
-var encoder10 = new TextEncoder;
+var encoder7 = new TextEncoder;
 function readBytes(exports, ptr, len) {
   const p = ptr >>> 0;
   const n = len >>> 0;
@@ -6740,7 +6377,7 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
         const val = env ? env[key] : undefined;
         if (typeof val !== "string")
           return -1;
-        return sendResult(outPtr, outLen, encoder10.encode(val));
+        return sendResult(outPtr, outLen, encoder7.encode(val));
       },
       wb_kv_get: suspending(async (nsPtr, nsLen, keyPtr, keyLen, outPtr, outLen) => {
         const exports = requireExports(getExports);
@@ -6788,7 +6425,7 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
         const res = await ns.list(prefix ? { prefix } : undefined);
         const names = (res?.keys ?? []).map((k) => k.name).join(`
 `);
-        return writeOut(requireExports(getExports), outPtr, outLen, encoder10.encode(names));
+        return writeOut(requireExports(getExports), outPtr, outLen, encoder7.encode(names));
       }),
       wb_d1_run: suspending(async (nsPtr, nsLen, reqPtr, reqLen, outPtr, outLen) => {
         const exports = requireExports(getExports);
@@ -6857,8 +6494,6 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
         if (!q)
           return -2;
         const delay = Number(delaySec);
-        if (bodyLen < 0 || bodyLen > QUEUE_MESSAGE_MAX_BYTES || delay < 0 || delay > QUEUE_MAX_DELAY_SEC)
-          return -1;
         try {
           const body = readBytes(exports, bodyPtr, bodyLen).slice();
           await q.send(body, delay > 0 ? { contentType: "bytes", delaySeconds: delay } : { contentType: "bytes" });

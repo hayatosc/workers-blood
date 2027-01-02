@@ -161,6 +161,7 @@ fn search_settings(move options: AiSearchOptions) -> SearchSettings fails { Call
 }
 
 fn search_args(index: AiSearch, settings: SearchSettings) -> str fails { CallError } {
+    if index.instance is .Some(name) && is_js_blank(name) { fail .Failed }
     if index.instance.is_some() && settings.instance_ids.is_some() { fail .Failed }
     std.json.encode(index)
 }
@@ -193,11 +194,20 @@ fn run_search<T: std.Json>(index: AiSearch, request: SearchRequest) -> SearchRes
 }
 
 pub fn AiSearch.search<T: std.Json>(index: AiSearch, query: str, move options: AiSearchOptions = AiSearchOptions {}) -> SearchResult<T> needs { Host } fails { CallError } {
+    if is_js_blank(query) { fail .Failed }
     let request = SearchRequest { query: .Some(query.clone()), ai_search_options: search_settings(move options)? }
     run_search<T>(index, request)?
 }
 
+fn validate_search_messages(messages: [SearchMessage]) fails { CallError } {
+    for message in messages {
+        if message.role == .User && !is_js_blank(message.content) { return }
+    }
+    fail .Failed
+}
+
 pub fn AiSearch.search_messages<T: std.Json>(index: AiSearch, move messages: Vec<SearchMessage>, move options: AiSearchOptions = AiSearchOptions {}) -> SearchResult<T> needs { Host } fails { CallError } {
+    validate_search_messages(messages.view_of())?
     let request = SearchRequest { messages: .Some(move messages), ai_search_options: search_settings(move options)? }
     run_search<T>(index, request)?
 }
@@ -251,6 +261,8 @@ pub struct SearchCompletion<T> {
 }
 
 fn search_chat_request(move messages: Vec<SearchMessage>, move options: AiSearchOptions, move model: Option<str>) -> SearchChatRequest fails { CallError } {
+    validate_search_messages(messages.view_of())?
+    if model is .Some(name) && is_js_blank(name) { fail .Failed }
     SearchChatRequest {
         messages: move messages, model: move model, ai_search_options: search_settings(move options)?,
     }
@@ -390,12 +402,14 @@ pub fn AiSearch.items<T: std.Json>(index: AiSearch, move query: SearchItemQuery 
 }
 
 pub fn AiSearch.item_info<T: std.Json>(index: AiSearch, id: str) -> SearchDocument<T> needs { Host } fails { CallError } {
+    if is_js_blank(id) { fail .Failed }
     let item = call_json<SearchDocument<T>>("ai.itemInfo", std.json.encode(index), encode_host_json(id))?
     if item.id != id { fail .BadWire }
     item
 }
 
 pub fn AiSearch.download(index: AiSearch, id: str) -> SearchDownload needs { Host } fails { CallError } {
+    if is_js_blank(id) { fail .Failed }
     call_json<SearchDownload>("ai.download", std.json.encode(index), encode_host_json(id))?
 }
 
@@ -476,6 +490,8 @@ fn pack_search_upload(index: AiSearch, move document: SearchUpload, poll: Option
 }
 
 fn upload_search_document<T: std.Json>(index: AiSearch, move document: SearchUpload, poll: Option<SearchPoll>) -> T needs { Host } fails { CallError } {
+    if is_js_blank(document.name) || std.text.char_count(document.name) > 128u64 { fail .Failed }
+    if document.metadata is .Some(metadata) && metadata.len() > 5u64 { fail .Failed }
     let (args, data) = pack_search_upload(index, move document, poll)
     if data.len() > 10_485_760u64 { fail .Failed }
     call_json<T>("ai.upload", std.json.encode(args), data)?
@@ -585,12 +601,14 @@ struct AiArgs {
     options: AiRunOptions
 }
 
-fn ai_args(ai: Ai, model: str, options: AiRunOptions) -> str {
+fn ai_args(ai: Ai, model: str, options: AiRunOptions) -> str fails { CallError } {
+    if is_js_blank(model) { fail .Failed }
+    if options.gateway is .Some(gateway) && is_js_blank(gateway.id) { fail .Failed }
     std.json.encode(AiArgs { binding: ai.binding.clone(), model: model.clone(), options: options.clone() })
 }
 
 fn ai_call<I: std.Json, O: std.Json>(op: str, ai: Ai, model: str, input: I, options: AiRunOptions) -> O needs { Host } fails { CallError } {
-    call_json<O>(op, ai_args(ai, model, options), encode_host_json(input))?
+    call_json<O>(op, ai_args(ai, model, options)?, encode_host_json(input))?
 }
 
 pub fn Ai.run<I: std.Json, O: std.Json>(ai: Ai, model: str, input: I, options: AiRunOptions = AiRunOptions {}) -> O needs { Host } fails { CallError } {
@@ -598,7 +616,7 @@ pub fn Ai.run<I: std.Json, O: std.Json>(ai: Ai, model: str, input: I, options: A
 }
 
 pub fn Ai.run_raw<I: std.Json>(ai: Ai, model: str, input: I, options: AiRunOptions = AiRunOptions {}) -> StreamingResponse needs { Host } fails { CallError } {
-    let bytes = call("ai.raw", ai_args(ai, model, options), encode_host_json(input))?
+    let bytes = call("ai.raw", ai_args(ai, model, options)?, encode_host_json(input))?
     decode_streaming_response(bytes)?
 }
 
@@ -667,7 +685,14 @@ pub fn Ai.markdown_formats(ai: Ai) -> Vec<AiSupportedFormat> needs { Host } fail
     call_json<Vec<AiSupportedFormat>>("ai.markdownFormats", std.json.encode(ai), [])?
 }
 
+fn validate_conversion_options(options: AiConversionOptions) fails { CallError } {
+    if options.html_base_url is .Some(url) {
+        let _parsed = std.url.parse(url) catch { _ => fail .Failed }
+    }
+}
+
 pub fn Ai.to_markdown(ai: Ai, document: AiDocument, options: AiConversionOptions = AiConversionOptions {}) -> AiConversion needs { Host } fails { CallError } {
+    validate_conversion_options(options)?
     let args = AiDocumentArgs {
         binding: ai.binding.clone(), name: document.name.clone(),
         mime_type: document.mime_type.clone(), options: options.clone(),
@@ -705,6 +730,7 @@ fn pack_documents(ai: Ai, documents: [AiDocument], options: AiConversionOptions)
 
 pub fn Ai.to_markdown_batch(ai: Ai, documents: [AiDocument], options: AiConversionOptions = AiConversionOptions {}) -> Vec<AiConversion> needs { Host } fails { CallError }
     ensures { results => results.len() == documents.len() } {
+    validate_conversion_options(options)?
     if documents.is_empty() { return [] }
     let (batch, bytes) = pack_documents(ai, documents, options)
     let results = call_json<Vec<AiConversion>>("ai.toMarkdownBatch", std.json.encode(batch), bytes)?

@@ -41,28 +41,16 @@ describe('Stream library', () => {
     expect(dispose).toHaveBeenCalledTimes(3)
   })
 
-  it.each(
-    [
-      undefined,
-      null,
-      [],
-      { id: 'other' },
-      { creator: true },
-      { allowedOrigins: [null] },
-      { requireSignedURLs: 'false' },
-      { meta: { a: 1 } },
-      { meta: [] },
-      { scheduledDeletion: '' },
-      { maxDurationSeconds: 1.1 },
-      { thumbnailTimestampPct: 1.1 },
-    ].map((patch) => ({ patch })),
-  )('rejects malformed video changes before opening a video %#', async ({ patch }) => {
-    const video = vi.fn<() => unknown>()
-    const ctx = new Invocation({ STREAM: { video } })
-    const args = { binding: 'STREAM', id: 'clip', patch }
-    await expect(runVideoCall('video.update', args, ctx)).rejects.toThrow('Invalid Stream update')
-    expect(video).not.toHaveBeenCalled()
-  })
+  it.each([undefined, null, []].map((patch) => ({ patch })))(
+    'rejects malformed video changes before opening a video %#',
+    async ({ patch }) => {
+      const video = vi.fn<() => unknown>()
+      const ctx = new Invocation({ STREAM: { video } })
+      const args = { binding: 'STREAM', id: 'clip', patch }
+      await expect(runVideoCall('video.update', args, ctx)).rejects.toThrow('Invalid Stream update')
+      expect(video).not.toHaveBeenCalled()
+    },
+  )
 
   it('sends watermark options separately from the stream handle and releases failed uploads', async () => {
     const error = { name: 'QuotaReachedError', message: 'full', code: 10001, statusCode: 413 }
@@ -95,24 +83,6 @@ describe('Stream library', () => {
     expect(dispose).toHaveBeenCalledTimes(2)
   })
 
-  it.each([
-    { name: 1 },
-    { opacity: Number.NaN },
-    { scale: 1.1 },
-    { padding: -0.1 },
-    { position: 'bottom' },
-    { url: 'invalid' },
-  ])('rejects invalid watermark options before taking the stream %#', async (options) => {
-    const generate = vi.fn<() => Promise<unknown>>()
-    const ctx = new Invocation({ STREAM: { watermarks: { generate } } })
-    const input = new Blob(['picture']).stream()
-    const { id: stream } = ctx.streams.add(input)
-    const args = { binding: 'STREAM', stream, ...options }
-    await expect(runVideoCall('video.watermark.generate', args, ctx)).rejects.toThrow(TypeError)
-    expect(generate).not.toHaveBeenCalled()
-    expect(ctx.streams.take(stream)).toBe(input)
-  })
-
   it('forwards nanosecond bounds to a callable RPC target and disposes it', async () => {
     const dispose = vi.fn<() => void>()
     const list = vi.fn<(query: unknown) => Promise<unknown>>().mockResolvedValue([])
@@ -130,21 +100,6 @@ describe('Stream library', () => {
     )
     expect(list).toHaveBeenCalledExactlyOnceWith(query)
     expect(dispose).toHaveBeenCalledOnce()
-  })
-
-  it.each([
-    { query: [] },
-    { query: { limit: 0 } },
-    { query: { afterComp: 'gte' } },
-    { query: { before: 'time', beforeComp: '==' } },
-    { query: { extra: true } },
-  ])('rejects malformed video filters before listing videos %#', async ({ query }) => {
-    const list = vi.fn<() => Promise<unknown>>()
-    const ctx = new Invocation({ STREAM: { videos: { list } } })
-    await expect(runVideoCall('video.list', { binding: 'STREAM', query }, ctx)).rejects.toThrow(
-      /Invalid Stream/,
-    )
-    expect(list).not.toHaveBeenCalled()
   })
 
   it('releases the video handle on both typed and transport errors', async () => {
@@ -169,40 +124,10 @@ describe('Stream library', () => {
     const clip = vi.fn<(id: string, range: unknown) => Promise<unknown>>().mockRejectedValue(error)
     const ctx = new Invocation({ STREAM: { clip } })
     const args = { binding: 'STREAM', id: 'source' }
-    const invalid = [
-      [1, 1],
-      [4, 1],
-      [-1, 1],
-      [0, 1.5],
-      [0, Infinity],
-      [0, 2 ** 32],
-    ]
-    await Promise.all(
-      invalid.map(([startTimeSeconds, endTimeSeconds]) =>
-        expect(
-          runVideoCall('video.clip', { ...args, startTimeSeconds, endTimeSeconds }, ctx),
-        ).rejects.toThrow('Invalid Stream clip'),
-      ),
-    )
-    expect(clip).not.toHaveBeenCalled()
     const range = { startTimeSeconds: 0, endTimeSeconds: 45 }
     const reply = await runVideoCall('video.clip', { ...args, ...range }, ctx)
     expect(clip).toHaveBeenCalledExactlyOnceWith('source', range)
     expect(decodePlainJson(reply)).toEqual({ result: null, error })
-  })
-
-  it.each(['generate', 'delete'])('validates the download type before %s', async (action) => {
-    const video = vi.fn<() => unknown>()
-    const ctx = new Invocation({ STREAM: { video } })
-    const args = { binding: 'STREAM', id: 'one' }
-    await Promise.all(
-      [undefined, 'video', 'mp4', '', 0].map((kind) =>
-        expect(runVideoCall(`video.download.${action}`, { ...args, kind }, ctx)).rejects.toThrow(
-          'Invalid Stream download type',
-        ),
-      ),
-    )
-    expect(video).not.toHaveBeenCalled()
   })
 
   it('keeps pending audio progress and releases download handles on service errors', async () => {
@@ -283,26 +208,6 @@ describe('Stream library', () => {
     expect(ctx.streams.take(stream)).toBe(source)
     await source.cancel()
   })
-
-  it('rejects blank language tags before opening a video', async () => {
-    const video = vi.fn<() => unknown>()
-    const ctx = new Invocation({ STREAM: { video } })
-    const args = { binding: 'STREAM', id: 'one', language: ' ' }
-    await expect(runVideoCall('video.caption', args, ctx)).rejects.toThrow(
-      'Invalid caption language',
-    )
-    await expect(runVideoCall('video.captions', args, ctx)).rejects.toThrow(
-      'Invalid caption language',
-    )
-    await Promise.all(
-      ['upload', 'generate', 'delete'].map((action) =>
-        expect(runVideoCall(`video.caption.${action}`, args, ctx)).rejects.toThrow(
-          'Invalid caption language',
-        ),
-      ),
-    )
-    expect(video).not.toHaveBeenCalled()
-  })
 })
 
 function upload(binding: unknown) {
@@ -356,26 +261,6 @@ describe('Media binding', () => {
     expect(ctx.streams.take(2)).toBe(stream)
     await stream.cancel()
     await source.cancel()
-  })
-
-  it.each([
-    { width: 9 },
-    { height: 2001 },
-    { fit: 'pad' },
-    { time_sec: -1 },
-    { time_sec: 601 },
-    { output: { mode: 'video', audio: false, duration: 0 } },
-    { output: { mode: 'audio', duration: 61 } },
-    { output: { mode: 'frame', format: 'webp' } },
-    { output: { mode: 'frame', format: 'jpg', duration: 5 } },
-    { output: { mode: 'spritesheet', count: 0, duration: 20 } },
-    { output: { mode: 'audio', audio: false, duration: 30 } },
-  ])('rejects invalid media settings before calling input %#', async (invalid) => {
-    const input = vi.fn<() => void>()
-    const { ctx, cancel } = media({ input })
-    await expect(transformMedia({ ...args, ...invalid }, ctx)).rejects.toThrow(TypeError)
-    expect(input).not.toHaveBeenCalled()
-    expect(cancel).toHaveBeenCalledOnce()
   })
 
   it.each(['input', 'transform', 'output', 'response'])(
@@ -533,32 +418,6 @@ describe('composed images', () => {
     expect(ctx.streams.take(4)).toBe(stream)
   })
 
-  it.each([
-    { left: 0, right: 0 },
-    { top: 1, bottom: 2 },
-    { left: 1.5 },
-    { bottom: 2147483648 },
-    { opacity: NaN },
-    { opacity: -0.1 },
-    { opacity: 1.1 },
-    { repeat: 'xy' },
-    { composite: 'unknown' },
-  ])('rejects invalid draw options %j before calling the binding', async (options) => {
-    const input = vi.fn<() => unknown>()
-    const { call, ctx, cancel } = upload({ input })
-    const release = vi.fn<() => void>()
-    const { id } = ctx.streams.add(new ReadableStream({ cancel: release }))
-    await expect(
-      call('images.compose', {
-        transforms: [{ op: 'draw', stream: id, transforms: [], options }],
-        format: 'image/png',
-      }),
-    ).rejects.toThrow(TypeError)
-    expect(input).not.toHaveBeenCalled()
-    expect(cancel).toHaveBeenCalledOnce()
-    expect(release).toHaveBeenCalledOnce()
-  })
-
   it('rejects a reused source and cancels earlier layers without consuming unrelated streams', async () => {
     const input = vi.fn<() => unknown>()
     const { call, ctx, id, cancel } = upload({ input })
@@ -676,24 +535,10 @@ describe('streamed image transforms', () => {
   it.each([
     { transforms: null },
     { transforms: [null] },
-    { transforms: [{ width: 0 }] },
-    { transforms: [{ width: 1 }, { height: 2 ** 32 }] },
-    { transforms: [{ fit: 'stretch' }] },
-    { transforms: [{ rotate: 45 }] },
-    { transforms: [{ gravity: 'middle' }] },
-    { transforms: [{ flip: 'vh' }] },
-    { transforms: [{ blur: -1 }] },
-    { transforms: [{ blur: 0.5 }] },
-    { transforms: [{ blur: 251 }] },
-    { transforms: [{ sharpen: Number.NaN }] },
-    { transforms: [{ sharpen: 10.1 }] },
-    { transforms: [{ background: { red: 1, green: 2, blue: 3, alpha: 256 } }] },
+    { transforms: [{ sharpen: null }] },
     { transforms: [{ background: { red: 1, green: 2, blue: 3 } }] },
-    { format: 'text/html' },
-    { quality: 0 },
-    { quality: 101 },
     { anim: 'false' },
-  ])('rejects %j before starting a transform', async (invalid) => {
+  ])('rejects malformed transform input %j before starting', async (invalid) => {
     const input = vi.fn<() => void>()
     const { call, cancel } = upload({ input })
     await expect(call('images.transform', { ...args, ...invalid })).rejects.toThrow(TypeError)

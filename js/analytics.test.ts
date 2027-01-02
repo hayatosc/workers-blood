@@ -1,14 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
-import {
-  ANALYTICS_MAX_COLUMNS,
-  ANALYTICS_MAX_INDEX_BYTES,
-  ANALYTICS_MAX_BLOB_BYTES,
-  ANALYTICS_MAX_WRITES,
-  PIPELINE_MAX_BYTES,
-  runAnalyticsCall,
-  sendPipeline,
-} from './analytics.ts'
+import { ANALYTICS_MAX_WRITES, runAnalyticsCall, sendPipeline } from './analytics.ts'
 import { Invocation, json, MissingBinding } from './invocation.ts'
 
 describe('Basin Pipelines', () => {
@@ -27,18 +19,14 @@ describe('Basin Pipelines', () => {
     expect(await result).toEqual(new Uint8Array())
   })
 
-  it('validates all records before sending and skips empty batches', async () => {
+  it('skips empty batches and rejects malformed wire envelopes', async () => {
     const send = vi.fn<() => Promise<void>>()
     const ctx = new Invocation({ EVENTS: { send } })
     await sendPipeline(ctx, 'EVENTS', json([]))
-    await Promise.all(
-      [{}, [null], ['bad'], [{}, []], [{ nested: [2 ** 53] }]].map((input) =>
-        expect(sendPipeline(ctx, 'EVENTS', json(input))).rejects.toThrow(TypeError),
-      ),
+    await expect(sendPipeline(ctx, 'EVENTS', json({}))).rejects.toThrow(TypeError)
+    await expect(sendPipeline(ctx, 'EVENTS', new Uint8Array([255]))).rejects.toThrow(
+      'valid for encoding',
     )
-    await expect(
-      sendPipeline(ctx, 'EVENTS', new Uint8Array(PIPELINE_MAX_BYTES + 1)),
-    ).rejects.toThrow(RangeError)
     expect(send).not.toHaveBeenCalled()
   })
 
@@ -53,44 +41,28 @@ describe('Basin Pipelines', () => {
 })
 
 describe('Workers Analytics', () => {
-  it('keeps column, byte and write limits in sync with Blood', () => {
+  it('keeps the invocation write limit in sync with Blood', () => {
     const lines = readFileSync(
       new URL('../pkg/workers/src/host/analytics.blood', import.meta.url),
       'utf8',
     ).split('\n')
-    for (const [name, limit] of Object.entries({
-      ANALYTICS_MAX_COLUMNS,
-      ANALYTICS_MAX_INDEX_BYTES,
-      ANALYTICS_MAX_BLOB_BYTES,
-      ANALYTICS_MAX_WRITES,
-      PIPELINE_MAX_BYTES,
-    })) {
-      expect(lines).toContain(`pub const ${name}: u64 = ${limit}u64`)
-    }
+    expect(lines).toContain(`pub const ANALYTICS_MAX_WRITES: u64 = ${ANALYTICS_MAX_WRITES}u64`)
   })
-  it('checks UTF-8 byte budgets and column counts before writing', async () => {
+  it('forwards text points without revalidating Blood-owned limits', async () => {
     const writeDataPoint = vi.fn<() => void>()
     const ctx = new Invocation({ DATA: { writeDataPoint } })
-    const write = (point: unknown) =>
-      runAnalyticsCall('analytics.write', { binding: 'DATA', point }, ctx)
-    const valid = {
+    const point = {
       index: 'é'.repeat(48),
       blobs: ['é'.repeat(8192), null],
       doubles: Array.from({ length: 20 }, () => 1.5),
     }
-    await write(valid)
-    await expect(write({ ...valid, index: valid.index + 'a' })).rejects.toThrow('index')
-    await expect(write({ ...valid, blobs: [...valid.blobs, 'a'] })).rejects.toThrow('payload')
-    await expect(
-      write({ ...valid, blobs: Array.from({ length: 21 }, () => null) }),
-    ).rejects.toThrow('columns')
-    await Promise.all(
-      [Number.NaN, Infinity, -Infinity].map((value) =>
-        expect(write({ ...valid, doubles: [1, value, 2] })).rejects.toThrow('double'),
-      ),
-    )
+    await runAnalyticsCall('analytics.write', { binding: 'DATA', point }, ctx)
+    expect(writeDataPoint).toHaveBeenCalledExactlyOnceWith({
+      indexes: [point.index],
+      blobs: point.blobs,
+      doubles: point.doubles,
+    })
     expect(ctx.analyticsWrites).toBe(1)
-    expect(writeDataPoint).toHaveBeenCalledOnce()
   })
   it('preserves arbitrary index bytes, empty buffers and nulls without retaining the input', async () => {
     const writeDataPoint = vi.fn<() => void>()
@@ -113,15 +85,12 @@ describe('Workers Analytics', () => {
   })
 
   it.each([
-    [97, [], 97],
-    [null, [16385], 16385],
     [1, [2], 2],
     [1, [1], 3],
     [0, [-1], 0],
     ['str', [0], 0],
     [null, [1.5], 2],
     [null, [null, 'str'], 0],
-    [null, Array.from({ length: 21 }, () => 0), 0],
   ])(
     'rejects malformed binary point index %j, blobs %j and size %i before writing',
     async (index, blobs, size) => {

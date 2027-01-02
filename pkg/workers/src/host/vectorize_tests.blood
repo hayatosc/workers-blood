@@ -19,17 +19,23 @@ test "Vectorize describe checks dimensions and exact counts while retaining prog
             processed_up_to_datetime: if t.bool() { .Some("2024-07-22T18:25:44.442097Z") } else { .None },
             processed_up_to_mutation: if t.bool() { .Some(t.utf8(80)) } else { .None },
         }
-        let result = try decode_vectorize_info(std.json.encode(info))
+        let wire = VectorizeIndexInfoWire {
+            dimensions, vector_count,
+            metric: info.metric.clone(),
+            processed_up_to_datetime: info.processed_up_to_datetime.clone(),
+            processed_up_to_mutation: info.processed_up_to_mutation.clone(),
+        }
+        let result = try decode_vectorize_info(std.json.encode(wire))
         if dimensions < 1u32 || dimensions > 1536u32 || vector_count >= 9_007_199_254_740_992u64 { return result is .Err(.BadWire) }
         result == .Ok(info)
     }
 }
 
 test "Vectorize describe requires counts but accepts a fresh index without any mutation" {
-    let fresh = decode_vectorize_info(r#"{"vector_count":0,"dimensions":768}"#)?
+    let fresh = decode_vectorize_info(r#"{"vectorCount":0,"dimensions":768}"#)?
     assert fresh.vector_count == 0u64 && fresh.dimensions == 768u32
     assert fresh.processed_up_to_mutation.is_none() && fresh.processed_up_to_datetime.is_none()
-    for invalid in [r#"{"dimensions":10}"#, r#"{"vector_count":1}"#, r#"{"dimensions":8,"vector_count":-1}"#, r#"{"dimensions":1,"vector_count":1.5}"#] {
+    for invalid in [r#"{"dimensions":10}"#, r#"{"vectorCount":1}"#, r#"{"dimensions":8,"vectorCount":-1}"#, r#"{"dimensions":1,"vectorCount":1.5}"#] {
         assert (try decode_vectorize_info(invalid)) is .Err(.BadWire)
     }
 }
@@ -88,7 +94,8 @@ test "vectorize_query_args encodes V2 options" {
     let query = VectorizeQuery<VectorizeTestMetadata> { return_metadata: .Indexed, top_k: 100, r#namespace: .Some("books") }
     let encoded = vectorize_query_args("INDEX", query)?
     assert encoded.contains(r#""namespace":"books""#)
-    assert encoded.contains("indexed")
+    assert encoded.contains(r#""topK":100"#) && encoded.contains(r#""returnValues":false"#)
+    assert encoded.contains(r#""returnMetadata":"indexed""#)
     query.return_values = true
     assert (try vectorize_query_args("INDEX", query)).is_err()
 }

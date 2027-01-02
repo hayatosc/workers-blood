@@ -50,8 +50,6 @@ import { Sockets } from './sockets.ts'
 import { classifyD1Error, runD1, runD1Call, type D1DatabaseLike } from './d1.ts'
 import {
   applyQueueDispositions,
-  QUEUE_MAX_DELAY_SEC,
-  QUEUE_MESSAGE_MAX_BYTES,
   runQueueCall,
   decodeQueueResults,
   prepareQueueBatch,
@@ -840,13 +838,6 @@ function createImports(
           const q = getQueueProducer(env, nsName)
           if (!q) return -2
           const delay = Number(delaySec)
-          if (
-            bodyLen < 0 ||
-            bodyLen > QUEUE_MESSAGE_MAX_BYTES ||
-            delay < 0 ||
-            delay > QUEUE_MAX_DELAY_SEC
-          )
-            return -1
           try {
             const body = readBytes(exports, bodyPtr, bodyLen).slice()
             await q.send(

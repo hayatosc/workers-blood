@@ -64,16 +64,12 @@ export function workflowEvent(event: WorkflowEventLike) {
 }
 
 function workflowName(value: unknown): string {
-  if (typeof value !== 'string' || !/^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,99}$/u.test(value))
-    throw new TypeError('Invalid workflow instance ID or event type')
+  if (typeof value !== 'string') throw new TypeError('Invalid workflow instance ID or event type')
   return value
 }
 
 function stepName(name: unknown) {
-  if (typeof name !== 'string' || name.length > 256)
-    throw new TypeError('Invalid Workflow step name')
-  for (const char of name)
-    if (char.charCodeAt(0) < 32) throw new TypeError('Invalid Workflow step name')
+  if (typeof name !== 'string') throw new TypeError('Invalid Workflow step name')
   return name
 }
 
@@ -82,13 +78,7 @@ function retentionOptions(value: unknown) {
   if (!isRecord(value) || Array.isArray(value)) throw new TypeError('Invalid workflow retention')
   const { success_ms: successRetention, error_ms: errorRetention } = value
   for (const duration of [successRetention, errorRetention]) {
-    if (
-      duration !== undefined &&
-      (typeof duration !== 'number' ||
-        !Number.isInteger(duration) ||
-        duration < 0 ||
-        duration > WORKFLOW_MAX_RETENTION_MS)
-    )
+    if (duration !== undefined && typeof duration !== 'number')
       throw new TypeError('Invalid workflow retention duration')
   }
   if (successRetention === undefined && errorRetention === undefined) return {}
@@ -111,19 +101,12 @@ function createOptions(value: unknown) {
 
 function batchOptions(value: unknown) {
   if (Array.isArray(value)) {
-    const count = value.length
-    if (count < 1 || count > WORKFLOW_MAX_BATCH) throw new TypeError('Invalid workflow batch')
-    return { count, request: { instances: value.map(createOptions) } }
+    return { count: value.length, request: { instances: value.map(createOptions) } }
   }
   if (!isRecord(value) || value.id !== undefined || value.instances !== undefined)
     throw new TypeError('Invalid workflow batch')
   const { count } = value
-  if (
-    typeof count !== 'number' ||
-    !Number.isInteger(count) ||
-    count < 1 ||
-    count > WORKFLOW_MAX_BATCH
-  )
+  if (typeof count !== 'number' || !Number.isInteger(count))
     throw new TypeError('Invalid workflow batch size')
   return { count, request: { count, ...createOptions(value) } }
 }
@@ -175,11 +158,8 @@ function stepConfig({
     if (
       typeof limit !== 'number' ||
       !Number.isInteger(limit) ||
-      limit < 0 ||
-      limit > WORKFLOW_MAX_RETRIES ||
       typeof delay !== 'number' ||
       !Number.isSafeInteger(delay) ||
-      delay < 0 ||
       (backoff !== undefined &&
         backoff !== 'constant' &&
         backoff !== 'linear' &&
@@ -189,7 +169,7 @@ function stepConfig({
     config.retries = { limit, delay, ...(backoff !== undefined && { backoff }) }
   }
   if (timeout !== undefined) {
-    if (typeof timeout !== 'number' || !Number.isSafeInteger(timeout) || timeout < 1)
+    if (typeof timeout !== 'number' || !Number.isSafeInteger(timeout))
       throw new TypeError('Invalid Workflow step timeout')
     config.timeout = timeout
   }
@@ -209,13 +189,7 @@ async function waitForEvent(
   if (!isRecord(request)) throw new TypeError('Invalid event wait')
   const type = workflowName(request.event_type)
   const timeout = request.timeout_ms
-  if (
-    timeout !== undefined &&
-    (typeof timeout !== 'number' ||
-      !Number.isInteger(timeout) ||
-      timeout < 1000 ||
-      timeout > WORKFLOW_MAX_WAIT_MS)
-  )
+  if (timeout !== undefined && (typeof timeout !== 'number' || !Number.isInteger(timeout)))
     throw new TypeError('Invalid event timeout')
   const event = await step
     .waitForEvent(name, { type, ...(timeout !== undefined && { timeout }) })
@@ -366,8 +340,7 @@ export async function runWorkflowCall(
       const relative = op === 'workflow.sleep'
       const method = relative ? 'sleep' : 'sleepUntil'
       if (!workflow.step[method]) throw new MissingBinding('No Workflow sleep API')
-      const max = relative ? WORKFLOW_MAX_WAIT_MS : 8_640_000_000_000_000
-      if (typeof input !== 'number' || !Number.isInteger(input) || input < 0 || input > max)
+      if (typeof input !== 'number' || !Number.isInteger(input))
         throw new TypeError('Invalid Workflow sleep time')
       await workflow.step[method](name, input)
       return new Uint8Array()
@@ -452,8 +425,6 @@ export async function runWorkflowCall(
       if (
         typeof count !== 'number' ||
         !Number.isInteger(count) ||
-        count < 1 ||
-        count > 0xffff_ffff ||
         (type !== 'do' && type !== 'sleep' && type !== 'waitForEvent')
       )
         throw new TypeError('Invalid Workflow restart target')

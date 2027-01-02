@@ -101,6 +101,62 @@ export function encodePlainJson(value: unknown, kind: JsonKind = 'JSON'): Uint8A
   return json(plainJson(value, kind))
 }
 
+function hostJsonValue(value: unknown, parents: Set<object>): JsonValue {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return value
+  if (typeof value === 'number') {
+    checkNumber(value, 'JSON')
+    return value
+  }
+  if (ArrayBuffer.isView(value)) {
+    if (
+      value instanceof Int8Array ||
+      value instanceof Uint8Array ||
+      value instanceof Uint8ClampedArray ||
+      value instanceof Int16Array ||
+      value instanceof Uint16Array ||
+      value instanceof Int32Array ||
+      value instanceof Uint32Array ||
+      value instanceof Float32Array ||
+      value instanceof Float64Array
+    )
+      return Array.from(value, (item) => {
+        if (!Number.isFinite(item)) throw new TypeError('Invalid host number')
+        return item
+      })
+    throw new TypeError('Invalid host bytes')
+  }
+  if (!isRecord(value) || parents.has(value)) throw new TypeError('Invalid host value')
+  const proto: unknown = Object.getPrototypeOf(value)
+  const array = Array.isArray(value)
+  if (array ? proto !== Array.prototype : proto !== Object.prototype && proto !== null)
+    throw new TypeError('Invalid host object')
+  parents.add(value)
+  if (array) {
+    if (Object.keys(value).length !== value.length) throw new TypeError('Invalid host array')
+    const items = value.map((item) => hostJsonValue(item, parents))
+    parents.delete(value)
+    return items
+  }
+  const out: Record<string, JsonValue> = {}
+  for (const key of Reflect.ownKeys(value)) {
+    const property = Object.getOwnPropertyDescriptor(value, key)
+    if (typeof key !== 'string' || !property?.enumerable || !('value' in property))
+      throw new TypeError('Invalid host property')
+    if (property.value !== undefined) out[key] = hostJsonValue(property.value, parents)
+  }
+  parents.delete(value)
+  return out
+}
+
+export function encodeHostJson(value: unknown): Uint8Array {
+  return json(hostJsonValue(value, new Set()))
+}
+
+export function bindingMethod(value: unknown, key: string): (...args: unknown[]) => unknown {
+  if (!hasMethod(value, key)) throw new TypeError(`Invalid ${key} binding`)
+  return value[key].bind(value)
+}
+
 export class MissingBinding extends Error {}
 
 export function binding(env: Record<string, unknown>, name: unknown): unknown {
