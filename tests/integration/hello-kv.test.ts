@@ -188,6 +188,41 @@ describe('hello-kv Worker on workerd (Vitest)', () => {
     expect((await call('/namespace/not-present?type=text')).status).toBe(404)
   })
 
+  it('reports cache status independently of KV misses, values and page metadata', async () => {
+    const hit = { value: '茶', metadata: { label: '緑茶' }, cacheStatus: 'HIT' }
+    const miss = { value: null, metadata: null, cacheStatus: 'MISS' }
+    const KV = {
+      get: unavailable,
+      put: unavailable,
+      delete: unavailable,
+      getWithMetadata: vi
+        .fn<() => Promise<unknown>>()
+        .mockResolvedValueOnce(hit)
+        .mockResolvedValueOnce(miss)
+        .mockResolvedValueOnce(
+          new Map<string, unknown>([
+            ['a', hit],
+            ['b', miss],
+          ]),
+        ),
+      list: () => Promise.resolve({ keys: [], list_complete: true, cacheStatus: 'STALE' }),
+    }
+    const read = async (url: string) => {
+      const response = await namespaceWorker.fetch(new Request('https://app' + url), { KV })
+      expect(response.status).toBe(200)
+      const data: unknown = await response.json()
+      return data
+    }
+    const cached = { value: '茶', metadata: { label: '緑茶' }, cache_status: 'hit' }
+    const absent = { value: null, metadata: null, cache_status: 'miss' }
+    expect(await read('/namespace/a?type=metadata')).toEqual(cached)
+    expect(await read('/namespace/b?type=metadata')).toEqual(absent)
+    expect(await read('/namespace?type=metadata&keys=b,a,b')).toEqual([absent, cached, absent])
+    const page = { keys: [], list_complete: true, cursor: '', cache_status: 'stale' }
+    expect(await read('/namespace')).toEqual(page)
+    expect(await read('/namespace?type=metadata')).toEqual(page)
+  })
+
   it('decodes the keys selector while keeping escaped commas inside each key', async () => {
     await env.KV.put('a,b', 'first')
     await env.KV.put('two words', 'second')

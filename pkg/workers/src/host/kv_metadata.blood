@@ -11,29 +11,35 @@ pub struct KvMetadataTooLarge {
 pub struct KvStringWithMetadata<T> {
     pub value: Option<str>
     pub metadata: Option<T>
+    @std.Json(omit_empty)
+    pub cache_status: Option<workers.KvCacheStatus> = .None
 }
 
 @derive(std.Json, Eq, Show, Copy)
 pub struct KvJsonWithMetadata<V, M> {
     pub value: V
     pub metadata: Option<M>
+    @std.Json(omit_empty)
+    pub cache_status: Option<workers.KvCacheStatus> = .None
 }
 
 @derive(Copy)
 pub struct KvReaderWithMetadata<T> {
     pub value: BodyStream
     pub metadata: Option<T>
+    pub cache_status: Option<workers.KvCacheStatus> = .None
 }
 
 @derive(std.Json)
 struct KvStreamReply {
     value: BodyStream
     metadata_json: str
+    cache_status: Option<workers.KvCacheStatus> = .None
 }
 
 fn decode_kv_reader<T: std.Json>(hit: KvStreamReply) -> KvReaderWithMetadata<T> fails { std.json.Bad } {
     let metadata = std.json.decode<Option<T>>(hit.metadata_json)?
-    KvReaderWithMetadata { value: hit.value, metadata }
+    KvReaderWithMetadata { value: hit.value, metadata, cache_status: hit.cache_status }
 }
 
 pub fn kv_get_reader_with_metadata<T: std.Json>(binding: str, key: workers.KvKey, opts: workers.KvGetOptions = workers.KvGetOptions {}) -> Option<KvReaderWithMetadata<T>> needs { Host } fails { workers.KvError } {
@@ -59,6 +65,8 @@ pub struct KvListWithMetadata<T> {
     pub keys: Vec<KvListKeyWithMetadata<T>>
     pub list_complete: bool
     pub cursor: str
+    @std.Json(omit_empty)
+    pub cache_status: Option<workers.KvCacheStatus> = .None
 }
 
 pub fn kv_list_with_metadata<T: std.Json>(binding: str, opts: workers.KvListOptions) -> KvListWithMetadata<T> needs { Host } fails { workers.KvError } {
@@ -89,11 +97,20 @@ pub fn kv_put_reader_with_metadata<T: std.Json>(binding: str, key: workers.KvKey
     kv_write_reader(binding, key, stream, opts, .Some(encoded))?
 }
 
+@derive(std.Json, Copy)
+struct KvTag<T> {
+    metadata: Option<T>
+    cache_status: Option<workers.KvCacheStatus> = .None
+    missing: bool = false
+}
+
 fn decode_kv_text_with_metadata<T: std.Json>(move data: Vec<u8>) -> KvStringWithMetadata<T> fails { workers.KvError } {
     if data.is_empty() { return KvStringWithMetadata { value: .None, metadata: .None } }
     let n = kv_text_length(data.view_of())?
-    let metadata = decode_host_json<Option<T>>(data.view_of()[n..data.len() - 4u64]) catch { _ => fail .HostFailure { code: -4 } }
-    KvStringWithMetadata { value: .Some(take_kv_text(move data, n)?), metadata }
+    let tag = decode_host_json<KvTag<T>>(data.view_of()[n..data.len() - 4u64]) catch { _ => fail .HostFailure { code: -4 } }
+    if tag.missing && (n != 0u64 || tag.metadata.is_some()) { fail .HostFailure { code: -4 } }
+    let value: Option<str> = if tag.missing { .None } else { .Some(take_kv_text(move data, n)?) }
+    KvStringWithMetadata { value, metadata: move tag.metadata, cache_status: tag.cache_status }
 }
 
 pub fn kv_get_string_with_metadata<T: std.Json>(binding: str, key: workers.KvKey, opts: workers.KvGetOptions = workers.KvGetOptions {}) -> KvStringWithMetadata<T> needs { Host } fails { workers.KvError } {
@@ -106,14 +123,14 @@ fn decode_kv_metadata_batch<T: std.Json>(data: [u8], count: u64) -> Vec<KvString
     let r = std.bytes.Reader.new(data)
     let values = read_kv_values(mut r, count)?
     let invalid = workers.KvError.HostFailure { code: -4 }
-    let tags = decode_host_json<Vec<Option<T>>>(data[r.pos()..]) catch { _ => fail invalid }
+    let tags = decode_host_json<Vec<KvTag<T>>>(data[r.pos()..]) catch { _ => fail invalid }
     if tags.len() != count { fail invalid }
     tags.reverse()
     let out = Vec.with_capacity<KvStringWithMetadata<T>>(count)
     for value in move values {
-        let .Some(metadata) = tags.try_pop() else { fail invalid }
-        if value.is_none() && metadata.is_some() { fail invalid }
-        out.push(KvStringWithMetadata { value, metadata })
+        let .Some(tag) = tags.try_pop() else { fail invalid }
+        if value.is_none() != tag.missing || (tag.missing && tag.metadata.is_some()) { fail invalid }
+        out.push(KvStringWithMetadata { value, metadata: move tag.metadata, cache_status: tag.cache_status })
     }
     out
 }
@@ -126,7 +143,7 @@ pub fn kv_get_strings_with_metadata<T: std.Json>(binding: str, keys: Vec<workers
 
 fn decode_kv_json_entry<V: std.Json, M>(move entry: KvStringWithMetadata<M>) -> Option<KvJsonWithMetadata<V, M>> fails { std.json.Bad } {
     let .Some(text) = entry.value else { return .None }
-    .Some(KvJsonWithMetadata { value: std.json.decode<V>(text)?, metadata: move entry.metadata })
+    .Some(KvJsonWithMetadata { value: std.json.decode<V>(text)?, metadata: move entry.metadata, cache_status: entry.cache_status })
 }
 
 fn decode_kv_json_entries<V: std.Json, M>(move entries: Vec<KvStringWithMetadata<M>>) -> Vec<Option<KvJsonWithMetadata<V, M>>> fails { std.json.Bad } {

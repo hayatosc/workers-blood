@@ -86,7 +86,10 @@ fn draw_tagged_batch(mut t: std.Tape) -> KvTaggedBatch {
         if t.pick(4) == 0u64 { rows.push(.None); continue }
         let value: Option<u64> = if t.bool() { .Some(t.pick_any()) } else { .None }
         let metadata: Option<str> = if t.bool() { .Some(t.utf8(40)) } else { .None }
-        rows.push(.Some(KvJsonWithMetadata { value, metadata }))
+        let cache_status: Option<workers.KvCacheStatus> = match t.pick(3) {
+            0 => .None, 1 => .Some(.Miss), _ => .Some(.Revalidated),
+        }
+        rows.push(.Some(KvJsonWithMetadata { value, metadata, cache_status }))
     }
     KvTaggedBatch { rows, invalid: t.pick(4) == 0u64 }
 }
@@ -98,7 +101,7 @@ enum KvTaggedRead {
 }
 
 @derive(Copy, Eq)
-enum KvTaggedFault { None, LoseNull, LoseMetadata, SkipBadRow }
+enum KvTaggedFault { None, LoseNull, LoseMetadata, LoseStatus, SkipBadRow }
 
 fn read_tagged_batch(c: KvTaggedBatch, fault: KvTaggedFault) -> KvTaggedRead {
     let entries: Vec<KvStringWithMetadata<str>> = []
@@ -107,6 +110,7 @@ fn read_tagged_batch(c: KvTaggedBatch, fault: KvTaggedFault) -> KvTaggedRead {
             entries.push(KvStringWithMetadata {
                 value: .Some(std.json.encode(hit.value)),
                 metadata: if fault == .LoseMetadata { .None } else { hit.metadata.clone() },
+                cache_status: if fault == .LoseStatus { .None } else { hit.cache_status },
             })
         } else {
             entries.push(KvStringWithMetadata { value: .None, metadata: .None })
@@ -132,9 +136,9 @@ test "KV JSON batches retain typed metadata and nullable values at every positio
     )
 }
 
-test "KV JSON batches detect lost nulls, dropped metadata and partial success" {
+test "KV JSON batches detect lost nulls, metadata, cache status and partial success" {
     let mutants: Vec<(str, KvTaggedFault)> = [
-        ("lose_null", .LoseNull), ("lose_metadata", .LoseMetadata), ("skip_bad_row", .SkipBadRow),
+        ("lose_null", .LoseNull), ("lose_metadata", .LoseMetadata), ("lose_status", .LoseStatus), ("skip_bad_row", .SkipBadRow),
     ]
     for (name, fault) in mutants {
         let proof = verify.check_compare<KvTaggedBatch, KvTaggedRead>(
@@ -150,10 +154,11 @@ test "KV readers preserve stream identity and optional typed metadata" (seed: u6
         let stream = BodyStream { id: t.uint_span(1, 4294967295).to_u32() }
         let tag = KvTestMetadata { label: t.utf8(120), enabled: t.bool() }
         let metadata: Option<KvTestMetadata> = if t.bool() { .Some(tag) } else { .None }
-        let reply = KvStreamReply { value: stream, metadata_json: std.json.encode(metadata) }
+        let cache_status: Option<workers.KvCacheStatus> = if t.bool() { .Some(.Updating) } else { .None }
+        let reply = KvStreamReply { value: stream, metadata_json: std.json.encode(metadata), cache_status }
         let .Ok(decoded) = (try std.json.decode<KvStreamReply>(std.json.encode(reply))) else { return false }
         let .Ok(reader) = (try decode_kv_reader<KvTestMetadata>(decoded)) else { return false }
-        reader.value == stream && reader.metadata == metadata
+        reader.value == stream && reader.metadata == metadata && reader.cache_status == cache_status
     }
 }
 
@@ -191,9 +196,11 @@ test "KV single text consumes its buffer and decodes metadata at the byte bounda
         let bytes = tagged_text_bytes(text, "")
         let .Ok(.Some(actual)) = (try decode_kv_text(move bytes)) else { return false }
         if actual != text { return false }
-        let tagged = tagged_text_bytes(text, std.json.encode(metadata))
+        let status: Option<workers.KvCacheStatus> = if t.bool() { .Some(.Hit) } else { .None }
+        let tag = KvTag { metadata: metadata.clone(), cache_status: status }
+        let tagged = tagged_text_bytes(text, std.json.encode(tag))
         let .Ok(entry) = (try decode_kv_text_with_metadata<str>(move tagged)) else { return false }
-        entry.value == .Some(text) && entry.metadata == metadata
+        entry.value == .Some(text) && entry.metadata == metadata && entry.cache_status == status
     }
 }
 
@@ -218,12 +225,12 @@ test "KV bulk values preserve raw text, misses and aligned metadata" (seed: u64)
         data.push_u32_le(0)
         let size = 0u32
         let values: Vec<Option<str>> = []
-        let tags: Vec<Option<str>> = []
+        let tags: Vec<KvTag<str>> = []
         for _ in 0..t.pick(24) {
             if t.pick(4) == 0 {
                 data.push_byte(0)
                 values.push(.None)
-                tags.push(.None)
+                tags.push(KvTag { metadata: .None, missing: true, cache_status: .Some(.Miss) })
                 continue
             }
             let text = if t.bool() { t.utf8(96) } else { "" }
@@ -232,7 +239,8 @@ test "KV bulk values preserve raw text, misses and aligned metadata" (seed: u64)
             data.push_str(text)
             size += text.len().to_u32()
             values.push(.Some(text))
-            tags.push(if t.bool() { .Some(t.utf8(16)) } else { .None })
+            let metadata: Option<str> = if t.bool() { .Some(t.utf8(16)) } else { .None }
+            tags.push(KvTag { metadata, cache_status: if t.bool() { .Some(.Hit) } else { .None } })
         }
         data.put_u32_le(0, size)
         let count = values.len()
@@ -244,7 +252,7 @@ test "KV bulk values preserve raw text, misses and aligned metadata" (seed: u64)
         let .Ok(rows) = (try decode_kv_metadata_batch<str>(data.view_of(), count)) else { return false }
         if rows.len() != count { return false }
         for i in 0..count {
-            if rows[i].value != values[i] || rows[i].metadata != tags[i] { return false }
+            if rows[i].value != values[i] || rows[i].metadata != tags[i].metadata || rows[i].cache_status != tags[i].cache_status { return false }
         }
         data.put_u32_le(0, size + 1u32)
         (try decode_kv_metadata_batch<str>(data.view_of(), count)).is_err()
@@ -271,7 +279,7 @@ test "KV bulk text decodes directly from the wire and rejects invalid frames" {
     let invalid = std.bytes.Bytes.new()
     invalid.push_u32_le(0)
     invalid.push_byte(0)
-    invalid.push_str("[true]")
+    invalid.push_str(r#"[{"missing":true,"metadata":true}]"#)
     assert (try decode_kv_metadata_batch<bool>(invalid.view_of(), 1)).is_err()
     let too_large = std.bytes.Bytes.new()
     too_large.push_u32_le(workers.KV_VALUE_MAX_BYTES.to_u32() + 1u32)

@@ -62,11 +62,11 @@ describe('KV namespace calls', () => {
     const { call, ctx, kv } = namespace()
     const value = new ReadableStream<Uint8Array>()
     kv.getWithMetadata
-      .mockResolvedValueOnce({ value, metadata: false })
+      .mockResolvedValueOnce({ value, metadata: false, cacheStatus: 'MISS' })
       .mockResolvedValueOnce({ value: null, metadata: null })
     const args = { key: 'raw', cache_ttl: 60 }
     expect(await call('kv.stream_metadata', args)).toEqual(
-      json({ value: { id: 1 }, metadata_json: 'false' }),
+      json({ value: { id: 1 }, metadata_json: 'false', cache_status: 'miss' }),
     )
     expect(kv.getWithMetadata).toHaveBeenCalledExactlyOnceWith('raw', {
       type: 'stream',
@@ -128,7 +128,7 @@ describe('KV namespace calls', () => {
     const { call, kv } = namespace()
     const text = '\0'.repeat(16383) + '🍵茶'
     const bytes = new TextEncoder().encode(text)
-    const metadata = { label: '茶' }
+    const metadata = { label: '茶', cache_status: 'mine' }
     kv.get.mockResolvedValueOnce('')
     kv.getWithMetadata
       .mockResolvedValueOnce({ value: text, metadata })
@@ -136,13 +136,35 @@ describe('KV namespace calls', () => {
       .mockResolvedValueOnce({ value: null, metadata: null })
     const result = await call('kv.metadata', { key: 'a' })
     expect(result.subarray(0, bytes.length)).toEqual(bytes)
-    expect(result.subarray(bytes.length, -4)).toEqual(json(metadata))
+    expect(result.subarray(bytes.length, -4)).toEqual(json({ metadata }))
     expect(new DataView(result.buffer).getUint32(result.length - 4, true)).toBe(bytes.length)
     expect(await call('kv.text', { key: 'b' })).toEqual(new Uint8Array(4))
     expect(await call('kv.metadata', { key: 'b' })).toEqual(
-      Uint8Array.of(...json(null), 0, 0, 0, 0),
+      Uint8Array.of(...json({ metadata: null }), 0, 0, 0, 0),
     )
     expect(await call('kv.metadata', { key: 'c' })).toEqual(new Uint8Array())
+  })
+
+  it.each([
+    'hit',
+    'miss',
+    'expired',
+    'stale',
+    'bypass',
+    'revalidated',
+    'updating',
+    'dynamic',
+    'unknown',
+  ])('keeps the %s cache status on KV list pages', async (status) => {
+    const { call, kv } = namespace()
+    kv.list.mockResolvedValueOnce({
+      keys: [],
+      list_complete: true,
+      cacheStatus: status === 'unknown' ? 'FUTURE' : status.toUpperCase(),
+    })
+    expect(await call('kv.list')).toEqual(
+      json({ keys: [], list_complete: true, cursor: '', cache_status: status }),
+    )
   })
 
   it('passes raw put bytes, absolute and relative expiration, and omits zero options', async () => {
@@ -326,7 +348,14 @@ describe('KV namespace calls', () => {
         ]),
       )
     expect(await call('kv.metadata', { key: 'a', cache_ttl: 0 })).toEqual(
-      Uint8Array.of(...new TextEncoder().encode('hellofalse'), 5, 0, 0, 0),
+      Uint8Array.of(
+        ...new TextEncoder().encode('hello'),
+        ...json({ metadata: false, cache_status: 'hit' }),
+        5,
+        0,
+        0,
+        0,
+      ),
     )
     expect(kv.getWithMetadata).toHaveBeenCalledWith('a', { type: 'text' })
     const keys = ['missing', 'b', 'a', 'b']
@@ -334,7 +363,12 @@ describe('KV namespace calls', () => {
     expect(readBatch(batch, keys.length)).toEqual({
       size: 5,
       values: [null, '', 'hello', ''],
-      metadata: [null, null, false, null],
+      metadata: [
+        { metadata: null, missing: true },
+        { metadata: null },
+        { metadata: false },
+        { metadata: null },
+      ],
     })
     expect(kv.getWithMetadata).toHaveBeenCalledWith(keys, { type: 'text', cacheTtl: 30 })
     expect(kv.getWithMetadata).toHaveBeenCalledTimes(2)
@@ -348,7 +382,7 @@ describe('KV namespace calls', () => {
     expect(readBatch(await call('kv.bulk_metadata', { keys }), keys.length)).toEqual({
       size: 0,
       values: keys.map(() => null),
-      metadata: keys.map(() => null),
+      metadata: keys.map(() => ({ metadata: null, missing: true })),
     })
     expect(readBatch(await call('kv.bulk_metadata', { keys: [] }), 0)).toEqual({
       size: 0,

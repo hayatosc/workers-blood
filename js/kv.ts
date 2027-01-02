@@ -10,7 +10,11 @@ interface KvNamespace {
   getWithMetadata?(
     key: string,
     options: { type: 'stream'; cacheTtl?: number },
-  ): Promise<{ value: ReadableStream<Uint8Array> | null; metadata: unknown }>
+  ): Promise<{
+    value: ReadableStream<Uint8Array> | null
+    metadata: unknown
+    cacheStatus?: string | null
+  }>
   getWithMetadata?(
     key: string | string[],
     options: { type: 'text'; cacheTtl?: number },
@@ -78,6 +82,24 @@ function textResult(value: unknown) {
   return value
 }
 
+const cacheStatuses = new Set([
+  'hit',
+  'miss',
+  'expired',
+  'stale',
+  'bypass',
+  'revalidated',
+  'updating',
+  'dynamic',
+])
+
+function cacheStatus(raw: unknown) {
+  if (raw === null || raw === undefined) return undefined
+  if (typeof raw !== 'string') throw new TypeError('Invalid KV cache status')
+  const status = raw.toLowerCase()
+  return cacheStatuses.has(status) ? status : 'unknown'
+}
+
 function metadataResult(entry: unknown) {
   if (
     !isRecord(entry) ||
@@ -87,11 +109,20 @@ function metadataResult(entry: unknown) {
   ) {
     throw new TypeError('Invalid KV metadata result')
   }
-  return { value: entry.value, metadata: plainJson(entry.metadata) }
+  return {
+    value: entry.value,
+    tag: {
+      metadata: plainJson(entry.metadata),
+      cache_status: cacheStatus(entry.cacheStatus),
+      ...(entry.value === null && { missing: true }),
+    },
+  }
 }
 
 function bulkMetadataResult(entry: unknown) {
-  return entry === null ? { value: null, metadata: null } : metadataResult(entry)
+  return entry === null
+    ? { value: null, tag: { metadata: null, missing: true } }
+    : metadataResult(entry)
 }
 
 function textSize(value: string, scratch = new Uint8Array(Math.min(16 * 1024, value.length * 3))) {
@@ -124,8 +155,8 @@ function bulkResult(keys: string[], entries: Map<unknown, unknown>, includeMetad
   let overhead = 4 + keys.length
   for (const key of keys) {
     const entry = entries.get(key)
-    const tag = includeMetadata ? bulkMetadataResult(entry) : undefined
-    const value = tag ? tag.value : textResult(entry)
+    const row = includeMetadata ? bulkMetadataResult(entry) : undefined
+    const value = row ? row.value : textResult(entry)
     if (value !== null) {
       size += textSize(value, scratch)
       if (size > KV_BULK_MAX_BYTES) {
@@ -136,7 +167,7 @@ function bulkResult(keys: string[], entries: Map<unknown, unknown>, includeMetad
       overhead += 4
     }
     values.push(value)
-    if (tag) metadata.push(tag.metadata)
+    if (row) metadata.push(row.tag)
   }
   const tags = includeMetadata ? json(metadata) : undefined
   const result = new WireWriter(overhead + size + (tags?.length ?? 0))
@@ -191,6 +222,7 @@ export async function runKvCall(
       keys: page.keys.map((key: unknown) => listKey(key, op === 'kv.list_metadata')),
       list_complete: page.list_complete,
       cursor: page.cursor ?? '',
+      cache_status: cacheStatus(page.cacheStatus),
     })
   }
 
@@ -204,22 +236,23 @@ export async function runKvCall(
     const { value, metadata } = entry
     if (value === null && metadata === null) return json(null)
     if (!(value instanceof ReadableStream)) throw new TypeError('Invalid KV stream')
-    let encoded: string
     try {
-      encoded = JSON.stringify(plainJson(metadata))
+      const encoded = JSON.stringify(plainJson(metadata))
+      const status = cacheStatus(entry.cacheStatus)
+      return json({ value: ctx.streams.add(value), metadata_json: encoded, cache_status: status })
     } catch (error) {
       void cancelUnused(value)
       throw error
     }
-    return json({ value: ctx.streams.add(value), metadata_json: encoded })
   }
 
   if (op === 'kv.metadata' || op === 'kv.bulk_metadata' || op === 'kv.bulk_text') {
     const options = { type: 'text' as const, ...cacheOptions(args) }
     if (op === 'kv.metadata') {
       if (typeof ns.getWithMetadata !== 'function') throw new TypeError('Invalid KV namespace')
-      const { value, metadata } = metadataResult(await ns.getWithMetadata(kvKey(args.key), options))
-      return singleResult(value, metadata)
+      const { value, tag } = metadataResult(await ns.getWithMetadata(kvKey(args.key), options))
+      if (value === null && tag.cache_status === undefined) return new Uint8Array()
+      return singleResult(value ?? '', tag)
     }
     if (!Array.isArray(args.keys) || args.keys.length > KV_BULK_MAX_KEYS) {
       throw new TypeError('Invalid KV bulk keys')
