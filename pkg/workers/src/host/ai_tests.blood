@@ -47,16 +47,16 @@ test "Web Search counts query characters and admits exactly the documented alias
     let request = WebSearchRequest { gateway_id: "default", query: std.text.repeat("🍵", 1024) }
     validate_web_search(request)?
     request.query.push("a")
-    assert (try web_search_body(request)) is .Err(.Failed)
+    assert (try web_search_body(request)) is .Err(.Invalid)
     request.query = ""
-    assert (try web_search_body(request)) is .Err(.Failed)
+    assert (try web_search_body(request)) is .Err(.Invalid)
     request.query = "tea"
     request.gateway_id = " "
-    assert (try web_search_body(request)) is .Err(.Failed)
+    assert (try web_search_body(request)) is .Err(.Invalid)
     request.gateway_id = "main"
     for alias in ["", "茶", "a/b", std.text.repeat("a", 65)] {
         request.byok_alias = .Some(alias.clone())
-        assert (try web_search_body(request)) is .Err(.Failed)
+        assert (try web_search_body(request)) is .Err(.Invalid)
     }
     for i in 0u64..128u64 {
         let alias = std.text.repeat("x", 63)

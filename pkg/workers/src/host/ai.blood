@@ -23,13 +23,13 @@ pub struct WebSearchRequest {
 fn validate_web_search(request: WebSearchRequest) fails { CallError } {
     if is_js_blank(request.gateway_id) || request.query.is_empty() || request.query.len() > 4096u64 ||
         std.text.char_count(request.query) > 1024u64 {
-        fail .Failed
+        fail .Invalid
     }
     if request.byok_alias is .Some(alias) {
-        if alias.is_empty() || alias.len() > 64u64 { fail .Failed }
+        if alias.is_empty() || alias.len() > 64u64 { fail .Invalid }
         for i in 0..alias.len() {
             let c = alias.byte(i)
-            if !std.text.is_ascii_alnum(c) && c != '-' && c != '_' { fail .Failed }
+            if !std.text.is_ascii_alnum(c) && c != '-' && c != '_' { fail .Invalid }
         }
     }
 }

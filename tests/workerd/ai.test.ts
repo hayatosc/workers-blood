@@ -640,7 +640,7 @@ describe('Workers AI with a local binding on workerd', () => {
       })
     const rejected = await invoke('🍵'.repeat(1025))
     expect(rejected.status).toBe(500)
-    expect(await rejected.text()).toBe('search failed: CallError.Failed')
+    expect(await rejected.text()).toBe('search failed: CallError.Invalid')
     expect(websearch).not.toHaveBeenCalled()
     const found = await invoke(query)
     expect(found.status).toBe(200)
