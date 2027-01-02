@@ -38,9 +38,22 @@ fn image_result<T>(move reply: ImageReply<T>) -> T fails { CallError, ImagesErro
     optional_image_result(move reply)? ?? fail .BadWire
 }
 
-pub fn Images.info(images: Images, source: BodyStream) -> ImageInfo needs { Host } fails { CallError, ImagesError } {
-    let writer = binding_writer(images.binding, 20u64)
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub enum ImageEncoding { Base64 }
+
+fn image_encoding_size(encoding: Option<ImageEncoding>) -> u64 {
+    if encoding.is_some() { 20u64 } else { 0u64 }
+}
+
+fn write_image_input(mut writer: std.json.Writer, source: BodyStream, encoding: Option<ImageEncoding>) {
     writer.field("stream", source.id)
+    writer.field_opt("encoding", encoding)
+}
+
+pub fn Images.info(images: Images, source: BodyStream, encoding: Option<ImageEncoding> = .None) -> ImageInfo needs { Host } fails { CallError, ImagesError } {
+    let writer = binding_writer(images.binding, 20u64 + image_encoding_size(encoding))
+    write_image_input(mut writer, source, encoding)
     writer.end_object()
     let reply = call_json<ImageReply<ImageInfo>>("images.info", writer.finish(), [])?
     image_result(move reply)?
@@ -64,10 +77,6 @@ pub struct HostedImage {
     @std.Json(omit_empty)
     pub creator: Option<str> = .None
 }
-
-@derive(std.Json, Copy, Eq, Show)
-@std.Json(rename_all: "camelCase")
-pub enum ImageEncoding { Base64 }
 
 @derive(std.Json)
 pub struct ImageUploadOptions {
@@ -682,9 +691,9 @@ fn image_args(images: Images, output: ImageOutput, size: u64, emit: |mut std.jso
 }
 
 @budget(max_heap_allocs: 1)
-fn image_transform_args(images: Images, source: BodyStream, transforms: [ImageTransform], output: ImageOutput) -> str {
-    image_args(images, output, image_steps_size(transforms)) { mut writer =>
-        writer.field("stream", source.id)
+fn image_transform_args(images: Images, source: BodyStream, transforms: [ImageTransform], output: ImageOutput, encoding: Option<ImageEncoding> = .None) -> str {
+    image_args(images, output, image_steps_size(transforms) + image_encoding_size(encoding)) { mut writer =>
+        write_image_input(mut writer, source, encoding)
         write_image_steps(mut writer, transforms)
     }
 }
@@ -708,8 +717,8 @@ fn write_image_overlay<T>(mut writer: std.json.Writer, layer: ImageOverlay<T>) {
 }
 
 @budget(max_heap_allocs: 1)
-fn image_compose_args(images: Images, source: BodyStream, operations: [ImageOperation], output: ImageOutput) -> str fails { CallError } {
-    let size = 0u64
+fn image_compose_args(images: Images, source: BodyStream, operations: [ImageOperation], output: ImageOutput, encoding: Option<ImageEncoding> = .None) -> str fails { CallError } {
+    let size = image_encoding_size(encoding)
     for op in operations {
         size += match op {
             .Transform(step) => 28u64 + host_json_size(image_step(step)),
@@ -718,7 +727,7 @@ fn image_compose_args(images: Images, source: BodyStream, operations: [ImageOper
         }
     }
     image_args(images, output, size) { mut writer =>
-        writer.field("stream", source.id)
+        write_image_input(mut writer, source, encoding)
         writer.key("transforms")
         writer.begin_array()
         for op in operations {
@@ -753,16 +762,16 @@ fn image_output(op: str, args: str) -> StreamingResponse needs { Host } fails { 
     StreamingResponse { head, body: .Some(result.body) }
 }
 
-pub fn Images.transform(images: Images, source: BodyStream, transforms: [ImageTransform], output: ImageOutput) -> StreamingResponse needs { Host } fails { CallError, ImagesError } {
-    image_output("images.transform", image_transform_args(images, source, transforms, output))?
+pub fn Images.transform(images: Images, source: BodyStream, transforms: [ImageTransform], output: ImageOutput, encoding: Option<ImageEncoding> = .None) -> StreamingResponse needs { Host } fails { CallError, ImagesError } {
+    image_output("images.transform", image_transform_args(images, source, transforms, output, encoding))?
 }
 
 pub fn Images.text(images: Images, text: ImageText, transforms: [ImageTransform], output: ImageOutput) -> StreamingResponse needs { Host } fails { CallError, ImagesError } {
     image_output("images.text", image_text_args(images, text, transforms, output)?)?
 }
 
-pub fn Images.compose(images: Images, source: BodyStream, operations: [ImageOperation], output: ImageOutput) -> StreamingResponse needs { Host } fails { CallError, ImagesError } {
-    image_output("images.compose", image_compose_args(images, source, operations, output)?)?
+pub fn Images.compose(images: Images, source: BodyStream, operations: [ImageOperation], output: ImageOutput, encoding: Option<ImageEncoding> = .None) -> StreamingResponse needs { Host } fails { CallError, ImagesError } {
+    image_output("images.compose", image_compose_args(images, source, operations, output, encoding)?)?
 }
 
 pub struct Media {

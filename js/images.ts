@@ -13,8 +13,12 @@ import {
   type Invocation,
 } from './invocation.ts'
 
+type ImageStream = ReadableStream<Uint8Array>
+type ImageSource = ReturnType<typeof imageSource>
+type ImageInput = [ImageStream, { encoding: 'base64' }?]
+
 interface ImagesBinding {
-  input?(stream: ReadableStream<Uint8Array>): Transformer
+  input?(...args: ImageInput): Transformer
   text?(content: string, options: Record<string, unknown>): Transformer
 }
 
@@ -23,7 +27,7 @@ interface Transformer {
   draw(image: Transformer, options: ReturnType<typeof drawOptions>): Transformer
   output(options: ReturnType<typeof outputOptions>): Promise<{
     contentType(): string
-    image(): ReadableStream<Uint8Array>
+    image(): ImageStream
   }>
 }
 
@@ -78,7 +82,7 @@ function imageSource(
   { stream, text }: Record<string, unknown>,
   asText: boolean,
   ctx: Invocation,
-  sources: ReadableStream<Uint8Array>[],
+  sources: ImageStream[],
 ) {
   if (asText) {
     if (
@@ -98,18 +102,25 @@ function imageSource(
   return source
 }
 
-function startImage(images: ImagesBinding, source: ReturnType<typeof imageSource>) {
+function imageInput(stream: ImageStream, encoding: unknown): ImageInput {
+  if (encoding === undefined) return [stream]
+  if (encoding !== 'base64') throw new TypeError('Invalid image encoding')
+  return [stream, { encoding }]
+}
+
+function startImage(images: ImagesBinding, source: ImageSource, encoding?: unknown) {
   if (isBodyStream(source)) {
     if (typeof images.input !== 'function') throw new TypeError('Invalid Images input')
-    return images.input(source)
+    return images.input(...imageInput(source, encoding))
   }
   if (typeof images.text !== 'function') throw new TypeError('Invalid Images text binding')
   return images.text(source.content, source.options)
 }
 
-function composition(steps: unknown, ctx: Invocation, sources: ReadableStream<Uint8Array>[]) {
+function imageSteps(steps: unknown, compose: boolean, ctx: Invocation, sources: ImageStream[]) {
   if (!Array.isArray(steps)) throw new TypeError('Invalid image operations')
   return steps.map((step: unknown) => {
+    if (!compose) return { step: imageStep(step) }
     if (!isRecord(step)) throw new TypeError('Invalid image operation')
     if (step.op === 'transform') return { step: imageStep(step.step) }
     if ((step.op !== 'draw' && step.op !== 'drawText') || !Array.isArray(step.transforms))
@@ -141,17 +152,13 @@ function outputOptions(args: Record<string, unknown>) {
 
 async function transformImage(
   images: ImagesBinding,
-  source: ReturnType<typeof imageSource>,
+  source: ImageSource,
   args: Record<string, unknown>,
   ctx: Invocation,
-  commands?: ReturnType<typeof composition>,
+  steps: ReturnType<typeof imageSteps>,
 ) {
-  if (!Array.isArray(args.transforms)) {
-    throw new TypeError('Invalid Images input')
-  }
-  const steps = commands ?? args.transforms.map((step: unknown) => ({ step: imageStep(step) }))
   const options = outputOptions(args)
-  let pipeline = startImage(images, source)
+  let pipeline = startImage(images, source, args.encoding)
   for (const command of steps) {
     if (command.step) pipeline = pipeline.transform(command.step)
     else {
@@ -182,7 +189,7 @@ async function hostedImage(
   op: string,
   args: Record<string, unknown>,
   ctx: Invocation,
-  sources: ReadableStream<Uint8Array>[],
+  sources: ImageStream[],
   body?: Uint8Array,
 ) {
   const { id, options } = args
@@ -222,7 +229,7 @@ export async function runImagesCall(
     (op !== 'images.upload' || args.stream !== undefined || args.text !== undefined)
   )
     throw new TypeError('Unexpected image bytes')
-  const sources: ReadableStream<Uint8Array>[] = []
+  const sources: ImageStream[] = []
   try {
     if (
       op !== 'images.info' &&
@@ -234,15 +241,19 @@ export async function runImagesCall(
       return json({ result, error: null })
     }
     const source = imageSource(args, op === 'images.text', ctx, sources)
-    const commands =
-      op === 'images.compose' ? composition(args.transforms, ctx, sources) : undefined
+    const steps =
+      op === 'images.info'
+        ? undefined
+        : imageSteps(args.transforms, op === 'images.compose', ctx, sources)
     const images = imagesBinding(args, ctx)
-    if (op !== 'images.info') {
-      const result = await transformImage(images, source, args, ctx, commands)
+    if (steps) {
+      const result = await transformImage(images, source, args, ctx, steps)
       return json({ result, error: null })
     }
     if (!isBodyStream(source)) throw new TypeError('Invalid Images binding')
-    const result = imageInfo(await bindingMethod(images, 'info')(source))
+    const result = imageInfo(
+      await bindingMethod(images, 'info')(...imageInput(source, args.encoding)),
+    )
     return json({ result, error: null })
   } catch (error) {
     for (const source of sources) void cancelUnused(source)

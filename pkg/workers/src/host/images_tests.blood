@@ -471,6 +471,8 @@ fn image_steps(transforms: [ImageTransform]) -> Vec<ImageStep> {
 struct ImageTransformArgs<T> {
     binding: str
     stream: u32
+    @std.Json(omit_empty)
+    encoding: Option<ImageEncoding> = .None
     transforms: Vec<T>
     format: ImageFormat
     @std.Json(omit_empty)
@@ -593,10 +595,10 @@ test "image transform chains write the typed request into one allocation" {
         }
         let transforms = Vec.filled<ImageTransform>(64u64, step)
         let before = std.perf.heap_allocs()
-        let request = image_transform_args(images, stream, transforms, output)
+        let request = image_transform_args(images, stream, transforms, output, .Some(.Base64))
         assert std.perf.heap_allocs() - before == 1u64
         let reference = ImageTransformArgs<ImageStep> {
-            binding: images.binding.clone(), stream: stream.id, transforms: image_steps(transforms),
+            binding: images.binding.clone(), stream: stream.id, encoding: .Some(.Base64), transforms: image_steps(transforms),
             format: .Jpeg, quality: .Some(100u8), anim: .Some(false),
         }
         assert request == std.json.encode(reference)
@@ -729,9 +731,10 @@ test "Images sends native MIME types and ordered transformation options" (seed: 
         let source = BodyStream { id }
         let steps = [ImageTransform { rotate: ImageRotation.check(90u16) }, ImageTransform { width: .Some(width), fit: .Some(.ScaleDown) }]
         let output = ImageOutput { format: .Webp, quality: .Some(quality), anim: .Some(false) }
-        let raw = image_transform_args(images, source, steps, output)
+        let encoding: Option<ImageEncoding> = if t.bool() { .Some(.Base64) } else { .None }
+        let raw = image_transform_args(images, source, steps, output, encoding)
         let .Ok(args) = (try std.json.decode<ImageTransformArgs<ImageStep>>(raw)) else { return false }
-        args.binding == images.binding && args.stream == id && args.format == .Webp &&
+        args.binding == images.binding && args.stream == id && args.encoding == encoding && args.format == .Webp &&
             args.quality == .Some(q) && args.anim == .Some(false) && args.transforms == [
                 ImageStep { width: .None, height: .None, fit: .None, rotate: .Some(90u16) },
                 ImageStep { width: .Some(w), height: .None, fit: .Some(.ScaleDown), rotate: .None },

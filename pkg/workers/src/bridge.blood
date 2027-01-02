@@ -449,27 +449,28 @@ opacity"],["repeat","composite"])}function imageSource({stream,text},asText,ctx,
 !isRecord(text)||typeof text.content!=="string"||!isRecord(text.options)||!isRecord(text.options.font)||typeof text.options.
 font.url!=="string")throw TypeError("Invalid image text");return{content:text.content,options:text.options}}if(text!==void 0||
 !positiveU32(stream))throw TypeError("Invalid image stream");let source=ctx.streams.take(stream);return sources.push(source),
-source}function startImage(images,source){if(isBodyStream(source)){if(typeof images.input!=="function")throw TypeError("\
-Invalid Images input");return images.input(source)}if(typeof images.text!=="function")throw TypeError("Invalid Images te\
-xt binding");return images.text(source.content,source.options)}function composition(steps,ctx,sources){if(!Array.isArray(steps))
-throw TypeError("Invalid image operations");return steps.map((step)=>{if(!isRecord(step))throw TypeError("Invalid image \
-operation");if(step.op==="transform")return{step:imageStep(step.step)};if(step.op!=="draw"&&step.op!=="drawText"||!Array.
+source}function imageInput(stream,encoding){if(encoding===void 0)return[stream];if(encoding!=="base64")throw TypeError("\
+Invalid image encoding");return[stream,{encoding}]}function startImage(images,source,encoding){if(isBodyStream(source)){
+if(typeof images.input!=="function")throw TypeError("Invalid Images input");return images.input(...imageInput(source,encoding))}
+if(typeof images.text!=="function")throw TypeError("Invalid Images text binding");return images.text(source.content,source.
+options)}function imageSteps(steps,compose,ctx,sources){if(!Array.isArray(steps))throw TypeError("Invalid image operatio\
+ns");return steps.map((step)=>{if(!compose)return{step:imageStep(step)};if(!isRecord(step))throw TypeError("Invalid imag\
+e operation");if(step.op==="transform")return{step:imageStep(step.step)};if(step.op!=="draw"&&step.op!=="drawText"||!Array.
 isArray(step.transforms))throw TypeError("Invalid image overlay");return{source:imageSource(step,step.op==="drawText",ctx,
 sources),transforms:step.transforms.map(imageStep),options:drawOptions(step.options)}})}function outputOptions(args){let{format,
 quality,anim}=args;if(typeof format!=="string"||quality!==void 0&&typeof quality!=="number"||anim!==void 0&&typeof anim!==
 "boolean")throw TypeError("Invalid image output");return{format,...quality!==void 0&&{quality},...anim!==void 0&&{anim}}}
-async function transformImage(images,source,args,ctx,commands){if(!Array.isArray(args.transforms))throw TypeError("Inval\
-id Images input");let steps=commands??args.transforms.map((step)=>({step:imageStep(step)})),options=outputOptions(args),
-pipeline=startImage(images,source);for(let command of steps)if(command.step)pipeline=pipeline.transform(command.step);else{
-let overlay=startImage(images,command.source);for(let step of command.transforms)overlay=overlay.transform(step);pipeline=
-pipeline.draw(overlay,command.options)}let result=await pipeline.output(options),contentType=result.contentType(),stream=result.
-image();if(!(stream instanceof ReadableStream)||stream.locked)throw TypeError("Invalid image output stream");if(!isImageType(contentType))
-throw cancelUnused(stream),TypeError("Invalid image content type");return{content_type:contentType,body:ctx.streams.add(stream)}}
-function imagesBinding(args,ctx){let images=binding(ctx.env,args.binding);if(!isRecord(images))throw TypeError("Invalid \
-Images binding");return images}async function hostedImage(op,args,ctx,sources,body){let{id,options}=args;if(op==="images\
-.upload"||op==="images.list"||op==="images.update"){if(!isRecord(options))throw TypeError("Invalid image options");if(op===
-"images.upload"){let source=body?.length?new Uint8Array(body).buffer:imageSource(args,!1,ctx,sources);return bindingMethod(imagesBinding(args,
-ctx).hosted,"upload")(source,options)}if(op==="images.list")return bindingMethod(imagesBinding(args,ctx).hosted,"list")(options)}else if(op!==
+async function transformImage(images,source,args,ctx,steps){let options=outputOptions(args),pipeline=startImage(images,source,
+args.encoding);for(let command of steps)if(command.step)pipeline=pipeline.transform(command.step);else{let overlay=startImage(images,
+command.source);for(let step of command.transforms)overlay=overlay.transform(step);pipeline=pipeline.draw(overlay,command.
+options)}let result=await pipeline.output(options),contentType=result.contentType(),stream=result.image();if(!(stream instanceof
+ReadableStream)||stream.locked)throw TypeError("Invalid image output stream");if(!isImageType(contentType))throw cancelUnused(stream),
+TypeError("Invalid image content type");return{content_type:contentType,body:ctx.streams.add(stream)}}function imagesBinding(args,
+ctx){let images=binding(ctx.env,args.binding);if(!isRecord(images))throw TypeError("Invalid Images binding");return images}
+async function hostedImage(op,args,ctx,sources,body){let{id,options}=args;if(op==="images.upload"||op==="images.list"||op===
+"images.update"){if(!isRecord(options))throw TypeError("Invalid image options");if(op==="images.upload"){let source=body?.
+length?new Uint8Array(body).buffer:imageSource(args,!1,ctx,sources);return bindingMethod(imagesBinding(args,ctx).hosted,
+"upload")(source,options)}if(op==="images.list")return bindingMethod(imagesBinding(args,ctx).hosted,"list")(options)}else if(op!==
 "images.details"&&op!=="images.bytes"&&op!=="images.delete")throw TypeError(`Unknown Images operation: ${op}`);if(typeof id!==
 "string")throw TypeError("Invalid image ID");let ref=bindingMethod(imagesBinding(args,ctx).hosted,"image")(id);return withMediaHandle(ref,
 async(image)=>{if(op==="images.details")return bindingMethod(image,"details")();if(op==="images.update")return bindingMethod(image,
@@ -478,28 +479,28 @@ tes")();if(data===null)return null;if(!isBodyStream(data))throw TypeError("Inval
 add(data)})}async function runImagesCall(op,args,ctx,body){if(body?.length&&(op!=="images.upload"||args.stream!==void 0||
 args.text!==void 0))throw TypeError("Unexpected image bytes");let sources=[];try{if(op!=="images.info"&&op!=="images.tra\
 nsform"&&op!=="images.compose"&&op!=="images.text"){let result=takeHostJson(await hostedImage(op,args,ctx,sources,body));
-return json({result,error:null})}let source=imageSource(args,op==="images.text",ctx,sources),commands=op==="images.compo\
-se"?composition(args.transforms,ctx,sources):void 0,images=imagesBinding(args,ctx);if(op!=="images.info"){let result=await transformImage(images,
-source,args,ctx,commands);return json({result,error:null})}if(!isBodyStream(source))throw TypeError("Invalid Images bind\
-ing");let result=imageInfo(await bindingMethod(images,"info")(source));return json({result,error:null})}catch(error){for(let source of sources)
-cancelUnused(source);if(error instanceof DOMException)throw error;if(isRecord(error)&&positiveU32(error.code))return json({result:null,
-error:{code:error.code}});throw error}}async function transformMedia(args,ctx){let{stream,transform,output}=args;if(!positiveU32(stream))
-throw TypeError("Invalid media stream");let source=ctx.streams.take(stream);try{if(transform!==void 0&&!isRecord(transform))
-throw TypeError("Invalid media transform");if(!isRecord(output)||typeof output.mode!=="string"||typeof output.time!=="st\
-ring")throw TypeError("Invalid media output");let media=binding(ctx.env,args.binding),pipeline=bindingMethod(media,"inpu\
-t")(source);if(transform!==void 0)pipeline=bindingMethod(pipeline,"transform")(transform);let result=bindingMethod(pipeline,
-"output")(output),response=await bindingMethod(result,"response")();if(!(response instanceof Response))throw TypeError("\
-Invalid Media response");return await ctx.streams.encodeResponse(response)}catch(error){if(cancelUnused(source),error instanceof
-DOMException)throw error;if(isRecord(error)&&Number.isSafeInteger(error.code)&&typeof error.message==="string")return json({code:error.
-code,message:error.message});throw error}}function videoOptions(value,kind){if(!isRecord(value))throw TypeError(`Invalid\
- Stream ${kind}`);return value}async function videoAction(target,method,...args){let result=await bindingMethod(target,method)(...args);
-if(method==="list"&&!Array.isArray(result))throw TypeError("Invalid Stream list");return json({result:method==="delete"?
-!0:result,error:null})}async function withMediaHandle(handle,run){let target=await handle;if(!isBindingTarget(target))throw TypeError("\
-Invalid media handle");try{return await run(target)}finally{if(isDisposable(target))target[Symbol.dispose]()}}function captionLanguage(value,
-required){if(value===void 0&&!required)return;if(typeof value!=="string")throw TypeError("Invalid caption language");return value}
-function videoDownloads(op,video,kind){return withMediaHandle(video.downloads,(downloads)=>{if(op==="video.download.gene\
-rate")return videoAction(downloads,"generate",kind);if(op==="video.download.delete")return videoAction(downloads,"delete",
-kind);return videoAction(downloads,"get")})}function videoCaptions(op,video,language,stream,ctx){return withMediaHandle(video.
+return json({result,error:null})}let source=imageSource(args,op==="images.text",ctx,sources),steps=op==="images.info"?void 0:
+imageSteps(args.transforms,op==="images.compose",ctx,sources),images=imagesBinding(args,ctx);if(steps){let result=await transformImage(images,
+source,args,ctx,steps);return json({result,error:null})}if(!isBodyStream(source))throw TypeError("Invalid Images binding");
+let result=imageInfo(await bindingMethod(images,"info")(...imageInput(source,args.encoding)));return json({result,error:null})}catch(error){
+for(let source of sources)cancelUnused(source);if(error instanceof DOMException)throw error;if(isRecord(error)&&positiveU32(error.
+code))return json({result:null,error:{code:error.code}});throw error}}async function transformMedia(args,ctx){let{stream,
+transform,output}=args;if(!positiveU32(stream))throw TypeError("Invalid media stream");let source=ctx.streams.take(stream);
+try{if(transform!==void 0&&!isRecord(transform))throw TypeError("Invalid media transform");if(!isRecord(output)||typeof output.
+mode!=="string"||typeof output.time!=="string")throw TypeError("Invalid media output");let media=binding(ctx.env,args.binding),
+pipeline=bindingMethod(media,"input")(source);if(transform!==void 0)pipeline=bindingMethod(pipeline,"transform")(transform);
+let result=bindingMethod(pipeline,"output")(output),response=await bindingMethod(result,"response")();if(!(response instanceof
+Response))throw TypeError("Invalid Media response");return await ctx.streams.encodeResponse(response)}catch(error){if(cancelUnused(source),
+error instanceof DOMException)throw error;if(isRecord(error)&&Number.isSafeInteger(error.code)&&typeof error.message==="\
+string")return json({code:error.code,message:error.message});throw error}}function videoOptions(value,kind){if(!isRecord(value))
+throw TypeError(`Invalid Stream ${kind}`);return value}async function videoAction(target,method,...args){let result=await bindingMethod(target,
+method)(...args);if(method==="list"&&!Array.isArray(result))throw TypeError("Invalid Stream list");return json({result:method===
+"delete"?!0:result,error:null})}async function withMediaHandle(handle,run){let target=await handle;if(!isBindingTarget(target))
+throw TypeError("Invalid media handle");try{return await run(target)}finally{if(isDisposable(target))target[Symbol.dispose]()}}
+function captionLanguage(value,required){if(value===void 0&&!required)return;if(typeof value!=="string")throw TypeError("\
+Invalid caption language");return value}function videoDownloads(op,video,kind){return withMediaHandle(video.downloads,(downloads)=>{
+if(op==="video.download.generate")return videoAction(downloads,"generate",kind);if(op==="video.download.delete")return videoAction(downloads,
+"delete",kind);return videoAction(downloads,"get")})}function videoCaptions(op,video,language,stream,ctx){return withMediaHandle(video.
 captions,async(captions)=>{if(stream!==void 0){if(!hasMethod(captions,"upload"))throw TypeError("Invalid Stream captions");
 let input=ctx.streams.take(stream);try{return json({result:await captions.upload(language,input),error:null})}finally{cancelUnused(input)}}
 if(op==="video.caption.generate")return videoAction(captions,"generate",language);if(op==="video.caption.delete")return videoAction(captions,
