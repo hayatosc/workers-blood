@@ -156,6 +156,11 @@ fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs {
         response.finish(move token)
         return
     }
+    if req.path == "/ai/batch" || req.path == "/ai/batch/status" {
+        let response = batch_inference(req) catch { e => workers.Response.internal_error("AI error: $e") }
+        workers.host.finish_fetch(move token, response)
+        return
+    }
     if req.path == "/ai/models" {
         let response = model_catalog(req) catch { e => workers.Response.internal_error("model query failed: $e") }
         workers.host.finish_fetch(move token, response)

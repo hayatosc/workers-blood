@@ -435,34 +435,35 @@ options===void 0?void 0:aiRecord(args.options),items=searchCollection(ctx,args,"
 "ai.upload"?"upload":"uploadAndPoll"),content=source??(mime_type===void 0?decodeWireText(body):new Blob([bodyBytes(body)],
 {type:mime_type}));return encodePlainJson(options?await upload(name,content,options):await upload(name,content))}finally{
 cancelUnused(source)}}function registerAiStream(stream,expected,ctx){if(expected&&!stream.locked)return json(ctx.streams.
-add(stream));throw cancelUnused(stream),TypeError("Unexpected AI stream")}function aiOptions(value,op){let{gateway,conversionOptions}=value===
-void 0?{}:aiRecord(value);if(gateway!==void 0&&(!isRecord(gateway)||typeof gateway.id!=="string"))throw TypeError("Inval\
-id AI gateway");if(conversionOptions!==void 0){if(op!=="ai.toMarkdown"&&op!=="ai.toMarkdownBatch")throw TypeError("Unexp\
-ected AI conversion options");aiRecord(conversionOptions)}if(gateway===void 0&&conversionOptions===void 0&&op!=="ai.raw")
-return;return{...gateway!==void 0&&{gateway},...conversionOptions!==void 0&&{conversionOptions},...op==="ai.raw"&&{returnRawResponse:!0}}}
-function conversionResult(value,name){if(!isRecord(value)||value.name!==name||typeof value.id!=="string")throw TypeError("\
-Invalid conversion result");let{id,format,tokens,data,error}=value,mime_type=value.mimeType??value.mimetype;if(typeof mime_type!==
-"string")throw TypeError("Invalid conversion media type");if(format==="error"&&typeof error==="string"&&tokens===void 0&&
-data===void 0)return{id,name,mime_type,format,error};if((format==="markdown"||format==="text")&&typeof data==="string"&&
-isUnsigned(tokens)&&error===void 0)return{id,name,mime_type,format,tokens,data};throw TypeError("Invalid conversion resu\
-lt")}function markdownFile(name,mimeType,data){if(typeof name!=="string"||typeof mimeType!=="string")throw TypeError("In\
-valid conversion document");return{name,blob:new Blob([bodyBytes(data)],{type:mimeType})}}function markdownBatch(documents,
-body){if(!Array.isArray(documents)||!documents.length)throw TypeError("Invalid conversion batch");let offset=0,files=Array.
-from(documents,(doc)=>{if(!isRecord(doc))throw TypeError("Invalid conversion document");let{size}=doc;if(!isUnsigned(size,
-body.length-offset))throw TypeError("Invalid document size");let data=body.subarray(offset,offset+size);return offset+=size,
-markdownFile(doc.name,doc.mime_type,data)});if(offset!==body.length)throw TypeError("Trailing document bytes");return files}
-async function convertDocument(op,args,body,ctx){let convert=bindingMethod(binding(ctx.env,args.binding),"toMarkdown");if(op===
-"ai.markdownFormats")return encodePlainJson(await bindingMethod(convert(),"supported")());let options=aiOptions(args.options,
-op),input=op==="ai.toMarkdownBatch"?markdownBatch(args.documents,body):markdownFile(args.name,args.mime_type,body),result=plainJson(options?
-await convert(input,options):await convert(input));if(!Array.isArray(input))return json(conversionResult(result,input.name));
-if(!Array.isArray(result)||input.length!==result.length)throw TypeError("Invalid conversion result count");return json(result.
-map((value,index)=>conversionResult(value,input[index].name)))}async function runAiCall(op,args,body,ctx){if(op==="ai.up\
-load"||op==="ai.uploadAndPoll")return uploadSearchItem(op,args,body,ctx);if(op==="ai.jobs"||op==="ai.createJob"||op==="a\
-i.jobInfo"||op==="ai.cancelJob"||op==="ai.jobLogs")return runSearchJobs(op,args,body,ctx);if(op==="ai.items"||op==="ai.i\
-temInfo"||op==="ai.syncItem"||op==="ai.download"||op==="ai.itemLogs"||op==="ai.itemChunks"||op==="ai.deleteItem")return runSearchItems(op,
-args,body,ctx);if(op==="ai.search"||op==="ai.searchChat"||op==="ai.searchStream")return runSearch(op,args,body,ctx);if(op===
-"ai.toMarkdown"||op==="ai.toMarkdownBatch"||op==="ai.markdownFormats")return convertDocument(op,args,body,ctx);if(op==="\
-ai.models"){let ai=binding(ctx.env,args.binding),models=await bindingMethod(ai,"models")(aiRecord(decodePlainJson(body)));
+add(stream));throw cancelUnused(stream),TypeError("Unexpected AI stream")}function aiOptions(value,op){let{gateway,conversionOptions,
+queueRequest}=value===void 0?{}:aiRecord(value);if(gateway!==void 0&&(!isRecord(gateway)||typeof gateway.id!=="string"))
+throw TypeError("Invalid AI gateway");if(conversionOptions!==void 0){if(op!=="ai.toMarkdown"&&op!=="ai.toMarkdownBatch")
+throw TypeError("Unexpected AI conversion options");aiRecord(conversionOptions)}if(queueRequest!==void 0&&(op!=="ai.run"||
+queueRequest!==!0))throw TypeError("Invalid AI batch option");if(!queueRequest&&gateway===void 0&&conversionOptions===void 0&&
+op!=="ai.raw")return;return{...gateway!==void 0&&{gateway},...queueRequest&&{queueRequest},...conversionOptions!==void 0&&
+{conversionOptions},...op==="ai.raw"&&{returnRawResponse:!0}}}function conversionResult(value,name){if(!isRecord(value)||
+value.name!==name||typeof value.id!=="string")throw TypeError("Invalid conversion result");let{id,format,tokens,data,error}=value,
+mime_type=value.mimeType??value.mimetype;if(typeof mime_type!=="string")throw TypeError("Invalid conversion media type");
+if(format==="error"&&typeof error==="string"&&tokens===void 0&&data===void 0)return{id,name,mime_type,format,error};if((format===
+"markdown"||format==="text")&&typeof data==="string"&&isUnsigned(tokens)&&error===void 0)return{id,name,mime_type,format,
+tokens,data};throw TypeError("Invalid conversion result")}function markdownFile(name,mimeType,data){if(typeof name!=="st\
+ring"||typeof mimeType!=="string")throw TypeError("Invalid conversion document");return{name,blob:new Blob([bodyBytes(data)],
+{type:mimeType})}}function markdownBatch(documents,body){if(!Array.isArray(documents)||!documents.length)throw TypeError("\
+Invalid conversion batch");let offset=0,files=Array.from(documents,(doc)=>{if(!isRecord(doc))throw TypeError("Invalid co\
+nversion document");let{size}=doc;if(!isUnsigned(size,body.length-offset))throw TypeError("Invalid document size");let data=body.
+subarray(offset,offset+size);return offset+=size,markdownFile(doc.name,doc.mime_type,data)});if(offset!==body.length)throw TypeError("\
+Trailing document bytes");return files}async function convertDocument(op,args,body,ctx){let convert=bindingMethod(binding(ctx.
+env,args.binding),"toMarkdown");if(op==="ai.markdownFormats")return encodePlainJson(await bindingMethod(convert(),"suppo\
+rted")());let options=aiOptions(args.options,op),input=op==="ai.toMarkdownBatch"?markdownBatch(args.documents,body):markdownFile(args.
+name,args.mime_type,body),result=plainJson(options?await convert(input,options):await convert(input));if(!Array.isArray(input))
+return json(conversionResult(result,input.name));if(!Array.isArray(result)||input.length!==result.length)throw TypeError("\
+Invalid conversion result count");return json(result.map((value,index)=>conversionResult(value,input[index].name)))}async function runAiCall(op,
+args,body,ctx){if(op==="ai.upload"||op==="ai.uploadAndPoll")return uploadSearchItem(op,args,body,ctx);if(op==="ai.jobs"||
+op==="ai.createJob"||op==="ai.jobInfo"||op==="ai.cancelJob"||op==="ai.jobLogs")return runSearchJobs(op,args,body,ctx);if(op===
+"ai.items"||op==="ai.itemInfo"||op==="ai.syncItem"||op==="ai.download"||op==="ai.itemLogs"||op==="ai.itemChunks"||op==="\
+ai.deleteItem")return runSearchItems(op,args,body,ctx);if(op==="ai.search"||op==="ai.searchChat"||op==="ai.searchStream")
+return runSearch(op,args,body,ctx);if(op==="ai.toMarkdown"||op==="ai.toMarkdownBatch"||op==="ai.markdownFormats")return convertDocument(op,
+args,body,ctx);if(op==="ai.models"){let ai=binding(ctx.env,args.binding),models=await bindingMethod(ai,"models")(aiRecord(decodePlainJson(body)));
 if(!Array.isArray(models))throw TypeError("Invalid AI model list");return encodePlainJson(models)}if(op!=="ai.run"&&op!==
 "ai.stream"&&op!=="ai.binary"&&op!=="ai.raw")throw TypeError(`Unknown AI operation: ${op}`);let run=bindingMethod(binding(ctx.
 env,args.binding),"run"),{model}=args;if(typeof model!=="string")throw TypeError("Invalid AI model");let input=decodePlainJson(body);

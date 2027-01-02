@@ -861,16 +861,20 @@ fn write_ai_gateway(mut writer: std.json.Writer, gateway: Option<AiGatewayOption
 }
 
 @budget(max_heap_allocs: 1)
-fn ai_args(ai: Ai, model: str, options: AiRunOptions) -> str fails { CallError } {
+fn ai_args(ai: Ai, model: str, options: AiRunOptions, queue_request: bool = false) -> str fails { CallError } {
     if is_js_blank(model) { fail .Invalid }
     validate_ai_gateway(options.gateway)?
     let capacity = 40u64 + std.json.str_encoded_len(ai.binding) + std.json.str_encoded_len(model) + host_json_size(options)
+    if queue_request { capacity += 20u64 }
     let writer = std.json.Writer.with_capacity(capacity)
     writer.begin_object()
     writer.field("binding", ai.binding)
     writer.field("model", model)
-    if options.gateway.is_some() {
-        writer.field_object("options") { mut opts => write_ai_gateway(mut opts, options.gateway) }
+    if queue_request || options.gateway.is_some() {
+        writer.field_object("options") { mut opts =>
+            if queue_request { opts.field("queueRequest", true) }
+            write_ai_gateway(mut opts, options.gateway)
+        }
     }
     writer.end_object()
     writer.finish()
@@ -894,6 +898,119 @@ pub fn Ai.run_stream<I: std.Json>(ai: Ai, model: str, input: I, options: AiRunOp
 
 pub fn Ai.run_binary<I: std.Json>(ai: Ai, model: str, input: I, options: AiRunOptions = AiRunOptions {}) -> BodyStream needs { Host } fails { CallError } {
     ai_call<I, BodyStream>("ai.binary", ai, model, input, options)?
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AiBatch {
+    pub model: str
+    pub request_id: str
+    pub count: u64
+}
+
+@derive(std.Json)
+pub struct AiBatchResponse<T> {
+    pub id: u64
+    pub success: bool
+    @std.Json(omit_empty)
+    pub result: Option<T> = .None
+    @std.Json(omit_empty)
+    pub external_reference: Option<str> = .None
+    @std.Json(omit_empty)
+    pub error: Option<std.json.Value> = .None
+}
+
+@derive(std.Json)
+@std.Json(tag: "status", rename_all: "snake_case")
+pub enum AiBatchStatus<T> {
+    Queued
+    Running
+    Completed { responses: Vec<AiBatchResponse<T>>, usage: Option<SearchUsage> }
+}
+
+@derive(std.Json)
+struct AiBatchReply<T> {
+    @std.Json(omit_empty)
+    status: Option<str> = .None
+    @std.Json(omit_empty)
+    model: Option<str> = .None
+    @std.Json(omit_empty)
+    request_id: Option<str> = .None
+    @std.Json(omit_empty)
+    responses: Option<Vec<AiBatchResponse<T>>> = .None
+    @std.Json(omit_empty)
+    usage: Option<SearchUsage> = .None
+}
+
+const AI_BATCH_LIMIT: u64 = 10_000_000u64
+
+@budget(max_heap_allocs: 1)
+fn ai_batch_body<I: std.Json>(requests: [I]) -> str fails { CallError, BodyTooLarge }
+    ensures { data => data.len() < AI_BATCH_LIMIT } {
+    if requests.is_empty() { fail .Invalid }
+    let size = 14u64 + requests.len
+    for request in requests { size += host_json_size(request) }
+    if size >= AI_BATCH_LIMIT { fail BodyTooLarge { size } }
+    let writer = std.json.Writer.with_capacity(size)
+    writer.begin_object()
+    writer.field_array("requests") { mut items =>
+        for request in requests { items.value(request) }
+    }
+    writer.end_object()
+    writer.finish()
+}
+
+fn ai_batch_receipt(model: str, count: u64, move reply: AiBatchReply<std.json.Value>) -> AiBatch fails { CallError } {
+    if reply.model is .Some(name) && name != model { fail .BadWire }
+    if reply.status is .Some(state) && state != "queued" { fail .BadWire }
+    if reply.responses.is_some() { fail .BadWire }
+    let .Some(request_id) = move reply.request_id else { fail .BadWire }
+    if is_js_blank(request_id) { fail .BadWire }
+    AiBatch { model: model.clone(), request_id, count }
+}
+
+pub fn Ai.queue_batch<I: std.Json>(ai: Ai, model: str, requests: [I], options: AiRunOptions = AiRunOptions {}) -> AiBatch needs { Host } fails { CallError, BodyTooLarge }
+    ensures { batch => batch.count == requests.len && batch.count > 0u64 } {
+    let args = ai_args(ai, model, options, true)?
+    let body = ai_batch_body<I>(requests)?
+    let reply = call_json_bytes<AiBatchReply<std.json.Value>>("ai.run", args, body)?
+    ai_batch_receipt(model, requests.len, move reply)?
+}
+
+@budget(max_heap_allocs: 0)
+fn order_ai_responses<T>(mut responses: Vec<AiBatchResponse<T>>, count: u64) fails { CallError }
+    ensures { _ => responses.len() == count } {
+    if responses.len() != count { fail .BadWire }
+    for index in 0u64..count {
+        while responses[index].id != index {
+            let target = responses[index].id
+            if target >= count || responses[target].id == target { fail .BadWire }
+            responses.swap(index, target)
+        }
+        if responses[index].success && responses[index].result.is_none() { fail .BadWire }
+    }
+}
+
+fn ai_batch_status<T>(batch: AiBatch, move reply: AiBatchReply<T>) -> AiBatchStatus<T> fails { CallError } {
+    if reply.model is .Some(name) && name != batch.model { fail .BadWire }
+    if reply.request_id is .Some(id) && id != batch.request_id { fail .BadWire }
+    if reply.status is .Some(state) {
+        if reply.responses.is_some() || reply.usage.is_some() { fail .BadWire }
+        return match state {
+            "queued" => .Queued,
+            "running" => .Running,
+            _ => fail .BadWire,
+        }
+    }
+    let .Some(responses) = move reply.responses else { fail .BadWire }
+    order_ai_responses<T>(mut responses, batch.count)?
+    .Completed { responses, usage: reply.usage }
+}
+
+pub fn Ai.batch_status<T: std.Json>(ai: Ai, batch: AiBatch, options: AiRunOptions = AiRunOptions {}) -> AiBatchStatus<T> needs { Host } fails { CallError } {
+    if is_js_blank(batch.request_id) || batch.count == 0u64 { fail .Invalid }
+    let args = ai_args(ai, batch.model, options)?
+    let reply = call_json_bytes<AiBatchReply<T>>("ai.run", args, string_arg("request_id", batch.request_id))?
+    ai_batch_status<T>(batch, move reply)?
 }
 
 pub struct AiDocument {

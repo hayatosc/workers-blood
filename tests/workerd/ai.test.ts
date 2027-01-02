@@ -622,6 +622,45 @@ describe('Workers AI with a local binding on workerd', () => {
     expect(await result.json()).toEqual(formats)
   })
 
+  it('submits one inference batch and reuses its receipt across Workers invocations', async () => {
+    const inputs = [{ prompt }, { prompt: 'second' }]
+    const model = 'test/text'
+    const request_id = 'batch-1'
+    const usage = { prompt_tokens: 2, completion_tokens: 4, total_tokens: 6 }
+    const first = {
+      id: 0,
+      success: true,
+      result: { response: '答え'.repeat(1500) },
+      external_reference: 'ref',
+    }
+    const second = { id: 1, success: false, error: { message: 'busy' } }
+    const run = vi
+      .fn<() => Promise<unknown>>()
+      .mockResolvedValueOnce({ request_id, model, status: 'queued' })
+      .mockResolvedValueOnce({ request_id, status: 'running' })
+      .mockResolvedValueOnce({ responses: [second, first], usage })
+    const call = (path: string, input: unknown) =>
+      worker.fetch(
+        new Request('https://app/ai/batch' + path, { method: 'POST', body: JSON.stringify(input) }),
+        { TEST_AI: { run } },
+      )
+    const queued = await call('', inputs)
+    expect(queued.status).toBe(202)
+    const receipt: unknown = await queued.json()
+    expect(receipt).toEqual({ model, request_id, count: 2 })
+    expect(run).toHaveBeenNthCalledWith(1, model, { requests: inputs }, { queueRequest: true })
+    expect(await (await call('/status', receipt)).json()).toEqual({ status: 'running' })
+    const completed = await call('/status', receipt)
+    expect(await completed.json()).toEqual({
+      status: 'completed',
+      responses: [first, second],
+      usage,
+    })
+    expect(run).toHaveBeenNthCalledWith(2, model, { request_id })
+    expect(run).toHaveBeenNthCalledWith(3, model, { request_id })
+    expect(run).toHaveBeenCalledTimes(3)
+  })
+
   it('round-trips a typed result larger than the host buffer without repeating inference', async () => {
     const response = '答え'.repeat(1500)
     const run = vi.fn<() => Promise<unknown>>().mockResolvedValue({ response })

@@ -510,3 +510,115 @@ test "Ai.run keeps binding, model, and gateway metadata distinct across JSON esc
             gateway.metadata == .Some(wire.metadata)
     }
 }
+
+test "AI batches send one bounded JSON object with queueing and optional gateway settings" (seed: u64) {
+    let ai = Ai { binding: "AI" }
+    let gateway = AiGatewayOptions { id: "proxy", cache_ttl: .Some(0u32) }
+    assert ai_args(ai, "model", AiRunOptions { gateway: .Some(gateway) }, true)? ==
+        r#"{"binding":"AI","model":"model","options":{"queueRequest":true,"gateway":{"id":"proxy","cacheTtl":0}}}"#
+    let empty: Option<str> = try ai_batch_body<str>([])
+    assert empty.is_none()
+    verify.property(seed: seed ^ 1911u64, trials: 48) { mut t =>
+        let requests: Vec<str> = []
+        for _ in 0u64..t.uint_span(1, 16) { requests.push(t.utf8(48)) }
+        let body: Option<str> = try ai_batch_body<str>(requests.view_of())
+        let items = std.json.encode(requests)
+        body == .Some("{\"requests\":$items}")
+    }
+}
+
+test "AI batches measure the full UTF-8 payload before allocating a request" {
+    let text = std.text.repeat("茶", 3_333_327u64)
+    let below: Vec<str> = ["${text}a"]
+    let start = std.perf.heap_allocs()
+    let body = ai_batch_body<str>(below.view_of())?
+    assert std.perf.heap_allocs() - start == 1u64
+    assert body.len() == 9_999_999u64
+    let at: Vec<str> = ["${text}ab"]
+    let before = std.perf.heap_allocs()
+    let rejected = false
+    let _ = ai_batch_body<str>(at.view_of()) catch {
+        BodyTooLarge { size } => { rejected = size == 10_000_000u64; "" },
+        e => fail e,
+    }
+    assert rejected
+    assert std.perf.heap_allocs() == before
+}
+
+fn draw_batch_ids(mut t: std.Tape) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    let n = t.uint_span(1, 16)
+    for i in 0u64..n {
+        ids.push(i)
+        ids.swap(i, t.pick(i + 1u64))
+    }
+    if t.bool() { ids[t.pick(n)] = t.pick(n + 1u64) }
+    ids
+}
+
+fn expected_batch_rows(ids: Vec<u64>) -> Option<Vec<u64>> {
+    let ordered: Vec<u64> = []
+    for id in 0u64..ids.len() {
+        let .Some(index) = ids.find_index({ item => item == id }) else { return .None }
+        ordered.push(index)
+    }
+    .Some(ordered)
+}
+
+fn batch_rows(ids: Vec<u64>, skip_ordering: bool) -> Option<Vec<u64>> {
+    let responses: Vec<AiBatchResponse<u64>> = []
+    for i in 0u64..ids.len() {
+        responses.push(AiBatchResponse<u64> { id: ids[i], success: true, result: .Some(i) })
+    }
+    if !skip_ordering && (try order_ai_responses<u64>(mut responses, ids.len())).is_err() { return .None }
+    let ordered: Vec<u64> = []
+    for row in responses { ordered.push(row.result ?? std.u64.MAX) }
+    .Some(ordered)
+}
+
+test "AI batch results match input positions for shuffled, duplicated and out-of-range IDs" (seed: u64) {
+    verify.compare<Vec<u64>, Option<Vec<u64>>>(
+        .{ name: "input order", seed: seed ^ 1912u64, trials: 96 },
+        draw_batch_ids, { ids => batch_rows(ids, false) }, expected_batch_rows,
+    )
+}
+
+test "AI batch ordering detects trusting arrival order" {
+    let result = verify.check_compare<Vec<u64>, Option<Vec<u64>>>(
+        .{ name: "arrival_order", seed: 1913u64, trials: 48 },
+        draw_batch_ids, { ids => batch_rows(ids, true) }, expected_batch_rows,
+    )
+    verify.breaks("arrival_order", result, kind: .Some(.DiffDiverge)).assert_caught()
+}
+
+test "AI batch submission rejects ambiguous receipts and unrelated model IDs" {
+    for raw in [
+        r#"{}"#, r#"{"request_id":"　"}"#, r#"{"request_id":"one","model":"another"}"#,
+        r#"{"request_id":"one","status":"running"}"#, r#"{"request_id":"one","responses":[]}"#,
+    ] {
+        let reply = std.json.decode<AiBatchReply<std.json.Value>>(raw)?
+        assert (try ai_batch_receipt("model", 1u64, move reply)) is .Err(.BadWire)
+    }
+}
+
+test "AI batch replies keep the receipt identity and distinguish pending, partial and completed results" {
+    let receipt = std.json.decode<AiBatchReply<std.json.Value>>(r#"{"request_id":"one"}"#)?
+    let job = ai_batch_receipt("model", 2u64, move receipt)?
+    assert std.json.decode<AiBatch>(std.json.encode(job))? == job
+    assert ai_batch_status<str>(job, .{ status: .Some("queued") })? is .Queued
+    assert ai_batch_status<str>(job, .{ status: .Some("running") })? is .Running
+    for raw in [
+        r#"{"request_id":"other","status":"running"}"#, r#"{"status":"queued","responses":[]}"#,
+        r#"{"model":"other","status":"running"}"#, r#"{"responses":[{"id":0,"success":false}]}"#,
+        r#"{"responses":[{"id":0,"success":true},{"id":1,"success":true,"result":"ok"}]}"#,
+    ] {
+        let reply = std.json.decode<AiBatchReply<str>>(raw)?
+        assert (try ai_batch_status<str>(job, move reply)) is .Err(.BadWire)
+    }
+    let data = r#"{"responses":[{"id":1,"success":false,"error":"busy"},{"id":0,"success":true,"result":"ok","external_reference":"茶"}]}"#
+    let reply = std.json.decode<AiBatchReply<str>>(data)?
+    let .Completed { responses, usage } = ai_batch_status<str>(job, move reply)? else { assert false; return }
+    assert usage.is_none() && responses.len() == 2u64
+    assert responses[0].result == .Some("ok") && responses[0].external_reference == .Some("茶")
+    assert !responses[1].success && responses[1].error.is_some()
+}

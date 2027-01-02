@@ -181,6 +181,20 @@ struct Answer {
     response: str
 }
 
+fn batch_inference(req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError } {
+    let ai = workers.host.Ai { binding: "TEST_AI" }
+    if req.path == "/ai/batch" {
+        let inputs = req.json<Vec<Prompt>>() catch { std.Malformed { .. } | std.json.Bad { .. } => return workers.Response.bad_request("invalid prompts") }
+        let batch = ai.queue_batch<Prompt>("test/text", inputs.view_of()) catch {
+            workers.host.BodyTooLarge { .. } => return workers.Response.text(413u16, "batch too large"),
+            e => fail e,
+        }
+        return workers.Response.json(202u16, batch)
+    }
+    let batch = req.json<workers.host.AiBatch>() catch { std.Malformed { .. } | std.json.Bad { .. } => return workers.Response.bad_request("invalid receipt") }
+    workers.Response.json(200u16, ai.batch_status<Answer>(batch)?)
+}
+
 fn inference(path: str, input: Prompt) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError } {
     let ai = workers.host.Ai { binding: "TEST_AI" }
     if path == "/ai" || path == "/ai/raw" {
