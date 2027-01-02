@@ -77,6 +77,7 @@ function traceSpan(spanId: string, isTraced = true) {
     isTraced,
     spanContext: () => ({ traceId: 'a'.repeat(32), spanId, traceFlags: 1 }),
     setAttribute: vi.fn<NonNullable<Span['setAttribute']>>(),
+    updateName: vi.fn<NonNullable<Span['updateName']>>(),
     setStatus: vi.fn<NonNullable<Span['setStatus']>>(),
     addLink: vi.fn<NonNullable<Span['addLink']>>(),
     end: vi.fn<NonNullable<Span['end']>>(),
@@ -178,6 +179,38 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
       warn.mockRestore()
       error.mockRestore()
     }
+  })
+
+  it('reads active span IDs for log correlation and only annotates recorded spans', async () => {
+    const { loaded, wasmMod } = await loadBridge('http')
+    const worker = loaded.createWorker(wasmMod)
+    const traced = traceSpan('abc1234567890123')
+    const logs = traceSpan('def1234567890123', false)
+    const disabled = traceSpan('0000000000000000', false)
+    const results = await Promise.all(
+      [traced, logs, disabled, undefined].map(async (span) => {
+        const tracing = { ...traceProvider(), getActiveSpan: () => span }
+        const response = await worker.fetch(
+          new Request('https://app/span-context'),
+          {},
+          { tracing },
+        )
+        return [response.status, response.headers.get('x-span'), await response.text()]
+      }),
+    )
+    expect(results).toEqual([
+      [200, traced.spanContext().spanId, traced.spanContext().traceId],
+      [200, logs.spanContext().spanId, logs.spanContext().traceId],
+      [204, null, ''],
+      [204, null, ''],
+    ])
+    expect(traced.updateName).toHaveBeenCalledExactlyOnceWith('GET /catalog/:sku')
+    expect(traced.setAttribute).toHaveBeenCalledWith('shop', '茶')
+    expect(traced.setAttribute).toHaveBeenCalledWith('sku', '18446744073709551615')
+    expect(logs.updateName).not.toHaveBeenCalled()
+    expect(logs.setAttribute).not.toHaveBeenCalled()
+    expect(traced.end).not.toHaveBeenCalled()
+    expect(logs.end).not.toHaveBeenCalled()
   })
 
   it('correlates std.Log records with open Workers spans across a suspension', async () => {

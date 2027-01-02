@@ -766,6 +766,13 @@ class Streams {
 function validIdentity(value) {
   return isRecord(value) && typeof value.traceId === "string" && /^(?!0{32})[0-9a-f]{32}$/u.test(value.traceId) && typeof value.spanId === "string" && /^(?!0{16})[0-9a-f]{16}$/u.test(value.spanId) && typeof value.traceFlags === "number" && Number.isInteger(value.traceFlags) && value.traceFlags >= 0 && value.traceFlags <= 255;
 }
+function encodeActiveSpanContext(tracing) {
+  const context = tracing?.getActiveSpan()?.spanContext();
+  if (!validIdentity(context))
+    return;
+  const { traceId, spanId, traceFlags } = context;
+  return json({ traceId, spanId, traceFlags });
+}
 function spanFields(span, fields) {
   if (!isRecord(fields))
     return;
@@ -6843,6 +6850,27 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
         return -60 * new Date(Number(ms)).getTimezoneOffset();
       },
       wb_sleep_ms: suspending((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
+      wb_span_context(outPtr, outLen) {
+        try {
+          const data = encodeActiveSpanContext(ctx?.tracing);
+          return data ? writeOut(requireExports(getExports), outPtr, outLen, data) : 0;
+        } catch {
+          return -1;
+        }
+      },
+      wb_span_annotate(namePtr, nameLen, fieldsPtr, fieldsLen) {
+        try {
+          const span = ctx?.tracing?.getActiveSpan();
+          if (!span?.isTraced)
+            return;
+          const exports = requireExports(getExports);
+          if (nameLen)
+            span.updateName?.(readStr(exports, namePtr, nameLen));
+          spanFields(span, JSON.parse(readStr(exports, fieldsPtr, fieldsLen)));
+        } catch {
+          return;
+        }
+      },
       wb_span_begin(ptr, len, outPtr, outLen) {
         try {
           if (!ctx?.tracing)

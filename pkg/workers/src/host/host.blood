@@ -37,6 +37,8 @@ pub extern service Host {
 
 pub shareable extern service ConsoleHost {
     fn write(record: [u8]) = "wb_console"
+    fn span_context(mut out: [u8]) -> i32 = "wb_span_context"
+    fn annotate_span(name: [u8], fields: [u8]) = "wb_span_annotate"
     fn begin_span(record: [u8], mut out: [u8]) -> i32 = "wb_span_begin"
     fn end_span(record: [u8]) = "wb_span_end"
 }

@@ -15,6 +15,7 @@ import {
   streamWriter,
 } from './abi.ts'
 import {
+  encodeActiveSpanContext,
   encodePlainJson,
   Invocation,
   TraceSpans,
@@ -23,6 +24,7 @@ import {
   isRecord,
   json,
   MissingBinding,
+  spanFields,
 } from './invocation.ts'
 import { RpcStub, decodeRpcJson, encodeRpcJson, openService, type JsonValue } from './rpc.ts'
 import {
@@ -669,6 +671,25 @@ function createImports(
       wb_sleep_ms: suspending(
         (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
       ),
+      wb_span_context(outPtr: number, outLen: number) {
+        try {
+          const data = encodeActiveSpanContext(ctx?.tracing)
+          return data ? writeOut(requireExports(getExports), outPtr, outLen, data) : 0
+        } catch {
+          return -1
+        }
+      },
+      wb_span_annotate(namePtr: number, nameLen: number, fieldsPtr: number, fieldsLen: number) {
+        try {
+          const span = ctx?.tracing?.getActiveSpan()
+          if (!span?.isTraced) return
+          const exports = requireExports(getExports)
+          if (nameLen) span.updateName?.(readStr(exports, namePtr, nameLen))
+          spanFields(span, JSON.parse(readStr(exports, fieldsPtr, fieldsLen)))
+        } catch {
+          return
+        }
+      },
       wb_span_begin(ptr: number, len: number, outPtr: number, outLen: number) {
         try {
           if (!ctx?.tracing) return 0

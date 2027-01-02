@@ -381,6 +381,7 @@ interface SpanLike {
   readonly isTraced: boolean
   spanContext(): TraceIdentity
   setAttribute(key: string, value: string | number | boolean): unknown
+  updateName?(name: string): unknown
   setStatus(status: { code: 'ok' | 'error' }): unknown
   addLink?(link: { context: TraceIdentity }): unknown
   end(): void
@@ -406,7 +407,14 @@ function validIdentity(value: unknown): value is TraceIdentity {
   )
 }
 
-function spanFields(span: SpanLike, fields: unknown) {
+export function encodeActiveSpanContext(tracing?: TracingLike) {
+  const context = tracing?.getActiveSpan()?.spanContext()
+  if (!validIdentity(context)) return undefined
+  const { traceId, spanId, traceFlags } = context
+  return json({ traceId, spanId, traceFlags })
+}
+
+export function spanFields(span: SpanLike, fields: unknown) {
   if (!isRecord(fields)) return
   for (const [key, value] of Object.entries(fields)) {
     if (

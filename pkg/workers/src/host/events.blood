@@ -127,6 +127,18 @@ fn local_span_context(identity: TraceIdentity) -> Option<std.log.SpanContext> {
     .Some(std.log.SpanContext { trace_id, span_id, flags: identity.flags })
 }
 
+pub fn active_span_context() -> Option<std.log.SpanContext> needs { ConsoleHost } {
+    let bytes: [u8; 128] = [0u8; 128]
+    let n = ConsoleHost.span_context(mut bytes)
+    if n <= 0 || n > 128 { return .None }
+    let .Ok(identity) = (try decode_host_json<TraceIdentity>(bytes[0..n.to_u64()])) else { return .None }
+    local_span_context(identity)
+}
+
+pub fn annotate_active_span(fields: [std.log.Field], name: str = "") needs { ConsoleHost } {
+    ConsoleHost.annotate_span(name, std.json.encode(console_fields(fields)))
+}
+
 @derive(std.Json)
 struct SpanStart {
     name: str

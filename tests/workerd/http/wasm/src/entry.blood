@@ -1067,6 +1067,16 @@ fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs {
         workers.host.finish_fetch(move token, handle_bucket(req))
         return
     }
+    if req.path == "/span-context" {
+        let active = workers.host.active_span_context()
+        workers.host.annotate_active_span([.Str("shop", "茶"), .Uint("sku", std.u64.MAX)], "GET /catalog/:sku")
+        let response = match active {
+            .Some(ctx) => workers.Response.ok_text(ctx.trace_id.to_hex()).with_header("x-span", ctx.span_id.to_hex()),
+            .None => workers.Response.no_content(),
+        }
+        workers.host.finish_fetch(move token, response)
+        return
+    }
     if req.path == "/spans" {
         let response = provide { workers.host.Console(.Info) } { trace_request() }
         workers.host.finish_fetch(move token, response)
