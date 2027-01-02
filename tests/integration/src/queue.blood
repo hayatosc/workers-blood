@@ -7,12 +7,37 @@ pub fn audit(req: workers.Request) -> workers.Response needs { workers.Execution
         .Delete => .KvDelete { binding: "KV", key },
         _ => return workers.Response.method_not_allowed(),
     }
+    schedule(task)
+}
+
+fn schedule(task: workers.BackgroundTask) -> workers.Response needs { workers.ExecutionContext } {
     workers.ExecutionContext.wait_until(task) catch {
         workers.CtxError.InvalidTask { reason } => return workers.Response.bad_request(reason),
         workers.CtxError.BindingNotFound { .. } => return workers.Response.internal_error("background binding unavailable"),
         workers.CtxError.RegistrationFailed => return workers.Response.internal_error("background registration failed"),
     }
     workers.Response.text(202u16, "queued")
+}
+
+pub fn proxy(req: workers.Request) -> workers.Response needs { workers.Fetcher, workers.ExecutionContext } {
+    if req.method != .Get && req.method != .Head { return workers.Response.method_not_allowed() }
+    let url = match req.query_param("url") {
+        .Some(u) => u,
+        .None => return workers.Response.bad_request("missing url query param"),
+    }
+    try {
+        let upstream = workers.Request.new(req.method, url)?
+        if req.query_param("background") == .Some("1") {
+            schedule(.Fetch { request: move upstream })
+        } else {
+            workers.Fetcher.fetch(upstream)?
+        }
+    } catch {
+        workers.FetchError.InvalidUrl { url: bad } => workers.Response.bad_request("invalid url: $bad"),
+        workers.FetchError.NetworkError { message } => workers.Response.text(502u16, "upstream error: $message"),
+        workers.FetchError.BadWire { reason } => workers.Response.text(502u16, "bad upstream wire: $reason"),
+        workers.FetchError.HostFailure { code } => workers.Response.text(502u16, "host failure: $code"),
+    }
 }
 
 pub fn enqueue(req: workers.Request) -> workers.Response needs { workers.host.Host, workers.QueueBatch } {

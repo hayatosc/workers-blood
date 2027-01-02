@@ -51,7 +51,7 @@ Do not duplicate API behavior in this skill. Read the closest runnable surface f
 | Minimal Worker and KV | `examples/hello-kv` |
 | Typed HTTP API | `examples/http-api` |
 | D1 batches and sessions | `examples/d1-todos` |
-| Queues and outbound fetch | `examples/queue-fetch` |
+| Queue delivery and backlog metrics | `examples/queue-fetch` |
 | R2 objects, multipart and conditional operations | `examples/r2-objects` |
 | Bindings, events, sockets, RPC and host failures | `tests/workerd` |
 | Example regression tests | `tests/integration` |

@@ -122,6 +122,11 @@ fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs {
         workers.host.finish_fetch(move token, integration.handle_jobs(req))
         return
     }
+    if req.path == "/proxy" {
+        let response = provide { workers.host.FetcherHost, workers.host.ExecutionContextHost } { integration.proxy(req) }
+        workers.host.finish_fetch(move token, response)
+        return
+    }
     if req.path.starts_with("/audit/") {
         let response = provide { workers.host.ExecutionContextHost } { integration.audit(req) }
         workers.host.finish_fetch(move token, response)

@@ -1,6 +1,6 @@
 namespace queue_fetch.wasm
 
-fn handle(req: workers.Request) -> workers.Response needs { workers.host.Host, workers.Fetcher, workers.ExecutionContext, workers.Queue } {
+fn handle(req: workers.Request) -> workers.Response needs { workers.host.Host, workers.Queue } {
     if req.method == .Get && req.path == "/metrics" {
         let jobs = workers.host.QueueProducer.open("JOBS") catch { e => return workers.Response.internal_error("queue unavailable: $e") }
         let metrics = jobs.metrics() catch { e => return workers.Response.internal_error("queue metrics unavailable: $e") }
@@ -11,7 +11,7 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.host.Host, w
 
 @export("wb_handle_fetch")
 pub fn wb_handle_fetch(bytes: [u8]) {
-    provide { workers.host.Host, workers.host.FetcherHost, workers.host.ExecutionContextHost, workers.host.QueueHost } {
+    provide { workers.host.Host, workers.host.QueueHost } {
         workers.host.dispatch_fetch(bytes, handle)
     }
 }

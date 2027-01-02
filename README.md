@@ -82,7 +82,7 @@ See the [SDK guide](skills/workers-blood/SKILL.md) for package selection, entryp
 | [hello-kv](examples/hello-kv) | Store greetings in KV, read keys in bulk and stream downloads |
 | [http-api](examples/http-api) | Serve a typed `GET /hello/{name}` route with `@derive(http.Api)` |
 | [d1-todos](examples/d1-todos) | Manage todos with D1, atomic batches and session bookmarks |
-| [queue-fetch](examples/queue-fetch) | Send jobs to a queue, save deliveries to KV and make outbound requests |
+| [queue-fetch](examples/queue-fetch) | Enqueue jobs, check the backlog and store deliveries in KV |
 | [r2-objects](examples/r2-objects) | Upload files in parts and stream conditional or ranged downloads |
 
 ### Run an example locally

@@ -17,28 +17,23 @@ fn queue_request(method: workers.Method, path: str, query: str, body: str) -> wo
     }
 }
 
-test "handle_fetch proxies upstream, schedules waitUntil, and enqueues jobs" {
+test "outbound requests run via Fetcher and waitUntil" {
     let routes = Map.new<str, workers.Response>()
     routes.insert("GET https://upstream.example.com/hello", workers.Response.ok_text("from-upstream"))
     let ctx_log = std.sync.Shared.new_mutex<workers.MemCtxLog>(workers.MemCtxLog.new())
-    let queue_log = std.sync.Shared.new_mutex<workers.MemQueueLog>(workers.MemQueueLog.new())
 
     provide {
         std.sys.Clock.Test,
         workers.Kv.Memory,
         workers.Fetcher.Memory(routes),
         workers.ExecutionContext.Memory(ctx_log),
-        workers.Queue.Memory(queue_log),
     } {
-        let proxied = queue_fetch.handle_fetch(queue_request(.Get, "/proxy", "url=https://upstream.example.com/hello", ""))
+        let proxied = proxy(queue_request(.Get, "/proxy", "url=https://upstream.example.com/hello", ""))
         assert proxied.status == 200u16
         assert (try std.text.from_utf8(proxied.body)) == .Ok("from-upstream")
 
-        let background = queue_fetch.handle_fetch(queue_request(.Get, "/proxy", "url=https://upstream.example.com/hello&background=1", ""))
+        let background = proxy(queue_request(.Get, "/proxy", "url=https://upstream.example.com/hello&background=1", ""))
         assert background.status == 202u16
-
-        let enq = queue_fetch.handle_fetch(queue_request(.Post, "/enqueue", "", "job-payload"))
-        assert enq.status == 202u16
 
         let pending = std.sync.Shared.with_mutex(ctx_log) { mut l => l.drain() }
         assert pending.len() == 1
@@ -46,8 +41,16 @@ test "handle_fetch proxies upstream, schedules waitUntil, and enqueues jobs" {
         assert ran.is_some()
     }
 
-    let sent = std.sync.Shared.with_mutex(queue_log) { l => l.messages() }
     std.sync.Shared.release_mutex(move ctx_log)
+}
+
+test "queue-fetch enqueues a job for delivery" {
+    let queue_log = std.sync.Shared.new_mutex<workers.MemQueueLog>(workers.MemQueueLog.new())
+    provide { workers.Queue.Memory(queue_log) } {
+        let enq = queue_fetch.handle_fetch(queue_request(.Post, "/enqueue", "", "job-payload"))
+        assert enq.status == 202u16
+    }
+    let sent = std.sync.Shared.with_mutex(queue_log) { l => l.messages() }
     std.sync.Shared.release_mutex(move queue_log)
     assert sent.len() == 1
     assert sent[0].binding == "JOBS"
