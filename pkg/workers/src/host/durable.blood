@@ -394,6 +394,11 @@ struct AlarmArgs {
     time_ms: u64
 }
 
+fn durable_read<T>(op: str, args: str, decode: |[u8]| -> Result<T, workers.DurableStorageError> from {}) -> T needs { Host } fails { workers.DurableStorageError } {
+    let result = call_decoded<Result<T, workers.DurableStorageError>>(op, args, [], decode) catch { err => fail durable_storage_error(err) }
+    result?
+}
+
 fn durable_write(op: str, args: str, body: Vec<u8>) needs { Host } fails { workers.DurableStorageError } {
     call_ack(op, args, body.view_of()) catch { e => fail durable_storage_error(e) }
 }
@@ -456,16 +461,17 @@ pub layer DurableStorageHost: workers.DurableStorage, workers.DurableBatch, work
     }
 
     fn list_entries(opts: workers.DurableListOptions) -> Vec<workers.DurableEntry> fails { workers.DurableStorageError } {
-        let args = durable_list_args(opts)
-        let data = call("durable.storage.listEntries", args, []) catch { e => fail durable_storage_error(e) }
-        decode_durable_entries(data.view_of(), opts)?
+        durable_read<Vec<workers.DurableEntry>>("durable.storage.listEntries", durable_list_args(opts)) { bytes =>
+            try decode_durable_entries(bytes, opts)
+        }?
     }
 
     fn get_many(keys: [str]) -> Vec<Option<Vec<u8>>> fails { workers.DurableStorageError } {
         if keys.is_empty() { return [] }
-        let args = storage_keys_args(keys)
-        let data = call("durable.storage.getMany", args, []) catch { e => fail durable_storage_error(e) }
-        decode_stored_values(data.view_of(), keys.len())?
+        let count = keys.len()
+        durable_read<Vec<Option<Vec<u8>>>>("durable.storage.getMany", storage_keys_args(keys)) { bytes =>
+            try decode_stored_values(bytes, count)
+        }?
     }
 
     fn get(key: str) -> Option<Vec<u8>> fails { workers.DurableStorageError } {
