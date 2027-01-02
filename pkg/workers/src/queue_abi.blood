@@ -36,8 +36,11 @@ pub struct RawQueueBatch {
     pub messages: Vec<RawQueueMessage>
 }
 
+@budget(max_heap_allocs: 1)
 pub fn encode_queue_batch(batch: RawQueueBatch) -> Vec<u8> {
-    let buf = std.bytes.Bytes.new()
+    let size = 13u64 + batch.queue.len() + 20u64 * batch.messages.len()
+    for message in batch.messages { size += message.id.len() + message.body.len() }
+    let buf = std.bytes.Bytes.with_capacity(size)
     buf.push_u32_le(QUEUE_ABI_MAGIC)
     buf.push_byte(QUEUE_ABI_KIND_BATCH)
     write_str(mut buf, batch.queue)
@@ -67,7 +70,7 @@ pub fn decode_queue_batch(data: [u8]) -> RawQueueBatch fails { AbiError }
     if kind != QUEUE_ABI_KIND_BATCH { fail .BadKind { got: kind } }
     let queue = read_str(mut r)?
     let count = queue_count(mut r)?
-    let seen = std.Set.new<str>()
+    let seen = std.Set.with_capacity<str>(if count > 1u64 { count } else { 0u64 })
     let messages = Vec.with_capacity<RawQueueMessage>(count)
     for index in 0..count {
         let id = read_str(mut r)?
@@ -85,6 +88,7 @@ pub fn decode_queue_batch(data: [u8]) -> RawQueueBatch fails { AbiError }
     RawQueueBatch { queue, messages }
 }
 
+@budget(max_heap_allocs: 1)
 pub fn encode_queue_results(results: [QueueDisposition]) -> Vec<u8> {
     let buf = std.bytes.Bytes.with_capacity(9u64 + results.len() * 9u64)
     buf.push_u32_le(QUEUE_ABI_MAGIC)
@@ -109,6 +113,7 @@ pub fn encode_queue_results(results: [QueueDisposition]) -> Vec<u8> {
     std.bytes.Bytes.into_vec(move buf)
 }
 
+@budget(max_heap_allocs: 1)
 pub fn decode_queue_results(data: [u8]) -> Vec<QueueDisposition> fails { AbiError }
     ensures { results => results.len() <= QUEUE_BATCH_MAX_MESSAGES } {
     let r = std.bytes.Reader.new(data)

@@ -52,10 +52,8 @@ function messageBytes(body: unknown): Uint8Array | undefined {
 }
 
 function encodeMessageBody(body: unknown): Uint8Array {
-  const bytes = messageBytes(body)
-  if (bytes) return bytes
   if (typeof body === 'string') return encoder.encode(body)
-  return encodePlainJson(body ?? null)
+  return messageBytes(body) ?? encodePlainJson(body ?? null)
 }
 
 type QueueInput = Pick<QueueMessageLike, 'id' | 'timestamp' | 'attempts' | 'body'>
@@ -94,20 +92,22 @@ function queueFrame<T extends QueueInput>(
   const messages = batch.messages ?? []
   w.writeU32(messages.length)
   for (const msg of messages) {
-    const { id, attempts = 1 } = msg
+    const { id, timestamp, attempts = 1 } = msg
     if (typeof id !== 'string' || !id || byId.has(id))
       throw new TypeError('Invalid queue message ID')
     byId.set(id, msg)
-    const ts = msg.timestamp instanceof Date ? msg.timestamp.getTime() : (msg.timestamp ?? 0)
+    const ts = timestamp instanceof Date ? timestamp.getTime() : (timestamp ?? 0)
     if (!Number.isSafeInteger(ts) || ts < 0) throw new TypeError('Invalid queue timestamp')
-    if (!positiveU32(attempts)) {
-      throw new TypeError('Invalid queue attempts')
-    }
+    if (!positiveU32(attempts)) throw new TypeError('Invalid queue attempts')
     w.writeStr(id)
     w.writeU64(ts)
     w.writeU32(attempts)
     if (referencesOnly) w.writeU32(0)
-    else w.writeBytes(encodeMessageBody(msg.body))
+    else {
+      const { body } = msg
+      if (typeof body === 'string') w.writeStr(body)
+      else w.writeBytes(encodeMessageBody(body))
+    }
   }
   return { bytes: w.finish(), byId }
 }

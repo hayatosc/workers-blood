@@ -75,10 +75,11 @@ describe('WKQ1 queue wire protocol', () => {
   })
 
   it('encodes queue batches with string, JSON, and binary payloads', () => {
+    const text = '雪と🌊'.repeat(512)
     const encoded = encodeQueueBatch({
       queue: 'jobs',
       messages: [
-        { id: '1', timestamp: new Date(1700000000123), attempts: 1, body: 'text-job' },
+        { id: '1', timestamp: new Date(1700000000123), attempts: 1, body: text },
         { id: '2', timestamp: 1700000000456, attempts: 2, body: { task: 'email' } },
         { id: '3', timestamp: 0, attempts: 3, body: new Uint8Array([1, 2, 3]) },
       ],
@@ -86,7 +87,7 @@ describe('WKQ1 queue wire protocol', () => {
     const decoded = decodeQueueBatchForTest(encoded)
     expect(decoded.queue).toBe('jobs')
     expect(decoded.messages).toHaveLength(3)
-    expect(new TextDecoder().decode(decoded.messages[0].body)).toBe('text-job')
+    expect(decoded.messages[0].body).toEqual(new TextEncoder().encode(text))
     expect(decoded.messages[0].timestampMs).toBe(1700000000123)
     expect(JSON.parse(new TextDecoder().decode(decoded.messages[1].body))).toEqual({
       task: 'email',

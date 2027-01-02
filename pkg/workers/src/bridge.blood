@@ -4557,12 +4557,9 @@ function messageBytes(body) {
   return;
 }
 function encodeMessageBody(body) {
-  const bytes = messageBytes(body);
-  if (bytes)
-    return bytes;
   if (typeof body === "string")
     return encoder5.encode(body);
-  return encodePlainJson(body ?? null);
+  return messageBytes(body) ?? encodePlainJson(body ?? null);
 }
 function prepareQueueBatch(batch, referencesOnly) {
   const { bytes, byId } = queueFrame(batch, referencesOnly);
@@ -4578,23 +4575,27 @@ function queueFrame(batch, referencesOnly) {
   const messages = batch.messages ?? [];
   w.writeU32(messages.length);
   for (const msg of messages) {
-    const { id, attempts = 1 } = msg;
+    const { id, timestamp, attempts = 1 } = msg;
     if (typeof id !== "string" || !id || byId.has(id))
       throw new TypeError("Invalid queue message ID");
     byId.set(id, msg);
-    const ts = msg.timestamp instanceof Date ? msg.timestamp.getTime() : msg.timestamp ?? 0;
+    const ts = timestamp instanceof Date ? timestamp.getTime() : timestamp ?? 0;
     if (!Number.isSafeInteger(ts) || ts < 0)
       throw new TypeError("Invalid queue timestamp");
-    if (!positiveU32(attempts)) {
+    if (!positiveU32(attempts))
       throw new TypeError("Invalid queue attempts");
-    }
     w.writeStr(id);
     w.writeU64(ts);
     w.writeU32(attempts);
     if (referencesOnly)
       w.writeU32(0);
-    else
-      w.writeBytes(encodeMessageBody(msg.body));
+    else {
+      const { body } = msg;
+      if (typeof body === "string")
+        w.writeStr(body);
+      else
+        w.writeBytes(encodeMessageBody(body));
+    }
   }
   return { bytes: w.finish(), byId };
 }
