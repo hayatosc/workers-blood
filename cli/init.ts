@@ -25,6 +25,7 @@ export function init(directory: string): string {
     if (!statSync(target).isDirectory()) throw new Error(`Not a directory: ${target}`)
     if (readdirSync(target).length) throw new Error(`Directory is not empty: ${target}`)
   }
+  const { name, version } = packageInfo()
   cpSync(template, target, { recursive: true })
   const config = join(target, 'cloudflare.config.ts')
   // The newest local runtime lags behind the date by some days.
@@ -35,7 +36,6 @@ export function init(directory: string): string {
     join(target, '.gitignore'),
     ['.blood/', '.cloudflare/', '.wrangler/', 'build/', 'node_modules/', ''].join('\n'),
   )
-  const { name, version } = packageInfo()
   const manifest = {
     name: packageName(basename(target)),
     version: '0.0.0',
