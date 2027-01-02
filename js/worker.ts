@@ -17,6 +17,8 @@ import {
 import {
   encodePlainJson,
   Invocation,
+  TraceSpans,
+  type TracingLike,
   isBodyStream,
   isRecord,
   json,
@@ -76,6 +78,7 @@ import {
 export type WorkerEnv = Record<string, unknown>
 
 export interface ExecutionContextLike {
+  readonly tracing?: TracingLike
   readonly props?: unknown
   readonly exports?: unknown
   waitUntil?(promise: Promise<unknown>): void
@@ -305,6 +308,22 @@ function writeOut(
   return data.byteLength
 }
 
+function writeConsole(record: Record<string, unknown>) {
+  switch (record.level) {
+    case 'trace':
+    case 'debug':
+      return console.debug(record)
+    case 'info':
+      return console.info(record)
+    case 'warn':
+      return console.warn(record)
+    case 'error':
+      return console.error(record)
+    default:
+      throw new TypeError('Invalid log level')
+  }
+}
+
 function requireExports(getExports: () => BloodWasmExports | null): BloodWasmExports {
   const exports = getExports()
   if (!exports) throw new Error('wasm exports accessed before instantiation')
@@ -312,6 +331,7 @@ function requireExports(getExports: () => BloodWasmExports | null): BloodWasmExp
 }
 
 interface EntryClients {
+  spans?: TraceSpans
   websockets?: WebSocketClients
   subscriptions?: WorkflowSubscriptions
 }
@@ -649,23 +669,30 @@ function createImports(
       wb_sleep_ms: suspending(
         (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
       ),
+      wb_span_begin(ptr: number, len: number, outPtr: number, outLen: number) {
+        try {
+          if (!ctx?.tracing) return 0
+          const exports = requireExports(getExports)
+          const record: unknown = JSON.parse(readStr(exports, ptr, len))
+          const spans = (clients.spans ??= new TraceSpans(ctx.tracing))
+          return spans.begin(record, (bytes) => writeOut(exports, outPtr, outLen, bytes))
+        } catch {
+          return -1
+        }
+      },
+      wb_span_end(ptr: number, len: number) {
+        try {
+          clients.spans?.end(JSON.parse(readStr(requireExports(getExports), ptr, len)))
+        } catch {
+          return
+        }
+      },
       wb_console(ptr: number, len: number) {
         const record: unknown = JSON.parse(readStr(requireExports(getExports), ptr, len))
         if (!isRecord(record) || typeof record.message !== 'string')
           throw new TypeError('Invalid log record')
-        switch (record.level) {
-          case 'trace':
-          case 'debug':
-            return console.debug(record)
-          case 'info':
-            return console.info(record)
-          case 'warn':
-            return console.warn(record)
-          case 'error':
-            return console.error(record)
-          default:
-            throw new TypeError('Invalid log level')
-        }
+        if (!clients.spans || typeof record.span_id !== 'string') return writeConsole(record)
+        return clients.spans.emit(record.trace_id, record.span_id, () => writeConsole(record))
       },
       wb_write_response(ptr: number, len: number) {
         const exports = requireExports(getExports)
@@ -968,6 +995,7 @@ function runWithBytes(
     } catch (err) {
       failure = formatTrap(instanceExports, err)
     } finally {
+      clients.spans?.dispose()
       clients.websockets?.dispose()
       clients.subscriptions?.dispose()
       try {

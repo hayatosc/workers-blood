@@ -763,6 +763,113 @@ class Streams {
     }
   }
 }
+function validIdentity(value) {
+  return isRecord(value) && typeof value.traceId === "string" && /^(?!0{32})[0-9a-f]{32}$/u.test(value.traceId) && typeof value.spanId === "string" && /^(?!0{16})[0-9a-f]{16}$/u.test(value.spanId) && typeof value.traceFlags === "number" && Number.isInteger(value.traceFlags) && value.traceFlags >= 0 && value.traceFlags <= 255;
+}
+function spanFields(span, fields) {
+  if (!isRecord(fields))
+    return;
+  for (const [key, value] of Object.entries(fields)) {
+    if (typeof value === "boolean" || typeof value === "string" || typeof value === "number" && Number.isFinite(value))
+      span.setAttribute(key, value);
+  }
+}
+
+class TraceSpans {
+  open = new Map;
+  tracing;
+  constructor(tracing) {
+    this.tracing = tracing;
+  }
+  lookup(traceId, spanId) {
+    const span = this.open.get(spanId);
+    return span?.spanContext().traceId === traceId ? span : undefined;
+  }
+  emit(traceId, spanId, write) {
+    let emitted = false;
+    try {
+      const span = this.lookup(traceId, spanId);
+      if (span && this.tracing.withActiveSpan) {
+        this.tracing.withActiveSpan(span, () => {
+          emitted = true;
+          write();
+        });
+        return;
+      }
+    } catch {
+      if (emitted)
+        return;
+    }
+    write();
+  }
+  begin(record, write) {
+    if (!isRecord(record) || typeof record.name !== "string")
+      return -1;
+    const { name, target, parent, fields } = record;
+    if (parent !== null && !validIdentity(parent))
+      return -1;
+    const { tracing } = this;
+    const local = parent && tracing.withActiveSpan ? this.lookup(parent.traceId, parent.spanId) : undefined;
+    const current = local ?? tracing.getActiveSpan();
+    const parentContext = current?.spanContext();
+    const span = local && tracing.withActiveSpan ? tracing.withActiveSpan(local, () => tracing.startSpan(name)) : tracing.startSpan(name);
+    let saved = false;
+    try {
+      if (!span.isTraced)
+        return 0;
+      const context = span.spanContext();
+      if (!validIdentity(context) || this.open.has(context.spanId))
+        return -1;
+      if (parent && (parent.spanId !== parentContext?.spanId || parent.traceId !== parentContext.traceId)) {
+        span.addLink?.({ context: parent });
+      }
+      if (typeof target === "string" && target)
+        span.setAttribute("blood.target", target);
+      spanFields(span, fields);
+      const count = write(json({
+        context,
+        parent_id: validIdentity(parentContext) ? parentContext.spanId : null,
+        started_ms: Math.floor(performance.now())
+      }));
+      if (count > 0) {
+        this.open.set(context.spanId, span);
+        saved = true;
+      }
+      return count;
+    } finally {
+      if (!saved)
+        span.end();
+    }
+  }
+  end(record) {
+    if (!isRecord(record) || typeof record.span_id !== "string")
+      return;
+    const span = this.open.get(record.span_id);
+    if (!span)
+      return;
+    this.open.delete(record.span_id);
+    try {
+      spanFields(span, record.fields);
+      const code = record.status;
+      if (code === "ok" || code === "error")
+        span.setStatus({ code });
+    } finally {
+      span.end();
+    }
+  }
+  dispose() {
+    if (this.open.size === 0)
+      return;
+    for (const span of [...this.open.values()].toReversed()) {
+      try {
+        span.end();
+      } catch {
+        continue;
+      }
+    }
+    this.open.clear();
+  }
+}
 
 class Invocation {
   env;
@@ -6421,6 +6528,21 @@ function writeOut(exports, outPtr, outLen, data) {
   new Uint8Array(exports.memory.buffer, outPtr >>> 0, data.byteLength).set(data);
   return data.byteLength;
 }
+function writeConsole(record) {
+  switch (record.level) {
+    case "trace":
+    case "debug":
+      return console.debug(record);
+    case "info":
+      return console.info(record);
+    case "warn":
+      return console.warn(record);
+    case "error":
+      return console.error(record);
+    default:
+      throw new TypeError("Invalid log level");
+  }
+}
 function requireExports(getExports) {
   const exports = getExports();
   if (!exports)
@@ -6721,23 +6843,32 @@ function createImports(wasmModule, invocation, clients, ctx, background, produce
         return -60 * new Date(Number(ms)).getTimezoneOffset();
       },
       wb_sleep_ms: suspending((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
+      wb_span_begin(ptr, len, outPtr, outLen) {
+        try {
+          if (!ctx?.tracing)
+            return 0;
+          const exports = requireExports(getExports);
+          const record = JSON.parse(readStr(exports, ptr, len));
+          const spans = clients.spans ??= new TraceSpans(ctx.tracing);
+          return spans.begin(record, (bytes) => writeOut(exports, outPtr, outLen, bytes));
+        } catch {
+          return -1;
+        }
+      },
+      wb_span_end(ptr, len) {
+        try {
+          clients.spans?.end(JSON.parse(readStr(requireExports(getExports), ptr, len)));
+        } catch {
+          return;
+        }
+      },
       wb_console(ptr, len) {
         const record = JSON.parse(readStr(requireExports(getExports), ptr, len));
         if (!isRecord(record) || typeof record.message !== "string")
           throw new TypeError("Invalid log record");
-        switch (record.level) {
-          case "trace":
-          case "debug":
-            return console.debug(record);
-          case "info":
-            return console.info(record);
-          case "warn":
-            return console.warn(record);
-          case "error":
-            return console.error(record);
-          default:
-            throw new TypeError("Invalid log level");
-        }
+        if (!clients.spans || typeof record.span_id !== "string")
+          return writeConsole(record);
+        return clients.spans.emit(record.trace_id, record.span_id, () => writeConsole(record));
       },
       wb_write_response(ptr, len) {
         const exports = requireExports(getExports);
@@ -6935,6 +7066,7 @@ function runWithBytes(wasmModule, invocation, ctx, exportName, inputBytes, produ
     } catch (err) {
       failure = formatTrap(instanceExports, err);
     } finally {
+      clients.spans?.dispose();
       clients.websockets?.dispose();
       clients.subscriptions?.dispose();
       try {

@@ -1038,6 +1038,19 @@ fn log_events() needs { std.Log } {
     std.Log.error("connection failed")
 }
 
+fn trace_request() -> workers.Response needs { std.Log, std.sys.Clock } {
+    let ignored = std.Log.span_at(.Debug, "", .None, "filtered")
+    ignored.end()
+    let outer = std.Log.span("catalog", [.Str("item", "茶"), .Uint("id", std.u64.MAX)])
+    let child = std.Log.span_at(.Info, "storage", outer.context(), "lookup", [.Int("attempt", 1i64)])
+    std.time.sleep(std.time.millis(1i64))
+    let active = outer.is_active() && child.is_active()
+    if active { std.Log.log(.Info, "storage", "read item", [], child.context()) }
+    child.end_with(.Error, [.Bool("cached", false)])
+    outer.end_with(.Ok, [.Uint("count", 1u64)])
+    workers.Response.ok_text(if active { "traced" } else { "inactive" })
+}
+
 fn service_body(skip: bool) -> workers.host.BodyStream needs { workers.host.Host } fails { workers.host.CallError } {
     let client = workers.host.FetchClient.service("SERVICE")?
     let request = workers.Request.new(.Get, "https://internal/items") catch { _ => fail .Failed }
@@ -1052,6 +1065,11 @@ fn service_body(skip: bool) -> workers.host.BodyStream needs { workers.host.Host
 fn respond(req: workers.Request, move token: workers.host.ResponseToken) needs { workers.Env, workers.Cache, workers.host.Host, workers.host.ConsoleHost, std.sys.Clock } {
     if req.path == "/bucket" || req.path.starts_with("/bucket/") {
         workers.host.finish_fetch(move token, handle_bucket(req))
+        return
+    }
+    if req.path == "/spans" {
+        let response = provide { workers.host.Console(.Info) } { trace_request() }
+        workers.host.finish_fetch(move token, response)
         return
     }
     if req.path == "/logs" {

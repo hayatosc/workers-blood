@@ -91,15 +91,73 @@ fn console_value(field: std.log.Field) -> std.json.Value {
     }
 }
 
+fn console_fields(fields: [std.log.Field]) -> Map<str, std.json.Value> {
+    let values = Map.new<str, std.json.Value>()
+    for field in fields { values.insert(field.key().to_owned(), console_value(field)) }
+    values
+}
+
 fn console_record(level: std.log.Level, target: str, ctx: Option<std.log.SpanContext>, message: str, fields: [std.log.Field]) -> str {
-    let record = ConsoleRecord { level: level.as_str(), message: message.clone() }
+    let record = ConsoleRecord { level: level.as_str(), message: message.clone(), fields: console_fields(fields) }
     if !target.is_empty() { record.target = .Some(target.clone()) }
     if ctx is .Some(span) {
         record.trace_id = .Some(span.trace_id.to_hex())
         record.span_id = .Some(span.span_id.to_hex())
     }
-    for field in fields { record.fields.insert(field.key().to_owned(), console_value(field)) }
     std.json.encode(record)
+}
+
+@derive(std.Json)
+struct TraceIdentity {
+    @std.Json(rename: "traceId")
+    trace_id: str
+    @std.Json(rename: "spanId")
+    span_id: str
+    @std.Json(rename: "traceFlags")
+    flags: u8
+}
+
+fn trace_identity(ctx: std.log.SpanContext) -> TraceIdentity {
+    TraceIdentity { trace_id: ctx.trace_id.to_hex(), span_id: ctx.span_id.to_hex(), flags: ctx.flags }
+}
+
+fn local_span_context(identity: TraceIdentity) -> Option<std.log.SpanContext> {
+    let trace_id = std.log.TraceId.from_hex(identity.trace_id)?
+    let span_id = std.log.SpanId.from_hex(identity.span_id)?
+    .Some(std.log.SpanContext { trace_id, span_id, flags: identity.flags })
+}
+
+@derive(std.Json)
+struct SpanStart {
+    name: str
+    target: str
+    parent: Option<TraceIdentity>
+    fields: Map<str, std.json.Value>
+}
+
+@derive(std.Json)
+struct SpanStarted {
+    context: TraceIdentity
+    parent_id: Option<str>
+    started_ms: u64
+}
+
+@derive(std.Json)
+struct SpanEnd {
+    span_id: str
+    status: str
+    fields: Map<str, std.json.Value>
+}
+
+fn open_console_span(bytes: [u8]) -> Option<std.log.SpanOpen> {
+    let .Ok(open) = (try decode_host_json<SpanStarted>(bytes)) else { return .None }
+    let ctx = local_span_context(open.context)?
+    let parent: Option<std.log.SpanId> = match open.parent_id {
+        .Some(id) => .Some(std.log.SpanId.from_hex(id)?),
+        .None => .None,
+    }
+    if open.started_ms > std.u64.MAX / 1_000_000u64 { return .None }
+    .Some(std.log.SpanOpen.new(ctx, parent, open.started_ms * 1_000_000u64))
 }
 
 pub layer Console(min_level: std.log.Level): std.Log needs { ConsoleHost } {
@@ -109,12 +167,23 @@ pub layer Console(min_level: std.log.Level): std.Log needs { ConsoleHost } {
         if level >= min_level { ConsoleHost.write(console_record(level, target, ctx, msg, fields)) }
     }
 
-    fn begin_span(_level: std.log.Level, _target: str, _parent: Option<std.log.SpanContext>, _name: str, _fields: [std.log.Field]) -> Option<std.log.SpanOpen> {
-        .None
+    fn begin_span(level: std.log.Level, target: str, parent: Option<std.log.SpanContext>, name: str, fields: [std.log.Field]) -> Option<std.log.SpanOpen> {
+        if level < min_level { return .None }
+        let record = SpanStart {
+            name: name.clone(), target: target.clone(), fields: console_fields(fields),
+            parent: match parent { .Some(ctx) => .Some(trace_identity(ctx)), .None => .None },
+        }
+        let bytes: [u8; 256] = [0u8; 256]
+        let n = ConsoleHost.begin_span(std.json.encode(record), mut bytes)
+        if n <= 0 || n > 256 { return .None }
+        open_console_span(bytes[0..n.to_u64()])
     }
 
-    fn end_span(move open: std.log.SpanOpen, _status: std.log.SpanStatus, _fields: [std.log.Field]) {
-        let _ = std.log.SpanOpen.into_parts(move open)
+    fn end_span(move open: std.log.SpanOpen, status: std.log.SpanStatus, fields: [std.log.Field]) {
+        let (ctx, _, _) = std.log.SpanOpen.into_parts(move open)
+        let code = match status { .Unset => "unset", .Ok => "ok", .Error => "error" }
+        let record = SpanEnd { span_id: ctx.span_id.to_hex(), status: code, fields: console_fields(fields) }
+        ConsoleHost.end_span(std.json.encode(record))
     }
 }
 

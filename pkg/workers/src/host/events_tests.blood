@@ -112,6 +112,44 @@ test "console fields cannot replace the event level, target or message" (seed: u
     }
 }
 
+fn console_span_parts(started: SpanStarted) -> Option<(std.log.SpanContext, Option<std.log.SpanId>, u64)> {
+    let open = open_console_span(std.json.encode(started))?
+    .Some(std.log.SpanOpen.into_parts(move open))
+}
+
+test "console spans preserve local identity, flags, parent and nanoseconds" (seed: u64) {
+    verify.property(seed: seed ^ 989u64, trials: 96) { mut t =>
+        let .Some(trace_id) = std.log.TraceId.from_u64s(t.draw<u64>(), t.uint_span(1, std.u64.MAX)) else { return false }
+        let .Some(span_id) = std.log.SpanId.from_u64(t.uint_span(1, std.u64.MAX)) else { return false }
+        let parent = std.log.SpanId.from_u64(if t.pick(2) == 0 { 0u64 } else { t.draw<u64>() })
+        let ctx = std.log.SpanContext { trace_id, span_id, flags: t.draw<u8>() }
+        let started_ms = t.uint_span(0, std.u64.MAX / 1_000_000u64)
+        let started = SpanStarted {
+            context: trace_identity(ctx), started_ms,
+            parent_id: match parent { .Some(id) => .Some(id.to_hex()), .None => .None },
+        }
+        let .Some((actual, parent_id, ns)) = console_span_parts(started) else { return false }
+        actual == ctx && parent_id == parent && ns == started_ms * 1_000_000u64
+    }
+}
+
+test "console spans reject zero identifiers and overflowing start times" {
+    let identity = TraceIdentity { trace_id: "4bf92f3577b34da6a3ce929d0e0e4736", span_id: "00f067aa0ba902b7", flags: 1 }
+    let started = SpanStarted { context: identity, parent_id: .None, started_ms: std.u64.MAX / 1_000_000u64 }
+    assert console_span_parts(started) is .Some(_)
+    started.started_ms += 1u64
+    assert console_span_parts(started) is .None
+    started.started_ms = 0
+    started.parent_id = .Some("0000000000000000")
+    assert console_span_parts(started) is .None
+    started.parent_id = .None
+    started.context.span_id = "0000000000000000"
+    assert console_span_parts(started) is .None
+    started.context.span_id = "00f067aa0ba902b7"
+    started.context.trace_id = "00000000000000000000000000000000"
+    assert console_span_parts(started) is .None
+}
+
 test "JavaScript blank checks agree with String.trim for every Unicode scalar" {
     let blank = Vec.filled<bool>(1_114_112u64, false)
     for i in [

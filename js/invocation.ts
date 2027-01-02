@@ -371,6 +371,154 @@ export class Streams {
   }
 }
 
+interface TraceIdentity {
+  traceId: string
+  spanId: string
+  traceFlags: number
+}
+
+interface SpanLike {
+  readonly isTraced: boolean
+  spanContext(): TraceIdentity
+  setAttribute(key: string, value: string | number | boolean): unknown
+  setStatus(status: { code: 'ok' | 'error' }): unknown
+  addLink?(link: { context: TraceIdentity }): unknown
+  end(): void
+}
+
+export interface TracingLike {
+  getActiveSpan(): SpanLike | undefined
+  startSpan(name: string): SpanLike
+  withActiveSpan?<T>(span: SpanLike, run: () => T): T
+}
+
+function validIdentity(value: unknown): value is TraceIdentity {
+  return (
+    isRecord(value) &&
+    typeof value.traceId === 'string' &&
+    /^(?!0{32})[0-9a-f]{32}$/u.test(value.traceId) &&
+    typeof value.spanId === 'string' &&
+    /^(?!0{16})[0-9a-f]{16}$/u.test(value.spanId) &&
+    typeof value.traceFlags === 'number' &&
+    Number.isInteger(value.traceFlags) &&
+    value.traceFlags >= 0 &&
+    value.traceFlags <= 255
+  )
+}
+
+function spanFields(span: SpanLike, fields: unknown) {
+  if (!isRecord(fields)) return
+  for (const [key, value] of Object.entries(fields)) {
+    if (
+      typeof value === 'boolean' ||
+      typeof value === 'string' ||
+      (typeof value === 'number' && Number.isFinite(value))
+    )
+      span.setAttribute(key, value)
+  }
+}
+
+export class TraceSpans {
+  private readonly open = new Map<string, SpanLike>()
+
+  private readonly tracing: TracingLike
+
+  constructor(tracing: TracingLike) {
+    this.tracing = tracing
+  }
+
+  private lookup(traceId: unknown, spanId: string) {
+    const span = this.open.get(spanId)
+    return span?.spanContext().traceId === traceId ? span : undefined
+  }
+
+  emit(traceId: unknown, spanId: string, write: () => void) {
+    let emitted = false
+    try {
+      const span = this.lookup(traceId, spanId)
+      if (span && this.tracing.withActiveSpan) {
+        this.tracing.withActiveSpan(span, () => {
+          emitted = true
+          write()
+        })
+        return
+      }
+    } catch {
+      if (emitted) return
+    }
+    write()
+  }
+
+  begin(record: unknown, write: (bytes: Uint8Array) => number): number {
+    if (!isRecord(record) || typeof record.name !== 'string') return -1
+    const { name, target, parent, fields } = record
+    if (parent !== null && !validIdentity(parent)) return -1
+    const { tracing } = this
+    const local =
+      parent && tracing.withActiveSpan ? this.lookup(parent.traceId, parent.spanId) : undefined
+    const current = local ?? tracing.getActiveSpan()
+    const parentContext = current?.spanContext()
+    const span =
+      local && tracing.withActiveSpan
+        ? tracing.withActiveSpan(local, () => tracing.startSpan(name))
+        : tracing.startSpan(name)
+    let saved = false
+    try {
+      if (!span.isTraced) return 0
+      const context = span.spanContext()
+      if (!validIdentity(context) || this.open.has(context.spanId)) return -1
+      if (
+        parent &&
+        (parent.spanId !== parentContext?.spanId || parent.traceId !== parentContext.traceId)
+      ) {
+        span.addLink?.({ context: parent })
+      }
+      if (typeof target === 'string' && target) span.setAttribute('blood.target', target)
+      spanFields(span, fields)
+      const count = write(
+        json({
+          context,
+          parent_id: validIdentity(parentContext) ? parentContext.spanId : null,
+          started_ms: Math.floor(performance.now()),
+        }),
+      )
+      if (count > 0) {
+        this.open.set(context.spanId, span)
+        saved = true
+      }
+      return count
+    } finally {
+      if (!saved) span.end()
+    }
+  }
+
+  end(record: unknown) {
+    if (!isRecord(record) || typeof record.span_id !== 'string') return
+    const span = this.open.get(record.span_id)
+    if (!span) return
+    this.open.delete(record.span_id)
+    try {
+      spanFields(span, record.fields)
+      const code = record.status
+      if (code === 'ok' || code === 'error') span.setStatus({ code })
+    } finally {
+      span.end()
+    }
+  }
+
+  dispose() {
+    if (this.open.size === 0) return
+    for (const span of [...this.open.values()].toReversed()) {
+      try {
+        span.end()
+      } catch {
+        continue
+      }
+    }
+    this.open.clear()
+  }
+}
+
 export class Invocation {
   readonly env: Record<string, unknown>
   readonly streams = new Streams()

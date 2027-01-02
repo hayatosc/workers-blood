@@ -6,6 +6,7 @@ import {
   extractEmbeddedJs,
   renderBridgeBlood,
 } from '../scripts/gen-bridge.ts'
+import { TraceSpans, type TracingLike } from './invocation.ts'
 import type {
   createDurableObjectAlarm,
   createDurableObjectFetch,
@@ -67,6 +68,47 @@ async function loadBridge(handler: keyof typeof wasmPaths = 'hello') {
   const wasmBytes = readFileSync(wasmPaths[handler])
   const wasmMod = await WebAssembly.compile(wasmBytes)
   return { loaded, wasmMod }
+}
+
+type Span = ReturnType<TracingLike['startSpan']>
+
+function traceSpan(spanId: string, isTraced = true) {
+  return {
+    isTraced,
+    spanContext: () => ({ traceId: 'a'.repeat(32), spanId, traceFlags: 1 }),
+    setAttribute: vi.fn<NonNullable<Span['setAttribute']>>(),
+    setStatus: vi.fn<NonNullable<Span['setStatus']>>(),
+    addLink: vi.fn<NonNullable<Span['addLink']>>(),
+    end: vi.fn<NonNullable<Span['end']>>(),
+  }
+}
+
+function traceProvider(...spans: ReturnType<typeof traceSpan>[]) {
+  let active: Span | undefined
+  const started: unknown[] = []
+  return {
+    started,
+    getActiveSpan: () => active,
+    startSpan(name: string) {
+      started.push([name, active?.spanContext()])
+      const span = spans.shift()
+      if (!span) throw new Error('tracing unavailable')
+      return span
+    },
+    withActiveSpan<T>(span: Span, run: () => T) {
+      const previous = active
+      active = span
+      try {
+        return run()
+      } finally {
+        active = previous
+      }
+    },
+  }
+}
+
+function written(bytes: Uint8Array) {
+  return bytes.length
 }
 
 describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
@@ -136,6 +178,128 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
       warn.mockRestore()
       error.mockRestore()
     }
+  })
+
+  it('correlates std.Log records with open Workers spans across a suspension', async () => {
+    const { loaded, wasmMod } = await loadBridge('http')
+    const outer = traceSpan('1111111111111111')
+    const inner = traceSpan('2222222222222222')
+    const tracing = traceProvider(outer, inner)
+    const observed: unknown[] = []
+    const info = vi.spyOn(console, 'info').mockImplementation((record: unknown) => {
+      observed.push([tracing.getActiveSpan()?.spanContext(), record])
+    })
+    try {
+      const worker = loaded.createWorker(wasmMod)
+      const response = await worker.fetch(new Request('https://app/spans'), {}, { tracing })
+      expect(await response.text()).toBe('traced')
+      expect(tracing.started).toEqual([
+        ['catalog', undefined],
+        ['lookup', outer.spanContext()],
+      ])
+      expect(tracing.getActiveSpan()).toBeUndefined()
+      expect(outer.setAttribute.mock.calls).toEqual([
+        ['item', '茶'],
+        ['id', '18446744073709551615'],
+        ['count', 1],
+      ])
+      expect(inner.setAttribute.mock.calls).toEqual([
+        ['blood.target', 'storage'],
+        ['attempt', 1],
+        ['cached', false],
+      ])
+      expect(inner.addLink).not.toHaveBeenCalled()
+      expect(observed).toEqual([
+        [
+          inner.spanContext(),
+          {
+            level: 'info',
+            target: 'storage',
+            message: 'read item',
+            span_id: inner.spanContext().spanId,
+            trace_id: inner.spanContext().traceId,
+          },
+        ],
+      ])
+      expect(outer.setStatus).toHaveBeenCalledExactlyOnceWith({ code: 'ok' })
+      expect(inner.setStatus).toHaveBeenCalledExactlyOnceWith({ code: 'error' })
+      expect(outer.end).toHaveBeenCalledTimes(1)
+      expect(inner.end).toHaveBeenCalledTimes(1)
+      expect(inner.end).toHaveBeenCalledBefore(outer.end)
+    } finally {
+      info.mockRestore()
+    }
+  })
+
+  it('keeps std.Log spans inactive when tracing is missing, disabled or unavailable', async () => {
+    const { loaded, wasmMod } = await loadBridge('http')
+    const worker = loaded.createWorker(wasmMod)
+    const first = traceSpan('1111111111111111', false)
+    const second = traceSpan('2222222222222222', false)
+    const results = await Promise.all(
+      [undefined, traceProvider(first, second), traceProvider()].map(async (tracing) => {
+        const response = await worker.fetch(new Request('https://app/spans'), {}, { tracing })
+        return response.text()
+      }),
+    )
+    expect(results).toEqual(['inactive', 'inactive', 'inactive'])
+    expect(first.end).toHaveBeenCalledTimes(1)
+    expect(second.end).toHaveBeenCalledTimes(1)
+    expect(first.setAttribute).not.toHaveBeenCalled()
+    expect(second.setStatus).not.toHaveBeenCalled()
+  })
+
+  it('links foreign parents and closes unfinished spans inside out even after a provider error', () => {
+    const first = traceSpan('1111111111111111')
+    const second = traceSpan('2222222222222222')
+    const last = traceSpan('3333333333333333')
+    const tracing = traceProvider(first, second, last)
+    const spans = new TraceSpans(tracing)
+    const remote = { ...first.spanContext(), traceId: 'b'.repeat(32) }
+    expect(spans.begin({ name: 'one', parent: null }, written)).toBeGreaterThan(0)
+    expect(spans.begin({ name: 'two', parent: remote }, written)).toBeGreaterThan(0)
+    expect(second.addLink).toHaveBeenCalledExactlyOnceWith({ context: remote })
+    expect(tracing.started).toEqual([
+      ['one', undefined],
+      ['two', undefined],
+    ])
+    expect(spans.begin({ name: 'three', parent: null }, () => -300)).toBe(-300)
+    expect(last.end).toHaveBeenCalledTimes(1)
+    second.end.mockImplementation(() => {
+      throw new Error('unavailable')
+    })
+    spans.dispose()
+    spans.dispose()
+    expect(second.end).toHaveBeenCalledBefore(first.end)
+    expect(second.end).toHaveBeenCalledTimes(1)
+    expect(first.end).toHaveBeenCalledTimes(1)
+  })
+
+  it('emits one record when span activation fails and never adopts foreign IDs', () => {
+    const local = traceSpan('1111111111111111')
+    const tracing = traceProvider(local)
+    const spans = new TraceSpans(tracing)
+    const write = vi.fn<() => void>()
+    const activate = vi.spyOn(tracing, 'withActiveSpan')
+    const { traceId, spanId } = local.spanContext()
+    expect(spans.begin({ name: 'fetch', parent: null }, written)).toBeGreaterThan(0)
+    spans.emit('b'.repeat(32), spanId, write)
+    expect(activate).not.toHaveBeenCalled()
+    activate.mockImplementationOnce(() => {
+      throw new Error('before')
+    })
+    spans.emit(traceId, spanId, write)
+    activate.mockImplementationOnce((_, run) => {
+      run()
+      throw new Error('after')
+    })
+    spans.emit(traceId, spanId, write)
+    spans.end({ span_id: spanId, status: 'unset' })
+    spans.emit(traceId, spanId, write)
+    expect(activate).toHaveBeenCalledTimes(2)
+    expect(write).toHaveBeenCalledTimes(4)
+    expect(local.setStatus).not.toHaveBeenCalled()
+    expect(local.end).toHaveBeenCalledTimes(1)
   })
 
   it('exposes connect only for modules with a connection handler', async () => {
