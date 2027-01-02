@@ -540,6 +540,37 @@ describe('SQLite-backed Durable Object storage', () => {
     expect(values.size).toBe(1)
   })
 
+  it('applies mixed writes under one lock without retaining adjacent values', async () => {
+    const { call, values, trace } = storageFixture()
+    const writes = [
+      { key: 'a', value_len: 1 },
+      { key: 'a', value_len: null },
+      { key: 'a', value_len: null },
+      { key: 'b', value_len: 0 },
+      { key: 'a', value_len: 2 },
+    ]
+    expect(await call('writeMany', { writes }, Uint8Array.of(0, 1, 2))).toEqual(json(1))
+    expect(trace).toEqual(['begin', 'put', 'delete', 'delete', 'put', 'put', 'commit'])
+    expect(values.get('a')).toEqual(Uint8Array.of(1, 2))
+    expect(values.get('a')).toHaveProperty('buffer.byteLength', 2)
+    expect(values.get('b')).toEqual(new Uint8Array())
+    expect(values.get('b')).toHaveProperty('buffer.byteLength', 0)
+  })
+
+  it.each([
+    { writes: null },
+    { writes: {} },
+    { writes: [{ key: 4, value_len: 1 }] },
+    { writes: [{ key: 'a' }] },
+    { writes: [{ key: 'a', value_len: -1 }] },
+    { writes: [{ key: 'a', value_len: 0 }] },
+    { writes: [{ key: 'a', value_len: 2 }] },
+  ])('rejects malformed writes before entering a transaction %j', async ({ writes }) => {
+    const { call, trace } = storageFixture()
+    await expect(call('writeMany', { writes }, Uint8Array.of(1))).rejects.toThrow(TypeError)
+    expect(trace).toEqual([])
+  })
+
   it('reads each distinct key once and frames every requested position', async () => {
     const { call, trace, values } = storageFixture()
     values.set('茶', Uint8Array.of(255, 0).buffer)

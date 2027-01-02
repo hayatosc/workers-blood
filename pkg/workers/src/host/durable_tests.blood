@@ -188,6 +188,41 @@ test "batch exchange framing matches concatenated single exchanges" (seed: u64) 
     }
 }
 
+test "DurableWriteBatch preserves ordered keys, empty values and deletion markers" (seed: u64) {
+    verify.property(seed: seed ^ 747u64, trials: 96) { mut t =>
+        let writes: Vec<workers.DurableWrite> = []
+        let expected_bytes: Vec<u8> = []
+        let expected_deletes = 0u64
+        for _ in 0..t.pick(18) {
+            let key = if t.bool() { "茶" } else { t.utf8(32) }
+            if t.bool() {
+                writes.push(.Delete { key })
+                expected_deletes += 1u64
+            } else {
+                let value: Vec<u8> = if t.bool() { t.bytes(128) } else { [] }
+                expected_bytes.append_copy(value)
+                writes.push(.Put { key, value })
+            }
+        }
+        let (args, body, deletes) = encode_storage_writes(writes.view_of())
+        if body != expected_bytes || deletes != expected_deletes { return false }
+        let .Ok(decoded) = (try std.json.decode<StorageWrites>(std.json.encode(args))) else { return false }
+        if decoded.writes.len() != writes.len() { return false }
+        for i in 0..writes.len() {
+            let wire = decoded.writes[i]
+            match writes[i] {
+                .Delete { key } => {
+                    if wire.key != key || wire.value_len.is_some() { return false }
+                },
+                .Put { key, value } => {
+                    if wire.key != key || wire.value_len != .Some(value.len()) { return false }
+                },
+            }
+        }
+        true
+    }
+}
+
 test "Durable Object alarm metadata preserves the timestamp and retry fields independently" (seed: u64) {
     assert decode_alarm("null")?.is_none()
     verify.property(seed: seed ^ 725u64, trials: 128) { mut t =>

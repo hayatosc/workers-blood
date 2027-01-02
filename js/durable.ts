@@ -299,6 +299,47 @@ function getMany(
   return out.finish()
 }
 
+function storagePayload(body: Uint8Array) {
+  let offset = 0
+  return {
+    read(length: unknown) {
+      if (length === null) return undefined
+      const start = offset
+      offset += valueSize(length)
+      if (offset > body.length) throw new TypeError('Truncated Durable Object storage payload')
+      return body.subarray(start, offset)
+    },
+    finish() {
+      if (offset !== body.length) throw new TypeError('Unexpected Durable Object storage payload')
+    },
+  }
+}
+
+function writeMany(storage: DurableStorageLike, writes: unknown, body: Uint8Array) {
+  if (!Array.isArray(writes)) throw new TypeError('Invalid Durable Object writes')
+  const payload = storagePayload(body)
+  const operations: { key: string; value: Uint8Array | undefined }[] = []
+  for (const write of writes) {
+    if (!isRecord(write) || typeof write.key !== 'string')
+      throw new TypeError('Invalid Durable Object write')
+    operations.push({ key: write.key, value: payload.read(write.value_len) })
+  }
+  payload.finish()
+  const { kv } = storage
+  if (!kv || !storage.transactionSync)
+    throw new MissingBinding('No Durable Object transaction support')
+  return json(
+    storage.transactionSync(() => {
+      let deleted = 0
+      for (const { key, value } of operations) {
+        if (value !== undefined) kv.put(key, new Uint8Array(value))
+        else if (kv.delete(key)) deleted++
+      }
+      return deleted
+    }),
+  )
+}
+
 interface Exchange {
   expected: Uint8Array | undefined
   replacement: Uint8Array | undefined
@@ -307,23 +348,16 @@ interface Exchange {
 function exchange(storage: DurableStorageLike, changes: unknown, body: Uint8Array): Uint8Array {
   if (!Array.isArray(changes)) throw new TypeError('Invalid Durable Object exchange batch')
   const operations = new Map<string, Exchange>()
-  let offset = 0
-  const read = (length: unknown) => {
-    if (length === null) return undefined
-    const start = offset
-    offset += valueSize(length)
-    if (offset > body.length) throw new TypeError('Truncated Durable Object exchange payload')
-    return body.subarray(start, offset)
-  }
+  const payload = storagePayload(body)
   for (const change of changes) {
     if (!isRecord(change) || typeof change.key !== 'string' || operations.has(change.key))
       throw new TypeError('Invalid or duplicate Durable Object exchange key')
     operations.set(change.key, {
-      expected: read(change.expected_len),
-      replacement: read(change.replacement_len),
+      expected: payload.read(change.expected_len),
+      replacement: payload.read(change.replacement_len),
     })
   }
-  if (offset !== body.length) throw new TypeError('Unexpected Durable Object exchange payload')
+  payload.finish()
   const { kv } = storage
   if (!kv || !storage.transactionSync)
     throw new MissingBinding('No Durable Object transaction support')
@@ -364,6 +398,7 @@ function runStorageCall(
   if (!storage?.kv) throw new MissingBinding('No active SQLite-backed Durable Object')
   if (op === 'durable.storage.listKeys' || op === 'durable.storage.listEntries')
     return listStorage(storage.kv, args, body, op === 'durable.storage.listEntries')
+  if (op === 'durable.storage.writeMany') return writeMany(storage, args.writes, body)
   if (op === 'durable.storage.exchangeMany') return exchange(storage, args.changes, body)
   if (op === 'durable.storage.getMany') return getMany(storage.kv, args.keys, body)
   const { key } = args

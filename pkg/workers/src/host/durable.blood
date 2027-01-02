@@ -301,6 +301,40 @@ fn encode_exchange(key: str, expected: Option<Vec<u8>>, replacement: Option<Vec<
 }
 
 @derive(std.Json)
+struct StorageWrite {
+    key: str
+    value_len: Option<u64>
+}
+
+@derive(std.Json)
+struct StorageWrites {
+    writes: Vec<StorageWrite>
+}
+
+fn encode_storage_writes(writes: [workers.DurableWrite]) -> (StorageWrites, Vec<u8>, u64) {
+    let args = StorageWrites { writes: Vec.with_capacity<StorageWrite>(writes.len()) }
+    let size = 0u64
+    let deletes = 0u64
+    for write in writes {
+        match write {
+            .Put { key, value } => {
+                size += value.len()
+                args.writes.push(StorageWrite { key: key.clone(), value_len: .Some(value.len()) })
+            },
+            .Delete { key } => {
+                deletes += 1u64
+                args.writes.push(StorageWrite { key: key.clone(), value_len: .None })
+            },
+        }
+    }
+    let body = Vec.with_capacity_u8(size)
+    for write in writes {
+        if write is .Put { value, .. } { body.append_copy(value) }
+    }
+    (args, body, deletes)
+}
+
+@derive(std.Json)
 struct ExchangeBatchArgs {
     changes: Vec<ExchangeArgs>
 }
@@ -378,7 +412,15 @@ fn durable_list_args(opts: workers.DurableListOptions) -> DurableListArgs {
     args
 }
 
-pub layer DurableStorageHost: workers.DurableStorage, workers.DurableBatch needs { Host } {
+pub layer DurableStorageHost: workers.DurableStorage, workers.DurableBatch, workers.DurableWriteBatch needs { Host } {
+    fn apply(writes: [workers.DurableWrite]) -> workers.DurableWriteResult fails { workers.DurableStorageError } {
+        if writes.is_empty() { return workers.DurableWriteResult { deleted: 0 } }
+        let (args, body, deletes) = encode_storage_writes(writes)
+        let deleted = call_uint("durable.storage.writeMany", std.json.encode(args), body.view_of()) catch { e => fail durable_storage_error(e) }
+        if deleted > deletes { fail .BadWire }
+        workers.DurableWriteResult { deleted }
+    }
+
     fn list_keys(opts: workers.DurableListOptions) -> Vec<str> fails { workers.DurableStorageError } {
         let args = std.json.encode(durable_list_args(opts))
         let keys = call_json<Vec<str>>("durable.storage.listKeys", args, []) catch { e => fail durable_storage_error(e) }
