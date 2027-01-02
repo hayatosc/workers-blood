@@ -8,6 +8,10 @@ struct SearchMetadata {
 
 fn indexed_documents(index: workers.host.AiSearch, req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError } {
     if req.method == .Post {
+        if req.query_param("sync") is .Some(id) {
+            let item = index.sync_item<SearchMetadata>(id)?
+            return .{ head: workers.Response.json(workers.status_ok(), item), body: .None }
+        }
         if req.query_param("poll").is_some() {
             let tags = Map.new<str, str>()
             tags.insert("category", "guide")
@@ -65,9 +69,30 @@ fn indexed_documents(index: workers.host.AiSearch, req: workers.Request) -> work
     workers.host.StreamingResponse { head: workers.Response.json(workers.status_ok(), page), body: .None }
 }
 
+fn indexing_jobs(index: workers.host.AiSearch, req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.host.CallError } {
+    if req.method == .Post {
+        let description: Option<str> = if req.body.is_empty() { .None } else {
+            .Some(req.text() catch { _ => fail .Failed })
+        }
+        return workers.Response.json(workers.status_ok(), index.create_job(description)?)
+    }
+    if req.query_param("id") is .Some(id) {
+        if req.method == .Delete {
+            return workers.Response.json(workers.status_ok(), index.cancel_job(id)?)
+        }
+        if req.query_param("logs").is_some() {
+            let page = index.job_logs(id, 2u16, 500u16)?
+            return workers.Response.json(workers.status_ok(), page)
+        }
+        return workers.Response.json(workers.status_ok(), index.job_info(id)?)
+    }
+    workers.Response.json(workers.status_ok(), index.jobs()?)
+}
+
 fn search_docs(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError } {
     let index = workers.host.AiSearch { binding: "TEST_SEARCH", instance: req.query_param("instance") }
     if req.path == "/ai/items" { return indexed_documents(index, req)? }
+    if req.path == "/ai/jobs" { return .{ head: indexing_jobs(index, req)?, body: .None } }
     let scope = workers.host.AiSearchOptions {}
     if req.query_param("multi").is_some() {
         scope.instance_ids = .Some(["docs", "archive"])

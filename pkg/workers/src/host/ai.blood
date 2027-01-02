@@ -401,11 +401,19 @@ pub fn AiSearch.items<T: std.Json>(index: AiSearch, move query: SearchItemQuery 
     page
 }
 
-pub fn AiSearch.item_info<T: std.Json>(index: AiSearch, id: str) -> SearchDocument<T> needs { Host } fails { CallError } {
+fn search_document_by_id<T: std.Json>(index: AiSearch, op: str, id: str) -> SearchDocument<T> needs { Host } fails { CallError } {
     if is_js_blank(id) { fail .Failed }
-    let item = call_json<SearchDocument<T>>("ai.itemInfo", std.json.encode(index), encode_host_json(id))?
+    let item = call_json<SearchDocument<T>>(op, std.json.encode(index), encode_host_json(id))?
     if item.id != id { fail .BadWire }
     item
+}
+
+pub fn AiSearch.item_info<T: std.Json>(index: AiSearch, id: str) -> SearchDocument<T> needs { Host } fails { CallError } {
+    search_document_by_id<T>(index, "ai.itemInfo", id)?
+}
+
+pub fn AiSearch.sync_item<T: std.Json>(index: AiSearch, id: str) -> SearchDocument<T> needs { Host } fails { CallError } {
+    search_document_by_id<T>(index, "ai.syncItem", id)?
 }
 
 pub type SearchItemLimit = u8 where self >= 1u8 && self <= 100u8
@@ -615,6 +623,112 @@ pub fn AiSearch.upload(index: AiSearch, move document: SearchUpload) -> SearchRe
 
 pub fn AiSearch.upload_and_poll<T: std.Json>(index: AiSearch, move document: SearchUpload, poll: SearchPoll = SearchPoll {}) -> SearchDocument<T> needs { Host } fails { CallError } {
     upload_search_document<SearchDocument<T>>(index, move document, .Some(poll))?
+}
+
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "snake_case")
+pub enum SearchJobSource { User, Schedule }
+
+@derive(std.Json, Eq, Show)
+pub struct SearchJob {
+    pub id: str
+    pub source: SearchJobSource
+    @std.Json(omit_empty)
+    pub description: Option<str> = .None
+    @std.Json(omit_empty)
+    pub last_seen_at: Option<str> = .None
+    @std.Json(omit_empty)
+    pub started_at: Option<str> = .None
+    @std.Json(omit_empty)
+    pub ended_at: Option<str> = .None
+    @std.Json(omit_empty)
+    pub end_reason: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct SearchJobLog {
+    pub id: u64
+    pub message: str
+    pub message_type: i32
+    pub created_at: f64
+}
+
+pub type SearchJobPage = u16 where self >= 1u16 && self <= 10_000u16
+pub type SearchJobLimit = u16 where self <= 50u16
+pub type SearchJobLogLimit = u16 where self <= 500u16
+
+@derive(std.Json)
+struct SearchJobQuery {
+    page: u16
+    per_page: u16
+    @std.Json(omit_empty)
+    id: Option<str> = .None
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct SearchJobPageInfo {
+    pub count: u32
+    pub total_count: u64
+    pub page: u16
+    pub per_page: u16
+}
+
+@derive(std.Json)
+pub struct SearchJobResults<T> {
+    pub result: Vec<T>
+    @std.Json(omit_empty)
+    pub result_info: Option<SearchJobPageInfo> = .None
+}
+
+@budget(max_heap_allocs: 0)
+fn validate_job_page(query: SearchJobQuery, count: u64, info: Option<SearchJobPageInfo>) fails { CallError } {
+    if count > query.per_page.to_u64() { fail .BadWire }
+    if info is .Some(meta) {
+        if meta.page != query.page || meta.per_page != query.per_page ||
+            meta.count.to_u64() != count || count > meta.total_count { fail .BadWire }
+    }
+}
+
+fn search_job_page<T: std.Json>(index: AiSearch, op: str, query: SearchJobQuery) -> SearchJobResults<T> needs { Host } fails { CallError } {
+    let page = call_json<SearchJobResults<T>>(op, std.json.encode(index), encode_host_json(query))?
+    validate_job_page(query, page.result.len(), page.result_info)?
+    page
+}
+
+pub fn AiSearch.jobs(index: AiSearch, page: SearchJobPage = 1u16, per_page: SearchJobLimit = 20u16) -> SearchJobResults<SearchJob> needs { Host } fails { CallError } {
+    search_job_page<SearchJob>(index, "ai.jobs", SearchJobQuery { page, per_page })?
+}
+
+pub fn AiSearch.job_logs(index: AiSearch, id: str, page: SearchJobPage = 1u16, per_page: SearchJobLogLimit = 20u16) -> SearchJobResults<SearchJobLog> needs { Host } fails { CallError } {
+    if is_js_blank(id) { fail .Failed }
+    search_job_page<SearchJobLog>(index, "ai.jobLogs", SearchJobQuery { page, per_page, id: .Some(id.clone()) })?
+}
+
+@budget(max_heap_allocs: 0)
+fn validate_job_description(description: Option<str>) fails { CallError } {
+    if description is .Some(text) && std.text.char_count(text) > 255u64 { fail .Failed }
+}
+
+pub fn AiSearch.create_job(index: AiSearch, description: Option<str> = .None) -> SearchJob needs { Host } fails { CallError } {
+    validate_job_description(description)?
+    let job = call_json<SearchJob>("ai.createJob", std.json.encode(index), encode_host_json(description))?
+    if is_js_blank(job.id) { fail .BadWire }
+    job
+}
+
+fn search_job_by_id(index: AiSearch, op: str, id: str) -> SearchJob needs { Host } fails { CallError } {
+    if is_js_blank(id) { fail .Failed }
+    let job = call_json<SearchJob>(op, std.json.encode(index), encode_host_json(id))?
+    if job.id != id { fail .BadWire }
+    job
+}
+
+pub fn AiSearch.job_info(index: AiSearch, id: str) -> SearchJob needs { Host } fails { CallError } {
+    search_job_by_id(index, "ai.jobInfo", id)?
+}
+
+pub fn AiSearch.cancel_job(index: AiSearch, id: str) -> SearchJob needs { Host } fails { CallError } {
+    search_job_by_id(index, "ai.cancelJob", id)?
 }
 
 pub struct AiModelQuery {
