@@ -648,7 +648,7 @@ describe('embedded JSPI bridge in pkg/workers/src/bridge.blood', () => {
     expect(kv.list).toHaveBeenCalledExactlyOnceWith({ prefix: 'n' })
     expect(kv.put.mock.calls).toEqual([
       ['now', data, { expirationTtl: 60 }],
-      ['later', data, undefined],
+      ['later', data, {}],
     ])
     expect(kv.delete.mock.calls).toEqual([['now'], ['old']])
     const read = (value: ArrayBuffer | null, name: string) =>

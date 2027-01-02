@@ -242,14 +242,14 @@ fn greet(input: GreetingCall) -> Result<workers.host.RpcReply, str> needs { work
     let .Ok(.Some(props)) = (try workers.host.context_props<GreeterProps>()) else { return .Err("Missing prefix") }
     let message = "${props.prefix}, ${input.name}!"
     if input.response == .Some(true) {
-        let body = workers.host.rpc_body() catch { e => return .Err("input error: $e") }
+        let body = rpc_stream() catch { e => return .Err("input error: $e") }
         let head = if body.is_some() { workers.Response.bytes(201u16, "application/octet-stream", []) } else { workers.Response.text(201u16, message) }
         head.status_text = "Rendered"
         head.headers.set("x-rendered-by", "greeter")
         return .Ok(workers.host.RpcReply.response(.{ head, body }))
     }
     if input.stream != .Some(true) { return .Ok(workers.host.RpcReply.json<str>(message)) }
-    let source = workers.host.rpc_body() catch { e => return .Err("input error: $e") }
+    let source = rpc_stream() catch { e => return .Err("input error: $e") }
     if source is .Some(body) { return .Ok(workers.host.RpcReply.stream(body)) }
     let body = workers.host.BodyStream.generate<str>(message) catch { e => return .Err("stream error: $e") }
     .Ok(workers.host.RpcReply.stream(body))
@@ -314,7 +314,7 @@ struct NoteRevision {
 
 fn note_revisions(req: workers.Request) -> workers.Response needs { workers.host.Host } fails { workers.KvError, workers.host.KvTooManyKeys, workers.host.KvMetadataTooLarge, workers.host.CallError, workers.host.BodyTooLarge, std.Malformed, std.json.Bad } {
     if req.method == .Post {
-        let .Some(stream) = workers.host.request_body()? else { return workers.Response.bad_request("missing keys") }
+        let .Some(stream) = request_stream()? else { return workers.Response.bad_request("missing keys") }
         let keys: Vec<workers.KvKey> = []
         for name in stream.json<Vec<str>>(65_536u64)? { keys.push(workers.KvKey.parse(name)?) }
         let rows = workers.host.kv_get_json_batch_with_metadata<Option<NoteRevision>, NoteMetadata>("KV", keys, .{ cache_ttl: 60u64 })?
@@ -322,7 +322,7 @@ fn note_revisions(req: workers.Request) -> workers.Response needs { workers.host
     }
     let key = workers.KvKey.parse(req.query_param("key") ?? "note:a")?
     if req.method == .Put {
-        let .Some(stream) = workers.host.request_body()? else { return workers.Response.bad_request("missing revision") }
+        let .Some(stream) = request_stream()? else { return workers.Response.bad_request("missing revision") }
         let value = stream.json<Option<NoteRevision>>(1024u64)?
         let metadata = NoteMetadata { title: "Draft" }
         workers.host.kv_put_json_with_metadata("KV", key, value, metadata)?
@@ -370,7 +370,7 @@ fn stream_library(req: workers.Request) -> workers.host.StreamingResponse needs 
     let library = workers.host.Stream { binding: "STREAM" }
     if req.query_param("view") == .Some("watermarks") {
         if req.method == .Post {
-            let .Some(input) = workers.host.request_body()? else { fail .Failed }
+            let .Some(input) = request_stream()? else { fail .Failed }
             let options = workers.host.StreamWatermarkOptions {
                 name: .Some("茶屋"), opacity: .Some(workers.host.StreamFraction(0.75)),
                 padding: .Some(workers.host.StreamFraction(0.0)), scale: .Some(workers.host.StreamFraction(0.125)),
@@ -396,7 +396,7 @@ fn stream_library(req: workers.Request) -> workers.host.StreamingResponse needs 
         }
         if req.query_param("caption") is .Some(language) {
             if req.method == .Put {
-                let .Some(input) = workers.host.request_body()? else { fail .Failed }
+                let .Some(input) = request_stream()? else { fail .Failed }
                 return buffered(workers.Response.json(201u16, video.upload_caption(language, input)?))
             }
             if req.method == .Post {
@@ -473,12 +473,12 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
     match req.path {
         "/service-socket" => service_socket(req)?,
         "/frame" => {
-            let .Some(stream) = workers.host.request_body()? else { return workers.Response.bad_request("missing body") }
+            let .Some(stream) = request_stream()? else { return workers.Response.bad_request("missing body") }
             let reader = stream.reader()
             read_frame(mut reader)?
         },
         "/event-log" => {
-            let .Some(stream) = workers.host.request_body()? else { return workers.Response.bad_request("missing log") }
+            let .Some(stream) = request_stream()? else { return workers.Response.bad_request("missing log") }
             let count = 0u64
             let last = 0u64
             let complete = stream.read_json_values<StreamEvent>(128u64) { move event =>
@@ -509,7 +509,7 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
         "/health" => workers.Response.ok_text("ok"),
         "/clock" => clock_sample(),
         "/excerpt" => {
-            let .Some(input) = workers.host.request_body()? else { return workers.Response.bad_request("missing page") }
+            let .Some(input) = request_stream()? else { return workers.Response.bad_request("missing page") }
             let selector = req.query_param("selector") ?? "article"
             let limit = std.num.parse_u64(req.query_param("limit") ?? "256") catch { _ => fail .Failed }
             let text = input.html_text(selector, limit) catch {
@@ -519,12 +519,12 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
             workers.Response.json(workers.status_ok(), text)
         },
         "/meta" => {
-            let .Some(input) = workers.host.request_body()? else { return workers.Response.bad_request("missing page") }
+            let .Some(input) = request_stream()? else { return workers.Response.bad_request("missing page") }
             let title = input.html_attribute("meta[property='og:title']", "content")?
             workers.Response.json(workers.status_ok(), title)
         },
         "/preview" => {
-            let .Some(input) = workers.host.request_body()? else { return workers.Response.bad_request("missing page") }
+            let .Some(input) = request_stream()? else { return workers.Response.bad_request("missing page") }
             let values = input.html_attributes([
                 workers.host.HtmlAttributeQuery { selector: "meta[property='og:title']", name: "content" },
                 workers.host.HtmlAttributeQuery { selector: "img", name: "src" },
@@ -585,7 +585,7 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
         "/request-metadata" => workers.Response.json(workers.status_ok(), workers.host.request_metadata()?),
         "/country" => workers.Response.ok_text(workers.host.incoming_properties<Incoming>()?.country),
         "/events" if req.method == .Post => provide { workers.host.Pipeline.Live } {
-            let .Some(stream) = workers.host.request_body()? else { return workers.Response.bad_request("missing events") }
+            let .Some(stream) = request_stream()? else { return workers.Response.bad_request("missing events") }
             let events = stream.json<Vec<StreamEvent>>(workers.host.PIPELINE_MAX_BYTES) catch {
                 workers.host.BodyTooLarge { .. } => return workers.Response.text(413u16, "batch too large"),
                 std.Malformed { .. } => return workers.Response.bad_request("expected UTF-8"),
@@ -600,7 +600,7 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
             workers.Response.no_content()
         },
         "/metrics/bytes" => {
-            let .Some(stream) = workers.host.request_body()? else { return workers.Response.bad_request("missing data") }
+            let .Some(stream) = request_stream()? else { return workers.Response.bad_request("missing data") }
             let bytes = stream.collect(workers.host.ANALYTICS_MAX_BLOB_BYTES + 1u64) catch {
                 workers.host.BodyTooLarge { .. } => return workers.Response.text(413u16, "blob too large"),
                 e => fail e,
@@ -644,11 +644,11 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Env, workers
         },
         "/limited" => provide { workers.host.RateLimiter.Live } { http_fixture.limited(req)? },
         "/sse/read" => {
-            let .Some(body) = workers.host.request_body()? else { return workers.Response.bad_request("missing stream") }
+            let .Some(body) = request_stream()? else { return workers.Response.bad_request("missing stream") }
             http_fixture.read_updates(body)
         }
         "/task" => {
-            let body = workers.host.request_body()?
+            let body = request_stream()?
             workers.host.wait_until_json<Option<workers.host.BodyStream>>(body) catch { err => {
                 if body is .Some(stream) { stream.cancel() catch { _ => fail err } }
                 fail err
@@ -790,10 +790,10 @@ fn stream(req: workers.Request) -> workers.host.StreamingResponse needs { worker
         }
         let service = workers.host.RpcService.loopback("Greeter")?
         let client = service.rpc_client("relayRequest")?
-        return client.stream(req, workers.host.request_body()?)?
+        return client.stream(req, request_stream()?)?
     }
     if req.path == "/rpc-stream" {
-        let source = workers.host.request_body()?
+        let source = request_stream()?
         let response = req.query_param("response").is_some()
         let body = if req.query_param("object").is_some() {
             let stub = workers.host.DurableObjectStub.get_by_name("ECHO", "example")?
@@ -815,7 +815,7 @@ fn stream(req: workers.Request) -> workers.host.StreamingResponse needs { worker
         return .{ head, body: .Some(body) }
     }
     if req.path == "/framed-payload" {
-        let .Some(body) = workers.host.request_body()? else { return buffered(workers.Response.bad_request("missing stream")) }
+        let .Some(body) = request_stream()? else { return buffered(workers.Response.bad_request("missing stream")) }
         let prefix: [u8; 4] = [0u8; 4]
         let filled = 0u64
         while filled < 4u64 {
@@ -831,7 +831,7 @@ fn stream(req: workers.Request) -> workers.host.StreamingResponse needs { worker
         return .{ head, body: .Some(body) }
     }
     if req.path == "/tee" {
-        let .Some(body) = workers.host.request_body()? else { return buffered(workers.Response.bad_request("missing stream")) }
+        let .Some(body) = request_stream()? else { return buffered(workers.Response.bad_request("missing stream")) }
         let (client, copy) = body.tee()?
         if req.query_param("skip").is_some() {
             copy.cancel()?
@@ -858,7 +858,7 @@ fn stream(req: workers.Request) -> workers.host.StreamingResponse needs { worker
         }
         let limits = workers.host.DispatchLimits { cpu_ms: .Some(10u32), sub_requests: .Some(5u32) }
         let client = workers.host.FetchClient.dispatch("DISPATCH", script, workers.host.DispatchOptions { limits: .Some(limits) })?
-        return client.stream(req, workers.host.request_body()?)?
+        return client.stream(req, request_stream()?)?
     }
     let mode: Option<str> = if req.path == "/stream" {
         req.query_param_unique("cache") catch {
@@ -866,7 +866,7 @@ fn stream(req: workers.Request) -> workers.host.StreamingResponse needs { worker
         }
     } else { .None }
     if mode == .Some("defer") { return shared_asset(req)? }
-    let source = workers.host.request_body()?
+    let source = request_stream()?
     if req.path == "/upload" {
         if req.query_param("split").is_some() {
             let .Some(input) = source else { return buffered(workers.Response.bad_request("missing upload")) }
@@ -952,7 +952,7 @@ fn buffered(move head: workers.Response) -> workers.host.StreamingResponse {
 }
 
 fn form_response(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError } {
-    let .Some(input) = workers.host.request_body()? else { return buffered(workers.Response.bad_request("missing form")) }
+    let .Some(input) = request_stream()? else { return buffered(workers.Response.bad_request("missing form")) }
     let form = input.form_data(req.header("content-type") ?? "", 8192u64) catch {
         workers.host.InvalidFormData {} => return buffered(workers.Response.bad_request("invalid form")),
         workers.host.BodyTooLarge { size } => return buffered(workers.Response.text(413u16, "$size")),
@@ -975,7 +975,7 @@ fn form_response(req: workers.Request) -> workers.host.StreamingResponse needs {
 
 fn gzip_response(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError } {
     if req.method != .Post { return buffered(workers.Response.method_not_allowed()) }
-    let .Some(input) = workers.host.request_body()? else { return buffered(workers.Response.bad_request("missing body")) }
+    let .Some(input) = request_stream()? else { return buffered(workers.Response.bad_request("missing body")) }
     if req.path == "/gzip" {
         let head = workers.Response.bytes(workers.status_ok(), "application/gzip", [])
             .with_header("cache-control", "no-store")
@@ -1020,7 +1020,7 @@ fn welcome_page(req: workers.Request) -> workers.host.StreamingResponse needs { 
 }
 
 fn media_response(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError, workers.host.MediaError } {
-    let .Some(input) = workers.host.request_body()? else { return buffered(workers.Response.bad_request("missing media")) }
+    let .Some(input) = request_stream()? else { return buffered(workers.Response.bad_request("missing media")) }
     let media = workers.host.Media { binding: "MEDIA" }
     let crop = workers.host.MediaTransform { time_sec: 2u16, width: .Some(640u16), height: .Some(360u16), fit: .Some(.Cover) }
     match req.query_param("mode") ?? "video" {
@@ -1039,7 +1039,7 @@ fn image_response(req: workers.Request) -> workers.host.StreamingResponse needs 
         }
         .Some(w)
     } else { .None }
-    let input = workers.host.request_body()?
+    let input = request_stream()?
     let images = workers.host.Images { binding: "IMAGES" }
     if req.path == "/images/text" {
         let content = req.query_param_decoded("label") catch { _ => fail .Failed } ?? "緑茶"
@@ -1118,7 +1118,7 @@ struct PageInfo {
 fn pages(req: workers.Request) -> workers.host.StreamingResponse needs { workers.host.Host } fails { workers.host.CallError } {
     if req.path == "/pages/next" {
         let next = workers.host.FetchClient.pages_next()?
-        return next.stream(req, workers.host.request_body()?)?
+        return next.stream(req, request_stream()?)?
     }
     if req.method != .Get && req.method != .Head { return buffered(workers.Response.method_not_allowed()) }
     let route = workers.host.pages_route<PageParams>()?

@@ -1,5 +1,20 @@
 namespace http_fixture.wasm
 
+fn stream_of(move body: Option<workers.host.Body>) -> Option<workers.host.BodyStream> {
+    match move body {
+        .Some(input) => .Some(workers.host.Body.into_stream(move input)),
+        .None => .None,
+    }
+}
+
+fn request_stream() -> Option<workers.host.BodyStream> needs { workers.host.Host } fails { workers.host.CallError } {
+    stream_of(workers.host.request_body()?)
+}
+
+fn rpc_stream() -> Option<workers.host.BodyStream> needs { workers.host.Host } fails { workers.host.CallError } {
+    stream_of(workers.host.rpc_body()?)
+}
+
 fn handle_bucket(req: workers.Request) -> workers.Response needs { workers.host.Host } {
     read_bucket_request(req) catch {
         workers.host.BodyTooLarge { .. } => workers.Response.text(413, "request body too large"),
@@ -12,7 +27,7 @@ fn read_bucket_request(req: workers.Request) -> workers.Response needs { workers
     let put = req.method == .Put && req.path.starts_with("/bucket/")
     let bulk_delete = req.method == .Delete && req.path == "/bucket"
     if !put && !bulk_delete { return route_bucket(req) }
-    let .Some(body) = workers.host.request_body()? else { return route_bucket(req) }
+    let .Some(body) = request_stream()? else { return route_bucket(req) }
     if bulk_delete {
         let data = body.collect(workers.R2_MIN_PART_BYTES)?
         return route_bucket(req.clone().with_body(move data))

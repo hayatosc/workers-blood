@@ -139,9 +139,10 @@ fn read_request(req: workers.Request) -> workers.Response needs { workers.host.H
     if !put && !is_multipart(req) { return handle(req) }
     let .Some(body) = workers.host.request_body()? else { return handle(req) }
     if is_multipart(req) {
-        return multipart(req) { move upload => try workers.R2Multipart.complete_stream(move upload, body) }
+        let parts = workers.host.Body.into_stream(move body)
+        return multipart(req) { move upload => try workers.R2Multipart.complete_stream(move upload, parts) }
     }
-    let data = body.collect(workers.R2_MIN_PART_BYTES)?
+    let data = workers.host.Body.bytes(move body, workers.R2_MIN_PART_BYTES)?
     handle(req.clone().with_body(move data))
 }
 

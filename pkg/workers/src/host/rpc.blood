@@ -103,8 +103,8 @@ pub fn RpcService.rpc_response<A: std.Json>(service: RpcService, method: str, ar
 }
 
 @budget(max_heap_allocs: 0)
-pub fn rpc_body() -> Option<BodyStream> needs { Host } fails { CallError } {
-    call_optional_stream("rpc.body", "{}")?
+pub fn rpc_body() -> Option<Body> needs { Host } fails { CallError } {
+    arrived(call_optional_stream("rpc.body", "{}")?)
 }
 
 pub fn context_props<T: std.Json>() -> Option<T> needs { Host } fails { CallError } {
