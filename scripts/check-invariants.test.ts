@@ -94,7 +94,7 @@ describe('checkInvariants', () => {
     expect(checkInvariants(defaultRepoRoot)).toEqual([])
   })
 
-  it('passes on valid variations (parenthesized/suffix-underscore bounds, char literals, nested-generic/where Headers, TOML forms, URL without .git)', () => {
+  it('passes on valid variations (wrapped const, parenthesized/suffix-underscore bounds, char literals, nested-generic/where Headers, TOML forms, case-insensitive URL)', () => {
     const root = makeFixture({
       'mise.lock': [
         '[[skills . blood]]',
@@ -108,13 +108,14 @@ describe('checkInvariants', () => {
         '"""',
         '',
         '[[tools . "github:anomalyco/blood"]]',
-        '"version" = "\\U00000030.0.29"',
+        '"version" = """\\U00000030.0.\\',
+        '29"""',
         '',
       ].join('\n'),
       'package.lock':
-        'Lock { deps: [LockedDep { url: "https://github.com/anomalyco/blood" commit: "abc123" }] }\n',
+        'Lock { deps: [LockedDep { url: "https://github.com/AnomalyCo/Blood" commit: "abc123" }] }\n',
       'pkg/workers/src/core.blood': [
-        'pub const QUEUE_MAX_DELAY_SEC: u64 = 86_400_u64',
+        'pub const QUEUE_MAX_DELAY_SEC: u64 =\n    86_400_u64',
         "pub fn is_quote(b: char) -> bool { b == '\"' || b == '\\'' }",
         'pub linear struct ResponseToken {} pub linear struct ResponseWriter {}',
         'pub linear struct QueueMessage<T> {} pub linear struct R2Multipart {}',
@@ -154,7 +155,7 @@ describe('checkInvariants', () => {
     ])
   })
 
-  it('follows symlinked directories without looping and flags disallowed aliases in both sort orders', () => {
+  it('follows symlinked directories without looping and flags disallowed aliases alongside allowed ones', () => {
     const root = makeFixture({ 'pkg/http/src/adapter.blood': null })
     const externalDir = join(root, 'external-http')
     mkdirSync(externalDir, { recursive: true })
@@ -172,20 +173,12 @@ describe('checkInvariants', () => {
       'utf8',
     )
 
-    const allowedFirst = makeFixture()
-    mkdirSync(join(allowedFirst, 'examples/demo'), { recursive: true })
-    symlinkSync(sharedWasm, join(allowedFirst, 'examples/demo/wasm'), 'junction')
-    symlinkSync(sharedWasm, join(allowedFirst, 'pkg/zzz-bad'), 'junction')
-    expect(checkInvariants(allowedFirst)).toEqual([
-      expect.stringContaining('pkg/zzz-bad/package.blood'),
-    ])
-
-    const disallowedFirst = makeFixture()
-    mkdirSync(join(disallowedFirst, 'examples/demo'), { recursive: true })
-    symlinkSync(sharedWasm, join(disallowedFirst, 'aaa-bad'), 'junction')
-    symlinkSync(sharedWasm, join(disallowedFirst, 'examples/demo/wasm'), 'junction')
-    expect(checkInvariants(disallowedFirst)).toEqual([
-      expect.stringContaining('aaa-bad/package.blood'),
+    const withAllowed = makeFixture()
+    mkdirSync(join(withAllowed, 'examples/demo'), { recursive: true })
+    symlinkSync(sharedWasm, join(withAllowed, 'examples/demo/wasm'), 'junction')
+    symlinkSync(sharedWasm, join(withAllowed, 'pkg/bad-alias'), 'junction')
+    expect(checkInvariants(withAllowed)).toEqual([
+      expect.stringContaining('pkg/bad-alias/package.blood'),
     ])
   })
 
@@ -266,7 +259,7 @@ describe('checkInvariants', () => {
     expect(checkInvariants(nestedInCall)).toEqual([expect.stringContaining('ffi: Ffi { symbols:')])
   })
 
-  it('catches --allow-undefined across escapes, raw strings, and -Wl, forms while skipping nested cache dirs', () => {
+  it('catches --allow-undefined across escapes, quoted raw strings, -Wl, forms, and unterminated lists', () => {
     const escapedUnicode = makeFixture({
       'pkg/d1/package.blood':
         'Package {\n    ffi: Ffi { common: Link { ld_flags: ["--allow\\u002dundefined"] } }\n}\n',
@@ -277,21 +270,23 @@ describe('checkInvariants', () => {
 
     const rawFlag = makeFixture({
       'pkg/d1/package.blood':
-        'Package {\n    ffi: Ffi { common: Link { ld_flags: [r#"--allow-undefined"#] } }\n}\n',
+        'Package {\n    ffi: Ffi { common: Link { ld_flags: [r#"-Wl,"x",--allow-undefined"#] } }\n}\n',
     })
     expect(checkInvariants(rawFlag)).toEqual([expect.stringContaining('pkg/d1/package.blood')])
 
-    const wlFlag = makeFixture({
+    const unterminatedList = makeFixture({
       'pkg/d1/package.blood':
-        'Package {\n    ffi: Ffi { common: Link { ld_flags: ["-Wl,--gc-sections,--allow-undefined"] } }\n}\n',
+        'Package {\n    ffi: Ffi { common: Link { ld_flags: ["--allow-undefined"\n',
     })
-    expect(checkInvariants(wlFlag)).toEqual([expect.stringContaining('pkg/d1/package.blood')])
+    expect(checkInvariants(unterminatedList)).toEqual([
+      expect.stringContaining('pkg/d1/package.blood: unterminated ld_flags list'),
+    ])
 
     const ok = makeFixture({
       'pkg/d1/package.blood': [
         '/// never add --allow-undefined here',
         'Package {',
-        '    name: r#"d1 // ld_flags: ["--allow-undefined"]"#',
+        '    name: r#"d1 " // ld_flags: ["--allow-undefined"]"#',
         '    ffi: Ffi { common: Link { ld_flags: [Extra { arg: "--allow-undefined" }, flag("--allow-undefined")] } }',
         '}',
         '',
@@ -302,10 +297,10 @@ describe('checkInvariants', () => {
     expect(checkInvariants(ok)).toEqual([])
   })
 
-  it('masks strings/raw strings and catches non-line-start fn main()', () => {
+  it('masks strings and embedded-quote raw strings and catches non-line-start fn main()', () => {
     const falseMain = makeFixture({
       'pkg/workers/src/bridge.blood':
-        'pub fn bridge_js() -> str {\n    r#"\npub fn main() {}\n"#\n}\n',
+        'pub fn bridge_js() -> str {\n    r#""\npub fn main() {}\n"#\n}\n',
     })
     expect(checkInvariants(falseMain)).toEqual([])
 
@@ -320,7 +315,7 @@ describe('checkInvariants', () => {
       'pkg/workers/src/core.blood': [
         'pub const QUEUE_MAX_DELAY_SEC: u64 = 86400u64',
         'pub struct ResponseToken {}',
-        'pub fn fake() -> str { r#"\npub linear struct ResponseToken {}\n"# }',
+        'pub fn fake() -> str { r#""\npub linear struct ResponseToken {}\n"# }',
         'pub linear struct ResponseWriter {}',
         'pub linear struct QueueMessage<T> {}',
         'pub linear struct R2Multipart {}',
@@ -352,11 +347,11 @@ describe('checkInvariants', () => {
     expect(checkInvariants(emptyDir)).toEqual([expect.stringContaining('SseWriter')])
   })
 
-  it('rejects widened constants/bounds/keys even when compliant decoys exist in another file', () => {
+  it('rejects widened constants/bounds/keys/linear structs even when compliant decoys exist', () => {
     const root = makeFixture({
       'pkg/workers/src/core.blood': [
-        'pub const QUEUE_MAX_DELAY_SEC: u64 = 999999u64',
-        'pub linear struct ResponseToken {}',
+        'pub const QUEUE_MAX_DELAY_SEC: u64 = 86400u64 + 999999u64',
+        'pub struct ResponseToken {}',
         'pub linear struct ResponseWriter {}',
         'pub linear struct QueueMessage<T> {}',
         'pub linear struct R2Multipart {}',
@@ -366,28 +361,33 @@ describe('checkInvariants', () => {
         'pub type StatusCode = u16 where self >= 100u16 && self <= 599u16 || self == 0u16',
         'pub type KvTtl = u64 where self >= 0u64',
         'pub type QueueDelay = u64 where self <= QUEUE_MAX_DELAY_SEC || self <= 999999u64',
-        'pub struct KvKey { pub raw: str }',
-        'pub struct R2Key { priv raw: str }',
-        'pub struct Headers { priv items: Map<str, Vec<str>> }',
+        'pub struct KvKey { priv _tag: u8, pub raw: str }',
+        'pub struct R2Key { pub raw: str }',
+        'pub struct Headers { priv items: std.SecureMap<str, Vec<str>> priv plain: Map<str, str> }',
         '',
       ].join('\n'),
       'pkg/workers/src/decoy.blood': [
         'pub const QUEUE_MAX_DELAY_SEC: u64 = 86400u64',
+        'pub linear struct ResponseToken {}',
         'pub type StatusCode = u16 where self >= 100u16 && self <= 599u16',
         'pub type QueueDelay = u64 where self <= QUEUE_MAX_DELAY_SEC',
         'pub struct KvKey { priv raw: str }',
+        'pub struct R2Key { priv raw: str }',
         'pub struct Headers { priv items: std.SecureMap<str, Vec<str>> }',
         '',
       ].join('\n'),
       'pkg/http/src/adapter.blood': 'pub struct SseWriter {}\n',
+      'pkg/http/src/decoy.blood': 'pub linear struct SseWriter {}\n',
     })
     expect(checkInvariants(root)).toEqual([
+      expect.stringContaining('ResponseToken'),
       expect.stringContaining('RpcReply'),
       expect.stringContaining('StatusCode'),
       expect.stringContaining('KvTtl'),
       expect.stringContaining('QUEUE_MAX_DELAY_SEC'),
       expect.stringContaining('QueueDelay'),
       expect.stringContaining('KvKey'),
+      expect.stringContaining('R2Key'),
       expect.stringContaining('std.SecureMap'),
       expect.stringContaining('SseWriter'),
     ])
@@ -407,18 +407,10 @@ describe('checkInvariants', () => {
     ])
 
     const malformedMise = makeFixture({
-      'mise.lock': [
-        '[[skills.blood]]',
-        'source = "github:anomalyco/blood"',
-        'commit = "abc123"',
-        '[[tools."github:anomalyco/blood"]]',
-        'version = "0.0.29"',
-        '[[unterminated',
-        '',
-      ].join('\n'),
+      'mise.lock': '[[tools."github:anomalyco/blood"]]\nversion = "0.0.29"\n[[unterminated\n',
     })
     expect(checkInvariants(malformedMise)).toEqual([
-      expect.stringContaining('malformed or unterminated TOML table header'),
+      expect.stringContaining('mise.lock: invalid TOML'),
     ])
 
     const duplicateDriftedToml = makeFixture({
