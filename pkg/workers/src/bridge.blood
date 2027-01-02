@@ -267,41 +267,36 @@ value");out.writeStr(entry[0]),out.writeBytes(value)}else keys.push(entry[0]);co
 writeU32(count),out.finish()}function getMany(kv,keys,body){if(body.length||!isStringArray(keys))throw TypeError("Invali\
 d Durable Object read batch");let values=new Map,out=new WireWriter;for(let key of keys){if(!values.has(key))values.set(key,
 storedBytes(kv.get(key)));let value=values.get(key);if(out.writeU8(value===void 0?0:1),value!==void 0)out.writeBytes(value)}
-return out.finish()}function storagePayload(body){let offset=0;return{read(length){if(length===null)return;let start=offset;
+return out.finish()}function sameStoredValue(current,expected){if(current===void 0||expected===void 0)return current===expected;
+if(current.length!==expected.length)return!1;for(let i=0;i<current.length;i++)if(current[i]!==expected[i])return!1;return!0}
+function storageBatch(storage,entries,body,mode){if(!Array.isArray(entries))throw TypeError("Invalid Durable Object batc\
+h");let checks=mode==="exchange"?new Map:void 0,writes=[],offset=0;function read(length){if(length===null)return;let start=offset;
 if(offset+=valueSize(length),offset>body.length)throw TypeError("Truncated Durable Object storage payload");return body.
-subarray(start,offset)},finish(){if(offset!==body.length)throw TypeError("Unexpected Durable Object storage payload")}}}
-function writeMany(storage,writes,body){if(!Array.isArray(writes))throw TypeError("Invalid Durable Object writes");let payload=storagePayload(body),
-operations=[];for(let write of writes){if(!isRecord(write)||typeof write.key!=="string")throw TypeError("Invalid Durable\
- Object write");operations.push({key:write.key,value:payload.read(write.value_len)})}payload.finish();let{kv}=storage;if(!kv||
-!storage.transactionSync)throw new MissingBinding("No Durable Object transaction support");return json(storage.transactionSync(()=>{
-let deleted=0;for(let{key,value}of operations)if(value!==void 0)kv.put(key,new Uint8Array(value));else if(kv.delete(key))
-deleted++;return deleted}))}function exchange(storage,changes,body){if(!Array.isArray(changes))throw TypeError("Invalid \
-Durable Object exchange batch");let operations=new Map,payload=storagePayload(body);for(let change of changes){if(!isRecord(change)||
-typeof change.key!=="string"||operations.has(change.key))throw TypeError("Invalid or duplicate Durable Object exchange k\
-ey");operations.set(change.key,{expected:payload.read(change.expected_len),replacement:payload.read(change.replacement_len)})}
-payload.finish();let{kv}=storage;if(!kv||!storage.transactionSync)throw new MissingBinding("No Durable Object transactio\
-n support");let matched=storage.transactionSync(()=>{for(let[key,{expected}]of operations){let current=storedBytes(kv.get(key));
-if(current===void 0||expected===void 0){if(current!==expected)return!1;continue}if(current.length!==expected.length)return!1;
-for(let i=0;i<current.length;i++)if(current[i]!==expected[i])return!1}for(let[key,{expected,replacement}]of operations)if(replacement!==
-void 0)kv.put(key,new Uint8Array(replacement));else if(expected!==void 0)kv.delete(key);return!0});return json(matched)}
-function runStorageCall(op,args,body,storage){if(op==="durable.storage.databaseSize"){if(body.length)throw TypeError("Un\
-expected database size payload");let size=storage?.sql?.databaseSize;if(size===void 0)throw new MissingBinding("No SQLit\
-e database size API");if(!Number.isSafeInteger(size)||size<0)throw TypeError("Invalid SQLite database size");return json(size)}
+subarray(start,offset)}for(let entry of entries){if(!isRecord(entry)||typeof entry.key!=="string"||checks?.has(entry.key))
+throw TypeError("Invalid or duplicate Durable Object key");let{key}=entry,expected=checks&&read(entry.expected_len);checks?.
+set(key,expected);let value=read(checks?entry.replacement_len:entry.value_len);if(!checks||expected!==void 0||value!==void 0)
+writes.push({key,value})}if(offset!==body.length)throw TypeError("Unexpected Durable Object storage payload");let{kv}=storage;
+if(!kv||!storage.transactionSync)throw new MissingBinding("No Durable Object transaction support");return json(storage.transactionSync(()=>{
+if(checks){for(let[key,expected]of checks)if(!sameStoredValue(storedBytes(kv.get(key)),expected))return!1}let deleted=0;
+for(let{key,value}of writes)if(value!==void 0)kv.put(key,new Uint8Array(value));else if(kv.delete(key))deleted++;return checks?
+!0:deleted}))}function runStorageCall(op,args,body,storage){if(op==="durable.storage.databaseSize"){if(body.length)throw TypeError("\
+Unexpected database size payload");let size=storage?.sql?.databaseSize;if(size===void 0)throw new MissingBinding("No SQL\
+ite database size API");if(!Number.isSafeInteger(size)||size<0)throw TypeError("Invalid SQLite database size");return json(size)}
 if(!storage?.kv)throw new MissingBinding("No active SQLite-backed Durable Object");if(op==="durable.storage.listKeys"||op===
 "durable.storage.listEntries")return listStorage(storage.kv,args,body,op==="durable.storage.listEntries");if(op==="durab\
-le.storage.writeMany")return writeMany(storage,args.writes,body);if(op==="durable.storage.exchangeMany")return exchange(storage,
-args.changes,body);if(op==="durable.storage.getMany")return getMany(storage.kv,args.keys,body);let{key}=args;if(typeof key!==
-"string")throw TypeError("Invalid Durable Object storage key");let{kv}=storage;switch(op){case"durable.storage.get":{if(body.
-length)throw TypeError("Unexpected Durable Object read payload");let value=storedBytes(kv.get(key));if(value===void 0)return Uint8Array.
-of(0);let out=new Uint8Array(value.length+1);return out.set(value),out[value.length]=1,out}case"durable.storage.put":return kv.
-put(key,new Uint8Array(body)),json(!0);case"durable.storage.delete":if(body.length)throw TypeError("Unexpected Durable O\
-bject delete payload");return json(kv.delete(key));case"durable.storage.exchange":return exchange(storage,[args],body);default:
-throw Error("Unknown Durable Object storage operation")}}var WEBSOCKET_MAX_EVENT_TIMEOUT_MS=6048e5;function eventTimeout(value){
-if(typeof value!=="number"||!Number.isInteger(value)||value<0||value>WEBSOCKET_MAX_EVENT_TIMEOUT_MS)throw TypeError("Inv\
-alid WebSocket event timeout");return value}async function runTransactionCall(op,args,ctx){let storage=ctx.durable?.storage;
-if(!storage)throw new MissingBinding("No active Durable Object");let{id,savepoint}=args;if(id!==void 0&&!positiveU32(id)||
-savepoint!==void 0&&!positiveU32(savepoint))throw TypeError("Invalid Durable Object transaction");let transactions=ctx.transactions??=
-new Transactions(storage);switch(op){case"durable.transaction.begin":return json(await transactions.begin(savepoint));case"\
+le.storage.writeMany")return storageBatch(storage,args.writes,body,"write");if(op==="durable.storage.exchangeMany")return storageBatch(storage,
+args.changes,body,"exchange");if(op==="durable.storage.getMany")return getMany(storage.kv,args.keys,body);let{key}=args;
+if(typeof key!=="string")throw TypeError("Invalid Durable Object storage key");let{kv}=storage;switch(op){case"durable.s\
+torage.get":{if(body.length)throw TypeError("Unexpected Durable Object read payload");let value=storedBytes(kv.get(key));
+if(value===void 0)return Uint8Array.of(0);let out=new Uint8Array(value.length+1);return out.set(value),out[value.length]=
+1,out}case"durable.storage.put":return kv.put(key,new Uint8Array(body)),json(!0);case"durable.storage.delete":if(body.length)
+throw TypeError("Unexpected Durable Object delete payload");return json(kv.delete(key));case"durable.storage.exchange":return storageBatch(storage,
+[args],body,"exchange");default:throw Error("Unknown Durable Object storage operation")}}var WEBSOCKET_MAX_EVENT_TIMEOUT_MS=6048e5;
+function eventTimeout(value){if(typeof value!=="number"||!Number.isInteger(value)||value<0||value>WEBSOCKET_MAX_EVENT_TIMEOUT_MS)
+throw TypeError("Invalid WebSocket event timeout");return value}async function runTransactionCall(op,args,ctx){let storage=ctx.
+durable?.storage;if(!storage)throw new MissingBinding("No active Durable Object");let{id,savepoint}=args;if(id!==void 0&&
+!positiveU32(id)||savepoint!==void 0&&!positiveU32(savepoint))throw TypeError("Invalid Durable Object transaction");let transactions=ctx.
+transactions??=new Transactions(storage);switch(op){case"durable.transaction.begin":return json(await transactions.begin(savepoint));case"\
 durable.transaction.commit":return await transactions.commit({id,savepoint}),new Uint8Array;case"durable.transaction.rol\
 lback":return await transactions.rollback({id,savepoint}),new Uint8Array;default:throw Error("Unknown Durable Object tra\
 nsaction operation")}}async function runDurableCall(op,args,body,ctx){if(op.startsWith("durable.alarm."))return runAlarmCall(op,

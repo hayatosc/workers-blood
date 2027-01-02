@@ -232,9 +232,10 @@ enum CacheWrite {
 }
 
 @budget(max_heap_allocs: 0)
-fn cache_write(headers: Headers, now: u64) -> CacheWrite {
+fn cache_write(status: StatusCode, headers: Headers, now: u64) -> CacheWrite {
     let policy = CachePolicy {}
-    if headers.get_all_view("cache-control") is .Some(lines) {
+    let control = headers.get_all_view("cache-control")
+    if control is .Some(lines) {
         for line in lines {
             if !policy.read(line) { return .Ignore }
         }
@@ -244,9 +245,15 @@ fn cache_write(headers: Headers, now: u64) -> CacheWrite {
     let date = cache_time(headers, "date") ?? now
     let lifetime_ns = if policy.shared is .Some(shared) { shared.saturating_mul(CACHE_SECOND) }
         else if policy.max_age is .Some(max_age) { max_age.saturating_mul(CACHE_SECOND) }
+        else if cache_time(headers, "expires") is .Some(end) { end.saturating_sub(date) }
+        else if control.is_some() || headers.has("expires") { return .Evict }
         else {
-            let .Some(end) = cache_time(headers, "expires") else { return .Evict }
-            end.saturating_sub(date)
+            match status {
+                200u16 | 301u16 => 7200u64 * CACHE_SECOND,
+                302u16 | 303u16 => 1200u64 * CACHE_SECOND,
+                404u16 | 410u16 => 180u64 * CACHE_SECOND,
+                _ => return .Evict,
+            }
         }
     let age = match headers.get_view("age") {
         .None => 0u64,
@@ -274,7 +281,7 @@ fn store_response(
     let key = CacheKey { name: name.clone(), url: req.url.clone() }
     let freshness: Option<CacheFreshness> = .None
     if now is .Some(time) {
-        match cache_write(resp.headers, time) {
+        match cache_write(resp.status, resp.headers, time) {
             .Ignore => return,
             .Evict => {
                 std.sync.Shared.with_mutex(entries) { mut store => let _ = store.remove(key) }

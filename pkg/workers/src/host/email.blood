@@ -237,7 +237,7 @@ fn email_send_result(bytes: [u8]) -> str fails { EmailSendError } {
 pub layer EmailSender.Live: EmailSender needs { Host } {
     fn send(binding: str, message: OutgoingEmail) -> str fails { EmailSendError } {
         message.validate()?
-        let args = std.json.encode(BindingName { name: binding.clone() })
+        let args = binding_name(binding)
         let bytes = call_bytes("email.send", args, std.json.encode(message)) catch { err => fail .Transport(err) }
         email_send_result(bytes)?
     }
@@ -366,7 +366,7 @@ pub fn IncomingEmail.retry(move message: IncomingEmail) -> EmailDisposition {
 }
 
 pub fn IncomingEmail.header(_message: IncomingEmail, name: str) -> Option<str> needs { Host } fails { CallError } {
-    call_json<Option<str>>("email.header", std.json.encode(BindingName { name: name.clone() }), [])?
+    call_json<Option<str>>("email.header", binding_name(name), [])?
 }
 
 @budget(max_heap_allocs: 0)

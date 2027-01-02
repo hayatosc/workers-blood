@@ -1536,6 +1536,18 @@ test "numeric replies distinguish absence and refuse unsafe integers" {
     verify.breaks("uint_unsafe", rounded, kind: .Some(.DiffDiverge)).assert_caught()
 }
 
+test "single-string host arguments escape arbitrary Unicode without copying the input first" (seed: u64) {
+    verify.property(seed: seed ^ 2281u64, trials: 64) { mut t =>
+        let field = match t.pick(5) {
+            0 => "binding", 1 => "name", 2 => "key", 3 => "id", _ => t.utf8(16),
+        }
+        let value = t.utf8(512)
+        let key = std.json.encode(field)
+        let text = std.json.encode(value)
+        string_arg(field, value) == "{$key:$text}"
+    }
+}
+
 test "host result lengths separate inline data, retained data and errors" (seed: u64) {
     verify.property(seed: seed ^ 510u64, trials: 512) { mut t =>
         let cap = t.pick(8193)

@@ -52,7 +52,7 @@ pub fn dispatch_queue_optional(
     }
     for raw in batch.messages {
         let msg = workers.QueueMessage.with_meta<Vec<u8>>(raw.id, raw.timestamp_ms, raw.attempts, raw.body.clone())
-        let args = std.json.encode(QueueBodyArgs { id: raw.id.clone() })
+        let args = string_arg("id", raw.id)
         let result = match handler(batch.queue, move msg) {
             .Some(disp) => try call_empty("queue.dispose", args, workers.encode_queue_results([disp]).view_of()),
             .None => try call_empty("queue.implicit", args),
@@ -259,33 +259,28 @@ pub fn QueueProducer.send_batch_with_metrics(producer: QueueProducer, messages: 
     queue_send_metrics("queue.sendBatchWithMetrics", producer.binding, args, body)?
 }
 
-@derive(std.Json)
-struct QueueBodyArgs {
-    id: str
-}
-
 pub fn queue_body(id: str) -> Vec<u8> needs { Host } fails { CallError } {
-    call("queue.body", std.json.encode(QueueBodyArgs { id: id.clone() }), [])?
+    call("queue.body", string_arg("id", id), [])?
 }
 
 /// Look up the original delivery by `QueueMessage.id`, not the flattened WKQ1
 /// bytes. The host checks the runtime type before returning strings or bytes.
 pub fn queue_string_body(id: str) -> str needs { Host } fails { CallError } {
-    call_json<str>("queue.stringBody", std.json.encode(QueueBodyArgs { id: id.clone() }), [])?
+    call_json<str>("queue.stringBody", string_arg("id", id), [])?
 }
 
 pub fn queue_bytes_body(id: str) -> Vec<u8> needs { Host } fails { CallError } {
-    call("queue.bytesBody", std.json.encode(QueueBodyArgs { id: id.clone() }), [])?
+    call("queue.bytesBody", string_arg("id", id), [])?
 }
 
 pub fn queue_json_body<T: std.Json>(id: str) -> T needs { Host } fails { CallError } {
-    call_json<T>("queue.jsonBody", std.json.encode(QueueBodyArgs { id: id.clone() }), [])?
+    call_json<T>("queue.jsonBody", string_arg("id", id), [])?
 }
 
 /// Export `wb_handle_queue_v8` instead of `wb_handle_queue` to receive metadata
 /// only and access arbitrary structured-clone values, including cycles, by id.
 pub fn queue_v8_body(id: str) -> JsValue needs { Host } fails { CallError } {
-    call_handle("queue.v8Body", std.json.encode(QueueBodyArgs { id: id.clone() }))?
+    call_handle("queue.v8Body", string_arg("id", id))?
 }
 
 pub fn queue_ack_all() needs { Host } fails { CallError } {

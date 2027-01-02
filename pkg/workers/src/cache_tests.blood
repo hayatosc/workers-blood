@@ -18,10 +18,40 @@ test "cache freshness reads repeated policy lines and dated metadata without all
     headers.set("date", "Thu, 01 Jan 1970 00:00:01 GMT")
     headers.set("expires", "Thu, 01 Jan 1970 00:01:01 GMT")
     headers.set("age", "                         3")
-    let .Store { freshness: fresh } = cache_write(headers, 2u64 * CACHE_SECOND) else { assert false; return }
+    let .Store { freshness: fresh } = cache_write(200u16, headers, 2u64 * CACHE_SECOND) else { assert false; return }
     assert fresh.age(2u64 * CACHE_SECOND) == .Some(3u64)
     assert fresh.age(58u64 * CACHE_SECOND) == .Some(59u64)
     assert fresh.age(59u64 * CACHE_SECOND).is_none()
+}
+
+test "Cache.TimedMemory applies the default edge TTL for each status without freshness headers" {
+    provide { std.sys.Clock.Test, Cache.TimedMemory } {
+        let req = cache_request(.Get)
+        let opts = CacheQueryOptions {}
+        for raw in 100u64..600u64 {
+            let .Some(status) = StatusCode.check(raw.to_u16()) else { assert false; return }
+            let response = Response.text(status, "item").with_header("age", "1")
+            if raw == 206 {
+                assert (try Cache.put(.None, req, response)) == .Err(.PartialContent)
+                continue
+            }
+            Cache.put(.None, req, response)?
+            let minutes = match raw {
+                200 | 301 => 120u64,
+                302 | 303 => 20u64,
+                404 | 410 => 3u64,
+                _ => 0u64,
+            }
+            if minutes > 0 {
+                let age = minutes * 60 - 1
+                std.sys.Clock.Test.advance(std.time.seconds((age - 1).to_i64()))
+                let hit = Cache.match_request(.None, req, opts)?
+                assert hit.status == status && hit.headers.get("age") == .Some("$age")
+                std.sys.Clock.Test.advance(std.time.seconds(1))
+            }
+            assert (try Cache.match_request(.None, req, opts)).err() == .Some(.NotFound)
+        }
+    }
 }
 
 test "Cache.TimedMemory expires before validation or byte selection without ticking on reads" {
@@ -97,10 +127,12 @@ test "Cache.TimedMemory drops an older hit when the replacement is already stale
             assert (try Cache.match_request(.None, req, CacheQueryOptions {})).err() == .Some(.NotFound)
             assert (try Cache.delete(.None, req, CacheQueryOptions {})) == .Err(.NotFound)
         }
-        Cache.put(.None, req, original)?
-        let expired = Response.ok_text("replacement").with_header("expires", "Thu, 01 Jan 1970 00:00:00 GMT")
-        Cache.put(.None, req, expired)?
-        assert (try Cache.delete(.None, req, CacheQueryOptions {})) == .Err(.NotFound)
+        for expires in ["Thu, 01 Jan 1970 00:00:00 GMT", "invalid"] {
+            Cache.put(.None, req, original)?
+            let expired = Response.ok_text("replacement").with_header("expires", expires)
+            Cache.put(.None, req, expired)?
+            assert (try Cache.delete(.None, req, CacheQueryOptions {})) == .Err(.NotFound)
+        }
     }
 }
 

@@ -229,10 +229,21 @@ fn binding_writer(binding: str, spare: u64) -> std.json.Writer {
 }
 
 @budget(max_heap_allocs: 1)
-fn binding_args(binding: str) -> str {
-    let writer = binding_writer(binding, 0u64)
+fn string_arg(key: str, text: str) -> str {
+    let writer = std.json.Writer.with_capacity(3u64 + std.json.str_encoded_len(key) + std.json.str_encoded_len(text))
+    writer.begin_object()
+    writer.field_str(key, text)
     writer.end_object()
     writer.finish()
+}
+
+@budget(max_heap_allocs: 1)
+fn binding_args(binding: str) -> str {
+    string_arg("binding", binding)
+}
+
+fn binding_name(name: str) -> str {
+    string_arg("name", name)
 }
 
 fn binding_key_writer(binding: str, key: str, spare: u64 = 0u64) -> std.json.Writer {

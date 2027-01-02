@@ -240,11 +240,6 @@ pub fn DurableObjectStub.rpc_response<A: std.Json>(stub: DurableObjectStub, meth
     rpc_response<A>("durable.rpcResponse", stub.id, method, args, body)?
 }
 
-@derive(std.Json)
-struct StorageKey {
-    key: str
-}
-
 @budget(max_heap_allocs: 1)
 fn storage_keys_args(keys: [str]) -> str {
     let size = 11u64 + keys.len()
@@ -507,18 +502,18 @@ pub layer DurableStorageHost: workers.DurableStorage, workers.DurableBatch, work
     }
 
     fn get(key: str) -> Option<Vec<u8>> fails { workers.DurableStorageError } {
-        let args = std.json.encode(StorageKey { key: key.clone() })
+        let args = string_arg("key", key)
         let data = call("durable.storage.get", args, []) catch { e => fail durable_storage_error("durable.storage.get", e) }
         decode_stored_bytes(move data)?
     }
 
     fn put(key: str, value: Vec<u8>) fails { workers.DurableStorageError } {
-        let args = std.json.encode(StorageKey { key: key.clone() })
+        let args = string_arg("key", key)
         durable_write("durable.storage.put", args, value)?
     }
 
     fn delete(key: str) -> bool fails { workers.DurableStorageError } {
-        let args = std.json.encode(StorageKey { key: key.clone() })
+        let args = string_arg("key", key)
         call_bool("durable.storage.delete", args) catch { e => fail durable_storage_error("durable.storage.delete", e) }
     }
 
