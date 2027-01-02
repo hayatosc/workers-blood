@@ -1,6 +1,6 @@
 import { decodeRequest, decodeWireText, utf8ByteLength } from './abi.ts'
 import { fetchCancellation, fetchRequestInit, fetchTarget, withFetchSignal } from './fetch.ts'
-import { cancelUnused, json, MissingBinding, type Invocation } from './invocation.ts'
+import { cancelUnused, json, MissingBinding, timeoutMs, type Invocation } from './invocation.ts'
 import { RpcStub } from './rpc.ts'
 import type { DurableObjectStateLike } from './worker.ts'
 
@@ -194,14 +194,9 @@ class ClientConnection {
     if (this.socket.readyState === WebSocket.OPEN) this.socket.close(code)
   }
 
-  async receive(timeout: unknown): Promise<Uint8Array> {
-    if (
-      typeof timeout !== 'number' ||
-      !Number.isInteger(timeout) ||
-      timeout < 0 ||
-      timeout > 0x7fffffff
-    )
-      throw new TypeError('Invalid WebSocket timeout')
+  async receive(wait: unknown): Promise<Uint8Array> {
+    const timeout = timeoutMs(wait, 'WebSocket')
+    if (timeout === undefined) throw new TypeError('Missing WebSocket timeout')
     if (this.waiting) throw new Error('Concurrent WebSocket receive')
     const event = this.events.shift()
     if (event) {
@@ -238,6 +233,24 @@ class ClientConnection {
     this.events.length = 0
     if (this.socket.readyState === WebSocket.OPEN) this.socket.close(code, reason)
   }
+}
+
+function writeSocket(
+  socket: ClientConnection | WebSocket,
+  op: string,
+  code: unknown,
+  body: Uint8Array,
+): 'sent' | 'closed' {
+  const prefix = socket instanceof ClientConnection ? 'websocket.client.' : 'websocket.'
+  const method = op.startsWith(prefix) ? op.slice(prefix.length) : ''
+  if (method === 'text') socket.send(decodeWireText(body))
+  else if (method === 'binary') socket.send(new Uint8Array(body))
+  else if (method === 'close') {
+    if (!validCloseCode(code) || body.length > 123) throw new TypeError('Invalid WebSocket close')
+    socket.close(code, decodeWireText(body))
+    return 'closed'
+  } else throw new Error('Unknown WebSocket operation')
+  return 'sent'
 }
 
 export class WebSocketClients {
@@ -286,24 +299,8 @@ export class WebSocketClients {
     if (typeof id !== 'number') throw new TypeError('Invalid WebSocket handle')
     const connection = this.clients?.get(id)
     if (!connection) throw new Error('Unknown WebSocket')
-    switch (op) {
-      case 'websocket.client.receive':
-        return connection.receive(args.timeout_ms)
-      case 'websocket.client.text':
-        connection.send(decodeWireText(body))
-        break
-      case 'websocket.client.binary':
-        connection.send(new Uint8Array(body))
-        break
-      case 'websocket.client.close':
-        if (!validCloseCode(args.code) || body.length > 123)
-          throw new TypeError('Invalid WebSocket close')
-        connection.close(args.code, decodeWireText(body))
-        this.clients?.delete(id)
-        break
-      default:
-        throw new Error('Unknown WebSocket client operation')
-    }
+    if (op === 'websocket.client.receive') return connection.receive(args.timeout_ms)
+    if (writeSocket(connection, op, args.code, body) === 'closed') this.clients?.delete(id)
     return new Uint8Array()
   }
 
@@ -413,24 +410,7 @@ export class WebSocketConnection {
     }
     if (this.stopped || this.socket.readyState !== WebSocket.OPEN)
       throw new Error('WebSocket closed')
-    switch (op) {
-      case 'websocket.text':
-        this.socket.send(decodeWireText(body))
-        break
-      case 'websocket.binary':
-        this.socket.send(new Uint8Array(body))
-        break
-      case 'websocket.close': {
-        const { code } = args
-        if (!validCloseCode(code) || body.length > 123)
-          throw new TypeError('Invalid WebSocket close')
-        this.socket.close(code, decodeWireText(body))
-        this.stopped = true
-        break
-      }
-      default:
-        throw new Error('Unknown WebSocket operation')
-    }
+    if (writeSocket(this.socket, op, args.code, body) === 'closed') this.stopped = true
     return new Uint8Array()
   }
 }

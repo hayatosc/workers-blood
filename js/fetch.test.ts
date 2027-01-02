@@ -895,6 +895,7 @@ describe('outbound WebSocket clients', () => {
     await open()
     fetch.mockResolvedValueOnce(other.response())
     expect(await open()).toStrictEqual(json({ id: 2, protocol: null }))
+    await expect(run('receive', { id: 1 })).rejects.toThrow('timeout')
     await expect(receive(-1)).rejects.toThrow('timeout')
     await expect(receive(0x80000000)).rejects.toThrow('timeout')
     await expect(run('close', { id: 1, code: 1006 })).rejects.toThrow('close')
