@@ -1462,16 +1462,33 @@ describe('Images through Blood on workerd', () => {
   })
 
   it('reads hosted images by ID and cursor and streams the original bytes', async () => {
-    const upload = (id: string, creator: string) =>
+    const upload = (id: string, creator: string, priority: number) =>
       env.IMAGES.hosted.upload(gif.buffer, {
         id,
         creator,
         filename: 'label.gif',
-        metadata: { published: false, size: gif.length, tags: ['tea'] },
+        metadata: {
+          published: false,
+          size: gif.length,
+          tags: ['tea'],
+          priority,
+          config: { region: 'jp' },
+        },
       })
-    await upload('art/a', 'studio')
-    await upload('art/b', 'studio')
-    await upload('art/c', 'archive')
+    await upload('art/a', 'studio', 1)
+    await upload('art/b', 'studio', 2)
+    await upload('art/c', 'archive', 2)
+    const filter = {
+      metadata: {
+        published: false,
+        'config.region': { in: ['jp', 'us'] },
+        priority: { gte: 2, lt: 4 },
+      },
+    }
+    const filtered = await call(
+      '/images/hosted?filter=' + encodeURIComponent(JSON.stringify(filter)),
+    )
+    expect(await filtered.json()).toMatchObject({ listComplete: true, images: [{ id: 'art/b' }] })
     const first: unknown = await (await call('/images/hosted')).json()
     expect(first).toMatchObject({ listComplete: false, images: [{ id: 'art/a' }] })
     if (!isRecord(first) || typeof first.cursor !== 'string') throw new Error('Missing cursor')

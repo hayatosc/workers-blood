@@ -1051,7 +1051,15 @@ fn hosted_image_response(req: workers.Request) -> workers.host.StreamingResponse
     }
     let .Some(key) = id else {
         let cursor = req.query_param_decoded("cursor") catch { _ => fail .Failed }
-        let page = images.list(.{ limit: .Some(1u32), cursor, sort_order: .Some(.Asc), creator: .Some("studio") })?
+        let options = workers.host.ImageListOptions {
+            limit: .Some(1u32), cursor, sort_order: .Some(.Asc), creator: .Some("studio"),
+        }
+        let raw = req.query_param_decoded("filter") catch { _ => fail .Failed }
+        if raw is .Some(text) {
+            let filter = std.json.decode<workers.host.ImageListFilter>(text) catch { _ => fail .Failed }
+            options.filter = .Some(filter)
+        }
+        let page = images.list(options)?
         return buffered(workers.Response.json(workers.status_ok(), page))
     }
     let image = images.hosted(key)?

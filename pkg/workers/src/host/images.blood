@@ -104,6 +104,11 @@ pub struct ImageUpdateOptions {
 pub enum ImageSortOrder { Asc, Desc }
 
 @derive(std.Json)
+pub struct ImageListFilter {
+    pub metadata: Map<str, std.json.Value>
+}
+
+@derive(std.Json)
 @std.Json(rename_all: "camelCase")
 pub struct ImageListOptions {
     @std.Json(omit_empty)
@@ -114,6 +119,8 @@ pub struct ImageListOptions {
     pub sort_order: Option<ImageSortOrder> = .None
     @std.Json(omit_empty)
     pub creator: Option<str> = .None
+    @std.Json(omit_empty)
+    pub filter: Option<ImageListFilter> = .None
 }
 
 @derive(std.Json)
@@ -177,9 +184,79 @@ fn checked_image_page(move page: HostedImageList, options: ImageListOptions) -> 
     page
 }
 
+@budget(max_heap_allocs: 0)
+fn image_filter_path(key: str) -> bool {
+    let depth = 1u64
+    let start = 0u64
+    for i in 0..key.len() {
+        let c = key.byte(i)
+        if c == '.' {
+            if i == start || depth == 5u64 { return false }
+            depth += 1
+            start = i + 1
+        } else if !std.text.is_ascii_alnum(c) && c != '_' { return false }
+    }
+    start < key.len()
+}
+
+fn image_filter_number(value: std.json.Value) -> bool {
+    let .Some(n) = value.as_f64() else { return false }
+    std.f64.abs(n) <= 9_007_199_254_740_991.0
+}
+
+fn image_filter_scalar(value: std.json.Value) -> bool {
+    value.is_str() || value.is_bool() || image_filter_number(value)
+}
+
+fn image_filter_in(value: std.json.Value) -> bool {
+    let .List { items } = value else { return false }
+    if items.len() == 0 || items.len() > 10 { return false }
+    let strings = items[0].is_str()
+    for i in 0..items.len() {
+        let item: view std.json.Value = items[i]
+        if strings {
+            let .Str { value: text } = item else { return false }
+            if text.contains("|") { return false }
+        } else if !image_filter_number(item) { return false }
+    }
+    true
+}
+
+fn image_conditions(value: std.json.Value) -> u64 fails { CallError }
+    ensures { count => count > 0u64 && count <= 5u64 } {
+    let .Object { keys, values } = value else {
+        if !image_filter_scalar(value) { fail .Failed }
+        return 1u64
+    }
+    if keys.len() == 0 || keys.len() > 5 || keys.len() != values.len() { fail .Failed }
+    for i in 0..keys.len() {
+        for j in 0..i { if keys[j] == keys[i] { fail .Failed } }
+        let ok = match keys[i] {
+            "eq" => image_filter_scalar(values[i]),
+            "in" => image_filter_in(values[i]),
+            "gt" | "gte" | "lt" | "lte" => image_filter_number(values[i]),
+            _ => false,
+        }
+        if !ok { fail .Failed }
+    }
+    keys.len()
+}
+
+@budget(max_heap_allocs: 0)
+fn validate_image_filter(filter: ImageListFilter) fails { CallError } {
+    if filter.metadata.is_empty() || filter.metadata.len() > 5 { fail .Failed }
+    let conditions = 0u64
+    filter.metadata.for_each { key, value =>
+        if !image_filter_path(key) { fail .Failed }
+        conditions += image_conditions(value)?
+        if conditions > 5u64 { fail .Failed }
+    }
+}
+
 pub fn Images.list(images: Images, options: ImageListOptions = ImageListOptions {}) -> HostedImageList needs { Host } fails { CallError, ImagesError } {
     if options.limit == .Some(0u32) { fail .Failed }
     if options.cursor is .Some(cursor) && is_js_blank(cursor) { fail .Failed }
+    if options.filter is .Some(filter) { validate_image_filter(filter)? }
     let reply = call_json<ImageReply<HostedImageList>>("images.list", image_options(images.binding, options), [])?
     checked_image_page(image_result(move reply)?, options)?
 }

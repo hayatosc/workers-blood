@@ -725,6 +725,69 @@ test "hosted image metadata rejects unsafe integers at any depth" (seed: u64) {
     }
 }
 
+fn draw_image_filter(mut t: std.Tape) -> (u64, u64, u64) {
+    (t.pick(7), t.pick(6), t.pick(13))
+}
+
+fn expected_image_filter(input: (u64, u64, u64)) -> bool {
+    let (parents, fields, count) = input
+    parents < 5 && fields + 3 <= 5 && count > 0 && count <= 10
+}
+
+fn accepts_image_filter(input: (u64, u64, u64), fault: str = "") -> bool {
+    let (parents, fields, count) = input
+    let metadata = Map.new<str, std.json.Value>()
+    let name = std.text.repeat("config.", parents)
+    let range = if fault == "drop_bound" { r#"{"gte":0}"# } else { r#"{"gte":0,"lt":10}"# }
+    let .Ok(bounds) = (try std.json.decode<std.json.Value>(range)) else { return false }
+    metadata.insert(if fault == "lose_path" { "size" } else { "${name}size" }, bounds)
+    let items = Vec.new<u64>()
+    for i in 0..count { if fault != "truncate" || i < 10u64 { items.push(i) } }
+    let choices = std.json.encode(items)
+    let .Ok(tags) = (try std.json.decode<std.json.Value>("{\"in\":$choices}")) else { return false }
+    metadata.insert("tag", tags)
+    for i in 0..fields { metadata.insert("published_$i", .Bool { value: true }) }
+    (try validate_image_filter(ImageListFilter { metadata })).is_ok()
+}
+
+test "hosted image filters count each bound, path component and membership candidate" (seed: u64) {
+    verify.compare<(u64, u64, u64), bool>(
+        .{ name: "image_conditions", seed, trials: 128 }, draw_image_filter,
+        { input => accepts_image_filter(input) }, expected_image_filter,
+    )
+}
+
+test "hosted image filter checks detect dropped bounds, flattened paths and truncation" {
+    for name in ["drop_bound", "lose_path", "truncate"] {
+        let verdict = verify.check_compare<(u64, u64, u64), bool>(
+            .{ name: name.clone(), seed: 2243, trials: 256 }, draw_image_filter,
+            { input => accepts_image_filter(input, name) }, expected_image_filter,
+        )
+        verify.breaks(name, verdict, kind: .Some(.DiffDiverge)).assert_caught()
+    }
+}
+
+test "hosted image filters require supported paths and typed values" {
+    for key in ["", ".id", "a.", "a..id", "key-name", "two words", "a/b"] {
+        assert !image_filter_path(key)
+    }
+    for raw in [
+        "null", "[]", "{}", r#"{"eq":null}"#, r#"{"lt":"1"}"#, r#"{"eq":1,"eq":2}"#, r#"{"ne":true}"#,
+        r#"{"in":[true]}"#, r#"{"in":["a",2]}"#, r#"{"in":["a|b"]}"#, r#"{"gte":9007199254740992}"#,
+    ] {
+        let item = std.json.decode<std.json.Value>(raw)?
+        assert (try image_conditions(item)).err() == .Some(.Failed)
+    }
+    for raw in ["false", "1.5", r#""茶""#, r#"{"eq":true}"#, r#"{"in":["緑茶","紅茶"]}"#, r#"{"lte":9}"#, r#"{"gt":-2}"#] {
+        let item = std.json.decode<std.json.Value>(raw)?
+        assert image_conditions(item)? == 1u64
+    }
+    let options = std.json.decode<ImageListOptions>(r#"{"filter":{"metadata":{"photo.id":{"in":[1,2]}}}}"#)?
+    let .Some(filter) = options.filter else { assert false; return }
+    validate_image_filter(filter)?
+    assert image_options("IMAGES", options) == r#"{"binding":"IMAGES","options":{"filter":{"metadata":{"photo.id":{"in":[1,2]}}}}}"#
+}
+
 test "hosted image pages enforce the requested count and progress of incomplete cursors" (seed: u64) {
     let options = ImageListOptions { limit: .Some(2u32), cursor: .Some("start"), sort_order: .Some(.Desc) }
     assert image_options("IMAGES", options) == r#"{"binding":"IMAGES","options":{"limit":2,"cursor":"start","sortOrder":"desc"}}"#
