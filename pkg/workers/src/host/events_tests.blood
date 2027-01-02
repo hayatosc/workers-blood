@@ -219,10 +219,12 @@ struct FormStreamArgs {
 
 test "streamed form arguments keep the content type and cap the byte limit at the JS integer boundary" (seed: u64) {
     verify.property(seed: seed ^ 418u64, trials: 96) { mut t =>
-        let id = t.draw<u32>()
+        let id = if t.bool() { 0u32 } else { t.draw<u32>() }
         let content_type = t.utf8(96)
         let limit = t.draw<u64>()
-        let raw = form_stream_args(BodyStream { id }, content_type, limit)
+        let result = try form_stream_args(BodyStream { id }, content_type, limit)
+        if id == 0u32 { return result is .Err(.Failed) }
+        let .Ok(raw) = result else { return false }
         let wire = FormStreamArgs { id, content_type, limit: std.num.min(limit, 9_007_199_254_740_991u64) }
         raw == std.json.encode(wire)
     }
@@ -290,6 +292,25 @@ test "form lookups catch last-value wins and collapsed repetitions" {
 
 fn form_file(id: u32, size: u64 = 0u64) -> FormEntry {
     FormEntry { name: "upload", value: .File { filename: "", mime_type: "", size, body: BodyStream { id } } }
+}
+
+test "multipart fetch checks every file before encoding text or transferring streams" (seed: u64) {
+    verify.property(seed: seed ^ 3551u64, trials: 128) { mut t =>
+        let form = draw_form(mut t)
+        let id = if t.bool() { t.draw<u32>() } else { 0u32 }
+        let size = match t.pick(3) {
+            0 => t.draw<u64>(), 1 => 9_007_199_254_740_991u64, _ => 9_007_199_254_740_992u64,
+        }
+        let (mime_type, printable) = match t.pick(6) {
+            0 => ("", true), 1 => (" ~", true), 2 => ("image/png", true),
+            3 => ("text/plain\r\n", false), 4 => ("x\u{7f}", false), _ => ("茶", false),
+        }
+        let file = FormValue.File { filename: t.utf8(32), mime_type, size, body: BodyStream { id } }
+        form.entries.push(FormEntry { name: "file", value: file })
+        let result = try fetch_args(FetchClient.global(.Manual), .None, .None, .Some(move form))
+        if id != 0u32 && size < 9_007_199_254_740_992u64 && printable { result.is_ok() }
+        else { result is .Err(.Failed) }
+    }
 }
 
 test "form file handles are nonzero and distinct in allocation order" {

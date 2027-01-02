@@ -71,7 +71,8 @@ pub fn form_data(req: workers.Request) -> FormData needs { Host } fails { CallEr
 }
 
 @budget(max_heap_allocs: 1)
-fn form_stream_args(stream: BodyStream, content_type: str, limit: u64) -> str {
+fn form_stream_args(stream: BodyStream, content_type: str, limit: u64) -> str fails { CallError } {
+    if stream.id == 0u32 { fail .Failed }
     let writer = std.json.Writer.with_capacity(60u64 + std.json.str_encoded_len(content_type))
     writer.begin_object()
     writer.field("id", stream.id)
@@ -100,7 +101,7 @@ fn streamed_form(move reply: Option<FormStreamReply>, stream: BodyStream, limit:
 }
 
 pub fn BodyStream.form_data(stream: BodyStream, content_type: str, limit: u64) -> FormData needs { Host } fails { CallError, BodyTooLarge, InvalidFormData } {
-    let args = form_stream_args(stream, content_type, limit)
+    let args = form_stream_args(stream, content_type, limit)?
     let reply = call_json<Option<FormStreamReply>>("request.formStream", args, [])?
     streamed_form(move reply, stream, limit)?
 }

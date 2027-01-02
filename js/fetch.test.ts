@@ -195,6 +195,13 @@ describe('multipart fetch', () => {
       sendMultipart(ctx, [multipartFile(body, 0, 'a', 'text/plain\r\nx: 1')], fetch),
     ).rejects.toThrow(TypeError)
     await expect(sendMultipart(ctx, [multipartFile(body, -1)], fetch)).rejects.toThrow(TypeError)
+    await Promise.all(
+      [0, -1, 1.5, 2 ** 32].map((id) =>
+        expect(
+          sendMultipart(ctx, [multipartFile(body, 0), multipartFile({ id }, 0)], fetch),
+        ).rejects.toThrow('Invalid form file'),
+      ),
+    )
     const file = new ReadableStream<Uint8Array>()
     const stream = ctx.streams.add(file)
     const reader = file.getReader()

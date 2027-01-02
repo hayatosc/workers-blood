@@ -1,6 +1,6 @@
 import {
   encoder,
-  positiveInteger,
+  positiveU32,
   isUnsigned,
   bodyBytes,
   decodeRequest,
@@ -215,8 +215,7 @@ function encodeForm(ctx: Invocation, form: unknown) {
       /[^ -~]/.test(mime_type) ||
       !isUnsigned(size) ||
       !isRecord(body) ||
-      typeof body.id !== 'number' ||
-      !Number.isSafeInteger(body.id) ||
+      !positiveU32(body.id) ||
       ids.has(body.id)
     )
       throw new TypeError('Invalid form file')
@@ -242,7 +241,7 @@ function encodeForm(ctx: Invocation, form: unknown) {
 
 async function readFormStream(ctx: Invocation, args: Record<string, unknown>) {
   const { id, limit, content_type } = args
-  if (typeof id !== 'number' || !isUnsigned(limit) || typeof content_type !== 'string')
+  if (!positiveU32(id) || !isUnsigned(limit) || typeof content_type !== 'string')
     throw new TypeError('Invalid form stream')
   const reader = ctx.streams.take(id).getReader()
   let size = 0
@@ -501,7 +500,7 @@ export async function runFetchCall(
           headers.delete('content-length')
           init.headers = headers
         } else {
-          if (!positiveInteger(stream)) throw new TypeError('Invalid fetch stream')
+          if (!positiveU32(stream)) throw new TypeError('Invalid fetch stream')
           producer = ctx.streams.signal(stream)
           input = ctx.streams.take(stream)
         }

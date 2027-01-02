@@ -250,7 +250,21 @@ struct FetchArgs {
     form: Option<FormData> = .None
 }
 
+@budget(max_heap_allocs: 0)
+fn validate_fetch_form(form: FormData) fails { CallError } {
+    for entry in form.entries {
+        if entry.value is .File { mime_type, size, body, .. } {
+            if body.id == 0u32 || size > 9_007_199_254_740_991u64 { fail .Failed }
+            for i in 0u64..mime_type.len() {
+                let c = mime_type.byte(i)
+                if c < ' ' || c > '~' { fail .Failed }
+            }
+        }
+    }
+}
+
 fn fetch_args(client: FetchClient, stream: Option<BodyStream>, move cf: Option<FetchCfProperties> = .None, move form: Option<FormData> = .None) -> str fails { CallError } {
+    if form is .Some(data) { validate_fetch_form(data)? }
     if cf is .Some(options) {
         if options.vary is .Some(vary) { validate_vary(vary)? }
         if options.image is .Some(image) { validate_fetch_image(image)? }
