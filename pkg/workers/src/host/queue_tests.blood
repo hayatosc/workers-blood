@@ -14,6 +14,20 @@ test "queue JSON owns the encoder buffer without a second copy" {
     }
 }
 
+@derive(std.Json)
+struct QueueItemArgs {
+    content_type: str
+    size: u64
+    delay_sec: Option<u64>
+}
+
+@derive(std.Json)
+struct QueueSendArgs {
+    binding: str
+    messages: Vec<QueueItemArgs>
+    delay_sec: Option<u64>
+}
+
 test "QueueSendRequest frames mixed payloads and preserves explicit zero versus inherited delay" {
     let messages: Vec<QueueSendRequest> = [
         QueueSendRequest.text("é"),
@@ -23,7 +37,7 @@ test "QueueSendRequest frames mixed payloads and preserves explicit zero versus 
     ]
     let body = std.bytes.Bytes.new()
     let args = encode_queue_requests("JOBS", messages, workers.QueueDelay.check(30u64), mut body)?
-    assert std.json.encode(args) == r#"{"binding":"JOBS","messages":[{"content_type":"text","size":2,"delay_sec":null},{"content_type":"bytes","size":2,"delay_sec":0},{"content_type":"json","size":4,"delay_sec":12},{"content_type":"v8","size":8,"delay_sec":null}],"delay_sec":30}"#
+    assert args == r#"{"binding":"JOBS","messages":[{"content_type":"text","size":2,"delay_sec":null},{"content_type":"bytes","size":2,"delay_sec":0},{"content_type":"json","size":4,"delay_sec":12},{"content_type":"v8","size":8,"delay_sec":null}],"delay_sec":30}"#
     let bytes = std.bytes.Bytes.into_vec(move body)
     assert bytes.slice(0, 4) == [195u8, 169u8, 0u8, 255u8]
     assert std.text.from_utf8(bytes.slice(4, bytes.len()))? == r#"true{"id":7}"#
@@ -45,19 +59,16 @@ test "Queue batches reject zero or over 100 items without framing any bytes" {
     }
 }
 
-@budget(max_heap_allocs: 2)
-fn frame_full_batch(messages: Vec<QueueSendRequest>, mut body: std.bytes.Bytes) -> QueueSendArgs fails { workers.QueueError } {
-    encode_queue_requests("JOBS", messages, .None, mut body)?
-}
-
-test "a full queue send batch allocates only its argument table and payload buffer" {
+test "a full queue batch needs only the final arguments and payload buffers" {
     let messages = Vec.filled<QueueSendRequest>(98u64, QueueSendRequest.bytes(Vec.filled<u8>(2600u64, 42u8)))
     messages.push(QueueSendRequest.bytes(Vec.filled<u8>(1200u64, 1u8)))
     let reference = QueueSendRequest.v8(JsValue { id: std.u32.MAX })
     let handle_size = reference.body.len()
     messages.push(reference)
-    let body = std.bytes.Bytes.new()
-    let args = frame_full_batch(messages, mut body)?
+    let before = std.perf.heap_allocs()
+    let (frame, body) = queue_batch_payload("JOBS", messages, .None)?
+    assert std.perf.heap_allocs() - before == 2u64
+    let args = std.json.decode<QueueSendArgs>(frame)?
     assert args.messages.len() == workers.QUEUE_BATCH_MAX_MESSAGES
     assert args.messages[99].content_type == "v8"
     assert args.messages[99].size == handle_size
@@ -252,7 +263,8 @@ test "QueueSendRequest.delayed validates before framing, preserving overrides an
         }
         if seconds > workers.QUEUE_MAX_DELAY_SEC { return false }
         let body = std.bytes.Bytes.new()
-        let .Ok(args) = (try encode_queue_requests("JOBS", [request], .None, mut body)) else { return false }
+        let .Ok(frame) = (try encode_queue_requests("JOBS", [request], .None, mut body)) else { return false }
+        let .Ok(args) = (try std.json.decode<QueueSendArgs>(frame)) else { return false }
         let .Ok(encoded) = (try body.to_str()) else { return false }
         args.messages.len() == 1 && args.messages[0].delay_sec == .Some(seconds)
             && args.messages[0].size == encoded.len() && args.messages[0].content_type == "json"

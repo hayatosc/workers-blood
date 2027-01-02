@@ -119,20 +119,6 @@ pub fn QueueSendRequest.delayed(move req: QueueSendRequest, delay_sec: u64) -> Q
     req
 }
 
-@derive(std.Json)
-struct QueueItemArgs {
-    content_type: str
-    size: u64
-    delay_sec: Option<u64>
-}
-
-@derive(std.Json)
-struct QueueSendArgs {
-    binding: str
-    messages: Vec<QueueItemArgs>
-    delay_sec: Option<u64>
-}
-
 fn queue_delay_sec(delay: Option<workers.QueueDelay>) -> Option<u64> {
     match delay {
         .Some(d) => .Some(d),
@@ -140,19 +126,42 @@ fn queue_delay_sec(delay: Option<workers.QueueDelay>) -> Option<u64> {
     }
 }
 
+fn queue_writer(binding: str, count: u64) -> std.json.Writer {
+    let writer = binding_writer(binding, 40u64 + 58u64 * count)
+    writer.key("messages")
+    writer.begin_array()
+    writer
+}
+
+fn write_queue_item(mut writer: std.json.Writer, content_type: str, size: u64, delay: Option<workers.QueueDelay>) {
+    writer.begin_object()
+    writer.field_str("content_type", content_type)
+    writer.field_u64("size", size)
+    writer.field("delay_sec", queue_delay_sec(delay))
+    writer.end_object()
+}
+
+fn finish_queue_args(move writer: std.json.Writer, delay: Option<workers.QueueDelay>) -> str {
+    writer.end_array()
+    writer.field("delay_sec", queue_delay_sec(delay))
+    writer.end_object()
+    writer.finish()
+}
+
+@budget(max_heap_allocs: 2)
 fn queue_bytes_payload(binding: str, items: [workers.QueueBatchItem], delay: Option<workers.QueueDelay>) -> (str, Vec<u8>) fails { workers.QueueError } {
     let size = workers.validate_queue_batch(items)?
     let body = std.bytes.Bytes.with_capacity(size)
-    let messages = Vec.with_capacity<QueueItemArgs>(items.len())
+    let writer = queue_writer(binding, items.len())
     for item in items {
-        messages.push(QueueItemArgs { content_type: "bytes", size: item.body.len(), delay_sec: queue_delay_sec(item.delay) })
+        write_queue_item(mut writer, "bytes", item.body.len(), item.delay)
         body.push_bytes(item.body.view_of())
     }
-    let args = QueueSendArgs { binding: binding.clone(), messages, delay_sec: queue_delay_sec(delay) }
-    (std.json.encode(args), std.bytes.Bytes.into_vec(move body))
+    (finish_queue_args(move writer, delay), std.bytes.Bytes.into_vec(move body))
 }
 
-fn encode_queue_requests(binding: str, requests: Vec<QueueSendRequest>, delay: Option<workers.QueueDelay>, mut body: std.bytes.Bytes) -> QueueSendArgs fails { workers.QueueError } {
+@budget(max_heap_allocs: 2)
+fn encode_queue_requests(binding: str, requests: Vec<QueueSendRequest>, delay: Option<workers.QueueDelay>, mut body: std.bytes.Bytes) -> str fails { workers.QueueError } {
     let count = requests.len()
     if count == 0 || count > workers.QUEUE_BATCH_MAX_MESSAGES { fail .InvalidBatchCount { count } }
     let payload_bytes = 0u64
@@ -167,12 +176,12 @@ fn encode_queue_requests(binding: str, requests: Vec<QueueSendRequest>, delay: O
     }
     if payload_bytes > workers.QUEUE_BATCH_MAX_BYTES { fail .BatchTooLarge { size: payload_bytes } }
     body.reserve(wire_bytes)
-    let messages = Vec.with_capacity<QueueItemArgs>(count)
+    let writer = queue_writer(binding, count)
     for req in requests {
-        messages.push(QueueItemArgs { content_type: req.content_type.clone(), size: req.body.len(), delay_sec: queue_delay_sec(req.delay) })
+        write_queue_item(mut writer, req.content_type, req.body.len(), req.delay)
         body.push_bytes(req.body.view_of())
     }
-    QueueSendArgs { binding: binding.clone(), messages, delay_sec: queue_delay_sec(delay) }
+    finish_queue_args(move writer, delay)
 }
 
 fn queue_failure(binding: str, error: CallError) -> workers.QueueError {
@@ -192,10 +201,12 @@ fn queue_send_metrics(op: str, binding: str, args: str, body: Vec<u8>) -> Option
     call_json<Option<QueueMetrics>>(op, args, body) catch { e => fail queue_failure(binding, e) }
 }
 
+@budget(max_heap_allocs: 1)
 fn queue_single_args(binding: str, content_type: str, size: u64, delay: Option<workers.QueueDelay>) -> str fails { workers.QueueError } {
     workers.validate_queue_message_len(size)?
-    let item = QueueItemArgs { content_type: content_type.clone(), size, delay_sec: queue_delay_sec(delay) }
-    std.json.encode(QueueSendArgs { binding: binding.clone(), messages: [item], delay_sec: .None })
+    let writer = queue_writer(binding, 1u64)
+    write_queue_item(mut writer, content_type, size, delay)
+    finish_queue_args(move writer, .None)
 }
 
 fn queue_send_one(binding: str, content_type: str, body: Vec<u8>, delay: Option<workers.QueueDelay>) needs { Host } fails { workers.QueueError } {
@@ -215,7 +226,7 @@ pub fn QueueProducer.send_with_metrics(producer: QueueProducer, message: QueueSe
 fn queue_batch_payload(binding: str, messages: Vec<QueueSendRequest>, delay: Option<workers.QueueDelay>) -> (str, Vec<u8>) fails { workers.QueueError } {
     let body = std.bytes.Bytes.new()
     let args = encode_queue_requests(binding, messages, delay, mut body)?
-    (std.json.encode(args), std.bytes.Bytes.into_vec(move body))
+    (args, std.bytes.Bytes.into_vec(move body))
 }
 
 pub fn QueueProducer.send_batch(producer: QueueProducer, messages: Vec<QueueSendRequest>, delay: Option<workers.QueueDelay> = .None) needs { Host } fails { workers.QueueError } {
