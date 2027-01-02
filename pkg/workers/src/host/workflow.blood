@@ -380,14 +380,6 @@ pub struct WorkflowCreate<T> {
     pub retention: Option<WorkflowRetention> = .None
 }
 
-@derive(std.Json, Copy)
-struct WorkflowCopies<T> {
-    count: u64
-    params: T
-    @std.Json(omit_empty)
-    retention: Option<WorkflowRetention>
-}
-
 @derive(std.Json)
 pub struct WorkflowInstance {
     pub id: str
@@ -478,29 +470,62 @@ fn order_workflows(move batch: WorkflowBatchResult, count: WorkflowBatchSize) ->
     out
 }
 
-pub fn Workflow.create<T: std.Json>(workflow: Workflow, options: WorkflowCreate<T>) -> WorkflowInstance needs { Host } fails { CallError } {
+fn workflow_create_size<T: std.Json>(options: WorkflowCreate<T>) -> u64 fails { CallError } {
     if options.id is .Some(id) { validate_workflow_name(id)? }
     validate_retention(options.retention)?
-    call_json<WorkflowInstance>("workflow.create", std.json.encode(workflow), encode_host_json(options))?
+    host_json_size(options) + if options.retention.is_some() { 12u64 } else { 0u64 }
+}
+
+fn write_workflow_create<T: std.Json>(mut writer: std.json.Writer, options: WorkflowCreate<T>, count: Option<u64> = .None) {
+    writer.begin_object()
+    writer.field_opt("count", count)
+    writer.field_opt("id", options.id)
+    writer.field("params", options.params)
+    if options.retention is .Some(r) && (r.success_ms.is_some() || r.error_ms.is_some()) {
+        writer.field_object("retention") { mut obj =>
+            obj.field_opt("successRetention", r.success_ms)
+            obj.field_opt("errorRetention", r.error_ms)
+        }
+    }
+    writer.end_object()
+}
+
+@budget(max_heap_allocs: 1)
+fn workflow_create_body<T: std.Json>(options: WorkflowCreate<T>, count: Option<u64> = .None) -> str fails { CallError } {
+    let size = workflow_create_size(options)?
+    let writer = std.json.Writer.with_capacity(size + if count.is_some() { 12u64 } else { 0u64 })
+    write_workflow_create(mut writer, options, count)
+    writer.finish()
+}
+
+@budget(max_heap_allocs: 1)
+fn workflow_batch_body<T: std.Json>(instances: [WorkflowCreate<T>]) -> str fails { CallError } {
+    if WorkflowBatchSize.check(instances.len()).is_none() { fail .Failed }
+    let capacity = 2u64 + instances.len()
+    for instance in instances { capacity += workflow_create_size(instance)? }
+    let writer = std.json.Writer.with_capacity(capacity)
+    writer.begin_array()
+    for instance in instances { write_workflow_create(mut writer, instance) }
+    writer.end_array()
+    writer.finish()
+}
+
+pub fn Workflow.create<T: std.Json>(workflow: Workflow, options: WorkflowCreate<T>) -> WorkflowInstance needs { Host } fails { CallError } {
+    call_json_bytes<WorkflowInstance>("workflow.create", std.json.encode(workflow), workflow_create_body(options)?)?
 }
 
 pub fn Workflow.create_batch<T: std.Json>(workflow: Workflow, instances: Vec<WorkflowCreate<T>>) -> WorkflowBatchResult needs { Host } fails { CallError } {
-    if WorkflowBatchSize.check(instances.len()).is_none() { fail .Failed }
-    for instance in instances {
-        if instance.id is .Some(id) { validate_workflow_name(id)? }
-        validate_retention(instance.retention)?
-    }
-    call_json<WorkflowBatchResult>("workflow.createBatch", std.json.encode(workflow), encode_host_json(instances))?
+    let body = workflow_batch_body(instances.view_of())?
+    call_json_bytes<WorkflowBatchResult>("workflow.createBatch", std.json.encode(workflow), body)?
 }
 
-fn encode_copies<T: std.Json>(count: WorkflowBatchSize, move params: T, retention: Option<WorkflowRetention>) -> Vec<u8> fails { CallError } {
-    validate_retention(retention)?
-    encode_host_json(WorkflowCopies { count, params, retention })
+fn encode_copies<T: std.Json>(count: WorkflowBatchSize, move params: T, retention: Option<WorkflowRetention>) -> str fails { CallError } {
+    workflow_create_body(WorkflowCreate { params, retention }, .Some(count))?
 }
 
 pub fn Workflow.create_many<T: std.Json>(workflow: Workflow, count: WorkflowBatchSize, move params: T, retention: Option<WorkflowRetention> = .None) -> WorkflowBatchResult needs { Host } fails { CallError } {
     let body = encode_copies(count, move params, retention)?
-    call_json<WorkflowBatchResult>("workflow.createBatch", std.json.encode(workflow), body)?
+    call_json_bytes<WorkflowBatchResult>("workflow.createBatch", std.json.encode(workflow), body)?
 }
 
 pub fn Workflow.get(workflow: Workflow, id: str) -> WorkflowInstance needs { Host } fails { CallError } {

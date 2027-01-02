@@ -577,12 +577,33 @@ test "Workflow step checks reject swapped counters and fabricated first attempts
     ])
 }
 
+@derive(std.Json, Copy)
+@std.Json(deny_unknown_fields: true, rename_all: "camelCase")
+struct RetentionFields {
+    success_retention: Option<u64> = .None
+    error_retention: Option<u64> = .None
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+struct WorkflowCreateWire<T> {
+    id: Option<str> = .None
+    count: Option<u64> = .None
+    params: T
+    retention: Option<RetentionFields> = .None
+}
+
+fn retention_settings(fields: Option<RetentionFields>) -> WorkflowRetention {
+    let r = fields ?? RetentionFields {}
+    WorkflowRetention { success_ms: r.success_retention, error_ms: r.error_retention }
+}
+
 test "WorkflowCreate omits generated IDs and preserves typed parameters" (seed: u64) {
     verify.property(seed: seed ^ 963u64, trials: 100) { mut t =>
         let params = WorkflowTestPayload { label: t.utf8(64) }
         let options = WorkflowCreate { params: params.clone() }
-        let wire = std.json.encode(options)
-        let .Ok(decoded) = (try std.json.decode<WorkflowCreate<WorkflowTestPayload>>(wire)) else { return false }
+        let .Ok(wire) = (try workflow_create_body(options)) else { return false }
+        let .Ok(decoded) = (try std.json.decode<WorkflowCreateWire<WorkflowTestPayload>>(wire)) else { return false }
         !wire.contains("\"id\":") && !wire.contains("\"retention\":") && decoded.id.is_none() &&
             decoded.retention.is_none() && decoded.params == params
     }
@@ -603,10 +624,9 @@ fn draw_retention(mut t: std.Tape) -> WorkflowRetention {
 }
 
 fn retention_wire(policy: WorkflowRetention) -> Option<WorkflowRetention> {
-    if (try validate_retention(.Some(policy))).is_err() { return .None }
-    let wire = encode_host_json(WorkflowCreate { params: true, retention: .Some(policy) })
-    let .Ok(request) = (try decode_host_json<WorkflowCreate<bool>>(wire.view_of())) else { return .None }
-    request.retention
+    let .Ok(wire) = (try workflow_create_body(WorkflowCreate { params: true, retention: .Some(policy) })) else { return .None }
+    let .Ok(request) = (try std.json.decode<WorkflowCreateWire<bool>>(wire)) else { return .None }
+    .Some(retention_settings(request.retention))
 }
 
 fn allowed_retention(policy: WorkflowRetention) -> Option<WorkflowRetention> {
@@ -621,6 +641,44 @@ test "Workflow creation preserves independent success and error retention up to 
         .{ name: "workflow_retention", seed: seed ^ 972u64, trials: 96 },
         draw_retention, retention_wire, allowed_retention,
     )
+}
+
+test "Workflow batches omit empty retention and validate every instance before dispatch" {
+    let create = WorkflowCreate { id: .Some("ready"), params: true, retention: .Some(WorkflowRetention {}) }
+    let short = WorkflowRetention { success_ms: .Some(0u64), error_ms: .Some(1200u64) }
+    let second = WorkflowCreate { params: false, retention: .Some(short) }
+    let items: Vec<WorkflowCreate<bool>> = [create, second]
+    let encoded = workflow_batch_body(items.view_of())?
+    let requests = std.json.decode<Vec<WorkflowCreateWire<bool>>>(encoded)?
+    assert requests.len() == 2u64
+    assert requests[0].id == .Some("ready") && requests[0].params && requests[0].retention.is_none()
+    assert requests[1].id.is_none() && !requests[1].params && retention_settings(requests[1].retention) == short
+    assert std.json.encode(short) == r#"{"success_ms":0,"error_ms":1200}"#
+    items.push(WorkflowCreate { params: true, retention: .Some(WorkflowRetention { success_ms: .Some(WORKFLOW_MAX_RETENTION_MS + 1u64) }) })
+    assert (try workflow_batch_body(items.view_of())) is .Err(.Failed)
+}
+
+test "Workflow batches preserve distinct parameters, IDs and retention in order" (seed: u64) {
+    verify.property(seed: seed ^ 974u64, trials: 96) { mut t =>
+        let items: Vec<WorkflowCreate<WorkflowTestPayload>> = []
+        for i in 0u64..t.uint_span(1u64, 12u64) {
+            let id: Option<str> = if t.bool() { .Some("batch-$i") } else { .None }
+            let retention: Option<WorkflowRetention> = if t.bool() {
+                .Some(WorkflowRetention { success_ms: .Some(t.pick(2000u64)), error_ms: .Some(t.pick(2000u64)) })
+            } else { .None }
+            items.push(WorkflowCreate { id, params: WorkflowTestPayload { label: t.utf8(80) }, retention })
+        }
+        let .Ok(wire) = (try workflow_batch_body(items.view_of())) else { return false }
+        let .Ok(decoded) = (try std.json.decode<Vec<WorkflowCreateWire<WorkflowTestPayload>>>(wire)) else { return false }
+        if decoded.len() != items.len() { return false }
+        for i in 0u64..decoded.len() {
+            let item = items[i]
+            let req = decoded[i]
+            if req.count.is_some() || req.id != item.id || req.params != item.params { return false }
+            if retention_settings(req.retention) != (item.retention ?? WorkflowRetention {}) { return false }
+        }
+        true
+    }
 }
 
 test "Workflow retention detects swapped outcomes" {
@@ -757,7 +815,7 @@ test "all Workflow batch sizes encode one copy of the parameters with generated 
     for n in 1u64..101u64 {
         let .Some(count) = WorkflowBatchSize.check(n) else { assert false; return }
         let body = encode_copies(count, params.clone(), .None)?
-        assert std.text.from_utf8(body)? == "{\"count\":$n,\"params\":$single}"
+        assert body == "{\"count\":$n,\"params\":$single}"
     }
 }
 
@@ -769,7 +827,8 @@ test "generated Workflow batches preserve shared settings and reject invalid ret
         let encoded = try encode_copies(count, params.clone(), .Some(policy))
         if allowed_retention(policy).is_none() { return encoded == .Err(.Failed) }
         let .Ok(wire) = encoded else { return false }
-        let .Ok(decoded) = (try decode_host_json<WorkflowCopies<WorkflowTestPayload>>(wire.view_of())) else { return false }
-        decoded.count == count && decoded.params == params && decoded.retention == .Some(policy)
+        let .Ok(decoded) = (try std.json.decode<WorkflowCreateWire<WorkflowTestPayload>>(wire)) else { return false }
+        decoded.count == .Some(count) && decoded.id.is_none() && decoded.params == params &&
+            retention_settings(decoded.retention) == policy
     }
 }

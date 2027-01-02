@@ -139,9 +139,27 @@ describe('runWorkflowCall', () => {
     expect(Number(batch?.[1].replaceAll('_', ''))).toBe(WORKFLOW_MAX_BATCH)
   })
 
+  it('uses only the requested method with its original workflow receiver', async () => {
+    const { instance } = setup()
+    const flow = {
+      id: instance.id,
+      get(id: string) {
+        return id === this.id ? instance : undefined
+      },
+    }
+    const ctx = new Invocation({ FLOW: flow })
+    expect(await runWorkflowCall('workflow.get', binding, text(flow.id), ctx)).toEqual(
+      json({ id: flow.id, handle: 1 }),
+    )
+  })
+
   it('preserves individual retention settings without changing unset defaults', async () => {
     const { flow, instance, run } = setup()
-    await run('create', binding, json({ retention: { success_ms: 0, error_ms: 86_400_000 } }))
+    await run(
+      'create',
+      binding,
+      json({ retention: { successRetention: 0, errorRetention: 86_400_000 } }),
+    )
     expect(flow.create).toHaveBeenCalledExactlyOnceWith({
       retention: { successRetention: 0, errorRetention: 86_400_000 },
     })
@@ -152,7 +170,7 @@ describe('runWorkflowCall', () => {
     await run(
       'createBatch',
       binding,
-      json([{ retention: {} }, { retention: { error_ms: WORKFLOW_MAX_RETENTION_MS } }]),
+      json([{}, { retention: { errorRetention: WORKFLOW_MAX_RETENTION_MS } }]),
     )
     expect(flow.createBatch).toHaveBeenCalledExactlyOnceWith({
       instances: [{}, { retention: { errorRetention: WORKFLOW_MAX_RETENTION_MS } }],
@@ -166,7 +184,8 @@ describe('runWorkflowCall', () => {
       null,
       [],
       true,
-      ...invalid.flatMap((ms) => [{ success_ms: ms }, { error_ms: ms }]),
+      { success_ms: 0 },
+      ...invalid.flatMap((ms) => [{ successRetention: ms }, { errorRetention: ms }]),
     ]
     await Promise.all(
       policies.map(async (retention) => {
@@ -444,7 +463,7 @@ describe('runWorkflowCall', () => {
     const params = { label: '共有' }
     const errors = [{ index: 0, id: 'other', code: 10002, message: 'invalid' }]
     flow.createBatch.mockResolvedValue({ created: [instance], errors })
-    const options = { count: 2, params, retention: { success_ms: 1234 } }
+    const options = { count: 2, params, retention: { successRetention: 1234 } }
     expect(await run('createBatch', binding, json(options))).toEqual(
       json({ created: [{ id: 'task_1', handle: 1 }], errors }),
     )

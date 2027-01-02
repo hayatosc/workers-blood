@@ -1,6 +1,7 @@
 import { decodeWireText } from './abi.ts'
 import {
   binding,
+  bindingMethod,
   hasMethod,
   isDisposable,
   isRecord,
@@ -73,42 +74,29 @@ function stepName(name: unknown) {
   return name
 }
 
-function retentionOptions(value: unknown) {
-  if (value === undefined) return {}
-  if (!isRecord(value) || Array.isArray(value)) throw new TypeError('Invalid workflow retention')
-  const { success_ms: successRetention, error_ms: errorRetention } = value
-  for (const duration of [successRetention, errorRetention]) {
-    if (duration !== undefined && typeof duration !== 'number')
-      throw new TypeError('Invalid workflow retention duration')
-  }
-  if (successRetention === undefined && errorRetention === undefined) return {}
-  return {
-    retention: {
-      ...(successRetention !== undefined && { successRetention }),
-      ...(errorRetention !== undefined && { errorRetention }),
-    },
-  }
-}
-
-function createOptions(value: unknown) {
-  if (!isRecord(value) || Array.isArray(value)) throw new TypeError('Invalid workflow options')
-  return {
-    ...(value.id !== undefined && { id: workflowName(value.id) }),
-    ...(value.params !== undefined && { params: value.params }),
-    ...retentionOptions(value.retention),
-  }
+function isCreateOptions(value: unknown): value is Record<string, unknown> & { id?: string } {
+  if (!isRecord(value) || Array.isArray(value)) return false
+  const { id, retention } = value
+  if (id !== undefined && typeof id !== 'string') return false
+  if (retention === undefined) return true
+  if (!isRecord(retention) || Array.isArray(retention)) return false
+  return Object.entries(retention).every(
+    ([key, ms]) =>
+      (key === 'successRetention' || key === 'errorRetention') && typeof ms === 'number',
+  )
 }
 
 function batchOptions(value: unknown) {
   if (Array.isArray(value)) {
-    return { count: value.length, request: { instances: value.map(createOptions) } }
+    if (!value.every(isCreateOptions)) throw new TypeError('Invalid workflow batch')
+    return { count: value.length, request: { instances: value }, instances: value }
   }
-  if (!isRecord(value) || value.id !== undefined || value.instances !== undefined)
+  if (!isCreateOptions(value) || value.id !== undefined || value.instances !== undefined)
     throw new TypeError('Invalid workflow batch')
   const { count } = value
   if (typeof count !== 'number' || !Number.isInteger(count))
     throw new TypeError('Invalid workflow batch size')
-  return { count, request: { count, ...createOptions(value) } }
+  return { count, request: value, instances: undefined }
 }
 
 function checkedInstance(instance: unknown, expectedId?: string) {
@@ -357,20 +345,18 @@ export async function runWorkflowCall(
   }
   if (op === 'workflow.create' || op === 'workflow.createBatch' || op === 'workflow.get') {
     const workflow = binding(ctx.env, args.binding)
-    if (!isRecord(workflow) || !hasMethod(workflow, 'create') || !hasMethod(workflow, 'get'))
-      throw new TypeError('Invalid workflow binding')
     if (op === 'workflow.get') {
       const id = workflowName(decodeWireText(body))
-      return json(saveInstance(ctx, checkedInstance(await workflow.get(id), id)))
+      return json(saveInstance(ctx, checkedInstance(await bindingMethod(workflow, 'get')(id), id)))
     }
     const options = decodeRpcJson(body)
     if (op === 'workflow.create') {
-      const request = createOptions(options)
-      return json(saveInstance(ctx, checkedInstance(await workflow.create(request), request.id)))
+      if (!isCreateOptions(options)) throw new TypeError('Invalid workflow options')
+      const instance = await bindingMethod(workflow, 'create')(options)
+      return json(saveInstance(ctx, checkedInstance(instance, options.id)))
     }
-    if (!hasMethod(workflow, 'createBatch')) throw new TypeError('Invalid workflow batch')
-    const { count, request } = batchOptions(options)
-    const result: unknown = await workflow.createBatch(request)
+    const { count, request, instances } = batchOptions(options)
+    const result = await bindingMethod(workflow, 'createBatch')(request)
     if (
       !isRecord(result) ||
       !Array.isArray(result.created) ||
@@ -383,11 +369,11 @@ export async function runWorkflowCall(
     for (const error of errors) {
       if (failed.has(error.index)) throw new TypeError('Duplicate workflow batch error index')
       failed.add(error.index)
-      const expected = request.instances?.[error.index].id
+      const expected = instances?.[error.index].id
       if (expected !== undefined && error.id !== undefined && expected !== error.id)
         throw new TypeError('Unexpected workflow batch error ID')
     }
-    const successful = request.instances?.filter((_, index) => !failed.has(index))
+    const successful = instances?.filter((_, index) => !failed.has(index))
     const created = result.created.map((item: unknown, index) =>
       checkedInstance(item, successful?.[index].id),
     )
