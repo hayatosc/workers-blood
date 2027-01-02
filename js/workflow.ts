@@ -134,38 +134,32 @@ function batchError(error: unknown, count: number) {
   }
 }
 
-function stepConfig({
-  retries,
-  timeout,
-  sensitive,
-}: Record<string, unknown>): WorkflowStepConfigLike {
-  const config: WorkflowStepConfigLike = {}
-  if (retries !== undefined) {
-    if (!isRecord(retries)) throw new TypeError('Invalid Workflow retries')
-    const { limit, delay, backoff } = retries
-    if (
-      typeof limit !== 'number' ||
-      !Number.isInteger(limit) ||
-      typeof delay !== 'number' ||
-      !Number.isSafeInteger(delay) ||
-      (backoff !== undefined &&
-        backoff !== 'constant' &&
-        backoff !== 'linear' &&
-        backoff !== 'exponential')
-    )
-      throw new TypeError('Invalid Workflow retries')
-    config.retries = { limit, delay, ...(backoff !== undefined && { backoff }) }
-  }
-  if (timeout !== undefined) {
-    if (typeof timeout !== 'number' || !Number.isSafeInteger(timeout))
-      throw new TypeError('Invalid Workflow step timeout')
-    config.timeout = timeout
-  }
-  if (sensitive !== undefined) {
-    if (sensitive !== 'output') throw new TypeError('Invalid Workflow sensitivity')
-    config.sensitive = sensitive
-  }
-  return config
+function isStepConfig(value: unknown): value is WorkflowStepConfigLike {
+  if (!isRecord(value) || Array.isArray(value)) return false
+  const { retries, timeout, sensitive } = value
+  if (timeout !== undefined && !Number.isSafeInteger(timeout)) return false
+  if (sensitive !== undefined && sensitive !== 'output') return false
+  if (retries === undefined) return true
+  if (
+    !isRecord(retries) ||
+    !Number.isInteger(retries.limit) ||
+    !Number.isSafeInteger(retries.delay)
+  )
+    return false
+  const { backoff } = retries
+  return (
+    backoff === undefined ||
+    backoff === 'constant' ||
+    backoff === 'linear' ||
+    backoff === 'exponential'
+  )
+}
+
+function checkWait(request: unknown): asserts request is { type: string; timeout?: number } {
+  if (!isRecord(request) || typeof request.type !== 'string')
+    throw new TypeError('Invalid event wait')
+  if (request.timeout !== undefined && !Number.isSafeInteger(request.timeout))
+    throw new TypeError('Invalid event timeout')
 }
 
 async function waitForEvent(
@@ -174,18 +168,13 @@ async function waitForEvent(
   request: unknown,
 ): Promise<Uint8Array> {
   if (!step.waitForEvent) throw new MissingBinding('No Workflow event API')
-  if (!isRecord(request)) throw new TypeError('Invalid event wait')
-  const type = workflowName(request.event_type)
-  const timeout = request.timeout_ms
-  if (timeout !== undefined && (typeof timeout !== 'number' || !Number.isInteger(timeout)))
-    throw new TypeError('Invalid event timeout')
-  const event = await step
-    .waitForEvent(name, { type, ...(timeout !== undefined && { timeout }) })
-    .catch((error: unknown) => {
-      if (error instanceof Error && error.name === 'WorkflowTimeoutError')
-        throw new DOMException('Workflow event timed out', 'TimeoutError')
-      throw error
-    })
+  checkWait(request)
+  const { type } = request
+  const event = await step.waitForEvent(name, request).catch((error: unknown) => {
+    if (error instanceof Error && error.name === 'WorkflowTimeoutError')
+      throw new DOMException('Workflow event timed out', 'TimeoutError')
+    throw error
+  })
   if (!isRecord(event) || event.type !== type || !(event.timestamp instanceof Date))
     throw new TypeError('Invalid Workflow event')
   const time = event.timestamp.getTime()
@@ -336,11 +325,12 @@ export async function runWorkflowCall(
     const { execute } = workflow
     if (!execute) throw new MissingBinding('Missing wb_handle_workflow_step export')
     const callback: WorkflowCallback = (context) => execute(input, context)
-    const config = stepConfig(args)
-    const result =
-      config.retries || config.timeout || config.sensitive
-        ? await workflow.step.do(name, config, callback)
-        : await workflow.step.do(name, callback)
+    const { config } = args
+    if (config !== undefined && !isStepConfig(config))
+      throw new TypeError('Invalid Workflow step config')
+    const result = config
+      ? await workflow.step.do(name, config, callback)
+      : await workflow.step.do(name, callback)
     return encodeRpcJson(result)
   }
   if (op === 'workflow.create' || op === 'workflow.createBatch' || op === 'workflow.get') {

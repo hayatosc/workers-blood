@@ -48,8 +48,9 @@ pub struct WorkflowSignal<T> {
 
 @derive(std.Json)
 struct WorkflowWait {
+    @std.Json(rename: "type")
     event_type: str
-    @std.Json(omit_empty)
+    @std.Json(rename: "timeout", omit_empty)
     timeout_ms: Option<u64>
 }
 
@@ -101,36 +102,28 @@ impl Eq for WorkflowStepConfig {
     }
 }
 
-@derive(std.Json, Copy)
-struct WorkflowRetriesWire {
-    limit: u32
-    delay: u64
-    @std.Json(omit_empty)
-    backoff: Option<WorkflowBackoff>
+fn WorkflowStepConfig.write_to(config: WorkflowStepConfig, mut writer: std.json.Writer) {
+    if config.retries is .Some(policy) {
+        writer.field_object("retries") { mut retries =>
+            retries.field_u64("limit", policy.limit.to_u64())
+            retries.field_u64("delay", policy.delay_ms)
+            retries.field_opt("backoff", policy.backoff)
+        }
+    }
+    if config.timeout_ms is .Some(ms) { writer.field_u64("timeout", ms) }
+    if config.sensitive_output { writer.field_str("sensitive", "output") }
 }
 
-@derive(std.Json)
-struct WorkflowRunArgs {
-    name: str
-    @std.Json(omit_empty)
-    retries: Option<WorkflowRetriesWire>
-    @std.Json(omit_empty)
-    timeout: Option<u64>
-    @std.Json(omit_empty)
-    sensitive: Option<str>
-}
-
-fn workflow_run_args(name: str, config: WorkflowStepConfig) -> WorkflowRunArgs {
-    let retries: Option<WorkflowRetriesWire> = match config.retries {
-        .None => .None,
-        .Some(r) => .Some(WorkflowRetriesWire { limit: r.limit, delay: r.delay_ms, backoff: r.backoff }),
-    }
-    WorkflowRunArgs {
-        name: name.clone(),
-        retries,
-        timeout: workflow_timeout(config),
-        sensitive: if config.sensitive_output { .Some("output") } else { .None },
-    }
+@budget(max_heap_allocs: 1)
+fn workflow_run_args(name: str, config: WorkflowStepConfig = WorkflowStepConfig {}) -> str {
+    let configured = config != WorkflowStepConfig {}
+    let spare = if configured { 160u64 } else { 0u64 }
+    let writer = std.json.Writer.with_capacity(10u64 + std.json.str_encoded_len(name) + spare)
+    writer.begin_object()
+    writer.field_str("name", name)
+    if configured { writer.field_object("config") { mut fields => config.write_to(mut fields) } }
+    writer.end_object()
+    writer.finish()
 }
 
 pub service WorkflowSteps {
@@ -176,16 +169,16 @@ pub fn WorkflowSteps.wait_for_event<T: std.Json>(name: str, event_type: str, tim
 
 fn sleep_live(op: str, name: str, ms: u64) needs { Host } fails { CallError } {
     validate_step_name(name)?
-    call_empty(op, std.json.encode(BindingName { name: name.clone() }), std.json.encode(ms))?
+    call_empty(op, workflow_run_args(name), std.json.encode(ms))?
 }
 
 pub layer WorkflowSteps.Live: WorkflowSteps needs { Host } {
     fn execute(name: str, input: Vec<u8>, config: WorkflowStepConfig) -> Vec<u8> fails { CallError } {
-        call("workflow.step", std.json.encode(workflow_run_args(name, config)), input)?
+        call("workflow.step", workflow_run_args(name, config), input)?
     }
 
     fn wait(name: str, event_type: str, timeout_ms: Option<WorkflowEventTimeout>) -> Vec<u8> fails { CallError } {
-        call("workflow.waitForEvent", std.json.encode(BindingName { name: name.clone() }), encode_host_json(workflow_wait(event_type, timeout_ms)))?
+        call("workflow.waitForEvent", workflow_run_args(name), encode_host_json(workflow_wait(event_type, timeout_ms)))?
     }
 
     fn sleep(name: str, duration_ms: WorkflowSleepDuration) fails { CallError } {

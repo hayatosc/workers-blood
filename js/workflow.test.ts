@@ -204,8 +204,8 @@ describe('runWorkflowCall', () => {
     const perform = vi.fn<WorkflowStepLike['do']>().mockResolvedValue(42)
     const execute = vi.fn<NonNullable<WorkflowRun['execute']>>()
     ctx.workflow = { step: { do: perform }, execute }
-    const run = (config: Record<string, unknown>) =>
-      runWorkflowCall('workflow.step', { name: 'load', ...config }, json(false), ctx)
+    const run = (config?: unknown) =>
+      runWorkflowCall('workflow.step', { name: 'load', config }, json(false), ctx)
     await Promise.all([
       ...[
         null,
@@ -222,9 +222,11 @@ describe('runWorkflowCall', () => {
         expect(run({ timeout })).rejects.toThrow(TypeError),
       ),
       expect(run({ sensitive: true })).rejects.toThrow(TypeError),
+      expect(run([])).rejects.toThrow(TypeError),
+      expect(run(null)).rejects.toThrow(TypeError),
     ])
     expect(perform).not.toHaveBeenCalled()
-    expect(await run({})).toEqual(json(42))
+    expect(await run()).toEqual(json(42))
     expect(perform).toHaveBeenCalledExactlyOnceWith('load', expect.any(Function))
     const disabled = { retries: { limit: 0, delay: 0 } }
     await run(disabled)
@@ -282,11 +284,11 @@ describe('runWorkflowCall', () => {
       .fn<NonNullable<WorkflowStepLike['waitForEvent']>>()
       .mockResolvedValue(signal)
     const execute = vi.fn<NonNullable<WorkflowRun['execute']>>()
-    const wait = (timeout_ms?: number) =>
+    const wait = (timeout?: number) =>
       runWorkflowCall(
         'workflow.waitForEvent',
         { name: 'wait' },
-        json({ event_type: signal.type, timeout_ms }),
+        json({ type: signal.type, timeout }),
         ctx,
       )
     await expect(wait()).rejects.toThrow(MissingBinding)

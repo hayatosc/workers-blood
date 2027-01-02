@@ -199,7 +199,8 @@ test "Workflow waits reject invalid types, ambiguous history and timeouts outsid
     assert WorkflowEventTimeout.check(157_788_000_001u64).is_none()
     let timeout = WorkflowEventTimeout.check(1_000u64)
     let input = workflow_wait("signal", .None)
-    assert std.json.encode(input) == r#"{"event_type":"signal"}"#
+    assert std.json.encode(input) == r#"{"type":"signal"}"#
+    assert std.json.encode(workflow_wait("signal", timeout)) == r#"{"type":"signal","timeout":1000}"#
     let signal = WorkflowSignal { event_type: "signal", timestamp_ms: 1u64, payload: true }
     for step in [
         WorkflowReplayStep.success("wait", input, signal),
@@ -259,12 +260,12 @@ test "Workflow step policies preserve defaults, zero retries and per-attempt lim
             WorkflowStepTimeout.check(ms).is_some() == (ms > 0u64 && ms <= 9_007_199_254_740_991u64)
     }
     let defaults = workflow_run_args("read", WorkflowStepConfig {})
-    assert std.json.encode(defaults) == r#"{"name":"read"}"#
+    assert defaults == r#"{"name":"read"}"#
     let disabled = workflow_run_args("publish", publish_config())
-    assert std.json.encode(disabled) == r#"{"name":"publish","retries":{"limit":0,"delay":0,"backoff":"constant"},"timeout":1,"sensitive":"output"}"#
+    assert disabled == r#"{"name":"publish","config":{"retries":{"limit":0,"delay":0,"backoff":"constant"},"timeout":1,"sensitive":"output"}}"#
     let retries = WorkflowRetries { limit: 10_000u32, delay_ms: 300u64 }
     let custom = workflow_run_args("write", WorkflowStepConfig { retries: .Some(retries) })
-    assert std.json.encode(custom) == r#"{"name":"write","retries":{"limit":10000,"delay":300}}"#
+    assert custom == r#"{"name":"write","config":{"retries":{"limit":10000,"delay":300}}}"#
 }
 
 @budget(max_heap_allocs: 0)
