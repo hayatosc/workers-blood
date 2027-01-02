@@ -739,6 +739,15 @@ function createImports(
         const exports = requireExports(getExports)
         onResponse(readBytes(exports, ptr, len).slice())
       },
+      wb_write_response_parts(ptr: number, len: number, bodyPtr: number, bodyLen: number) {
+        const exports = requireExports(getExports)
+        const head = readBytes(exports, ptr, len)
+        const body = readBytes(exports, bodyPtr, bodyLen)
+        const output = new Uint8Array(head.byteLength + body.byteLength)
+        output.set(head)
+        output.set(body, head.byteLength)
+        onResponse(output)
+      },
       wb_write_rpc_stream(id: number) {
         onResponse({ id: id >>> 0 })
       },

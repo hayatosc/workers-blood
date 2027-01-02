@@ -2991,6 +2991,27 @@ describe('Worker host calls on workerd', () => {
     expect(fetch).toHaveBeenCalledOnce()
   })
 
+  it('preserves binary service responses larger than the Wasm receive buffer', async () => {
+    const bytes = Uint8Array.from({ length: 131071 }, (_, i) => (i * 37) & 255)
+    const fetch = vi.fn<() => Response>(
+      () =>
+        new Response(bytes, {
+          status: 201,
+          statusText: 'Copied',
+          headers: { 'content-type': 'application/octet-stream', 'x-origin': 'store' },
+        }),
+    )
+    const response = await worker.fetch(new Request('https://app/service'), { SERVICE: { fetch } })
+    expect(fetch).toHaveBeenCalledOnce()
+    expect(response.status).toBe(201)
+    expect(response.statusText).toBe('Copied')
+    expect(response.headers.get('x-origin')).toBe('store')
+    expect(response.headers.get('content-type')).toBe('application/octet-stream')
+    const received = new Uint8Array(await response.arrayBuffer())
+    expect(received.length).toBe(bytes.length)
+    expect(received.every((byte, i) => byte === bytes[i])).toBe(true)
+  })
+
   it.each([
     ['/service', 'Added'],
     ['/service', 'Created here'],

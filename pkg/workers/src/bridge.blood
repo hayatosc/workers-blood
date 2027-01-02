@@ -1390,15 +1390,17 @@ outPtr,outLen,bytes))}catch{return-1}},wb_span_end(ptr,len){try{clients.spans?.e
 ptr,len)))}catch{return}},wb_console(ptr,len){let record=JSON.parse(readStr(requireExports(getExports),ptr,len));if(!isRecord(record)||
 typeof record.message!=="string")throw TypeError("Invalid log record");if(!clients.spans||typeof record.span_id!=="strin\
 g")return writeConsole(record);return clients.spans.emit(record.trace_id,record.span_id,()=>writeConsole(record))},wb_write_response(ptr,
-len){let exports=requireExports(getExports);onResponse(readBytes(exports,ptr,len).slice())},wb_write_rpc_stream(id){onResponse({id:id>>>
-0})},wb_write_rpc_response(ptr,len,id){let exports=requireExports(getExports);onResponse({id:id>>>0,head:readBytes(exports,
-ptr,len).slice()})},wb_write_queue_result(ptr,len){let exports=requireExports(getExports);onQueueResult(readBytes(exports,
-ptr,len).slice())},wb_env_get(keyPtr,keyLen,outPtr,outLen){let exports=requireExports(getExports),key=readStr(exports,keyPtr,
-keyLen),val=env?lookupBinding(env,key):void 0;if(typeof val!=="string")return-1;if(val.length*3<=outLen>>>0)return pending=
-void 0,encoder.encodeInto(val,readBytes(exports,outPtr,outLen)).written;return sendResult(outPtr,outLen,encoder.encode(val))},
-wb_ctx_wait_until_fetch(reqPtr,reqLen){let exports=requireExports(getExports),reqBytes=readBytes(exports,reqPtr,reqLen);
-try{let req=decodeRequest(reqBytes);return defer(async()=>{await(await globalThis.fetch(req)).body?.cancel()})}catch{return-1}},
-wb_ctx_wait_until_kv_put:(...args)=>deferKvWrite(kvPut(...args)),wb_ctx_wait_until_kv_delete:(...args)=>deferKvWrite(kvDelete(...args))},
+len){let exports=requireExports(getExports);onResponse(readBytes(exports,ptr,len).slice())},wb_write_response_parts(ptr,
+len,bodyPtr,bodyLen){let exports=requireExports(getExports),head=readBytes(exports,ptr,len),body=readBytes(exports,bodyPtr,
+bodyLen),output=new Uint8Array(head.byteLength+body.byteLength);output.set(head),output.set(body,head.byteLength),onResponse(output)},
+wb_write_rpc_stream(id){onResponse({id:id>>>0})},wb_write_rpc_response(ptr,len,id){let exports=requireExports(getExports);
+onResponse({id:id>>>0,head:readBytes(exports,ptr,len).slice()})},wb_write_queue_result(ptr,len){let exports=requireExports(getExports);
+onQueueResult(readBytes(exports,ptr,len).slice())},wb_env_get(keyPtr,keyLen,outPtr,outLen){let exports=requireExports(getExports),
+key=readStr(exports,keyPtr,keyLen),val=env?lookupBinding(env,key):void 0;if(typeof val!=="string")return-1;if(val.length*
+3<=outLen>>>0)return pending=void 0,encoder.encodeInto(val,readBytes(exports,outPtr,outLen)).written;return sendResult(outPtr,
+outLen,encoder.encode(val))},wb_ctx_wait_until_fetch(reqPtr,reqLen){let exports=requireExports(getExports),reqBytes=readBytes(exports,
+reqPtr,reqLen);try{let req=decodeRequest(reqBytes);return defer(async()=>{await(await globalThis.fetch(req)).body?.cancel()})}catch{
+return-1}},wb_ctx_wait_until_kv_put:(...args)=>deferKvWrite(kvPut(...args)),wb_ctx_wait_until_kv_delete:(...args)=>deferKvWrite(kvDelete(...args))},
 {async wb_call(opPtr,opLen,argsPtr,argsLen,bodyPtr,bodyLen,outPtr,outLen){let exports=requireExports(getExports);try{let op=readStr(exports,
 opPtr,opLen),args=JSON.parse(readStr(exports,argsPtr,argsLen));if(!isRecord(args))return-1;let result=await call(op,args,
 readBytes(exports,bodyPtr,bodyLen),outLen>>>0);return sendResult(outPtr,outLen,result)}catch(error){if(error instanceof MissingBinding)
