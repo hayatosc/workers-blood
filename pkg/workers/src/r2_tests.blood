@@ -1,5 +1,84 @@
 namespace workers
 
+test "R2 notifications decode copy sources with literal object keys" {
+    let data = r#"{"account":"example","action":"CopyObject","bucket":"new","object":{"key":"a%2Fb+茶","size":65536,"eTag":"v2-3"},"eventTime":"2026-01-01T01:00:00.123+01:00","copySource":{"bucket":"old","object":"a/b+茶"}}"#
+    let event = R2Event.decode(data)?
+    assert event.account == "example"
+    assert event.bucket == "new"
+    assert event.key == R2Key.parse("a%2Fb+茶")?
+    assert event.event_time == std.time.parse_rfc3339("2026-01-01T00:00:00.123Z")?
+    assert event.action == .CopyObject { size: 65536u64, etag: "v2-3", source_bucket: "old", source_key: R2Key.parse("a/b+茶")? }
+}
+
+fn r2_notification(name: str, key: str, size: u64, fields: u64, source: str, time: str) -> str {
+    let writer = std.json.Writer.with_capacity(256u64 + key.len() + source.len())
+    writer.begin_object()
+    writer.field_str("account", "example")
+    writer.field_str("bucket", "art")
+    writer.key("object")
+    writer.begin_object()
+    writer.field_str("key", key)
+    if fields & 1u64 != 0u64 { writer.field_u64("size", size) }
+    if fields & 2u64 != 0u64 { writer.field_str("eTag", "v1") }
+    writer.end_object()
+    if fields & 4u64 != 0u64 {
+        writer.key("copySource")
+        writer.begin_object()
+        writer.field_str("bucket", "originals")
+        writer.field_str("object", source)
+        writer.end_object()
+    }
+    writer.field_str("eventTime", time)
+    writer.field_str("action", name)
+    writer.end_object()
+    writer.finish()
+}
+
+test "R2 notifications accept only the object fields for each action" {
+    let actions = ["PutObject", "CopyObject", "CompleteMultipartUpload", "DeleteObject", "LifecycleDeletion", "Unknown"]
+    for name in actions {
+        for fields in 0u64..8u64 {
+            let data = r2_notification(name, "a", 0u64, fields, "s", "2026-01-02T03:04:05Z")
+            let decoded = try R2Event.decode(data)
+            let expected: Option<R2EventAction> = match name {
+                "PutObject" if fields == 3 => .Some(.PutObject { size: 0u64, etag: "v1" }),
+                "CopyObject" if fields == 7 => .Some(.CopyObject {
+                    size: 0u64, etag: "v1", source_bucket: "originals", source_key: R2Key.parse("s")?,
+                }),
+                "CompleteMultipartUpload" if fields == 3 => .Some(.CompleteMultipartUpload { size: 0u64, etag: "v1" }),
+                "DeleteObject" if fields == 0 => .Some(.DeleteObject),
+                "LifecycleDeletion" if fields == 0 => .Some(.LifecycleDeletion),
+                _ => .None,
+            }
+            if expected is .Some(action) {
+                let .Ok(event) = decoded else { assert false; continue }
+                assert event.action == action
+            } else {
+                assert decoded is .Err(.BadWire { .. })
+            }
+        }
+    }
+    assert (try R2Event.decode(r2_notification("DeleteObject", "key", 0, 0, "", "yesterday"))).is_err()
+}
+
+test "R2 notifications validate both copy keys and preserve all object sizes" (seed: u64) {
+    verify.property(seed: seed ^ 994u64, trials: 128) { mut t =>
+        let name = std.text.repeat("茶", t.uint_span(340u64, 342u64))
+        let suffix = if t.bool() { "+%20" } else { "" }
+        let key = if t.pick(8) == 0 { "" } else { "$name$suffix" }
+        let source = if t.pick(8) == 0 { "" } else { std.text.repeat("z", t.uint_span(1022u64, 1026u64)) }
+        let size = t.draw<u64>()
+        let data = r2_notification("CopyObject", key, size, 7, source, "2026-01-02T03:04:05.123456789Z")
+        let result = try R2Event.decode(data)
+        if key.is_empty() || source.is_empty() || key.len() > 1024u64 || source.len() > 1024u64 {
+            return result is .Err(.InvalidKey { .. })
+        }
+        let .Ok(event) = result else { return false }
+        let .CopyObject { size: n, source_key, .. } = event.action else { return false }
+        n == size && event.key.as_str() == key && source_key.as_str() == source
+    }
+}
+
 test "R2 conditions accept one simple tag and keep HTTP comparison strength" (seed: u64) {
     verify.property(seed: seed ^ 615u64, trials: 128) { mut t =>
         let headers = Headers.new()

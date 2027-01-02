@@ -250,6 +250,45 @@ function createLegacyWorker() {
 describe('typed queue calls through JSPI', () => {
   const legacy = createLegacyWorker()
 
+  it.each([
+    { mode: 'inline', handler: legacy },
+    { mode: 'deferred', handler: worker },
+  ])('indexes R2 notifications from $mode queue bodies', async ({ handler }) => {
+    const timestamp = new Date(1000)
+    const meta = { timestamp, attempts: 1 }
+    const event = { account: 'example', bucket: 'files', eventTime: timestamp.toISOString() }
+    await env.KV.put('files/old', 'v1')
+    const batch = createMessageBatch('objects', [
+      {
+        ...meta,
+        id: 'copy',
+        body: {
+          ...event,
+          action: 'CopyObject',
+          object: { key: 'a%2Fb+茶', size: 23, eTag: 'v2' },
+          copySource: { bucket: 'files', object: 'old' },
+        },
+      },
+      {
+        ...meta,
+        id: 'invalid',
+        body: { ...event, action: 'PutObject', object: { key: 'missing' } },
+      },
+      {
+        ...meta,
+        id: 'expired',
+        body: { ...event, action: 'LifecycleDeletion', object: { key: 'old' } },
+      },
+    ])
+    const ctx = createExecutionContext()
+    await handler.queue(batch, env, ctx)
+    const result = await getQueueResult(batch, ctx)
+    expect(result.explicitAcks).toEqual(['copy', 'expired'])
+    expect(result.retryMessages).toEqual([{ msgId: 'invalid' }])
+    expect(await env.KV.get('files/a%2Fb+茶')).toBe('v2')
+    expect(await env.KV.get('files/old')).toBeNull()
+  })
+
   it('processes JSON objects and byte payloads while retrying a malformed order independently', async () => {
     const batch = createMessageBatch('orders', [
       { id: 'a', timestamp: new Date(1001), attempts: 1, body: { number: 12 } },
